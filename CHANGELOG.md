@@ -842,6 +842,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- `pulse.Time()` refuses a string or a bool with an `InvalidTypeError`, as
+  `n * pulse.ns` does: `pulse.Time("3")` and `pulse.Time(True)` made 3 ns
+  and 1 ns.
 - The schedule passes no longer take the square of the number of drives on
   waveforms computed from one another (`w = wf_scale(w, 0.5)` before each
   drive, or sums and products of earlier waveforms): they keep the length
