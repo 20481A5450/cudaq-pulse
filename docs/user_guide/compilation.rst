@@ -619,6 +619,11 @@ is not bounded: input nested tens of thousands of levels deep can exhaust the
 stack and end the process. Do not load a module from a source you would not
 run code from. The same holds for unpickling a compiled program.
 
+A loaded function measures with ``pulse.readout``. A raw IQ acquisition
+(``pulse.iq_acquire``) has no start and no event in a controller program
+(:doc:`../architecture/dialects`), so a function that holds one, or calls a
+function that does, is refused.
+
 A loaded function may hold loops, branches on measurements and calls of
 classical functions (:doc:`classical_calls`). The classical functions are the
 module's ``classical.callable`` declarations: their types, latency, link and

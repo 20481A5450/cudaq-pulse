@@ -149,9 +149,10 @@ public:
   static constexpr size_t kMostCallDepth = 256;
   /// What a function of a loaded module may not hold, whether it is the
   /// entry or a function the entry calls: a qudit of its own (the program's
-  /// qudits are the entry's arguments), a function taken as a value, a time
-  /// outside the range a schedule counts in. A called function also holds
-  /// no region but a branch, and selects no value at run time.
+  /// qudits are the entry's arguments), a function taken as a value, a raw
+  /// IQ acquisition (it has no start, and a controller program no event for
+  /// it), a time outside the range a schedule counts in. A called function
+  /// also holds no region but a branch, and selects no value at run time.
   static void refuseUnsupported(mlir::func::FuncOp function, bool called,
                                 bool written = false) {
     std::string name = function.getSymName().str();
@@ -160,10 +161,15 @@ public:
           "load: " + name +
           " selects values at run time (pulse.selected_values), which a "
           "loaded function cannot do yet");
-    function.walk([&](mlir::Operation *op) {
-      if (op == function.getOperation())
-        return;
+    // The operations of the body: the function is not one of them.
+    function.getBody().walk([&](mlir::Operation *op) {
       llvm::StringRef kind = op->getName().getStringRef();
+      if (kind == "pulse.iq_acquire")
+        throw std::invalid_argument(
+            "load: " + name +
+            " acquires a raw IQ point with pulse.iq_acquire, which has no "
+            "start and no event in a controller program; a loaded function "
+            "measures with pulse.readout");
       if (kind == "pulse.qudit_alloc")
         throw std::invalid_argument(
             "load: " + name +
