@@ -1644,8 +1644,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   roll for another reason was unrolled from the second value on. Such a
   body is now unrolled from the state before the loop. A call in the body
   to anything but a builtin, `math`, `cmath`, NumPy outside `numpy.random`
-  or cudaq-pulse itself, such as a helper that runs as plain Python, now
-  unrolls the loop too, since it may change state the next iteration reads.
+  or cudaq-pulse itself now unrolls the loop too, since it may change state
+  the next iteration reads. A helper that runs as plain Python keeps the
+  loop when its code is known to change nothing: it reads only numbers,
+  strings and tuples, lists, dicts and sets of them, calls only builtins,
+  `math`, `cmath`, NumPy and other such helpers, and changes only objects
+  it made itself.
 - **A call of a method whose object reaches many others no longer takes
   time that grows with the square of their number to trace.** To tell
   whether a method is a pulse helper, the tracer goes through the objects
