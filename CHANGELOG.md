@@ -305,6 +305,32 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   kernel's calls of them are compiled. A call of another function of the
   module that states its start (`pulse.start_cycles`, provisional) is written
   in place.
+- **Bytecode states the dialect source it was written with, and `pulse.load`
+  refuses one written with another.** MLIR bytecode holds an operation's
+  properties by position, in the shape the writer's copy of the dialect
+  gives them, so bytecode read with dialects of another shape can be misread
+  without an error: a start read as a duration. The bytecode this package
+  writes (a pickled program's module) and the bytecode of
+  `cudaq-pulse-opt --emit-bytecode` now state the source of the Pulse and
+  Classical dialects in their producer string, as
+  `cudaq-pulse-dialects=<source>`
+  (`cudaq-pulse cudaq-pulse-dialects=22.1.8-cf2faa24b237fcb9`): the LLVM
+  version and a digest of the two dialects' definition files. `pulse.load`
+  reads the producer string before anything else of the module and refuses
+  bytecode that states another source than its own, naming both: give that
+  module as assembly, which holds properties by name. Two sources are the
+  same when their digests are equal and their LLVM versions have the same
+  major and minor: bytecode from a writer built with another patch release
+  of the same LLVM minor and the same dialect files is read, and a stated
+  source that cannot be read as a version and a digest is refused. Assembly
+  states no source, and bytecode that states none is read as before. A writer outside
+  this repository states the source the same way: it runs
+  `cmake -DROOT=<checkout> -DLLVM_VERSION=<version> -DOUTPUT=<file> -P
+  cmake/write_dialect_source.cmake` on the checkout it is built from, with
+  the version of the LLVM it is built with (`LLVM_PACKAGE_VERSION`), which
+  writes the source as a C++ string, and puts
+  `cudaq-pulse-dialects=<source>` in the producer string of its
+  `mlir::BytecodeWriterConfig`, after its own name and a space.
 - **Broadcast drive lines.** A drive line whose one tone reaches several
   qudits at once, as one antenna or beam over several, is declared on the line:
   `DriveLine([0, 1, 2], broadcast=True)`. A kernel gets it with
@@ -491,6 +517,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Faster compiles of branches beside long lists of lines.** Tracing a
   measurement-conditioned `if` in a kernel that keeps many lines or tones
   in a list costs less; the programs compiled are unchanged.
+- **A kernel of many comprehensions and no `try` or `with` block is
+  decoded in linear time.** Reading a kernel's bytecode looked, for the
+  exception-table entry of each inlined comprehension, through every entry
+  of the kernel, so a kernel with a thousand comprehensions ran 16 million
+  bytecodes there the first time it was compiled, most of that compile's
+  Python work. A kernel without a `try` or `with` block no longer looks:
+  it has no handler to find. One with such a block is read as before. The
+  programs compiled are unchanged.
 - **A list of lines held under several names costs a branch once.** A
   measurement-conditioned `if` kept a record of a list of lines or tones for
   every local name that held it (a further variable, or a called kernel
@@ -684,6 +718,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `**kwargs` on to it. Calls that worked still work; a type checker now
   accepts a `Path` and rejects another keyword, such as `dpi=300`, which
   type-checked and then raised `TypeError` inside `plot_schedule`.
+- **Plotting without matplotlib names the extra.** `viz.plot_schedule`,
+  `viz.save_schedule` and `timeline()` raise an `ImportError` that says to
+  install `cudaq-pulse[viz]`, chained from the original, instead of a bare
+  `ModuleNotFoundError`.
+- **The exports list a segment without `dataclasses.asdict`.**
+  `export_to_emulator` and the controller exports, which carry the
+  program's segments, made each segment's entry with `dataclasses.asdict`,
+  which took about 30 calls a segment; an entry is now written directly,
+  in one call. The exports are unchanged.
 - **The emulator export of one controller builds the schedule once.** On a
   control system of several controllers, `export_to_emulator` built the
   program's schedule twice, once to check it against the controller's part
@@ -767,6 +810,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in a mode the exports do not take yet is still refused at `load` in a
   program of up to 10,000 events, where the list refused it, and a longer
   program loads as it did.
+- **A readout in a program with classical calls or a readout model weighs
+  each outcome once.** `pulse.simulate` took the weight of each state a readout projects
+  on, then took it again for the probability of each outcome and for the
+  outcome a sampled shot follows. It keeps the first. Results are
+  unchanged.
 - **RK4 on the GPU uploads its step factors once per interval.** With
   `backend="gpu"` and the default `integrator="rk4"`, each step adds states
   into one another eleven times, each time scaled by a factor that the
@@ -814,6 +862,134 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   calls outweigh what the repeats would save. The check's verdicts are
   the same, and so are its messages for times within what the check
   counts in.
+- The schedule passes no longer take the square of the number of drives on
+  waveforms computed from one another (`w = wf_scale(w, 0.5)` before each
+  drive, or sums and products of earlier waveforms): they keep the length
+  each such waveform has instead of following it back to its first operand
+  every time they ask. The schedules are the same. Building such a kernel
+  and `pulse-verify` still follow each waveform back.
+- Scheduling a program on a control system of which several controllers
+  declare `max_program_duration` walks the program once for all of them,
+  where it walked it once per controller with a limit. The lengths compared
+  and the errors are the same, and the first controller in the control
+  system's order whose limit the program exceeds is still the one named.
+- **`pulse.load` no longer takes answers, or a length that is not an
+  answer's, from a module's attributes.** `load` kept two attributes the
+  compiler uses for its own programs wherever a module wrote them.
+  `classical.answers` on a `classical.wait` is what a simulation binds to
+  a call on its own copy of a program: stated in a module, it made every
+  value computed from that answer a constant, so the export played an
+  amplitude the module chose where the program computes it from the answer
+  as it runs. `classical.variable` marks a wait whose length is an answer,
+  which the verifier therefore does not hold to the length it takes: on a
+  drive it let a 16-cycle waveform state one cycle and the next drive start
+  inside it. `load` now drops `classical.answers`, and keeps
+  `classical.variable` only on a `pulse.wait` whose length is computed from
+  an answer; anywhere else it is dropped like any attribute of another
+  compiler, and a drive, a readout or a wait of constant length is then
+  verified for the length it has. A wait that keeps the mark states its
+  lowest length (`pulse.min_cycles`) and reserves exactly that in
+  `duration_cycles`, as `compile` schedules it; another reservation raises
+  `CompilationError`. A module `compile` wrote loads as before.
+- **`pulse.load` refuses a function whose branches or loops switch a line.**
+  A module could give the lines of two qudits as one result of an `scf.if`,
+  carry one line into an `scf.for` and yield another in its place, or pick
+  a line, or the qudit a line is acquired from, with `arith.select`. What
+  reads a loaded program follows such a value to the line of the first arm,
+  or to the one the loop starts with, so the export gave every drive after
+  it to that one qudit while the function plays on the other in the other
+  arm or in the later trips. `load` now compares, at every `scf.if` and
+  `scf.for` that gives a line, a tone or a link, where the value starts on
+  each path (a line acquired from a qudit the function takes, a
+  `pulse.tone`, a `classical.get_link`), and raises `CompilationError` for
+  a branch whose arms give two as one result, for a loop that yields
+  another than it takes in, for a line, tone or link made by anything but
+  a Pulse or classical operation, `scf.if` or `scf.for`, and for a qudit
+  picked by another operation or passed through a branch or a loop. A
+  branch or a loop that passes one line on through both arms and every
+  trip loads as before, and so does every module `compile` writes: a
+  kernel cannot leave a name on two lines after an `if` on a measurement.
+- **A frame update in a measured branch of a rolled loop waits for its
+  readout.** A phase or frequency change in an arm of an `if` on a
+  measurement is made once the measurement is in. In a rolled loop that
+  carries the tone through the branch (the loop's iterations do not drive
+  the tone, or drive it only after the branch), the change was placed at
+  the start of the iteration instead: for
+  `for _ in range(3): if readout(r, square(200, 0.05)): shift_phase(d.tone, 0.25)`
+  the exported frame updates were at cycles 0, 200 and 400, each on the
+  condition of a readout that completes 200 cycles later, where the same
+  loop written out gives 200, 400 and 600. Such a change, one that no
+  drive or readout plays with on a tone whose free time is not one pattern
+  over the iterations, is now placed when the readouts its branches test
+  complete, and where two of them move differently from one iteration to
+  the next, once both have. Only the start of such a change moves: drives,
+  readouts and waits are scheduled as before, and unrolled programs and
+  programs without a frame change in a measured branch of a rolled loop
+  compile to the IR, schedule and exports they had. A change in a loop
+  that drives its tone before the branch, and a branch in a loop on a
+  measurement from before the loop, are placed as before.
+- **Compiling loops of classical calls inside loops no longer slows with
+  the trips of any of them.** Of the loops around a call, the classical
+  check took one from a single copy of its body and walked the others
+  iteration by iteration, so rounds around repeats cost the trips of one
+  of the two, and in 100 rounds around 100,000 repeats twice the repeats
+  once took four times as long. Every loop of 64 or more trips is now
+  taken from one copy of its body: a call is one run with a period and a
+  count for each loop around it, and how many requests a link holds at
+  once, and whether they go out in program order, are worked out from
+  those. 800 rounds of 16,000 repeats are the work of 100 rounds of
+  2,000. The check's verdicts are the same, and so are its messages for
+  times within what the check counts in. Still counted
+  with one loop taken from one copy and those inside it walked, as
+  before: a loop whose calls do not all move by the same period, a loop
+  whose iterations start closer together than the loops inside it take
+  to start, and a call held for a negative time, none of which a
+  schedule the compiler makes has. A loop of fewer
+  than 64 trips is written out, which is less work than taking it from
+  one copy. In a function with a branch, the order of calls is still
+  checked at the first two iterations and the last of each loop, one
+  inside the other.
+- **A module given to `pulse.load` exports the frame changes that nothing
+  takes.** A phase or frequency change that no later drive or readout on
+  its tone takes (one after the last pulse, in a loop whose last iteration
+  leaves it, before a branch that only one arm plays, on a tone nothing
+  plays) is a `"frame_update"` event of the controller export. For a
+  compiled kernel the compiler finds those changes; a loaded program took
+  them from marks in the module's text (`pulse.unconsumed`,
+  `pulse.carried` and the lists on loops and branches), which only the
+  compiler's own text carries. A module of another compiler therefore
+  exported no frame update at all, and its export left out the frame its
+  tone ends in. `load` now finds them from the function's operations, with
+  the code the compiler uses, so a loaded module exports the frame updates
+  of the compiled kernel it is the text of; with `Controller(
+  persistent_frames=True)` it gives `frame_state` and no frame update, as
+  a compile does.
+  Each change stays at the start the module gives it. The marks in a
+  module's text are no longer read: one on a change that a pulse takes
+  gave a frame update the program does not have.
+- **`pulse.load` keeps a phase folded into a drive.** The compiler folds a
+  constant `shift_phase` into the drive after it, as `frame_phase_offset` on
+  that drive, and the export and the simulator read it there. `load` kept
+  only an operation's own attributes and those named `pulse.`, so the
+  scheduled module of a compiled kernel lost every folded phase when it was
+  loaded: `shift_phase(d.tone, 0.3)` before a drive played at phase 0.3
+  compiled and at phase 0 loaded, in both controller formats, with no
+  error. `load` now keeps `frame_phase_offset` and `phase_offset` (the
+  phase of one drive alone, read the same way) on a `pulse.drive`, each as
+  a finite `f64`; under those names on another operation, or with another
+  type, they are dropped as before, like every other attribute of another
+  compiler.
+- **`pulse-verify` checks a schedule's times in loops nested to any depth.**
+  The check of each drive, readout and wait (not before time zero, not
+  before the measurements its branches wait for, not before the operation
+  before it on its line ends) walked every loop at its first two
+  iterations and its last, one inside the other: three to the power of
+  the loops' depth. Twelve nested loops took half a million walks of the
+  innermost body, and a module given to `pulse.load` may nest far deeper.
+  It now takes the operations times the depth, and reports what it
+  reported: the same operations, messages and times, each operation once
+  and in the same order.
+
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with
@@ -1134,6 +1310,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   does the work it did; a number of another type (an int, a numpy scalar)
   is made a plain float where it is bound. `bind()` refuses a numpy bool
   (`np.True_`) as it refuses a `bool`; it was taken as `1.0`.
+- `pulse.simulate` now names the value it rejected in its `dt_ns` error and
+  the qudit and its level count in the error for fewer than two levels, also
+  when a per-qudit `levels` mapping is used.
+
 - Binding the values of a call with a long `list[float]` parameter crashed
   the process (a segmentation fault) from about 65,500 values on, when the
   kernel was compiled with `fold_phases` or `fuse_pulses` (both are default
@@ -1205,6 +1385,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   its line (`t = a; drive(a, w); if m: lines[0] = t`) holds the line, as
   outside an `if`, instead of failing to compile; and a helper that binds a
   parameter to another value (`x = y`) no longer rebinds the caller's name.
+- On a control system of several controllers, an operation after a branch on
+  a readout no longer waits for the outcome to reach every controller, under
+  every schedule. A line the branch played on is there once the outcome
+  reaches the line's own controller (after the feedback latency alone when
+  that is the reader), a tone once it reaches every controller that plays a
+  pulse on it, and any other value once it reaches the controllers of the
+  pulses that use it (every controller, as before, where a call, a branch, a
+  loop bound or a block takes it). A measurement that a loop carries or an
+  `if` yields counts as read on the controller of the readouts it may be,
+  not on any controller, so a branch on it waits for the outcome to reach
+  only the controllers its arms play on. With 200 ns of feedback and 200 ns
+  of peer latency, the round after an active reset started at 1424 ns
+  instead of 1248 ns, as on one controller. The schedules and exported
+  timing of such programs move earlier by up to the peer latency and start
+  uncertainty after each such branch. A program that calls a kernel with its
+  own `schedule=` still waits for every controller, as before. Under `alap`
+  and `alap_rcp`, operations that no longer have to precede such a branch
+  may move later, as those schedules place them as late as the program
+  allows. Programs on one controller, or on controllers with no latency
+  between them, schedule as before.
 - The schedule passes and `Pass.SIMPLIFY_CONTROL_FLOW` no longer crash on
   two inputs. A schedule block that yields one of its own arguments, passing
   an input through, is inlined with that input as its result; the passes
@@ -1275,6 +1475,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   pulse that plays with it. The frame runs at its old frequency until then.
   Phase changes play as before; their frame updates' `start_cycles` move to
   the end of such a wait or readout.
+- The errors for a `ControlSystem`'s `max_concurrent_drives`,
+  `max_concurrent_readouts`, readout latency and
+  `line_switch_penalty_cycles`, and for a drive's
+  `amplitude_scale_rad_per_ns`, end with the value that was checked
+  (`ControlSystem.max_concurrent_drives must be positive, got 0`).
 - After a wait whose length a `float` argument sets, `classical_report()`
   and the `"calls"` of `export_to_controller()` (formats /1 and /2, and
   `unroll`) and of `export_to_emulator()` gave each call's times with the
@@ -1428,6 +1633,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   its object holds, and it compared each one it found with all it had
   found. It now keeps their identities in a set. The objects are gone
   through in the same order, and the program traced is the same.
+- **A NumPy number times a unit is a time.** `np.float64(4) * pulse.ns`,
+  which every value of an `np.linspace` sweep gives, was a bare
+  `np.float64(4.0)`: NumPy took the time as the float it subclasses, so a
+  swept `sigma` or DRAG `beta` was read as that many clock cycles, half the
+  width meant on a 2 GHz clock, with no error. NumPy numbers now follow the
+  same rules as Python's on either side of a time, and a NumPy array times
+  a unit is a `TypeError` that says to multiply its elements, rather than
+  an array that lost its unit.
 
 ## [0.1.0] - 2026-11-13
 

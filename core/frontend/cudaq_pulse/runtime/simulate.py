@@ -579,9 +579,11 @@ def _step(
     step: float
     if given is None:
         step = _default_step(lowered, target, levels)
-    elif not given > 0 or not math.isfinite(given):
+    elif not given > 0:
         # `not given > 0` also refuses a NaN, which `given <= 0` lets through.
-        raise InvalidValueError(f"dt_ns must be positive and finite, got {given}")
+        raise InvalidValueError(f"dt_ns must be positive, got {given}")
+    elif not math.isfinite(given):
+        raise InvalidValueError(f"dt_ns must be finite, got {given}")
     else:
         step = given
         # A step of fewer than 20 per period of what the simulation holds
