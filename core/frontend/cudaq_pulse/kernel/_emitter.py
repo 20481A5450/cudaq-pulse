@@ -88,6 +88,7 @@ from .packed_ir_builder import MAX_CUSTOM_SAMPLES
 # level would cost each process's import.
 if TYPE_CHECKING:
     from .._units import Time
+    from ._guard import _TraceReads
 
     _PULSE_FUNCTIONS: dict[Any, str]
     _PLAY_FUNCTIONS: dict[Any, str]
@@ -1825,8 +1826,6 @@ class PulseIREmitter:
     # The slots' types, for type checkers: annotations in the class body
     # would cost every process's first trace.
     if TYPE_CHECKING:
-        from ._guard import _TraceReads
-
         _can_roll: bool
         _dict_items: _TraceReads | None
         _slots: dict[int, tuple[list[Any], int, IRValue]]

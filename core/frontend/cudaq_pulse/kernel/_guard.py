@@ -640,7 +640,7 @@ def build_guard(
         if not indexed:
             escaped.add(id(value))
         elif type(value) in (list, tuple) and key not in slots:
-            # ponytail: walk a sequence once per read path; resolve specific
+            # Walk a sequence once per read path; resolve specific
             # items if guarding large helper tables becomes costly.
             for item in value:
                 if isinstance(item, types.FunctionType):
