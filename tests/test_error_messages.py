@@ -18,7 +18,6 @@ from tests._handles import Q
 NOT_CALLABLE = object()
 
 
-@pytest.mark.level3
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
 @pytest.mark.parametrize(
     ("call", "what"),
