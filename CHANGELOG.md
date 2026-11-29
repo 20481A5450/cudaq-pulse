@@ -13,6 +13,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`transmon_lattice` refuses a qudit count that is not an int.** `True`, `1.5` and `"3"` now raise `InvalidTypeError` (`qudit_count must be an int, got ...`) instead of silently building a one-qudit system or failing later with a confusing `TypeError`; ints and NumPy integers behave as before.
 - **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit

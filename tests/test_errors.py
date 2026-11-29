@@ -160,6 +160,12 @@ def test_library_errors_are_pulse_errors_of_their_kind():
         Calibration.load("missing")
     with pytest.raises(pulse.InvalidValueError, match="qudit_count must be >= 1"):
         transmon_lattice(0)
+    with pytest.raises(pulse.InvalidTypeError, match="qudit_count must be an int"):
+        transmon_lattice(True)
+    with pytest.raises(pulse.InvalidTypeError, match="qudit_count must be an int"):
+        transmon_lattice(1.5)
+    with pytest.raises(pulse.InvalidTypeError, match="qudit_count must be an int"):
+        transmon_lattice("3")
     with pytest.raises(pulse.UnsupportedError, match="not available yet"):
         emulation.device_call_text(None)
     with pytest.raises(pulse.CompilationError, match="inside a @cudaq_pulse.kernel"):
