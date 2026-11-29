@@ -24,7 +24,6 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from numbers import Integral
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -258,7 +257,7 @@ def simulate(
     levels: int | dict[int, int] | None = None,
     initial_state: npt.ArrayLike | None = None,
     shots_count: int | None = None,
-    seed: int | np.integer[Any] | None = None,
+    seed: int | None = None,
     backend: str = "cpu",
     t_end: float | Time | None = None,
     dt_ns: float | Time | None = None,
@@ -310,8 +309,7 @@ def simulate(
         Sample this many per-shot measurement records: a positive int.
         ``None`` (the default) samples none.
     seed:
-        A non-negative Python or NumPy integer for sampling the records.
-        ``None`` (the default) uses fresh randomness.
+        Seed for sampling the records.
     backend:
         ``"cpu"`` for the NumPy reference integrator (RK4), ``"gpu"`` for
         the cuDensityMat runtime.
@@ -400,42 +398,33 @@ def simulate(
     from ..compiler import ScheduledKernel
     from ..kernel._kernel import CompiledKernel, Kernel
 
+    if seed is not None:
+        is_integer = (isinstance(seed, int) and not isinstance(seed, bool)) or (
+            isinstance(seed, np.integer) and seed.dtype.kind in ("i", "u")
+        )
+        if not is_integer or seed < 0:
+            raise InvalidTypeError(f"seed must be a non-negative int, got {seed!r}")
+
     if isinstance(program, ScheduledKernel):
-        if args and not program.parameters:
+        if not args:
+            lowered = program
+        elif program.parameters:
+            lowered = program.bind(args)
+        else:
             raise InvalidTypeError(
                 "simulate() got arguments with the module of a call, which has its "
                 "arguments already; pass the kernel and its arguments, as in "
                 "simulate(kernel, q), or the module alone"
             )
-    elif not isinstance(program, (Kernel, CompiledKernel)):
+    elif isinstance(program, (Kernel, CompiledKernel)):
+        lowered = program.lower(*args)
+    else:
         raise InvalidTypeError(
             "simulate() expects a kernel and its arguments, as in simulate(kernel, q), "
             "a module and the values of its run-time parameters, as in "
             "simulate(lowered.generic, 0.5), or the module of one call; "
             f"got {type(program).__name__}"
         )
-
-    # Leave absent or invalid shot counts on their existing paths.
-    if isinstance(shots_count, Integral) and not isinstance(shots_count, bool) and shots_count > 0:
-        if isinstance(seed, (bool, float, str)) and not isinstance(seed, np.generic):
-            raise InvalidTypeError(f"seed must be a non-negative int, got {seed!r}")
-        # NumPy also classifies timedelta64 as an integer at runtime.
-        if (
-            isinstance(seed, (int, np.integer))
-            and not isinstance(seed, np.timedelta64)
-            and seed < 0
-        ):
-            try:
-                value = repr(seed)
-            except ValueError:
-                # Python limits decimal conversion of very large integers.
-                value = hex(seed)
-            raise InvalidValueError(f"seed must be a non-negative int, got {value}")
-
-    if isinstance(program, ScheduledKernel):
-        lowered = program.bind(args) if args else program
-    else:
-        lowered = program.lower(*args)
     if reset_time is not None:
         options: dict[str, Any] = {
             "levels": levels,
@@ -485,7 +474,7 @@ def _simulate_lowered(
     levels: int | dict[int, int] | None = None,
     initial_state: npt.ArrayLike | None = None,
     shots_count: int | None = None,
-    seed: int | np.integer[Any] | None = None,
+    seed: int | None = None,
     backend: str = "cpu",
     t_start: float = 0.0,
     t_end: float | Time | None = None,
@@ -932,7 +921,7 @@ def _simulate_compiled(
     levels: int | dict[int, int] | None,
     initial_state: npt.ArrayLike | None,
     shots_count: int | None,
-    seed: int | np.integer[Any] | None,
+    seed: int | None,
     backend: str,
     t_start: float,
     t_end: float | None,

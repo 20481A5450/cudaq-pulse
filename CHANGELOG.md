@@ -842,9 +842,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- When sampling shots, `pulse.simulate()` checks `seed` before compiling the
-  program. Negative integers raise `InvalidValueError`; Python floats,
-  strings, and booleans raise `InvalidTypeError`.
+- `pulse.simulate()` checks `seed` before lowering the program. A seed other
+  than `None` or a non-negative Python or NumPy integer raises
+  `InvalidTypeError`.
 - The schedule passes no longer take the square of the number of drives on
   waveforms computed from one another (`w = wf_scale(w, 0.5)` before each
   drive, or sums and products of earlier waveforms): they keep the length

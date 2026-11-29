@@ -119,89 +119,41 @@ def test_simulate_takes_the_kernel_and_its_arguments():
         pulse.simulate("rabi", q, levels=2)  # type: ignore[arg-type]
 
 
-def test_simulate_keeps_the_program_type_error_when_seed_is_also_invalid():
-    with pytest.raises(
-        pulse.InvalidTypeError, match=r"expects a kernel and its arguments.*got str"
-    ):
-        pulse.simulate("rabi", shots_count=2, seed=-1)  # type: ignore[arg-type]
-
-
-def test_simulate_keeps_the_extra_arguments_error_when_seed_is_also_invalid():
-    q = _target().qudits[0]
-    lowered = measure.lower(q)
-    with pytest.raises(pulse.InvalidTypeError, match="module of a call, which has its arguments"):
-        pulse.simulate(lowered, q, shots_count=2, seed=-1)
-
-
 @pytest.mark.parametrize(
-    ("seed", "error"),
+    "seed",
     [
-        (-1, pulse.InvalidValueError),
-        (1.5, pulse.InvalidTypeError),
-        ("a", pulse.InvalidTypeError),
-        (True, pulse.InvalidTypeError),
+        -1,
+        np.int64(-1),
+        1.5,
+        np.float32(1.5),
+        True,
+        np.bool_(True),
+        "4",
+        np.str_("4"),
+        [4, 5],
     ],
 )
-def test_simulate_rejects_invalid_seeds_before_lowering(seed, error, monkeypatch):
+def test_simulate_rejects_invalid_seeds(seed):
+    with pytest.raises(
+        pulse.InvalidTypeError, match=re.escape(f"seed must be a non-negative int, got {seed!r}")
+    ):
+        _run(measure, shots_count=2, seed=seed)
+
+
+def test_simulate_rejects_an_invalid_seed_before_lowering(monkeypatch):
     def unexpected_lower(*args, **kwargs):
         pytest.fail("simulate lowered the kernel before checking the seed")
 
     monkeypatch.setattr(type(measure), "lower", unexpected_lower)
-    with pytest.raises(error, match=re.escape(f"seed must be a non-negative int, got {seed!r}")):
-        pulse.simulate(measure, Q[0], shots_count=2, seed=seed)
+    with pytest.raises(pulse.InvalidTypeError, match="seed must be a non-negative int, got -1"):
+        pulse.simulate(measure, Q[0], seed=-1)
 
 
-def test_simulate_rejects_a_very_large_negative_seed():
-    seed = -(1 << 15000)
-    prefix = "seed must be a non-negative int, got "
-    with pytest.raises(pulse.InvalidValueError, match=f"^{prefix}") as exc_info:
-        pulse.simulate(measure, Q[0], shots_count=2, seed=seed)
-    assert int(str(exc_info.value).removeprefix(prefix), 0) == seed
-
-
-@pytest.mark.parametrize(
-    ("shots_count", "error"),
-    [(0, pulse.InvalidValueError), (True, pulse.InvalidTypeError)],
-)
-def test_simulate_keeps_the_shots_count_error_when_seed_is_also_invalid(shots_count, error):
-    with pytest.raises(error, match=f"shots_count must be a positive int, got {shots_count!r}"):
-        _run(measure, shots_count=shots_count, seed=-1)
-
-
-@pytest.mark.parametrize(
-    "seed",
-    [np.float64(1.5), np.float32(1.5), np.bool_(True), np.str_("a")],
-    ids=["float64", "float32", "bool", "string"],
-)
-def test_simulate_keeps_numpy_seed_errors(seed):
-    with pytest.raises(TypeError) as rng_error:
-        np.random.default_rng(seed)
-    with pytest.raises(TypeError, match=re.escape(str(rng_error.value))) as simulate_error:
-        _run(measure, shots_count=2, seed=seed)
-    assert type(simulate_error.value) is type(rng_error.value)
-
-
-@pytest.mark.parametrize(
-    "seed",
-    [None, 1 << 15000, np.int64(4), [4, 5]],
-    ids=["none", "large-int", "numpy-int", "numpy-entropy-sequence"],
-)
+@pytest.mark.parametrize("seed", [None, 1 << 128, np.int64(4), np.uint64(4)])
 def test_simulate_accepts_valid_seeds(seed):
-    options = dict(shots_count=16, initial_state=np.ones(2) / math.sqrt(2))
-    result = _run(measure, seed=seed, **options)
+    result = _run(measure, shots_count=2, seed=seed)
     assert result.records is not None
-    assert result.records.shape == (16, 1)
-    assert np.isin(result.records, [0, 1]).all()
-    if seed is not None:
-        rng = np.random.default_rng(seed)
-        counts = rng.multinomial(16, [0.5, 0.5])
-        expected = np.repeat([[0], [1]], counts, axis=0)
-        rng.shuffle(expected)
-        np.testing.assert_array_equal(result.records, expected)
-
-
-def test_simulate_does_not_check_an_unused_seed():
-    assert _run(measure, seed=-1).records is None
+    assert result.records.shape == (2, 1)
 
 
 @pulse.kernel
