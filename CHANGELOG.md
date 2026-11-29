@@ -917,6 +917,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   branch or a loop that passes one line on through both arms and every
   trip loads as before, and so does every module `compile` writes: a
   kernel cannot leave a name on two lines after an `if` on a measurement.
+- **`pulse.simulate` refuses a NaN or infinite `t_end` or `dt_ns`.** A
+  NaN passed the existing checks: `t_end=float("nan")` ran and returned
+  populations at time NaN, and `dt_ns=float("nan")` failed with a bare
+  `ValueError` from inside the integrator. An infinite `t_end` failed with
+  an `OverflowError`, and an infinite `dt_ns` warned about the step and then
+  reported that the integrator diverged. Each now raises
+  `InvalidValueError` that names the value.
 - **A frame update in a measured branch of a rolled loop waits for its
   readout.** A phase or frequency change in an arm of an `if` on a
   measurement is made once the measurement is in. In a rolled loop that
