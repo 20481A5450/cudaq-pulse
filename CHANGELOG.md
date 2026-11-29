@@ -982,6 +982,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Each change stays at the start the module gives it. The marks in a
   module's text are no longer read: one on a change that a pulse takes
   gave a frame update the program does not have.
+- `divmod()` of two times now agrees with `//` and `%`: it gives the same
+  quotient and remainder, with a time (not a bare float) as the remainder.
 - **`pulse.load` keeps a phase folded into a drive.** The compiler folds a
   constant `shift_phase` into the drive after it, as `frame_phase_offset` on
   that drive, and the export and the simulator read it there. `load` kept
