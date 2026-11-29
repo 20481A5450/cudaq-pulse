@@ -14,6 +14,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 ### Added
 
 - **`transmon_lattice` refuses a qudit count that is not an int.** `True`, `1.5` and `"3"` now raise `InvalidTypeError` (`qudit_count must be an int, got ...`) instead of silently building a one-qudit system or failing later with a confusing `TypeError`; ints and NumPy integers behave as before.
+- **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
   14 shifts qudit 4 by `chi_hz` per photon in qudit 14's resonator (level j
@@ -843,6 +844,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A NaN in a controller limit is refused.**
+  `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
+  false, and so was a system file with `"max_pulses": NaN`, which Python's
+  `json` reads, or a controller description with `max_pulses = nan`. No
+  check of a program against the limit could fail after that, so a program
+  the limit should refuse compiled and exported as if the controller had no
+  such limit. The same held for `waveform_memory_samples`,
+  `max_frequencies_per_line`, `instruction_cycles`, `min_idle_cycles` and
+  `detector_recovery_cycles`; on a controller that lists no lines, a NaN in
+  one of these five ended the compile in a `TypeError` from the native
+  module instead. Each of the six must now be a whole number, as
+  `feedback_latency_cycles` must: a whole value of another type (`4096.0`,
+  numpy's `int64(4096)`) is still accepted and is stored as that `int`,
+  while a NaN, an infinity, a fraction such as `2.5` and a bool, which were
+  accepted, are refused. A string in one of them is an error that names the
+  field, where it was a `TypeError` about `<`.
 - The schedule passes no longer take the square of the number of drives on
   waveforms computed from one another (`w = wf_scale(w, 0.5)` before each
   drive, or sums and products of earlier waveforms): they keep the length
