@@ -865,6 +865,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   each such waveform has instead of following it back to its first operand
   every time they ask. The schedules are the same. Building such a kernel
   and `pulse-verify` still follow each waveform back.
+- **A static argument changed in place now compiles the kernel again.** A
+  kernel was cached for a NumPy array, a dataclass or another object passed
+  to a static parameter by the object itself, so after `amps[:] = new` or
+  `p.amplitude = 0.5` the next call ran the program traced for the old
+  contents, with no error. The cache now keeps a copy of such an argument's
+  contents, or of the attributes the kernel reads off it, and compares it on
+  every call, as it does for the globals a kernel reads.
+- **A NumPy array holding NaN no longer compiles its kernel on every call.**
+  NaN is not equal to itself, so the cache saw a global array holding one as
+  changed on every call. Arrays with NaN in the same places now count as
+  unchanged.
 - Scheduling a program on a control system of which several controllers
   declare `max_program_duration` walks the program once for all of them,
   where it walked it once per controller with a limit. The lengths compared
