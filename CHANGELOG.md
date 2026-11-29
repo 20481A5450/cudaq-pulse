@@ -1020,6 +1020,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   end, in very many different periods of the loop is still counted call
   by call.)
 
+- **`backends.register` and `backends.get` validate their argument types.**
+  `backends.register(name, factory)` raises `InvalidTypeError` when
+  `factory` is not callable or `name` is not a `str`, registering nothing
+  in either case, and `backends.get(name)` raises `InvalidTypeError` when
+  `name` is not a `str` instead of `BackendNotFoundError`. A string name
+  that is not installed still raises `BackendNotFoundError`.
 - **`simulate` finds its default end without listing a long loop's events.**
   Without `t_end`, a simulation runs to the latest end of the program's
   events, and built one `ScheduledEvent` per event of every iteration of
