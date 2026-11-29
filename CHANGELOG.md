@@ -1068,6 +1068,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   compiled again on every call; such containers are now compared item by
   item.
 
+- **A changed attribute of a global object compiles the kernel again,
+  however the kernel reads it.** The cache checked an attribute of a global
+  or closure object only where the kernel wrote it as a chain (`cfg.amp`).
+  Read through another name (`c = cfg; c.amp`), in a helper the object was
+  passed to, or in a method, a change was missed, and the next call ran the
+  program traced with the old value, with no error. The cache now compares
+  every attribute the trace reads off such an object, and all the attributes
+  of one whose method runs as plain Python.
 - **A value computed through very many operations no longer ends the
   process.** Several walks over what a value is computed from, or over what
   it reaches, called themselves once per operation: a run-time selected
