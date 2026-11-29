@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pickle
 import re
+from decimal import Decimal
 from fractions import Fraction
 
 import cudaq_pulse as pulse
@@ -62,6 +63,21 @@ def test_arithmetic_keeps_the_unit_where_it_means_a_time():
     assert float(t) == 20.0 and float(2 * us) == 2000.0
 
 
+def test_divmod_of_two_times_agrees_with_floor_division_and_modulo():
+    for a, b in ((7 * ns, 2 * ns), (7.5 * ns, 2 * ns), (2 * ns, 7.5 * ns)):
+        quotient, remainder = divmod(a, b)
+        assert (quotient, remainder) == (a // b, a % b)
+        assert quotient.__class__ is (a // b).__class__
+        assert remainder.__class__ is (a % b).__class__
+
+
+def test_divmod_raises_where_floor_division_and_modulo_do():
+    with pytest.raises(TypeError, match="divide a time by a time"):
+        divmod(7 * ns, 2)
+    with pytest.raises(TypeError, match="number over a time"):
+        divmod(2.0, 7 * ns)
+
+
 @pytest.mark.parametrize(
     ("expression", "message"),
     [
@@ -99,6 +115,20 @@ def test_a_time_compared_with_a_bare_number_is_an_error(compare, number):
         _ = 20 * ns == Fraction(20)
 
 
+@pytest.mark.parametrize("number", [np.float64(4), np.int64(4), np.float32(4)])
+def test_a_numpy_number_on_the_left_follows_the_same_rules(number):
+    assert number * ns == 4 * ns
+    assert isinstance(number * ns, type(4 * ns))
+    with pytest.raises(TypeError, match="mixes a time with"):
+        _ = number + 20 * ns
+    with pytest.raises(TypeError, match="compares a time with a bare number"):
+        _ = number == 4 * ns
+    with pytest.raises(TypeError, match="multiply its elements"):
+        _ = np.array([number]) * ns
+    with pytest.raises(TypeError, match="multiply its elements"):
+        _ = ns * np.array([number])
+
+
 def test_a_time_never_hashes_like_a_number():
     times = [20 * ns, 0 * ns, -3 * us, 0.1 * us, 1 / 3 * ns]
     for t in times:
@@ -127,6 +157,28 @@ def test_a_time_never_hashes_like_a_number():
 def test_a_time_that_is_not_a_finite_float_is_an_error(expression, message):
     with pytest.raises(pulse.InvalidValueError, match=message):
         expression()
+
+
+@pytest.mark.parametrize(
+    ("nanoseconds", "exact"),
+    [
+        (3, 3),
+        (2.5, Fraction(5, 2)),
+        (Fraction(1, 3), Fraction(1, 3)),
+        (Decimal("0.1"), Fraction(1, 10)),
+        (np.float64(4), 4),
+        (np.int64(4), 4),
+        (20 * ns, 20),
+    ],
+)
+def test_time_takes_a_number_of_nanoseconds(nanoseconds, exact):
+    assert pulse.Time(nanoseconds).exact_ns == exact
+
+
+@pytest.mark.parametrize("nanoseconds", ["3", True, False, np.bool_(True), None, 1j])
+def test_time_refuses_what_is_not_a_real_number(nanoseconds):
+    with pytest.raises(pulse.InvalidTypeError, match="takes a number of nanoseconds"):
+        pulse.Time(nanoseconds)
 
 
 _LONGEST = "a duration is at most 2**53 cycles"
@@ -571,6 +623,10 @@ def test_simulate_takes_its_end_and_step_as_times():
     [
         ({"t_end": -1 * ns}, "must not precede"),
         ({"dt_ns": 0 * ns}, "dt_ns must be positive"),
+        ({"dt_ns": float("nan")}, "dt_ns must be positive, got nan"),
+        ({"dt_ns": float("inf")}, "dt_ns must be finite, got inf"),
+        ({"t_end": float("nan")}, "t_end must be a finite time"),
+        ({"t_end": float("inf")}, "t_end must be a finite time"),
     ],
 )
 def test_simulate_checks_a_time_as_its_number_of_ns(time, message):

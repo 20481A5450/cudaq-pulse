@@ -433,7 +433,7 @@ class PackedIRBuilder:
         self._n_readouts = 0
         # Set by the emitter when the trace evaluated an impure host call.
         self.impure = False
-        # Dict item reads and indirect helpers, plus the dicts used whole.
+        # Item and attribute reads and indirect helpers, plus the dicts used whole.
         self.dict_items: dict[Any, Any] = {}
         self.dict_whole: set[int] = set()
         # The compilation's loop-unroll threshold; None for the default.

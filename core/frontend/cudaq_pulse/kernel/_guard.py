@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import builtins
 import copy
+import keyword
 import types
 import weakref
 from itertools import compress
@@ -31,12 +32,12 @@ from . import _bytecode_normalize as bc
 
 if TYPE_CHECKING:
     import threading
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Iterable, Mapping
     from typing import Any
 
     _Read = tuple[str, str, tuple[str, ...], bool]
     _TraceReads = dict[
-        tuple[int, Any] | types.FunctionType, tuple[dict[Any, Any], Any, Any] | types.FunctionType
+        tuple[int, Any] | types.FunctionType, tuple[Any, Any, Any] | types.FunctionType
     ]
     # Bound by _load (below).
     _generated: Callable[[tuple[tuple[Any, ...], ...]], Callable[[], bool]]
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
 
 _IMMUTABLE = (int, float, complex, str, bytes, bool, types.NoneType, range)
 _SNAPSHOT = (list, dict, set, bytearray)
+_SNAPSHOT_OR_TUPLE = (*_SNAPSHOT, tuple)
 _MAX_HELPER_DEPTH = 8
 
 
@@ -63,7 +65,9 @@ def _immutable(value: Any) -> bool:
 
 # A copy to compare a mutable container's contents against, or None.
 def _snapshot(value: Any) -> Any | None:
-    if isinstance(value, _SNAPSHOT):
+    if isinstance(value, _SNAPSHOT_OR_TUPLE):
+        if isinstance(value, tuple):
+            return _tuple_snapshot(value)
         try:
             return copy.deepcopy(value)
         except Exception:
@@ -71,6 +75,31 @@ def _snapshot(value: Any) -> Any | None:
     if type(value).__module__ == "numpy" and type(value).__name__ == "ndarray":
         return value.copy()
     return None
+
+
+# A copy of the tuple *value* to compare its contents against, or None. It is
+# copied only when it holds a mutable container, and its copy kept only if it
+# compares equal, which one of objects without ``__eq__`` does not.
+def _tuple_snapshot(value: tuple[Any, ...]) -> Any | None:
+    if not _holds_snapshot(value):
+        return None
+    try:
+        snap = copy.deepcopy(value)
+    except Exception:
+        return None
+    return snap if _same_contents(value, snap) else None
+
+
+# Whether the tuple *value* holds, at any depth, one of _SNAPSHOT or an array.
+def _holds_snapshot(value: tuple[Any, ...]) -> bool:
+    for item in value:
+        if isinstance(item, _SNAPSHOT) or (
+            type(item).__module__ == "numpy" and type(item).__name__ == "ndarray"
+        ):
+            return True
+        if isinstance(item, tuple) and _holds_snapshot(item):
+            return True
+    return False
 
 
 # A copy of a dict item to compare its contents against, or None when
@@ -90,15 +119,32 @@ def _same_contents(value: Any, snapshot: Any) -> bool:
     if type(value) is not type(snapshot):
         return False
     if type(value).__name__ == "ndarray":
-        return bool(
-            value.shape == snapshot.shape
-            and value.dtype == snapshot.dtype
-            and (value == snapshot).all()
-        )
+        if value.shape != snapshot.shape or value.dtype != snapshot.dtype:
+            return False
+        if (value == snapshot).all():
+            return True
+        # NaN is not equal to itself: NaN in the same places is the same.
+        if value.dtype.kind not in "fc":
+            return False
+        import numpy
+
+        return bool(numpy.array_equal(value, snapshot, equal_nan=True))
     try:
         return bool(value == snapshot)
     except Exception:
-        return False
+        return _same_items(value, snapshot)
+
+
+# Whether the containers *value* and *snapshot*, which ``==`` cannot compare
+# (a list of arrays), hold the same contents, compared item by item.
+def _same_items(value: Any, snapshot: Any) -> bool:
+    if isinstance(value, (list, tuple)):
+        return len(value) == len(snapshot) and all(map(_same_contents, value, snapshot))
+    if isinstance(value, dict):
+        return value.keys() == snapshot.keys() and all(
+            _same_contents(item, snapshot[key]) for key, item in value.items()
+        )
+    return False
 
 
 # What finding reads and generating checks use is made when the first guard
@@ -345,6 +391,219 @@ class Guard:
         self.registers = registers
 
 
+# Append to *lines* a line for each attribute the trace read off an object
+# that the guard compares only by identity (``c = cfg; c.amp``, or a
+# helper's or method's read off its parameter or ``self``), and that the
+# kernel does not read as a chain (``cfg.amp``). *items* holds the reads by
+# the object's id; an attribute read off an attribute is followed in turn,
+# in a register from *registers* on.
+def _attribute_lines(
+    lines: list[list[Any]],
+    items: Mapping[int, list[tuple[Any, Any]]],
+    parents: set[int],
+    escaped: set[int],
+    registers: int,
+) -> None:
+    chained = {(line[2], line[3]) for line in lines if line[0] is not None and line[1] == _ATTR}
+    done: set[int] = set()
+    for line in lines:
+        register = line[0]
+        if register is None:
+            continue
+        value = line[4]
+        read = items.get(id(value))
+        if (
+            read is None
+            or register < 0
+            or id(value) in done
+            or value.__class__ in _SNAPSHOT
+            or type(value).__name__ == "ndarray"
+            or _immutable(value)
+        ):
+            continue
+        done.add(id(value))
+        parents.add(register)
+        for name, _ in read:
+            if (register, name) in chained:
+                continue
+            try:
+                attribute = getattr(value, name)
+            except Exception:
+                continue
+            child = -1
+            if id(attribute) in items:
+                child = registers
+                registers += 1
+            # Not known to be only subscripted: a dict is compared whole.
+            escaped.add(id(attribute))
+            lines.append([child, _ATTR, register, name, attribute, False])
+
+
+def _attributes(value: Any) -> list[str]:
+    """The attributes to compare of an object a kernel was passed and is
+    cached for by identity: a dataclass's fields, else what its ``__dict__``
+    holds and its ``__slots__`` declare; none for a class, module or
+    function, or cudaq_pulse's own."""
+    cls = type(value)
+    code = (type, types.ModuleType, types.FunctionType, types.MethodType, types.BuiltinFunctionType)
+    if isinstance(value, code) or cls.__module__.partition(".")[0] == "cudaq_pulse":
+        return []
+    fields = getattr(cls, "__dataclass_fields__", None)
+    if fields is None:
+        held = getattr(value, "__dict__", None)
+        fields = [*(held if isinstance(held, dict) else ()), *_slots(cls)]
+    return [name for name in fields if name.isidentifier() and not keyword.iskeyword(name)]
+
+
+def _slots(cls: type) -> list[str]:
+    """The attributes the ``__slots__`` of *cls* and its bases declare, each
+    by the name it is stored under (``__x`` of a class ``C`` as ``_C__x``)."""
+    names: dict[str, None] = {}
+    for base in cls.__mro__:
+        slots = base.__dict__.get("__slots__", ())
+        owner = base.__name__.lstrip("_")
+        for name in [slots] if isinstance(slots, str) else slots:
+            if name in ("__dict__", "__weakref__"):
+                continue
+            if owner and name.startswith("__") and not name.endswith("__"):
+                name = f"_{owner}{name}"
+            names[name] = None
+    return list(names)
+
+
+def _argument_reads(code: types.CodeType, name: str) -> list[tuple[str, ...]] | None:
+    """The attribute chains *code* reads off its parameter *name*
+    (``p.amplitude``), or None when it uses the parameter otherwise: passes
+    it on, stores it or keeps it in a closure."""
+    if name in code.co_cellvars:
+        return None
+    try:
+        instrs = bc.decode(code).instrs
+    except Exception:
+        return None
+    other = (
+        bc.STORE_FAST,
+        bc.STORE_FAST_MAYBE,
+        bc.DELETE_FAST,
+        bc.LOAD_FAST_AND_CLEAR,
+        bc.LOAD_DEREF,
+        bc.STORE_DEREF,
+    )
+    chains: list[tuple[str, ...]] = []
+    for start, (op, arg) in enumerate(instrs):
+        if op == bc.LOAD_FAST and arg == name:
+            end = start + 1
+            while end < len(instrs) and instrs[end][0] == bc.LOAD_ATTR:
+                end += 1
+            if end == start + 1:
+                return None
+            chains.append(tuple(attr for _, attr in instrs[start + 1 : end]))
+        elif op in other and arg == name:
+            return None
+    return chains
+
+
+# Whether a read of *chain* off *value* meets a method, which may read any
+# attribute of its object.
+def _meets_method(value: Any, chain: tuple[str, ...]) -> bool:
+    for attr in chain:
+        try:
+            value = getattr(value, attr)
+        except Exception:
+            return False
+        if isinstance(value, (types.MethodType, types.BuiltinMethodType)):
+            return True
+    return False
+
+
+def pin_arguments(
+    guard: Guard, fn: types.FunctionType, pinned: Iterable[tuple[str | None, Any]]
+) -> Guard:
+    """*guard*, extended to compare the static arguments *pinned* that the
+    cache keys by the object itself, so a change in place is seen:
+    ``(parameter, value)``, or ``(None, value)`` for a value in a tuple, list
+    or dict argument. An array or a container is compared by a copy of its
+    contents, as a global is; an object by the attribute chains *fn* reads
+    off its parameter (``p.amplitude``), or by all its attributes
+    (``_attributes``) when *fn* uses it otherwise or calls a method of it.
+    """
+    if guard.impure:
+        return guard
+    plan = list(guard.plan)
+    registers = guard.registers
+    seen: set[int] = set()
+
+    def whole(value: Any, source: int, a: Any, b: Any, depth: int) -> None:
+        nonlocal registers
+        if _immutable(value):
+            plan.append((source, a, b, -1, _EQUAL_VALUE, value, None))
+            return
+        if isinstance(value, (types.MethodType, types.BuiltinMethodType)):
+            plan.append((source, a, b, -1, _EQUAL_METHOD, value, None))
+            return
+        snap = _snapshot(value)
+        names = (
+            []
+            if snap is not None or id(value) in seen or depth > _MAX_HELPER_DEPTH
+            else _attributes(value)
+        )
+        if snap is None and not names and source == _GLOBAL:
+            return  # Only its identity, which the cache key holds.
+        register = -1
+        if names:
+            seen.add(id(value))
+            register = registers
+            registers += 1
+        plan.append((source, a, b, register, _SAME_OBJECT, value, snap))
+        for name in names:
+            try:
+                attribute = getattr(value, name)
+            except Exception:
+                continue
+            whole(attribute, _ATTR, register, name, depth + 1)
+
+    for name, value in pinned:
+        reads = None
+        if name is not None and _attributes(value):
+            reads = _argument_reads(fn.__code__, name)
+        if reads is None or any(_meets_method(value, chain) for chain in reads):
+            whole(value, _GLOBAL, (value,), 0, 0)
+            continue
+        # The registers of the argument and of each attribute read off it
+        # that a longer chain reads on from.
+        parents: dict[tuple[str, ...], int] = {(): registers}
+        plan.append((_GLOBAL, (value,), 0, registers, _SAME_OBJECT, value, None))
+        registers += 1
+        for chain in dict.fromkeys(reads):
+            parent = value
+            for n, attr in enumerate(chain, start=1):
+                try:
+                    child = getattr(parent, attr)
+                except Exception:
+                    break
+                if n == len(chain):
+                    whole(child, _ATTR, parents[chain[: n - 1]], attr, 1)
+                elif chain[:n] not in parents:
+                    parents[chain[:n]] = registers
+                    registers += 1
+                    step = (_ATTR, parents[chain[: n - 1]], attr, parents[chain[:n]])
+                    plan.append((*step, _SAME_OBJECT, child, _snapshot(child)))
+                parent = child
+    pinned_guard = Guard(_always_false, guard.reads, False, tuple(plan), registers)
+    steps = pinned_guard.plan
+    ref = weakref.ref(pinned_guard)
+
+    def upgrade() -> Callable[[], bool]:
+        check = _generated(steps)
+        held = ref()
+        if held is not None:
+            held.check = check
+        return check
+
+    pinned_guard.check = _closures(steps, registers, upgrade)
+    return pinned_guard
+
+
 def build_guard(
     fn: types.FunctionType,
     *,
@@ -356,10 +615,10 @@ def build_guard(
 
     *impure* marks a trace that evaluated a host call whose result may change
     between calls (``random.random()``); its guard never holds. *dict_items*
-    records dict item reads as ``(id(dict), key) -> (dict, key, value)`` and
-    indirect helpers as ``function -> function``. *dict_whole* is the set of
-    ids of dicts the trace iterated or tested with ``in``; without
-    *dict_items* every dict is compared whole.
+    records item and attribute reads as ``(id(obj), key) -> (obj, key, value)``
+    and indirect helpers as ``function -> function``. *dict_whole* holds the
+    ids of dicts iterated or tested with ``in``; without *dict_items* every
+    dict is compared whole.
     """
     if impure:
         return Guard(_always_false, 0, True, (), 0)
@@ -462,8 +721,9 @@ def build_guard(
             else:
                 container, index, value = record
                 items.setdefault(id(container), []).append((index, value))
-                if isinstance(value, types.FunctionType):
+                if isinstance(value, types.FunctionType) and type(container) is dict:
                     walk_indirect(value)
+        _attribute_lines(lines, items, parents, escaped, len(slots))
     plan: list[tuple[Any, ...]] = []
     # The globals of the step that tests unbound names, while it is the last.
     unbound_in: dict[str, Any] | None = None

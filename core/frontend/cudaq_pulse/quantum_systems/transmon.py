@@ -10,10 +10,11 @@ values the paper publishes (``_transmon_surface17``, with a citation for each).
 from __future__ import annotations
 
 import math
+import numbers
 import threading
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError
 from . import _transmon_surface17 as _k
 from .base import (
     _DRIVE_GATES,
@@ -349,6 +350,8 @@ def _described_lattice(
     t2_star_us: float = 15.0,
     topology: str = "linear",
 ) -> _Description:
+    if isinstance(qudit_count, bool) or not isinstance(qudit_count, numbers.Integral):
+        raise InvalidTypeError(f"qudit_count must be an int, got {qudit_count!r}")
     if qudit_count < 1:
         raise InvalidValueError(f"qudit_count must be >= 1, got {qudit_count}")
 
