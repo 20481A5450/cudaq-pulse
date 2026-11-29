@@ -1085,6 +1085,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   fault. The walks of select lowering, of the schedule passes, of
   `pulse-verify` and of the calls' timing now keep what is still to follow
   on a stack of their own, in the order they visited it before.
+- `pulse.simulate()` checks `seed` before lowering the program. A seed other
+  than `None` or a non-negative Python or NumPy integer raises
+  `InvalidTypeError`.
 - **The classical check reports a call whose times run past what it
   counts in, and no longer writes a long loop of calls out one entry per
   iteration in two cases.** The check counts and orders the calls of a

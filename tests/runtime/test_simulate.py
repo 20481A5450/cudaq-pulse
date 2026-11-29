@@ -9,6 +9,7 @@ cuDensityMat backend agrees with it.
 from __future__ import annotations
 
 import math
+import re
 import warnings
 
 import cudaq_pulse as pulse
@@ -147,6 +148,43 @@ def test_simulate_preserves_a_normalized_initial_state(initial_state):
     result = _run(_rabi(0.0), levels=2, initial_state=initial_state)
     expected = np.outer(np.array([1.0, 1j]) / math.sqrt(2.0), np.array([1.0, -1j]) / math.sqrt(2.0))
     np.testing.assert_allclose(result.density_matrix, expected, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [
+        -1,
+        np.int64(-1),
+        1.5,
+        np.float32(1.5),
+        True,
+        np.bool_(True),
+        "4",
+        np.str_("4"),
+        [4, 5],
+    ],
+)
+def test_simulate_rejects_invalid_seeds(seed):
+    with pytest.raises(
+        pulse.InvalidTypeError, match=re.escape(f"seed must be a non-negative int, got {seed!r}")
+    ):
+        _run(measure, shots_count=2, seed=seed)
+
+
+def test_simulate_rejects_an_invalid_seed_before_lowering(monkeypatch):
+    def unexpected_lower(*args, **kwargs):
+        pytest.fail("simulate lowered the kernel before checking the seed")
+
+    monkeypatch.setattr(type(measure), "lower", unexpected_lower)
+    with pytest.raises(pulse.InvalidTypeError, match="seed must be a non-negative int, got -1"):
+        pulse.simulate(measure, Q[0], seed=-1)
+
+
+@pytest.mark.parametrize("seed", [None, 1 << 128, np.int64(4), np.uint64(4)])
+def test_simulate_accepts_valid_seeds(seed):
+    result = _run(measure, shots_count=2, seed=seed)
+    assert result.records is not None
+    assert result.records.shape == (2, 1)
 
 
 @pulse.kernel
