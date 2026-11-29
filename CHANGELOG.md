@@ -13,6 +13,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
   14 shifts qudit 4 by `chi_hz` per photon in qudit 14's resonator (level j
@@ -718,6 +719,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `**kwargs` on to it. Calls that worked still work; a type checker now
   accepts a `Path` and rejects another keyword, such as `dpi=300`, which
   type-checked and then raised `TypeError` inside `plot_schedule`.
+- **Plotting without matplotlib names the extra.** `viz.plot_schedule`,
+  `viz.save_schedule` and `timeline()` raise an `ImportError` that says to
+  install `cudaq-pulse[viz]`, chained from the original, instead of a bare
+  `ModuleNotFoundError`.
 - **The exports list a segment without `dataclasses.asdict`.**
   `export_to_emulator` and the controller exports, which carry the
   program's segments, made each segment's entry with `dataclasses.asdict`,
@@ -838,6 +843,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A NaN in a controller limit is refused.**
+  `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
+  false, and so was a system file with `"max_pulses": NaN`, which Python's
+  `json` reads, or a controller description with `max_pulses = nan`. No
+  check of a program against the limit could fail after that, so a program
+  the limit should refuse compiled and exported as if the controller had no
+  such limit. The same held for `waveform_memory_samples`,
+  `max_frequencies_per_line`, `instruction_cycles`, `min_idle_cycles` and
+  `detector_recovery_cycles`; on a controller that lists no lines, a NaN in
+  one of these five ended the compile in a `TypeError` from the native
+  module instead. Each of the six must now be a whole number, as
+  `feedback_latency_cycles` must: a whole value of another type (`4096.0`,
+  numpy's `int64(4096)`) is still accepted and is stored as that `int`,
+  while a NaN, an infinity, a fraction such as `2.5` and a bool, which were
+  accepted, are refused. A string in one of them is an error that names the
+  field, where it was a `TypeError` about `<`.
+- The schedule passes no longer take the square of the number of drives on
+  waveforms computed from one another (`w = wf_scale(w, 0.5)` before each
+  drive, or sums and products of earlier waveforms): they keep the length
+  each such waveform has instead of following it back to its first operand
+  every time they ask. The schedules are the same. Building such a kernel
+  and `pulse-verify` still follow each waveform back.
 - **A static argument changed in place now compiles the kernel again.** A
   kernel was cached for a NumPy array, a dataclass or another object passed
   to a static parameter by the object itself, so after `amps[:] = new` or
@@ -849,12 +876,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   NaN is not equal to itself, so the cache saw a global array holding one as
   changed on every call. Arrays with NaN in the same places now count as
   unchanged.
-- The schedule passes no longer take the square of the number of drives on
-  waveforms computed from one another (`w = wf_scale(w, 0.5)` before each
-  drive, or sums and products of earlier waveforms): they keep the length
-  each such waveform has instead of following it back to its first operand
-  every time they ask. The schedules are the same. Building such a kernel
-  and `pulse-verify` still follow each waveform back.
 - Scheduling a program on a control system of which several controllers
   declare `max_program_duration` walks the program once for all of them,
   where it walked it once per controller with a limit. The lengths compared
@@ -1016,6 +1037,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   segments are unchanged, as are the segment of every event and call,
   which are found as before: an export that lists each event's segment
   still visits every iteration.
+
+- **A change inside a global tuple compiles the kernel again, and a global
+  list of arrays no longer compiles it on every call.** The cache compared a
+  global tuple or NamedTuple by identity alone, so changing a list, dict or
+  array it holds in place (`PAIR[0][0] = 0.2`) left the old program in use,
+  with no error. It now compares a copy of such a tuple's contents, as it does
+  for a list. A list or dict that holds NumPy arrays was compared with `==`,
+  which raises for arrays, so it never compared equal and the kernel
+  compiled again on every call; such containers are now compared item by
+  item.
 
 - **A value computed through very many operations no longer ends the
   process.** Several walks over what a value is computed from, or over what
@@ -1614,12 +1645,32 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the decoder looked for the instruction after it from the function's first
   instruction. It now reads that instruction directly. What is decoded is
   the same.
+- **A rolled `range()` loop no longer plays its first iteration's value on
+  every iteration when its body changes Python state through a call.** A
+  loop kept as an `scf.for` is traced once, and only the names, lists and
+  dicts it reaches were checked for changes. A body that advanced an
+  iterator made before the loop (`next(it)`), called a method that changes
+  its object, drew from `random` or changed a NumPy array in place played
+  its first value every time, with no error, and one that then failed to
+  roll for another reason was unrolled from the second value on. Such a
+  body is now unrolled from the state before the loop. A call in the body
+  to anything but a builtin, `math`, `cmath`, NumPy outside `numpy.random`
+  or cudaq-pulse itself, such as a helper that runs as plain Python, now
+  unrolls the loop too, since it may change state the next iteration reads.
 - **A call of a method whose object reaches many others no longer takes
   time that grows with the square of their number to trace.** To tell
   whether a method is a pulse helper, the tracer goes through the objects
   its object holds, and it compared each one it found with all it had
   found. It now keeps their identities in a set. The objects are gone
   through in the same order, and the program traced is the same.
+- **A NumPy number times a unit is a time.** `np.float64(4) * pulse.ns`,
+  which every value of an `np.linspace` sweep gives, was a bare
+  `np.float64(4.0)`: NumPy took the time as the float it subclasses, so a
+  swept `sigma` or DRAG `beta` was read as that many clock cycles, half the
+  width meant on a 2 GHz clock, with no error. NumPy numbers now follow the
+  same rules as Python's on either side of a time, and a NumPy array times
+  a unit is a `TypeError` that says to multiply its elements, rather than
+  an array that lost its unit.
 
 ## [0.1.0] - 2026-11-13
 
