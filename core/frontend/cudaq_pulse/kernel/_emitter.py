@@ -213,6 +213,11 @@ class Future:
 _SUBMIT = ClassicalFunction.submit
 _RESULT = Future.result
 
+# The classes whose attributes the trace does not keep for the guard: a
+# kernel reads a module's as chains (``math.pi``), a container's are its
+# methods, and a classical function's and its futures' do not change.
+_ATTRIBUTES_NOT_KEPT = frozenset({types.ModuleType, dict, list, ClassicalFunction, Future})
+
 
 # Whether *value* is a branch condition computed from an answer.
 def _is_answer_condition(value: Any) -> bool:
@@ -1076,6 +1081,19 @@ def _attribute_error(obj: Any, attr: str) -> CompilationError:
     return attribute_error(obj, attr)
 
 
+# ``obj.attr``, kept with the dict items the trace read (*kept*, unless
+# None): the guard compares what the trace read off an object it reached
+# (``c = cfg; c.amp``).
+def _kept_attribute(obj: Any, attr: str, kept: dict[Any, Any] | None) -> Any:
+    try:
+        value = getattr(obj, attr)
+    except (AttributeError, TypeError) as e:
+        raise _attribute_error(obj, attr) from e
+    if kept is not None:
+        kept[(id(obj), attr)] = (obj, attr, value)
+    return value
+
+
 # How an operand error names what the kernel passed.
 def _describe(value: Any) -> str:
     if value.__class__ is IRValue:
@@ -1850,6 +1868,7 @@ class PulseIREmitter:
             return
         # The builder's record of the dict items the trace read, for the
         # guard (``_guard.py``); None for a builder that keeps none.
+        # It holds too the attributes the trace read off other objects.
         self._dict_items = getattr(builder, "dict_items", None)
         self._can_roll = getattr(builder, "supports_regions", False)
         self._unroll = resolve_unroll_threshold(getattr(builder, "unroll_threshold", None))
@@ -1948,6 +1967,7 @@ class PulseIREmitter:
         _contains: int = bc.CONTAINS,
         _hashed: frozenset[type] = _HASHED,
         _iter_slots: int = ITER_SLOTS,
+        _not_kept: frozenset[type] = _ATTRIBUTES_NOT_KEPT,
     ) -> Any:
         instrs = prog.instrs
         stack = self.stack
@@ -2050,13 +2070,15 @@ class PulseIREmitter:
                             push(chan.held.cells[1].value)
                         else:
                             push(self._value_attribute(obj, arg))
-                    elif isinstance(obj, tuple) and len(obj) == 2 and obj[0] == "__unresolved__":
-                        push((_UNRESOLVED, arg))
-                    else:
+                    elif obj.__class__ in _not_kept:
                         try:
                             push(getattr(obj, arg))
                         except (AttributeError, TypeError) as e:
                             raise _attribute_error(obj, arg) from e
+                    elif isinstance(obj, tuple) and len(obj) == 2 and obj[0] == "__unresolved__":
+                        push((_UNRESOLVED, arg))
+                    else:
+                        push(_kept_attribute(obj, arg, dict_items))
 
                 elif op is _call_kw:
                     names = pop()
@@ -2124,11 +2146,11 @@ class PulseIREmitter:
                             )
                         push(value)
                         continue
-                    exit_idx, var_is_read = arg
+                    exit_idx, unrolled = arg
                     if loop.rolled is None:
                         loop.rolled = (
                             self._can_roll
-                            and not var_is_read
+                            and not unrolled
                             and not self._unrolls(loop, prog, pc - 1, exit_idx)
                             and self._roll(loop, prog, pc - 1, exit_idx)
                         )
@@ -3068,7 +3090,12 @@ class PulseIREmitter:
                 lazy.begin(lines, mutated, around)
         try:
             outcome = self._loop(view, start, branch, end, header)
-        except _NotRollableError:
+        except _NotRollableError as e:
+            if e.__class__ is not _NotRollableError:
+                # A rolled body's trace stopped before a change of state
+                # (_host_state.ChangesStateError): the loop around the if
+                # is unrolled instead.
+                raise
             from ._conditions import rejoin_error
 
             raise rejoin_error(view, branch) from None
@@ -3163,6 +3190,10 @@ class PulseIREmitter:
     # (non-IR locals and the lists and dicts they hold, and any container
     # a called kernel or helper reaches) unchanged, so all iterations would
     # trace identically. Otherwise the emitted ops are rolled back.
+    # A call or assignment that may change any other state (an iterator
+    # made before the loop, an object, a NumPy array) stops the trace
+    # before it runs, so the loop is unrolled from the state before it
+    # (``_host_state``).
     # The names in *unbound* are left unbound while the body is traced.
     def _roll(
         self,
@@ -3445,6 +3476,8 @@ class PulseIREmitter:
         return count * max(calls, 1) <= threshold
 
     # Remember what *obj* held before a rolled body or branch arm changed it.
+    # A rolled body's trace stops instead before it changes another object in
+    # place, which cannot be put back.
     def _note_mutation(self, obj: Any) -> None:
         mutated = self._mutated
         if mutated is not None and id(obj) not in mutated:
@@ -3458,6 +3491,10 @@ class PulseIREmitter:
                 mutated[id(obj)] = (obj, obj.copy())
             elif isinstance(obj, _MUTABLE):
                 mutated[id(obj)] = (obj, _contents(obj))
+            else:
+                from ._host_state import check_in_place
+
+                check_in_place(obj)
 
     # Mark a container built by the body or arm being traced as free to change.
     def _note_fresh(self, obj: Any) -> None:
@@ -3551,6 +3588,19 @@ class PulseIREmitter:
         from ._emit_errors import unknown
 
         return unknown(f"unknown pulse op: {name}", "unknown_name", name, known, call=True)
+
+    # Keep for the guard every attribute in *obj*'s ``__dict__``, as if the
+    # trace read it: a method of *obj* runs as plain Python, unseen. Not for
+    # a class (its ``__dict__`` is no dict) or an object of cudaq_pulse's.
+    def _keep_attributes(self, obj: Any) -> None:
+        kept = self._dict_items
+        held = getattr(obj, "__dict__", None)
+        if kept is None or held.__class__ is not dict:
+            return
+        if type(obj).__module__.startswith("cudaq_pulse."):
+            return
+        for name, value in held.items():
+            kept[(id(obj), name)] = (obj, name, value)
 
     # ── Call dispatch ────────────────────────────────────────────────
 
@@ -3671,13 +3721,16 @@ class PulseIREmitter:
         if (
             callable_val.__class__ is types.MethodType
             and callable_val.__func__.__class__ is types.FunctionType
-            and (
-                _takes_ir(call_args, kwargs)
-                or _uses_pulse_ops(callable_val.__func__, owner=callable_val.__self__)
-            )
         ):
-            self._inline_helper(callable_val.__func__, [callable_val.__self__, *call_args], kwargs)
-            return
+            if _takes_ir(call_args, kwargs) or _uses_pulse_ops(
+                callable_val.__func__, owner=callable_val.__self__
+            ):
+                self._inline_helper(
+                    callable_val.__func__, [callable_val.__self__, *call_args], kwargs
+                )
+                return
+            # Run as plain Python below: it may read any attribute of its object.
+            self._keep_attributes(callable_val.__self__)
         if (
             callable_val.__class__ is functools.partial
             and callable_val.func.__class__ is types.FunctionType
@@ -3743,6 +3796,11 @@ class PulseIREmitter:
                     pass
             owner = getattr(callable_val, "__self__", None)
             if self._mutated is not None:
+                # In a rolled body, a call that may change state a later
+                # iteration reads stops the trace before it runs.
+                from ._host_state import checked_call
+
+                callable_val = checked_call(self, callable_val, owner, fname, call_args, kwargs)
                 if owner.__class__ in _CONTAINERS:
                     if fname not in _READ_METHODS:
                         self._note_mutation(owner)

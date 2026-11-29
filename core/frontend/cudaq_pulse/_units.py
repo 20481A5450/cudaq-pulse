@@ -25,7 +25,7 @@ import sys
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-from ._errors import InvalidValueError
+from ._errors import InvalidTypeError, InvalidValueError
 
 if TYPE_CHECKING:
     from fractions import Fraction
@@ -67,6 +67,13 @@ def _reduced(numerator: int, denominator: int) -> tuple[int, int]:
     return (numerator // g, denominator // g) if g > 1 else (numerator, denominator)
 
 
+# Whether *value* is a decimal.Decimal. One exists only where the decimal
+# module is loaded, so this module does not import it.
+def _is_decimal(value: Any) -> bool:
+    decimal = sys.modules.get("decimal")
+    return decimal is not None and isinstance(value, decimal.Decimal)
+
+
 def _is_number(value: Any) -> bool:
     cls = value.__class__
     if cls is int or cls is float:
@@ -105,6 +112,19 @@ class Time(float):
     __array_ufunc__ = None
 
     def __new__(cls, nanoseconds: Fraction | int | float) -> Time:
+        kind = nanoseconds.__class__
+        # A bool or a string is refused here as it is by n * pulse.ns.
+        if (
+            kind is not int
+            and kind is not float
+            and (
+                isinstance(nanoseconds, bool)
+                or not (isinstance(nanoseconds, numbers.Real) or _is_decimal(nanoseconds))
+            )
+        ):
+            raise InvalidTypeError(
+                f"pulse.Time() takes a number of nanoseconds, got {nanoseconds!r}"
+            )
         numerator, denominator = _exact(nanoseconds)
         return _make(numerator, denominator, cls)
 
@@ -237,6 +257,14 @@ class Time(float):
 
     def __rmod__(self, other: Any) -> Any:
         raise UnitError(f"{other!r} % {self}: the remainder of a time is by a time")
+
+    def __divmod__(self, other: Any) -> tuple[Any, Any]:
+        # float's divmod drops the unit and loses the exact value; keep the
+        # results // and % give, with the types they give.
+        return self.__floordiv__(other), self.__mod__(other)
+
+    def __rdivmod__(self, other: Any) -> tuple[Any, Any]:
+        return self.__rfloordiv__(other), self.__rmod__(other)
 
     def __pow__(self, other: Any, modulo: Any = None) -> Any:
         raise UnitError(f"{self} ** {other!r} is not a time")
