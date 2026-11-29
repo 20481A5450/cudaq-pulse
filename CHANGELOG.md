@@ -886,6 +886,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   NaN is not equal to itself, so the cache saw a global array holding one as
   changed on every call. Arrays with NaN in the same places now count as
   unchanged.
+- **`python -m cudaq_pulse` reports missing scripts and modules in one line.**
+  Passing a script path that is not a file or `-m MODULE` for a module that
+  cannot be found now prints `python -m cudaq_pulse: error: cannot find the
+  script <path>` or `python -m cudaq_pulse: error: no module named <module>`
+  with the usage and exits with status 2, instead of printing a `runpy`
+  traceback. Errors raised inside a script or module that does run still show
+  their own traceback.
 - Scheduling a program on a control system of which several controllers
   declare `max_program_duration` walks the program once for all of them,
   where it walked it once per controller with a limit. The lengths compared

@@ -971,6 +971,67 @@ def test_the_launcher_prints_its_version(tmp_path: Path):
     assert passthrough.stdout.strip() == "transmon_lattice:3 ['--version']"
 
 
+def test_the_launcher_reports_a_missing_script_or_module_without_a_traceback(tmp_path: Path):
+    missing_script = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", "missing.py"
+    )
+    assert missing_script.returncode == 2
+    assert "Traceback" not in missing_script.stderr
+    assert (
+        missing_script.stderr.splitlines()[-1]
+        == "python -m cudaq_pulse: error: cannot find the script missing.py"
+    )
+
+    directory_script = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", str(tmp_path)
+    )
+    assert directory_script.returncode == 2
+    assert "Traceback" not in directory_script.stderr
+    assert (
+        directory_script.stderr.splitlines()[-1]
+        == f"python -m cudaq_pulse: error: cannot find the script {tmp_path}"
+    )
+
+    missing_module = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", "-m", "missing_module"
+    )
+    assert missing_module.returncode == 2
+    assert "Traceback" not in missing_module.stderr
+    assert (
+        missing_module.stderr.splitlines()[-1]
+        == "python -m cudaq_pulse: error: no module named missing_module"
+    )
+
+    missing_nested_module = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", "-m", "missing_pkg.sub"
+    )
+    assert missing_nested_module.returncode == 2
+    assert "Traceback" not in missing_nested_module.stderr
+    assert (
+        missing_nested_module.stderr.splitlines()[-1]
+        == "python -m cudaq_pulse: error: no module named missing_pkg.sub"
+    )
+
+
+def test_the_launcher_keeps_the_traceback_for_errors_inside_a_running_script_or_module(
+    tmp_path: Path,
+):
+    script = tmp_path / "failing_script.py"
+    script.write_text("import missing_module\n")
+    script_run = _launch_module(tmp_path, "--quantum-system", "transmon_surface17", str(script))
+    assert script_run.returncode != 0 and script_run.returncode != 2
+    assert "Traceback (most recent call last):" in script_run.stderr
+    assert "ModuleNotFoundError: No module named 'missing_module'" in script_run.stderr
+
+    (tmp_path / "failing_module.py").write_text("open('missing_file.txt')\n")
+    module_run = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", "-m", "failing_module"
+    )
+    assert module_run.returncode != 0 and module_run.returncode != 2
+    assert "Traceback (most recent call last):" in module_run.stderr
+    assert "FileNotFoundError" in module_run.stderr
+
+
 # ── Floats that shape the program are specialized on ─────────────────────
 
 
