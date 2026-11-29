@@ -846,13 +846,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **`python -m cudaq_pulse` reports missing scripts and modules in one line.**
-  Passing a script path that is not a file or `-m MODULE` for a module that
-  cannot be found now prints `python -m cudaq_pulse: error: cannot find the
-  script <path>` or `python -m cudaq_pulse: error: no module named <module>`
-  with the usage and exits with status 2, instead of printing a `runpy`
-  traceback. Errors raised inside a script or module that does run still show
-  their own traceback.
+- **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
+  `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
+  `TypeError`, or failed with a comparison error naming `str` and `int`.
+  These now raise `pulse.InvalidTypeError` with the value they were given;
+  integers and NumPy integers build the same systems as before.
+- A quantum system now refuses a qudit label that is not a string or duplicates another
+  non-empty label, so looking up a qudit by label is unambiguous. Empty labels remain shared.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
@@ -886,6 +886,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   NaN is not equal to itself, so the cache saw a global array holding one as
   changed on every call. Arrays with NaN in the same places now count as
   unchanged.
+- **`python -m cudaq_pulse` reports missing scripts and modules in one line.**
+  Passing a script path that is not a file or `-m MODULE` for a module that
+  cannot be found now prints `python -m cudaq_pulse: error: cannot find the
+  script <path>` or `python -m cudaq_pulse: error: no module named <module>`
+  with the usage and exits with status 2, instead of printing a `runpy`
+  traceback. Errors raised inside a script or module that does run still show
+  their own traceback.
 - Scheduling a program on a control system of which several controllers
   declare `max_program_duration` walks the program once for all of them,
   where it walked it once per controller with a limit. The lengths compared
@@ -1092,6 +1099,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   fault. The walks of select lowering, of the schedule passes, of
   `pulse-verify` and of the calls' timing now keep what is still to follow
   on a stack of their own, in the order they visited it before.
+- `pulse.simulate()` checks `seed` before lowering the program. A seed other
+  than `None` or a non-negative Python or NumPy integer raises
+  `InvalidTypeError`.
 - **The classical check reports a call whose times run past what it
   counts in, and no longer writes a long loop of calls out one entry per
   iteration in two cases.** The check counts and orders the calls of a

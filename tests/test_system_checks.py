@@ -455,6 +455,24 @@ def test_a_problem_names_the_qudit_by_its_index_and_holds_the_value():
     assert (problem.path, problem.value) == ("qudits[5].t1_us", -50.0)
 
 
+def test_qudit_labels_are_strings_and_distinct_when_not_empty():
+    qudits = _qudits()
+    qudits[0] = qudits[0].replace(label="control")
+    qudits[1] = qudits[1].replace(label=3)  # type: ignore[arg-type]
+    qudits[2] = qudits[2].replace(label="control")
+    assert _qudit_problems(qudits) == [
+        "qudits[1].label: must be a string, got int; give the qudit a string label, or the "
+        "empty string for no label",
+        "qudits[2].label: duplicates the label of qudit 0; give each labelled qudit a "
+        "distinct label",
+    ]
+
+    pulse.quantum_system(
+        name="unlabelled",
+        qudits={index: qudit.replace(label="") for index, qudit in _qudits().items()},
+    )
+
+
 @pytest.mark.parametrize("thermal_population", [1.0, -0.01, math.nan, True])
 def test_a_thermal_population_is_a_fraction_below_one(thermal_population):
     qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, thermal_population=thermal_population)}

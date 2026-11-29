@@ -398,6 +398,13 @@ def simulate(
     from ..compiler import ScheduledKernel
     from ..kernel._kernel import CompiledKernel, Kernel
 
+    if seed is not None:
+        is_integer = (isinstance(seed, int) and not isinstance(seed, bool)) or (
+            isinstance(seed, np.integer) and seed.dtype.kind in ("i", "u")
+        )
+        if not is_integer or seed < 0:
+            raise InvalidTypeError(f"seed must be a non-negative int, got {seed!r}")
+
     if isinstance(program, ScheduledKernel):
         if not args:
             lowered = program
