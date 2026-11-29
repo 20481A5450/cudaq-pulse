@@ -175,6 +175,22 @@ def test_library_errors_are_pulse_errors_of_their_kind():
         pulse.compile(empty, passes="verify")
 
 
+@pytest.mark.parametrize("count", [True, 1.5, "3"], ids=["bool", "float", "str"])
+def test_transmon_lattice_refuses_non_int_qudit_counts(count):
+    from cudaq_pulse.quantum_systems import transmon_lattice
+
+    with pytest.raises(pulse.InvalidTypeError) as caught:
+        transmon_lattice(count)
+    assert str(caught.value) == f"qudit_count must be an int, got {count!r}"
+
+
+def test_transmon_lattice_accepts_numpy_integers():
+    import numpy as np
+    from cudaq_pulse.quantum_systems import transmon_lattice
+
+    assert transmon_lattice(np.int64(2)).name == transmon_lattice(2).name
+
+
 # The modules that still raise built-in errors, and how many; every other
 # module raises library errors only.
 BUILTIN_RAISES = {
