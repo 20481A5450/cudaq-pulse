@@ -45,6 +45,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   calls out. The schedule passes do not place calls yet and refuse them with
   a message naming the callee; kernels with their own `schedule=` compile as
   before.
+- **`python -m cudaq_pulse --version`.** Prints `cudaq-pulse <version>`
+  using `cudaq_pulse.__version__` and exits with status 0 without requiring
+  `--quantum-system`, and lists `--version` in `--help`.
 - **Challenges.** A `challenges/` folder with three starter problems, each with a
   statement, a scorer and reference solutions: find a pi pulse of half the
   calibrated length, measure a hidden qubit's T1 from shots, and find a
@@ -865,6 +868,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   each such waveform has instead of following it back to its first operand
   every time they ask. The schedules are the same. Building such a kernel
   and `pulse-verify` still follow each waveform back.
+- **A static argument changed in place now compiles the kernel again.** A
+  kernel was cached for a NumPy array, a dataclass or another object passed
+  to a static parameter by the object itself, so after `amps[:] = new` or
+  `p.amplitude = 0.5` the next call ran the program traced for the old
+  contents, with no error. The cache now keeps a copy of such an argument's
+  contents, or of the attributes the kernel reads off it, and compares it on
+  every call, as it does for the globals a kernel reads.
+- **A NumPy array holding NaN no longer compiles its kernel on every call.**
+  NaN is not equal to itself, so the cache saw a global array holding one as
+  changed on every call. Arrays with NaN in the same places now count as
+  unchanged.
 - Scheduling a program on a control system of which several controllers
   declare `max_program_duration` walks the program once for all of them,
   where it walked it once per controller with a limit. The lengths compared
@@ -906,6 +920,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   branch or a loop that passes one line on through both arms and every
   trip loads as before, and so does every module `compile` writes: a
   kernel cannot leave a name on two lines after an `if` on a measurement.
+- **`pulse.simulate` refuses a NaN or infinite `t_end` or `dt_ns`.** A
+  NaN passed the existing checks: `t_end=float("nan")` ran and returned
+  populations at time NaN, and `dt_ns=float("nan")` failed with a bare
+  `ValueError` from inside the integrator. An infinite `t_end` failed with
+  an `OverflowError`, and an infinite `dt_ns` warned about the step and then
+  reported that the integrator diverged. Each now raises
+  `InvalidValueError` that names the value.
 - **A frame update in a measured branch of a rolled loop waits for its
   readout.** A phase or frequency change in an arm of an `if` on a
   measurement is made once the measurement is in. In a rolled loop that
@@ -964,6 +985,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Each change stays at the start the module gives it. The marks in a
   module's text are no longer read: one on a change that a pulse takes
   gave a frame update the program does not have.
+- `divmod()` of two times now agrees with `//` and `%`: it gives the same
+  quotient and remainder, with a time (not a bare float) as the remainder.
 - **`pulse.load` keeps a phase folded into a drive.** The compiler folds a
   constant `shift_phase` into the drive after it, as `frame_phase_offset` on
   that drive, and the export and the simulator read it there. `load` kept
@@ -1033,6 +1056,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   which are found as before: an export that lists each event's segment
   still visits every iteration.
 
+- Non-finite durations and wait bounds report that the value must be finite,
+  without suggesting conversions of NaN or infinity to cycles or nanoseconds.
 - **A change inside a global tuple compiles the kernel again, and a global
   list of arrays no longer compiles it on every call.** The cache compared a
   global tuple or NamedTuple by identity alone, so changing a list, dict or
@@ -1072,6 +1097,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   written out per iteration to count the requests in flight; its
   executions are now counted together, with the same result.
 
+- `pulse.Time()` refuses a string or a bool with an `InvalidTypeError`, as
+  `n * pulse.ns` does: `pulse.Time("3")` and `pulse.Time(True)` made 3 ns
+  and 1 ns.
 - **`pulse.load` holds a module's calls and loops to the bounds it states.**
   Several of the bounds the guide gives for a loaded module could be passed.
   Calls nest at most 256 deep, but a function already counted for an
