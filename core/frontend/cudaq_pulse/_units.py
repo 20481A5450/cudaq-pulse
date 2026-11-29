@@ -22,7 +22,6 @@ from __future__ import annotations
 import math
 import numbers
 import sys
-from decimal import Decimal
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
@@ -66,6 +65,13 @@ def _reduced(numerator: int, denominator: int) -> tuple[int, int]:
         numerator, denominator = -numerator, -denominator
     g = math.gcd(numerator, denominator)
     return (numerator // g, denominator // g) if g > 1 else (numerator, denominator)
+
+
+# Whether *value* is a decimal.Decimal. One exists only where the decimal
+# module is loaded, so this module does not import it.
+def _is_decimal(value: Any) -> bool:
+    decimal = sys.modules.get("decimal")
+    return decimal is not None and isinstance(value, decimal.Decimal)
 
 
 def _is_number(value: Any) -> bool:
@@ -113,7 +119,7 @@ class Time(float):
             and kind is not float
             and (
                 isinstance(nanoseconds, bool)
-                or not isinstance(nanoseconds, (numbers.Real, Decimal))
+                or not (isinstance(nanoseconds, numbers.Real) or _is_decimal(nanoseconds))
             )
         ):
             raise InvalidTypeError(
