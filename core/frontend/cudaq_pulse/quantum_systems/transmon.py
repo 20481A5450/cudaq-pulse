@@ -350,8 +350,8 @@ def _described_lattice(
     t2_star_us: float = 15.0,
     topology: str = "linear",
 ) -> _Description:
-        if isinstance(qudit_count, bool) or not isinstance(qudit_count, numbers.Integral):
-                raise InvalidTypeError(f"qudit_count must be an int, got {qudit_count!r}")
+    if isinstance(qudit_count, bool) or not isinstance(qudit_count, numbers.Integral):
+        raise InvalidTypeError(f"qudit_count must be an int, got {qudit_count!r}")
     if qudit_count < 1:
         raise InvalidValueError(f"qudit_count must be >= 1, got {qudit_count}")
 
