@@ -45,6 +45,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   calls out. The schedule passes do not place calls yet and refuse them with
   a message naming the callee; kernels with their own `schedule=` compile as
   before.
+- **`python -m cudaq_pulse --version`.** Prints `cudaq-pulse <version>`
+  using `cudaq_pulse.__version__` and exits with status 0 without requiring
+  `--quantum-system`, and lists `--version` in `--help`.
 - **Challenges.** A `challenges/` folder with three starter problems, each with a
   statement, a scorer and reference solutions: find a pi pulse of half the
   calibrated length, measure a hidden qubit's T1 from shots, and find a
