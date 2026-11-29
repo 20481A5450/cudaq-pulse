@@ -162,10 +162,6 @@ def test_library_errors_are_pulse_errors_of_their_kind():
         transmon_lattice(0)
     with pytest.raises(pulse.InvalidTypeError, match="qudit_count must be an int"):
         transmon_lattice(True)
-    with pytest.raises(pulse.InvalidTypeError, match="qudit_count must be an int"):
-        transmon_lattice(1.5)
-    with pytest.raises(pulse.InvalidTypeError, match="qudit_count must be an int"):
-        transmon_lattice("3")
     with pytest.raises(pulse.UnsupportedError, match="not available yet"):
         emulation.device_call_text(None)
     with pytest.raises(pulse.CompilationError, match="inside a @cudaq_pulse.kernel"):
@@ -179,6 +175,22 @@ def test_library_errors_are_pulse_errors_of_their_kind():
         pulse.compile(empty, passes=("fuse_pulse",))
     with pytest.raises(pulse.InvalidValueError, match="not the string 'verify'"):
         pulse.compile(empty, passes="verify")
+
+
+@pytest.mark.parametrize("count", [True, 1.5, "3"], ids=["bool", "float", "str"])
+def test_transmon_lattice_refuses_non_int_qudit_counts(count):
+    from cudaq_pulse.quantum_systems import transmon_lattice
+
+    with pytest.raises(pulse.InvalidTypeError) as caught:
+        transmon_lattice(count)
+    assert str(caught.value) == f"qudit_count must be an int, got {count!r}"
+
+
+def test_transmon_lattice_accepts_numpy_integers():
+    import numpy as np
+    from cudaq_pulse.quantum_systems import transmon_lattice
+
+    assert transmon_lattice(np.int64(2)).name == transmon_lattice(2).name
 
 
 # The modules that still raise built-in errors, and how many; every other

@@ -13,7 +13,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
-- **`transmon_lattice` refuses a qudit count that is not an int.** `True`, `1.5` and `"3"` now raise `InvalidTypeError` (`qudit_count must be an int, got ...`) instead of silently building a one-qudit system or failing later with a confusing `TypeError`; ints and NumPy integers behave as before.
 - **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
@@ -847,6 +846,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
+  `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
+  `TypeError`, or failed with a comparison error naming `str` and `int`.
+  These now raise `pulse.InvalidTypeError` with the value they were given;
+  integers and NumPy integers build the same systems as before.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
