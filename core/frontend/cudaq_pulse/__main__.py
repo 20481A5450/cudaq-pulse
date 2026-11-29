@@ -12,6 +12,7 @@ so the launcher's options (``--quantum-system``, ``--quiet``) come before ``-m``
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import runpy
 import sys
@@ -59,19 +60,34 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as e:
         parser.error(f"{e}\navailable quantum systems: {', '.join(available_quantum_systems())}")
     os.environ[ENV_VAR] = ns.quantum_system
-    if not ns.quiet:
-        print(f"cudaq-pulse: quantum system {ns.quantum_system} ({ENV_VAR})", file=sys.stderr)
     if ns.module is not None:
         # -m stops the launcher's parsing: the rest is the module's. ("-mNAME arg" leaves
         # the first argument in ``script``, so it is put back in front of the others.)
         module, *module_args = ns.module
         if ns.script is not None:
             module_args += [ns.script, *ns.args]
-        sys.argv = [module, *module_args]
-        runpy.run_module(module, run_name="__main__", alter_sys=True)
+        try:
+            spec = importlib.util.find_spec(module)
+        except ModuleNotFoundError as e:
+            if e.name is not None and (module == e.name or module.startswith(f"{e.name}.")):
+                spec = None
+            else:
+                raise
+        if spec is None:
+            parser.error(f"no module named {module}")
+        argv_target = [module, *module_args]
     else:
-        sys.argv = [ns.script, *ns.args]
-        runpy.run_path(ns.script, run_name="__main__")
+        script = ns.script
+        if script is None or not os.path.isfile(script):
+            parser.error(f"cannot find the script {script}")
+        argv_target = [script, *ns.args]
+    if not ns.quiet:
+        print(f"cudaq-pulse: quantum system {ns.quantum_system} ({ENV_VAR})", file=sys.stderr)
+    sys.argv = argv_target
+    if ns.module is not None:
+        runpy.run_module(argv_target[0], run_name="__main__", alter_sys=True)
+    else:
+        runpy.run_path(argv_target[0], run_name="__main__")
     return 0
 
 

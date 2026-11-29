@@ -846,6 +846,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`python -m cudaq_pulse` reports missing scripts and modules in one line.**
+  Passing a script path that is not a file or `-m MODULE` for a module that
+  cannot be found now prints `python -m cudaq_pulse: error: cannot find the
+  script <path>` or `python -m cudaq_pulse: error: no module named <module>`
+  with the usage and exits with status 2, instead of printing a `runpy`
+  traceback. Errors raised inside a script or module that does run still show
+  their own traceback.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
