@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pickle
 import re
+from decimal import Decimal
 from fractions import Fraction
 
 import cudaq_pulse as pulse
@@ -156,6 +157,28 @@ def test_a_time_never_hashes_like_a_number():
 def test_a_time_that_is_not_a_finite_float_is_an_error(expression, message):
     with pytest.raises(pulse.InvalidValueError, match=message):
         expression()
+
+
+@pytest.mark.parametrize(
+    ("nanoseconds", "exact"),
+    [
+        (3, 3),
+        (2.5, Fraction(5, 2)),
+        (Fraction(1, 3), Fraction(1, 3)),
+        (Decimal("0.1"), Fraction(1, 10)),
+        (np.float64(4), 4),
+        (np.int64(4), 4),
+        (20 * ns, 20),
+    ],
+)
+def test_time_takes_a_number_of_nanoseconds(nanoseconds, exact):
+    assert pulse.Time(nanoseconds).exact_ns == exact
+
+
+@pytest.mark.parametrize("nanoseconds", ["3", True, False, np.bool_(True), None, 1j])
+def test_time_refuses_what_is_not_a_real_number(nanoseconds):
+    with pytest.raises(pulse.InvalidTypeError, match="takes a number of nanoseconds"):
+        pulse.Time(nanoseconds)
 
 
 _LONGEST = "a duration is at most 2**53 cycles"

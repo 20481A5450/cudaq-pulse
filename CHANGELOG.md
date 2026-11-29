@@ -1091,6 +1091,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   written out per iteration to count the requests in flight; its
   executions are now counted together, with the same result.
 
+- `pulse.Time()` refuses a string or a bool with an `InvalidTypeError`, as
+  `n * pulse.ns` does: `pulse.Time("3")` and `pulse.Time(True)` made 3 ns
+  and 1 ns.
 - **`pulse.load` holds a module's calls and loops to the bounds it states.**
   Several of the bounds the guide gives for a loaded module could be passed.
   Calls nest at most 256 deep, but a function already counted for an
