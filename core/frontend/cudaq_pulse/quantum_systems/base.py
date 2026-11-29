@@ -2310,7 +2310,7 @@ def _description_class(frame: str, bare: bool, crosstalk: bool) -> type[_Descrip
 
 # What the checks read of every qudit at once.
 _QUDIT_VALUES = attrgetter(
-    "frequency_hz", "t1_us", "t2_star_us", "t2_echo_us", "thermal_population"
+    "frequency_hz", "t1_us", "t2_star_us", "t2_echo_us", "thermal_population", "label"
 )
 
 
@@ -2322,9 +2322,10 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
         return []
     values = list(qudits.values())
     if set(map(type, values)) == {PhysicalQudit}:
-        frequencies, t1s, t2_stars, t2_echoes, thermals = zip(
+        frequencies, t1s, t2_stars, t2_echoes, thermals, qudit_labels = zip(
             *map(_QUDIT_VALUES, values), strict=True
         )
+        nonempty_labels = tuple(filter(None, qudit_labels))
         if (
             _finite_floats(frequencies)
             and min(frequencies) > 0.0
@@ -2335,12 +2336,37 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
             and _finite_floats(thermals)
             and min(thermals) >= 0.0
             and max(thermals) < 1.0
+            and set(map(type, qudit_labels)) == {str}
+            and len(set(nonempty_labels)) == len(nonempty_labels)
         ):
             return []
     problems: list[Problem] = []
+    label_indices: dict[str, int] = {}
     for index, qudit in qudits.items():
         if isinstance(qudit, PhysicalQudit):
             problems += _qudit_value_problems(qudit, f"qudits[{index}]")
+            label = qudit.label
+            if not isinstance(label, str):
+                problems.append(
+                    Problem(
+                        f"must be a string, got {type(label).__name__}",
+                        path=f"qudits[{index}].label",
+                        value=label,
+                        fix="give the qudit a string label, or the empty string for no label",
+                    )
+                )
+            elif label:
+                if label in label_indices:
+                    problems.append(
+                        Problem(
+                            f"duplicates the label of qudit {label_indices[label]}",
+                            path=f"qudits[{index}].label",
+                            value=label,
+                            fix="give each labelled qudit a distinct label",
+                        )
+                    )
+                else:
+                    label_indices[label] = index
     return problems
 
 
