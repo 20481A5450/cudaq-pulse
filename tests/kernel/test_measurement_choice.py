@@ -369,13 +369,13 @@ def test_times_chosen_in_the_arms_are_cycles_of_the_program_clock():
         wait(d, t)
         drive(d, wf_add(gaussian(t, 0.1, s), square(t, 0.2)))
 
-    def sigmas(kernel):
-        events = _lower(kernel).export_to_controller()["events"]
-        return [e["waveform"]["of"][0]["params"]["sigma"] for e in events if e["kind"] == "drive"]
+    def program(kernel):
+        return _lower(kernel).mlir().replace(f"@{kernel.__name__}", "@kernel", 1)
 
     assert _events(in_ns) == _events(in_cycles)
     assert [e[3] for e in _events(in_ns) if e[0] == "wait"] == [40, 60]
-    assert sigmas(in_ns) == sigmas(in_cycles)
+    # The same program, sigmas included.
+    assert program(in_ns) == program(in_cycles)
 
 
 def test_a_choice_in_a_helper():

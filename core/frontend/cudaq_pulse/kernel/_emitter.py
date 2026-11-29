@@ -477,12 +477,13 @@ class _Choice(Selection):
     ``_emit_chosen``). ``scope`` is the regions open where the choice was
     made, outside which ``cond`` is not defined; ``name`` and ``line`` name
     it in errors.
-    ``program_cycles``, once set, holds the choice of a time in program
-    cycles, for each clock (``_durations.cycles``).
     """
 
     __slots__ = ("name", "line", "scope", "vtype", "size", "program_cycles")
     __hash__ = object.__hash__
+    # The choice of a time in program cycles, for each clock: set when an op
+    # first reads it (``_durations.chosen_cycles``), not when it is made.
+    program_cycles: dict[tuple[float, bool], Any]
     chan = None
     vid = UNDEFINED_VID
 
@@ -3893,6 +3894,10 @@ class PulseIREmitter:
         select = getattr(b, "select", None)
         if select is None or not _selectable(fname, operands, attrs):
             return self._emit_per_arm(fname, op_name, operands, out_types, attrs)
+        if fname in _WAVEFORMS or fname == "wait":
+            from ._durations import chosen_cycles
+
+            chosen_cycles(fname, attrs, b.clock_ghz)
         operands = tuple(
             self._select_waveform(v) if v.__class__ is _Choice else v for v in operands
         )
