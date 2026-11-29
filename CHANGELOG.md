@@ -1047,6 +1047,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   which are found as before: an export that lists each event's segment
   still visits every iteration.
 
+- Non-finite durations and wait bounds report that the value must be finite,
+  without suggesting conversions of NaN or infinity to cycles or nanoseconds.
 - **A change inside a global tuple compiles the kernel again, and a global
   list of arrays no longer compiles it on every call.** The cache compared a
   global tuple or NamedTuple by identity alone, so changing a list, dict or
