@@ -13,6 +13,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
   14 shifts qudit 4 by `chi_hz` per photon in qudit 14's resonator (level j
@@ -842,12 +843,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **`backends.register` and `backends.get` validate their argument types.**
-  `backends.register(name, factory)` raises `InvalidTypeError` when
-  `factory` is not callable or `name` is not a `str`, registering nothing
-  in either case, and `backends.get(name)` raises `InvalidTypeError` when
-  `name` is not a `str` instead of `BackendNotFoundError`. A string name
-  that is not installed still raises `BackendNotFoundError`.
+- **A NaN in a controller limit is refused.**
+  `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
+  false, and so was a system file with `"max_pulses": NaN`, which Python's
+  `json` reads, or a controller description with `max_pulses = nan`. No
+  check of a program against the limit could fail after that, so a program
+  the limit should refuse compiled and exported as if the controller had no
+  such limit. The same held for `waveform_memory_samples`,
+  `max_frequencies_per_line`, `instruction_cycles`, `min_idle_cycles` and
+  `detector_recovery_cycles`; on a controller that lists no lines, a NaN in
+  one of these five ended the compile in a `TypeError` from the native
+  module instead. Each of the six must now be a whole number, as
+  `feedback_latency_cycles` must: a whole value of another type (`4096.0`,
+  numpy's `int64(4096)`) is still accepted and is stored as that `int`,
+  while a NaN, an infinity, a fraction such as `2.5` and a bool, which were
+  accepted, are refused. A string in one of them is an error that names the
+  field, where it was a `TypeError` about `<`.
 - The schedule passes no longer take the square of the number of drives on
   waveforms computed from one another (`w = wf_scale(w, 0.5)` before each
   drive, or sums and products of earlier waveforms): they keep the length
@@ -986,6 +997,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   end, in very many different periods of the loop is still counted call
   by call.)
 
+- **`backends.register` and `backends.get` validate their argument types.**
+  `backends.register(name, factory)` raises `InvalidTypeError` when
+  `factory` is not callable or `name` is not a `str`, registering nothing
+  in either case, and `backends.get(name)` raises `InvalidTypeError` when
+  `name` is not a `str` instead of `BackendNotFoundError`. A string name
+  that is not installed still raises `BackendNotFoundError`.
 - **`simulate` finds its default end without listing a long loop's events.**
   Without `t_end`, a simulation runs to the latest end of the program's
   events, and built one `ScheduledEvent` per event of every iteration of
@@ -1015,6 +1032,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   segments are unchanged, as are the segment of every event and call,
   which are found as before: an export that lists each event's segment
   still visits every iteration.
+
+- **A change inside a global tuple compiles the kernel again, and a global
+  list of arrays no longer compiles it on every call.** The cache compared a
+  global tuple or NamedTuple by identity alone, so changing a list, dict or
+  array it holds in place (`PAIR[0][0] = 0.2`) left the old program in use,
+  with no error. It now compares a copy of such a tuple's contents, as it does
+  for a list. A list or dict that holds NumPy arrays was compared with `==`,
+  which raises for arrays, so it never compared equal and the kernel
+  compiled again on every call; such containers are now compared item by
+  item.
 
 - **A value computed through very many operations no longer ends the
   process.** Several walks over what a value is computed from, or over what
@@ -1613,6 +1640,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the decoder looked for the instruction after it from the function's first
   instruction. It now reads that instruction directly. What is decoded is
   the same.
+- **A rolled `range()` loop no longer plays its first iteration's value on
+  every iteration when its body changes Python state through a call.** A
+  loop kept as an `scf.for` is traced once, and only the names, lists and
+  dicts it reaches were checked for changes. A body that advanced an
+  iterator made before the loop (`next(it)`), called a method that changes
+  its object, drew from `random` or changed a NumPy array in place played
+  its first value every time, with no error, and one that then failed to
+  roll for another reason was unrolled from the second value on. Such a
+  body is now unrolled from the state before the loop. A call in the body
+  to anything but a builtin, `math`, `cmath`, NumPy outside `numpy.random`
+  or cudaq-pulse itself, such as a helper that runs as plain Python, now
+  unrolls the loop too, since it may change state the next iteration reads.
 - **A call of a method whose object reaches many others no longer takes
   time that grows with the square of their number to trace.** To tell
   whether a method is a pulse helper, the tracer goes through the objects
