@@ -13,6 +13,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
   14 shifts qudit 4 by `chi_hz` per photon in qudit 14's resonator (level j
@@ -842,26 +843,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **`pulse.simulate` refuses a NaN or infinite `t_end` or `dt_ns`.** A
-  NaN passed the existing checks: `t_end=float("nan")` ran and returned
-  populations at time NaN, and `dt_ns=float("nan")` failed with a bare
-  `ValueError` from inside the integrator. An infinite `t_end` failed with
-  an `OverflowError`, and an infinite `dt_ns` warned about the step and then
-  reported that the integrator diverged. Each now raises
-  `InvalidValueError` that names the value.
-- **Compiling rounds around many repeats of a classical call no longer
-  slows with the square of the repeats.** Of the loops around a call, the
-  classical check keeps at most one as a single run and walks the others
-  iteration by iteration. It kept the outermost loop of 64 or more trips,
-  so in 100 rounds around 100,000 repeats every repeat became an entry
-  compared with every other, and twice the repeats took four times as
-  long. It now keeps that loop unless walking it and keeping a longer
-  loop inside it is much less work, counted in the operations the walk
-  visits and the entries it compares: the repeats here, and still the
-  rounds when they are the longer loop, or when their body or their own
-  calls outweigh what the repeats would save. The check's verdicts are
-  the same, and so are its messages for times within what the check
-  counts in.
+- **A NaN in a controller limit is refused.**
+  `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
+  false, and so was a system file with `"max_pulses": NaN`, which Python's
+  `json` reads, or a controller description with `max_pulses = nan`. No
+  check of a program against the limit could fail after that, so a program
+  the limit should refuse compiled and exported as if the controller had no
+  such limit. The same held for `waveform_memory_samples`,
+  `max_frequencies_per_line`, `instruction_cycles`, `min_idle_cycles` and
+  `detector_recovery_cycles`; on a controller that lists no lines, a NaN in
+  one of these five ended the compile in a `TypeError` from the native
+  module instead. Each of the six must now be a whole number, as
+  `feedback_latency_cycles` must: a whole value of another type (`4096.0`,
+  numpy's `int64(4096)`) is still accepted and is stored as that `int`,
+  while a NaN, an infinity, a fraction such as `2.5` and a bool, which were
+  accepted, are refused. A string in one of them is an error that names the
+  field, where it was a `TypeError` about `<`.
 - The schedule passes no longer take the square of the number of drives on
   waveforms computed from one another (`w = wf_scale(w, 0.5)` before each
   drive, or sums and products of earlier waveforms): they keep the length
@@ -909,6 +906,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   branch or a loop that passes one line on through both arms and every
   trip loads as before, and so does every module `compile` writes: a
   kernel cannot leave a name on two lines after an `if` on a measurement.
+- **`pulse.simulate` refuses a NaN or infinite `t_end` or `dt_ns`.** A
+  NaN passed the existing checks: `t_end=float("nan")` ran and returned
+  populations at time NaN, and `dt_ns=float("nan")` failed with a bare
+  `ValueError` from inside the integrator. An infinite `t_end` failed with
+  an `OverflowError`, and an infinite `dt_ns` warned about the step and then
+  reported that the integrator diverged. Each now raises
+  `InvalidValueError` that names the value.
 - **A frame update in a measured branch of a rolled loop waits for its
   readout.** A phase or frequency change in an arm of an `if` on a
   measurement is made once the measurement is in. In a rolled loop that
@@ -1029,6 +1033,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   segments are unchanged, as are the segment of every event and call,
   which are found as before: an export that lists each event's segment
   still visits every iteration.
+
+- **A change inside a global tuple compiles the kernel again, and a global
+  list of arrays no longer compiles it on every call.** The cache compared a
+  global tuple or NamedTuple by identity alone, so changing a list, dict or
+  array it holds in place (`PAIR[0][0] = 0.2`) left the old program in use,
+  with no error. It now compares a copy of such a tuple's contents, as it does
+  for a list. A list or dict that holds NumPy arrays was compared with `==`,
+  which raises for arrays, so it never compared equal and the kernel
+  compiled again on every call; such containers are now compared item by
+  item.
 
 - **A value computed through very many operations no longer ends the
   process.** Several walks over what a value is computed from, or over what
@@ -1627,6 +1641,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the decoder looked for the instruction after it from the function's first
   instruction. It now reads that instruction directly. What is decoded is
   the same.
+- **A rolled `range()` loop no longer plays its first iteration's value on
+  every iteration when its body changes Python state through a call.** A
+  loop kept as an `scf.for` is traced once, and only the names, lists and
+  dicts it reaches were checked for changes. A body that advanced an
+  iterator made before the loop (`next(it)`), called a method that changes
+  its object, drew from `random` or changed a NumPy array in place played
+  its first value every time, with no error, and one that then failed to
+  roll for another reason was unrolled from the second value on. Such a
+  body is now unrolled from the state before the loop. A call in the body
+  to anything but a builtin, `math`, `cmath`, NumPy outside `numpy.random`
+  or cudaq-pulse itself, such as a helper that runs as plain Python, now
+  unrolls the loop too, since it may change state the next iteration reads.
 - **A call of a method whose object reaches many others no longer takes
   time that grows with the square of their number to trace.** To tell
   whether a method is a pulse helper, the tracer goes through the objects
