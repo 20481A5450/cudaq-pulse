@@ -846,6 +846,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A NaN or infinite anharmonicity is reported.** A `PhysicalQudit` with
+  `anharmonicity_hz=float("nan")` built a quantum system and reached the
+  simulation. Building a system now reports a NaN, infinite or non-numeric
+  `anharmonicity_hz` at `qudits[<index>].anharmonicity_hz`; `None`, zero,
+  negative and positive values are accepted as before.
 - **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
   `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
   `TypeError`, or failed with a comparison error naming `str` and `int`.

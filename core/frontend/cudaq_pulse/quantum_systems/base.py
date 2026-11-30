@@ -2310,7 +2310,13 @@ def _description_class(frame: str, bare: bool, crosstalk: bool) -> type[_Descrip
 
 # What the checks read of every qudit at once.
 _QUDIT_VALUES = attrgetter(
-    "frequency_hz", "t1_us", "t2_star_us", "t2_echo_us", "thermal_population", "label"
+    "frequency_hz",
+    "t1_us",
+    "t2_star_us",
+    "t2_echo_us",
+    "anharmonicity_hz",
+    "thermal_population",
+    "label",
 )
 
 
@@ -2322,7 +2328,7 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
         return []
     values = list(qudits.values())
     if set(map(type, values)) == {PhysicalQudit}:
-        frequencies, t1s, t2_stars, t2_echoes, thermals, qudit_labels = zip(
+        frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, qudit_labels = zip(
             *map(_QUDIT_VALUES, values), strict=True
         )
         nonempty_labels = tuple(filter(None, qudit_labels))
@@ -2333,6 +2339,7 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
             and min(t1s + t2_stars) >= 0.0
             and _finite_floats(t2_echoes, optional=True)
             and min(filter(None, t2_echoes), default=0.0) >= 0.0
+            and _finite_floats(alphas, optional=True)
             and _finite_floats(thermals)
             and min(thermals) >= 0.0
             and max(thermals) < 1.0
@@ -2522,6 +2529,13 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
         "give the 0-1 frequency in Hz, more than 0; or, for a system that does not state "
         "it, Offset(hz) from a reference its qudits share, or None (null in a file) for "
         "each qudit's own carrier",
+    )
+    alpha = qudit.anharmonicity_hz
+    check(
+        "anharmonicity_hz",
+        alpha is None or _finite(alpha),
+        "is not a finite number of Hz",
+        "give the anharmonicity in Hz, or None (null in a file) if it is not known",
     )
     for field, name in (("t1_us", "T1"), ("t2_star_us", "T2*")):
         value = getattr(qudit, field)
