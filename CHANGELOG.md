@@ -846,6 +846,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.quantum_system` checks `qudits=`.** A `qudits=` that is not a
+  mapping, such as a list of qudits, failed with a `TypeError` about a
+  dictionary update sequence, and a value that is not a `PhysicalQudit`
+  failed with an `AttributeError`. Both now raise `pulse.InvalidTypeError`:
+  the first says what `qudits=` takes, the second names the key and the type
+  of the value. A mapping of `PhysicalQudit` builds the same system as before.
 - **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
   `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
   `TypeError`, or failed with a comparison error naming `str` and `int`.

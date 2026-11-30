@@ -44,6 +44,7 @@ from .quantum_systems.base import (
     _DESCRIPTION_FIELDS,
     _DRIVE_FRAMES,
     _TRANSMON,
+    PhysicalQudit,
     _Description,
     _DressedTones,
     dressed_frequencies,
@@ -65,7 +66,6 @@ if TYPE_CHECKING:
     from .quantum_systems.base import (
         Coupling,
         DragPulse,
-        PhysicalQudit,
         ReadoutCrosstalk,
         ReadoutPulse,
         ResidualZZ,
@@ -1376,6 +1376,16 @@ def quantum_system(
                 "pulse.quantum_system(qudits=...) builds a quantum system and needs its name=, "
                 f"got {type(name).__name__}"
             )
+        if not isinstance(qudits, Mapping):
+            raise InvalidTypeError(
+                "qudits= maps each index to a PhysicalQudit, as in {0: PhysicalQudit(0, ...)}; "
+                f"got {type(qudits).__name__}"
+            )
+        for key, qudit in qudits.items():
+            if not isinstance(qudit, PhysicalQudit):
+                raise InvalidTypeError(
+                    f"qudits[{key!r}] must be a PhysicalQudit, got {type(qudit).__name__}"
+                )
         described: _Description = _Description(
             name=name,
             qudits=qudits,
