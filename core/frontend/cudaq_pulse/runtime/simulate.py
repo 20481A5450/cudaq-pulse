@@ -503,8 +503,10 @@ def _simulate_lowered(
         )
     if backend not in ("cpu", "gpu"):
         raise InvalidValueError(f"unknown backend {backend!r}; choose 'cpu' or 'gpu'")
-    # Before the step is worked out from the levels, which reads them with int().
-    _check_levels(levels)
+    # Before the step is worked out from the levels, which reads them with
+    # int(), and before a kept step is found for a float equal to an int.
+    if levels is not None and levels.__class__ is not int:
+        _check_levels(levels)
     if dephasing not in ("t2_star", "t2_echo"):
         raise InvalidValueError(f"unknown dephasing {dephasing!r}; choose 't2_star' or 't2_echo'")
     if readout not in ("ideal", "model", "model_with_decay"):

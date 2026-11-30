@@ -30,19 +30,20 @@ _VALID_INTEGRATORS = frozenset(
 def _check_levels(levels: object) -> None:
     """Refuse *levels* that is neither None, an int nor a dict of ints by
     qudit index: a bool, a float or a string would otherwise go through
-    ``int()``. NumPy integers are ints here."""
-
-    def is_int(value: object) -> bool:
-        return isinstance(value, numbers.Integral) and not isinstance(value, bool)
-
+    ``int()``. NumPy integers are ints here. ``simulate`` asks once, before
+    anything reads the levels, and only for a value that is neither None nor
+    a plain int."""
     message = "levels must be an int or a dict of ints by qudit index, got"
-    if levels is None or is_int(levels):
-        return
-    if not isinstance(levels, dict):
+    if isinstance(levels, dict):
+        for q, d in levels.items():
+            if d.__class__ is not int and not _is_int(d):
+                raise InvalidTypeError(f"{message} {d!r} for qudit {q}")
+    elif levels is not None and not _is_int(levels):
         raise InvalidTypeError(f"{message} {levels!r}")
-    for q, d in levels.items():
-        if not is_int(d):
-            raise InvalidTypeError(f"{message} {d!r} for qudit {q}")
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
 def _level_attributes(
@@ -55,7 +56,6 @@ def _level_attributes(
     A qudit has the levels its target's model declares for it
     (``model.levels_of``) unless *levels* sets them: an int for every
     qudit, a dict by quantum system qudit index for those it names."""
-    _check_levels(levels)
     model = target.model
     if levels is None:
         dims = tuple(model.levels_of(q) for q in qudits)
