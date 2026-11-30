@@ -898,6 +898,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   where it walked it once per controller with a limit. The lengths compared
   and the errors are the same, and the first controller in the control
   system's order whose limit the program exceeds is still the one named.
+- **`simulate` refuses `levels` that are not ints.** A float such as
+  `2.9`, a `True`, or a string was converted with `int()`, so `2.9` ran with
+  two levels and `True` failed with "qudit 0 has 1 level". A `levels` that
+  is not an int or a dict of ints by qudit index, and a dict value that is
+  not an int, now raise `pulse.InvalidTypeError` with the value (and, for a
+  dict, its qudit); ints and NumPy integers work as before.
 - **`pulse.load` no longer takes answers, or a length that is not an
   answer's, from a module's attributes.** `load` kept two attributes the
   compiler uses for its own programs wherever a module wrote them.
@@ -1719,12 +1725,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same rules as Python's on either side of a time, and a NumPy array times
   a unit is a `TypeError` that says to multiply its elements, rather than
   an array that lost its unit.
-- **`simulate` refuses `levels` that are not ints.** A float such as
-  `2.9`, a `True`, or a string was converted with `int()`, so `2.9` ran with
-  two levels and `True` failed with "qudit 0 has 1 level". A `levels` that
-  is not an int or a dict of ints by qudit index, and a dict value that is
-  not an int, now raise `pulse.InvalidTypeError` with the value (and, for a
-  dict, its qudit); ints and NumPy integers work as before.
 
 ## [0.1.0] - 2026-11-13
 
