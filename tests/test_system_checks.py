@@ -480,6 +480,23 @@ def test_a_thermal_population_is_a_fraction_below_one(thermal_population):
     assert problem.startswith("qudits[0].thermal_population: ")
 
 
+@pytest.mark.parametrize("alpha", [math.nan, math.inf, "-2.5e8"])
+def test_an_anharmonicity_is_a_finite_number_of_hz(alpha):
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, anharmonicity_hz=alpha)}
+    assert _qudit_problems(qudits) == [
+        f"qudits[0].anharmonicity_hz: {alpha!r} is not a finite number of Hz; give the "
+        "anharmonicity in Hz, or None (null in a file) if it is not known"
+    ]
+
+
+@pytest.mark.parametrize("alpha", [None, 0.0, -2.5e8, 1.0e8])
+def test_an_unknown_zero_negative_or_positive_anharmonicity_is_allowed(alpha):
+    target = pulse.quantum_system(
+        name="checked", qudits={0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, anharmonicity_hz=alpha)}
+    )
+    assert target.anharmonicities == {0: alpha}
+
+
 def test_zero_decay_unmeasured_echo_and_int_values_are_allowed():
     target = pulse.quantum_system(
         name="checked",
