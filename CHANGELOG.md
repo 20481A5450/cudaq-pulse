@@ -846,11 +846,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **`viz.plot_schedule` and `viz.save_schedule` check their arguments.**
-  `viz.plot_schedule(3)` and `viz.save_schedule(scheduled, 3)` failed with
-  an `AttributeError`. They now raise `pulse.InvalidTypeError` that says what
-  they take, before matplotlib is imported. Scheduled kernels, their events
-  and a `str` or path-like path plot and save as before.
 - **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
   `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
   `TypeError`, or failed with a comparison error naming `str` and `int`.
@@ -1029,6 +1024,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   reported: the same operations, messages and times, each operation once
   and in the same order.
 
+- **`viz.plot_schedule` and `viz.save_schedule` check their arguments.**
+  `viz.plot_schedule(3)` and `viz.save_schedule(scheduled, 3)` failed with
+  an `AttributeError`. They now raise `pulse.InvalidTypeError` that says what
+  they take, before matplotlib is imported. Scheduled kernels, their events
+  and a `str` or path-like path plot and save as before.
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with
