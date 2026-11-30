@@ -413,7 +413,7 @@ def _crowded_chain():
     # among the qudits within three couplings is MHz from the whole chain's.
     base = pulse.quantum_system("transmon_surface17")._description
     q = {
-        i: base.qudits[4].replace(index=i, frequency_hz=hz, anharmonicity_hz=-200e6)
+        i: base.qudits[4].replace(index=i, label="", frequency_hz=hz, anharmonicity_hz=-200e6)
         for i, hz in enumerate((5.0e9, 5.08e9, 5.0e9, 5.08e9, 5.0e9))
     }
     coupling = pulse.quantum_systems.Coupling
