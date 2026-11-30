@@ -846,10 +846,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **`SimulationResult.postselect` refuses a test it cannot call.**
-  `result.postselect(None)` or `result.postselect(3)` failed with a built-in
-  `TypeError` about an object that is not callable. It now raises
-  `pulse.InvalidTypeError` that says what `postselect()` takes.
 - **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
   `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
   `TypeError`, or failed with a comparison error naming `str` and `int`.
@@ -1051,6 +1047,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   gives its latest end from its last iteration, and below that no event
   object is built. The end is the same.
 
+- **`SimulationResult.postselect` refuses a test it cannot call.**
+  `result.postselect(None)` or `result.postselect(3)` failed with a built-in
+  `TypeError` about an object that is not callable. It now raises
+  `pulse.InvalidTypeError` that says what `postselect()` takes.
 - **CPU simulation of drives apart from each other takes time in proportion
   to the drives.** The CPU integrator steps each stretch of time in which
   some drive plays, and asked every drive of the interval at every stretch
