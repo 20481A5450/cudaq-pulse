@@ -846,6 +846,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`register_quantum_system` checks its name and its factory.** A name
+  that is not a `str` failed with a built-in `TypeError` (`argument of type
+  'int' is not iterable`), and a factory that is not callable was
+  registered and failed only when the system was first asked for. Both now
+  raise `pulse.InvalidTypeError` at registration, the second naming the
+  system, and nothing is registered.
 - **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
   `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
   `TypeError`, or failed with a comparison error naming `str` and `int`.
