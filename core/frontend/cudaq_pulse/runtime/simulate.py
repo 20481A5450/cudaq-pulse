@@ -40,7 +40,13 @@ from .._native._cudaq_pulse_native import evaluate_callback
 from .._units import Time, as_nanoseconds
 from ..compiler import _LISTED_EVENTS, ScheduledEvent
 from . import _propagate
-from ._attributes import _VALID_INTEGRATORS, _f64, _level_attributes, _target_attributes
+from ._attributes import (
+    _VALID_INTEGRATORS,
+    _check_levels,
+    _f64,
+    _level_attributes,
+    _target_attributes,
+)
 
 try:
     # hashlib's own blake2b, without hashlib's import of OpenSSL (a millisecond).
@@ -502,6 +508,10 @@ def _simulate_lowered(
         )
     if backend not in ("cpu", "gpu"):
         raise InvalidValueError(f"unknown backend {backend!r}; choose 'cpu' or 'gpu'")
+    # Before the step is worked out from the levels, which reads them with
+    # int(), and before a kept step is found for a float equal to an int.
+    if levels is not None and levels.__class__ is not int:
+        _check_levels(levels)
     if dephasing not in ("t2_star", "t2_echo"):
         raise InvalidValueError(f"unknown dephasing {dephasing!r}; choose 't2_star' or 't2_echo'")
     if readout not in ("ideal", "model", "model_with_decay"):
