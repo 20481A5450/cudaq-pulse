@@ -409,3 +409,47 @@ def test_a_problem_reads_as_where_what_and_fix():
 def test_an_error_built_from_problems_alone_has_a_header():
     error = pulse.QuantumSystemDefinitionError(problems=[pulse.Problem("is wrong", path="x")])
     assert str(error) == "1 problem in the quantum system definition:\n  x: is wrong"
+
+
+@pytest.mark.parametrize(
+    ("name", "factory", "message"),
+    [
+        (3, lambda arg: None, r"^a quantum system name is a str, got int$"),
+        (b"mine", lambda arg: None, r"^a quantum system name is a str, got bytes$"),
+        (
+            "register-check-test",
+            3,
+            r"^the factory of quantum system 'register-check-test' must be callable, got int$",
+        ),
+        (
+            "register-check-test",
+            "transmon_surface17",
+            r"^the factory of quantum system 'register-check-test' must be callable, got str$",
+        ),
+    ],
+    ids=["int-name", "bytes-name", "int-factory", "str-factory"],
+)
+def test_register_quantum_system_refuses_a_name_that_is_not_a_str_or_a_factory_that_is_not_callable(
+    monkeypatch, name, factory, message
+):
+    from cudaq_pulse.quantum_systems import _registry, available_quantum_systems
+
+    monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
+    monkeypatch.setattr(_registry, "_resolved", {})
+    before = available_quantum_systems()
+    with pytest.raises(pulse.InvalidTypeError, match=message):
+        _registry.register_quantum_system(name, factory)
+    assert available_quantum_systems() == before
+    assert "register-check-test" not in available_quantum_systems()
+
+
+def test_register_quantum_system_still_takes_a_valid_name_and_refuses_an_invalid_one(monkeypatch):
+    from cudaq_pulse.quantum_systems import _registry, available_quantum_systems
+
+    monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
+    monkeypatch.setattr(_registry, "_resolved", {})
+    for bad in ("", "a:b", " padded"):
+        with pytest.raises(pulse.InvalidValueError, match="invalid quantum system name"):
+            _registry.register_quantum_system(bad, lambda arg: None)
+    _registry.register_quantum_system("register-check-test", lambda arg: None)
+    assert "register-check-test" in available_quantum_systems()

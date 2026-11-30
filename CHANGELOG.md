@@ -887,6 +887,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   contents, with no error. The cache now keeps a copy of such an argument's
   contents, or of the attributes the kernel reads off it, and compares it on
   every call, as it does for the globals a kernel reads.
+- **`register_quantum_system` checks its name and its factory.** A name
+  that is not a `str` failed with a built-in `TypeError` (`argument of type
+  'int' is not iterable`), and a factory that is not callable was
+  registered and failed only when the system was first asked for. Both now
+  raise `pulse.InvalidTypeError` at registration, the second naming the
+  system, and nothing is registered.
 - **A NumPy array holding NaN no longer compiles its kernel on every call.**
   NaN is not equal to itself, so the cache saw a global array holding one as
   changed on every call. Arrays with NaN in the same places now count as
