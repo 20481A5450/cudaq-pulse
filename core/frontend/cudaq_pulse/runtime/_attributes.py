@@ -5,12 +5,13 @@
 from __future__ import annotations
 
 import math
+import numbers
 import struct
 from itertools import compress
 from operator import attrgetter
 from typing import Any, NoReturn
 
-from .._errors import InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError
 from ..quantum_systems.base import _unmeasured, layout_anharmonicities, layout_frequencies
 
 _QUDITS = attrgetter("qudits")
@@ -26,6 +27,24 @@ _VALID_INTEGRATORS = frozenset(
 )
 
 
+def _check_levels(levels: object) -> None:
+    """Refuse *levels* that is neither None, an int nor a dict of ints by
+    qudit index: a bool, a float or a string would otherwise go through
+    ``int()``. NumPy integers are ints here."""
+
+    def is_int(value: object) -> bool:
+        return isinstance(value, numbers.Integral) and not isinstance(value, bool)
+
+    message = "levels must be an int or a dict of ints by qudit index, got"
+    if levels is None or is_int(levels):
+        return
+    if not isinstance(levels, dict):
+        raise InvalidTypeError(f"{message} {levels!r}")
+    for q, d in levels.items():
+        if not is_int(d):
+            raise InvalidTypeError(f"{message} {d!r} for qudit {q}")
+
+
 def _level_attributes(
     target: Any, qudits: tuple[int, ...], levels: int | dict[int, int] | None
 ) -> tuple[tuple[int, ...], str]:
@@ -36,6 +55,7 @@ def _level_attributes(
     A qudit has the levels its target's model declares for it
     (``model.levels_of``) unless *levels* sets them: an int for every
     qudit, a dict by quantum system qudit index for those it names."""
+    _check_levels(levels)
     model = target.model
     if levels is None:
         dims = tuple(model.levels_of(q) for q in qudits)
