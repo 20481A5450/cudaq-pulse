@@ -1010,6 +1010,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Each change stays at the start the module gives it. The marks in a
   module's text are no longer read: one on a change that a pulse takes
   gave a frame update the program does not have.
+- **`pulse.quantum_system` checks `qudits=`.** A `qudits=` that is not a
+  mapping, such as a list of qudits, failed with a `TypeError` about a
+  dictionary update sequence, and a value that is not a `PhysicalQudit`
+  failed with an `AttributeError`. Both now raise `pulse.InvalidTypeError`:
+  the first says what `qudits=` takes, the second names the key and the type
+  of the value. A mapping of `PhysicalQudit` builds the same system as before.
 - `divmod()` of two times now agrees with `//` and `%`: it gives the same
   quotient and remainder, with a time (not a bare float) as the remainder.
 - **`pulse.load` keeps a phase folded into a drive.** The compiler folds a

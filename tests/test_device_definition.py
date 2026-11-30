@@ -174,6 +174,19 @@ def test_a_registered_name_takes_no_keywords_that_build_a_system():
         pulse.quantum_system(qudits={})
 
 
+def test_qudits_that_are_not_a_mapping_of_physical_qudits_are_refused():
+    qudit = PhysicalQudit(0, 5.0e9, 50.0, 30.0)
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        pulse.quantum_system(name="x", qudits=[qudit])
+    assert str(info.value) == (
+        "qudits= maps each index to a PhysicalQudit, as in {0: PhysicalQudit(0, ...)}; got list"
+    )
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        pulse.quantum_system(name="x", qudits={0: qudit, 1: 5.0e9})
+    assert str(info.value) == "qudits[1] must be a PhysicalQudit, got float"
+    assert pulse.quantum_system(name="x", qudits={0: qudit}).physical_qudits == {0: qudit}
+
+
 def test_the_device_constructor_checks_its_layout():
     target = _pair()._description
     with pytest.raises(
