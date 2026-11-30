@@ -455,6 +455,31 @@ def test_a_problem_names_the_qudit_by_its_index_and_holds_the_value():
     assert (problem.path, problem.value) == ("qudits[5].t1_us", -50.0)
 
 
+_NOT_AN_INDEX = (
+    "is not a qudit index, an int 0 or more; give each qudit its index as an int, 0 or more"
+)
+
+
+@pytest.mark.parametrize(
+    ("key", "index", "problem"),
+    [
+        (1, 0, "0 does not match the qudit's key, 1; key each qudit by its own index"),
+        (-1, -1, f"-1 {_NOT_AN_INDEX}"),
+        (True, True, f"True {_NOT_AN_INDEX}"),
+        (0, 0.0, f"0.0 {_NOT_AN_INDEX}"),
+    ],
+)
+def test_a_qudit_is_keyed_by_its_index_an_int_0_or_more(key, index, problem):
+    assert _qudit_problems({key: PhysicalQudit(index, 5.0e9, 50.0, 40.0)}) == [
+        f"qudits[{key}].index: {problem}"
+    ]
+
+
+def test_qudit_indices_need_not_be_consecutive():
+    qudits = {i: PhysicalQudit(i, 5.0e9 + 1.0e8 * i, 50.0, 40.0) for i in (0, 5)}
+    assert pulse.quantum_system(name="sparse", qudits=qudits).physical_qudits == qudits
+
+
 def test_qudit_labels_are_strings_and_distinct_when_not_empty():
     qudits = _qudits()
     qudits[0] = qudits[0].replace(label="control")

@@ -846,6 +846,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A quantum system checks each qudit's index against its key.**
+  `pulse.quantum_system(qudits={1: PhysicalQudit(0, ...)})` was accepted, and
+  so was a negative index, a bool or a float. Each is now reported at
+  `qudits[<key>].index`, in the same `QuantumSystemDefinitionError` as the
+  other problems of the qudits. Indices need not be consecutive, as before.
 - **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
   `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
   `TypeError`, or failed with a comparison error naming `str` and `int`.
