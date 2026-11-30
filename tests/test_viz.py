@@ -111,6 +111,16 @@ def test_save_schedule_writes_the_image_and_closes_its_figure(lowered, tmp_path)
         viz.save_schedule(lowered, path, dpi=300)  # type: ignore[call-arg]
 
 
+def test_what_is_not_a_schedule_or_a_path_is_refused_before_matplotlib_loads(lowered, monkeypatch):
+    monkeypatch.setitem(sys.modules, "matplotlib.pyplot", None)
+    with pytest.raises(pulse.InvalidTypeError) as raised:
+        viz.plot_schedule(3)  # type: ignore[arg-type]
+    assert str(raised.value) == "plot_schedule() takes a scheduled kernel or its events, got int"
+    with pytest.raises(pulse.InvalidTypeError) as raised:
+        viz.save_schedule(lowered, 3)  # type: ignore[arg-type]
+    assert str(raised.value) == "save_schedule(): path is a str or a path-like object, got int"
+
+
 def test_timeline_takes_the_keywords_of_plot_schedule(lowered):
     fig = lowered.timeline(figsize=(6, 2), title="two lines")
     assert tuple(fig.get_size_inches()) == (6, 2)
