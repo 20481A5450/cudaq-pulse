@@ -846,13 +846,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **`pulse.Register` checks what it holds and how it is indexed.**
-  `pulse.Register([1])` was accepted and failed later, in its `repr`, with an
-  `AttributeError`; it now raises `pulse.InvalidTypeError` naming the item
-  that is not a qudit handle. Indexing a register or `qs.qudits` with a
-  string, a float or a list holding one raises `pulse.InvalidTypeError`
-  instead of a built-in `TypeError` about tuple indices. Registers made from
-  a system's qudits and every index that worked before are unchanged.
 - **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
   `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
   `TypeError`, or failed with a comparison error naming `str` and `int`.
@@ -948,6 +941,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   an `OverflowError`, and an infinite `dt_ns` warned about the step and then
   reported that the integrator diverged. Each now raises
   `InvalidValueError` that names the value.
+- **`pulse.Register` checks what it holds and how it is indexed.**
+  `pulse.Register([1])` was accepted and failed later, in its `repr`, with an
+  `AttributeError`; it now raises `pulse.InvalidTypeError` naming the item
+  that is not a qudit handle. Indexing a register or `qs.qudits` with a
+  string, a float or a list holding one raises `pulse.InvalidTypeError`
+  instead of a built-in `TypeError` about tuple indices. Registers made from
+  a system's qudits and every index that worked before are unchanged.
 - **A frame update in a measured branch of a rolled loop waits for its
   readout.** A phase or frequency change in an arm of an `if` on a
   measurement is made once the measurement is in. In a rolled loop that
