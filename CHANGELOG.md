@@ -846,11 +846,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **A quantum system checks each qudit's index against its key.**
-  `pulse.quantum_system(qudits={1: PhysicalQudit(0, ...)})` was accepted, and
-  so was a negative index, a bool or a float. Each is now reported at
-  `qudits[<key>].index`, in the same `QuantumSystemDefinitionError` as the
-  other problems of the qudits. Indices need not be consecutive, as before.
 - **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
   `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
   `TypeError`, or failed with a comparison error naming `str` and `int`.
@@ -858,6 +853,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   integers and NumPy integers build the same systems as before.
 - A quantum system now refuses a qudit label that is not a string or duplicates another
   non-empty label, so looking up a qudit by label is unambiguous. Empty labels remain shared.
+- **A NaN or infinite anharmonicity is reported.** A `PhysicalQudit` with
+  `anharmonicity_hz=float("nan")` built a quantum system and reached the
+  simulation. Building a system now reports a NaN, infinite or non-numeric
+  `anharmonicity_hz` at `qudits[<index>].anharmonicity_hz`; `None`, zero,
+  negative and positive values are accepted as before.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
@@ -887,6 +887,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   contents, with no error. The cache now keeps a copy of such an argument's
   contents, or of the attributes the kernel reads off it, and compares it on
   every call, as it does for the globals a kernel reads.
+- **`register_quantum_system` checks its name and its factory.** A name
+  that is not a `str` failed with a built-in `TypeError` (`argument of type
+  'int' is not iterable`), and a factory that is not callable was
+  registered and failed only when the system was first asked for. Both now
+  raise `pulse.InvalidTypeError` at registration, the second naming the
+  system, and nothing is registered.
 - **A NumPy array holding NaN no longer compiles its kernel on every call.**
   NaN is not equal to itself, so the cache saw a global array holding one as
   changed on every call. Arrays with NaN in the same places now count as
@@ -946,6 +952,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   an `OverflowError`, and an infinite `dt_ns` warned about the step and then
   reported that the integrator diverged. Each now raises
   `InvalidValueError` that names the value.
+- **`pulse.Register` checks what it holds and how it is indexed.**
+  `pulse.Register([1])` was accepted and failed later, in its `repr`, with an
+  `AttributeError`; it now raises `pulse.InvalidTypeError` naming the item
+  that is not a qudit handle. Indexing a register or `qs.qudits` with a
+  string, a float or a list holding one raises `pulse.InvalidTypeError`
+  instead of a built-in `TypeError` about tuple indices. Registers made from
+  a system's qudits and every index that worked before are unchanged.
 - **A frame update in a measured branch of a rolled loop waits for its
   readout.** A phase or frequency change in an arm of an `if` on a
   measurement is made once the measurement is in. In a rolled loop that
@@ -1004,6 +1017,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Each change stays at the start the module gives it. The marks in a
   module's text are no longer read: one on a change that a pulse takes
   gave a frame update the program does not have.
+- **`pulse.quantum_system` checks `qudits=`.** A `qudits=` that is not a
+  mapping, such as a list of qudits, failed with a `TypeError` about a
+  dictionary update sequence, and a value that is not a `PhysicalQudit`
+  failed with an `AttributeError`. Both now raise `pulse.InvalidTypeError`:
+  the first says what `qudits=` takes, the second names the key and the type
+  of the value. A mapping of `PhysicalQudit` builds the same system as before.
 - `divmod()` of two times now agrees with `//` and `%`: it gives the same
   quotient and remainder, with a time (not a bare float) as the remainder.
 - **`pulse.load` keeps a phase folded into a drive.** The compiler folds a
@@ -1045,6 +1064,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in either case, and `backends.get(name)` raises `InvalidTypeError` when
   `name` is not a `str` instead of `BackendNotFoundError`. A string name
   that is not installed still raises `BackendNotFoundError`.
+- **A quantum system checks each qudit's index against its key.**
+  `pulse.quantum_system(qudits={1: PhysicalQudit(0, ...)})` was accepted, and
+  so was a negative index, a bool or a float. Each is now reported at
+  `qudits[<key>].index`, in the same `QuantumSystemDefinitionError` as the
+  other problems of the qudits. Indices need not be consecutive, as before.
 - **`simulate` finds its default end without listing a long loop's events.**
   Without `t_end`, a simulation runs to the latest end of the program's
   events, and built one `ScheduledEvent` per event of every iteration of
@@ -1052,6 +1076,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   gives its latest end from its last iteration, and below that no event
   object is built. The end is the same.
 
+- **`SimulationResult.postselect` refuses a test it cannot call.**
+  `result.postselect(None)` or `result.postselect(3)` failed with a built-in
+  `TypeError` about an object that is not callable. It now raises
+  `pulse.InvalidTypeError` that says what `postselect()` takes.
 - **CPU simulation of drives apart from each other takes time in proportion
   to the drives.** The CPU integrator steps each stretch of time in which
   some drive plays, and asked every drive of the interval at every stretch

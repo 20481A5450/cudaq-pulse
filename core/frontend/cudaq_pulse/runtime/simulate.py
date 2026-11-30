@@ -162,6 +162,11 @@ class SimulationResult:
         A test that keeps no branch raises ``InvalidValueError``. A result
         merged from the shot chunks of a quantum system with parameter drift
         holds no state per branch, and raises ``UnsupportedError``."""
+        if not callable(keep):
+            raise InvalidTypeError(
+                "postselect() takes a function of a branch that returns True to keep it, "
+                f"got {type(keep).__name__}"
+            )
         branches = self.branches
         states = self._states
         if len(states) != len(branches):

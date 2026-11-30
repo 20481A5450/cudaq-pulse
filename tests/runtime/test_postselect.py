@@ -192,3 +192,13 @@ def test_a_result_without_branch_states_does_not_post_select():
     merged._states = []
     with pytest.raises(pulse.UnsupportedError, match="no state per branch"):
         merged.postselect(lambda b: True)
+
+
+@pytest.mark.parametrize(("keep", "kind"), [(None, "NoneType"), (3, "int")])
+def test_a_test_that_cannot_be_called_is_refused(keep, kind):
+    result = _result([Branch((0,), 1.0)], [np.eye(2, dtype=complex)])
+    with pytest.raises(pulse.InvalidTypeError) as raised:
+        result.postselect(keep)
+    assert str(raised.value) == (
+        f"postselect() takes a function of a branch that returns True to keep it, got {kind}"
+    )
