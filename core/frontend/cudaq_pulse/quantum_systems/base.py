@@ -2310,6 +2310,7 @@ def _description_class(frame: str, bare: bool, crosstalk: bool) -> type[_Descrip
 
 # What the checks read of every qudit at once.
 _QUDIT_VALUES = attrgetter(
+    "index",
     "frequency_hz",
     "t1_us",
     "t2_star_us",
@@ -2328,12 +2329,15 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
         return []
     values = list(qudits.values())
     if set(map(type, values)) == {PhysicalQudit}:
-        frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, qudit_labels = zip(
+        indices, frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, qudit_labels = zip(
             *map(_QUDIT_VALUES, values), strict=True
         )
         nonempty_labels = tuple(filter(None, qudit_labels))
         if (
-            _finite_floats(frequencies)
+            indices == tuple(qudits)
+            and set(map(type, indices)) == {int}
+            and min(indices) >= 0
+            and _finite_floats(frequencies)
             and min(frequencies) > 0.0
             and _finite_floats(t1s + t2_stars)
             and min(t1s + t2_stars) >= 0.0
@@ -2351,6 +2355,25 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
     label_indices: dict[str, int] = {}
     for index, qudit in qudits.items():
         if isinstance(qudit, PhysicalQudit):
+            given = qudit.index
+            if isinstance(given, bool) or not isinstance(given, int) or given < 0:
+                problems.append(
+                    Problem(
+                        f"{given!r} is not a qudit index, an int 0 or more",
+                        path=f"qudits[{index}].index",
+                        value=given,
+                        fix="give each qudit its index as an int, 0 or more",
+                    )
+                )
+            elif given != index:
+                problems.append(
+                    Problem(
+                        f"{given!r} does not match the qudit's key, {index!r}",
+                        path=f"qudits[{index}].index",
+                        value=given,
+                        fix="key each qudit by its own index",
+                    )
+                )
             problems += _qudit_value_problems(qudit, f"qudits[{index}]")
             label = qudit.label
             if not isinstance(label, str):

@@ -1069,6 +1069,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in either case, and `backends.get(name)` raises `InvalidTypeError` when
   `name` is not a `str` instead of `BackendNotFoundError`. A string name
   that is not installed still raises `BackendNotFoundError`.
+- **A quantum system checks each qudit's index against its key.**
+  `pulse.quantum_system(qudits={1: PhysicalQudit(0, ...)})` was accepted, and
+  so was a negative index, a bool or a float. Each is now reported at
+  `qudits[<key>].index`, in the same `QuantumSystemDefinitionError` as the
+  other problems of the qudits. Indices need not be consecutive, as before.
 - **`simulate` finds its default end without listing a long loop's events.**
   Without `t_end`, a simulation runs to the latest end of the program's
   events, and built one `ScheduledEvent` per event of every iteration of
