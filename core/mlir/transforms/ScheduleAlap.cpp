@@ -1489,17 +1489,24 @@ public:
   /// Schedule without the last end, as before it (see cappedHolds).
   bool uncapped = false;
 
-  /// Whether the round under the last end can be written (as
-  /// scheduleRounds checks every round) and keeps to it (cappedHolds).
+  /// Whether the backward round can be written. Handing out resources in
+  /// reverse program order can need time before zero, take an answer
+  /// before it is due, start a request before the one before it on its
+  /// link ends, or leave a request kept at its forward start no slot; the
+  /// forward resource schedule is always feasible.
+  LLVM_ATTRIBUTE_NOINLINE bool backwardFits() {
+    return !skippedNegative && !answeredEarly && !linkOverrun &&
+           !(slotsOverrun && heldTooMany()) &&
+           llvm::all_of(samples, [](const auto &entry) {
+             return llvm::all_of(entry.second,
+                                 [](const Sample &s) { return s.start >= 0; });
+           });
+  }
+
+  /// Whether the round under the last end can be written (backwardFits)
+  /// and keeps to it (cappedHolds).
   LLVM_ATTRIBUTE_NOINLINE bool keepsLastEnd() {
-    bool written = !skippedNegative && !answeredEarly &&
-                   !(slotsOverrun && heldTooMany()) &&
-                   llvm::all_of(samples, [](const auto &entry) {
-                     return llvm::all_of(entry.second, [](const Sample &s) {
-                       return s.start >= 0;
-                     });
-                   });
-    return written && cappedHolds();
+    return backwardFits() && cappedHolds();
   }
 
   /// Whether the backward schedule keeps to the last end: every op, pulse,
@@ -1557,6 +1564,11 @@ public:
   /// tell: requests holding theirs for different times may still fit
   /// (heldTooMany).
   bool slotsOverrun = false;
+  /// The backward pass starts a request before the one before it on its
+  /// link, kept at its forward start, ends: lanes handed out in reverse
+  /// program order moved what its answer decides, and with it the request,
+  /// earlier than the forward pass placed them.
+  bool linkOverrun = false;
 
   /// Whether the requests the pass placed, as sampled, hold more of a
   /// link's slots at once than it has: those of the iterations it did not
@@ -4921,6 +4933,19 @@ private:
     return head;
   }
 
+  /// Note a request kept at its forward start that ends, at `end`, after
+  /// the request after it on its link starts (linkOverrun).
+  LLVM_ATTRIBUTE_NOINLINE void noteLinkOrder(classical::SubmitOp submit,
+                                             int64_t end) {
+    int64_t next = late(submit.getUpdatedLink());
+    if (ownOrder(submit)) {
+      auto it = linkLate.find(linkOf(submit));
+      next = it == linkLate.end() ? kNever : it->second;
+    }
+    if (end > next)
+      linkOverrun = true;
+  }
+
   void backwardSubmit(classical::SubmitOp submit) {
     mlir::Operation *op = submit;
     int64_t t = timelineOf(op);
@@ -4937,6 +4962,7 @@ private:
     if (kept) {
       start = forwardStartOf(op);
       pinned.insert(op);
+      noteLinkOrder(submit, start + duration);
     } else {
       int64_t link = late(submit.getUpdatedLink());
       if (ownOrder(op)) {
@@ -7104,18 +7130,9 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         uncapped = true;
         continue;
       }
-      // Handing out resources in reverse program order can need time before
-      // zero, take an answer before it is due, or leave a request kept at
-      // its forward start no slot; the forward resource schedule is always
-      // feasible.
-      bool feasible = !scheduler.skippedNegative && !scheduler.answeredEarly &&
-                      !(scheduler.slotsOverrun && scheduler.heldTooMany()) &&
-                      llvm::all_of(scheduler.samples, [](const auto &entry) {
-                        return llvm::all_of(entry.second, [](const Sample &s) {
-                          return s.start >= 0;
-                        });
-                      });
-      if (!feasible) {
+      // A backward round that cannot be written gives way to the forward
+      // schedule (see backwardFits).
+      if (!scheduler.backwardFits()) {
         scheduler = Scheduler<Gridded>(region, resources, classical, grid,
                                        controllers, &timelines);
         scheduler.mayRegroup = false;

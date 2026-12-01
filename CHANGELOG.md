@@ -875,6 +875,174 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in `frame_updates` at the start of the pulse it applies to, as in any
   kept loop; the copies written out listed it where the line stood before
   it waited for the answer.
+- **A per-controller link keeps its instance for a call in a loop whose
+  answer is branched on.** With `Link(per_controller=True)` on several
+  controllers, a call runs on the instance of the controller that reads
+  its measurements and uses its answer. Finding that controller stopped at
+  a value a loop carries: after `if f.submit([m]).result()[0]:` in a
+  loop, the line the branch leaves on goes round the loop, so the call's
+  controller counted as unknown and the link's calls shared one set of
+  slots (`ClassicalCall.controller` was `None`; two controllers' calls on a
+  one-slot link ran one after the other). The same held for an answer that
+  shifts the phase or frequency of a tone that goes round the loop (a tone
+  driven in the round before the shift, or a readout tone), and for a
+  branch before a loop that plays on its line. A carried value is now
+  followed as in the loop written out: into the loop, to the next
+  iteration while the loop has one, and out of it.
+
+  What counts as using an answer over such a link is now what the answer
+  decides: a pulse in a branch on it, a pulse whose amplitude, waveform or
+  length it sets, and the pulses of a tone whose phase or frequency it
+  shifts. What a branch on it hands on carries it further: a tone an arm
+  shifts, an outcome an arm reads out, a number an arm sets. A `sync`
+  inside an arm holds its lines only when the arm is taken, so the
+  controllers of all its lines use the answer. A line that only waited for
+  an answer due at a cycle known when
+  compiling is no use of it, so a `sync` of that line with another
+  controller's lines no longer makes the call one of two controllers: such
+  a program was refused when its loop was written out and ran its calls
+  one after the other, with no controller, when the loop was kept. Now
+  both forms compile alike, each call on the controller it decides a pulse
+  on, and the calls of two controllers in one round go out together. A
+  call whose answer decides a pulse of another controller than the one
+  that reads its measurements, directly or through what a branch on it
+  hands on, or whose branch syncs another controller's line in an arm, is
+  refused in both forms, as is one taken
+  when it comes (`latency_mode="blocking"` or `"timeout"`, or
+  `result(timeout=...)`) whose line is then synced with another
+  controller's. The answer's budget counts no second controller's start
+  uncertainty. Programs on one controller, calls over a shared link, and
+  loops whose answers set an amplitude only, compile as before.
+- **A long rolled loop with a run-time wait is counted against
+  `max_concurrent_drives` as the loop written out.** For a loop kept rolled
+  whose trips each wait a length computed at run time, the controller check
+  counts the trips it does not walk together, as the most that trips in a
+  row play at once. It held that count from the first of those trips to
+  the end of the last, where only that trip's last pulses still play, so
+  the pulses of the loop's last trip, which the check lists, were counted
+  on top of pulses that had ended. A loop of 100 trips on two drive lines
+  that wait together, with `max_concurrent_drives=2`, failed with
+  `ControllerLimitError: ... 3 drives can play at once` under `alap_rcp`
+  (and, with five drives in a row on one of the lines, under `rcp` too),
+  although only two lines play in it and the same program compiled with
+  `unroll_threshold=10**6`. A count past the limit is now taken again with
+  those trips counted as they are scheduled where only the first of them
+  play, and where only the last do; a count within the limit stands as it
+  is. The same count serves `max_concurrent_readouts` and a shared line's
+  `max_concurrent_tones`. A count past a limit that some run reaches is
+  reported as before. Under `asap` and `alap` a program the check refuses
+  is placed again as `rcp` and `alap_rcp` place it, so such a loop, refused
+  wrongly, compiled with that placement instead of its own: these programs
+  now keep their `asap` or `alap` schedule, which is the written-out
+  program's (100 trips of two lines synced after each wait, under `alap`
+  with `max_concurrent_drives=2`: 9.9585 us before, 9.1665 us now and
+  written out).
+- **Under `alap_rcp` with limited drive lanes, two calls on one link keep
+  their order.** An eager call keeps its time under `alap_rcp`, and a
+  `submit="lazy"` call after it on the same link is placed from the pulse
+  its answer feeds. With `max_concurrent_drives`, lanes handed out from the
+  end of the program can place that pulse earlier than they do from its
+  start, and the lazy request with it, before the eager request has ended:
+  an eager and a lazy call on one readout's outcome, then drives on three
+  lines with `max_concurrent_drives=2`, failed with `RuntimeError: pulse
+  scheduling failed ... submission on link 0 starts at 13, before the one
+  before it in program order ends at 14`. The scheduler now sees that, and
+  the program is placed from its start, as under `rcp`, like any other
+  whose placement from the end does not fit. With `schedule="alap"` on the
+  same control system the same kernels failed with `ControllerLimitError:
+  ... 3 drives play at once ... compile with schedule="rcp" or "alap_rcp"`:
+  `alap` places a program past a limit again as `alap_rcp` does, which
+  failed. They compile now too, placed as under `rcp`.
+- **Errors about a kernel's own Python name a pulse value by what it
+  is.** A message that quoted a measurement result, a line, a tone or a
+  waveform printed its name in the IR: `int(not s0)` on a result gave
+  `failed to evaluate int([(not %v12:measurement)])`. It is now `cannot
+  trace int() of (not measurement): a measurement result is known only
+  when the program runs`. The same holds where a pulse value is given to a
+  Python call, as an index of a list, tuple or string (slices included), as
+  a duration, amplitude, sigma, phase, sample or wait bound, as a `range()`
+  bound, to `round_duration`, to a comparison or `&`, and in place of a
+  line or waveform (`wait duration must be an integer number of clock
+  cycles, got a measurement result`). A message states a cause only where
+  the pulse value is the cause; a call or subscript that fails for another
+  reason keeps Python's message, with the value named in the arguments.
+  Error codes are those of before. One kind of error changes class: an
+  operator given a line, tone, waveform or qudit (`d + 1`, `x += 1`, `0.5
+  * waveform`), and a unary operator on `not result`, raised a bare
+  `TypeError` and now raises `CompilationError` with the code
+  `runtime_value`; for a waveform the message names the function to call
+  (`wf_scale`, `wf_add`, `wf_sub`, `wf_mul`). Not covered: where Python
+  words the message itself it names the value's class (`sum([s0, s1])`,
+  `list(d)`, `iter(d)`, `divmod(d, 2)`, `pow(d, 2)`, `hash(not s0)`,
+  `math.fsum([d, 1.0])`, a NumPy conversion of a pulse value), `str()` of a
+  pulse value is its IR name, and the messages for `|`, `^` and `<=` with
+  a list or tuple that holds a pulse value, for `in` a list on a line,
+  attributes and iteration of `not result` or of a comparison, `[*d]`,
+  calling a comparison and `type(d)(1)` read as before. Messages about
+  plain values read as before.
+- **A computation Python refuses while a kernel traces is a
+  `CompilationError`.** An operator on values known while tracing that
+  raised an `ArithmeticError` or a `ValueError`, or a subclass of one
+  (`square(8, 1 / 0)`, `10.0 ** 400`, `1 << -1`, `x /= 0`, an operator of a
+  helper object), left the trace as that bare error. It is now a
+  `CompilationError` with the code `python_error` that names the operation
+  and its operands (`failed to evaluate 1 / 0: division by zero`) at the
+  kernel line, as a failing subscript or helper call already was; a long
+  operand is cut short. A pulse operation given a number no float holds, by
+  position or by keyword (`square(8, 10**400)`, `gaussian(32, 0.1,
+  sigma=10**400)`), raised a bare `OverflowError`; it is now a
+  `CompilationError` with the code `wrong_argument` that names the argument
+  (`square amplitude must be a number a float holds, got 10000000... (401
+  digits)`). Code that caught `ZeroDivisionError`, `OverflowError`,
+  `ValueError` or, for the operators above, `TypeError` around a compile
+  no longer catches these: a `CompilationError` is a `RuntimeError`. A
+  `TypeError` of an operator on plain values, an error of any other class
+  and an error cudaq-pulse raises itself are raised as before.
+- **A detector shared by several readout lines is checked on every path.**
+  With `Controller(detectors={...})` mapping several qudits to one
+  detector, a readout was held only against the readout that started last
+  before it. Under a measured `if` whose arms read different qudits, a
+  readout after a short readout in one arm was accepted while the long
+  readout in the other arm still held the detector: for example a readout
+  at cycle 72 after arms reading over cycles 40 to 140 and 48 to 56, with
+  16 cycles of recovery. A readout is now refused when it starts before
+  the end plus `detector_recovery_cycles` of any earlier readout on its
+  detector that it can share a path with, in flat programs, in rolled
+  loops and for each controller of a control system, and the violation
+  names the readout that frees the detector last. Readouts in rolled
+  loops are held against every iteration, from the loops' periods,
+  whatever the number of iterations; only when pairing the iterations of
+  two readouts takes more than 32,768 trials (several long loops of
+  different periods around each) are the first two iterations and the
+  last of those loops compared alone, as all rolled loops were before.
+  Where the readouts that overlap are in rolled loops that are not in
+  step and listing them takes more than 1,048,576 copies of the loops
+  played one by one, compiling ends in the `ValueError` of that limit,
+  which names no readout, as it does for other checks of loops that long.
+  Programs whose readouts on one detector do not overlap on any path
+  compile as before. The
+  `Controller` documentation said readouts on one detector "are
+  serialized"; they are checked, and the scheduler does not move them.
+
+- **A schedule that cannot hold a declared limit raises the library's own
+  error.** A call that cannot answer within its function's
+  `reaction_deadline_ns` or `deadline_ns`, a kernel over its
+  `max_duration_cycles` (or with a wait or an answer that nothing bounds
+  under one), and a request or an answer larger than a slot of its link
+  raised a plain `RuntimeError` headed "pulse scheduling failed", with
+  `loc(unknown)` and the operation as the module prints it. The timings now
+  raise `TimingError` (`code` `timing`) and the slot size a
+  `CompilationError` (`code` `control_system`), each with one `Problem` per
+  limit: the function as the kernel names it, the kernel line that calls it
+  (`file`, `line`, `source`; the lines, in the message, when it is called
+  on several), the cycles that do not fit, and in `fix` the least value, to
+  a thousandth of a nanosecond, that fits every call of the function: a
+  missed `reaction_deadline_ns=300` says "raise reaction_deadline_ns to
+  400.5 or more". The line is found by tracing the kernel again without
+  its host code: a call after the first host call is not found, and a
+  call found before it is named in the message as one that may not be the
+  only one. Both are `RuntimeError`s, as before. A schedule that fails for
+  another reason raises what it did.
 - **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
   before it by its first use.** A classical call made before a loop, with
   its answer used in the loop as an amplitude, a phase or a condition, had

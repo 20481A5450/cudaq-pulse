@@ -2607,6 +2607,53 @@ def _pairs(
     return pairs
 
 
+def _busy(
+    events: Sequence[Mapping[str, Any]], hold: int
+) -> list[tuple[Mapping[str, Any], Mapping[str, Any], int]]:
+    """Each readout of *events*, those of one detector, that starts while
+    an earlier one holds the detector on a path they share, with that one
+    and when it frees the detector: its end plus *hold*. Readouts of
+    different lines overlap in time, so a readout is held against every
+    earlier one that is not in another arm of a branch it is in, and is
+    listed with the one that frees the detector last (of several, the
+    first started)."""
+    from bisect import bisect_left, insort
+
+    found = []
+    # The readout without conditions that frees the detector last: it is on
+    # every path, so what it outlasts is never looked at again.
+    last: Mapping[str, Any] | None = None
+    free = -1
+    # The readouts with conditions that free the detector later than it, the
+    # longest held first: (minus when, its place in start order, readout).
+    later: list[tuple[int, int, Mapping[str, Any]]] = []
+    for order, event in enumerate(sorted(events, key=_STARTED)):
+        start = event["start_cycles"]
+        conditional = event["conditions"]
+        if later:
+            for held, _, previous in later:
+                if -held <= start:
+                    break
+                if not conditional or not _exclusive(previous, event):
+                    found.append((previous, event, -held))
+                    break
+            else:
+                if free > start and last is not None:
+                    found.append((last, event, free))
+        elif free > start and last is not None:
+            found.append((last, event, free))
+        end = event["end_cycles"] + hold
+        if end <= free:
+            continue
+        if conditional:
+            insort(later, (-end, order, event))
+        else:
+            last, free = event, end
+            if later:
+                del later[bisect_left(later, (-end, order)) :]
+    return found
+
+
 def _violations(
     lowered: ScheduledKernel,
     events: Sequence[dict[str, Any]],
@@ -2746,14 +2793,12 @@ def _violations(
             if event["kind"] == "readout" and event["qudit"] in limits.detectors:
                 by_acquirer.setdefault(limits.detectors[event["qudit"]], []).append(event)
         for detector, items in sorted(by_acquirer.items()):
-            for previous, event in _pairs(items):
-                free = previous["end_cycles"] + limits.detector_recovery_cycles
-                if event["start_cycles"] < free:
-                    found.append(
-                        f"detector {detector}: the readout of qudit {event['qudit']} at "
-                        f"{event['start_cycles']} starts before the detector is free at {free} "
-                        f"(the readout of qudit {previous['qudit']} at {previous['start_cycles']})"
-                    )
+            for previous, event, free in _busy(items, limits.detector_recovery_cycles):
+                found.append(
+                    f"detector {detector}: the readout of qudit {event['qudit']} at "
+                    f"{event['start_cycles']} starts before the detector is free at {free} "
+                    f"(the readout of qudit {previous['qudit']} at {previous['start_cycles']})"
+                )
     if limits.update_buses:
         on_lines = events if updates is None else updates
         found.extend(_bus_violations(lowered, on_lines, limits, lines, clocks, unresolved))

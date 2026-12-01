@@ -14,7 +14,15 @@ import threading
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from ._bytecode_normalize import FOR_ITER, LOAD_CONST, POP_TOP
-from ._emitter import _REJOIN_MESSAGE, _Choice, _choice_map, _NotMeasurement, _watch_choices
+from ._emitter import (
+    _REJOIN_MESSAGE,
+    _TYPE_WORDS,
+    _Choice,
+    _choice_map,
+    _describe,
+    _NotMeasurement,
+    _watch_choices,
+)
 from .ir_builder import (
     COMPARISONS,
     AnswerValue,
@@ -290,8 +298,18 @@ def operator_error(
         lhs, rhs = operands
         if measured(lhs) or measured(rhs):
             return measurement_error(lhs, symbol, rhs)
+        for operand in operands:
+            if operand.__class__ is IRValue:
+                if operand.vtype == "waveform":
+                    reason = _waveform_operator(symbol.rstrip("="), lhs, rhs)
+                else:
+                    reason = f"{_describe(operand)} is not a number"
+                return CompilationError(
+                    f"cannot trace ({quoted(lhs)} {symbol} {quoted(rhs)}): {reason}",
+                    code="runtime_value",
+                )
         return None
-    if "'IRValue'" not in str(error):
+    if "'IRValue'" not in str(error) and "'_NotMeasurement'" not in str(error):
         return None
     return CompilationError(
         f"cannot trace `{symbol}` of a pulse value",
@@ -314,7 +332,41 @@ _SYMBOLS = {
     "lshift": "<<",
     "rshift": ">>",
     "matmul": "@",
+    "and_": "&",
+    "or_": "|",
+    "xor": "^",
+    "iadd": "+=",
+    "isub": "-=",
+    "imul": "*=",
+    "itruediv": "/=",
+    "ifloordiv": "//=",
+    "imod": "%=",
+    "ipow": "**=",
+    "ilshift": "<<=",
+    "irshift": ">>=",
+    "imatmul": "@=",
+    "iand": "&=",
+    "ior": "|=",
+    "ixor": "^=",
 }
+
+_WAVEFORM_FUNCTIONS = {"+": "wf_add", "-": "wf_sub", "*": "wf_mul"}
+
+
+# What to call in place of the operator *symbol* given a waveform.
+def _waveform_operator(symbol: str, lhs: Any, rhs: Any) -> str:
+    both = all(v.__class__ is IRValue and v.vtype == "waveform" for v in (lhs, rhs))
+    if both and symbol in _WAVEFORM_FUNCTIONS:
+        return (
+            "operators do not take waveforms; call "
+            f"{_WAVEFORM_FUNCTIONS[symbol]}(waveform, waveform)"
+        )
+    if not both and symbol == "*":
+        return "operators do not take waveforms; call wf_scale(waveform, number)"
+    return (
+        "operators do not take waveforms; the waveform functions are wf_scale, wf_add, "
+        "wf_sub, wf_mul and wf_neg"
+    )
 
 
 def _text(value: Any, names: list[str] | None = None) -> str:
@@ -322,7 +374,7 @@ def _text(value: Any, names: list[str] | None = None) -> str:
     as ``shared_text`` takes them."""
     cls = value.__class__
     if cls is IRValue:
-        return "measurement" if value.vtype == "measurement" else repr(value)
+        return "measurement" if value.vtype == "measurement" else _word(value)
     if cls is _NotMeasurement:
         return f"(not {_text(value.value, names)})"
     if cls is UndecidableComparison:
@@ -330,6 +382,58 @@ def _text(value: Any, names: list[str] | None = None) -> str:
     if cls is AnswerValue or is_symbolic(value):
         return arithmetic_text(value, names)
     return repr(value)
+
+
+# A pulse value that is no measurement result, in an expression an error
+# quotes: what it is.
+def _word(value: IRValue) -> str:
+    return _TYPE_WORDS.get(value.vtype) or "pulse value"
+
+
+def quoted(value: Any, depth: int = 0) -> str:
+    """*value* as an error quotes it in an expression: a pulse value by what
+    it is ("measurement", "drive line"), in a list or tuple too, and any
+    other value as Python prints it."""
+    cls = value.__class__
+    if (cls is list or cls is tuple) and depth < 3:
+        items = ", ".join(quoted(item, depth + 1) for item in value)
+        if cls is list:
+            return f"[{items}]"
+        return f"({items},)" if len(value) == 1 else f"({items})"
+    if cls is slice:
+        parts = [value.start, value.stop] + ([] if value.step is None else [value.step])
+        return ":".join("" if part is None else quoted(part, depth + 1) for part in parts)
+    return _text(value)
+
+
+def got(value: Any) -> str:
+    """*value* after "got" in an error: a pulse value as the operand errors
+    name one ("a measurement result"), any other as ``quoted`` gives it."""
+    cls = value.__class__
+    if cls is IRValue or cls is _NotMeasurement:
+        return _describe(value)
+    return quoted(value)
+
+
+def pulse_value(values: Any, depth: int = 0) -> Any:
+    """The first pulse value, or condition on a measurement result, among
+    *values* and the lists and tuples in them; None without one."""
+    for value in values:
+        cls = value.__class__
+        if cls is IRValue or cls is _NotMeasurement:
+            return value
+        if cls is UndecidableComparison:
+            if measured(value):
+                return value
+        elif (cls is list or cls is tuple) and depth < 3:
+            found = pulse_value(value, depth + 1)
+            if found is not None:
+                return found
+        elif cls is slice:
+            found = pulse_value((value.start, value.stop, value.step), depth + 1)
+            if found is not None:
+                return found
+    return None
 
 
 def _comparison_text(node: Any, lhs: str, rhs: str, plain: Any) -> str:
@@ -367,7 +471,15 @@ def bit_logic(symbol: str, lhs: Any, rhs: Any) -> Any:
             return kept
         if measured(lhs) or measured(rhs):
             raise measurement_error(lhs, symbol, rhs)
-        (left, right), shared = written_together((lhs, rhs))
+        (left, right), shared = written_together((lhs, rhs), _text)
+        for operand in (lhs, rhs):
+            if operand.__class__ is IRValue:
+                raise CompilationError(
+                    f"cannot trace {left} {symbol} {right}{shared}: {_describe(operand)} is "
+                    f"not a condition; `{symbol}` combines only conditions (comparisons and "
+                    "answer bits) and True or False",
+                    code="runtime_value",
+                )
         raise CompilationError(
             f"cannot trace {left} {symbol} {right}{shared}: it is known only when the program "
             f"runs; `{symbol}` combines only conditions (comparisons and answer bits) and True or "
