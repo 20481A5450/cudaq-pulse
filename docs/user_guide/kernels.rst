@@ -285,11 +285,13 @@ with ``+=``, or calls ``LEVELS.get(name)``, unrolls the loop though it
 changes nothing. To keep a long loop rolled around such a helper, call it
 before the loop and use its value in the body.
 
-Two things the reading does not follow. Text made from the address of an
+Three things the reading does not follow. Text made from the address of an
 object the helper creates, such as ``repr(iter(xs))``, can differ from one
-call to the next, and a rolled loop repeats the first. And code that the
+call to the next, and a rolled loop repeats the first. Code that the
 interpreter itself calls while any Python runs, such as a replaced
-``warnings.showwarning`` or a trace function, is not read.
+``warnings.showwarning`` or a trace function, is not read. And a helper
+whose instructions were put together by hand, not compiled from source, is
+read as if a compiler had made them.
 
 **The unroll threshold** is ``pulse.compile(k, unroll_threshold=n)``, else
 ``@pulse.kernel(unroll_threshold=n)``, else 8. It is a non-negative ``int``;

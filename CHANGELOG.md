@@ -1798,16 +1798,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   dict or set that existed before the call, or has no item assignment, no
   `del` of an item, no augmented assignment and reads no attribute (so
   calls no method) other than a function or constant of `math` or `cmath`.
-  Every other helper unrolls the loop, as
-  before: one that touches NumPy in any way (calls a NumPy function, or
-  holds, is given or makes a NumPy scalar or array), one that reads an
-  object of any other class or calls its methods, and one with an
-  assignment to a global or a closure name, an import, a `while` loop, a
-  `try` that guards a statement (one whose body is only `pass` guards
-  nothing), `with`, a `match` with a sequence, mapping or class pattern, a
-  nested function, a lambda or a generator expression. A helper that reads a global list or
-  dict and also uses `+=` or reads an attribute, as in `"-".join(names)`,
-  is among them, though it changes nothing.
+  Every other helper unrolls the loop, as before: one that touches NumPy
+  in any way (calls a NumPy function, or holds, is given or makes a NumPy
+  scalar or array), one that reads an object of any other class or calls
+  its methods, and one with an assignment to a global or a closure name,
+  an import, a `while` loop, a `try` that guards a statement (one whose
+  body is only `pass` guards nothing), `with`, a `match` with a sequence,
+  mapping or class pattern, a nested function, a lambda or a generator
+  expression. A helper that reads a global list or dict and also uses
+  `+=` or reads an attribute, as in `"-".join(names)`, is among them,
+  though it changes nothing.
 - **A call of a method whose object reaches many others no longer takes
   time that grows with the square of their number to trace.** To tell
   whether a method is a pulse helper, the tracer goes through the objects

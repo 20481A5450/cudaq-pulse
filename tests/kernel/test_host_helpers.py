@@ -1273,6 +1273,25 @@ def test_a_constant_whose_class_has_a_metaclass_of_its_own_is_not_known(name):
         assert changes_nothing(helper, [1], None) is False
 
 
+def test_a_long_or_deep_constant_is_read_whole_and_each_part_once():
+    pairs = ", ".join(f"({k}, {k / 8192})" for k in range(5000))
+    scope: dict[str, object] = {}
+    exec(f"def helper(i):\n    return ({pairs})[i][1]\n", scope)
+    table = scope["helper"]
+    assert sum(type(c) is tuple and len(c) == 5000 for c in table.__code__.co_consts) == 1  # type: ignore[attr-defined]
+    assert changes_nothing(table, [3], None) is True
+    deep: object = 1
+    for _ in range(5000):
+        deep = (deep,)
+    assert changes_nothing(_with_constant(_consulted(), deep), [1], None) is True
+    # Held twice at each of 20 levels: 2**20 paths, and 20 tuples to read.
+    shared: object = 1
+    for _ in range(20):
+        shared = (shared, shared)
+    assert changes_nothing(_with_constant(_consulted(), shared), [1], None) is True
+    assert changes_nothing(_with_constant(_consulted(), (shared, POPS)), [1], None) is False
+
+
 def _counts_through(count):
     class Counts:
         def __hash__(self):

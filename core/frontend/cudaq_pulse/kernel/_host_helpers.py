@@ -42,8 +42,9 @@ own.
 - of its code object: ``co_exceptiontable``, bytes; ``co_names``, a tuple
   of ``str``; and ``co_consts``, a tuple of ``None``, ``Ellipsis``,
   numbers, strings, bytes, and tuples, frozensets and slices of them, and
-  the code objects nested in it, held to the same (``co_code`` and the
-  names of locals are made by the interpreter, of the exact types);
+  the code objects nested in it, held to the same (``co_code`` is bytes
+  and the names of locals are strings whatever a code object is made
+  from; what the bytes say is read as a compiler's, see below);
 - of ``math`` or ``cmath``, where the code reads a member: the module's
   dict, in which the member is still the one this module saw first;
 - of the call: its positional arguments, a list, and its keyword
@@ -72,11 +73,14 @@ either holds no existing container, or has none of those instructions and
 reads no attribute other than a function or constant of ``math`` or
 ``cmath``. The check is the same whichever branch the call would take.
 
-Two things are outside what the check follows. A value made from the
+Three things are outside what the check follows. A value made from the
 address of an object the helper makes, such as the text of an iterator,
-may differ from call to call. And what the interpreter itself calls while
-any code runs, such as a replaced ``warnings.showwarning`` or a trace
-function, is not read.
+may differ from call to call. What the interpreter itself calls while any
+code runs, such as a replaced ``warnings.showwarning`` or a trace
+function, is not read. And the instructions are taken to be a compiler's:
+those that fill a list, set or dict display or a comprehension are taken
+to fill the container made for it, which holds for code compiled from
+source and not for instructions put together by hand.
 
 The answer is never kept: the values behind a helper's names may be others
 at the next call, and so may the keys of a dict, which is why each dict is
@@ -364,8 +368,10 @@ def _plain_code(code: CodeType) -> bool:
     """Whether the parts of *code* that running it consults are of the exact
     types the module's text lists, in *code* and in the code objects nested
     in it."""
+    # Read once per code object and kept, so with no limit on their number;
+    # each container once, so one that is held many times is no more work.
     stack: list[Any] = [code]
-    seen = 0
+    seen: set[int] = set()
     while stack:
         value = stack.pop()
         cls = type(value)
@@ -373,9 +379,9 @@ def _plain_code(code: CodeType) -> bool:
             return False
         if cls in _CONSTANTS:
             continue
-        seen += 1
-        if seen > _ITEM_LIMIT:
-            return False
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
         if cls is tuple or cls is frozenset:
             stack.extend(value)
         elif cls is slice:
