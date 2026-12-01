@@ -6,6 +6,7 @@ NumPy, has the loop written out, from the state before it."""
 
 from __future__ import annotations
 
+import builtins
 import cmath
 import codecs
 import enum
@@ -993,6 +994,407 @@ def test_a_helper_that_runs_a_registered_codec_has_the_loop_written_out(monkeypa
         codecs.unregister(search)
     assert _amplitudes(ir) == [0.125, 0.25, 0.375]
     assert _is_written_out(ir)
+
+
+# Everything the interpreter consults to call a helper and to find what its
+# names stand for: an object of another class in any of these places is
+# refused, and is not asked anything.
+
+
+class _Asked:
+    """Hashes like the name it is given, so that a dict meets it when it
+    looks that name up. Once armed, it counts whatever else it is asked,
+    or raises KeyboardInterrupt."""
+
+    def __init__(self, name, interrupts=False):
+        self.name = name
+        self.interrupts = interrupts
+        self.armed = False
+        self.asked = 0
+
+    def __hash__(self):
+        return hash(self.name)
+
+    def _ask(self, *args):
+        if self.armed:
+            self.asked += 1
+            if self.interrupts:
+                raise KeyboardInterrupt
+        return False
+
+    __eq__ = __ne__ = __bool__ = __contains__ = _ask  # type: ignore[assignment]
+
+    def _number(self, *args):
+        self._ask()
+        return 1
+
+    __add__ = __radd__ = __len__ = __call__ = __getitem__ = _number
+
+
+class _AskedText(str):
+    """A string, but of a class whose comparison is its own."""
+
+    asked = 0
+    armed = False
+    interrupts = False
+
+    def __hash__(self):
+        return str.__hash__(self)
+
+    def __eq__(self, other):
+        if self.armed:
+            type(self).asked += 1
+        return False
+
+
+class _Bytes(bytes):
+    pass
+
+
+class _Dict(dict):  # type: ignore[type-arg]
+    pass
+
+
+_CONSULTED_SOURCE = """
+def helper(n=0, *, k=1):
+    return n + k + len(TABLE) + int(math.cos(0.0)) + 1007
+"""
+
+
+def _consulted(scope=None):
+    """A new helper that reads a global, two builtins and a member of
+    math, and has a default, a keyword default and a constant."""
+    scope = {"TABLE": (1,), "math": math} if scope is None else scope
+    exec(_CONSULTED_SOURCE, scope)
+    return scope["helper"]
+
+
+def _before(asked, name, value):
+    """A dict in which a lookup of *name* meets *asked* first."""
+    return {asked: 0, name: value}
+
+
+def _with_code(helper, **fields):
+    helper.__code__ = helper.__code__.replace(**fields)
+    return helper
+
+
+def _with_constant(helper, constant):
+    consts = tuple(
+        constant if type(c) is int and c == 1007 else c for c in helper.__code__.co_consts
+    )
+    assert any(new is not old for new, old in zip(consts, helper.__code__.co_consts, strict=True))
+    return _with_code(helper, co_consts=consts)
+
+
+def _with_closure(asked, hides=tuple):
+    def make(held):
+        def helper(n=0):
+            return n if n else held
+
+        return helper
+
+    made = make(asked)
+    return types.FunctionType(
+        made.__code__, made.__globals__, "helper", made.__defaults__, hides(made.__closure__)
+    )
+
+
+def _set(helper, **attributes):
+    for name, value in attributes.items():
+        setattr(helper, name, value)
+    return helper
+
+
+# Each place, as a function that puts *asked* there and returns the helper.
+_PLACES = {
+    "a default": lambda w: _set(_consulted(), __defaults__=(w,)),
+    "a default in a tuple": lambda w: _set(_consulted(), __defaults__=((1, w),)),
+    "defaults that hide their items": lambda w: _set(
+        _consulted(), __defaults__=_HidesItsItems((w,))
+    ),
+    "a keyword default": lambda w: _set(_consulted(), __kwdefaults__={"k": w}),
+    "the name of a keyword default": lambda w: _set(
+        _consulted(), __kwdefaults__=_before(w, "k", 1)
+    ),
+    "keyword defaults of a dict subclass": lambda w: _set(
+        _consulted(), __kwdefaults__=_Dict(k=1, j=w)
+    ),
+    "a global": lambda w: _consulted({"TABLE": w, "math": math}),
+    "a global in a list": lambda w: _consulted({"TABLE": [w], "math": math}),
+    "the name of a global": lambda w: _consulted({w: 0, "TABLE": (1,), "math": math}),
+    "globals of a dict subclass": lambda w: _consulted(_Dict(TABLE=(1,), math=math, other=w)),
+    "a builtin": lambda w: _consulted(
+        {"TABLE": (1,), "math": math, "__builtins__": {"len": w, "int": int}}
+    ),
+    "the name of a builtin": lambda w: _consulted(
+        {"TABLE": (1,), "math": math, "__builtins__": {w: 0, "len": len, "int": int}}
+    ),
+    "builtins of a dict subclass": lambda w: _consulted(
+        {"TABLE": (1,), "math": math, "__builtins__": _Dict(len=len, int=int, other=w)}
+    ),
+    "a constant": lambda w: _with_constant(_consulted(), w),
+    "a constant in a tuple": lambda w: _with_constant(_consulted(), (1, (w,))),
+    "a constant in a frozenset": lambda w: _with_constant(_consulted(), frozenset({w})),
+    "a constant in a slice": lambda w: _with_constant(_consulted(), slice(w, None)),
+    "a constant of nested code": lambda w: _with_code(
+        _consulted(),
+        co_consts=(
+            *_consulted().__code__.co_consts,
+            _with_constant(_consulted(), w).__code__,
+        ),
+    ),
+    "constants that hide their items": lambda w: _with_code(
+        _consulted(), co_consts=_HidesItsItems(_with_constant(_consulted(), w).__code__.co_consts)
+    ),
+    "names in a tuple subclass": lambda w: _with_code(
+        _consulted(), co_names=_HidesItsItems(_consulted().__code__.co_names)
+    ),
+    "an exception table of a bytes subclass": lambda w: _with_code(
+        _consulted(), co_exceptiontable=_Bytes(b"")
+    ),
+    "a cell": lambda w: _with_closure(w),
+    "a closure that hides its cells": lambda w: _with_closure(w, _HidesItsItems),
+    "an attribute of the function": lambda w: _set(_consulted(), held=w),
+}
+# The same with a key of a str subclass in place of a key of another class.
+_TEXT_PLACES = {
+    "the name of a keyword default": lambda w: _set(_consulted(), __kwdefaults__={w: 5, "k": 1}),
+    "the name of a global": lambda w: _consulted({w: 0, "TABLE": (1,), "math": math}),
+    "the name of a builtin": lambda w: _consulted(
+        {"TABLE": (1,), "math": math, "__builtins__": {w: 0, "len": len, "int": int}}
+    ),
+}
+_NAME_OF = {
+    "the name of a keyword default": "k",
+    "the name of a global": "TABLE",
+    "the name of a builtin": "len",
+}
+
+
+def _reached(helper):
+    """A helper that only calls *helper*."""
+    scope = {"inner": helper}
+    exec("def outer(n=0):\n    return inner(n)\n", scope)
+    return scope["outer"]
+
+
+def test_the_helper_of_these_tests_is_known_as_it_is():
+    assert changes_nothing(_consulted(), [1], None) is True
+    assert changes_nothing(_consulted(), [], {"n": 1}) is True
+    assert changes_nothing(_reached(_consulted()), [1], None) is True
+    assert _consulted()(1) == 1 + 1 + 1 + 1 + 1007
+    plain = {"TABLE": (1,), "math": math, "__builtins__": {"len": len, "int": int}}
+    assert changes_nothing(_consulted(plain), [1], None) is True
+
+
+@pytest.mark.parametrize("reached", [False, True], ids=["itself", "reached"])
+@pytest.mark.parametrize("interrupts", [False, True], ids=["counts", "interrupts"])
+@pytest.mark.parametrize("place", list(_PLACES))
+def test_an_object_in_a_place_the_interpreter_consults_is_refused_and_not_asked(
+    place, interrupts, reached
+):
+    asked = _Asked(_NAME_OF.get(place, "other"), interrupts)
+    helper = _PLACES[place](asked)
+    if reached:
+        helper = _reached(helper)
+    asked.armed = True
+    try:
+        known = changes_nothing(helper, [1], None)
+    finally:
+        asked.armed = False
+    assert known is False
+    assert asked.asked == 0
+
+
+@pytest.mark.parametrize("reached", [False, True], ids=["itself", "reached"])
+@pytest.mark.parametrize("place", list(_TEXT_PLACES))
+def test_a_key_of_a_str_subclass_is_refused_and_not_asked(place, reached, monkeypatch):
+    monkeypatch.setattr(_AskedText, "asked", 0)
+    helper = _TEXT_PLACES[place](_AskedText(_NAME_OF[place]))
+    if reached:
+        helper = _reached(helper)
+    monkeypatch.setattr(_AskedText, "armed", True)
+    assert changes_nothing(helper, [1], None) is False
+    assert _AskedText.asked == 0
+
+
+@pytest.mark.parametrize("interrupts", [False, True], ids=["counts", "interrupts"])
+def test_an_object_in_the_arguments_of_the_call_is_refused_and_not_asked(interrupts):
+    for given in (
+        lambda w: ([w], None),
+        lambda w: ([[1, (w,)]], None),
+        lambda w: ([1], {"k": w}),
+        lambda w: ([1], _before(w, "k", 1)),
+        lambda w: ([1], _Dict(k=1, j=w)),
+        lambda w: (_HidesItsItems((w,)), None),
+        lambda w: ((w,), None),
+    ):
+        asked = _Asked("k", interrupts)
+        args, kwargs = given(asked)
+        asked.armed = True
+        try:
+            known = changes_nothing(_consulted(), args, kwargs)
+        finally:
+            asked.armed = False
+        assert known is False
+        assert asked.asked == 0
+
+
+@pytest.mark.parametrize("reached", [False, True], ids=["itself", "reached"])
+@pytest.mark.parametrize("interrupts", [False, True], ids=["counts", "interrupts"])
+@pytest.mark.parametrize("module", [math, cmath], ids=["math", "cmath"])
+def test_a_key_in_the_dict_of_math_is_refused_and_not_asked(module, interrupts, reached):
+    asked = _Asked("cos", interrupts)
+    scope = {"TABLE": (1,), "math": module}
+    helper = _reached(_consulted(scope)) if reached else _consulted(scope)
+    members = vars(module)
+    cos = members.pop("cos")
+    members[asked] = 0
+    members["cos"] = cos
+    asked.armed = True
+    try:
+        known = changes_nothing(helper, [1], None)
+    finally:
+        asked.armed = False
+        del members[asked]
+    assert known is False
+    assert asked.asked == 0
+    assert module.cos is cos
+    assert changes_nothing(helper, [1], None) is True
+
+
+@pytest.mark.parametrize("name", list(_OWN_METACLASS))
+def test_a_constant_whose_class_has_a_metaclass_of_its_own_is_not_known(name):
+    odd = _OWN_METACLASS[name]
+    for constant in (odd, (1, odd), slice(odd)):
+        assert changes_nothing(_with_constant(_consulted(), constant), [1], None) is False
+        helper = _reached(_with_constant(_consulted(), constant))
+        assert changes_nothing(helper, [1], None) is False
+
+
+def _counts_through(count):
+    class Counts:
+        def __hash__(self):
+            return hash(count)
+
+        def __eq__(self, other):
+            COUNT["n"] += 1
+            return False
+
+        def __radd__(self, other):
+            COUNT["n"] += 1
+            return other + COUNT["n"] / 4
+
+    return Counts()
+
+
+def _keyword_default(_, *, k=0.0625):
+    return k + COUNT["n"] / 16
+
+
+def _adds_a_constant(_, n=0.0):
+    return n + 1007
+
+
+def _reads_cos(_):
+    return 0.0625 * math.cos(0.0) + COUNT["n"] / 64
+
+
+@pytest.mark.parametrize("place", ["keyword default", "constant", "math"])
+def test_a_helper_with_an_object_where_a_name_or_a_constant_is_has_the_loop_written_out(
+    place, monkeypatch
+):
+    monkeypatch.setitem(COUNT, "n", 0)
+    members = vars(math)
+    if place == "keyword default":
+        helper = types.FunctionType(_keyword_default.__code__, globals(), "helper")
+        helper.__kwdefaults__ = {_counts_through("k"): 5, "k": 0.0625}
+    elif place == "constant":
+        helper = _with_constant(
+            types.FunctionType(_adds_a_constant.__code__, globals(), "helper", (0.0,)),
+            _counts_through("other"),
+        )
+    else:
+        helper = _reads_cos
+        key = _counts_through("cos")
+        cos = members.pop("cos")
+        members[key] = 0
+        members["cos"] = cos
+    monkeypatch.setitem(COUNT, "n", 0)
+    try:
+        known = changes_nothing(helper, [0], None)
+        ir = _loop_calling(helper)
+    finally:
+        if place == "math":
+            del members[key]
+    assert known is False
+    assert _is_written_out(ir)
+    if place == "constant":
+        assert _amplitudes(ir) == [0.25, 0.5, 0.75]
+    else:
+        # How often a lookup asks the key is the interpreter's business, and
+        # compiling may read math.cos too: each call gives another value.
+        assert len(set(_amplitudes(ir))) == 3
+
+
+def test_each_dict_is_walked_once_in_a_check(monkeypatch):
+    walked = []
+    real = _host_helpers._all_strings
+
+    def counting(names):
+        if type(names) is dict:
+            walked.append(id(names))
+        return real(names)
+
+    monkeypatch.setattr(_host_helpers, "_all_strings", counting)
+    # Four functions of this module: its dict, the builtins and math's.
+    assert changes_nothing(_calls_a_helper, [1], None) is True
+    assert changes_nothing(_math_and_cmath, [1], None) is True
+    module, names = id(globals()), id(vars(builtins))
+    assert sorted(walked) == sorted([module, names, module, names, id(vars(math)), id(vars(cmath))])
+    del walked[:]
+    # A helper that finds every name in its module does not consult the builtins.
+    assert changes_nothing(_reads_a_dict, [1], None) is True
+    assert walked == [id(globals())]
+
+
+_TRIES = {
+    "a statement, then finally pass": ("try:\n    x = n\nfinally:\n    pass\nreturn x", False),
+    "a return, then finally pass": ("try:\n    return n\nfinally:\n    pass", False),
+    "a statement and a handler": (
+        "try:\n    x = n\nexcept ValueError:\n    x = 0\nreturn x",
+        False,
+    ),
+    "pass, then a finally that works": ("try:\n    pass\nfinally:\n    x = n\nreturn x", True),
+    "pass and a handler": ("try:\n    pass\nexcept ValueError:\n    return 0\nreturn n", True),
+    "pass, an else that works and a finally": (
+        "try:\n    pass\nexcept ValueError:\n    x = 1\nelse:\n    x = n\n"
+        "finally:\n    y = 2\nreturn x",
+        False,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_TRIES))
+def test_a_try_is_not_known_where_it_guards_a_statement(name):
+    body, known = _TRIES[name]
+    scope: dict[str, object] = {}
+    exec("def helper(n):\n" + "\n".join("    " + line for line in body.split("\n")), scope)
+    assert changes_nothing(scope["helper"], [1], None) is known
+
+
+def _reads_cos_beside_a_list(i):
+    return math.cos(0.0) * len(SEEN) + i
+
+
+def _reads_real_beside_a_list(i):
+    return (1).real * len(SEEN) + i
+
+
+def test_a_member_of_math_is_the_one_attribute_read_beside_an_existing_container():
+    assert changes_nothing(_reads_cos_beside_a_list, [1], None) is True
+    assert changes_nothing(_reads_real_beside_a_list, [1], None) is False
 
 
 # What is kept between checks, and what is not.

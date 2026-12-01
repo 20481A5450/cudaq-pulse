@@ -267,20 +267,29 @@ compute (``len``, ``range``, ``sum``, ``sorted``, ``max``, ``int`` and the
 like; not ``str`` or ``bytes``), the functions of ``math`` and ``cmath``,
 and other such helpers. And it either holds no list, dict or set that
 existed before the call, or has no item assignment, no ``del`` of an item,
-no augmented assignment and reads no attribute of anything, which rules out
-every method call: so it can only change objects it made itself.
+no augmented assignment and reads no attribute other than a function or
+constant of ``math`` or ``cmath``, which rules out every method call: so it
+can only change objects it made itself. Where a helper would write
+``str(n)``, an f-string (``f"{n}"``) keeps the loop rolled.
 
 Every other helper unrolls the loop: one that touches NumPy in any way
 (calls a NumPy function, or holds, is given or makes a NumPy scalar or
 array); one that reads an object of any other class, calls its methods or
 uses another module; and one with an assignment to a global or a closure
-name, an import, a ``while`` loop, a ``try`` with a handler or with a
-``finally`` that does work, ``with``, a ``match`` with a sequence, mapping
-or class pattern, a nested function, a lambda or a generator expression.
+name, an import, a ``while`` loop, a ``try`` that guards a statement (one
+whose body is only ``pass`` guards nothing), ``with``, a ``match`` with a
+sequence, mapping or class pattern, a nested function, a lambda or a
+generator expression.
 This is on the safe side: a helper that reads ``LEVELS`` and also adds up
 with ``+=``, or calls ``LEVELS.get(name)``, unrolls the loop though it
 changes nothing. To keep a long loop rolled around such a helper, call it
 before the loop and use its value in the body.
+
+Two things the reading does not follow. Text made from the address of an
+object the helper creates, such as ``repr(iter(xs))``, can differ from one
+call to the next, and a rolled loop repeats the first. And code that the
+interpreter itself calls while any Python runs, such as a replaced
+``warnings.showwarning`` or a trace function, is not read.
 
 **The unroll threshold** is ``pulse.compile(k, unroll_threshold=n)``, else
 ``@pulse.kernel(unroll_threshold=n)``, else 8. It is a non-negative ``int``;

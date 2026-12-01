@@ -24,12 +24,32 @@ of its closure and the global names its code reads:
   ``math.cos`` or imported by name;
 - other Python functions that pass this same check (not as arguments).
 
-Each is recognised by its exact type or by identity, and so are the parts
-of a function that hold them: its defaults and its closure are tuples, its
-keyword defaults and the names of its module a dict with strings for keys.
-An instance of any other class, a subclass of the types above, an object
-whose class has a metaclass of its own, any other module or callable, and
-so everything of NumPy, is not known.
+Each is recognised by its exact type or by identity. An instance of any
+other class, a subclass of the types above, an object whose class has a
+metaclass of its own, any other module or callable, and so everything of
+NumPy, is not known.
+
+**What the interpreter consults** to call a helper and to find what its
+names stand for is held to the same: each of these is of the exact built-in
+type named, and each key of a dict is a ``str`` and no subclass of it. A
+key of another class could answer the lookup of a name with code of its
+own.
+
+- of the function: its ``__defaults__`` and ``__closure__``, tuples or
+  ``None``; its ``__kwdefaults__``, a dict or ``None``; its ``__dict__``,
+  an empty dict; its ``__globals__``, a dict; and its ``__builtins__``, a
+  dict, if a name it reads is not in its globals;
+- of its code object: ``co_exceptiontable``, bytes; ``co_names``, a tuple
+  of ``str``; and ``co_consts``, a tuple of ``None``, ``Ellipsis``,
+  numbers, strings, bytes, and tuples, frozensets and slices of them, and
+  the code objects nested in it, held to the same (``co_code`` and the
+  names of locals are made by the interpreter, of the exact types);
+- of ``math`` or ``cmath``, where the code reads a member: the module's
+  dict, in which the member is still the one this module saw first;
+- of the call: its positional arguments, a list, and its keyword
+  arguments, a dict.
+
+Local names, annotations and a function's name are not consulted by a call.
 
 **What its code may do**: the instructions of ``_KNOWN``. They compute with
 what the helper holds and with the objects it makes, call what it holds,
@@ -37,10 +57,11 @@ and read the attributes of ``_ATTRIBUTES``: the methods and fields of those
 values and containers, but for the ones that follow attributes named in
 text (``str.format``) or look a codec up by name (``str.encode``). Not
 among them: an assignment to a global name, to a name of the closure or to
-an attribute, an import, a ``while`` loop, a ``try`` with a handler or with
-a ``finally`` that does work, ``with``, ``match`` with a sequence, mapping
-or class pattern, a nested function, lambda or generator expression, a
-class, ``yield`` and ``await``.
+an attribute, an import, a ``while`` loop, a ``try`` that guards a
+statement (a body of only ``pass`` guards nothing; under a ``finally`` the
+``else`` is guarded too), ``with``, ``match`` with a sequence, mapping or
+class pattern, a nested function, lambda or generator expression, a class,
+``yield`` and ``await``.
 
 Computing with these values makes only more of them, new containers,
 iterators over them and methods of them, so the only state such code can
@@ -48,8 +69,8 @@ change that existed before the call is an existing container, and only by
 an item assignment, a ``del`` of an item, an augmented assignment or a
 method, which is an attribute it reads. So the answer is yes when the code
 either holds no existing container, or has none of those instructions and
-reads no attribute at all. The check is the same whichever branch the call
-would take.
+reads no attribute other than a function or constant of ``math`` or
+``cmath``. The check is the same whichever branch the call would take.
 
 Two things are outside what the check follows. A value made from the
 address of an object the helper makes, such as the text of an iterator,
@@ -58,8 +79,10 @@ any code runs, such as a replaced ``warnings.showwarning`` or a trace
 function, is not read.
 
 The answer is never kept: the values behind a helper's names may be others
-at the next call. What is kept, per code object, is what its instructions
-say (``_summary``): code objects do not change.
+at the next call, and so may the keys of a dict, which is why each dict is
+walked again at each check, once. What is kept, per code object, is what
+its instructions and constants say (``_summary``): code objects do not
+change.
 """
 
 from __future__ import annotations
@@ -68,6 +91,8 @@ import builtins
 import cmath
 import math
 import types
+from itertools import repeat
+from operator import is_
 from typing import TYPE_CHECKING, Any
 
 from ._bytecode_normalize import (
@@ -129,6 +154,9 @@ if TYPE_CHECKING:
     _SUMMARIES: dict[int, tuple[CodeType, tuple[bool, tuple[tuple[str, str | None], ...]] | None]]
 
 _VALUES = frozenset({type(None), bool, int, float, complex, str, bytes, range})
+# What a code object's constants may be, beside tuples, frozensets and
+# slices of them and nested code objects.
+_CONSTANTS = frozenset({type(None), type(...), bool, int, float, complex, str, bytes})
 _CONTAINERS = frozenset({list, dict, set})
 # Builtins that change nothing they are given and hand out no object that
 # existed before the call, other than what they are given.
@@ -301,15 +329,67 @@ class _Reach:
     and the functions read so far, by id, and the functions still to read.
     The objects are kept with their ids, so that no id is given out twice."""
 
-    __slots__ = ("containers", "existing", "functions", "items", "stores", "todo")
+    __slots__ = ("containers", "dicts", "existing", "functions", "items", "stores", "todo")
 
     def __init__(self) -> None:
         self.existing = False
         self.stores = False
         self.items = 0
         self.containers: dict[int, Any] = {}
+        self.dicts: dict[int, Any] = {}
         self.functions: dict[int, Any] = {}
         self.todo: list[Any] = []
+
+
+def _all_strings(names: Any) -> bool:
+    """Whether each item of the tuple or each key of the dict *names*, of
+    one of those exact types, is a ``str`` and of no subclass. Nothing but
+    the type of each item is looked at, so no item runs code of its own."""
+    return all(map(is_, map(type, names), repeat(str)))
+
+
+def _names(scope: Any, reach: _Reach) -> bool:
+    """Whether *scope* is a dict whose keys are all strings, so that the
+    lookup of a name in it runs no key's code. Each dict is walked once per
+    check; it is not remembered after it, as its keys may change."""
+    if id(scope) in reach.dicts:
+        return True
+    if type(scope) is not dict or not _all_strings(scope):
+        return False
+    reach.dicts[id(scope)] = scope
+    return True
+
+
+def _plain_code(code: CodeType) -> bool:
+    """Whether the parts of *code* that running it consults are of the exact
+    types the module's text lists, in *code* and in the code objects nested
+    in it."""
+    stack: list[Any] = [code]
+    seen = 0
+    while stack:
+        value = stack.pop()
+        cls = type(value)
+        if type(cls) is not type:
+            return False
+        if cls in _CONSTANTS:
+            continue
+        seen += 1
+        if seen > _ITEM_LIMIT:
+            return False
+        if cls is tuple or cls is frozenset:
+            stack.extend(value)
+        elif cls is slice:
+            stack.extend((value.start, value.stop, value.step))
+        elif cls is types.CodeType:
+            consts, names = value.co_consts, value.co_names
+            if type(consts) is not tuple or type(names) is not tuple or not _all_strings(names):
+                return False
+            if type(value.co_exceptiontable) is not bytes:
+                return False
+            stack.extend(consts)
+        else:
+            return False
+    return True
 
 
 def _is_data(value: Any, reach: _Reach) -> bool:
@@ -362,13 +442,14 @@ def _may_hold(value: Any, reach: _Reach) -> bool:
 def _summarize(
     code: CodeType,
 ) -> tuple[bool, tuple[tuple[str, str | None], ...]] | None:
-    """What the instructions of *code* that a call can reach say: None if
-    one of them is not in ``_KNOWN``, an attribute is not in
-    ``_ATTRIBUTES``, or the code is a generator's or a coroutine's. Else
+    """What *code* says: None if a part of it is not of the types the
+    module's text lists, if an instruction that a call can reach is not in
+    ``_KNOWN``, if an attribute is not in ``_ATTRIBUTES``, or if the code
+    is a generator's or a coroutine's. Else
     ``(stores, names)``: whether an instruction can change an object or
     reads an attribute of one, and each global name read, with the
     attribute read from it right away (``math.cos``), if any."""
-    if code.co_flags & _CO_NOT_A_PLAIN_CALL:
+    if code.co_flags & _CO_NOT_A_PLAIN_CALL or not _plain_code(code):
         return None
     instrs = decode(code).instrs
     n = len(instrs)
@@ -457,19 +538,14 @@ def _reads_only(fn: types.FunctionType, reach: _Reach) -> bool:
         defaults = helper.__defaults__
         kwdefaults = helper.__kwdefaults__
         closure = helper.__closure__
-        if type(scope) is not dict or type(builtin_names) is not dict:
+        if not _names(scope, reach):
             return False
         if defaults is not None and type(defaults) is not tuple:
             return False
-        if kwdefaults is not None and type(kwdefaults) is not dict:
+        if kwdefaults is not None and not _names(kwdefaults, reach):
             return False
         if closure is not None and type(closure) is not tuple:
             return False
-        # A key that is not a string could answer the lookup of a name.
-        for names_of in (scope, builtin_names):
-            for key in names_of:
-                if type(key) is not str:
-                    return False
         summary = _summary(helper.__code__)
         if summary is None:
             return False
@@ -478,8 +554,7 @@ def _reads_only(fn: types.FunctionType, reach: _Reach) -> bool:
             reach.stores = True
         held = [*(defaults or ()), *(kwdefaults or {}).values()]
         for cell in closure or ():
-            if type(cell) is not types.CellType:
-                return False
+            # A function is only ever made with cells in its closure.
             try:
                 held.append(cell.cell_contents)
             except ValueError:  # a cell not yet filled
@@ -490,6 +565,9 @@ def _reads_only(fn: types.FunctionType, reach: _Reach) -> bool:
         for name, member in names:
             value = scope.get(name, _MISSING)
             if value is _MISSING:
+                # Only now does the interpreter look among the builtins.
+                if not _names(builtin_names, reach):
+                    return False
                 value = builtin_names.get(name, _MISSING)
                 if value is _MISSING:
                     return False
@@ -499,8 +577,11 @@ def _reads_only(fn: types.FunctionType, reach: _Reach) -> bool:
                 known = _MODULES.get(id(value))
                 if known is None or known[0] is not value or member is None:
                     return False
+                members = vars(value)
                 expected = known[1].get(member, _MISSING)
-                if expected is _MISSING or vars(value).get(member, _MISSING) is not expected:
+                if expected is _MISSING or not _names(members, reach):
+                    return False
+                if members.get(member, _MISSING) is not expected:
                     return False
                 continue
             if member is not None:
@@ -523,10 +604,14 @@ def changes_nothing(fn: Any, args: list[Any], kwargs: dict[str, Any] | None) -> 
     object it is given runs code of its own."""
     try:
         reach = _Reach()
+        if type(args) is not list:
+            return False
         for value in args:
             if not _is_data(value, reach):
                 return False
-        if kwargs:
+        if kwargs is not None:
+            if type(kwargs) is not dict or not _all_strings(kwargs):
+                return False
             for value in kwargs.values():
                 if not _is_data(value, reach):
                     return False
