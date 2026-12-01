@@ -1813,25 +1813,36 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   counts on the edge of no decay, such as 0, 1 and 3 ones of 5 shots, where
   the ratio it tests rounded to just below 3; it now reports that no
   estimate was formed. `calibration.binary_search_wait` divided by zero for
-  a posterior width whose square rounds to zero, and lost its digits to a
-  difference of nearly equal numbers before that; it now computes the same
-  wait without the difference, and a narrow posterior's wait tends to the
-  coherence time. `calibration.adaptive_t1_update` divided by zero for an
+  a posterior width whose square rounds to zero, and lost digits to a
+  difference of nearly equal numbers before that; it now computes the wait
+  without the difference, and a narrow posterior's wait tends to the
+  coherence time. Its values for wide posteriors are the same to within
+  rounding; for narrow ones they are the digits the old ones had lost: at
+  the default coherence time, about 1e-11 of the wait at a width of 20 Hz
+  and 1e-8 at 1 Hz. `calibration.adaptive_t1_update` divided by zero for an
   outcome its prior gives no likelihood (a 0 after no wait through a
   readout with no assignment error, which 50 calibration shots can
-  measure); the posterior is then the prior. Other inputs give the same
-  results to within rounding.
-- **`examples/21_calibration_protocol.py` on a controller of coarser
-  timesteps.** The binary search's first wait was 275 cycles, and the
-  waits its estimators choose were any whole number of cycles, so on a
+  measure), and where the survival probability rounds to 0 or 1. It now
+  returns the prior for the first, which a caller cannot tell from an
+  update that changes nothing, and the exact posterior for the second.
+  Other inputs of `decay_time` and `adaptive_t1_update` give the same
+  results.
+- **Examples 19, 20 and 21 on a controller of coarser timesteps.** On a
   controller that starts and times operations every 4 cycles
-  (`Controller(cycles_per_timestep=4)`) the search did not compile and the
-  chain's waits were not whole timesteps. Every wait of the example is now
-  a whole number of 4-cycle timesteps: the estimators round the waits they
-  return to the nearest one, at most 1 ns away, and use the rounded wait.
-  The Uhrig sequence of `examples/13_dynamical_decoupling.py` places its
-  pulses with `pulse.round_duration`, which changes nothing on a line that
-  takes every cycle.
+  (`Controller(cycles_per_timestep=4)`), the binary search of
+  `examples/21_calibration_protocol.py` did not compile (its first wait was
+  275 cycles), and the waits that the estimators of
+  `examples/19_classical_calls.py`, `examples/20_adaptive_calibration.py`
+  and example 21 choose were any whole number of cycles, which such a
+  controller must fail the run on. The kernels now read their line's
+  timestep, `pulse.round_duration(line, 1)`, round each answer's wait to the
+  nearest whole timestep where they wait, `(w + step // 2) // step * step`,
+  and give the estimator the wait that was played; example 21's binary
+  search rounds in its estimator, which returns the phase for the wait. On
+  a line that takes every cycle a wait is the answer's whole cycles (whole
+  ns in examples 19 and 20), where it was the nearest cycle. The Uhrig
+  sequence of `examples/13_dynamical_decoupling.py` places its pulses with
+  `pulse.round_duration`, which changes nothing on such a line.
 
 ## [0.1.0] - 2026-11-13
 
