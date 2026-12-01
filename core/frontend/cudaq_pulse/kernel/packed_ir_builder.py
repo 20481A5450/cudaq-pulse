@@ -1692,10 +1692,11 @@ class PackedIRBuilder:
     def op_count(self) -> int:
         return self._op_count
 
-    def finder(self, word: int) -> _RecordFinder:
+    def finder(self, word: int, kind: type[_RecordFinder] | None = None) -> _RecordFinder:
         """A builder configured like this one that, given the same trace,
-        records the instructions that write the record at *word*."""
-        found = _RecordFinder(
+        records the instructions that write the record at *word*; of
+        *kind*, a ``_RecordFinder`` that records something else, if given."""
+        found = (kind or _RecordFinder)(
             name=self.name,
             clock_ghz=self.clock_ghz,
             qudit_freq_hz=self._freq_hz,

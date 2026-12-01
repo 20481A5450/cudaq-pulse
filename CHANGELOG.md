@@ -880,6 +880,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   program's (100 trips of two lines synced after each wait, under `alap`
   with `max_concurrent_drives=2`: 9.9585 us before, 9.1665 us now and
   written out).
+- **A schedule that cannot hold a declared limit raises the library's own
+  error.** A call that cannot answer within its function's
+  `reaction_deadline_ns` or `deadline_ns`, a kernel over its
+  `max_duration_cycles` (or with a wait or an answer that nothing bounds
+  under one), and a request or an answer larger than a slot of its link
+  raised a plain `RuntimeError` headed "pulse scheduling failed", with
+  `loc(unknown)` and the operation as the module prints it. The timings now
+  raise `TimingError` (`code` `timing`) and the slot size a
+  `CompilationError` (`code` `control_system`), each with one `Problem` per
+  limit: the function as the kernel names it, the kernel line that calls it
+  (`file`, `line`, `source`; the lines, in the message, when it is called
+  on several), the cycles that do not fit, and in `fix` the least value, to
+  a thousandth of a nanosecond, that fits every call of the function: a
+  missed `reaction_deadline_ns=300` says "raise reaction_deadline_ns to
+  400.5 or more". The line is found by tracing the kernel again without
+  its host code: a call after the first host call is not found, and a
+  call found before it is named in the message as one that may not be the
+  only one. Both are `RuntimeError`s, as before. A schedule that fails for
+  another reason raises what it did.
 - **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
   before it by its first use.** A classical call made before a loop, with
   its answer used in the loop as an amplitude, a phase or a condition, had
