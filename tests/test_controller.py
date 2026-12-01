@@ -596,6 +596,32 @@ def test_shape_known_does_not_read_float_samples_one_by_one():
     assert _counted(lambda: shape_key(many) is not None)[2] > 2 * 4096
 
 
+@pytest.mark.parametrize(
+    ("node", "error", "got"),
+    [
+        (3, pulse.InvalidTypeError, "int 3"),
+        ([], pulse.InvalidTypeError, "list []"),
+        ({}, pulse.InvalidValueError, "{}"),
+        ({"shape": "neg", "of": [{"duration": 4}]}, pulse.InvalidValueError, "{'duration': 4}"),
+    ],
+)
+def test_what_is_not_a_waveform_node_is_refused(node, error, got):
+    message = f'a waveform node of an exported program is a mapping with a "shape", got {got}'
+    for call in (shape_key, shape_known, lambda node: sample_waveform(node, 4)):
+        with pytest.raises(error) as info:
+            call(node)
+        assert str(info.value) == message
+    assert shape_key(None) is None and shape_known(None) is False
+
+
+@pytest.mark.parametrize("rate", [math.nan, math.inf, -math.inf, 0, -2.0])
+def test_sample_waveform_refuses_a_rate_that_is_not_a_positive_finite_number(rate):
+    node = {"shape": "gaussian", "params": {"duration": 16.0, "sigma": 4.0, "amplitude": 0.5}}
+    with pytest.raises(pulse.InvalidValueError, match="^samples_per_cycle must be a positive"):
+        sample_waveform(node, 16, rate)
+    assert len(sample_waveform(node, 16, 2)) == 32
+
+
 @pulse.kernel
 def two_amplitudes(q, a: float, b: float):
     d = get_drive_line(q)
