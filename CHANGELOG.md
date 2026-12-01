@@ -856,6 +856,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
+  before it by its first use.** A classical call made before a loop, with
+  its answer used in the loop as an amplitude, a phase or a condition, had
+  its answer taken after the first iterations had used it when the loop's
+  lines repeat by periods of their own (no `sync` joins them): the scheduler
+  places such a loop from its last iterations and did not place the first,
+  whose use is the earliest. With `unroll_threshold=0`, a readout, a call
+  with `max_latency_ns=80` and three rounds of a 12-cycle drive at the
+  answer's amplitude next to a 24-cycle readout took the answer at cycle
+  197 with the drives at 185, 197 and 209; a lazy request was sent after
+  them as well. The same program with its loop written out, and under
+  `asap` and `rcp`, took it at 185. The first iteration is now placed
+  whenever the body reads an answer taken before the loop, so the rolled
+  program takes it when the written-out one does. Programs without such an
+  answer are scheduled as before.
 - **`pulse.load` refuses a raw IQ acquisition.** The scheduler gives
   `pulse.iq_acquire` no start or duration, and a controller program has no
   event for it. A module that held one, in the loaded function or in a

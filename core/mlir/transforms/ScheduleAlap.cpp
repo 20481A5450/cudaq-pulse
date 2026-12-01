@@ -866,6 +866,21 @@ static bool readsMeasurement(mlir::Value value,
   return false;
 }
 
+/// Whether the body of `loop` reads a value computed from the answer of a
+/// call taken before the loop: every iteration bounds when that answer is
+/// taken, the first the earliest.
+static bool readsAnswerFromBefore(mlir::scf::ForOp loop) {
+  llvm::DenseSet<mlir::Value> seen;
+  llvm::SmallVector<mlir::Operation *, 1> waits;
+  loop.getBody()->walk([&](mlir::Operation *inner) {
+    for (mlir::Value operand : inner->getOperands())
+      if (!isTimedType(operand.getType()) &&
+          !loop->isAncestor(operand.getParentRegion()->getParentOp()))
+        conditionWaits(operand, waits, seen);
+  });
+  return !waits.empty();
+}
+
 /// The groups of `loop`'s carried values, or none when their independence
 /// cannot be shown: a carried call value other than a link, or a carried
 /// measurement the body reads; a call op that keeps state the values it
@@ -5313,8 +5328,10 @@ private:
       if (mixed) [[unlikely]] {
         // A measurement from before the loop is bounded by every
         // iteration's branches, the first iteration's the earliest: skip to
-        // it and simulate it.
-        bool first = !groups->outside.empty();
+        // it and simulate it. So is an answer taken before the loop, by
+        // every iteration's use of it.
+        bool first = !groups->outside.empty() ||
+                     (classical && readsAnswerFromBefore(loop));
         int64_t copies = first ? k - 1 : k;
         auto distances = groupDistances(*lastGroups, copies);
         if (distances && extrapolateGroups(carried, previous, kinds, *groups,
