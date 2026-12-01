@@ -399,6 +399,32 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Errors about a point where timing can move name the kernel line.** A wait
+  whose length is the answer of a classical call inside one arm of a branch
+  on a measurement, or inside a kernel called with its own `schedule=`, was
+  a plain `RuntimeError` that showed the operation as MLIR. It is now a
+  `CompilationError` (`code` `"runtime_value"` or `"schedule_block"`) that
+  gives the file and line of the wait and what to write instead; the same
+  for an answer of a `latency_mode="blocking"` function waited for in those
+  places, which names the function, and for the schedule's own refusal of
+  either inside a kernel with its own `schedule=` when a compile runs no
+  pass (`passes=()`). Such a wait without a highest length
+  under `Controller(max_program_duration=...)` or `max_duration_cycles`
+  names its line too. A `CompilationError` is a `RuntimeError`, so code that
+  catches the old error still does. The wait's op carries the line as a
+  `pulse.break_site` attribute, an index into a table the compile keeps; programs
+  without such a wait are unchanged.
+- **The `"wait"` capability is documented as what it checks.** A controller
+  whose `supports` leaves out `"wait"` refuses every wait, of a fixed length
+  as of one computed while the QPU runs; the documentation said only the
+  latter. A capability a controller lacks is now reported once per answer
+  (an answer a branch tests was listed twice), with the function's name as
+  the kernel calls it.
+- **A new guide page, "Where Timing Is Exact and Where It Can Move"**, puts
+  the waits and answers of a program side by side: which leave its schedule
+  exact, which let it move, which lines move together, and how to read that
+  from `segments()` and the controller export.
+
 - **A readout resonator without a stated frequency sits at the tone its
   line starts at.** The IQ points of a readout whose `DispersiveReadout`
   gives no `frequency_hz` were drawn with the resonator at whatever tone the

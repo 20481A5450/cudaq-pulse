@@ -7894,7 +7894,11 @@ public:
 
       case kOpVariableWait: {
         // [line, result line, cycles id, lowest, highest (-1: none),
-        //  1 if the length is an answer of a classical call]
+        //  0 for a length from floats; for one that is an answer of a
+        //  classical call 1, or 2 + the index of its kernel line in the
+        //  builder's table, which the op keeps as pulse.break_site: what
+        //  follows it moves with its length, and what is said of that names
+        //  the line]
         requirePayload(6);
         auto dur =
             pulse::DurationFromIntOp::create(*builder_, loc, durTy, look(p[2]));
@@ -7913,6 +7917,9 @@ public:
         // A length from floats is checked again with each call's values; one
         // that waits for an answer is clamped to its highest length.
         if (p[5]) {
+          if (p[5] > 1)
+            waitOp->setAttr("pulse.break_site",
+                            builder_->getI64IntegerAttr(p[5] - 2));
           lengthen(p[4] >= 0 ? p[4] : p[3], cur);
         } else {
           uint64_t repeats = 1;

@@ -115,10 +115,14 @@ def test_a_variable_wait_cannot_be_in_a_block_or_a_branch_arm():
         if readout(r, square(100, 0.05)):
             wait(d, x)
 
-    with pytest.raises(RuntimeError, match="cannot be inside a pulse.schedule_block"):
+    with pytest.raises(pulse.CompilationError, match="inside a kernel called with its own") as e:
         pulse.compile(in_block).lower(Q[0])
-    with pytest.raises(RuntimeError, match="cannot be inside one arm of an scf.if"):
+    assert e.value.code == "schedule_block"
+    assert e.value.problems[0].source == "wait(d, x)"
+    with pytest.raises(pulse.CompilationError, match="inside one arm of a branch") as e:
         pulse.compile(in_branch).lower(Q[0])
+    assert e.value.code == "runtime_value"
+    assert e.value.problems[0].source == "wait(d, x)"
     # Flattened, the kernel is no block, and the wait is allowed.
     pulse.compile(in_block, flatten_schedules=True).lower(Q[0])
 

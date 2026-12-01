@@ -9,6 +9,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from ._break_errors import refusals, site
 from ._errors import CompilationError, Problem, TimingError
 from .kernel._emitter import tracing_frames
 from .kernel.packed_ir_builder import _RecordFinder
@@ -173,6 +174,8 @@ def declared_limit_error(
                 key = (called_as(found["symbol"]), allowed)
                 latest[key] = max(latest.get(key, 0), int(found[3]))
     parsed: list[tuple[str | None, str, str, bool]] = []
+    operations: dict[str, str] | None = None
+    places: dict[int, tuple[str, int]] = {}
     for message in messages:
         timing = True
         if found := _REACTION.match(message):
@@ -188,6 +191,12 @@ def declared_limit_error(
         elif found := _UNBOUNDED_REACTION.match(message):
             what, fix = found["what"], found["fix"]
         elif found := _DURATION.match(message):
+            # A wait that nothing bounds names its kernel line.
+            if operations is None:
+                operations = dict(refusals(text) or ())
+            place = site(operations.get(message, ""), getattr(builder, "break_sites", None))
+            if place is not None:
+                places[len(parsed)] = place
             parsed.append((None, found["what"], found["fix"], True))
             continue
         elif found := _SLOT_BYTES.match(message):
@@ -198,10 +207,15 @@ def declared_limit_error(
     sites, whole = _call_sites({symbol for symbol, *_ in parsed if symbol}, fn, trace_args, builder)
     problems: list[Problem] = []
     timings = 0
-    for symbol, what, fix, timing in parsed:
+    for at, (symbol, what, fix, timing) in enumerate(parsed):
         timings += timing
         if symbol is None:
-            problems.append(Problem(what, fix=fix))
+            if at in places:
+                file, line = places[at]
+                source = linecache.getline(file, line).strip()
+                problems.append(Problem(what, fix=fix, file=file, line=line, source=source))
+            else:
+                problems.append(Problem(what, fix=fix))
             continue
         called = names.get(symbol, symbol)
         if timing:
