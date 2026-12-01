@@ -865,12 +865,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   whose use is the earliest. With `unroll_threshold=0`, a readout, a call
   with `max_latency_ns=80` and three rounds of a 12-cycle drive at the
   answer's amplitude next to a 24-cycle readout took the answer at cycle
-  197 with the drives at 185, 197 and 209; a lazy request was sent after
-  them as well. The same program with its loop written out, and under
-  `asap` and `rcp`, took it at 185. The first iteration is now placed
-  whenever the body reads an answer taken before the loop, so the rolled
-  program takes it when the written-out one does. Programs without such an
-  answer are scheduled as before.
+  197 with the drives at 185, 197 and 209. With `submit="lazy"` the request
+  itself went out 12 cycles late, at 36 where the written-out program sends
+  it at 24, so its answer was due at 197, after the first drive had
+  started. The same program with its loop written out, and under `asap`
+  and `rcp`, took the answer at 185. The first iteration is now placed
+  whenever the body reads an answer taken before the loop: one it uses
+  as it is or computed with, one a branch or a loop before it yields, or
+  one a loop around it carries. The rolled program then takes it when the
+  written-out one does. Programs without such an answer are scheduled as
+  before.
 - **`pulse.load` refuses a raw IQ acquisition.** The scheduler gives
   `pulse.iq_acquire` no start or duration, and a controller program has no
   event for it. A module that held one, in the loaded function or in a
