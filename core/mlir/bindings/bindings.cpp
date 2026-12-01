@@ -88,6 +88,7 @@
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
 #include "ContextDialects.h"
+#include "DetectorLeases.h"
 #include "LengthInference.h"
 #include "ModuleLoader.h"
 #include "SegmentBoundaries.h"
