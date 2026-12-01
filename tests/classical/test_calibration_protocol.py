@@ -337,9 +337,9 @@ def _nearest(cycles, timestep):
     return timestep * math.floor(cycles / timestep + 0.5)
 
 
-# Answers in ns whose whole ns are, at 2 cycles per ns, 0, 2 and 3 cycles
-# past a whole 4-cycle timestep and one cycle short of one: nearest and
-# round-down differ for the second and the third.
+# Answers in ns whose whole ns are, at 2 cycles per ns, a whole 4-cycle
+# timestep (the first, fourth and sixth) or 2 cycles past one (the second,
+# third and fifth), where nearest, ties up, and round-down differ.
 _ANSWERS_NS = [114.3, 113.9, 115.2, 116.6, 3333.3, 250.0]
 _NEAREST_4 = [228, 228, 232, 232, 6668, 500]
 

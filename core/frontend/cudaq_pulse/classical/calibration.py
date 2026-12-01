@@ -626,8 +626,8 @@ def adaptive_t1_update(
     exp(-Gamma wait): (shape, rate + wait), for every wait. A 0 through a
     readout whose *error_1to0* is 0 has 1 - exp(-Gamma wait), which a wait
     much shorter than the rate makes Gamma wait: the result tends to
-    (shape + 1, rate) as the wait tends to 0, and is that once the wait is
-    too short to compute with.
+    (shape + 1, rate) as the wait tends to 0, and is that when wait / rate
+    rounds to 0.
 
     The prior is returned unchanged, with no sign of it, where the shot says
     nothing or has no meaning: a wait of 0 (also of a 0 that such a readout
@@ -637,6 +637,14 @@ def adaptive_t1_update(
     update that changes nothing. The variance is kept at 1e-12 of the mean
     squared or more, so the shape returned is at most 1e12; the difference
     it is computed from keeps about 16 digits less those of the shape.
+
+    Limits: the result is not reliable where wait / rate, or a product of
+    it with the shape or with an error probability, is in the denormal
+    range (below about 1e-307), as for a wait of 1e-310 of the rate or a 1
+    read with *error_1to0* = 1 and an *error_0to1* of 1e-310 after a very
+    short wait; it can then be far from the posterior, up to the shape of
+    1e12. An infinite or NaN shape or rate is outside the function's
+    domain: an infinite shape gives (nan, nan) for most shots.
     """
     wait = as_nanoseconds(wait)
     if not (wait > 0.0 and math.isfinite(wait) and rate > 0.0 and shape > 0.0):
