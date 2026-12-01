@@ -8,6 +8,7 @@ calibration_protocol.py runs the same steps over many more seeds."""
 from __future__ import annotations
 
 import dataclasses
+import math
 import runpy
 from pathlib import Path
 
@@ -15,6 +16,7 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse import controller
+from cudaq_pulse.classical import calibration as cal
 from cudaq_pulse.quantum_systems import transmon_surface17
 
 _EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "21_calibration_protocol.py"
@@ -301,8 +303,186 @@ def test_the_decay_and_tracker_waits_are_whole_timesteps_of_a_coarser_controller
     assert len(set(waits)) > 10
 
 
+def _played(lowered, results):
+    """What a controller does with the answers *results(function, k)* gives
+    the k-th call of *function*, in order: ("call", function, operands), the
+    operands as the controller computes them (None for a readout), and
+    ("wait", cycles) for each wait, of a fixed length or computed."""
+    program = controller.export(lowered)
+    answers, calls, rows = {}, {}, []
+    for event in program["events"]:
+        if event["kind"] == "submit":
+            operands = [
+                None if "readout" in o else controller.evaluate_expression(o, answers=answers)
+                for o in event["operands"]
+            ]
+            rows.append(("call", event["function"].partition("__")[0], operands))
+        elif event["kind"] == "answer":
+            name = event["function"].partition("__")[0]
+            answers[event["index"]] = results(name, calls.get(name, 0))
+            calls[name] = calls.get(name, 0) + 1
+        elif event["kind"] == "wait":
+            length = event.get("length")
+            cycles = (
+                event["duration_cycles"]
+                if length is None
+                else controller.evaluate_expression(length, answers=answers)
+            )
+            rows.append(("wait", cycles))
+    return rows
+
+
+def _nearest(cycles, timestep):
+    """*cycles* to the nearest whole timestep, ties up."""
+    return timestep * math.floor(cycles / timestep + 0.5)
+
+
+# Answers in ns whose whole ns are, at 2 cycles per ns, 0, 2 and 3 cycles
+# past a whole 4-cycle timestep and one cycle short of one: nearest and
+# round-down differ for the second and the third.
+_ANSWERS_NS = [114.3, 113.9, 115.2, 116.6, 3333.3, 250.0]
+_NEAREST_4 = [228, 228, 232, 232, 6668, 500]
+
+
 @pytest.mark.parametrize("cycles_per_timestep", [1, 4])
-def test_the_t1_tracker_of_the_classical_calls_example_waits_whole_timesteps(cycles_per_timestep):
+def test_the_classical_calls_tracker_waits_the_nearest_timestep_and_says_so(cycles_per_timestep):
+    dev, q = _device(transmon_surface17())
+    system = _coarse(_CALLS["control_system"], cycles_per_timestep)
+    lowered = pulse.compile(_CALLS["track_t1"], quantum_system=dev, control_system=system).lower(
+        q, 6, 1.0, 5000.0, 5 * pulse.us, 20 * pulse.ns, PI_AMP, readout_duration=200 * pulse.ns
+    )
+    rows = _played(lowered, lambda name, k: (1.0 + k, 5000.0, _ANSWERS_NS[k]))
+    waits = [row[1] for row in rows if row[0] == "wait"]
+    # 2 cycles per ns: the first wait, then each answer's whole ns in cycles.
+    whole = [2 * int(ns) for ns in _ANSWERS_NS]
+    assert waits == [10_000, *(_nearest(c, cycles_per_timestep) for c in whole)]
+    if cycles_per_timestep == 4:
+        assert waits[1:] == _NEAREST_4
+    # Each update is given, in ns, the wait driven before its readout.
+    given = [row[2][-1] for row in rows if row[0] == "call"]
+    assert given == [cycles / 2 for cycles in waits[:-1]]
+
+
+@pytest.mark.parametrize("cycles_per_timestep", [1, 4])
+def test_the_adaptive_search_waits_the_nearest_timestep_and_says_so(
+    cycles_per_timestep, monkeypatch
+):
+    # A first wait of 53.3 ns: a gap of 33.3 ns between the 20 ns pulses,
+    # 66.6 cycles, which is not whole timesteps of either line.
+    module = _ADAPTIVE["binary_search"].__wrapped__.__globals__
+    monkeypatch.setitem(module, "initial_wait_ns", 53.3)
+    dev, q = _device(transmon_surface17())
+    system = _coarse(_ADAPTIVE["control_system"], cycles_per_timestep)
+    lowered = pulse.compile(
+        _ADAPTIVE["binary_search"], quantum_system=dev, control_system=system
+    ).lower(q, 6, 20 * pulse.ns, PI_AMP, readout_duration=200 * pulse.ns)
+    rows = _played(lowered, lambda name, k: (1e5, 1e6, _ANSWERS_NS[k], 0.25))
+    waits = [row[1] for row in rows if row[0] == "wait"]
+    whole = [2 * int(ns) for ns in _ANSWERS_NS]
+    first = 66 if cycles_per_timestep == 1 else 64  # rounded down
+    assert waits == [first, *(_nearest(c, cycles_per_timestep) for c in whole)]
+    if cycles_per_timestep == 4:
+        assert waits[1:] == _NEAREST_4
+    # The estimator is given, in ns, the gap driven before its readout: the
+    # first one too.
+    given = [row[2][3] for row in rows if row[0] == "call"]
+    assert given == [cycles / 2 for cycles in waits[:-1]]
+
+
+def test_the_adaptive_search_waits_whole_timesteps_over_many_rounds():
+    dev, q = _device(transmon_surface17())
+    lowered = pulse.compile(
+        _ADAPTIVE["binary_search"],
+        quantum_system=dev,
+        control_system=_coarse(_ADAPTIVE["control_system"], 4),
+    ).lower(q, 18, 20 * pulse.ns, PI_AMP, readout_duration=200 * pulse.ns)
+    for seed in range(2):
+        branch = _sampled(lowered, dev, seed)
+        waits = _waits_on_the_controller(lowered, branch)
+        assert len(waits) == 18 and all(wait % 4 == 0 for wait in waits)
+        # The answers themselves are not whole timesteps: the kernel rounds.
+        gaps = [2 * int(answer[2]) for answer in branch.answers("frequency_estimator")]
+        assert sum(1 for gap in gaps if gap % 4) > 4
+
+
+# Waits in cycles that are 1, 2 and 3 cycles past a whole 4-cycle timestep,
+# and whole.
+_ANSWERS_CYCLES = [1001.3, 1002.7, 1003.0, 1005.9, 1008.2]
+
+
+@pytest.mark.parametrize("cycles_per_timestep", [1, 4])
+def test_the_chains_tracker_waits_the_nearest_timestep_and_says_so(cycles_per_timestep):
+    dev, q = _device(transmon_surface17())
+    lowered = pulse.compile(
+        tracked_t1,
+        quantum_system=dev,
+        control_system=_coarse(P["control_system"], cycles_per_timestep),
+    ).lower(q, PI_AMP, 3.0, 9e5, 0.03, 0.02, PULSE_TIME, READOUT_TIME, READOUT_AMP)
+
+    def results(name, k):
+        if name == "first_wait":
+            return (_ANSWERS_CYCLES[0],)
+        return (3.0 + k, 9e5, _ANSWERS_CYCLES[(k + 1) % len(_ANSWERS_CYCLES)])
+
+    rows = _played(lowered, results)
+    waits = [row[1] for row in rows if row[0] == "wait"]
+    shots = P["tracker_shots"]
+    asked = [int(_ANSWERS_CYCLES[k % len(_ANSWERS_CYCLES)]) for k in range(shots)]
+    assert waits == [_nearest(cycles, cycles_per_timestep) for cycles in asked]
+    if cycles_per_timestep == 4:
+        assert waits[:5] == [1000, 1004, 1004, 1004, 1008]
+    # Each update is given the wait driven before its readout.
+    given = [row[2][3] for row in rows if row[0] == "call" and row[1] == "adaptive_t1"]
+    assert given == waits
+
+
+@pytest.mark.parametrize("cycles_per_timestep", [1, 4])
+def test_the_chains_decay_estimator_is_given_the_spacing_driven(cycles_per_timestep):
+    dev, q = _device(transmon_surface17())
+    lowered = pulse.compile(
+        _decay,
+        quantum_system=dev,
+        control_system=_coarse(P["control_system"], cycles_per_timestep),
+    ).lower(q, PI_AMP, 20_000.0 * CLOCK, PULSE_TIME, READOUT_TIME, READOUT_AMP)
+    # A spacing of 40002.9 cycles: 40002 whole, 40004 on 4-cycle timesteps.
+    rows = _played(lowered, lambda name, k: (40_002.9,) if name == "decay_spacing" else (1.0, 1.0))
+    spacing = 40_002 if cycles_per_timestep == 1 else 40_004
+    waits = [row[1] for row in rows if row[0] == "wait"]
+    assert waits == [32, 32 + spacing, 32 + 3 * spacing] * P["shots_per_setting"]
+    (estimate,) = [row[2] for row in rows if row[0] == "call" and row[1] == "decay_estimator"]
+    assert estimate[-2:] == [spacing, 20_000.0 * CLOCK]
+
+
+@pytest.mark.parametrize("cycles_per_timestep", [1, 4, 8])
+def test_the_chains_search_setting_is_the_phase_of_the_wait_on_the_timestep(cycles_per_timestep):
+    setting = P["_search_setting"]
+    seen = 0
+    for sigma in (1e6, 8.3e5, 5.1e5, 3.7e5, 2.2e5, 9.9e4):
+        for mean in (0.0, 2.3e5, -6.1e5):
+            wait, phase = setting(mean, sigma, cycles_per_timestep)
+            asked = cal.binary_search_wait(sigma, 10_000.0) * CLOCK - P["pulse_cycles"]
+            assert wait == _nearest(asked, cycles_per_timestep)
+            assert phase == cal.binary_search_phase(mean, (wait + P["pulse_cycles"]) / CLOCK)
+            seen += phase != cal.binary_search_phase(mean, (asked + P["pulse_cycles"]) / CLOCK)
+    # The phase of the wait asked for is another one nearly every time.
+    assert seen > 9
+    # The kernel passes its line's timestep to the estimator, and waits what
+    # the estimator returns.
+    dev, q = _device(transmon_surface17())
+    lowered = pulse.compile(
+        P["binary_search"],
+        quantum_system=dev,
+        control_system=_coarse(P["control_system"], cycles_per_timestep),
+    ).lower(q, 15, PULSE_TIME, READOUT_TIME, READOUT_AMP)
+    rows = _played(lowered, lambda name, k: (1e5, 1e6, 400.0 + 8 * k, 0.25))
+    waits = [row[1] for row in rows if row[0] == "wait"]
+    assert waits == [setting(0.0, 1e6, cycles_per_timestep)[0], *(400 + 8 * k for k in range(14))]
+    calls = [row[2] for row in rows if row[0] == "call"]
+    assert [operands[-2:] for operands in calls] == [[w, cycles_per_timestep] for w in waits]
+
+
+@pytest.mark.parametrize("cycles_per_timestep", [1, 4])
+def test_the_classical_calls_tracker_runs_on_whole_timesteps(cycles_per_timestep):
     dev, q = _device(transmon_surface17())
     system = _coarse(_CALLS["control_system"], cycles_per_timestep)
     lowered = pulse.compile(_CALLS["track_t1"], quantum_system=dev, control_system=system).lower(
@@ -314,20 +494,3 @@ def test_the_t1_tracker_of_the_classical_calls_example_waits_whole_timesteps(cyc
         assert len(waits) == 3 and all(wait % cycles_per_timestep == 0 for wait in waits)
         seen.update(waits)
     assert len(seen) > 3
-
-
-@pytest.mark.parametrize("cycles_per_timestep", [1, 4])
-def test_the_binary_search_of_the_adaptive_example_waits_whole_timesteps(cycles_per_timestep):
-    dev, q = _device(transmon_surface17())
-    system = _coarse(_ADAPTIVE["control_system"], cycles_per_timestep)
-    lowered = pulse.compile(
-        _ADAPTIVE["binary_search"], quantum_system=dev, control_system=system
-    ).lower(q, 2, 20 * pulse.ns, PI_AMP, readout_duration=200 * pulse.ns)
-    timed = [e for e in lowered.schedule if e.kind in ("drive", "readout", "wait")]
-    assert all(e.duration_cycles % cycles_per_timestep == 0 for e in timed)
-    seen = set()
-    for seed in range(4):
-        waits = _waits_on_the_controller(lowered, _sampled(lowered, dev, seed))
-        assert len(waits) == 2 and all(wait % cycles_per_timestep == 0 for wait in waits)
-        seen.update(waits)
-    assert len(seen) >= 2

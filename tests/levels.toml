@@ -106,6 +106,9 @@
 "tests/test_namespace.py::test_viz_loads_on_first_use" = "an import-cost promise, checked in a child process"
 "tests/test_api_docs.py::test_every_public_name_is_documented" = "a new public name without a reference entry is found before merge"
 "tests/classical/test_calibration_protocol.py::test_the_example_compiles_for_a_controller_of_coarser_timesteps" = "the calibration example compiles for coarser timesteps; nothing is simulated"
+"tests/classical/test_calibration_protocol.py::test_the_*_says_so" = "what the examples' kernels wait and hand back, from the export; nothing is simulated"
+"tests/classical/test_calibration_protocol.py::test_the_chains_decay_estimator_is_given_the_spacing_driven" = "what the example's kernel waits and hands back, from the export; nothing is simulated"
+"tests/classical/test_calibration_protocol.py::test_the_chains_search_setting_is_the_phase_of_the_wait_on_the_timestep" = "the example's wait and phase on a timestep; nothing is simulated"
 
 # Level 2, exhaustive: a sweep or a corpus from one function, a property
 # test, a linear-time or bounded-memory claim on a large program, or 5 to
