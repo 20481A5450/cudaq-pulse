@@ -19,6 +19,7 @@ import pytest
 from cudaq_pulse import QuantumSystemDefinitionError
 from cudaq_pulse.quantum_systems import (
     Coupling,
+    DispersiveReadout,
     FluxCZ,
     PhysicalQudit,
     ResidualZZ,
@@ -503,6 +504,31 @@ def test_a_thermal_population_is_a_fraction_below_one(thermal_population):
     qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, thermal_population=thermal_population)}
     [problem] = _qudit_problems(qudits)
     assert problem.startswith("qudits[0].thermal_population: ")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "accepted"),
+    [
+        ("efficiency", 2.0, False),
+        ("efficiency", math.nan, False),
+        ("error_1to0", 2.0, False),
+        ("error_0to1", -0.1, False),
+        ("efficiency", 0.0, True),
+        ("efficiency", 1.0, True),
+        ("error_1to0", 0.0, True),
+        ("error_1to0", 1.0, True),
+        ("error_0to1", 0.0, True),
+        ("error_0to1", 1.0, True),
+    ],
+)
+def test_readout_efficiency_and_assignment_errors_are_fractions_from_0_to_1(field, value, accepted):
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=DispersiveReadout(**{field: value}))}
+    if accepted:
+        pulse.quantum_system(name="checked", qudits=qudits)
+    else:
+        [problem] = _qudit_problems(qudits)
+        assert problem.startswith(f"qudits[0].readout.{field}: ")
+        assert "is not a finite number in [0, 1]" in problem
 
 
 @pytest.mark.parametrize("alpha", [math.nan, math.inf, "-2.5e8"])

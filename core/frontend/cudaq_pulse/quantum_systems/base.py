@@ -2317,8 +2317,30 @@ _QUDIT_VALUES = attrgetter(
     "t2_echo_us",
     "anharmonicity_hz",
     "thermal_population",
+    "readout",
     "label",
 )
+
+
+def _readouts_ok(readouts: Sequence[Any]) -> bool:
+    types = set(map(type, readouts))
+    if types == {_NONE}:
+        return True
+    if types <= {_NONE, DispersiveReadout}:
+        for r in readouts:
+            if r is not None:
+                eff, e10, e01 = r._values[3:6]
+                if not (
+                    _finite(eff)
+                    and 0 <= eff <= 1
+                    and _finite(e10)
+                    and 0 <= e10 <= 1
+                    and _finite(e01)
+                    and 0 <= e01 <= 1
+                ):
+                    return False
+        return True
+    return False
 
 
 # Every problem with the values of *qudits*, a system's qudits by index.
@@ -2329,8 +2351,8 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
         return []
     values = list(qudits.values())
     if set(map(type, values)) == {PhysicalQudit}:
-        indices, frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, qudit_labels = zip(
-            *map(_QUDIT_VALUES, values), strict=True
+        indices, frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, readouts, qudit_labels = (
+            zip(*map(_QUDIT_VALUES, values), strict=True)
         )
         nonempty_labels = tuple(filter(None, qudit_labels))
         if (
@@ -2347,6 +2369,7 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
             and _finite_floats(thermals)
             and min(thermals) >= 0.0
             and max(thermals) < 1.0
+            and _readouts_ok(readouts)
             and set(map(type, qudit_labels)) == {str}
             and len(set(nonempty_labels)) == len(nonempty_labels)
         ):
@@ -2583,6 +2606,23 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
         "is not a finite number in [0, 1)",
         "give the excited-state population as a fraction, 0 or more and less than 1",
     )
+    readout = qudit.readout
+    if isinstance(readout, DispersiveReadout):
+        for field, fix in (
+            ("efficiency", "give the measurement efficiency as a fraction from 0 to 1"),
+            ("error_1to0", "give the assignment error as a fraction from 0 to 1"),
+            ("error_0to1", "give the assignment error as a fraction from 0 to 1"),
+        ):
+            value = getattr(readout, field)
+            if not (_finite(value) and 0 <= value <= 1):
+                problems.append(
+                    Problem(
+                        f"{value!r} is not a finite number in [0, 1]",
+                        path=f"{where}.readout.{field}",
+                        value=value,
+                        fix=fix,
+                    )
+                )
     return problems
 
 
