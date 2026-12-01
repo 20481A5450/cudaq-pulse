@@ -846,6 +846,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.load` refuses a raw IQ acquisition.** The scheduler gives
+  `pulse.iq_acquire` no start or duration, and a controller program has no
+  event for it. A module that held one, in the loaded function or in a
+  function it calls, loaded all the same, and the exported program then
+  drove and read out as written but never acquired the point: the
+  operation was missing from both export formats without a word. `load`
+  now raises `CompilationError` naming the function that holds it. The
+  dialect still reads the operation (`cudaq-pulse-opt` parses, verifies
+  and schedules around it as before), a `pulse.readout` loads as it did,
+  and a kernel has no call that writes `pulse.iq_acquire`, so no compiled
+  program is affected.
 - **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
   `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
   `TypeError`, or failed with a comparison error naming `str` and `int`.
@@ -1114,6 +1125,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   whose drives overlap, touch or make up to three stretches is stepped as
   before, and so is a register of detuned coupled qudits whose idle time
   is propagated in the frame of its couplings.
+- **A time chosen in the arms of an if on a measurement is converted to
+  cycles.** When the arms set a name to different times (`t = 50 * pulse.ns`
+  in one, `150 * pulse.ns` in the other), an op after the if that read it,
+  such as a wait, a waveform's duration or its sigma, took each time's
+  nanoseconds as clock cycles: on a 2 GHz clock it lasted half as long as
+  written, with no error. Each time is now converted on the program clock,
+  as it is when the op is written in both arms.
 - **Finding a program's segments no longer walks a loop that opens none.**
   `segments()` went through every iteration of every loop kept as a loop
   once the program declared a classical function, so a loop of n

@@ -2262,6 +2262,61 @@ def test_a_readout_the_listed_schedule_refuses_is_refused_at_load(system):
         assert program.metrics.op_count == len(program.schedule) == 2 * trips
 
 
+_TAKES = "!pulse.readout_line, !pulse.waveform, !pulse.tone"
+
+
+def _measuring_twice(called, raw):
+    """MODULE with a second measurement after the readout of ``round``,
+    written there or in a function ``round`` calls: a raw IQ acquisition if
+    *raw*, else a readout of 64 cycles at cycle 96."""
+
+    def measure(line, waveform, tone, start):
+        if raw:
+            return f"pulse.iq_acquire {line}, {waveform}, {tone} : {_TAKES} -> {R}, !pulse.iq_data"
+        return (
+            f"pulse.readout {line}, {waveform}, {tone}, iq {_at(start, 64)} : "
+            f"{_TAKES} -> {R}, !pulse.measurement"
+        )
+
+    if not called:
+        written = f"%rb2, %rt2, %point = {measure('%rb1', '%r', '%rt1', 96)}"
+        return MODULE.replace("    return %bit : i1", f"    {written}\n    return %bit : i1")
+    cycles = 0 if raw else 64
+    callee = f"""
+  func.func private @again(%line: !pulse.readout_line, %tone: !pulse.tone) -> ({R})
+        {_long(cycles)} {{
+    %cycles = arith.constant 64 : i64
+    %amp = arith.constant 0.5 : f64
+    %zero = arith.constant 0.0 : f64
+    %waveform = pulse.square %cycles, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %next, %tnext, %point = {measure("%line", "%waveform", "%tone", 0)}
+    return %next, %tnext : {R}
+  }}
+"""
+    call = f"%rb2, %rt2 = pulse.call @again(%rb1, %rt1) {_at(96, cycles)} : ({R}) -> ({R})"
+    text = MODULE.replace("module {", "module {" + callee, 1)
+    return text.replace("    return %bit : i1", f"    {call}\n    return %bit : i1")
+
+
+@pytest.mark.parametrize(
+    "called", [pytest.param(False, marks=pytest.mark.level0), True], ids=["entry", "callee"]
+)
+def test_a_raw_iq_acquisition_is_refused_at_load(system, called):
+    """The scheduler gives pulse.iq_acquire no start and the controller
+    export has no event for it: a loaded function that held one exported a
+    program without it."""
+    name = "again" if called else "round"
+    message = rf"load: {name} acquires a raw IQ point with pulse\.iq_acquire"
+    with pytest.raises(pulse.CompilationError, match=message) as refused:
+        pulse.load(_measuring_twice(called, raw=True), entry="round", qudits=system.qudits[:2])
+    assert refused.value.code == "wrong_argument"
+    # With a readout in its place the function loads, and the readout is an event.
+    program = pulse.load(
+        _measuring_twice(called, raw=False), entry="round", qudits=system.qudits[:2]
+    )
+    assert events(program)[-2:] == [("readout", 1, 32, 64), ("readout", 1, 96, 64)]
+
+
 def _attribute(value):
     return MODULE.replace("module {", "module attributes {made.by = " + value + "} {", 1)
 

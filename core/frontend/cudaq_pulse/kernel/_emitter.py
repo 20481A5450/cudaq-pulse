@@ -491,8 +491,11 @@ class _Choice(Selection):
     it in errors.
     """
 
-    __slots__ = ("name", "line", "scope", "vtype", "size")
+    __slots__ = ("name", "line", "scope", "vtype", "size", "program_cycles")
     __hash__ = object.__hash__
+    # ``program_cycles``: the choice of a time in program cycles, for each
+    # clock, as ``{(clock_ghz, whole): choice}``. Set when an op first reads
+    # it (``_durations.chosen_cycles``), not when the choice is made.
     chan = None
     vid = UNDEFINED_VID
 
@@ -3955,6 +3958,10 @@ class PulseIREmitter:
         select = getattr(b, "select", None)
         if select is None or not _selectable(fname, operands, attrs):
             return self._emit_per_arm(fname, op_name, operands, out_types, attrs)
+        if fname in _WAVEFORMS or fname == "wait":
+            from ._durations import chosen_cycles
+
+            chosen_cycles(fname, attrs, b.clock_ghz)
         operands = tuple(
             self._select_waveform(v) if v.__class__ is _Choice else v for v in operands
         )
