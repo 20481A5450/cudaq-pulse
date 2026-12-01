@@ -79,11 +79,11 @@ def binary_search(q, rounds: int, pi_duration, pi_amp, readout_duration):
     # estimator is given the wait that was played.
     timestep = pulse.round_duration(d, 1)
     cycles_per_us = pulse.round_duration(d, 1 * pulse.us)
-    gap = pulse.round_duration(d, (initial_wait_ns - pi_duration_ns) * pulse.ns, "down")
-    gap_ns = gap * 1000 / cycles_per_us
+    first_gap = pulse.round_duration(d, (initial_wait_ns - pi_duration_ns) * pulse.ns, "down")
+    gap_ns = first_gap * 1000 / cycles_per_us
     # A Ramsey shot: pi/2, wait, pi/2 with its tone shifted by pi - phase.
     drive(d, half_pi_pulse)
-    wait(d, gap)
+    wait(d, first_gap)
     shift_phase(d.tone, math.pi - phase)
     drive(d, half_pi_pulse)
     for _ in range(rounds):
