@@ -69,10 +69,32 @@ def _diagnostics(text: str) -> list[str] | None:
     return messages
 
 
-def _nanoseconds(cycles: int, clock_ghz: float) -> str:
-    """*cycles* in nanoseconds, rounded up to a thousandth."""
-    value = math.ceil(cycles / clock_ghz * 1000 - 1e-6) / 1000
-    return f"{value:.3f}".rstrip("0").rstrip(".")
+def _reaction_cycles(ns: float, clock_ghz: float) -> int:
+    """The cycles scheduling allows a ``reaction_deadline_ns`` of *ns*: the
+    whole cycles within it."""
+    return math.floor(ns * clock_ghz + 1e-9)
+
+
+def _deadline_cycles(ns: float, clock_ghz: float) -> int:
+    """The cycles scheduling allows a ``deadline_ns`` of *ns*: it ends with
+    the cycle it falls in."""
+    return max(0, math.ceil(ns * clock_ghz - 1e-9))
+
+
+def _least_ns(due: int, clock_ghz: float, allowed: Any) -> str:
+    """The least time in nanoseconds, in thousandths, that *allowed* gives
+    *due* cycles or more."""
+    low, high = 0, max(1, math.ceil(due / clock_ghz * 1000))
+    while allowed(high / 1000, clock_ghz) < due:
+        low, high = high, high * 2
+    # *low* thousandths allow less than *due* (none allows no cycle).
+    while high - low > 1:
+        middle = (low + high) // 2
+        if allowed(middle / 1000, clock_ghz) < due:
+            low = middle
+        else:
+            high = middle
+    return f"{high / 1000:.3f}".rstrip("0").rstrip(".")
 
 
 class _CallSites(_RecordFinder):
@@ -101,23 +123,23 @@ class _CallSites(_RecordFinder):
 
 def _call_sites(
     symbols: set[str], fn: Any, trace_args: Sequence[Any], builder: Any
-) -> dict[str, list[tuple[str, int, str]]]:
+) -> tuple[dict[str, list[tuple[str, int, str]]], bool]:
     """Where the kernel submits each function of *symbols*: (file, line,
     the line's text), each line once, by the name the module holds the
-    function under. Found by tracing the kernel again, without its host
-    code; empty for a function whose calls that trace does not reach."""
+    function under; and whether those are all its lines. Found by tracing
+    the kernel again, without its host code: a trace that ends at host code,
+    or with an error, has the lines before that only."""
     found: dict[str, list[tuple[str, int, str]]] = {}
     if not symbols:
-        return found
+        return found, True
     try:
         finder = builder.finder(-1, _CallSites)
         finder.symbols = frozenset(symbols)
         finder.found = found
-        finder.locate(fn, trace_args)
-    except Exception:  # noqa: S110
-        # The lines found until the trace ended are the kernel's.
-        pass
-    return found
+        whole = finder.locate(fn, trace_args) and finder.host_frames is None
+    except Exception:
+        whole = False
+    return found, whole
 
 
 def declared_limit_error(
@@ -136,17 +158,27 @@ def declared_limit_error(
     if not messages:
         return None
     names = {f.name: f.base_name for f in builder.classical}
+    # The cycles the latest answer of each function is due after, by the
+    # limit it misses: what fits that one fits every call of the function.
+    latest: dict[tuple[str, Any], int] = {}
+    for message in messages:
+        for form, allowed in ((_REACTION, _reaction_cycles), (_DEADLINE, _deadline_cycles)):
+            if found := form.match(message):
+                key = (found["symbol"], allowed)
+                latest[key] = max(latest.get(key, 0), int(found[3]))
     parsed: list[tuple[str | None, str, str, bool]] = []
     for message in messages:
         timing = True
         if found := _REACTION.match(message):
-            due = int(found[3])
+            due = latest[found["symbol"], _reaction_cycles]
+            least = _least_ns(due, clock_ghz, _reaction_cycles)
             what = f"cannot react in time: {found['what']}"
-            fix = f"{found['fix']} to {_nanoseconds(due, clock_ghz)} or more"
+            fix = f"{found['fix']} to {least} or more"
         elif found := _DEADLINE.match(message):
-            due = int(found[3])
+            due = latest[found["symbol"], _deadline_cycles]
+            least = _least_ns(due, clock_ghz, _deadline_cycles)
             what = f"cannot meet its deadline: {found['what']}"
-            fix = f"{found['fix']} to {_nanoseconds(due, clock_ghz)} or more{found['rest']}"
+            fix = f"{found['fix']} to {least} or more{found['rest']}"
         elif found := _UNBOUNDED_REACTION.match(message):
             what, fix = found["what"], found["fix"]
         elif found := _DURATION.match(message):
@@ -157,7 +189,7 @@ def declared_limit_error(
         else:
             return None
         parsed.append((found["symbol"], what, fix, timing))
-    sites = _call_sites({symbol for symbol, *_ in parsed if symbol}, fn, trace_args, builder)
+    sites, whole = _call_sites({symbol for symbol, *_ in parsed if symbol}, fn, trace_args, builder)
     problems: list[Problem] = []
     timings = 0
     for symbol, what, fix, timing in parsed:
@@ -173,14 +205,16 @@ def declared_limit_error(
             version = "" if called == symbol else f" (compiled as '{symbol}')"
             message = what.format(f"'{called}'{version}")
         lines = sites.get(symbol, [])
-        if len(lines) == 1:
+        if len(lines) == 1 and whole:
             file, line, source = lines[0]
             problems.append(Problem(message, fix=fix, file=file, line=line, source=source))
             continue
         if lines:
             # Which of its calls the message is about is not known.
             where = ", ".join(str(line) for _, line, _ in lines)
-            message = f"{message} (it is called at lines {where})"
+            where = f"line {where}" if len(lines) == 1 else f"lines {where}"
+            others = "" if whole else ", and may be called on others"
+            message = f"{message} (it is called at {where}{others})"
         problems.append(Problem(message, fix=fix))
     if timings == len(problems):
         one = "a timing" if timings == 1 else f"{timings} timings"

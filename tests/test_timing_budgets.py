@@ -6,10 +6,12 @@ after its readouts a call's answer is due."""
 
 from __future__ import annotations
 
+import re
+
 import cudaq_pulse as pulse
 import pytest
 
-from tests._handles import Q
+from tests._handles import Q, ladder_target
 
 
 def cycle_of(budget: int | None, **options):
@@ -339,12 +341,14 @@ def test_a_missed_deadline_is_a_timing_error_naming_what_fits():
         "starts, but the deadline is 1600 (slack -401)"
     )
     assert problem.fix == (
-        "raise deadline_ns to 1000.5 or more, lower max_latency_ns or use a faster link"
+        "raise deadline_ns to 1000.001 or more, lower max_latency_ns or use a faster link"
     )
     _names_the_line(problem, "tight.submit([readout(r, square(100, 0.05))]).result()")
-    program(1000.5).lower(Q[0])
+    # A deadline ends with the cycle it falls in: any time past 2000 cycles
+    # allows 2001.
+    program(1000.001).lower(Q[0])
     with pytest.raises(pulse.TimingError):
-        program(999.9).lower(Q[0])
+        program(1000.0).lower(Q[0])
 
 
 def test_a_function_called_on_several_lines_names_them():
@@ -367,6 +371,102 @@ def test_a_function_called_on_several_lines_names_them():
         lines = file.read().splitlines()
     at = next(i for i, line in enumerate(lines, 1) if line.strip().startswith("first = respond"))
     assert one.message.endswith(f"(slack -201) (it is called at lines {at}, {at + 1})")
+
+
+_NOTED: list[int] = []
+
+
+def _note(value: int) -> int:
+    _NOTED.append(value)
+    return 0
+
+
+def twice(reaction_deadline_ns: float, host: bool):
+    """One function called on two lines, the second a cycle later than the
+    first; with host code between them, if *host*."""
+
+    @pulse.classical(max_latency_ns=400, reaction_deadline_ns=reaction_deadline_ns, name="again")
+    def respond(m: pulse.Length[pulse.Bits, 1]) -> float:
+        return 0.1
+
+    @pulse.kernel
+    def run(q):
+        r, d = get_readout_line(q), get_drive_line(q)
+        m = readout(r, square(100, 0.05))
+        drive(d, square(16, respond.submit([m]).result()))  # the first call
+        if host:
+            _note(1)
+        drive(d, square(16, respond.submit([m]).result()))  # the second call
+
+    return run
+
+
+def _line_of(text: str) -> int:
+    with open(__file__) as file:
+        return next(i for i, line in enumerate(file.read().splitlines(), 1) if text in line)
+
+
+def test_a_call_before_host_code_is_not_taken_for_the_one_that_misses():
+    first = _line_of("# the first call")
+    # Only the second call misses 400.5 ns; the kernel's host code is not run
+    # again to look for it, so the first is not known to be the only call.
+    _NOTED.clear()
+    with pytest.raises(pulse.TimingError) as raised:
+        twice(400.5, host=True).lower(Q[0])
+    assert _NOTED == [1]
+    (problem,) = raised.value.problems
+    assert (problem.file, problem.line, problem.source) == (None, None, "")
+    assert problem.message.endswith(
+        f"allows 801 (slack -1) (it is called at line {first}, and may be called on others)"
+    )
+    assert f":{first}:" not in str(raised.value)
+    # Without host code both lines are found.
+    with pytest.raises(pulse.TimingError) as raised:
+        twice(400.5, host=False).lower(Q[0])
+    (problem,) = raised.value.problems
+    assert problem.line is None
+    assert problem.message.endswith(f"(it is called at lines {first}, {first + 3})")
+
+
+def test_calls_that_miss_by_different_times_name_the_one_value_that_fits_all():
+    with pytest.raises(pulse.TimingError) as raised:
+        twice(300.0, host=False).lower(Q[0])
+    one, other = raised.value.problems
+    assert "due 801 cycles" in one.message and "due 802 cycles" in other.message
+    assert one.fix == other.fix
+    assert one.fix.endswith("raise reaction_deadline_ns to 401 or more")
+    twice(401.0, host=False).lower(Q[0])
+    with pytest.raises(pulse.TimingError):
+        twice(400.999, host=False).lower(Q[0])
+
+
+@pytest.mark.parametrize("clock_ghz", [0.3, 1.0, 2.4, 3.0])
+@pytest.mark.parametrize("limit", ["deadline_ns", "reaction_deadline_ns"])
+def test_the_value_an_error_says_fits_is_the_least_that_does(limit, clock_ghz):
+    system = ladder_target(4, clock_ghz=clock_ghz)
+
+    def attempt(ns: float):
+        @pulse.classical(max_latency_ns=1000, name="tight", **{limit: ns})
+        def tight(b: pulse.Bits) -> pulse.Bits:
+            return b
+
+        @pulse.kernel
+        def run(q):
+            r = get_readout_line(q)
+            tight.submit([readout(r, square(100, 0.05))]).result()
+
+        pulse.compile(run, quantum_system=system).lower(system.qudits[0])
+
+    with pytest.raises(pulse.TimingError) as raised:
+        attempt(800.0)
+    (problem,) = raised.value.problems
+    said = re.search(rf"raise {limit} to ([0-9.]+?)\.? or more", problem.fix)
+    assert said is not None, problem.fix
+    least = float(said[1])
+    attempt(least)
+    # A thousandth of a nanosecond less does not fit.
+    with pytest.raises(pulse.TimingError):
+        attempt(round(least - 0.001, 3))
 
 
 @pytest.mark.parametrize(

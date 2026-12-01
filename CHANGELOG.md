@@ -867,9 +867,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `CompilationError` (`code` `control_system`), each with one `Problem` per
   limit: the function as the kernel names it, the kernel line that calls it
   (`file`, `line`, `source`; the lines, in the message, when it is called
-  on several), the cycles that do not fit, and in `fix` what does: a missed
-  `reaction_deadline_ns=300` says "raise reaction_deadline_ns to 400.5 or
-  more". Both are `RuntimeError`s, as before. A schedule that fails for
+  on several), the cycles that do not fit, and in `fix` the least value, to
+  a thousandth of a nanosecond, that fits every call of the function: a
+  missed `reaction_deadline_ns=300` says "raise reaction_deadline_ns to
+  400.5 or more". The line is found by tracing the kernel again without
+  its host code: a call after the first host call is not found, and a
+  call found before it is named in the message as one that may not be the
+  only one. Both are `RuntimeError`s, as before. A schedule that fails for
   another reason raises what it did.
 - **`pulse.load` refuses a raw IQ acquisition.** The scheduler gives
   `pulse.iq_acquire` no start or duration, and a controller program has no
