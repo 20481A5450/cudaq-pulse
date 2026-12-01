@@ -139,7 +139,8 @@ to op like a line.
   raw IQ point instead. Both return their line and tone, so a frame change
   before either applies to it. Only ``pulse.readout`` is scheduled: the
   scheduler gives ``pulse.iq_acquire`` no start or duration, and the
-  controller export has no event for it.
+  controller export has no event for it; ``pulse.load`` refuses a function
+  that holds one.
 
 ``test/Conversion/pulse-to-qop-frames.mlir`` and
 ``test/Dialect/Pulse/readout_iq_acquire.mlir`` show each rule.

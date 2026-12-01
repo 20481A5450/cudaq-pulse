@@ -5,12 +5,13 @@
 from __future__ import annotations
 
 import math
+import numbers
 import struct
 from itertools import compress
 from operator import attrgetter
 from typing import Any, NoReturn
 
-from .._errors import InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError
 from ..quantum_systems.base import _unmeasured, layout_anharmonicities, layout_frequencies
 
 _QUDITS = attrgetter("qudits")
@@ -24,6 +25,25 @@ _VALID_INTEGRATORS = frozenset(
         "crank_nicolson",
     }
 )
+
+
+def _check_levels(levels: object) -> None:
+    """Refuse *levels* that is neither None, an int nor a dict of ints by
+    qudit index: a bool, a float or a string would otherwise go through
+    ``int()``. NumPy integers are ints here. ``simulate`` asks once, before
+    anything reads the levels, and only for a value that is neither None nor
+    a plain int."""
+    message = "levels must be an int or a dict of ints by qudit index, got"
+    if isinstance(levels, dict):
+        for q, d in levels.items():
+            if d.__class__ is not int and not _is_int(d):
+                raise InvalidTypeError(f"{message} {d!r} for qudit {q}")
+    elif levels is not None and not _is_int(levels):
+        raise InvalidTypeError(f"{message} {levels!r}")
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, numbers.Integral) and not isinstance(value, bool)
 
 
 def _level_attributes(

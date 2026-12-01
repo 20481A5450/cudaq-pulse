@@ -95,8 +95,14 @@ def register_quantum_system(name: str, factory: QuantumSystemFactory) -> None:
     its qudits, couplings and model. Registering only adds a name: which
     quantum system a process uses is still chosen by the environment.
     """
+    if not isinstance(name, str):
+        raise InvalidTypeError(f"a quantum system name is a str, got {type(name).__name__}")
     if not name or ":" in name or name != name.strip():
         raise InvalidValueError(f"invalid quantum system name {name!r}")
+    if not callable(factory):
+        raise InvalidTypeError(
+            f"the factory of quantum system {name!r} must be callable, got {type(factory).__name__}"
+        )
     registry = _registry()
     with _lock:
         registry[name] = factory

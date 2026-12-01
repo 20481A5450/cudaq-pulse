@@ -45,6 +45,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   calls out. The schedule passes do not place calls yet and refuse them with
   a message naming the callee; kernels with their own `schedule=` compile as
   before.
+- **`python -m cudaq_pulse --version`.** Prints `cudaq-pulse <version>`
+  using `cudaq_pulse.__version__` and exits with status 0 without requiring
+  `--quantum-system`, and lists `--version` in `--help`.
 - **Challenges.** A `challenges/` folder with three starter problems, each with a
   statement, a scorer and reference solutions: find a pi pulse of half the
   calibrated length, measure a hidden qubit's T1 from shots, and find a
@@ -843,6 +846,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.load` refuses a raw IQ acquisition.** The scheduler gives
+  `pulse.iq_acquire` no start or duration, and a controller program has no
+  event for it. A module that held one, in the loaded function or in a
+  function it calls, loaded all the same, and the exported program then
+  drove and read out as written but never acquired the point: the
+  operation was missing from both export formats without a word. `load`
+  now raises `CompilationError` naming the function that holds it. The
+  dialect still reads the operation (`cudaq-pulse-opt` parses, verifies
+  and schedules around it as before), a `pulse.readout` loads as it did,
+  and a kernel has no call that writes `pulse.iq_acquire`, so no compiled
+  program is affected.
+- **`transmon_lattice` refuses a non-integer qudit count.** A `True`, a
+  `1.5`, or a `"3"` was accepted as one qudit, failed with a built-in
+  `TypeError`, or failed with a comparison error naming `str` and `int`.
+  These now raise `pulse.InvalidTypeError` with the value they were given;
+  integers and NumPy integers build the same systems as before.
+- A quantum system now refuses a qudit label that is not a string or duplicates another
+  non-empty label, so looking up a qudit by label is unambiguous. Empty labels remain shared.
+- **A NaN or infinite anharmonicity is reported.** A `PhysicalQudit` with
+  `anharmonicity_hz=float("nan")` built a quantum system and reached the
+  simulation. Building a system now reports a NaN, infinite or non-numeric
+  `anharmonicity_hz` at `qudits[<index>].anharmonicity_hz`; `None`, zero,
+  negative and positive values are accepted as before.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
@@ -865,11 +891,41 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   each such waveform has instead of following it back to its first operand
   every time they ask. The schedules are the same. Building such a kernel
   and `pulse-verify` still follow each waveform back.
+- **A static argument changed in place now compiles the kernel again.** A
+  kernel was cached for a NumPy array, a dataclass or another object passed
+  to a static parameter by the object itself, so after `amps[:] = new` or
+  `p.amplitude = 0.5` the next call ran the program traced for the old
+  contents, with no error. The cache now keeps a copy of such an argument's
+  contents, or of the attributes the kernel reads off it, and compares it on
+  every call, as it does for the globals a kernel reads.
+- **`register_quantum_system` checks its name and its factory.** A name
+  that is not a `str` failed with a built-in `TypeError` (`argument of type
+  'int' is not iterable`), and a factory that is not callable was
+  registered and failed only when the system was first asked for. Both now
+  raise `pulse.InvalidTypeError` at registration, the second naming the
+  system, and nothing is registered.
+- **A NumPy array holding NaN no longer compiles its kernel on every call.**
+  NaN is not equal to itself, so the cache saw a global array holding one as
+  changed on every call. Arrays with NaN in the same places now count as
+  unchanged.
+- **`python -m cudaq_pulse` reports missing scripts and modules in one line.**
+  Passing a script path that is not a file or `-m MODULE` for a module that
+  cannot be found now prints `python -m cudaq_pulse: error: cannot find the
+  script <path>` or `python -m cudaq_pulse: error: no module named <module>`
+  with the usage and exits with status 2, instead of printing a `runpy`
+  traceback. Errors raised inside a script or module that does run still show
+  their own traceback.
 - Scheduling a program on a control system of which several controllers
   declare `max_program_duration` walks the program once for all of them,
   where it walked it once per controller with a limit. The lengths compared
   and the errors are the same, and the first controller in the control
   system's order whose limit the program exceeds is still the one named.
+- **`simulate` refuses `levels` that are not ints.** A float such as
+  `2.9`, a `True`, or a string was converted with `int()`, so `2.9` ran with
+  two levels and `True` failed with "qudit 0 has 1 level". A `levels` that
+  is not an int or a dict of ints by qudit index, and a dict value that is
+  not an int, now raise `pulse.InvalidTypeError` with the value (and, for a
+  dict, its qudit); ints and NumPy integers work as before.
 - **`pulse.load` no longer takes answers, or a length that is not an
   answer's, from a module's attributes.** `load` kept two attributes the
   compiler uses for its own programs wherever a module wrote them.
@@ -906,6 +962,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   branch or a loop that passes one line on through both arms and every
   trip loads as before, and so does every module `compile` writes: a
   kernel cannot leave a name on two lines after an `if` on a measurement.
+- **`pulse.simulate` refuses a NaN or infinite `t_end` or `dt_ns`.** A
+  NaN passed the existing checks: `t_end=float("nan")` ran and returned
+  populations at time NaN, and `dt_ns=float("nan")` failed with a bare
+  `ValueError` from inside the integrator. An infinite `t_end` failed with
+  an `OverflowError`, and an infinite `dt_ns` warned about the step and then
+  reported that the integrator diverged. Each now raises
+  `InvalidValueError` that names the value.
+- **`pulse.Register` checks what it holds and how it is indexed.**
+  `pulse.Register([1])` was accepted and failed later, in its `repr`, with an
+  `AttributeError`; it now raises `pulse.InvalidTypeError` naming the item
+  that is not a qudit handle. Indexing a register or `qs.qudits` with a
+  string, a float or a list holding one raises `pulse.InvalidTypeError`
+  instead of a built-in `TypeError` about tuple indices. Registers made from
+  a system's qudits and every index that worked before are unchanged.
 - **A frame update in a measured branch of a rolled loop waits for its
   readout.** A phase or frequency change in an arm of an `if` on a
   measurement is made once the measurement is in. In a rolled loop that
@@ -964,6 +1034,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Each change stays at the start the module gives it. The marks in a
   module's text are no longer read: one on a change that a pulse takes
   gave a frame update the program does not have.
+- **`pulse.quantum_system` checks `qudits=`.** A `qudits=` that is not a
+  mapping, such as a list of qudits, failed with a `TypeError` about a
+  dictionary update sequence, and a value that is not a `PhysicalQudit`
+  failed with an `AttributeError`. Both now raise `pulse.InvalidTypeError`:
+  the first says what `qudits=` takes, the second names the key and the type
+  of the value. A mapping of `PhysicalQudit` builds the same system as before.
+- `divmod()` of two times now agrees with `//` and `%`: it gives the same
+  quotient and remainder, with a time (not a bare float) as the remainder.
 - **`pulse.load` keeps a phase folded into a drive.** The compiler folds a
   constant `shift_phase` into the drive after it, as `frame_phase_offset` on
   that drive, and the export and the simulator read it there. `load` kept
@@ -987,6 +1065,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   reported: the same operations, messages and times, each operation once
   and in the same order.
 
+- **`viz.plot_schedule` and `viz.save_schedule` check their arguments.**
+  `viz.plot_schedule(3)` and `viz.save_schedule(scheduled, 3)` failed with
+  an `AttributeError`. They now raise `pulse.InvalidTypeError` that says what
+  they take, before matplotlib is imported. Scheduled kernels, their events
+  and a `str` or path-like path plot and save as before.
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with
@@ -997,6 +1080,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   end, in very many different periods of the loop is still counted call
   by call.)
 
+- **`backends.register` and `backends.get` validate their argument types.**
+  `backends.register(name, factory)` raises `InvalidTypeError` when
+  `factory` is not callable or `name` is not a `str`, registering nothing
+  in either case, and `backends.get(name)` raises `InvalidTypeError` when
+  `name` is not a `str` instead of `BackendNotFoundError`. A string name
+  that is not installed still raises `BackendNotFoundError`.
+- **A quantum system checks each qudit's index against its key.**
+  `pulse.quantum_system(qudits={1: PhysicalQudit(0, ...)})` was accepted, and
+  so was a negative index, a bool or a float. Each is now reported at
+  `qudits[<key>].index`, in the same `QuantumSystemDefinitionError` as the
+  other problems of the qudits. Indices need not be consecutive, as before.
 - **`simulate` finds its default end without listing a long loop's events.**
   Without `t_end`, a simulation runs to the latest end of the program's
   events, and built one `ScheduledEvent` per event of every iteration of
@@ -1004,6 +1098,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   gives its latest end from its last iteration, and below that no event
   object is built. The end is the same.
 
+- **`SimulationResult.postselect` refuses a test it cannot call.**
+  `result.postselect(None)` or `result.postselect(3)` failed with a built-in
+  `TypeError` about an object that is not callable. It now raises
+  `pulse.InvalidTypeError` that says what `postselect()` takes.
 - **CPU simulation of drives apart from each other takes time in proportion
   to the drives.** The CPU integrator steps each stretch of time in which
   some drive plays, and asked every drive of the interval at every stretch
@@ -1027,6 +1125,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   which are found as before: an export that lists each event's segment
   still visits every iteration.
 
+- Non-finite durations and wait bounds report that the value must be finite,
+  without suggesting conversions of NaN or infinity to cycles or nanoseconds.
 - **A change inside a global tuple compiles the kernel again, and a global
   list of arrays no longer compiles it on every call.** The cache compared a
   global tuple or NamedTuple by identity alone, so changing a list, dict or
@@ -1037,6 +1137,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   compiled again on every call; such containers are now compared item by
   item.
 
+- **A changed attribute of a global object compiles the kernel again,
+  however the kernel reads it.** The cache checked an attribute of a global
+  or closure object only where the kernel wrote it as a chain (`cfg.amp`).
+  Read through another name (`c = cfg; c.amp`), in a helper the object was
+  passed to, or in a method, a change was missed, and the next call ran the
+  program traced with the old value, with no error. The cache now compares
+  every attribute the trace reads off such an object, and all the attributes
+  of one whose method runs as plain Python.
 - **A value computed through very many operations no longer ends the
   process.** Several walks over what a value is computed from, or over what
   it reaches, called themselves once per operation: a run-time selected
@@ -1046,6 +1154,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   fault. The walks of select lowering, of the schedule passes, of
   `pulse-verify` and of the calls' timing now keep what is still to follow
   on a stack of their own, in the order they visited it before.
+- `pulse.simulate()` checks `seed` before lowering the program. A seed other
+  than `None` or a non-negative Python or NumPy integer raises
+  `InvalidTypeError`.
 - **The classical check reports a call whose times run past what it
   counts in, and no longer writes a long loop of calls out one entry per
   iteration in two cases.** The check counts and orders the calls of a
@@ -1066,6 +1177,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   written out per iteration to count the requests in flight; its
   executions are now counted together, with the same result.
 
+- `pulse.Time()` refuses a string or a bool with an `InvalidTypeError`, as
+  `n * pulse.ns` does: `pulse.Time("3")` and `pulse.Time(True)` made 3 ns
+  and 1 ns.
 - **`pulse.load` holds a module's calls and loops to the bounds it states.**
   Several of the bounds the guide gives for a loaded module could be passed.
   Calls nest at most 256 deep, but a function already counted for an

@@ -98,9 +98,22 @@ and evicted.
 Globals and closure variables behave as in Python: the values a kernel read
 while it compiled (module globals, closure cells, attribute chains such as
 ``cfg.amplitude``, the contents of lists and dicts it read) are checked on
-every call, and a change compiles the kernel again. A kernel that calls a
+every call, and a change compiles the kernel again.
+An attribute is checked however the kernel reads it: through another name
+(``c = cfg; c.amplitude``), in a helper the kernel passes ``cfg`` to, or in a
+method of ``cfg``.
+A method that runs as plain Python, one that calls no pulse op, may read any
+attribute of its object, so all of them are checked.
+A kernel that calls a
 host function whose result can change between calls (``random.random()``)
 compiles on every call.
+A static argument changed in place, such as a NumPy array (``amps[:] = new``)
+or an attribute the kernel reads off a dataclass or other object
+(``p.amplitude = 0.5``), also compiles the kernel again on the next call. An
+object the kernel passes on, or calls a method of, is compared at all its
+attributes. An array passed as a static argument is copied when the kernel
+compiles and compared with that copy on every call, at a cost that grows with
+its size; a runtime ``list[float]`` parameter is neither copied nor compared.
 
 ``pulse.compile``
 -----------------
@@ -638,6 +651,11 @@ bytecode itself is parsed by MLIR as it is given, and the depth of that parse
 is not bounded: input nested tens of thousands of levels deep can exhaust the
 stack and end the process. Do not load a module from a source you would not
 run code from. The same holds for unpickling a compiled program.
+
+A loaded function measures with ``pulse.readout``. A raw IQ acquisition
+(``pulse.iq_acquire``) has no start and no event in a controller program
+(:doc:`../architecture/dialects`), so a function that holds one, or calls a
+function that does, is refused.
 
 A loaded function may hold loops, branches on measurements and calls of
 classical functions (:doc:`classical_calls`). The classical functions are the

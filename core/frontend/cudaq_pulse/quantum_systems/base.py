@@ -2310,7 +2310,14 @@ def _description_class(frame: str, bare: bool, crosstalk: bool) -> type[_Descrip
 
 # What the checks read of every qudit at once.
 _QUDIT_VALUES = attrgetter(
-    "frequency_hz", "t1_us", "t2_star_us", "t2_echo_us", "thermal_population"
+    "index",
+    "frequency_hz",
+    "t1_us",
+    "t2_star_us",
+    "t2_echo_us",
+    "anharmonicity_hz",
+    "thermal_population",
+    "label",
 )
 
 
@@ -2322,25 +2329,74 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
         return []
     values = list(qudits.values())
     if set(map(type, values)) == {PhysicalQudit}:
-        frequencies, t1s, t2_stars, t2_echoes, thermals = zip(
+        indices, frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, qudit_labels = zip(
             *map(_QUDIT_VALUES, values), strict=True
         )
+        nonempty_labels = tuple(filter(None, qudit_labels))
         if (
-            _finite_floats(frequencies)
+            indices == tuple(qudits)
+            and set(map(type, indices)) == {int}
+            and min(indices) >= 0
+            and _finite_floats(frequencies)
             and min(frequencies) > 0.0
             and _finite_floats(t1s + t2_stars)
             and min(t1s + t2_stars) >= 0.0
             and _finite_floats(t2_echoes, optional=True)
             and min(filter(None, t2_echoes), default=0.0) >= 0.0
+            and _finite_floats(alphas, optional=True)
             and _finite_floats(thermals)
             and min(thermals) >= 0.0
             and max(thermals) < 1.0
+            and set(map(type, qudit_labels)) == {str}
+            and len(set(nonempty_labels)) == len(nonempty_labels)
         ):
             return []
     problems: list[Problem] = []
+    label_indices: dict[str, int] = {}
     for index, qudit in qudits.items():
         if isinstance(qudit, PhysicalQudit):
+            given = qudit.index
+            if isinstance(given, bool) or not isinstance(given, int) or given < 0:
+                problems.append(
+                    Problem(
+                        f"{given!r} is not a qudit index, an int 0 or more",
+                        path=f"qudits[{index}].index",
+                        value=given,
+                        fix="give each qudit its index as an int, 0 or more",
+                    )
+                )
+            elif given != index:
+                problems.append(
+                    Problem(
+                        f"{given!r} does not match the qudit's key, {index!r}",
+                        path=f"qudits[{index}].index",
+                        value=given,
+                        fix="key each qudit by its own index",
+                    )
+                )
             problems += _qudit_value_problems(qudit, f"qudits[{index}]")
+            label = qudit.label
+            if not isinstance(label, str):
+                problems.append(
+                    Problem(
+                        f"must be a string, got {type(label).__name__}",
+                        path=f"qudits[{index}].label",
+                        value=label,
+                        fix="give the qudit a string label, or the empty string for no label",
+                    )
+                )
+            elif label:
+                if label in label_indices:
+                    problems.append(
+                        Problem(
+                            f"duplicates the label of qudit {label_indices[label]}",
+                            path=f"qudits[{index}].label",
+                            value=label,
+                            fix="give each labelled qudit a distinct label",
+                        )
+                    )
+                else:
+                    label_indices[label] = index
     return problems
 
 
@@ -2496,6 +2552,13 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
         "give the 0-1 frequency in Hz, more than 0; or, for a system that does not state "
         "it, Offset(hz) from a reference its qudits share, or None (null in a file) for "
         "each qudit's own carrier",
+    )
+    alpha = qudit.anharmonicity_hz
+    check(
+        "anharmonicity_hz",
+        alpha is None or _finite(alpha),
+        "is not a finite number of Hz",
+        "give the anharmonicity in Hz, or None (null in a file) if it is not known",
     )
     for field, name in (("t1_us", "T1"), ("t2_star_us", "T2*")):
         value = getattr(qudit, field)
