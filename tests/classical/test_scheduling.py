@@ -210,6 +210,137 @@ def test_submissions_on_one_link_go_out_in_order():
         assert b.submit_cycles >= a.submit_cycles + a.submit_duration_cycles
 
 
+@pulse.classical(max_latency_ns=80)
+def flag(bits: pulse.Bits) -> pulse.Bits:
+    return [bits[0]]
+
+
+@pulse.classical(max_latency_ns=80, submit="lazy")
+def amplitude(bits: pulse.Bits) -> float:
+    return 0.1 * bits[0]
+
+
+@pulse.kernel
+def an_eager_then_a_lazy_request(q, r, t):
+    a = get_drive_line(q)
+    b = get_drive_line(r)
+    c = get_drive_line(t)
+    m = readout(get_readout_line(r), square(13, 0.05))
+    flag.submit([m]).result()
+    v = amplitude.submit([m]).result()
+    drive(a, square(157, v))
+    for _ in range(2):
+        drive(a, square(20, 0.1))
+        drive(b, square(163, 0.1))
+        drive(c, square(13, 0.1))
+        drive(c, square(131, v))
+
+
+@pytest.mark.parametrize("threshold", [0, 10**6])
+def test_a_lazy_request_follows_the_eager_one_before_it_on_two_drive_lanes(threshold):
+    # Two drive lanes handed out from the end place the drive at the lazy
+    # request's answer earlier than they do from the start, and the request
+    # with it: before the eager request ahead of it on the link, which
+    # keeps its time, has ended. The schedule from the start then stands.
+    lanes = ControlSystem(controllers=[pulse.Controller()], max_concurrent_drives=2)
+
+    def lowered(schedule):
+        return pulse.compile(
+            an_eager_then_a_lazy_request,
+            schedule=schedule,
+            unroll_threshold=threshold,
+            passes=(),
+            control_system=lanes,
+        ).lower(Q[0], Q[1], Q[2])
+
+    late, soon = lowered("alap_rcp"), lowered("rcp")
+    first, second = late.classical_report()
+    assert (first.function, second.function) == ("flag", "amplitude")
+    assert second.submit_cycles >= first.submit_cycles + first.submit_duration_cycles
+    assert list(pulse.controller.check(late)) == []
+    assert list(late.schedule) == list(soon.schedule)
+
+
+def test_alap_past_two_drive_lanes_is_placed_as_rcp_places_it():
+    # alap plays three drives at once here, past the two lanes, so the
+    # program is placed again as alap_rcp places it: from its start, as rcp,
+    # where the placement from the end breaks the link's order.
+    lanes = ControlSystem(controllers=[pulse.Controller()], max_concurrent_drives=2)
+
+    def lowered(schedule):
+        return pulse.compile(
+            an_eager_then_a_lazy_request, schedule=schedule, passes=(), control_system=lanes
+        ).lower(Q[0], Q[1], Q[2])
+
+    late = lowered("alap")
+    assert late.options.schedule == "alap_rcp"
+    assert list(late.schedule) == list(lowered("rcp").schedule)
+
+
+@pulse.kernel
+def a_lazy_request_right_after_an_eager_one(q, r):
+    a = get_drive_line(q)
+    b = get_drive_line(r)
+    m = readout(get_readout_line(q), square(13, 0.05))
+    flag.submit([m]).result()
+    v = amplitude.submit([m]).result()
+    drive(a, square(40, v))
+    drive(b, square(10, 0.1))
+
+
+@pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
+def test_a_lazy_request_may_start_where_the_eager_one_before_it_ends(policy):
+    # The drive at the lazy request's answer is the last thing played, so
+    # placed from the end the request starts at the cycle the eager one
+    # ends: in order. The schedule from the end stands, and the other
+    # line's drive plays at the end, not at cycle 0.
+    low = pulse.compile(a_lazy_request_right_after_an_eager_one, schedule=policy, passes=()).lower(
+        Q[0], Q[1]
+    )
+    first, second = low.classical_report()
+    assert second.submit_cycles == first.submit_cycles + first.submit_duration_cycles
+    end = _makespan(low)
+    assert [e.start_cycles for e in _events(low, "drive") if e.duration_cycles == 10] == [end - 10]
+
+
+@pulse.classical(max_latency_ns=80)
+def wait_length(bits: pulse.Bits) -> float:
+    return 0.1 * bits[0]
+
+
+@pulse.kernel
+def requests_of_two_timelines(q, r, t):
+    a = get_drive_line(q)
+    b = get_drive_line(r)
+    c = get_drive_line(t)
+    slow = readout(get_readout_line(r), square(900, 0.05))
+    soon = readout(get_readout_line(q), square(13, 0.05))
+    drive(c, square(7, 0.1))
+    w = wait_length.submit([slow]).result()
+    v = amplitude.submit([soon]).result()
+    wait(a, 500)
+    drive(a, square(40, v))
+    sync(a, c)
+    wait(b, (w * 400.0 + 20.0) * pulse.ns, bounds=(8 * pulse.ns, 400 * pulse.ns))
+    drive(b, square(10, 0.1))
+
+
+def test_requests_of_lines_that_wait_on_their_own_keep_an_order_of_their_own():
+    # One line waits a run-time length, so its request and the other
+    # lines' keep an order each on the link. The lazy request, second in
+    # the program, goes out at 13, long before the eager one of the line
+    # that waits (at 900): that is in order, and alap keeps its schedule,
+    # with the 7-cycle drive right before its sync and not at cycle 0.
+    low = pulse.compile(requests_of_two_timelines, schedule="alap", passes=()).lower(
+        Q[0], Q[1], Q[2]
+    )
+    assert "classical.timeline" in low.mlir()
+    eager, lazy = low.classical_report()
+    assert (eager.function, lazy.function) == ("wait_length", "amplitude")
+    assert lazy.submit_cycles < eager.submit_cycles
+    assert [e.start_cycles for e in _events(low, "drive") if e.duration_cycles == 7] == [533]
+
+
 def test_links_are_independent():
     @pulse.kernel
     def k(q):

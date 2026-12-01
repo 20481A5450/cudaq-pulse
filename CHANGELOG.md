@@ -894,6 +894,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   controller's. The answer's budget counts no second controller's start
   uncertainty. Programs on one controller, calls over a shared link, and
   loops whose answers set an amplitude only, compile as before.
+- **Under `alap_rcp` with limited drive lanes, two calls on one link keep
+  their order.** An eager call keeps its time under `alap_rcp`, and a
+  `submit="lazy"` call after it on the same link is placed from the pulse
+  its answer feeds. With `max_concurrent_drives`, lanes handed out from the
+  end of the program can place that pulse earlier than they do from its
+  start, and the lazy request with it, before the eager request has ended:
+  an eager and a lazy call on one readout's outcome, then drives on three
+  lines with `max_concurrent_drives=2`, failed with `RuntimeError: pulse
+  scheduling failed ... submission on link 0 starts at 13, before the one
+  before it in program order ends at 14`. The scheduler now sees that, and
+  the program is placed from its start, as under `rcp`, like any other
+  whose placement from the end does not fit. With `schedule="alap"` on the
+  same control system the same kernels failed with `ControllerLimitError:
+  ... 3 drives play at once ... compile with schedule="rcp" or "alap_rcp"`:
+  `alap` places a program past a limit again as `alap_rcp` does, which
+  failed. They compile now too, placed as under `rcp`.
 - **Errors about a kernel's own Python name a pulse value by what it
   is.** A message that quoted a measurement result, a line, a tone or a
   waveform printed its name in the IR: `int(not s0)` on a result gave
