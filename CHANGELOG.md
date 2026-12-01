@@ -867,7 +867,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   scheduling failed ... submission on link 0 starts at 13, before the one
   before it in program order ends at 14`. The scheduler now sees that, and
   the program is placed from its start, as under `rcp`, like any other
-  whose placement from the end does not fit.
+  whose placement from the end does not fit. With `schedule="alap"` on the
+  same control system the same kernels failed with `ControllerLimitError:
+  ... 3 drives play at once ... compile with schedule="rcp" or "alap_rcp"`:
+  `alap` places a program past a limit again as `alap_rcp` does, which
+  failed. They compile now too, placed as under `rcp`.
 - **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
   before it by its first use.** A classical call made before a loop, with
   its answer used in the loop as an amplitude, a phase or a condition, had

@@ -9,6 +9,8 @@
 // stands, with the link's requests in program order.
 // RUN: cudaq-pulse-opt '--pulse-schedule-rcp=alap max-drives=2' --pulse-classical-check --pulse-verify %s | FileCheck %s
 // RUN: cudaq-pulse-opt '--pulse-schedule-rcp=max-drives=2' --pulse-classical-check --pulse-verify %s | FileCheck %s
+// RUN: cudaq-pulse-opt --pulse-schedule-alap --pulse-classical-check --pulse-verify %s | FileCheck %s --check-prefix=TIGHT
+// RUN: cudaq-pulse-opt '--pulse-schedule-rcp=alap' --pulse-classical-check --pulse-verify %s | FileCheck %s --check-prefix=TIGHT
 
 module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000>} {
 
@@ -64,6 +66,41 @@ func.func @an_eager_then_a_lazy_request() {
   %b2, %tb2 = pulse.drive %b1, %w163, %tb1 : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
   %c3, %tc3 = pulse.drive %c2, %w13, %tc2 : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
   %c4, %tc4 = pulse.drive %c3, %w131, %tc3 : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+  return
+}
+
+// The drive at the lazy request's answer is the last thing played: placed
+// from the end, the request starts at 14, the cycle the eager one ends. That
+// is in order, so the schedule from the end stands and the other line's
+// drive plays at the end (205 to 215), not at cycle 0.
+// TIGHT-LABEL: func.func @a_lazy_request_right_after_an_eager_one
+// TIGHT: classical.submit {{.*}}@flag{{.*}}start_cycles = 13 : i64}
+// TIGHT: classical.submit {{.*}}@amplitude{{.*}}start_cycles = 14 : i64}
+// TIGHT: pulse.drive {{.*}}duration_cycles = 40 : i64, start_cycles = 175 : i64}
+// TIGHT: pulse.drive {{.*}}duration_cycles = 10 : i64, start_cycles = 205 : i64}
+func.func @a_lazy_request_right_after_an_eager_one() {
+  %qa = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+  %qb = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit
+  %a0, %ta0 = pulse.get_drive_line %qa : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+  %b0, %tb0 = pulse.get_drive_line %qb : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+  %s0, %ts0 = pulse.get_readout_line %qa : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
+  %c13 = arith.constant 13 : i64
+  %c40 = arith.constant 40 : i64
+  %c10 = arith.constant 10 : i64
+  %amp = arith.constant 0.1 : f64
+  %low = arith.constant 0.05 : f64
+  %z = arith.constant 0.0 : f64
+  %ro = pulse.square %c13, %low, %z : i64, f64, f64 -> !pulse.waveform
+  %w10 = pulse.square %c10, %amp, %z : i64, f64, f64 -> !pulse.waveform
+  %l0 = classical.get_link {device = 0 : i64} : !classical.link
+  %s1, %ts1, %m = pulse.readout %s0, %ro, %ts0, iq : !pulse.readout_line, !pulse.waveform, !pulse.tone -> !pulse.readout_line, !pulse.tone, !pulse.measurement
+  %l1, %f0 = classical.submit %l0, @flag(%m) : (!pulse.measurement) -> (!classical.link, !classical.future)
+  %n = classical.wait %f0, @flag : i1
+  %l2, %f1 = classical.submit %l1, @amplitude(%m) : (!pulse.measurement) -> (!classical.link, !classical.future)
+  %v = classical.wait %f1, @amplitude : f64
+  %w40 = pulse.square %c40, %v, %z : i64, f64, f64 -> !pulse.waveform
+  %a1, %ta1 = pulse.drive %a0, %w40, %ta0 : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+  %b1, %tb1 = pulse.drive %b0, %w10, %tb0 : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
   return
 }
 
