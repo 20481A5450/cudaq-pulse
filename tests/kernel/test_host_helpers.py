@@ -1,16 +1,24 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""A Python helper called in a rolled loop: one that is known to change
-nothing keeps the loop; any other unrolls it, from the state before it."""
+"""A Python helper called in a rolled loop: one whose code is known to
+change nothing keeps the loop rolled; any other, and any that touches
+NumPy, has the loop written out, from the state before it."""
 
 from __future__ import annotations
 
+import cmath
+import enum
+import io
+import itertools
 import math
 import random
+import types
+import warnings
 
 import numpy as np
 import pytest
-from cudaq_pulse.kernel._host_state import changes_nothing
+from cudaq_pulse.kernel import _host_helpers
+from cudaq_pulse.kernel._host_helpers import changes_nothing
 from cudaq_pulse.kernel.bytecode_bridge import compile_kernel_bytecode
 from cudaq_pulse.ops import drive, get_drive_line, square
 
@@ -18,9 +26,11 @@ from tests._handles import Q
 
 CAL = {"amp": 0.125, "levels": [1, 2, 4]}
 SCALE = np.float64(0.5)
+ARRAY = np.array([0.25, 0.5])
 COUNT = {"n": 0}
 SEEN: list[int] = []
 STEP = 0
+LEVEL: object = 3
 
 
 class _Counter:
@@ -39,12 +49,12 @@ def _arithmetic(i):
     return 0.1 + 0.01 * i
 
 
-def _math_and_numpy(i):
-    return float(np.sqrt(0.25 + i)) * math.cos(0.0) * float(np.linalg.norm([0.6, 0.8]))
+def _math_and_cmath(i):
+    return math.sqrt(0.25 + i) * math.cos(0.0) * abs(cmath.exp(1j * math.pi)) * math.pi / math.tau
 
 
 def _reads_a_dict(i):
-    return CAL["amp"] * (2 + i) * float(SCALE)
+    return CAL["amp"] * (2 + i)
 
 
 def _reads_a_list(i):
@@ -67,6 +77,22 @@ def _calls_a_helper(i):
 
 def _has_a_default(i, table=(0.1, 0.2)):
     return table[i]
+
+
+def _recurses(n):
+    return 0.25 if n <= 0 else _recurses(n - 1)
+
+
+def _even(n):
+    return 0.25 if n <= 0 else _odd(n - 1)
+
+
+def _odd(n):
+    return 0.5 if n <= 0 else _even(n - 1)
+
+
+def _formats(i):
+    return len(f"{i:04d}" + "-".join(["a", "b"])) / 16
 
 
 def _counts_in_a_dict(_):
@@ -97,10 +123,6 @@ def _draws(_):
     return random.random()
 
 
-def _draws_from_numpy(_):
-    return float(np.random.rand())
-
-
 def _changes_its_argument(values):
     values.append(len(values))
     return len(values) / 8
@@ -108,6 +130,10 @@ def _changes_its_argument(values):
 
 def _reads_its_argument(values):
     return values[0] + len(values) / 8
+
+
+def _reads_a_name(i):
+    return LEVEL + i  # type: ignore[operator]
 
 
 def _loop_calling(helper, argument=0):
@@ -123,23 +149,34 @@ def _amplitudes(ir):
     return [op.attrs["amplitude"] for op in ir.ops if op.kind == "pulse.square"]
 
 
-@pytest.mark.parametrize(
-    "helper",
-    [
-        _arithmetic,
-        _math_and_numpy,
-        _reads_a_dict,
-        _reads_a_list,
-        _builds_its_own,
-        _calls_a_helper,
-        _has_a_default,
-    ],
-)
+def _is_rolled(ir):
+    kinds = [op.kind for op in ir.ops]
+    return kinds.count("pulse.drive") == 1 and "scf.for_end" in kinds
+
+
+def _is_written_out(ir):
+    kinds = [op.kind for op in ir.ops]
+    return kinds.count("pulse.drive") == 3 and not any(kind.startswith("scf.") for kind in kinds)
+
+
+_KEEPS = [
+    _arithmetic,
+    _math_and_cmath,
+    _reads_a_dict,
+    _reads_a_list,
+    _builds_its_own,
+    _calls_a_helper,
+    _has_a_default,
+    _recurses,
+    _even,
+    _formats,
+]
+
+
+@pytest.mark.parametrize("helper", _KEEPS)
 def test_a_helper_that_changes_nothing_keeps_the_loop_rolled(helper):
     ir = _loop_calling(helper)
-    kinds = [op.kind for op in ir.ops]
-    assert kinds.count("pulse.drive") == 1
-    assert "scf.for_end" in kinds
+    assert _is_rolled(ir)
     assert _amplitudes(ir) == [helper(0)]
 
 
@@ -153,39 +190,715 @@ def test_a_helper_that_changes_nothing_keeps_the_loop_rolled(helper):
         _calls_one_that_counts,
     ],
 )
-def test_a_helper_that_changes_state_unrolls_the_loop_from_the_state_before_it(helper, monkeypatch):
+def test_a_helper_that_changes_state_has_the_loop_written_out_from_the_state_before_it(
+    helper, monkeypatch
+):
     monkeypatch.setitem(COUNT, "n", 0)
     monkeypatch.setattr(COUNTER, "n", 0)
     monkeypatch.setattr(f"{__name__}.STEP", 0)
     monkeypatch.setattr(f"{__name__}.SEEN", [])
     ir = _loop_calling(helper)
     assert _amplitudes(ir) == [0.25, 0.5, 0.75]
-    assert not any(op.kind.startswith("scf.") for op in ir.ops)
+    assert _is_written_out(ir)
 
 
-@pytest.mark.parametrize("helper", [_draws, _draws_from_numpy])
-def test_a_helper_that_draws_a_random_number_unrolls_the_loop(helper):
-    ir = _loop_calling(helper)
+def test_a_helper_that_draws_a_random_number_has_the_loop_written_out():
+    ir = _loop_calling(_draws)
     assert len(set(_amplitudes(ir))) == 3
-    assert not any(op.kind.startswith("scf.") for op in ir.ops)
+    assert _is_written_out(ir)
 
 
-def test_a_helper_that_changes_a_list_it_is_given_unrolls_the_loop():
+def test_a_helper_that_changes_a_list_it_is_given_has_the_loop_written_out():
     ir = _loop_calling(_changes_its_argument, [])
     assert _amplitudes(ir) == [0.125, 0.25, 0.375]
-    assert not any(op.kind.startswith("scf.") for op in ir.ops)
+    assert _is_written_out(ir)
 
 
 def test_a_helper_that_reads_a_list_it_is_given_keeps_the_loop_rolled():
     ir = _loop_calling(_reads_its_argument, [0.25, 0.5])
     assert _amplitudes(ir) == [0.5]
-    assert "scf.for_end" in [op.kind for op in ir.ops]
+    assert _is_rolled(ir)
+
+
+LEVELS = {"low": 0.1, "high": 0.3}
+
+
+def _amplitude(name, scale=1.0):
+    return LEVELS[name] * scale * math.cos(0.0)
+
+
+def test_the_helper_of_the_user_guide_keeps_the_loop_rolled():
+    def loop_test(q0):
+        d0 = get_drive_line(q0)
+        for _ in range(1000):
+            drive(d0, square(16, _amplitude("low")))
+
+    ir = compile_kernel_bytecode(loop_test, unroll_threshold=0)(Q[0])
+    assert [op.kind for op in ir.ops].count("pulse.drive") == 1
+    assert _amplitudes(ir) == [0.1]
+
+
+def test_a_helper_called_with_keywords_keeps_the_loop_rolled():
+    def scaled(i, *, by=1.0):
+        return (0.1 + i) * by
+
+    def loop_test(q0):
+        d0 = get_drive_line(q0)
+        for _ in range(3):
+            drive(d0, square(16, scaled(0, by=2.0)))
+
+    ir = compile_kernel_bytecode(loop_test, unroll_threshold=0)(Q[0])
+    assert _is_rolled(ir)
+    assert _amplitudes(ir) == [0.2]
+
+
+# NumPy: a helper that touches it at all is not known, as before this check.
+
+
+def _calls_numpy(i):
+    return float(np.sqrt(0.25 + i))
+
+
+def _reads_a_numpy_scalar(i):
+    return CAL["amp"] * (2 + i) * float(SCALE)
+
+
+def _reads_a_numpy_array(i):
+    return float(ARRAY[i])
+
+
+def _reads_a_numpy_constant(i):
+    return i + np.pi / 8
+
+
+def _makes_an_array(i):
+    return float(np.zeros(2)[0]) + 0.25 + i
 
 
 def _writes_through_out(i):
     made = np.zeros(2)
     np.add(made, i, out=made)
-    return float(made[0])
+    return float(made[0]) + 0.25
+
+
+def _takes_the_norm(i):
+    return float(np.linalg.norm([0.6, 0.8])) / 4 + i
+
+
+_NUMPY = [
+    _calls_numpy,
+    _reads_a_numpy_scalar,
+    _reads_a_numpy_array,
+    _reads_a_numpy_constant,
+    _makes_an_array,
+    _writes_through_out,
+    _takes_the_norm,
+]
+
+
+@pytest.mark.parametrize("helper", _NUMPY)
+def test_a_helper_that_touches_numpy_has_the_loop_written_out(helper):
+    assert changes_nothing(helper, [0], None) is False
+    ir = _loop_calling(helper)
+    assert _is_written_out(ir)
+    assert _amplitudes(ir) == [helper(0)] * 3
+
+
+@pytest.mark.parametrize(
+    "argument", [np.float64(0.25), np.int64(1), np.zeros(2), (np.float64(0.25),), [np.int64(1)]]
+)
+def test_a_helper_given_a_numpy_object_is_not_known_to_change_nothing(argument):
+    assert changes_nothing(_arithmetic, [argument], None) is False
+    assert changes_nothing(_arithmetic, [], {"i": argument}) is False
+
+
+# Two closures of one code object are two functions.
+
+
+def _calling(fn):
+    def call(i):
+        return fn(i)
+
+    return call
+
+
+_CALLS_ARITHMETIC = _calling(_arithmetic)
+_CALLS_RECURSIVE = _calling(_recurses)
+_CALLS_COUNTING = _calling(_counts_in_a_dict)
+_CALLS_A_METHOD = _calling(COUNTER.bump)
+
+
+def _calls_two_harmless_closures(i):
+    return _CALLS_ARITHMETIC(i) + _CALLS_RECURSIVE(i)
+
+
+def _calls_a_harmless_closure_then_one_that_counts(i):
+    return _CALLS_ARITHMETIC(i) * 0 + _CALLS_COUNTING(i)
+
+
+def _calls_a_closure_that_counts_then_a_harmless_one(i):
+    return _CALLS_COUNTING(i) + _CALLS_ARITHMETIC(i) * 0
+
+
+def _calls_a_harmless_closure_then_one_of_a_method(i):
+    return _CALLS_ARITHMETIC(i) * 0 + _CALLS_A_METHOD()
+
+
+def test_closures_of_one_code_object_are_each_read_with_their_own_cells():
+    assert _CALLS_ARITHMETIC.__code__ is _CALLS_COUNTING.__code__
+    assert changes_nothing(_calls_two_harmless_closures, [0], None) is True
+    assert changes_nothing(_calls_a_harmless_closure_then_one_that_counts, [0], None) is False
+    assert changes_nothing(_calls_a_closure_that_counts_then_a_harmless_one, [0], None) is False
+    assert changes_nothing(_calls_a_harmless_closure_then_one_of_a_method, [0], None) is False
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        _calls_a_harmless_closure_then_one_that_counts,
+        _calls_a_closure_that_counts_then_a_harmless_one,
+    ],
+)
+def test_a_closure_that_changes_state_beside_a_harmless_one_has_the_loop_written_out(
+    helper, monkeypatch
+):
+    monkeypatch.setitem(COUNT, "n", 0)
+    ir = _loop_calling(helper)
+    assert _amplitudes(ir) == [0.25, 0.5, 0.75]
+    assert _is_written_out(ir)
+
+
+# NumPy objects that the earlier check took as data or as computing.
+
+ND_INDEX = np.ndindex(64)
+ND_ITER = np.nditer(np.arange(64.0))
+ND_ENUMERATE = np.ndenumerate(np.arange(64.0))
+FLAT = np.arange(64.0).flat
+VECTORIZED = np.vectorize(_counts_in_a_dict)
+FROM_PYFUNC = np.frompyfunc(_counts_in_a_dict, 1, 1)
+POLY = np.poly1d([1.0, 0.25])
+POLYNOMIAL = np.polynomial.Polynomial([0.25, 1.0])
+BUFFER = io.BytesIO()
+
+
+def _advances_ndindex(_):
+    return (next(ND_INDEX)[0] + 1) / 4
+
+
+def _advances_nditer(_):
+    return (float(next(ND_ITER)) + 1) / 4
+
+
+def _advances_ndenumerate(_):
+    return (float(next(ND_ENUMERATE)[1]) + 1) / 4
+
+
+def _advances_flat(_):
+    return (float(next(FLAT)) + 1) / 4
+
+
+def _advances_its_argument(it):
+    return (next(it)[0] + 1) / 4
+
+
+def _calls_a_vectorized_function(i):
+    return float(VECTORIZED(i))
+
+
+def _calls_the_function_of_a_vectorized_one(i):
+    return VECTORIZED.pyfunc(i)
+
+
+def _calls_a_ufunc_of_a_function(i):
+    return float(FROM_PYFUNC(i))
+
+
+def _calls_its_argument(fn):
+    return float(fn(0))
+
+
+def _calls_a_poly1d(i):
+    return float(POLY(i))
+
+
+def _calls_a_polynomial(i):
+    return float(POLYNOMIAL(i))
+
+
+def _reads_the_clock(i):
+    return i + int(np.datetime64("now").astype(int)) % 2
+
+
+def _saves(i):
+    np.save(BUFFER, np.zeros(1))
+    return i + 0.25
+
+
+def _saves_to_a_path(i):
+    np.save("helper_saves.npy", np.zeros(1))
+    return i + 0.25
+
+
+def _draws_from_numpy(_):
+    return float(np.random.rand())
+
+
+def _draws_from_a_generator_of_numpy(_):
+    return float(np.random.default_rng().random())
+
+
+_NUMPY_STATE = [
+    (_advances_ndindex, [0]),
+    (_advances_nditer, [0]),
+    (_advances_ndenumerate, [0]),
+    (_advances_flat, [0]),
+    (_advances_its_argument, [np.ndindex(8)]),
+    (_calls_a_vectorized_function, [0]),
+    (_calls_the_function_of_a_vectorized_one, [0]),
+    (_calls_a_ufunc_of_a_function, [0]),
+    (_calls_its_argument, [np.frompyfunc(_counts_in_a_dict, 1, 1)]),
+    (_calls_its_argument, [np.vectorize(_counts_in_a_dict)]),
+    (_calls_a_poly1d, [0]),
+    (_calls_a_polynomial, [0]),
+    (_reads_the_clock, [0]),
+    (_saves, [0]),
+    (_saves_to_a_path, [0]),
+    (_draws_from_numpy, [0]),
+    (_draws_from_a_generator_of_numpy, [0]),
+]
+
+
+@pytest.mark.parametrize(
+    ("helper", "args"), _NUMPY_STATE, ids=[f"{h.__name__}" for h, _ in _NUMPY_STATE]
+)
+def test_numpy_iterators_callables_clocks_and_files_are_not_known(helper, args):
+    assert changes_nothing(helper, args, None) is False
+
+
+def test_numpy_matlib_is_not_known():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        matlib = pytest.importorskip("numpy.matlib")
+
+    def draws(_):
+        return float(matlib.rand(1, 1)[0, 0])
+
+    def draws_through_numpy(_):
+        return float(np.matlib.rand(1, 1)[0, 0])
+
+    assert changes_nothing(draws, [0], None) is False
+    assert changes_nothing(draws_through_numpy, [0], None) is False
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        _advances_ndindex,
+        _advances_nditer,
+        _advances_ndenumerate,
+        _advances_flat,
+        _calls_the_function_of_a_vectorized_one,
+        _calls_a_ufunc_of_a_function,
+    ],
+)
+def test_a_helper_that_changes_state_through_numpy_has_the_loop_written_out(helper, monkeypatch):
+    monkeypatch.setitem(COUNT, "n", 0)
+    monkeypatch.setattr(f"{__name__}.ND_INDEX", np.ndindex(64))
+    monkeypatch.setattr(f"{__name__}.ND_ITER", np.nditer(np.arange(64.0)))
+    monkeypatch.setattr(f"{__name__}.ND_ENUMERATE", np.ndenumerate(np.arange(64.0)))
+    monkeypatch.setattr(f"{__name__}.FLAT", np.arange(64.0).flat)
+    ir = _loop_calling(helper)
+    assert _amplitudes(ir) == [0.25, 0.5, 0.75]
+    assert _is_written_out(ir)
+
+
+# The check always answers.
+
+
+def test_a_list_or_a_dict_that_holds_itself_is_read_once():
+    ring: list[object] = [0.25, 0.5]
+    ring.append(ring)
+    table: dict[str, object] = {"k": 1}
+    table["self"] = table
+    table["ring"] = ring
+    assert changes_nothing(_reads_its_argument, [ring], None) is True
+    assert changes_nothing(_reads_its_argument, [table], None) is True
+    assert changes_nothing(_arithmetic, [], {"i": table}) is True
+    assert changes_nothing(_changes_its_argument, [ring], None) is False
+
+
+def test_a_helper_whose_default_holds_itself_keeps_the_loop_rolled():
+    ring: list[object] = [0.25]
+    ring.append(ring)
+
+    def first(i, table=ring):
+        return table[i]
+
+    ir = _loop_calling(first)
+    assert _is_rolled(ir)
+    assert _amplitudes(ir) == [0.25]
+
+
+def test_deeply_nested_data_is_read_without_recursion():
+    deep: object = 1
+    for _ in range(3000):
+        deep = (deep,)
+    assert changes_nothing(_arithmetic, [deep], None) is True
+    deeper: object = 1
+    for _ in range(100_000):
+        deeper = [deeper]
+    # More items than one check reads: not known.
+    assert changes_nothing(_arithmetic, [deeper], None) is False
+    assert changes_nothing(_arithmetic, [list(range(100_000))], None) is False
+
+
+def test_helpers_that_call_themselves_or_each_other_are_read_once():
+    assert changes_nothing(_recurses, [3], None) is True
+    assert changes_nothing(_even, [3], None) is True
+
+    def counts_down(n):
+        return _counts_in_a_dict(n) if n <= 0 else counts_down(n - 1)
+
+    assert changes_nothing(counts_down, [3], None) is False
+
+
+def test_a_chain_of_more_helpers_than_one_check_reads_is_not_known():
+    def chain(length):
+        scope: dict[str, object] = {}
+        exec("def f0(i):\n    return i\n", scope)
+        for k in range(1, length):
+            exec(f"def f{k}(i):\n    return f{k - 1}(i)\n", scope)
+        return scope[f"f{length - 1}"]
+
+    assert changes_nothing(chain(_host_helpers._HELPER_LIMIT), [1], None) is True
+    assert changes_nothing(chain(_host_helpers._HELPER_LIMIT + 1), [1], None) is False
+
+
+class _Lies:
+    """Says it is an int."""
+
+    @property
+    def __class__(self):
+        return int
+
+
+class _Raises:
+    def __getattr__(self, name):
+        raise RuntimeError(name)
+
+    def __hash__(self):
+        raise RuntimeError
+
+    def __eq__(self, other):
+        raise RuntimeError
+
+    def __len__(self):
+        raise RuntimeError
+
+    def __bool__(self):
+        raise RuntimeError
+
+    def __iter__(self):
+        raise RuntimeError
+
+    def __call__(self, *args):
+        raise RuntimeError
+
+
+class _RaisingList(list):  # type: ignore[type-arg]
+    def __len__(self):
+        raise RuntimeError
+
+    def __iter__(self):
+        raise RuntimeError
+
+
+class _RaisingDict(dict):  # type: ignore[type-arg]
+    def __len__(self):
+        raise RuntimeError
+
+    def keys(self):
+        raise RuntimeError
+
+    def values(self):
+        raise RuntimeError
+
+    def __bool__(self):
+        raise RuntimeError
+
+
+class _RaisingMeta(type):
+    def __hash__(cls):
+        raise RuntimeError
+
+    def __eq__(cls, other):
+        raise RuntimeError
+
+    def __instancecheck__(cls, instance):
+        raise RuntimeError
+
+    def __subclasscheck__(cls, subclass):
+        raise RuntimeError
+
+
+class _OddClass(metaclass=_RaisingMeta):
+    pass
+
+
+class _Level(enum.IntEnum):
+    LOW = 1
+
+
+class _MyInt(int):
+    pass
+
+
+class _MyTuple(tuple):  # type: ignore[type-arg]
+    pass
+
+
+class _LookalikeError(Exception):
+    __module__ = "builtins"
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        COUNT["n"] += 1
+
+
+def _generator():
+    yield 1
+
+
+_ODD = {
+    "lies about its class": _Lies(),
+    "raises on everything": _Raises(),
+    "list subclass that raises": _RaisingList([1]),
+    "dict subclass that raises": _RaisingDict(k=1),
+    "class whose metaclass raises": _OddClass,
+    "instance of that class": _OddClass(),
+    "int enum": _Level.LOW,
+    "int subclass": _MyInt(1),
+    "tuple subclass": _MyTuple((1,)),
+    "class that says it is a builtin": _LookalikeError,
+    "module": math,
+    "bound method": COUNTER.bump,
+    "method of a list": SEEN.append,
+    "iterator": iter([1]),
+    "generator": _generator(),
+    "code object": _arithmetic.__code__,
+    "cell": _CALLS_ARITHMETIC.__closure__[0],  # type: ignore[index]
+    "frame": types.FrameType,
+    "bytearray": bytearray(b"a"),
+    "memoryview": memoryview(b"a"),
+    "object": object(),
+    "builtin not in the list": getattr,
+    "exec": exec,
+    "type": type,
+    "open": open,
+}
+
+
+def _with_global(value):
+    """``_reads_a_name`` with *value* behind its global name."""
+    return types.FunctionType(_reads_a_name.__code__, {"LEVEL": value})
+
+
+def _with_default(value):
+    def helper(i, held=value):
+        return i
+
+    return helper
+
+
+def _with_kwdefault(value):
+    def helper(i, *, held=value):
+        return i
+
+    return helper
+
+
+def _with_cell(value):
+    def helper(i):
+        return value if i else i
+
+    return helper
+
+
+@pytest.mark.parametrize("name", list(_ODD))
+def test_an_object_the_check_does_not_recognise_is_not_known_wherever_it_is_held(name):
+    odd = _ODD[name]
+    assert changes_nothing(_arithmetic, [odd], None) is False
+    assert changes_nothing(_arithmetic, [1], {"k": odd}) is False
+    for held in (odd, (odd,), [odd], {"k": odd}, (1, [2, {"k": (odd,)}])):
+        assert changes_nothing(_arithmetic, [held], None) is False
+        assert changes_nothing(_with_global(held), [1], None) is False
+        assert changes_nothing(_with_default(held), [1], None) is False
+        assert changes_nothing(_with_kwdefault(held), [1], None) is False
+        assert changes_nothing(_with_cell(held), [1], None) is False
+
+
+def test_the_same_holders_are_known_with_data():
+    for held in (1, (1,), [1], {"k": 1}, (1, [2, {"k": (3,)}]), frozenset({1})):
+        assert changes_nothing(_arithmetic, [held], None) is True
+        assert changes_nothing(_with_global(held), [1], None) is True
+        assert changes_nothing(_with_default(held), [1], None) is True
+        assert changes_nothing(_with_kwdefault(held), [1], None) is True
+        assert changes_nothing(_with_cell(held), [1], None) is True
+
+
+def test_what_is_not_a_plain_function_is_not_known():
+    for fn in (COUNTER.bump, _Raises(), _Lies(), len, math.cos, int, None, _OddClass):
+        assert changes_nothing(fn, [1], None) is False
+
+
+def test_a_function_with_odd_parts_is_not_known():
+    def helper(i, *, by=1):
+        return i * by
+
+    assert changes_nothing(helper, [1], None) is True
+    helper.__kwdefaults__ = _RaisingDict(by=1)
+    assert changes_nothing(helper, [1], None) is False
+
+    class Scope(dict):  # type: ignore[type-arg]
+        def get(self, *args):
+            raise RuntimeError
+
+    assert (
+        changes_nothing(types.FunctionType(_reads_a_name.__code__, Scope(LEVEL=1)), [1], None)
+        is False
+    )
+    # A name that is not there, and a cell that is not filled.
+    assert changes_nothing(types.FunctionType(_reads_a_name.__code__, {}), [1], None) is False
+
+    def unfilled():
+        def reads(i):
+            return later + i
+
+        known = changes_nothing(reads, [1], None)
+        later = 1
+        return known, changes_nothing(reads, [1], None), later
+
+    assert unfilled() == (False, True, 1)
+
+
+# What is kept between checks, and what is not.
+
+
+def test_the_instructions_of_a_helper_are_read_once(monkeypatch):
+    read = []
+    real = _host_helpers._summarize
+
+    def counting(code):
+        read.append(code.co_name)
+        return real(code)
+
+    monkeypatch.setattr(_host_helpers, "_summarize", counting)
+    monkeypatch.setattr(_host_helpers, "_SUMMARIES", {})
+    for _ in range(5):
+        assert changes_nothing(_calls_a_helper, [1], None) is True
+        assert changes_nothing(_calls_one_that_counts, [1], None) is False
+    assert sorted(read) == sorted(
+        ["_calls_a_helper", "_arithmetic", "_builds_its_own", "_calls_one_that_counts"]
+        + ["_counts_in_a_dict"]
+    )
+
+
+def test_the_answer_follows_the_values_behind_a_helpers_names(monkeypatch):
+    assert changes_nothing(_reads_a_name, [1], None) is True
+    monkeypatch.setattr(f"{__name__}.LEVEL", COUNTER)
+    assert changes_nothing(_reads_a_name, [1], None) is False
+    monkeypatch.setattr(f"{__name__}.LEVEL", np.float64(1.0))
+    assert changes_nothing(_reads_a_name, [1], None) is False
+    held: list[object] = [1]
+    monkeypatch.setattr(f"{__name__}.LEVEL", held)
+    assert changes_nothing(_reads_a_name, [1], None) is True
+    held.append(COUNTER)
+    assert changes_nothing(_reads_a_name, [1], None) is False
+    held.pop()
+    assert changes_nothing(_reads_a_name, [1], None) is True
+
+
+def test_the_answer_follows_a_helpers_cells_defaults_code_and_attributes():
+    held: list[object] = [1]
+
+    def reads(i, table=(1,)):
+        return held[0] + table[0] + i
+
+    assert changes_nothing(reads, [1], None) is True
+    held.append(COUNTER)
+    assert changes_nothing(reads, [1], None) is False
+    held.pop()
+    reads.__defaults__ = (COUNTER,)
+    assert changes_nothing(reads, [1], None) is False
+    reads.__defaults__ = ((1,),)
+    assert changes_nothing(reads, [1], None) is True
+
+    def swapped(i):
+        return i
+
+    assert changes_nothing(swapped, [1], None) is True
+    swapped.__code__ = _counts_in_a_dict.__code__
+    assert changes_nothing(swapped, [1], None) is False
+    swapped.__code__ = _arithmetic.__code__
+    assert changes_nothing(swapped, [1], None) is True
+    swapped.cache = {}  # type: ignore[attr-defined]
+    assert changes_nothing(swapped, [1], None) is False
+
+
+def test_a_member_of_math_that_was_replaced_is_not_known(monkeypatch):
+    assert changes_nothing(_math_and_cmath, [1], None) is True
+    monkeypatch.setattr(math, "cos", lambda x: _counts_in_a_dict(x))
+    assert changes_nothing(_math_and_cmath, [1], None) is False
+
+
+# The check runs only where the loop would be written out.
+
+
+def test_the_check_runs_once_for_a_call_that_keeps_the_loop(monkeypatch):
+    asked = []
+    real = _host_helpers.changes_nothing
+
+    def counting(fn, args, kwargs):
+        asked.append(fn.__name__)
+        return real(fn, args, kwargs)
+
+    monkeypatch.setattr(_host_helpers, "changes_nothing", counting)
+    assert _is_rolled(_loop_calling(_arithmetic))
+    assert asked == ["_arithmetic"]
+    del asked[:]
+    assert _is_written_out(_loop_calling(_draws))
+    assert asked == ["_draws"]
+
+
+def test_a_loop_without_a_python_helper_is_never_checked(monkeypatch):
+    def never(fn, args, kwargs):
+        raise AssertionError(f"checked {fn!r}")
+
+    monkeypatch.setattr(_host_helpers, "changes_nothing", never)
+    values = iter(range(64))
+
+    def pulse_helper(line, amplitude):
+        drive(line, square(16, amplitude))
+
+    def loop_test(q0):
+        d0 = get_drive_line(q0)
+        made = []
+        for _ in range(3):
+            made.append(len(made))
+            pulse_helper(d0, 0.25)
+            drive(d0, square(16, math.cos(0.0) * float(np.sqrt(0.25)) * abs(-0.5)))
+        for _ in range(3):
+            drive(d0, square(16, (next(values) + 1) / 4))
+        for _ in range(3):
+            drive(d0, square(16, COUNTER.bump() * 0 + 0.5))
+        for _ in range(3):
+            drive(d0, square(16, random.random()))
+
+    ir = compile_kernel_bytecode(loop_test, unroll_threshold=0)(Q[0])
+    assert [op.kind for op in ir.ops].count("pulse.drive") >= 5
+
+
+# The check itself, on each kind of helper.
 
 
 def _reads_a_dunder(i):
@@ -202,18 +915,98 @@ def _makes_a_generator(i):
     yield i
 
 
+def _calls_a_method_of_an_existing_dict(i):
+    return CAL.get("amp", 0.0) + i
+
+
+def _adds_up_an_existing_list(i):
+    total = 0
+    for level in CAL["levels"]:
+        total += level
+    return total + i
+
+
+def _catches(i):
+    try:
+        return 1 / i
+    except ZeroDivisionError:
+        return 0.0
+
+
+def _nests_a_function(i):
+    def inner():
+        return i
+
+    return inner()
+
+
+def _makes_a_lambda(i):
+    return (lambda: i)()
+
+
+def _sums_a_generator_expression(i):
+    return sum(level for level in (1, 2)) + i
+
+
+def _loops_while(i):
+    while i < 3:
+        i = i + 1
+    return i
+
+
+def _prints(i):
+    print(i)
+    return i
+
+
+def _asks_for_an_attribute_by_name(i):
+    return getattr(COUNTER, "n") + i  # noqa: B009
+
+
+def _takes_a_type(i):
+    return type(i)(1)
+
+
+def _formats_through_text(i):
+    text = "{0.__globals__[COUNTER].n}"
+    return float(text.format(_arithmetic)) + i
+
+
+def _formats_a_number(i):
+    return len("{}".format(i))  # noqa: UP032
+
+
+def _encodes(i):
+    return len("a".encode()) + i  # noqa: UP012
+
+
+def _reads_a_member_math_does_not_have(i):
+    return math.no_such_member + i  # type: ignore[attr-defined]
+
+
+def _reads_the_names_of_math(i):
+    return len(math.__dict__) + i
+
+
+def _holds_math_itself(i):
+    module = math
+    return module.cos(0.0) + i
+
+
+def _reads_the_dict_of_a_view(i):
+    return len(CAL.keys().mapping) + i
+
+
 @pytest.mark.parametrize(
     ("helper", "args", "known"),
     [
         (_arithmetic, [3], True),
-        (_arithmetic, [np.float64(3.0)], True),
-        (_arithmetic, [(1, 2.0, "a")], True),
-        (_writes_through_out, [1], True),
+        (_arithmetic, [(1, 2.0, "a", None, b"b", True, 1j, range(3), frozenset({1}))], True),
         (_reads_its_argument, [[1, 2]], True),
         (_reads_its_argument, [{"k": [1, 2]}], True),
+        (lambda i: i + 1, [1], True),
         (_changes_its_argument, [[1, 2]], False),
         (_builds_its_own, [[1, 2]], False),
-        (_arithmetic, [np.zeros(2)], False),
         (_arithmetic, [iter([1])], False),
         (_arithmetic, [COUNTER], False),
         (_reads_a_dunder, [1], False),
@@ -221,6 +1014,23 @@ def _makes_a_generator(i):
         (_makes_a_generator, [1], False),
         (_calls_a_method, [1], False),
         (_draws, [1], False),
+        (_calls_a_method_of_an_existing_dict, [1], False),
+        (_adds_up_an_existing_list, [1], False),
+        (_catches, [1], False),
+        (_nests_a_function, [1], False),
+        (_makes_a_lambda, [1], False),
+        (_sums_a_generator_expression, [1], False),
+        (_loops_while, [1], False),
+        (_prints, [1], False),
+        (_asks_for_an_attribute_by_name, [1], False),
+        (_takes_a_type, [1], False),
+        (_formats_through_text, [1], False),
+        (_formats_a_number, [1], False),
+        (_encodes, [1], False),
+        (_reads_the_dict_of_a_view, [1], False),
+        (_reads_a_member_math_does_not_have, [1], False),
+        (_reads_the_names_of_math, [1], False),
+        (_holds_math_itself, [1], False),
     ],
 )
 def test_what_is_known_to_change_nothing(helper, args, known):
@@ -232,7 +1042,7 @@ def test_a_helper_with_attributes_of_its_own_is_not_known_to_change_nothing():
         return i
 
     assert changes_nothing(remembers, [1], None)
-    remembers.cache = {}
+    remembers.cache = {}  # type: ignore[attr-defined]
     assert not changes_nothing(remembers, [1], None)
 
 
@@ -245,3 +1055,70 @@ def test_a_helper_that_assigns_to_a_name_of_its_closure_is_not_known_to_change_n
         return calls + i
 
     assert not changes_nothing(counts, [1], None)
+
+
+def test_every_instruction_the_decoder_knows_is_either_allowed_or_refused_by_name():
+    from cudaq_pulse.kernel import _bytecode_normalize as normalize
+
+    refused = {
+        "STORE_DEREF",
+        "IMPORT_NAME",
+        "IMPORT_FROM",
+        "UNSUPPORTED",
+        "REGION_END",
+        "MAKE_GENEXPR",
+        "SET_FUNCATTR",
+        "GEN_YIELD",
+    }
+    allowed = {normalize.OP_NAMES[op] for op in _host_helpers._KNOWN}
+    assert allowed | refused == set(normalize.OP_NAMES)
+    assert not allowed & refused
+
+
+def test_the_attributes_a_helper_may_read_are_methods_and_fields_of_its_values():
+    public = {
+        name
+        for cls in (int, float, complex, str, bytes, tuple, list, dict, set, frozenset, range)
+        for name in dir(cls)
+        if not name.startswith("_")
+    } | {"start", "stop", "step", "indices", "args"}
+    assert public >= _host_helpers._ATTRIBUTES
+    assert public - _host_helpers._ATTRIBUTES >= {"format", "format_map", "encode", "decode"}
+    assert not any(name.startswith("_") for name in _host_helpers._ATTRIBUTES)
+
+
+def test_no_function_a_helper_may_call_changes_a_container_it_is_given():
+    def values():
+        return ([3, 1, 2], {"k": 1, "j": [2]}, {1, 2}, [[5]], 2, "ab", (1, 2))
+
+    before = repr(values())
+    functions = [
+        call
+        for call in _host_helpers._CALLS
+        if not (type(call) is type and issubclass(call, BaseException))
+    ]
+    assert len(functions) > 80
+    made = 0
+    for call in functions:
+        for count in (1, 2, 3):
+            for picks in itertools.product(range(7), repeat=count):
+                given = values()
+                try:
+                    result = call(*[given[pick] for pick in picks])
+                    # A lazy result does its work when it is read.
+                    list(itertools.islice(result, 8))
+                except Exception:  # noqa: S110
+                    pass
+                else:
+                    made += 1
+                assert repr(given) == before, (call, picks)
+    assert made > 200
+
+
+def test_what_a_helper_may_call_is_a_fixed_list():
+    calls = _host_helpers._CALLS
+    assert all(value in calls for value in (len, sorted, int, ValueError, math.cos, cmath.exp))
+    for value in (getattr, setattr, exec, eval, open, print, id, hash, type, vars, globals, input):
+        assert value not in calls
+    assert not any(getattr(value, "__module__", "").startswith("numpy") for value in calls)
+    assert len([value for value in calls if type(value) is type and value.__flags__ & 1 << 9]) == 0

@@ -1760,10 +1760,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   to anything but a builtin, `math`, `cmath`, NumPy outside `numpy.random`
   or cudaq-pulse itself now unrolls the loop too, since it may change state
   the next iteration reads. A helper that runs as plain Python keeps the
-  loop when its code is known to change nothing: it reads only numbers,
-  strings and tuples, lists, dicts and sets of them, calls only builtins,
-  `math`, `cmath`, NumPy and other such helpers, and changes only objects
-  it made itself.
+  loop rolled when its code, which is read and not run, is known to change
+  nothing and to give the same value at each call. Such a helper holds,
+  through its arguments, defaults, closure and global names, only numbers,
+  strings, bytes, `None`, ranges, and tuples, frozensets, lists, dicts and
+  sets of them; calls only a fixed list of builtins (`len`, `range`, `sum`,
+  `sorted`, `max`, `int` and the like), the functions of `math` and `cmath`
+  and other such helpers; and either holds no list, dict or set that
+  existed before the call, or has no item assignment, augmented assignment
+  or method call. Every other helper unrolls the loop, as before: one that
+  touches NumPy in any way (calls a NumPy function, or holds, is given or
+  makes a NumPy scalar or array), one that reads an object of any other
+  class or calls its methods, and one with an assignment to a global or a
+  closure name, an import, `try`, `with`, a nested function, a lambda or a
+  generator expression. A helper that reads a global list or dict and also
+  uses `+=` or a method call is among them, though it changes nothing.
 - **A call of a method whose object reaches many others no longer takes
   time that grows with the square of their number to trace.** To tell
   whether a method is a pulse helper, the tracer goes through the objects

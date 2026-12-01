@@ -240,6 +240,45 @@ on its value; ``while`` loops are rejected.
    the schedule it stands for, which is also the unrolled kernel's, with a
    dotted line where each trip starts.
 
+**A Python helper in the body.** A function the body calls that plays
+nothing runs as plain Python while the kernel is traced. A rolled body is
+traced once, so a call that may change Python state, or return another
+value the next time, unrolls the loop: the helper then runs once per
+iteration, as in Python. The loop stays rolled when the helper's code, which
+is read and not run, is known to change nothing:
+
+.. code-block:: python
+
+   LEVELS = {"low": 0.1, "high": 0.3}
+
+   def amplitude(name, scale=1.0):
+       return LEVELS[name] * scale * math.cos(0.0)
+
+   @pulse.kernel
+   def train(qubit, x_duration):
+       drive_line = get_drive_line(qubit)
+       for _ in range(1000):  # stays one loop
+           drive(drive_line, square(x_duration, amplitude("low")))
+
+Such a helper holds, through its arguments, defaults, closure and global
+names, only numbers, strings, bytes, ``None``, ranges, and tuples,
+frozensets, lists, dicts and sets of them. It calls only builtins that
+compute (``len``, ``range``, ``sum``, ``sorted``, ``max``, ``int`` and the
+like), the functions of ``math`` and ``cmath``, and other such helpers. And
+it either holds no list, dict or set that existed before the call, or has no
+item assignment, augmented assignment or method call, so that it can only
+change objects it made itself.
+
+Every other helper unrolls the loop: one that touches NumPy in any way
+(calls a NumPy function, or holds, is given or makes a NumPy scalar or
+array); one that reads an object of any other class, calls its methods or
+uses another module; and one with an assignment to a global or a closure
+name, an import, ``try``, ``with``, a nested function, a lambda or a
+generator expression. This is on the safe side: a helper that reads
+``LEVELS`` and also adds up with ``+=`` unrolls the loop though it changes
+nothing. To keep a long loop rolled around such a helper, call it before
+the loop and use its value in the body.
+
 **The unroll threshold** is ``pulse.compile(k, unroll_threshold=n)``, else
 ``@pulse.kernel(unroll_threshold=n)``, else 8. It is a non-negative ``int``;
 0 never unrolls, so every such loop stays rolled. Both forms are the same program: without passes their
