@@ -210,6 +210,57 @@ def test_submissions_on_one_link_go_out_in_order():
         assert b.submit_cycles >= a.submit_cycles + a.submit_duration_cycles
 
 
+@pulse.classical(max_latency_ns=80)
+def flag(bits: pulse.Bits) -> pulse.Bits:
+    return [bits[0]]
+
+
+@pulse.classical(max_latency_ns=80, submit="lazy")
+def amplitude(bits: pulse.Bits) -> float:
+    return 0.1 * bits[0]
+
+
+@pulse.kernel
+def an_eager_then_a_lazy_request(q, r, t):
+    a = get_drive_line(q)
+    b = get_drive_line(r)
+    c = get_drive_line(t)
+    m = readout(get_readout_line(r), square(13, 0.05))
+    flag.submit([m]).result()
+    v = amplitude.submit([m]).result()
+    drive(a, square(157, v))
+    for _ in range(2):
+        drive(a, square(20, 0.1))
+        drive(b, square(163, 0.1))
+        drive(c, square(13, 0.1))
+        drive(c, square(131, v))
+
+
+@pytest.mark.parametrize("threshold", [0, 10**6])
+def test_a_lazy_request_follows_the_eager_one_before_it_on_two_drive_lanes(threshold):
+    # Two drive lanes handed out from the end place the drive at the lazy
+    # request's answer earlier than they do from the start, and the request
+    # with it: before the eager request ahead of it on the link, which
+    # keeps its time, has ended. The schedule from the start then stands.
+    lanes = ControlSystem(controllers=[pulse.Controller()], max_concurrent_drives=2)
+
+    def lowered(schedule):
+        return pulse.compile(
+            an_eager_then_a_lazy_request,
+            schedule=schedule,
+            unroll_threshold=threshold,
+            passes=(),
+            control_system=lanes,
+        ).lower(Q[0], Q[1], Q[2])
+
+    late, soon = lowered("alap_rcp"), lowered("rcp")
+    first, second = late.classical_report()
+    assert (first.function, second.function) == ("flag", "amplitude")
+    assert second.submit_cycles >= first.submit_cycles + first.submit_duration_cycles
+    assert list(pulse.controller.check(late)) == []
+    assert list(late.schedule) == list(soon.schedule)
+
+
 def test_links_are_independent():
     @pulse.kernel
     def k(q):
