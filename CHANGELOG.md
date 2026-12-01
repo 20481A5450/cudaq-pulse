@@ -856,6 +856,30 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A long rolled loop with a run-time wait is counted against
+  `max_concurrent_drives` as the loop written out.** For a loop kept rolled
+  whose trips each wait a length computed at run time, the controller check
+  counts the trips it does not walk together, as the most that trips in a
+  row play at once. It held that count from the first of those trips to
+  the end of the last, where only that trip's last pulses still play, so
+  the pulses of the loop's last trip, which the check lists, were counted
+  on top of pulses that had ended. A loop of 100 trips on two drive lines
+  that wait together, with `max_concurrent_drives=2`, failed with
+  `ControllerLimitError: ... 3 drives can play at once` under `alap_rcp`
+  (and, with five drives in a row on one of the lines, under `rcp` too),
+  although only two lines play in it and the same program compiled with
+  `unroll_threshold=10**6`. A count past the limit is now taken again with
+  those trips counted as they are scheduled where only the first of them
+  play, and where only the last do; a count within the limit stands as it
+  is. The same count serves `max_concurrent_readouts` and a shared line's
+  `max_concurrent_tones`. A count past a limit that some run reaches is
+  reported as before. Under `asap` and `alap` a program the check refuses
+  is placed again as `rcp` and `alap_rcp` place it, so such a loop, refused
+  wrongly, compiled with that placement instead of its own: these programs
+  now keep their `asap` or `alap` schedule, which is the written-out
+  program's (100 trips of two lines synced after each wait, under `alap`
+  with `max_concurrent_drives=2`: 9.9585 us before, 9.1665 us now and
+  written out).
 - **Under `alap_rcp` with limited drive lanes, two calls on one link keep
   their order.** An eager call keeps its time under `alap_rcp`, and a
   `submit="lazy"` call after it on the same link is placed from the pulse
