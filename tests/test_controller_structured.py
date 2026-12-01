@@ -7,17 +7,23 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
+import runpy
 import sys
 import warnings
 
 import cudaq_pulse as pulse
 import pytest
-from cudaq_pulse import Controller, ControlSystem, backends
+from cudaq_pulse import Controller, ControlSystem, _validation, backends
 from cudaq_pulse.classical import Link
 from cudaq_pulse.controller import FORMAT, ControllerLimitError, check, unroll
+from cudaq_pulse.kernel._kernel import CompiledKernel, Kernel
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
 from tests.test_controller import answered, chained, chosen_by_readout, frame_in_arms, settings
+from tests.test_examples import _BUILD_BIN, _CUDAQ_QEC, _EXAMPLES
+from tests.test_examples import _SCRIPTS as _EXAMPLE_SCRIPTS
+from tests.test_examples import _SLOW as _SLOW_EXAMPLES
 
 _TARGET = pulse.quantum_system(
     name="structured",
@@ -197,6 +203,204 @@ def test_unrolling_the_structured_export_gives_the_flat_one(name):
     assert structured["programs"] == {} and structured["bindings"] == {}
     assert _differences(_canonical(flat), _canonical(unroll(structured))) == []
     assert len(json.dumps(structured)) < len(json.dumps(flat))
+
+
+@pulse.classical(max_latency_ns=200, name="structured_angles")
+def _angles(bits: pulse.Bits) -> tuple[float, int]:
+    return 0.25 * bits[0], 3 + bits[0]
+
+
+@pulse.kernel
+def _answers_after_rolled(a):
+    d = get_drive_line(a)
+    r = get_readout_line(a)
+    for _ in range(4):
+        readout(r, square(100, 0.05))
+        wait(r, 200)
+    x, _ = _angles.submit([readout(r, square(100, 0.05))]).result()
+    y, _ = _angles.submit([readout(r, square(100, 0.05))]).result()
+    z, _ = _angles.submit([readout(r, square(100, 0.05))]).result()
+    shift_phase(d.tone, x)
+    shift_phase(d.tone, y + 0.5)
+    shift_frequency(d.tone, z * 1.0e6)
+
+
+def _answers_named(value):
+    """The events whose answers *value* is computed from, in its order."""
+    if isinstance(value, dict):
+        if "answer" in value:
+            return [value["answer"]]
+        return [a for part in value.values() for a in _answers_named(part)]
+    if isinstance(value, list):
+        return [a for part in value for a in _answers_named(part)]
+    return []
+
+
+def test_unrolling_numbers_the_answers_a_frame_update_computes_from():
+    """After a rolled loop an event's place in format /2 is not its index in
+    format /1: the value of a frame update names its answers by index."""
+    lowered = pulse.compile(_answers_after_rolled).lower(Q[0])
+    structured = lowered.export_to_controller(version=2)
+    assert structured["events"][0]["kind"] == "loop" and structured["events"][0]["trips"] == 4
+    flat = lowered.export_to_controller()
+    unrolled = unroll(structured)
+    answers = [e["index"] for e in flat["events"] if e["kind"] == "answer"]
+    assert len(answers) == 3
+    changes = [e for e in unrolled["events"] if e["kind"] == "frame_update"]
+    assert [e["op"] for e in changes] == ["shift_phase", "shift_phase", "shift_frequency"]
+    assert [_answers_named(e["value"]) for e in changes] == [[a] for a in answers]
+    # Each as the change it lists on its tone, and as format /1 has it.
+    for change in changes:
+        assert [u["value"] for u in change["frame_updates"]][-1:] == [change["value"]]
+    assert _differences(_canonical(flat), _canonical(unrolled)) == []
+    # The structured program keeps its own places.
+    assert structured == lowered.export_to_controller(version=2)
+
+
+@pulse.kernel
+def _computed_after_rolled(a, b):
+    d = get_drive_line(a)
+    r = get_readout_line(a)
+    e = get_drive_line(b)
+    for _ in range(4):
+        readout(r, square(100, 0.05))
+        wait(r, 200)
+    x, n = _angles.submit([readout(r, square(100, 0.05))]).result()
+    y, j = _angles.submit([readout(r, square(100, 0.05))]).result()
+    shift_phase(d.tone, x)
+    drive(d, square(40, 0.1))
+    wait(d, n * 2, bounds=(8, 4000))
+    drive(e, square(40, y))
+    if j > 3:
+        drive(e, square(30, 0.1))
+    m = readout(r, square(100, 0.05))
+    if m:
+        shift_phase(d.tone, 0.25)
+        drive(d, square(30, 0.1))
+    shift_frequency(d.tone, y * 1.0e6)
+
+
+_NAMING = {"answers": "answer", "readouts": "readout", "measurements": "readout"}
+
+
+# The fields of a format /1 event that name other events.
+_FIELDS = {
+    ".conditions.answers",
+    ".conditions.expression",
+    ".conditions.readouts",
+    ".frame_updates.conditions.readouts",
+    ".frame_updates.value",
+    ".length",
+    ".measurements",
+    ".operands",
+    ".value",
+    ".waveform.runtime.amplitude",
+}
+
+
+def _named(value, path, found):
+    """Add to *found* (field, kind, event) for each event that *value*, the
+    field at *path* of an event, names, with the kind of event it means: by
+    an answer or a readout an expression computes from, or in a list."""
+    if isinstance(value, dict):
+        for kind in ("answer", "readout"):
+            if kind in value:
+                found.add((path, kind, value[kind]))
+        for key, part in value.items():
+            if key in _NAMING:
+                found.update((f"{path}.{key}", _NAMING[key], index) for index in part)
+            elif key not in ("answer", "readout", "result"):
+                _named(part, path if key == "of" else f"{path}.{key}", found)
+    elif isinstance(value, list):
+        for part in value:
+            _named(part, path, found)
+
+
+def test_unrolling_numbers_what_every_field_names_after_a_rolled_loop():
+    lowered = pulse.compile(_computed_after_rolled).lower(Q[0], Q[1])
+    structured = lowered.export_to_controller(version=2)
+    assert structured["events"][0]["kind"] == "loop"
+    flat = lowered.export_to_controller()
+    unrolled = unroll(structured)
+    found: set = set()
+    for event in unrolled["events"]:
+        _named({k: v for k, v in event.items() if k != "index"}, "", found)
+    # The program names events in every field that can, each one of its kind.
+    assert {path for path, _, _ in found} == _FIELDS
+    for path, kind, index in found:
+        assert unrolled["events"][index]["kind"] == kind, (path, index)
+    assert _differences(_canonical(flat), _canonical(unrolled)) == []
+
+
+def _both_formats(lowered):
+    """The exports of *lowered* in format /1 and /2, or ``None`` when it
+    does not export in both: a module without its values or its handles,
+    one over a controller's limits, one format /2 is not written for."""
+    try:
+        return lowered.export_to_controller(), lowered.export_to_controller(version=2)
+    except (ValueError, NotImplementedError, ControllerLimitError):
+        return None
+
+
+def _unrolled_differences(flat, structured):
+    """Where unrolling *structured* differs from *flat*, but for what
+    ``unroll`` documents: the numbers of branches, and phases to rounding."""
+    return _differences(_canonical(flat), _canonical(unroll(structured)))
+
+
+@pytest.mark.parametrize("name", list(_validation._corpus()), ids=str)
+def test_unrolling_each_program_of_the_validation_corpus_gives_its_flat_export(name):
+    system = ControlSystem(controllers=[Controller(clock_ghz=1.0)])
+    wired = _validation._WIRED.get(name)
+    on = system if wired is None else wired(system)
+    if len(on.controllers) > 1:
+        pytest.skip("format /2 is written for one controller")
+    dev = _validation._device(system, 0.0 if name in _validation._ONE_FREQUENCY else 1.5e8)
+    compiled = pulse.compile(_validation._corpus()[name], quantum_system=dev, control_system=on)
+    lowered = compiled.lower(*dev.qudits[: _validation._QUDITS])
+    flat, structured = lowered.export_to_controller(), lowered.export_to_controller(version=2)
+    assert _unrolled_differences(flat, structured) == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param(p, marks=pytest.mark.slow) if p.name in _SLOW_EXAMPLES else p
+        for p in _EXAMPLE_SCRIPTS
+    ],
+    ids=lambda p: str(p.relative_to(_EXAMPLES)),
+)
+def test_unrolling_each_program_an_example_lowers_gives_its_flat_export(path, monkeypatch, capsys):
+    if path.name in _CUDAQ_QEC:
+        pytest.importorskip("cudaq_qec", reason="needs CUDA-Q QEC (Linux)")
+    if (_BUILD_BIN / "cudaq-pulse-opt").exists():
+        monkeypatch.setenv("PATH", f"{_BUILD_BIN}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("MPLBACKEND", "Agg")
+    monkeypatch.delenv("CUDAQ_PULSE_QUANTUM_SYSTEM", raising=False)
+    monkeypatch.syspath_prepend(str(path.parent))
+    lowered: list = []
+    for cls in (Kernel, CompiledKernel):
+        lower = cls.lower
+
+        def kept(self, *args, _lower=lower, **kwargs):
+            lowered.append(_lower(self, *args, **kwargs))
+            return lowered[-1]
+
+        monkeypatch.setattr(cls, "lower", kept)
+    runpy.run_path(str(path), run_name="__main__")
+    capsys.readouterr()
+    compared = 0
+    seen: set[int] = set()
+    for module in lowered:
+        if id(module) in seen:
+            continue
+        seen.add(id(module))
+        both = _both_formats(module)
+        if both is not None:
+            compared += 1
+            assert _unrolled_differences(*both) == []
+    if not compared:
+        pytest.skip("lowers no program that exports in both formats")
 
 
 @pulse.kernel
