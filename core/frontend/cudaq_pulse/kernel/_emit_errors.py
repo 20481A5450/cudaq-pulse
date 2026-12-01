@@ -164,6 +164,93 @@ def no_broadcast_line(count: int) -> CompilationError:
     )
 
 
+# The operators an operand error does not name: comparisons, bit
+# operators and the in-place forms.
+_OPERATORS = {
+    "lt": "<",
+    "le": "<=",
+    "eq": "==",
+    "ne": "!=",
+    "gt": ">",
+    "ge": ">=",
+    "and_": "&",
+    "or_": "|",
+    "xor": "^",
+    "iadd": "+=",
+    "isub": "-=",
+    "imul": "*=",
+    "itruediv": "/=",
+    "ifloordiv": "//=",
+    "imod": "%=",
+    "ipow": "**=",
+    "ilshift": "<<=",
+    "irshift": ">>=",
+    "imatmul": "@=",
+    "iand": "&=",
+    "ior": "|=",
+    "ixor": "^=",
+}
+
+
+def refused_operation(
+    error: Exception, fn: Any, operands: tuple[Any, Any] | None
+) -> CompilationError | None:
+    """The error for the operator *fn* that the trace evaluated on values
+    it knows and Python refused with *error*, an ArithmeticError or a
+    ValueError (a division by zero, a result no float holds); None for
+    any other error, and for one cudaq-pulse raised itself. *operands*
+    are those of a binary operator or a comparison; a unary operator's
+    is read from the call that raised."""
+    from .._errors import PulseError
+    from ._conditions import _SYMBOLS
+
+    if not isinstance(error, (ArithmeticError, ValueError)) or isinstance(error, PulseError):
+        return None
+    name = getattr(fn, "__name__", "")
+    symbol = _SYMBOLS.get(name) or _OPERATORS.get(name) or name or "an operator"
+    if operands is not None:
+        written = f"{_operand(operands[0])} {symbol} {_operand(operands[1])}"
+    else:
+        # The operand is the first argument of the method Python called.
+        trace = error.__traceback__
+        frame = None if trace is None or trace.tb_next is None else trace.tb_next.tb_frame
+        if frame is not None and frame.f_code.co_argcount:
+            written = f"{symbol}{_operand(frame.f_locals.get(frame.f_code.co_varnames[0]))}"
+        else:
+            written = f"`{symbol}` of a value"
+    return CompilationError(f"failed to evaluate {written}: {error}", code="python_error")
+
+
+_LONGEST_OPERAND = 60
+
+
+# An operand in refused_operation's message, at most _LONGEST_OPERAND
+# characters and a note of what was cut: an int of hundreds of digits, a
+# long string. Naming it never raises: a value whose repr does is named
+# by its type.
+def _operand(value: Any) -> str:
+    from ._conditions import _text
+
+    try:
+        text = _text(value)
+    except Exception:
+        return f"<{type(value).__name__}>"
+    if len(text) <= _LONGEST_OPERAND:
+        return text
+    if value.__class__ is int:
+        return f"{text[:8]}... ({len(text.lstrip('-'))} digits)"
+    return f"{text[:40]}... ({len(text)} characters)"
+
+
+def not_finite(description: str, value: Any) -> CompilationError:
+    """The error for *value*, a number no float holds (an int above about
+    1.8e308), where the pulse op argument *description* takes a float."""
+    return CompilationError(
+        f"{description} must be a number a float holds, got {_operand(value)}",
+        code="wrong_argument",
+    )
+
+
 def range_error(args: list[Any]) -> CompilationError:
     choice = _find_choice(args)
     if choice is not None:
@@ -182,8 +269,93 @@ def range_error(args: list[Any]) -> CompilationError:
             tuple(names),
             "a range() bound",
         )
-    kinds = ", ".join(type(a).__name__ for a in args)
+    kinds = ", ".join(_kind(a) for a in args)
     return CompilationError(
         f"range() bounds must be integers known at compile time; got ({kinds})",
         code="wrong_argument",
     )
+
+
+# What a range() bound is, for range_error: a pulse value by what it is.
+def _kind(value: Any) -> str:
+    from ._conditions import got, pulse_value
+
+    return type(value).__name__ if pulse_value((value,)) is None else got(value)
+
+
+# Python's functions of one number: given a pulse value alone, the
+# TypeError they raise is about that value.
+_OF_ONE_NUMBER = (int, float, complex, abs, round, len)
+
+
+def call_error(
+    fn: Any, fname: str, args: list[Any], kwargs: Any, error: Exception
+) -> CompilationError:
+    """The error for the Python call ``fname(*args)`` that raised *error*
+    while the kernel traced. A pulse value among *args* is named by what it
+    is. The message is Python's own unless the error is that value's: a
+    measurement result passed as an argument, as before, or a pulse value
+    passed alone to a function of one number, which says what it is not."""
+    from ._conditions import _BRANCH_ON_IT, measured, measurement_operand_error, pulse_value, quoted
+
+    if any(a.__class__ is IRValue and a.vtype == "measurement" for a in args):
+        return measurement_operand_error(f"{fname}()")
+    if (
+        error.__class__ is TypeError
+        and len(args) == 1
+        and not kwargs
+        and pulse_value(args) is args[0]
+        and (any(fn is f for f in _OF_ONE_NUMBER) or getattr(fn, "__module__", None) == "math")
+    ):
+        if measured(args[0]):
+            return CompilationError(
+                f"cannot trace {fname}() of {quoted(args[0])}: a measurement result is known "
+                "only when the program runs",
+                code="python_error",
+                fix=_BRANCH_ON_IT,
+            )
+        return CompilationError(
+            f"cannot trace {fname}() of {_describe(args[0])}: {_describe(args[0])} is not a number",
+            code="python_error",
+        )
+    # Python's message, with an argument it prints named as above.
+    said = str(error)
+    for a in args:
+        if pulse_value((a,)) is not None:
+            said = said.replace(repr(a), quoted(a))
+    return CompilationError(
+        f"failed to evaluate {fname}({quoted(args)}): {said}", code="python_error"
+    )
+
+
+def named_subscript(error: Exception, obj: Any, index: Any) -> CompilationError | None:
+    """The error in place of *error*, the tracer's for ``obj[index]`` read,
+    assigned or deleted that Python refused, when *index* is or holds a
+    pulse value: it names the value by what it is. Indexing a list, tuple
+    or string by one is refused for what the value is, and the message
+    says so; any other failure keeps Python's message. None for an index
+    of plain values, whose message stands."""
+    from ._conditions import _BRANCH_ON_IT, measured, pulse_value, quoted
+
+    cause = error.__cause__
+    if error.__class__ is not CompilationError or cause is None:
+        return None
+    found = pulse_value((index,))
+    if found is None:
+        return None
+    written = f"{type(obj).__name__}[{quoted(index)}]"
+    if cause.__class__ is TypeError and obj.__class__ in (list, tuple, str):
+        if measured(found):
+            return CompilationError(
+                f"cannot trace {written}: a measurement result is known only when the "
+                "program runs, so it is not an index while the kernel traces",
+                code="python_error",
+                fix=_BRANCH_ON_IT,
+            )
+        return CompilationError(
+            f"cannot trace {written}: {_describe(found)} is not an index", code="python_error"
+        )
+    form = str(error).partition(":")[0]
+    assigned = " = ..." if form.startswith("assignment") else ""
+    reason = quoted(index) if cause.__class__ is KeyError else str(cause)
+    return CompilationError(f"{form}: {written}{assigned}: {reason}", code="python_error")

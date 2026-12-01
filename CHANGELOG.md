@@ -872,6 +872,77 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   ... 3 drives play at once ... compile with schedule="rcp" or "alap_rcp"`:
   `alap` places a program past a limit again as `alap_rcp` does, which
   failed. They compile now too, placed as under `rcp`.
+- **Errors about a kernel's own Python name a pulse value by what it
+  is.** A message that quoted a measurement result, a line, a tone or a
+  waveform printed its name in the IR: `int(not s0)` on a result gave
+  `failed to evaluate int([(not %v12:measurement)])`. It is now `cannot
+  trace int() of (not measurement): a measurement result is known only
+  when the program runs`. The same holds where a pulse value is given to a
+  Python call, as an index of a list, tuple or string (slices included), as
+  a duration, amplitude, sigma, phase, sample or wait bound, as a `range()`
+  bound, to `round_duration`, to a comparison or `&`, and in place of a
+  line or waveform (`wait duration must be an integer number of clock
+  cycles, got a measurement result`). A message states a cause only where
+  the pulse value is the cause; a call or subscript that fails for another
+  reason keeps Python's message, with the value named in the arguments.
+  Error codes are those of before. One kind of error changes class: an
+  operator given a line, tone, waveform or qudit (`d + 1`, `x += 1`, `0.5
+  * waveform`), and a unary operator on `not result`, raised a bare
+  `TypeError` and now raises `CompilationError` with the code
+  `runtime_value`; for a waveform the message names the function to call
+  (`wf_scale`, `wf_add`, `wf_sub`, `wf_mul`). Not covered: where Python
+  words the message itself it names the value's class (`sum([s0, s1])`,
+  `list(d)`, `iter(d)`, `divmod(d, 2)`, `pow(d, 2)`, `hash(not s0)`,
+  `math.fsum([d, 1.0])`, a NumPy conversion of a pulse value), `str()` of a
+  pulse value is its IR name, and the messages for `|`, `^` and `<=` with
+  a list or tuple that holds a pulse value, for `in` a list on a line,
+  attributes and iteration of `not result` or of a comparison, `[*d]`,
+  calling a comparison and `type(d)(1)` read as before. Messages about
+  plain values read as before.
+- **A computation Python refuses while a kernel traces is a
+  `CompilationError`.** An operator on values known while tracing that
+  raised an `ArithmeticError` or a `ValueError`, or a subclass of one
+  (`square(8, 1 / 0)`, `10.0 ** 400`, `1 << -1`, `x /= 0`, an operator of a
+  helper object), left the trace as that bare error. It is now a
+  `CompilationError` with the code `python_error` that names the operation
+  and its operands (`failed to evaluate 1 / 0: division by zero`) at the
+  kernel line, as a failing subscript or helper call already was; a long
+  operand is cut short. A pulse operation given a number no float holds, by
+  position or by keyword (`square(8, 10**400)`, `gaussian(32, 0.1,
+  sigma=10**400)`), raised a bare `OverflowError`; it is now a
+  `CompilationError` with the code `wrong_argument` that names the argument
+  (`square amplitude must be a number a float holds, got 10000000... (401
+  digits)`). Code that caught `ZeroDivisionError`, `OverflowError`,
+  `ValueError` or, for the operators above, `TypeError` around a compile
+  no longer catches these: a `CompilationError` is a `RuntimeError`. A
+  `TypeError` of an operator on plain values, an error of any other class
+  and an error cudaq-pulse raises itself are raised as before.
+- **A detector shared by several readout lines is checked on every path.**
+  With `Controller(detectors={...})` mapping several qudits to one
+  detector, a readout was held only against the readout that started last
+  before it. Under a measured `if` whose arms read different qudits, a
+  readout after a short readout in one arm was accepted while the long
+  readout in the other arm still held the detector: for example a readout
+  at cycle 72 after arms reading over cycles 40 to 140 and 48 to 56, with
+  16 cycles of recovery. A readout is now refused when it starts before
+  the end plus `detector_recovery_cycles` of any earlier readout on its
+  detector that it can share a path with, in flat programs, in rolled
+  loops and for each controller of a control system, and the violation
+  names the readout that frees the detector last. Readouts in rolled
+  loops are held against every iteration, from the loops' periods,
+  whatever the number of iterations; only when pairing the iterations of
+  two readouts takes more than 32,768 trials (several long loops of
+  different periods around each) are the first two iterations and the
+  last of those loops compared alone, as all rolled loops were before.
+  Where the readouts that overlap are in rolled loops that are not in
+  step and listing them takes more than 1,048,576 copies of the loops
+  played one by one, compiling ends in the `ValueError` of that limit,
+  which names no readout, as it does for other checks of loops that long.
+  Programs whose readouts on one detector do not overlap on any path
+  compile as before. The
+  `Controller` documentation said readouts on one detector "are
+  serialized"; they are checked, and the scheduler does not move them.
+
 - **A schedule that cannot hold a declared limit raises the library's own
   error.** A call that cannot answer within its function's
   `reaction_deadline_ns` or `deadline_ns`, a kernel over its

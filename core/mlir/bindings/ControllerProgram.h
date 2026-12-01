@@ -2150,6 +2150,52 @@ rootShape(const std::vector<ControllerWalk::WaveformNode> &nodes) {
   return "";
 }
 
+/// The readouts of `timed` among `records` that start while an earlier one
+/// holds their detector, appended to `found` (DetectorLeases.h, which is
+/// given what it reads of them).
+[[gnu::noinline]] inline void
+heldDetectors(const std::vector<ControllerRecord> &records,
+              const std::vector<size_t> &timed,
+              const ControllerLimitSpec &limits,
+              std::vector<std::string> &found) {
+  std::vector<cudaq_pulse::DetectorReadout> readouts;
+  std::vector<std::pair<int64_t, int64_t>> arms;
+  readouts.reserve(timed.size());
+  bool anySampled = false;
+  for (size_t i : timed) {
+    const ControllerRecord &r = records[i];
+    auto detector = limits.detectors.find(r.qudit);
+    if (!isKind(r.kind, "readout") || detector == limits.detectors.end())
+      continue;
+    anySampled |= !r.samples.empty();
+    cudaq_pulse::DetectorReadout &seen = readouts.emplace_back();
+    seen.index = i;
+    seen.qudit = r.qudit;
+    seen.detector = detector->second;
+    seen.start = *r.start;
+    seen.stop = *r.stop();
+    seen.weight = r.weight;
+    seen.depth = static_cast<uint32_t>(r.iteration.size());
+    seen.arms = static_cast<uint32_t>(arms.size());
+    for (const auto &c : r.conditions)
+      arms.emplace_back(std::get<0>(c), std::get<1>(c));
+    seen.armsEnd = static_cast<uint32_t>(arms.size());
+    seen.samples = &r.samples;
+  }
+  auto record = [&](size_t i) {
+    const ControllerRecord &r = records[i];
+    cudaq_pulse::DetectorRecord seen;
+    seen.op = r.op;
+    seen.timed = r.start.has_value();
+    seen.start = r.start.value_or(0);
+    seen.weight = r.weight;
+    seen.samples = &r.samples;
+    return seen;
+  };
+  cudaq_pulse::heldDetectors(readouts, arms, anySampled, records.size(), record,
+                             limits.detectorRecovery, found);
+}
+
 /// The limits `records` exceed. With `unresolved`, a tone or waveform whose
 /// value is not known counts only where the limit is exceeded whatever its
 /// value; `*unresolved` is set when only some values would exceed one.
@@ -2193,8 +2239,9 @@ checkControllerLimits(const std::vector<ControllerRecord> &records,
             return true;
     return false;
   };
-  // Each record with the latest earlier one it can follow on one path.
-  auto pairs = [&](std::vector<size_t> items) {
+  // Each record with the latest earlier one it can follow on one path. A
+  // function of its own, with what it calls per candidate pair in it.
+  auto pairs = [&](std::vector<size_t> items) __attribute__((noinline)) {
     std::stable_sort(items.begin(), items.end(), [&](size_t x, size_t y) {
       return *records[x].start < *records[y].start;
     });
@@ -2314,28 +2361,8 @@ checkControllerLimits(const std::vector<ControllerRecord> &records,
         *unresolved = true;
     }
   }
-  if (!limits.detectors.empty()) {
-    std::map<int64_t, std::vector<size_t>> byDetector;
-    for (size_t i : timed) {
-      const ControllerRecord &r = records[i];
-      auto detector = limits.detectors.find(r.qudit);
-      if (isKind(r.kind, "readout") && detector != limits.detectors.end())
-        byDetector[detector->second].push_back(i);
-    }
-    for (auto &[detector, items] : byDetector)
-      for (auto [p, q] : pairs(items)) {
-        const ControllerRecord &previous = records[p], &event = records[q];
-        int64_t free = *previous.stop() + limits.detectorRecovery;
-        if (*event.start < free)
-          found.push_back(
-              "detector " + std::to_string(detector) +
-              ": the readout of qudit " + std::to_string(event.qudit) + " at " +
-              std::to_string(*event.start) +
-              " starts before the detector is free at " + std::to_string(free) +
-              " (the readout of qudit " + std::to_string(previous.qudit) +
-              " at " + std::to_string(*previous.start) + ")" + times(event));
-      }
-  }
+  if (!limits.detectors.empty())
+    heldDetectors(records, timed, limits, found);
   if (limits.feedbackLatency)
     for (size_t i : timed) {
       const ControllerRecord &event = records[i];
