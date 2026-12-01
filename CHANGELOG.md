@@ -13,6 +13,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Readout frequency, dispersive shift and linewidth checks.** Building a
+  quantum system refuses a `DispersiveReadout` whose `frequency_hz` is not a
+  positive finite number of Hz, whose `dispersive_shift_hz` is not finite, or
+  whose `linewidth_hz` is not a finite number of Hz, 0 or more.
 - **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit

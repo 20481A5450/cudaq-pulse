@@ -19,6 +19,7 @@ import pytest
 from cudaq_pulse import QuantumSystemDefinitionError
 from cudaq_pulse.quantum_systems import (
     Coupling,
+    DispersiveReadout,
     FluxCZ,
     PhysicalQudit,
     ResidualZZ,
@@ -712,3 +713,62 @@ def test_values_that_are_not_floats_take_the_complete_checks():
     assert [c.strength_hz for c in target.couplings] == [5, 0.0]
     with pytest.raises(QuantumSystemDefinitionError, match="names the same pair of qudits"):
         target.replace(couplings=[*target.couplings, Coupling((2, 1), 7)])
+
+
+@pytest.mark.parametrize(
+    ("readout", "field", "problem"),
+    [
+        (
+            DispersiveReadout(frequency_hz=float("nan")),
+            "frequency_hz",
+            "nan is not a positive, finite number of Hz; give the readout frequency in Hz, more "
+            "than 0, or None (null in a file) if it is not given",
+        ),
+        (
+            DispersiveReadout(frequency_hz=-7.0e9),
+            "frequency_hz",
+            "-7000000000.0 is not a positive, finite number of Hz; give the readout frequency in "
+            "Hz, more than 0, or None (null in a file) if it is not given",
+        ),
+        (
+            DispersiveReadout(frequency_hz=0.0),
+            "frequency_hz",
+            "0.0 is not a positive, finite number of Hz; give the readout frequency in Hz, more "
+            "than 0, or None (null in a file) if it is not given",
+        ),
+        (
+            DispersiveReadout(dispersive_shift_hz=float("nan")),
+            "dispersive_shift_hz",
+            "nan is not a finite number of Hz; give the dispersive shift in Hz, or None (null in "
+            "a file) if it is not known",
+        ),
+        (
+            DispersiveReadout(linewidth_hz=float("nan")),
+            "linewidth_hz",
+            "nan is not a finite number of Hz, 0 or more; give the readout linewidth in Hz, 0 or "
+            "more, or None (null in a file) if it is not known",
+        ),
+        (
+            DispersiveReadout(linewidth_hz=-1.0e6),
+            "linewidth_hz",
+            "-1000000.0 is not a finite number of Hz, 0 or more; give the readout linewidth in Hz, "
+            "0 or more, or None (null in a file) if it is not known",
+        ),
+    ],
+)
+def test_readout_frequency_dispersive_shift_and_linewidth_are_checked(readout, field, problem):
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)}
+    assert _qudit_problems(qudits) == [f"qudits[0].readout.{field}: {problem}"]
+
+
+def test_readout_frequency_shift_and_linewidth_accept_valid_and_zero_values():
+    readout = DispersiveReadout(
+        frequency_hz=7.0e9,
+        dispersive_shift_hz=-2.0e6,
+        linewidth_hz=0.0,
+    )
+    system = pulse.quantum_system(
+        name="checked",
+        qudits={0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)},
+    )
+    assert system.physical_qudits[0].readout == readout

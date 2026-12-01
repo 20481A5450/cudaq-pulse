@@ -2318,7 +2318,27 @@ _QUDIT_VALUES = attrgetter(
     "anharmonicity_hz",
     "thermal_population",
     "label",
+    "readout",
 )
+
+
+# Whether every qudit's readout is None or has finite, valid frequency, shift and linewidth.
+def _readout_properties_ok(readouts: Sequence[Any]) -> bool:
+    for r in readouts:
+        if r is None:
+            continue
+        if not isinstance(r, DispersiveReadout):
+            return False
+        freq = r.frequency_hz
+        if freq is not None and not (_finite(freq) and freq > 0):
+            return False
+        shift = r.dispersive_shift_hz
+        if shift is not None and not _finite(shift):
+            return False
+        lw = r.linewidth_hz
+        if lw is not None and not (_finite(lw) and lw >= 0):
+            return False
+    return True
 
 
 # Every problem with the values of *qudits*, a system's qudits by index.
@@ -2329,8 +2349,8 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
         return []
     values = list(qudits.values())
     if set(map(type, values)) == {PhysicalQudit}:
-        indices, frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, qudit_labels = zip(
-            *map(_QUDIT_VALUES, values), strict=True
+        indices, frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, qudit_labels, readouts = (
+            zip(*map(_QUDIT_VALUES, values), strict=True)
         )
         nonempty_labels = tuple(filter(None, qudit_labels))
         if (
@@ -2349,6 +2369,7 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
             and max(thermals) < 1.0
             and set(map(type, qudit_labels)) == {str}
             and len(set(nonempty_labels)) == len(nonempty_labels)
+            and _readout_properties_ok(readouts)
         ):
             return []
     problems: list[Problem] = []
@@ -2454,6 +2475,7 @@ def _unstated(description: _Description, problems: list[Problem]) -> list[Proble
         )
         return problems
     own_carrier = "own_carrier" in ways
+    problems = [p for p in problems if not p.path.endswith(".readout.frequency_hz")]
     problems += _readout_frequency_problems(description, own_carrier)
     if own_carrier:
         problems += _own_carrier_problems(description)
@@ -2583,6 +2605,52 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
         "is not a finite number in [0, 1)",
         "give the excited-state population as a fraction, 0 or more and less than 1",
     )
+    readout = qudit.readout
+    if isinstance(readout, DispersiveReadout):
+        freq = readout.frequency_hz
+        if (
+            freq is not None
+            and freq.__class__ is not Offset
+            and not isinstance(freq, Mapping)
+            and not (_finite(freq) and freq > 0)
+        ):
+            problems.append(
+                Problem(
+                    f"{freq!r} is not a positive, finite number of Hz",
+                    path=f"{where}.readout.frequency_hz",
+                    value=freq,
+                    fix=(
+                        "give the readout frequency in Hz, more than 0, or None (null in a "
+                        "file) if it is not given"
+                    ),
+                )
+            )
+        shift = readout.dispersive_shift_hz
+        if shift is not None and not _finite(shift):
+            problems.append(
+                Problem(
+                    f"{shift!r} is not a finite number of Hz",
+                    path=f"{where}.readout.dispersive_shift_hz",
+                    value=shift,
+                    fix=(
+                        "give the dispersive shift in Hz, or None (null in a file) if it is not "
+                        "known"
+                    ),
+                )
+            )
+        lw = readout.linewidth_hz
+        if lw is not None and not (_finite(lw) and lw >= 0):
+            problems.append(
+                Problem(
+                    f"{lw!r} is not a finite number of Hz, 0 or more",
+                    path=f"{where}.readout.linewidth_hz",
+                    value=lw,
+                    fix=(
+                        "give the readout linewidth in Hz, 0 or more, or None (null in a file) "
+                        "if it is not known"
+                    ),
+                )
+            )
     return problems
 
 
