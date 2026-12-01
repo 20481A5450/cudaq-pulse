@@ -856,6 +856,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A schedule that cannot hold a declared limit raises the library's own
+  error.** A call that cannot answer within its function's
+  `reaction_deadline_ns` or `deadline_ns`, a kernel over its
+  `max_duration_cycles` (or with a wait or an answer that nothing bounds
+  under one), and a request or an answer larger than a slot of its link
+  raised a plain `RuntimeError` headed "pulse scheduling failed", with
+  `loc(unknown)` and the operation as the module prints it. The timings now
+  raise `TimingError` (`code` `timing`) and the slot size a
+  `CompilationError` (`code` `control_system`), each with one `Problem` per
+  limit: the function as the kernel names it, the kernel line that calls it
+  (`file`, `line`, `source`; the lines, in the message, when it is called
+  on several), the cycles that do not fit, and in `fix` what does: a missed
+  `reaction_deadline_ns=300` says "raise reaction_deadline_ns to 400.5 or
+  more". Both are `RuntimeError`s, as before. A schedule that fails for
+  another reason raises what it did.
 - **`pulse.load` refuses a raw IQ acquisition.** The scheduler gives
   `pulse.iq_acquire` no start or duration, and a controller program has no
   event for it. A module that held one, in the loaded function or in a

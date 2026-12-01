@@ -201,7 +201,7 @@ def test_a_call_within_its_reaction_time_compiles_as_without_one():
 def test_a_call_over_its_reaction_time_names_the_slack_and_the_fix():
     with pytest.raises(
         RuntimeError,
-        match=r"'react__1' cannot react in time: in iteration \(0\) its answer is due 801 "
+        match=r"'react' cannot react in time: in iteration \(0\) its answer is due 801 "
         r"cycles after "
         r"the readouts it carries end, but reaction_deadline_ns allows 600 \(slack -201\); "
         r"submit it sooner, lower max_latency_ns",
@@ -269,3 +269,191 @@ def test_a_reaction_time_is_kept_on_the_function():
     assert responder(250).reaction_deadline_ns == 250.0
     assert responder(250, name="other").deadline_ns is None
     assert responder(0.25 * pulse.us, name="timed").reaction_deadline_ns == 250.0
+
+
+# ── the errors ───────────────────────────────────────────────────────────────
+
+
+def _is_clean(error: Exception) -> None:
+    text = str(error)
+    for internal in ("loc(", "note:", "classical.submit", "classical.callable", "func.func", "%"):
+        assert internal not in text, text
+    assert "pulse scheduling failed" not in text
+
+
+def _names_the_line(problem: pulse.Problem, source: str) -> None:
+    assert problem.file == __file__
+    with open(__file__) as file:
+        assert file.read().splitlines()[problem.line - 1].strip() == source
+    assert problem.source == source
+
+
+def test_a_missed_reaction_time_is_a_timing_error_naming_the_call_and_what_fits():
+    with pytest.raises(pulse.TimingError) as raised:
+        reacting(responder(300.0)).lower(Q[0])
+    error = raised.value
+    assert error.code is pulse.ErrorCode.TIMING
+    _is_clean(error)
+    (problem,) = error.problems
+    assert problem.message == (
+        "'react' cannot react in time: in iteration (0) its answer is due 801 cycles after the "
+        "readouts it carries end, but reaction_deadline_ns allows 600 (slack -201)"
+    )
+    assert problem.fix == (
+        "submit it sooner, lower max_latency_ns, use a faster link or raise "
+        "reaction_deadline_ns to 400.5 or more"
+    )
+    _names_the_line(problem, "if respond.submit([m]).result()[0]:")
+    assert error.location == problem
+    assert str(error) == (
+        f"kernel 'run' cannot meet a timing it declares:\n  {__file__}:{problem.line}: "
+        f"{problem.message}; {problem.fix}"
+    )
+    # What the error says fits does, and less does not.
+    reacting(responder(400.5)).lower(Q[0])
+    with pytest.raises(pulse.TimingError):
+        reacting(responder(400.4)).lower(Q[0])
+
+
+def test_a_missed_deadline_is_a_timing_error_naming_what_fits():
+    def program(deadline_ns: float):
+        @pulse.classical(max_latency_ns=1000, deadline_ns=deadline_ns, name="tight")
+        def tight(b: pulse.Bits) -> pulse.Bits:
+            return b
+
+        @pulse.kernel
+        def run(q):
+            r = get_readout_line(q)
+            tight.submit([readout(r, square(100, 0.05))]).result()
+
+        return run
+
+    with pytest.raises(pulse.TimingError) as raised:
+        program(800).lower(Q[0])
+    error = raised.value
+    assert error.code is pulse.ErrorCode.TIMING
+    _is_clean(error)
+    (problem,) = error.problems
+    assert problem.message == (
+        "'tight' cannot meet its deadline: its answer is due 2001 cycles after the submission "
+        "starts, but the deadline is 1600 (slack -401)"
+    )
+    assert problem.fix == (
+        "raise deadline_ns to 1000.5 or more, lower max_latency_ns or use a faster link"
+    )
+    _names_the_line(problem, "tight.submit([readout(r, square(100, 0.05))]).result()")
+    program(1000.5).lower(Q[0])
+    with pytest.raises(pulse.TimingError):
+        program(999.9).lower(Q[0])
+
+
+def test_a_function_called_on_several_lines_names_them():
+    respond = responder(300.0, name="react_twice")
+
+    @pulse.kernel
+    def run(a, b):
+        ra, rb = get_readout_line(a), get_readout_line(b)
+        first = respond.submit([readout(ra, square(100, 0.05))])
+        second = respond.submit([readout(rb, square(100, 0.05))])
+        first.result()
+        second.result()
+
+    with pytest.raises(pulse.TimingError, match="cannot meet 2 timings it declares") as raised:
+        run.lower(Q[0], Q[1])
+    _is_clean(raised.value)
+    one, other = raised.value.problems
+    assert one.line is None and other.line is None
+    with open(__file__) as file:
+        lines = file.read().splitlines()
+    at = next(i for i, line in enumerate(lines, 1) if line.strip().startswith("first = respond"))
+    assert one.message.endswith(f"(slack -201) (it is called at lines {at}, {at + 1})")
+
+
+@pytest.mark.parametrize(
+    ("budget", "arguments", "said"),
+    [
+        (3999, (), "kernel 'run' takes 4000 cycles, more than max_duration_cycles=3999"),
+        (
+            39,
+            (10.0,),
+            "kernel 'run' has max_duration_cycles=39, but this wait in it has no highest",
+        ),
+    ],
+)
+def test_a_kernel_over_its_budget_is_a_timing_error(budget, arguments, said):
+    if arguments:
+
+        @pulse.kernel(max_duration_cycles=budget)
+        def run(q, tau: float):
+            d = get_drive_line(q)
+            wait(d, tau)
+            drive(d, gaussian(40, 0.1, 10.0))
+
+    else:
+
+        @pulse.kernel(max_duration_cycles=budget)
+        def run(q):
+            d = get_drive_line(q)
+            for _ in range(100):
+                drive(d, gaussian(40, 0.1, 10.0))
+
+    with pytest.raises(pulse.TimingError) as raised:
+        run.lower(Q[0], *arguments)
+    assert raised.value.code is pulse.ErrorCode.TIMING
+    _is_clean(raised.value)
+    (problem,) = raised.value.problems
+    assert problem.message.startswith(said)
+    assert problem.fix.endswith("max_duration_cycles")
+
+
+def test_a_request_larger_than_a_slot_names_the_call():
+    @pulse.classical(max_latency_ns=1, name="wide")
+    def wide(b: pulse.Bits) -> None:
+        return b
+
+    @pulse.kernel
+    def run(q):
+        r = get_readout_line(q)
+        m = readout(r, square(100, 0.05))
+        wide.submit([m] * 16)
+
+    machine = pulse.ControlSystem(links={"host": pulse.Link(slot_bytes=25)})
+    with pytest.raises(pulse.CompilationError) as raised:
+        pulse.compile(run, control_system=machine).lower(Q[0])
+    error = raised.value
+    assert type(error) is pulse.CompilationError
+    assert error.code is pulse.ErrorCode.CONTROL_SYSTEM
+    _is_clean(error)
+    (problem,) = error.problems
+    assert problem.message == (
+        "a request of 'wide' (compiled as 'wide__16') takes 26 bytes, but a slot of link 0 holds 25"
+    )
+    _names_the_line(problem, "wide.submit([m] * 16)")
+    assert str(error).startswith("kernel 'run' does not fit the slots of its links:\n")
+
+
+def test_a_failed_schedule_that_misses_no_declared_limit_stays_as_it_is():
+    from cudaq_pulse._schedule_errors import declared_limit_error
+
+    class Traced:
+        classical = ()
+
+    def told(*messages: str):
+        text = "pulse scheduling failed" + "".join(
+            f"\n  loc(unknown): {m}\n    note: see current operation: %0 = op" for m in messages
+        )
+        return declared_limit_error(text, "run", None, (), Traced(), 2.0)
+
+    over = (
+        "kernel 'run' takes 80 cycles, more than max_duration_cycles=79; let its operations "
+        "overlap, shorten them or raise max_duration_cycles"
+    )
+    order = (
+        "submission on link 0 starts at 13, before the one before it in program order ends at 14"
+    )
+    assert type(told(over)) is pulse.TimingError
+    # A schedule that breaks a rule of its own is not the program's doing.
+    assert told(order) is None
+    assert told(over, order) is None
+    assert told("the answer of 'f' is taken at 3, before it is due at 5") is None
+    assert declared_limit_error("MLIR pass pipeline failed", "run", None, (), Traced(), 2.0) is None

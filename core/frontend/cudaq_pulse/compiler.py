@@ -1647,6 +1647,15 @@ def build(
                 called = next((f.base_name for f in builder.classical if f.name == symbol), symbol)
                 line = line.replace(f"'{symbol}'", f"'{called}'", 1)
                 raise CompilationError(f"{name}(): {line}", code="control_system") from None
+        # A limit the program declares and its schedule cannot hold: a
+        # timing, which counts every wait at its highest length, or the
+        # size of a link's slots. It fails the same way with any values.
+        if text.startswith("pulse scheduling failed\n"):
+            from ._schedule_errors import declared_limit_error
+
+            declared = declared_limit_error(text, name, fn, trace_args, builder, target.clock_ghz)
+            if declared is not None:
+                raise declared from None
         # A timing budget counts every wait at its highest length, so it
         # fails the same way with any values.
         if not parameters or any(name in text for name in _BUDGETS):
