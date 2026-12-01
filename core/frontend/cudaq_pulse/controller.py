@@ -1610,7 +1610,7 @@ def unroll(program: Mapping[str, Any]) -> dict[str, Any]:
                     )
             if kind == "frame_update":
                 event["op"] = item["op"]
-                event["value"] = item["value"]
+                event["value"] = resolve(item["value"])
                 event["frequency_hz"] = tone["frequency_hz"]
                 event["phase_rad"] = phase
             elif kind in _PLAYED:

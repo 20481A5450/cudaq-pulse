@@ -843,6 +843,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   5.4 MB. Every report, every exported program in format /1 and /2, and
   every error are as before, and a program in which any answer is used
   is read as it was.
+- **A controller export compares two waveform shapes only when their
+  hashes agree.** `export_to_controller` finds the drives and readouts
+  that compute their waveform as an earlier one does in a table hashed on
+  the addresses of the ops. Two different shapes that met in one slot of
+  the table were compared operand by operand on every lookup, so the work
+  of an export depended on where the program's ops were in memory. Each
+  shape's hash is now worked out once per drive or readout and kept with
+  its entry, and shapes with different hashes are told apart without
+  being compared. Every exported program, in format /1 and /2, with and
+  without samples, is as before.
 
 ### Fixed
 
@@ -976,6 +986,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   string, a float or a list holding one raises `pulse.InvalidTypeError`
   instead of a built-in `TypeError` about tuple indices. Registers made from
   a system's qudits and every index that worked before are unchanged.
+- **`controller.unroll` numbers the answers a frame update computes from.**
+  A `shift_phase`, `set_phase`, `shift_frequency` or `set_frequency` that
+  is an event of its own and takes its value from the answer of a classical
+  call kept, in the unrolled program, the place the answer has in format
+  /2. After a rolled loop that place is the index of another event, so the
+  `value` of the `frame_update` event named that other event where the
+  format /1 export of the same program names the answer. The value is now
+  numbered as the conditions, lengths, call operands and waveform
+  parameters of an unrolled program already were, and as the same change
+  in the event's `frame_updates`. A program without a rolled loop before
+  such a frame update unrolls as before.
 - **A frame update in a measured branch of a rolled loop waits for its
   readout.** A phase or frequency change in an arm of an `if` on a
   measurement is made once the measurement is in. In a rolled loop that
