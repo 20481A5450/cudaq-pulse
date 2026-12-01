@@ -1412,6 +1412,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   against every other, in `compile` and again in `check`. Eight times the
   drives at once took about 60 times as long to count; they now take about
   11 times. What is counted, and each message, is the same.
+- **`IdleReplacement` checks `leading` and `trailing`.** Both were converted
+  with `bool()`, so `leading="no"` turned leading windows on. A value other
+  than `True` or `False` now raises `pulse.InvalidTypeError`.
 - **A controller description written again is the one loaded.**
   `pulse.controller(path)` kept a file's parsed description by the file's
   modification time alone, so a file written twice within one tick of the

@@ -168,12 +168,15 @@ class IdleReplacement:
                 f"IdleReplacement(): unknown align {align!r}.{hint} Choose from: "
                 f"{', '.join(_ALIGNS)}"
             )
+        for name, flag in (("leading", leading), ("trailing", trailing)):
+            if flag is not True and flag is not False:
+                raise InvalidTypeError(f"IdleReplacement(): {name} is True or False, not {flag!r}")
         fields = (
             _fill(fill),
             _threshold(threshold),
             _qudits(qudits),
-            bool(leading),
-            bool(trailing),
+            leading,
+            trailing,
             align,
         )
         for name, value in zip(self.__slots__, fields, strict=True):
