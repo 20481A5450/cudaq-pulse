@@ -878,7 +878,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   words the message itself it names the value's class (`sum([s0, s1])`,
   `list(d)`, `iter(d)`, `divmod(d, 2)`, `pow(d, 2)`, `hash(not s0)`,
   `math.fsum([d, 1.0])`, a NumPy conversion of a pulse value), `str()` of a
-  pulse value is its IR name, and the messages for `|` with a list,
+  pulse value is its IR name, and the messages for `|`, `^` and `<=` with
+  a list or tuple that holds a pulse value, for `in` a list on a line,
   attributes and iteration of `not result` or of a comparison, `[*d]`,
   calling a comparison and `type(d)(1)` read as before. Messages about
   plain values read as before.
