@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from .compiler import ScheduledKernel, _bind_checked
+from .compiler import _VALUES_TYPES, ScheduledKernel, _bind_checked, _values_type
 
 if TYPE_CHECKING:
     from . import _clocks
@@ -233,6 +233,8 @@ def _place(
     target: QuantumSystem | None,
 ) -> _Placed:
     """``ScheduledKernel.bind`` of a module with list or qudit parameters."""
+    if values.__class__ not in _VALUES_TYPES:
+        _values_type(values)
     if (
         lowered._generic is not None
         and not carriers

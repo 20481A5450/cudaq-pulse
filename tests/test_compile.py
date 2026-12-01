@@ -288,6 +288,25 @@ def test_bind_names_the_parameters_when_the_count_does_not_fit(values, message):
         generic.bind(values)
 
 
+@pulse.kernel
+def _placed_amplitudes(q0: pulse.Qudit, amplitude: float, detuning: float):
+    d0 = get_drive_line(q0)
+    drive(d0, square(40, amplitude))
+    shift_frequency(d0.tone, detuning)
+
+
+@pytest.mark.parametrize(
+    ("values", "kind"),
+    [({"amplitude": 0.2, "detuning": 2e6}, "dict"), ("12", "str"), (b"12", "bytes")],
+)
+def test_bind_refuses_a_mapping_a_str_and_a_bytes(values, kind):
+    message = f"^bind\\(\\) takes a list or tuple of values, one per float parameter, got {kind}$"
+    for generic in (_unbound_module(), _placed_amplitudes.lower(Q[0], 0.1, 1e6).generic):
+        for _ in range(2):
+            with pytest.raises(pulse.InvalidTypeError, match=message):
+                generic.bind(values)
+
+
 @pytest.mark.parametrize(
     ("values", "error", "message"),
     [
@@ -327,13 +346,12 @@ def test_the_first_bind_of_a_module_takes_what_a_later_one_takes():
     for values in (
         lambda: iter([0.2, 2e6]),
         lambda: (v for v in (0.2, 2e6)),
-        lambda: {0.2: 0, 2e6: 1},
     ):
         generic = _unbound_module()
         first, later = generic.bind(values()), generic.bind(values())
         assert first.arguments == later.arguments == (0.2, 2e6)
         assert first.mlir() == later.mlir()
-    for values in (lambda: iter([0.2]), lambda: 0.2, lambda: None):
+    for values in (lambda: iter([0.2]), lambda: 0.2, lambda: None, lambda: {0.2: 0, 2e6: 1}):
         generic = _unbound_module()
         errors = []
         for _ in range(2):

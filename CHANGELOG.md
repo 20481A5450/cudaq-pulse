@@ -1142,6 +1142,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `result.postselect(None)` or `result.postselect(3)` failed with a built-in
   `TypeError` about an object that is not callable. It now raises
   `pulse.InvalidTypeError` that says what `postselect()` takes.
+- **`ScheduledKernel.bind` refuses a mapping, a str and a bytes.**
+  `generic.bind({"amp": 0.5})` and `generic.bind("5")` took the keys or the
+  characters as the values and named the wrong problem, and `generic.bind(b"5")`
+  bound 53.0. Each now raises `pulse.InvalidTypeError` saying that `bind()`
+  takes a list or tuple of values, as a float does.
 - **CPU simulation of drives apart from each other takes time in proportion
   to the drives.** The CPU integrator steps each stretch of time in which
   some drive plays, and asked every drive of the interval at every stretch
