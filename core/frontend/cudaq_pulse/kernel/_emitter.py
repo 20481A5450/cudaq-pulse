@@ -493,9 +493,9 @@ class _Choice(Selection):
 
     __slots__ = ("name", "line", "scope", "vtype", "size", "program_cycles")
     __hash__ = object.__hash__
-    # The choice of a time in program cycles, for each clock: set when an op
-    # first reads it (``_durations.chosen_cycles``), not when it is made.
-    program_cycles: dict[tuple[float, bool], Any]
+    # ``program_cycles``: the choice of a time in program cycles, for each
+    # clock, as ``{(clock_ghz, whole): choice}``. Set when an op first reads
+    # it (``_durations.chosen_cycles``), not when the choice is made.
     chan = None
     vid = UNDEFINED_VID
 
