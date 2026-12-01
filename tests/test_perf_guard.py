@@ -780,6 +780,73 @@ def test_calls_with_branches_on_their_answers_are_timed_in_linear_time():
 
 
 @pytest.mark.scaling
+def test_answers_in_nested_rounds_are_followed_once_per_loop_body():
+    from cudaq_pulse.classical import Link
+    from cudaq_pulse.quantum_systems import PhysicalQudit
+
+    @pulse.classical(max_latency_ns=90, link="decoder")
+    def flagged(m: pulse.Length[pulse.Bits, 1]) -> pulse.Length[pulse.Bits, 1]:
+        return [m[0]]
+
+    n, depth, rounds = 64, 2, 40
+    half = n // 2
+    # Two loops of forty rounds, kept, around a readout, a call and a branch
+    # on its answer per qudit; the drive lines of each half of the qudits
+    # are synced in a chain, so a line reaches the next one a round later.
+    asked = "flagged.submit([readout(r[{0}], square(20, 0.05))]).result()[0]"
+    lines = ["def nested(qudits):"]
+    lines += ["    d = [get_drive_line(q) for q in qudits]"]
+    lines += ["    r = [get_readout_line(q) for q in qudits]"]
+    pad = "    "
+    for _ in range(depth):
+        lines.append(f"{pad}for _ in range({rounds}):")
+        pad += "    "
+    for q in range(n):
+        lines.append(f"{pad}if {asked.format(q)}:")
+        lines.append(f"{pad}    drive(d[{q}], square(16, 0.1))")
+    for low in (0, half):
+        lines += [f"{pad}sync(d[{q}], d[{q + 1}])" for q in range(low + half - 2, low - 1, -1)]
+    source = compile("\n".join(lines), "<nested rounds>", "exec")
+
+    def program(controllers: int):
+        each = n // controllers
+        system = pulse.quantum_system(
+            name=f"nested{controllers}",
+            qudits={i: PhysicalQudit(i, 5.0e9 + 1.0e6 * i, 50.0, 30.0) for i in range(n)},
+            control_system=ControlSystem(
+                controllers=[
+                    Controller(
+                        drive_lines=range(k * each, (k + 1) * each),
+                        readout_lines=range(k * each, (k + 1) * each),
+                    )
+                    for k in range(controllers)
+                ],
+                links={"decoder": Link(fixed_ns=10, per_controller=True)},
+                reference_clock_ghz=0.25,
+            ),
+        )
+
+        def run():
+            # Made anew for each compile: a kernel keeps what it compiled.
+            scope = dict(vars(pulse), flagged=flagged)
+            exec(source, scope)
+            kernel = pulse.kernel(unroll_threshold=0)(scope["nested"])
+            compiled = pulse.compile(kernel, quantum_system=system, schedule="asap")
+            return compiled.lower(system.qudits[0:n])
+
+        return run
+
+    # On two controllers each call runs on the controller its answer is used
+    # on, found by following the answer's line through the syncs and the
+    # rounds of the loops, 1,600 in all. With each loop's body walked once
+    # that is a small part of the scheduling, which one controller does
+    # without it; walked once per round of both loops it is several times
+    # that scheduling.
+    seconds = native_seconds_each({k: program(k) for k in (1, 2)}, repeats=3)
+    assert seconds[2] < seconds[1] * TOLERANCE, seconds
+
+
+@pytest.mark.scaling
 def test_the_pulses_at_once_are_counted_in_linear_time():
     from cudaq_pulse._concurrency import violations
     from cudaq_pulse.quantum_systems import PhysicalQudit
