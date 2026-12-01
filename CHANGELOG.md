@@ -869,7 +869,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   controller's instance are now a line of their own in that check, so the
   loop is kept. Every pulse and every call keeps its time; a call's
   `iteration`, in the classical report and in the exports, numbers its
-  round as in any kept loop, where the copies written out had none.
+  round as in any kept loop, where the copies written out had none. In the
+  controller exports of such a loop the events carry their `iteration` as
+  the calls do, and a phase or frequency shift made by an answer is listed
+  in `frame_updates` at the start of the pulse it applies to, as in any
+  kept loop; the copies written out listed it where the line stood before
+  it waited for the answer.
 - **`pulse.load` refuses a raw IQ acquisition.** The scheduler gives
   `pulse.iq_acquire` no start or duration, and a controller program has no
   event for it. A module that held one, in the loaded function or in a
