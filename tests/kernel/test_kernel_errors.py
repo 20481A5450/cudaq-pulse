@@ -326,6 +326,15 @@ class _Refusing:
         return self.text
 
 
+def _python_says(operation):
+    """What Python says when *operation* fails. Python words its own errors
+    differently from one version to the next, so a test that expects such a
+    text takes it from the Python that runs it."""
+    with pytest.raises(Exception) as e:  # noqa: PT011
+        operation()
+    return str(e.value)
+
+
 def _refused(body, **scope):
     namespace: dict = {"pulse": pulse, **scope}
     source = f"def k(q, a: float):\n    d = get_drive_line(q)\n    {body}\n"
@@ -334,32 +343,43 @@ def _refused(body, **scope):
 
 
 @pytest.mark.parametrize(
-    ("body", "message"),
+    ("body", "written", "operation"),
     [
-        ("drive(d, square(8, 1 / 0))", "failed to evaluate 1 / 0: division by zero"),
-        ("wait(d, 8 // 0)", "failed to evaluate 8 // 0: integer division or modulo by zero"),
-        ("wait(d, 8 % 0)", "failed to evaluate 8 % 0: integer modulo by zero"),
-        ("drive(d, square(8, 10.0**400))", "failed to evaluate 10.0 ** 400: (34, "),
-        ("drive(d, square(8, 0**-1))", "failed to evaluate 0 ** -1: 0.0 cannot be raised"),
-        ("wait(d, 1 << -1)", "failed to evaluate 1 << -1: negative shift count"),
+        ("drive(d, square(8, 1 / 0))", "1 / 0", lambda: 1 / 0),
+        ("wait(d, 8 // 0)", "8 // 0", lambda: 8 // 0),
+        ("wait(d, 8 % 0)", "8 % 0", lambda: 8 % 0),
+        ("drive(d, square(8, 10.0**400))", "10.0 ** 400", lambda: 10.0**400),
+        ("drive(d, square(8, 0**-1))", "0 ** -1", lambda: 0**-1),
+        ("wait(d, 1 << -1)", "1 << -1", lambda: 1 << -1),
         (
             "drive(d, square(8, 10**400 * 0.5))",
-            "failed to evaluate 10000000... (401 digits) * 0.5: int too large to convert to float",
+            "10000000... (401 digits) * 0.5",
+            lambda: 10**400 * 0.5,
         ),
-        ("wait(d, 8 * pulse.ns / 0)", "failed to evaluate 8 ns / 0: Fraction(1, 0)"),
-        ("drive(d, square(8, a % 0))", "failed to evaluate 0.5 % 0: float modulo"),
-        ("x = 1\n    x /= 0", "failed to evaluate 1 /= 0: division by zero"),
-        ("x = 8\n    x <<= -1", "failed to evaluate 8 <<= -1: negative shift count"),
+        ("drive(d, square(8, a % 0))", "0.5 % 0", lambda: 0.5 % 0),
+        ("x = 1\n    x /= 0", "1 /= 0", lambda: 1 / 0),
+        ("x = 8\n    x <<= -1", "8 <<= -1", lambda: 8 << -1),
     ],
 )
 @pytest.mark.filterwarnings("ignore:pulse kernel k")
-def test_an_operator_python_refuses_is_a_python_error_at_its_line(body, message):
+def test_an_operator_python_refuses_is_a_python_error_at_its_line(body, written, operation):
     with pytest.raises(CompilationError) as e:
         _refused(body).lower(Q[0], 0.5)
-    assert str(e.value) == message or str(e.value).startswith(message)
+    # The operation as written, then Python's own words for refusing it.
+    assert str(e.value) == f"failed to evaluate {written}: {_python_says(operation)}"
+    assert str(e.value.__cause__) == _python_says(operation)
     assert isinstance(e.value.__cause__, (ArithmeticError, ValueError))
     assert e.value.code == "python_error"
     assert 'File "<refused>", line' in _note(e) and ", in k" in _note(e)
+
+
+def test_an_operator_of_a_time_that_the_library_refuses_is_a_python_error_too():
+    with pytest.raises(CompilationError) as e:
+        _refused("wait(d, 8 * pulse.ns / 0)").lower(Q[0], 0.5)
+    # The text after the colon is the library's own ZeroDivisionError.
+    assert str(e.value) == "failed to evaluate 8 ns / 0: Fraction(1, 0)"
+    assert type(e.value.__cause__) is ZeroDivisionError
+    assert e.value.code == "python_error"
 
 
 @pytest.mark.parametrize(
@@ -400,16 +420,17 @@ def test_an_operand_is_named_in_a_bounded_text_and_naming_it_never_raises():
         ("wait(d, 10**400 * pulse.ns)", pulse.InvalidValueError, "a time is at most"),
         # Any other class an operator raises is not Python refusing a number.
         ("wait(d, 8 + o)", RuntimeError, "not arithmetic"),
-        ("wait(d, 8 + 'a')", TypeError, "unsupported operand type(s) for +: 'int' and 'str'"),
+        ("wait(d, 8 + 'a')", TypeError, lambda: 8 + "a"),
         # A ValueError of an instruction that is no operator is not an operator's.
-        ("x = f'{1.5:d}'", ValueError, "Unknown format code 'd'"),
+        ("x = f'{1.5:d}'", ValueError, lambda: format(1.5, "d")),
     ],
 )
 def test_only_an_arithmetic_error_of_an_operator_is_relabelled(body, kind, message):
     with pytest.raises(kind) as e:
         _refused(body, o=_Refusing(RuntimeError("not arithmetic"), "<o>")).lower(Q[0], 0.5)
     assert type(e.value) is kind
-    assert str(e.value).startswith(message)
+    # A text of the library or of the test, or Python's own for the operation.
+    assert str(e.value).startswith(message if isinstance(message, str) else _python_says(message))
     assert "failed to evaluate" not in str(e.value)
     assert 'File "<refused>", line 3, in k' in _note(e)
 
@@ -420,11 +441,12 @@ def test_a_failing_call_keeps_the_call_form():
 
     with pytest.raises(CompilationError) as e:
         _refused("wait(d, divmod(8, 0)[0])").lower(Q[0], 0.5)
-    assert str(e.value) == "failed to evaluate divmod([8, 0]): integer division or modulo by zero"
+    says = _python_says(lambda: divmod(8, 0))
+    assert str(e.value) == f"failed to evaluate divmod([8, 0]): {says}"
     # So does a function Python runs: the operator in it is not the trace's.
     with pytest.raises(CompilationError) as e:
         _refused("wait(d, helper(0))", helper=helper).lower(Q[0], 0.5)
-    assert str(e.value) == "failed to evaluate helper([0]): integer division or modulo by zero"
+    assert str(e.value) == f"failed to evaluate helper([0]): {_python_says(lambda: 8 // 0)}"
 
 
 @pytest.mark.parametrize(
@@ -661,45 +683,90 @@ _of_math.__module__ = "math"  # type: ignore[attr-defined]
 _of_math.__name__ = "of_math"  # type: ignore[attr-defined]
 
 
+class _Shown:
+    """A value Python prints as *text*, where the library names a pulse value."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def __repr__(self):
+        return self.text
+
+
+# A value of a class named as the tracer's, for the texts in which Python
+# names the class of what it was given.
+_IR_VALUE = type("IRValue", (), {})()
+
+
 @pytest.mark.parametrize(
-    ("body", "message"),
+    ("body", "written", "says"),
     [
-        # The cause is the argument count, a keyword, another argument: Python's words.
+        # The cause is the argument count, a keyword, another argument: Python's
+        # words, taken from the same call on plain values.
         (
             "L = []\n    L.append(d, r)",
-            "failed to evaluate append([drive line, readout line]): list.append() takes exactly",
+            "failed to evaluate append([drive line, readout line])",
+            lambda: [].append(1, 2),
         ),
-        ("L = []\n    L.insert(d)", "failed to evaluate insert([drive line]): insert expected 2"),
+        (
+            "L = []\n    L.insert(d)",
+            "failed to evaluate insert([drive line])",
+            lambda: [].insert(1),
+        ),
         (
             "x = isinstance(d, 5)",
-            "failed to evaluate isinstance([drive line, 5]): isinstance() arg 2",
+            "failed to evaluate isinstance([drive line, 5])",
+            lambda: isinstance(1, 5),
         ),
         (
             "x = sorted([d], key=5)",
-            "failed to evaluate sorted([[drive line]]): 'int' object is not",
+            "failed to evaluate sorted([[drive line]])",
+            lambda: sorted([1], key=5),
         ),
-        ("x = int(d, base=2)", "failed to evaluate int([drive line]): int() can't convert"),
-        ("x = max([s0, 1], 1)", "failed to evaluate max([[measurement, 1], 1]): '>' not supported"),
-        ("x = sum([s0, s1])", "failed to evaluate sum([[measurement, measurement]]): unsupported"),
+        (
+            "x = int(d, base=2)",
+            "failed to evaluate int([drive line])",
+            lambda: int(1.5, base=2),
+        ),
+        (
+            "x = max([s0, 1], 1)",
+            "failed to evaluate max([[measurement, 1], 1])",
+            lambda: max([object(), 1], 1),
+        ),
+        (
+            "x = sum([s0, s1])",
+            "failed to evaluate sum([[measurement, measurement]])",
+            lambda: sum([_IR_VALUE, _IR_VALUE]),
+        ),
         (
             "L = [1]\n    x = L.index([d])",
-            "failed to evaluate index([[drive line]]): [drive line] is not",
+            "failed to evaluate index([[drive line]])",
+            lambda: [1].index([_Shown("drive line")]),
         ),
-        ("x = {0: 1}[s0]", "subscript failed: dict[measurement]: measurement"),
-        # A callable that fails for its own reason, whatever it was given.
-        ("x = fails(not s0)", "([(not measurement)]): division by zero"),
-        ("x = missing(not s0)", "([(not measurement)]): 'nokey'"),
-        ("x = own(not s0)", "([(not measurement)]): mine in helper"),
-        ("x = fails([d, r])", "([[drive line, readout line]]): division by zero"),
-        # A function of one number that fails with another class than TypeError.
-        ("x = of_math(d)", "of_math([drive line]): own reason"),
-        ("x = of_math(not s0)", "of_math([(not measurement)]): own reason"),
         # Not a list, tuple or string: the TypeError is the dict's, of an unhashable key.
-        ("x = {0: 1}[[d]]", "subscript failed: dict[[drive line]]: unhashable type: 'list'"),
-        ("x = {0: 1}[[s0]]", "subscript failed: dict[[measurement]]: unhashable type: 'list'"),
+        (
+            "x = {0: 1}[[d]]",
+            "subscript failed: dict[[drive line]]",
+            lambda: {0: 1}[[1]],
+        ),
+        (
+            "x = {0: 1}[[s0]]",
+            "subscript failed: dict[[measurement]]",
+            lambda: {0: 1}[[1]],
+        ),
+        # The library's own words for a key that is not there.
+        ("x = {0: 1}[s0]", "subscript failed: dict[measurement]", "measurement"),
+        # A callable that fails for its own reason, whatever it was given.
+        ("x = fails(not s0)", "([(not measurement)])", "division by zero"),
+        ("x = missing(not s0)", "([(not measurement)])", lambda: {}["nokey"]),
+        ("x = own(not s0)", "([(not measurement)])", "mine in helper"),
+        ("x = fails([d, r])", "([[drive line, readout line]])", "division by zero"),
+        # A function of one number that fails with another class than TypeError.
+        ("x = of_math(d)", "of_math([drive line])", "own reason"),
+        ("x = of_math(not s0)", "of_math([(not measurement)])", "own reason"),
     ],
 )
-def test_an_error_that_is_not_the_pulse_values_keeps_pythons_message(body, message):
+def test_an_error_that_is_not_the_pulse_values_keeps_pythons_message(body, written, says):
     scope = {
         "fails": _Fails(ZeroDivisionError("division by zero")),
         "missing": _Fails(KeyError("nokey")),
@@ -708,7 +775,10 @@ def test_an_error_that_is_not_the_pulse_values_keeps_pythons_message(body, messa
     }
     with pytest.raises(CompilationError) as e:
         _named(body, **scope).lower(Q[0])
-    assert message in str(e.value)
+    # What was written, then the reason: the test's own text, or Python's own
+    # for the same call.
+    reason = says if isinstance(says, str) else _python_says(says)
+    assert str(e.value).endswith(f"{written}: {reason}")
     assert e.value.code == "python_error"
     assert "known only when the program runs" not in str(e.value)
     assert "is not a number" not in str(e.value) and "is not an index" not in str(e.value)
@@ -716,14 +786,34 @@ def test_an_error_that_is_not_the_pulse_values_keeps_pythons_message(body, messa
 
 
 @pytest.mark.parametrize(
+    ("body", "written", "operation"),
+    [
+        ("x = int('a')", "failed to evaluate int(['a'])", lambda: int("a")),
+        ("x = [1, 2][5]", "subscript failed: list[5]", lambda: [1, 2][5]),
+        ("x = {0: 1}['k']", "subscript failed: dict['k']", lambda: {0: 1}["k"]),
+        (
+            "a = [1]\n    a[3] = 0",
+            "assignment failed: list[3] = ...",
+            lambda: [1].__setitem__(3, 0),
+        ),
+        ("a = [1]\n    del a[3]", "del failed: list[3]", lambda: [1].__delitem__(3)),
+        (
+            "x = [1, 2]['a':]",
+            "subscript failed: list[slice('a', None, None)]",
+            lambda: [1, 2]["a":],
+        ),
+    ],
+)
+def test_python_errors_about_plain_values_read_as_before(body, written, operation):
+    with pytest.raises(CompilationError) as e:
+        _named(body).lower(Q[0])
+    assert str(e.value) == f"{written}: {_python_says(operation)}"
+    assert e.value.code == "python_error"
+
+
+@pytest.mark.parametrize(
     ("body", "message", "code"),
     [
-        ("x = int('a')", r"failed to evaluate int\(\['a'\]\): invalid literal", "python_error"),
-        ("x = [1, 2][5]", r"subscript failed: list\[5\]: list index out of range", "python_error"),
-        ("x = {0: 1}['k']", r"subscript failed: dict\['k'\]: 'k'", "python_error"),
-        ("a = [1]\n    a[3] = 0", r"assignment failed: list\[3\] = \.\.\.: list", "python_error"),
-        ("a = [1]\n    del a[3]", r"del failed: list\[3\]: list assignment index", "python_error"),
-        ("x = [1, 2]['a':]", r"subscript failed: list\[slice\('a', None, None\)\]", "python_error"),
         (
             "wait(d, 'a')",
             r"wait duration must be an integer .* cycles, got 'a'",
