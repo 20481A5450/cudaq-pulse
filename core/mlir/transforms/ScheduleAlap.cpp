@@ -866,6 +866,60 @@ static bool readsMeasurement(mlir::Value value,
   return false;
 }
 
+/// Whether the body of `loop` reads a value computed from the answer of a
+/// call taken before the loop: every iteration bounds when that answer is
+/// taken, the first the earliest. An answer reaches the body through the ops
+/// that compute a value from it, through the result of a branch or a loop
+/// that yields it, and through a value a loop carries, which is what the
+/// loop starts from or what its body yields; a value `loop` itself carries
+/// is from before it where it starts. Only untimed values are followed,
+/// each once.
+static bool readsAnswerFromBefore(mlir::scf::ForOp loop) {
+  llvm::DenseSet<mlir::Value> seen;
+  llvm::SmallVector<mlir::Value, 16> todo;
+  for (auto [arg, init] :
+       llvm::zip(loop.getRegionIterArgs(), loop.getInitArgs()))
+    if (!arg.use_empty())
+      todo.push_back(init);
+  loop.getBody()->walk([&](mlir::Operation *inner) {
+    for (mlir::Value operand : inner->getOperands())
+      if (!loop->isAncestor(operand.getParentRegion()->getParentOp()))
+        todo.push_back(operand);
+  });
+  while (!todo.empty()) {
+    mlir::Value next = todo.pop_back_val();
+    if (isTimedType(next.getType()) || !seen.insert(next).second)
+      continue;
+    if (mlir::Operation *def = next.getDefiningOp()) {
+      if (mlir::isa<classical::WaitOp>(def))
+        return true;
+      todo.append(def->operand_begin(), def->operand_end());
+      for (mlir::Region &region : def->getRegions())
+        for (mlir::Block &block : region)
+          if (block.mightHaveTerminator()) {
+            mlir::Operation *end = block.getTerminator();
+            todo.append(end->operand_begin(), end->operand_end());
+          }
+      continue;
+    }
+    auto arg = mlir::cast<mlir::BlockArgument>(next);
+    mlir::Operation *parent = arg.getOwner()->getParentOp();
+    auto outer = mlir::dyn_cast_or_null<mlir::scf::ForOp>(parent);
+    if (!outer) {
+      if (parent)
+        todo.append(parent->operand_begin(), parent->operand_end());
+      continue;
+    }
+    unsigned first = outer.getNumInductionVars();
+    if (arg.getArgNumber() < first)
+      continue;
+    unsigned index = arg.getArgNumber() - first;
+    todo.push_back(outer.getInitArgs()[index]);
+    todo.push_back(outer.getBody()->getTerminator()->getOperand(index));
+  }
+  return false;
+}
+
 /// The groups of `loop`'s carried values, or none when their independence
 /// cannot be shown: a carried call value other than a link, or a carried
 /// measurement the body reads; a call op that keeps state the values it
@@ -3349,6 +3403,14 @@ private:
            !holding();
   }
 
+  /// readsAnswerFromBefore of `loop`, found once.
+  bool readsAnswerBefore(mlir::scf::ForOp loop) {
+    auto [it, inserted] = answersBefore.try_emplace(loop, false);
+    if (inserted)
+      it->second = readsAnswerFromBefore(loop);
+    return it->second;
+  }
+
   const LoopGroups *groupsOf(mlir::scf::ForOp loop) {
     auto [it, inserted] = groupCache.try_emplace(loop, nullptr);
     if (inserted)
@@ -5313,8 +5375,10 @@ private:
       if (mixed) [[unlikely]] {
         // A measurement from before the loop is bounded by every
         // iteration's branches, the first iteration's the earliest: skip to
-        // it and simulate it.
-        bool first = !groups->outside.empty();
+        // it and simulate it. So is an answer taken before the loop, by
+        // every iteration's use of it.
+        bool first =
+            !groups->outside.empty() || (classical && readsAnswerBefore(loop));
         int64_t copies = first ? k - 1 : k;
         auto distances = groupDistances(*lastGroups, copies);
         if (distances && extrapolateGroups(carried, previous, kinds, *groups,
@@ -5586,6 +5650,8 @@ private:
   bool lanesBound = false;
   llvm::DenseMap<mlir::Operation *, std::shared_ptr<const LoopGroups>>
       groupCache;
+  /// Whether each loop asked reads an answer taken before it.
+  llvm::DenseMap<mlir::Operation *, bool> answersBefore;
   /// The loops whose ops `record` notes the earliest start of, innermost
   /// last.
   llvm::SmallVector<Track *, 2> tracks;

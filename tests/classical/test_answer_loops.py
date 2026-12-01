@@ -1581,3 +1581,166 @@ def test_a_loop_waiting_for_the_slots_of_the_loop_before_stays_rolled(schedule):
         if _link_size(300, bodies, schedule, 1) != _link_size(1140, bodies, schedule, 1)
     ]
     assert grow == []
+
+
+def _taken_before(n: int) -> dict[str, Any]:
+    """Loops that use an answer taken before them. Each use is a drive of
+    131 cycles on the first drive line, and nothing else is."""
+
+    @pulse.kernel
+    def amplitude(q, r, t):
+        d = get_drive_line(q)
+        ro = get_readout_line(q)
+        m = readout(ro, square(24, 0.05))
+        amp, _ = tune.submit([m]).result()
+        for _ in range(n):
+            drive(d, square(131, amp))
+            m = readout(ro, square(24, 0.05))
+
+    @pulse.kernel
+    def phase(q, r, t):
+        d = get_drive_line(q)
+        e = get_drive_line(r)
+        ro = get_readout_line(q)
+        m = readout(ro, square(40, 0.05))
+        amp, _ = tune.submit([m]).result()
+        for _ in range(n):
+            shift_phase(d.tone, amp)
+            drive(d, square(131, 0.1))
+            drive(e, square(17, 0.1))
+            readout(ro, square(30, 0.05))
+
+    @pulse.kernel
+    def condition(q, r, t):
+        d = get_drive_line(q)
+        e = get_drive_line(r)
+        ro = get_readout_line(q)
+        m = readout(ro, square(40, 0.05))
+        fix = decide.submit([m]).result()
+        for _ in range(n):
+            drive(e, square(9, 0.1))
+            if fix[0]:
+                drive(d, square(131, 0.2))
+            readout(ro, square(55, 0.05))
+
+    @pulse.kernel
+    def in_an_arm(q, r, t):
+        d = get_drive_line(q)
+        e = get_drive_line(r)
+        ro = get_readout_line(q)
+        m = readout(ro, square(40, 0.05))
+        amp, _ = tune.submit([m]).result()
+        for _ in range(n):
+            here = readout(ro, square(21, 0.05))
+            if here:
+                drive(d, square(131, amp))
+            drive(e, square(33, 0.1))
+
+    @pulse.kernel
+    def in_a_loop_of_the_body(q, r, t):
+        d = get_drive_line(q)
+        e = get_drive_line(r)
+        ro = get_readout_line(q)
+        m = readout(ro, square(40, 0.05))
+        amp, _ = tune.submit([m]).result()
+        for _ in range(n):
+            readout(ro, square(14, 0.05))
+            for _ in range(2):
+                drive(e, square(51, 0.1))
+                drive(d, square(131, amp))
+            wait(e, 15)
+
+    @pulse.kernel
+    def before_and_inside(q, r, t):
+        d = get_drive_line(q)
+        e = get_drive_line(r)
+        ro = get_readout_line(q)
+        m = readout(ro, square(40, 0.05))
+        amp, _ = tune.submit([m]).result()
+        drive(d, square(131, amp))
+        for _ in range(n):
+            drive(e, square(12, 0.1))
+            drive(d, square(131, amp))
+            readout(ro, square(24, 0.05))
+
+    @pulse.kernel
+    def lazy(q, r, t):
+        d = get_drive_line(q)
+        e = get_drive_line(r)
+        ro = get_readout_line(q)
+        m = readout(ro, square(40, 0.05))
+        fix = decide_lazy.submit([m]).result()
+        for _ in range(n):
+            drive(e, square(12, 0.1))
+            if fix[0]:
+                drive(d, square(131, 0.2))
+            readout(ro, square(24, 0.05))
+
+    @pulse.kernel
+    def with_a_call_of_its_own(q, r, t):
+        d = get_drive_line(q)
+        e = get_drive_line(r)
+        ro = get_readout_line(q)
+        m = readout(ro, square(40, 0.05))
+        amp, _ = tune.submit([m]).result()
+        for _ in range(n):
+            drive(d, square(131, amp))
+            if decide_slow.submit([m]).result()[0]:
+                drive(e, square(20, 0.3))
+            m = readout(ro, square(24, 0.05))
+
+    return {
+        "amplitude": amplitude,
+        "phase": phase,
+        "condition": condition,
+        "in_an_arm": in_an_arm,
+        "in_a_loop_of_the_body": in_a_loop_of_the_body,
+        "before_and_inside": before_and_inside,
+        "lazy": lazy,
+        "with_a_call_of_its_own": with_a_call_of_its_own,
+    }
+
+
+def _used_before_taken(kernel: Any, schedule: str, unroll_threshold: int) -> list[int]:
+    """The starts of the uses (see _taken_before) that come before the
+    answer they use is taken."""
+    lowered = pulse.compile(
+        kernel, schedule=schedule, unroll_threshold=unroll_threshold, passes=()
+    ).lower(Q[0], Q[1], Q[2])
+    taken = [
+        call.taken_cycles for call in lowered.classical_report() if call.function != "decide_slow"
+    ]
+    assert len(taken) == 1 and taken[0] is not None
+    uses = [
+        e.start_cycles
+        for e in lowered.schedule
+        if e.kind == "drive" and e.line == 0 and e.duration_cycles == 131
+    ]
+    assert uses
+    return [start for start in uses if start < taken[0]]
+
+
+# Lines that no sync joins repeat by periods of their own, and the loop is
+# then placed from its last iterations: the first one's use is the earliest.
+@pytest.mark.parametrize("schedule", POLICIES)
+def test_an_answer_from_before_a_loop_is_taken_by_its_first_use_in_it(schedule):
+    early = [
+        (name, trips, threshold)
+        for trips in (2, 3, 5, 14, 100)
+        for name, kernel in _taken_before(trips).items()
+        for threshold in (0, 4, 10**6)
+        if _used_before_taken(kernel, schedule, threshold)
+    ]
+    assert early == []
+
+
+@pytest.mark.parametrize("schedule", POLICIES)
+def test_a_loop_using_an_answer_from_before_it_plays_every_event_as_unrolled(schedule):
+    differ = [
+        (name, trips, machine)
+        for machine, options in _machines().items()
+        for trips in (2, 3, 5, 14, 100)
+        for name, kernel in _taken_before(trips).items()
+        if not _same_as_unrolled(kernel, schedule, options)
+    ]
+    assert differ == []
