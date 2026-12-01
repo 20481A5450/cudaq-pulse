@@ -1808,6 +1808,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   shots): the variance of its phase was written as a difference that
   rounded below zero. It is now a sum of squares, and other counts give the
   same error to within rounding.
+- **Three more calibration estimators at the edges of their domains.**
+  `calibration.decay_time` formed an estimate of some 10^15 spacings from
+  counts on the edge of no decay, such as 0, 1 and 3 ones of 5 shots, where
+  the ratio it tests rounded to just below 3; it now reports that no
+  estimate was formed. `calibration.binary_search_wait` divided by zero for
+  a posterior width whose square rounds to zero, and lost its digits to a
+  difference of nearly equal numbers before that; it now computes the same
+  wait without the difference, and a narrow posterior's wait tends to the
+  coherence time. `calibration.adaptive_t1_update` divided by zero for an
+  outcome its prior gives no likelihood (a 0 after no wait through a
+  readout with no assignment error, which 50 calibration shots can
+  measure); the posterior is then the prior. Other inputs give the same
+  results to within rounding.
 
 ## [0.1.0] - 2026-11-13
 

@@ -257,3 +257,57 @@ def test_the_sparse_phase_error_is_the_exact_one_for_every_count(shots_count):
         ) / (n * (x * x + y * y) ** 2)
         _, sigma = cal.sparse_phase(minus / n, zero / n, plus / n, n)
         assert sigma == pytest.approx(math.sqrt(variance), rel=1e-9, abs=1e-15), (minus, zero, plus)
+
+
+@pytest.mark.parametrize("shots_count", [5, 12, 25, 50])
+def test_the_decay_estimator_forms_an_estimate_where_the_counts_give_one(shots_count):
+    n = shots_count
+    for first, second, third in _count_triples(n):
+        t, sigma, ok = cal.decay_time(first / n, second / n, third / n, 1000.0, n)
+        # c = (p3 - p0) / (p1 - p0), exactly: 0 of 5, 1 of 5 and 3 of 5 put
+        # it on 3, and the ratio of the rounded differences just below.
+        formed = second != first and 1 < Fraction(third - first, second - first) < 3
+        assert ok is formed, (first, second, third)
+        if ok:
+            assert 0.0 < t < 1000.0 * 2 * n * n and 0.0 <= sigma < math.inf, (first, second, third)
+
+
+@pytest.mark.parametrize("excited", [0, 1])
+def test_the_t1_update_keeps_the_prior_of_an_outcome_without_likelihood(excited):
+    # A readout without assignment errors never reads 0 after no wait, and
+    # never 1 after a wait whose survival rounds to nothing.
+    wait = 1e200 if excited else 0.0
+    assert cal.adaptive_t1_update(3.0, 1e5, excited, wait, 0.0, 0.0) == (3.0, 1e5)
+
+
+def test_the_t1_update_takes_perfect_readouts_and_waits_far_from_the_rate():
+    shapes = (1e-3, 1.0, 3.0, 50.0, 1e3, 1e6)
+    rates = (1e-6, 64.0, 1.2e5, 1e12)
+    waits_per_rate = (0.0, 1e-300, 1e-17, 2e-16, 1e-12, 1e-6, 1.0, 1e3, 1e12)
+    errors = (0.0, 1e-300, 1e-17, 0.03, 0.5, 1.0)
+    for shape, rate, excited, per_rate, error_1to0, error_0to1 in itertools.product(
+        shapes, rates, (0, 1), waits_per_rate, errors, errors
+    ):
+        if error_1to0 + error_0to1 > 1.0:
+            continue
+        found = cal.adaptive_t1_update(
+            shape, rate, excited, rate * per_rate, error_1to0, error_0to1
+        )
+        assert all(math.isfinite(v) and v > 0.0 for v in found), (
+            shape,
+            rate,
+            excited,
+            per_rate,
+            error_1to0,
+            error_0to1,
+        )
+
+
+def test_the_binary_search_wait_of_a_narrow_posterior_is_the_coherence_time():
+    # Past the width where 16 pi^2 s^2 is lost beside 1/T^2, the wait is T.
+    assert cal.binary_search_wait(0.0, 10_000.0) == 10_000.0
+    assert cal.binary_search_wait(1e-200, 10_000.0) == 10_000.0
+    assert cal.binary_search_wait(1e-4, 10_000.0) == pytest.approx(10_000.0, rel=1e-12)
+    # Before that, the first correction: T (1 - 4 pi^2 s^2 T^2).
+    narrowed = 1.0 - 4.0 * math.pi**2 * (10.0 * 1e-5) ** 2
+    assert cal.binary_search_wait(10.0, 10_000.0) == pytest.approx(10_000.0 * narrowed, rel=1e-11)

@@ -636,9 +636,17 @@ def adaptive_t1_update(
         base = 1.0 - error_0to1
         weight = -contrast
     norm = base + weight * decay
+    if not norm > 0.0:
+        # The prior gives the outcome no likelihood: a 0 after no wait
+        # through a readout that never reads |1> as 0, or one whose
+        # likelihood rounds to nothing. The posterior is the prior.
+        return shape, rate
     mean = (base * mean_prior + weight * first) / norm
     variance = (base * square_prior + weight * second) / norm - mean * mean
     variance = max(variance, mean * mean * 1e-12)
+    if not (mean > 0.0 and variance > 0.0):
+        # Moments that round to nothing are those of no gamma distribution.
+        return shape, rate
     return mean * mean / variance, mean / variance
 
 
@@ -687,8 +695,10 @@ def binary_search_wait(sigma_hz: float, coherence_ns: float | Time = 10_000.0) -
     variance = sigma_hz * sigma_hz
     inverse_t = 1e9 / coherence_ns
     root = math.sqrt(16.0 * math.pi * math.pi * variance + inverse_t * inverse_t)
-    wait_s = (root - inverse_t) / (8.0 * math.pi * math.pi * variance)
-    return wait_s * 1e9
+    # (root - 1/T) / (8 pi^2 s^2) is 2 / (root + 1/T), which neither
+    # subtracts two nearly equal numbers nor divides by s^2: a narrow
+    # posterior's wait tends to T.
+    return 2e9 / (root + inverse_t)
 
 
 def binary_search_phase(mean_hz: float, wait_ns: float | Time) -> float:
@@ -712,8 +722,8 @@ def decay_time(
     With c = (p3 - p0) / (p1 - p0) = x^2 + x + 1 and x = exp(-spacing / T),
     x = sqrt(c - 3/4) - 1/2. Returns T, its standard deviation from the
     binomial noise of *shots_count* shots per point (error propagation), and
-    whether an estimate was formed (1 < c < 3). T is in the unit of
-    *spacing*: ns when it is a time.
+    whether an estimate was formed (1 < c < 3, and not within rounding of
+    3). T is in the unit of *spacing*: ns when it is a time.
     """
     spacing = as_nanoseconds(spacing)
     d1 = p1 - p0
@@ -721,7 +731,9 @@ def decay_time(
     if d1 == 0.0:
         return 0.0, 0.0, False
     c = d3 / d1
-    if not (1.0 < c < 3.0):
+    # c is a ratio of rounded differences: points that put it on 3 (no
+    # decay) can round to just below it, which is no estimate either.
+    if not (1.0 < c < 3.0 - 1e-9):
         return 0.0, 0.0, False
     root = math.sqrt(c - 0.75)
     x = root - 0.5
