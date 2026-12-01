@@ -493,30 +493,39 @@ def _lines(value: Iterable[Any], name: str, cls: type[_Line]) -> tuple[Any, ...]
 _BOOL_TYPES = frozenset({"bool_", "bool"})
 
 
+def _whole(value: Any) -> Any:
+    """A whole number of a type other than int (6.0, numpy's int64,
+    Fraction(6), Decimal(6)) as that int, and a fraction, an infinity or a NaN
+    as None. An int, a bool, a time or a value that is no real number is
+    returned as it is."""
+    if (
+        isinstance(value, (bool, int))
+        or value.__class__ is Time
+        or type(value).__name__ in _BOOL_TYPES
+        or not isinstance(value, numbers.Number)
+        # Complex and not real; a number not complex at all, as Decimal is, is read.
+        or (isinstance(value, numbers.Complex) and not isinstance(value, numbers.Real))
+    ):
+        return value
+    number: Any = value
+    try:
+        whole = int(number)
+    except (OverflowError, ValueError):
+        return None
+    return whole if whole == number else None
+
+
 def _cycles(value: Any, name: str, *, whole_floats: bool = False) -> int:
     if value.__class__ is Time:
         raise InvalidTypeError(
             f"Controller.{name} is a whole number of the controller's own cycles, "
             f"got the time {value}; divide it by the controller's cycle time"
         )
-    if (
-        whole_floats
-        and not isinstance(value, (bool, int))
-        and type(value).__name__ not in _BOOL_TYPES
-        and isinstance(value, numbers.Number)
-        # Real, or a number not complex at all, as Decimal is.
-        and (isinstance(value, numbers.Real) or not isinstance(value, numbers.Complex))
-    ):
-        # A whole number of another type (6.0, numpy's int64, Fraction(6),
-        # Decimal(6)) is that number of cycles; a fraction of a cycle, an
-        # infinity or a NaN is not.
-        number: Any = value
-        whole: int | None
-        try:
-            whole = int(number)
-        except (OverflowError, ValueError):
-            whole = None
-        if whole is None or whole != number:
+    if whole_floats:
+        # A whole number of another type is that number of cycles; a fraction
+        # of a cycle, an infinity or a NaN is not.
+        whole = _whole(value)
+        if whole is None and value is not None:
             raise InvalidValueError(f"Controller.{name} is a whole number of cycles, got {value!r}")
         value = whole
     if isinstance(value, bool) or not isinstance(value, int):
@@ -942,19 +951,17 @@ class Controller:
             raise InvalidValueError(
                 f"Controller.cycles_per_timestep must be an int of at least 1, got {steps!r}"
             )
+        for name in (
+            "instruction_cycles",
+            "min_idle_cycles",
+            "detector_recovery_cycles",
+            "feedback_latency_cycles",
+        ):
+            object.__setattr__(self, name, _cycles(getattr(self, name), name, whole_floats=True))
         if self.instruction_cycles < 1:
             raise InvalidValueError(
                 f"Controller.instruction_cycles must be at least 1, got {self.instruction_cycles!r}"
             )
-        for name in ("min_idle_cycles", "detector_recovery_cycles"):
-            value = getattr(self, name)
-            if value < 0:
-                raise InvalidValueError(f"Controller.{name} cannot be negative, got {value!r}")
-        object.__setattr__(
-            self,
-            "feedback_latency_cycles",
-            _cycles(self.feedback_latency_cycles, "feedback_latency_cycles", whole_floats=True),
-        )
         least = self.min_pulse_cycles
         if isinstance(least, bool) or not isinstance(least, int) or least < 0:
             raise InvalidValueError(
@@ -1004,8 +1011,15 @@ class Controller:
             )
         for name in ("waveform_memory_samples", "max_frequencies_per_line", "max_pulses"):
             value = getattr(self, name)
-            if value is not None and value < 1:
-                raise InvalidValueError(f"Controller.{name} must be positive or None")
+            if value is None:
+                continue
+            # A whole number of another type (4096.0) is that count, as before.
+            count = _whole(value)
+            if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+                raise InvalidValueError(
+                    f"Controller.{name} must be a positive int or None, got {value!r}"
+                )
+            object.__setattr__(self, name, count)
         size = self.max_instructions
         if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size < 1):
             raise InvalidValueError(
@@ -1284,14 +1298,24 @@ def _cycles_text(cycles: Fraction) -> str:
     return str(cycles.numerator) if cycles.denominator == 1 else f"{float(cycles):g}"
 
 
+# What a scan found, with what it scanned: the events, each line's
+# controller, and the controllers that take each answer (``_takers`` of the
+# two). It serves a check only of the same list of events (``is``) with the
+# same controller for each line: a list made from the events, such as their
+# copies converted to a controller's cycles, is scanned as it is.
+_Scanned = tuple[Sequence[Mapping[str, Any]], Sequence[int | None], Mapping[int, set[int]]]
+# An event's kind, for a search of the events that runs no bytecode per event.
+_KIND = itemgetter("kind")
+
+
 def _takers(
     events: Sequence[Mapping[str, Any]], owners: Sequence[int | None]
 ) -> dict[int, set[int]]:
     """The controllers that take each answer: those playing a line event
     that tests it or computes a value from it at run time."""
+    if "answer" not in map(_KIND, events):
+        return {}
     takers: dict[int, set[int]] = {}
-    if not any(event["kind"] == "answer" for event in events):
-        return takers
     for event in events:
         if event["kind"] not in _NEEDS:
             continue
@@ -2114,11 +2138,16 @@ class ControlSystem:
         waveforms: bool,
         unresolved: list[str] | None,
         natives: Sequence[int] | None,
+        scanned: _Scanned | None = None,
     ) -> list[str]:
         """What the program needs of the system that it does not have: a
         controller for each line, each controller's limits on what it plays,
         its capabilities and the reach of the links. *clocks*, *off* and
-        *run_time* are as ``controller._violations`` takes them."""
+        *run_time* are as ``controller._violations`` takes them. *scanned*
+        is what ``_parts`` found in the events it was given; a check that
+        reads the answers' takers uses it if these are those events, with
+        the same controller for each line, and finds them in *events*
+        otherwise."""
         from . import _clocks
         from .controller import _computes_at_run_time, _violations
 
@@ -2142,13 +2171,13 @@ class ControlSystem:
             )
             found.extend(self._needs(lowered, events, owners, unresolved))
         else:
-            needs = self._needs(lowered, events, owners, unresolved)
+            needs = self._needs(lowered, events, owners, unresolved, scanned)
             needs.extend(self._forwarding(events, owners, clocks, _computes_at_run_time(lowered)))
             needs.extend(
                 self._alignment(lines, events, owners, clocks, lowered.quantum_system.clock_ghz)
             )
             if self._blocking:
-                needs.extend(self._held(lowered, events, owners))
+                needs.extend(self._held(lowered, events, owners, scanned))
             if clocks is not None and clocks.owners is not None:
                 # Each event in its controller's cycles, once for them all.
                 found.extend(
@@ -2203,17 +2232,23 @@ class ControlSystem:
         lowered: ScheduledKernel,
         events: Sequence[Mapping[str, Any]],
         owners: Sequence[int | None],
+        scanned: _Scanned | None = None,
     ) -> list[str]:
         """The pulses a controller that blocks on calls plays while a call
         that holds it is out (*events* in program cycles): a call holds each
         that issues it (``_callers``), reads a measurement it sends or plays a
-        line event that uses its answer."""
+        line event that uses its answer. *scanned* is as ``_violations``
+        takes it."""
         from .controller import _held_text, _played_while_out
 
         if not lowered.classical or not lowered.scheduled:
             return []
         blocking = set(self._blocking)
-        takers = _takers(events, owners)
+        takers = (
+            scanned[2]
+            if scanned is not None and scanned[0] is events and scanned[1] == owners
+            else _takers(events, owners)
+        )
         answers: dict[tuple[Any, ...], list[int]] = {}
         for event in events:
             if event["kind"] == "answer":
@@ -2423,11 +2458,13 @@ class ControlSystem:
         events: Sequence[Mapping[str, Any]],
         owners: Sequence[int | None],
         unresolved: list[str] | None = None,
+        scanned: _Scanned | None = None,
     ) -> list[str]:
         """The capabilities the program needs that its controllers lack, and
         the calls whose link does not reach the controllers taking part. With
         *unresolved*, a tone or phase a call's values may set is noted there
-        instead, to be checked with them."""
+        instead, to be checked with them. *scanned* is as ``_violations``
+        takes it."""
         checks_capabilities = any(c.supports is not None for c in self.controllers)
         checks_reach = any(
             link.controllers is not None or link.per_controller for link in self.links.values()
@@ -2436,7 +2473,11 @@ class ControlSystem:
             return []
         found: list[str] = []
         used = _known(owners)
-        users = _takers(events, owners)
+        users = (
+            scanned[2]
+            if scanned is not None and scanned[0] is events and scanned[1] == owners
+            else _takers(events, owners)
+        )
 
         def owner(event: Mapping[str, Any]) -> int | None:
             found: int | None = owners[event["line"]]
@@ -2504,9 +2545,12 @@ class ControlSystem:
 
     def _parts(
         self, events: Sequence[Mapping[str, Any]], owners: Sequence[int | None]
-    ) -> list[list[int]]:
+    ) -> tuple[list[list[int]], _Scanned]:
         """The controllers that take part in each event, as ``_needs`` counts
-        them: a line event's, a sync's lines', and a call's (``_callers``)."""
+        them: a line event's, a sync's lines', and a call's (``_callers``);
+        and, with *events* and *owners*, the controllers found to take each
+        answer (``_takers``), for a check of these very events
+        (``_violations``)."""
         used = _known(owners)
         takers = _takers(events, owners)
         parts: list[list[int]] = []
@@ -2521,7 +2565,7 @@ class ControlSystem:
                 parts.append(self._callers(event, events, owners, used, takers))
             else:
                 parts.append(used)
-        return parts
+        return parts, (events, owners, takers)
 
     def _callers(
         self,
@@ -3143,6 +3187,15 @@ def _device_data(quantum_system: QuantumSystem) -> dict[str, Any]:
     data["layout"] = list(quantum_system.layout)
     if base.frames != "dressed":
         data["frames"] = base.frames
+    if base.readout_crosstalk:
+        data["readout_crosstalk"] = [
+            {
+                "resonator_of": x.resonator_of,
+                "qudit": x.qudit,
+                "chi_hz": list(x.chi_hz) if x.chi_hz.__class__ is tuple else x.chi_hz,
+            }
+            for x in base.readout_crosstalk
+        ]
     if spec is None or quantum_system.clock_ghz != base.clock_ghz:
         data["clock_ghz"] = quantum_system.clock_ghz
     calibration = quantum_system.calibration
