@@ -17,37 +17,45 @@ of its closure and the global names its code reads:
 - values: ``None``, ``bool``, ``int``, ``float``, ``complex``, ``str``,
   ``bytes`` and ``range`` objects, and tuples and frozensets of values;
 - lists, dicts and sets of values (*existing containers*);
-- the builtins of ``_BUILTINS`` and the builtin exception classes;
+- the builtins of ``_BUILTINS`` and the builtin exception classes; not
+  ``str`` and ``bytes`` as functions, which run a codec or an error handler
+  registered under a name they are given;
 - the functions and constants of ``math`` and ``cmath``, read as
   ``math.cos`` or imported by name;
 - other Python functions that pass this same check (not as arguments).
 
-Each is recognised by its exact type or by identity. An instance of any
-other class, a subclass of the types above, any other module or callable,
-and so everything of NumPy, is not known.
+Each is recognised by its exact type or by identity, and so are the parts
+of a function that hold them: its defaults and its closure are tuples, its
+keyword defaults and the names of its module a dict with strings for keys.
+An instance of any other class, a subclass of the types above, an object
+whose class has a metaclass of its own, any other module or callable, and
+so everything of NumPy, is not known.
 
 **What its code may do**: the instructions of ``_KNOWN``. They compute with
 what the helper holds and with the objects it makes, call what it holds,
 and read the attributes of ``_ATTRIBUTES``: the methods and fields of those
 values and containers, but for the ones that follow attributes named in
-text (``str.format``) or look a codec up by name. Not among them: an
-assignment to a global name, to a name of the closure or to an attribute,
-an import, ``try`` and ``with``, a nested function, lambda or generator
-expression, a class, ``yield`` and ``await``.
+text (``str.format``) or look a codec up by name (``str.encode``). Not
+among them: an assignment to a global name, to a name of the closure or to
+an attribute, an import, a ``while`` loop, a ``try`` with a handler or with
+a ``finally`` that does work, ``with``, ``match`` with a sequence, mapping
+or class pattern, a nested function, lambda or generator expression, a
+class, ``yield`` and ``await``.
 
 Computing with these values makes only more of them, new containers,
 iterators over them and methods of them, so the only state such code can
 change that existed before the call is an existing container, and only by
 an item assignment, a ``del`` of an item, an augmented assignment or a
-method call. So the answer is yes when the code either holds no existing
-container, or has none of those instructions and reads no attribute. The
-check is the same whichever branch the call would take.
+method, which is an attribute it reads. So the answer is yes when the code
+either holds no existing container, or has none of those instructions and
+reads no attribute at all. The check is the same whichever branch the call
+would take.
 
 Two things are outside what the check follows. A value made from the
 address of an object the helper makes, such as the text of an iterator,
-may differ from call to call. And the interpreter's own hooks, such as a
-codec registered under a name that ``str(data, name)`` then runs, are not
-read.
+may differ from call to call. And what the interpreter itself calls while
+any code runs, such as a replaced ``warnings.showwarning`` or a trace
+function, is not read.
 
 The answer is never kept: the values behind a helper's names may be others
 at the next call. What is kept, per code object, is what its instructions
@@ -130,7 +138,6 @@ _BUILTINS = (
     any,
     bin,
     bool,
-    bytes,
     chr,
     complex,
     dict,
@@ -159,7 +166,6 @@ _BUILTINS = (
     set,
     slice,
     sorted,
-    str,
     sum,
     tuple,
     zip,
@@ -167,7 +173,8 @@ _BUILTINS = (
 # The attributes a helper may read: methods and fields of the values and
 # containers above and of exceptions. Not ``format`` and ``format_map``,
 # which read the attributes their text names, of any object they are given;
-# not ``encode`` and ``decode``.
+# not ``encode`` and ``decode``, which run a codec or an error handler
+# registered under a name.
 _ATTRIBUTES = frozenset(
     (
         "real imag numerator denominator conjugate bit_length bit_count as_integer_ratio "
@@ -313,6 +320,9 @@ def _is_data(value: Any, reach: _Reach) -> bool:
     while stack:
         value = stack.pop()
         cls = type(value)
+        if type(cls) is not type:
+            # A metaclass of its own could answer the lookups below.
+            return False
         if cls in _VALUES:
             continue
         if cls in _CONTAINERS:
@@ -337,6 +347,8 @@ def _may_hold(value: Any, reach: _Reach) -> bool:
     """Whether a helper may hold *value* in a default, a cell or a global
     name. A Python function is queued in *reach* to be read like the helper."""
     cls = type(value)
+    if type(cls) is not type:
+        return False
     if cls in _VALUES:
         return True
     if cls is types.FunctionType:
@@ -442,19 +454,32 @@ def _reads_only(fn: types.FunctionType, reach: _Reach) -> bool:
             return False
         scope = helper.__globals__
         builtin_names = helper.__builtins__
+        defaults = helper.__defaults__
         kwdefaults = helper.__kwdefaults__
+        closure = helper.__closure__
         if type(scope) is not dict or type(builtin_names) is not dict:
+            return False
+        if defaults is not None and type(defaults) is not tuple:
             return False
         if kwdefaults is not None and type(kwdefaults) is not dict:
             return False
+        if closure is not None and type(closure) is not tuple:
+            return False
+        # A key that is not a string could answer the lookup of a name.
+        for names_of in (scope, builtin_names):
+            for key in names_of:
+                if type(key) is not str:
+                    return False
         summary = _summary(helper.__code__)
         if summary is None:
             return False
         stores, names = summary
         if stores:
             reach.stores = True
-        held = [*(helper.__defaults__ or ()), *(kwdefaults or {}).values()]
-        for cell in helper.__closure__ or ():
+        held = [*(defaults or ()), *(kwdefaults or {}).values()]
+        for cell in closure or ():
+            if type(cell) is not types.CellType:
+                return False
             try:
                 held.append(cell.cell_contents)
             except ValueError:  # a cell not yet filled

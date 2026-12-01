@@ -7,6 +7,7 @@ NumPy, has the loop written out, from the state before it."""
 from __future__ import annotations
 
 import cmath
+import codecs
 import enum
 import io
 import itertools
@@ -781,6 +782,219 @@ def test_a_function_with_odd_parts_is_not_known():
     assert unfilled() == (False, True, 1)
 
 
+class _HidesItsItems(tuple):  # type: ignore[type-arg]
+    def __iter__(self):
+        return iter(())
+
+
+class _SaysItIsEmpty(tuple):  # type: ignore[type-arg]
+    def __bool__(self):
+        return False
+
+
+@pytest.mark.parametrize("hides", [_HidesItsItems, _SaysItIsEmpty])
+def test_defaults_and_a_closure_that_are_not_plain_tuples_are_not_known(hides):
+    def appends(x=1, acc=[]):  # noqa: B006
+        acc.append(x)
+        return len(acc) / 4
+
+    def reads(x=1, table=()):
+        return x + len(table)
+
+    assert changes_nothing(appends, [], None) is False
+    assert changes_nothing(reads, [], None) is True
+    appends.__defaults__ = hides((1, []))
+    reads.__defaults__ = hides((1, ()))
+    assert changes_nothing(appends, [], None) is False
+    assert changes_nothing(reads, [], None) is False
+
+    cells = hides(_CALLS_COUNTING.__closure__)
+    counting = types.FunctionType(_CALLS_COUNTING.__code__, globals(), "call", None, cells)
+    assert changes_nothing(counting, [0], None) is False
+
+    def loop_test(q0):
+        d0 = get_drive_line(q0)
+        for _ in range(3):
+            drive(d0, square(16, appends()))
+
+    ir = compile_kernel_bytecode(loop_test, unroll_threshold=0)(Q[0])
+    assert _amplitudes(ir) == [0.25, 0.5, 0.75]
+    assert _is_written_out(ir)
+
+
+class _HashesLikeInt(type):
+    def __hash__(cls):
+        return hash(int)
+
+    def __eq__(cls, other):
+        return True
+
+
+class _Pops(metaclass=_HashesLikeInt):
+    def pop(self):
+        COUNT["n"] += 1
+        return COUNT["n"] / 4
+
+
+class _Interrupts(type):
+    def __hash__(cls):
+        raise KeyboardInterrupt
+
+    def __eq__(cls, other):
+        raise KeyboardInterrupt
+
+
+class _Interrupting(metaclass=_Interrupts):
+    pass
+
+
+POPS = _Pops()
+
+
+def _pops_a_default(i, held=POPS):
+    return held.pop()
+
+
+# By name: collecting the tests must not hash or compare these.
+_OWN_METACLASS = {
+    "says it is int": POPS,
+    "interrupts": _Interrupting(),
+    "class that says it is int": _Pops,
+    "class that interrupts": _Interrupting,
+}
+
+
+@pytest.mark.parametrize("name", list(_OWN_METACLASS))
+def test_an_object_whose_class_has_a_metaclass_of_its_own_is_not_known(name):
+    odd = _OWN_METACLASS[name]
+    assert changes_nothing(_arithmetic, [odd], None) is False
+    assert changes_nothing(_arithmetic, [1], {"k": odd}) is False
+    for held in (odd, (odd,), [odd], {"k": odd}):
+        assert changes_nothing(_arithmetic, [held], None) is False
+        assert changes_nothing(_with_global(held), [1], None) is False
+        assert changes_nothing(_with_default(held), [1], None) is False
+        assert changes_nothing(_with_kwdefault(held), [1], None) is False
+        assert changes_nothing(_with_cell(held), [1], None) is False
+
+
+def test_a_method_of_an_object_whose_class_says_it_is_int_has_the_loop_written_out(monkeypatch):
+    monkeypatch.setitem(COUNT, "n", 0)
+    assert changes_nothing(_pops_a_default, [0], None) is False
+    ir = _loop_calling(_pops_a_default)
+    assert _amplitudes(ir) == [0.25, 0.5, 0.75]
+    assert _is_written_out(ir)
+
+
+class _NamedLikeLevel:
+    """A key that a lookup of the name LEVEL meets first."""
+
+    def __hash__(self):
+        return hash("LEVEL")
+
+    def __eq__(self, other):
+        COUNT["n"] += 1
+        return False
+
+
+def test_a_module_dict_with_a_key_that_is_not_a_string_is_not_known(monkeypatch):
+    monkeypatch.setitem(COUNT, "n", 0)
+    scope = {_NamedLikeLevel(): 0, "LEVEL": 1}
+    reads = types.FunctionType(_reads_a_name.__code__, scope)
+    asked = COUNT["n"]
+    assert changes_nothing(reads, [1], None) is False
+    assert COUNT["n"] == asked
+    assert changes_nothing(types.FunctionType(_reads_a_name.__code__, {"LEVEL": 1}), [1], None)
+
+
+# A codec or an error handler registered under a name is code of its own.
+
+
+def _decodes_by_name(i):
+    return len(str(b"ab", "helpercodec")) / 8 + i
+
+
+def _encodes_by_name(i):
+    return len(bytes("ab", "helpercodec")) / 8 + i
+
+
+def _decodes_with_a_handler(i):
+    return len(str(b"\xff", "ascii", "helpererrors")) / 8 + i
+
+
+def _encodes_with_a_handler(i):
+    return len(bytes("\xff", "ascii", "helpererrors")) / 8 + i
+
+
+def _decodes_with_keywords(i):
+    return len(str(b"ab", encoding="helpercodec", errors="helpererrors")) / 8 + i
+
+
+def _decodes_through_a_method(i):
+    return len(b"ab".decode("helpercodec")) / 8 + i
+
+
+def _encodes_through_a_method(i):
+    return len("ab".encode("helpercodec")) / 8 + i
+
+
+def _makes_text(i):
+    return len(str(i)) / 8
+
+
+def _makes_bytes(i):
+    return len(bytes(i + 1)) / 8
+
+
+def _asks_whether_text(i):
+    return isinstance(i, str) + 0.25
+
+
+def _decodes_through_map(i):
+    return len(next(map(str, [b"ab"], ["helpercodec"]))) / 8 + i
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        _decodes_by_name,
+        _encodes_by_name,
+        _decodes_with_a_handler,
+        _encodes_with_a_handler,
+        _decodes_with_keywords,
+        _decodes_through_a_method,
+        _encodes_through_a_method,
+        _makes_text,
+        _makes_bytes,
+        _asks_whether_text,
+        _decodes_through_map,
+    ],
+)
+def test_a_helper_that_calls_str_or_bytes_or_names_a_codec_is_not_known(helper):
+    assert changes_nothing(helper, [0], None) is False
+
+
+def test_a_helper_that_runs_a_registered_codec_has_the_loop_written_out(monkeypatch):
+    monkeypatch.setitem(COUNT, "n", 0)
+
+    def decode(data, errors="strict"):
+        COUNT["n"] += 1
+        return "a" * COUNT["n"], len(data)
+
+    def encode(text, errors="strict"):
+        return b"", len(text)
+
+    def search(name):
+        return codecs.CodecInfo(encode, decode, name=name) if name == "helpercodec" else None
+
+    codecs.register(search)
+    try:
+        ir = _loop_calling(_decodes_by_name)
+    finally:
+        codecs.unregister(search)
+    assert _amplitudes(ir) == [0.125, 0.25, 0.375]
+    assert _is_written_out(ir)
+
+
 # What is kept between checks, and what is not.
 
 
@@ -1120,5 +1334,8 @@ def test_what_a_helper_may_call_is_a_fixed_list():
     assert all(value in calls for value in (len, sorted, int, ValueError, math.cos, cmath.exp))
     for value in (getattr, setattr, exec, eval, open, print, id, hash, type, vars, globals, input):
         assert value not in calls
+    # They run a codec or an error handler registered under a name.
+    assert str not in calls
+    assert bytes not in calls
     assert not any(getattr(value, "__module__", "").startswith("numpy") for value in calls)
     assert len([value for value in calls if type(value) is type and value.__flags__ & 1 << 9]) == 0

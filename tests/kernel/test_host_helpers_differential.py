@@ -410,6 +410,11 @@ _OUTSIDE = {
     "an attribute it reads": "return BOX.n",
     "print to nowhere": "print(n, file=io.StringIO())\nreturn n",
     "format": "return len('{}'.format(n))",
+    "str": "return len(str(n))",
+    "isinstance of str": "return int(isinstance(G_STR, str))",
+    "bytes": "return len(bytes(n))",
+    "str with a codec": "return len(str(b'ab', 'ascii'))",
+    "bytes with an error handler": "return len(bytes('ab', 'ascii', 'strict'))",
     "encode": "return len('a'.encode())",
     "an attribute that is not listed": "return len(G_DICT.keys().mapping)",
 }
@@ -650,6 +655,22 @@ _CHANGING_SOURCES = {
     ),
     "its own defaults": ("def helper(n, k=0):\n    helper.__defaults__ = (k + 1,)\n    return k\n"),
     "a lambda that changes state": "helper = lambda n: tally()\n",
+    "defaults in a tuple that hides them": (
+        "class Hides(tuple):\n    def __iter__(self):\n        return iter(())\n\n"
+        "def helper(n, acc=[]):\n    acc.append(n)\n    return len(acc)\n\n"
+        "helper.__defaults__ = Hides((helper.__defaults__[0],))\n"
+    ),
+    "defaults in a tuple that says it is empty": (
+        "class Hides(tuple):\n    def __bool__(self):\n        return False\n\n"
+        "def helper(n, acc=[]):\n    acc.append(n)\n    return len(acc)\n\n"
+        "helper.__defaults__ = Hides((helper.__defaults__[0],))\n"
+    ),
+    "an object whose class says it is int": (
+        "class Meta(type):\n    def __hash__(cls):\n        return hash(int)\n"
+        "    def __eq__(cls, other):\n        return True\n\n"
+        "class Pops(metaclass=Meta):\n    def pop(self):\n        return tally()\n\n"
+        "def helper(n, held=Pops()):\n    return held.pop()\n"
+    ),
     "a lambda with a default list": "helper = lambda n, acc=[]: acc.append(n) or len(acc)\n",
 }
 # These return another value in another process, or at another time.
@@ -1029,7 +1050,7 @@ _RETURNS_A_LIST = "def helper(n):\n    return G_LIST\n"
 _APPENDS = "xs = helper(2)\nxs.append(1)\nvalue = len(xs) % 7"
 # A helper that keeps the loop may hand the body a container that existed
 # before the call. What the body then does with it is the body's: (helper,
-# body), where the body leaves the number to play in ``value``.
+# body), where the body leaves the number to drive with in ``value``.
 _BODIES = {
     "appends to a global list": (_RETURNS_A_LIST, _APPENDS),
     "augments a global list": (_RETURNS_A_LIST, "xs = helper(2)\nxs += [1]\nvalue = len(xs) % 7"),
@@ -1089,11 +1110,11 @@ def kernel(q0):
 
 
 def plain():
-    played = []
+    driven = []
     for _ in range(4):
         BODY
-        played.append(8 + 4 * value)
-    return played
+        driven.append(8 + 4 * value)
+    return driven
 """
 
 
@@ -1107,7 +1128,7 @@ _RANDOM = _random_cases(600)
 
 
 def test_the_families_have_the_sizes_this_file_says():
-    assert len(_BASE) == 291
+    assert len(_BASE) == 299
     assert len(_WRAPPED) == 14 * (len(_BASE) - len(_OTHER_CALLS))
     assert len({case.name for case in _BASE + _WRAPPED + _RANDOM}) == len(
         _BASE + _WRAPPED + _RANDOM
@@ -1133,7 +1154,7 @@ def test_a_helper_reached_through_another_gives_the_same_program(case):
 
 
 @pytest.mark.parametrize("name", list(_BODIES))
-def test_a_body_that_changes_what_a_helper_returned_plays_what_python_gives(name):
+def test_a_body_that_changes_what_a_helper_returned_gives_what_python_gives(name):
     helper, body = _BODIES[name]
     source = helper + _BODY_KERNEL.replace("BODY", body.replace("\n", "\n        "))
     programs = []
@@ -1143,11 +1164,11 @@ def test_a_body_that_changes_what_a_helper_returned_plays_what_python_gives(name
         programs.append(kernel.lower(Q[0]))
     kept, written = programs
     assert _events(kept) == _events(written)
-    played = _namespace(Case(name, source, True))["plain"]()
-    assert sorted(e.duration_cycles for e in kept.schedule if e.kind == "drive") == sorted(played)
+    driven = _namespace(Case(name, source, True))["plain"]()
+    assert sorted(e.duration_cycles for e in kept.schedule if e.kind == "drive") == sorted(driven)
     assert not _is_rolled(written)
-    # A loop that is kept plays the same in every iteration.
-    assert not _is_rolled(kept) or len(set(played)) == 1
+    # A loop that is kept drives the same in every iteration.
+    assert not _is_rolled(kept) or len(set(driven)) == 1
     assert _is_rolled(kept) or name != "reads a global list"
 
 

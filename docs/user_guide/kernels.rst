@@ -264,20 +264,23 @@ Such a helper holds, through its arguments, defaults, closure and global
 names, only numbers, strings, bytes, ``None``, ranges, and tuples,
 frozensets, lists, dicts and sets of them. It calls only builtins that
 compute (``len``, ``range``, ``sum``, ``sorted``, ``max``, ``int`` and the
-like), the functions of ``math`` and ``cmath``, and other such helpers. And
-it either holds no list, dict or set that existed before the call, or has no
-item assignment, augmented assignment or method call, so that it can only
-change objects it made itself.
+like; not ``str`` or ``bytes``), the functions of ``math`` and ``cmath``,
+and other such helpers. And it either holds no list, dict or set that
+existed before the call, or has no item assignment, no ``del`` of an item,
+no augmented assignment and reads no attribute of anything, which rules out
+every method call: so it can only change objects it made itself.
 
 Every other helper unrolls the loop: one that touches NumPy in any way
 (calls a NumPy function, or holds, is given or makes a NumPy scalar or
 array); one that reads an object of any other class, calls its methods or
 uses another module; and one with an assignment to a global or a closure
-name, an import, ``try``, ``with``, a nested function, a lambda or a
-generator expression. This is on the safe side: a helper that reads
-``LEVELS`` and also adds up with ``+=`` unrolls the loop though it changes
-nothing. To keep a long loop rolled around such a helper, call it before
-the loop and use its value in the body.
+name, an import, a ``while`` loop, a ``try`` with a handler or with a
+``finally`` that does work, ``with``, a ``match`` with a sequence, mapping
+or class pattern, a nested function, a lambda or a generator expression.
+This is on the safe side: a helper that reads ``LEVELS`` and also adds up
+with ``+=``, or calls ``LEVELS.get(name)``, unrolls the loop though it
+changes nothing. To keep a long loop rolled around such a helper, call it
+before the loop and use its value in the body.
 
 **The unroll threshold** is ``pulse.compile(k, unroll_threshold=n)``, else
 ``@pulse.kernel(unroll_threshold=n)``, else 8. It is a non-negative ``int``;
