@@ -856,6 +856,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop of calls on two controllers stays one loop when each controller
+  repeats with a period of its own.** With `Link(per_controller=True)`, each
+  controller's calls keep their own order on its instance of the link, but
+  the check that a rolled loop repeats as one pattern read the link as one
+  line for all of them. A loop whose controllers repeat with different
+  periods (a call per controller in a round, the lines of each controller
+  synced apart) was therefore written out, one iteration per scheduling
+  round: 1,000 rounds held 2,000 drives and 2,000 submissions in the
+  module, against 2 and 2 with one `sync` of all lines, and the number of
+  scheduling rounds grew with the rounds. The submissions of each
+  controller's instance are now a line of their own in that check, so the
+  loop is kept. Every pulse and every call keeps its time; a call's
+  `iteration`, in the classical report and in the exports, numbers its
+  round as in any kept loop, where the copies written out had none. In the
+  controller exports of such a loop the events carry their `iteration` as
+  the calls do, and a phase or frequency shift made by an answer is listed
+  in `frame_updates` at the start of the pulse it applies to, as in any
+  kept loop; the copies written out listed it where the line stood before
+  it waited for the answer.
 - **A `return` after a measurement-conditioned `if`/`else` traces.** Python
   compiles a short `return` that follows an `if`/`else` into each arm, so
   `if m: ... else: ...` followed by `return m` was refused with `a
