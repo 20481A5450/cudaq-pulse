@@ -1944,18 +1944,19 @@ private:
       return static_cast<unsigned>(hash);
     }
     static unsigned getHashValue(const ShapeKey &key) { return key.hash; }
-    static bool isEqual(const ShapeKey &a, const ShapeKey &b) {
-      if (a.op == b.op)
-        return true;
-      if (a.hash != b.hash)
+    /// Two comparisons in every probe of the table; the ops are compared
+    /// (`alike`, out of line) only for two keys of one hash.
+    LLVM_ATTRIBUTE_ALWAYS_INLINE static bool isEqual(const ShapeKey &a,
+                                                     const ShapeKey &b) {
+      return a.op == b.op || (a.hash == b.hash && alike(a.op, b.op));
+    }
+    /// Two different keys of one hash, either of which may be the empty or
+    /// the tombstone key.
+    LLVM_ATTRIBUTE_NOINLINE static bool alike(mlir::Operation *x,
+                                              mlir::Operation *y) {
+      if (x == Pointers::getEmptyKey() || x == Pointers::getTombstoneKey() ||
+          y == Pointers::getEmptyKey() || y == Pointers::getTombstoneKey())
         return false;
-      if (a.op == Pointers::getEmptyKey() ||
-          a.op == Pointers::getTombstoneKey() ||
-          b.op == Pointers::getEmptyKey() ||
-          b.op == Pointers::getTombstoneKey())
-        return false;
-      mlir::Operation *x = a.op;
-      mlir::Operation *y = b.op;
       return x->getName() == y->getName() &&
              x->getRawDictionaryAttrs() == y->getRawDictionaryAttrs() &&
              x->getOperands() == y->getOperands() &&
