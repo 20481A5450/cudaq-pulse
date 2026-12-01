@@ -1802,6 +1802,55 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same rules as Python's on either side of a time, and a NumPy array times
   a unit is a `TypeError` that says to multiply its elements, rather than
   an array that lost its unit.
+- **`calibration.sparse_phase` no longer fails on counts whose phase error
+  is zero.** It raised `ValueError: math domain error` for counts such as
+  20, 50 and 50 ones of 50 shots (7 of the 132,651 count triples of 50
+  shots): the variance of its phase was written as a difference that
+  rounded below zero. It is now a sum of squares, and other counts give the
+  same error to within rounding.
+- **Three more calibration estimators at the edges of their domains.**
+  `calibration.decay_time` formed an estimate of some 10^15 spacings from
+  counts on the edge of no decay, such as 0, 1 and 3 ones of 5 shots, where
+  the ratio it tests rounded to just below 3; it now reports that no
+  estimate was formed. `calibration.binary_search_wait` divided by zero for
+  a posterior width whose square rounds to zero, and lost digits to a
+  difference of nearly equal numbers before that; it now computes the wait
+  without the difference, and a narrow posterior's wait tends to the
+  coherence time. Its values for wide posteriors are the same to within
+  rounding; for narrow ones they are the digits the old ones had lost: at
+  the default coherence time, about 1e-11 of the wait at a width of 20 Hz
+  and 1e-8 at 1 Hz. Other inputs of `decay_time` give the same results.
+- **`calibration.adaptive_t1_update` far from the rate and at its edges.**
+  For a 0 after no wait through a readout with no assignment error (which
+  50 calibration shots can measure) it divided by zero at most rates and
+  returned a changed posterior at the others, and where the wait is far
+  shorter or longer than the rate it lost its digits to differences, down
+  to a shape of 1e12 or a division by zero. It is now computed from sums of
+  terms that are not negative. A 1 through a readout whose `error_0to1` is
+  0 gives `(shape, rate + wait)` for every wait, and a 0 through one whose
+  `error_1to0` is 0 tends to `(shape + 1, rate)` as the wait tends to 0. A
+  shot that says nothing or has no meaning returns the prior, which a
+  caller cannot tell from an update that changes nothing: no wait, an
+  infinite, negative or NaN wait (a negative or NaN wait gave numbers
+  before), a rate or shape that is not positive, and an outcome the readout
+  never reports. Shots between these give the same results to within
+  rounding.
+- **Examples 19, 20 and 21 on a controller of coarser timesteps.** On a
+  controller that starts and times operations every 4 cycles
+  (`Controller(cycles_per_timestep=4)`), the binary search of
+  `examples/21_calibration_protocol.py` did not compile (its first wait was
+  275 cycles), and the waits that the estimators of
+  `examples/19_classical_calls.py`, `examples/20_adaptive_calibration.py`
+  and example 21 choose were any whole number of cycles, which such a
+  controller must fail the run on. The kernels now read their line's
+  timestep, `pulse.round_duration(line, 1)`, round each answer's wait to the
+  nearest whole timestep where they wait, `(w + step // 2) // step * step`,
+  and give the estimator the wait that was played; example 21's binary
+  search rounds in its estimator, which returns the phase for the wait. On
+  a line that takes every cycle a wait is the answer's whole cycles (whole
+  ns in examples 19 and 20), where it was the nearest cycle. The Uhrig
+  sequence of `examples/13_dynamical_decoupling.py` places its pulses with
+  `pulse.round_duration`, which changes nothing on such a line.
 
 ## [0.1.0] - 2026-11-13
 

@@ -620,26 +620,89 @@ def adaptive_t1_update(
     gamma distribution (moment matching), as in Berritta et al.; with
     r = theta / (theta + wait), E[Gamma^n exp(-Gamma wait)] is
     k (k + 1) ... (k + n - 1) r^k / (theta + wait)^n.
+
+    Two outcomes have a posterior that is a gamma distribution, returned as
+    it is. A 1 through a readout whose *error_0to1* is 0 has the likelihood
+    exp(-Gamma wait): (shape, rate + wait), for every wait. A 0 through a
+    readout whose *error_1to0* is 0 has 1 - exp(-Gamma wait), which a wait
+    much shorter than the rate makes Gamma wait: the result tends to
+    (shape + 1, rate) as the wait tends to 0, and is that when wait / rate
+    rounds to 0.
+
+    The prior is returned unchanged, with no sign of it, where the shot says
+    nothing or has no meaning: a wait of 0 (also of a 0 that such a readout
+    cannot give then), an infinite, negative or NaN wait, a wait too long to
+    compare with the rate, a rate or shape that is not positive, and an
+    outcome the readout never reports. A caller cannot tell these from an
+    update that changes nothing. The variance is kept at 1e-12 of the mean
+    squared or more, so the shape returned is at most 1e12; the difference
+    it is computed from keeps about 16 digits less those of the shape.
+
+    Limits: the result is not reliable where wait / rate, or a product of
+    it with the shape or with an error probability, is in the denormal
+    range (below about 1e-307), as for a wait of 1e-310 of the rate or a 1
+    read with *error_1to0* = 1 and an *error_0to1* of 1e-310 after a very
+    short wait; it can then be far from the posterior, up to the shape of
+    1e12. An infinite or NaN shape or rate is outside the function's
+    domain: an infinite shape gives (nan, nan) for most shots.
     """
     wait = as_nanoseconds(wait)
-    contrast = 1.0 - error_1to0 - error_0to1
-    inverse = 1.0 / (rate + wait)
-    decay = math.exp(shape * math.log(rate * inverse))
-    first = shape * inverse * decay
-    second = (shape + 1.0) * inverse * first
-    mean_prior = shape / rate
-    square_prior = mean_prior * (shape + 1.0) / rate
+    if not (wait > 0.0 and math.isfinite(wait) and rate > 0.0 and shape > 0.0):
+        return shape, rate
+    # The likelihood is here * (1 - exp(-Gamma wait)) + gone * exp(-Gamma wait):
+    # how likely the outcome is of a qudit that has decayed, and of one that
+    # has not.
     if excited:
-        base = error_0to1
-        weight = contrast
+        here = error_0to1
+        gone = 1.0 - error_1to0
     else:
-        base = 1.0 - error_0to1
-        weight = -contrast
-    norm = base + weight * decay
-    mean = (base * mean_prior + weight * first) / norm
-    variance = (base * square_prior + weight * second) / norm - mean * mean
-    variance = max(variance, mean * mean * 1e-12)
-    return mean * mean / variance, mean / variance
+        here = 1.0 - error_0to1
+        gone = error_1to0
+    if not here > 0.0:
+        if gone > 0.0:
+            return shape, rate + wait
+        return shape, rate
+    ratio = wait / rate
+    if not math.isfinite(ratio):
+        return shape, rate
+    # log(1 + ratio) and 1 - exp(exponent) without the digits that 1 + ratio
+    # and 1 - decay lose when the wait is short: each is the rounded value
+    # times the ratio of what it should have been computed from to what it
+    # was.
+    grown = 1.0 + ratio
+    if grown == 1.0:
+        exponent = -shape * ratio
+    else:
+        exponent = -shape * math.log(grown) * ratio / (grown - 1.0)
+    decay = math.exp(exponent)
+    if decay == 1.0:
+        lost = -exponent
+    elif decay > 0.5:
+        lost = (1.0 - decay) * exponent / math.log(decay)
+    else:
+        lost = 1.0 - decay
+    norm = here * lost + gone * decay
+    if not norm > 0.0:
+        if gone == 0.0:
+            return shape + 1.0, rate
+        return shape, rate
+    # With r = rate / (rate + wait) and s = 1 - r, the posterior's mean is
+    # shape / rate * first / norm and its mean square shape (shape + 1) /
+    # rate^2 * second / norm: sums of terms that are not negative.
+    r = 1.0 / grown
+    s = ratio * r
+    first = here * (s + r * lost) + gone * decay * r
+    second = here * (s * (r + r + s) + r * r * lost) + gone * decay * r * r
+    if not first > 0.0:
+        return shape, rate
+    # The mean is shape * scale / rate, and the variance over the mean
+    # squared is one over the new shape.
+    scale = first / norm
+    inverse = 1.0 / (shape * scale)
+    spread = (shape + 1.0) * (second / first) * inverse - 1.0
+    spread = max(spread, 1e-12)
+    new_shape = 1.0 / spread
+    return new_shape, new_shape * rate * inverse
 
 
 def adaptive_t1_wait(shape: float, rate: float, scale: float = 0.51) -> float:
@@ -687,8 +750,10 @@ def binary_search_wait(sigma_hz: float, coherence_ns: float | Time = 10_000.0) -
     variance = sigma_hz * sigma_hz
     inverse_t = 1e9 / coherence_ns
     root = math.sqrt(16.0 * math.pi * math.pi * variance + inverse_t * inverse_t)
-    wait_s = (root - inverse_t) / (8.0 * math.pi * math.pi * variance)
-    return wait_s * 1e9
+    # (root - 1/T) / (8 pi^2 s^2) is 2 / (root + 1/T), which neither
+    # subtracts two nearly equal numbers nor divides by s^2: a narrow
+    # posterior's wait tends to T.
+    return 2e9 / (root + inverse_t)
 
 
 def binary_search_phase(mean_hz: float, wait_ns: float | Time) -> float:
@@ -712,8 +777,8 @@ def decay_time(
     With c = (p3 - p0) / (p1 - p0) = x^2 + x + 1 and x = exp(-spacing / T),
     x = sqrt(c - 3/4) - 1/2. Returns T, its standard deviation from the
     binomial noise of *shots_count* shots per point (error propagation), and
-    whether an estimate was formed (1 < c < 3). T is in the unit of
-    *spacing*: ns when it is a time.
+    whether an estimate was formed (1 < c < 3, and not within rounding of
+    3). T is in the unit of *spacing*: ns when it is a time.
     """
     spacing = as_nanoseconds(spacing)
     d1 = p1 - p0
@@ -721,7 +786,9 @@ def decay_time(
     if d1 == 0.0:
         return 0.0, 0.0, False
     c = d3 / d1
-    if not (1.0 < c < 3.0):
+    # c is a ratio of rounded differences: points that put it on 3 (no
+    # decay) can round to just below it, which is no estimate either.
+    if not (1.0 < c < 3.0 - 1e-9):
         return 0.0, 0.0, False
     root = math.sqrt(c - 0.75)
     x = root - 0.5
@@ -755,10 +822,12 @@ def sparse_phase(
     r2 = x * x + y * y
     if r2 == 0.0:
         return theta, math.pi
+    # d(theta) = ((x + y) d(p-) + (y - x) d(p+) - 2 y d(p0)) / r2, so the
+    # variance is a sum of squares: no rounding makes it negative.
+    from_minus = x + y
+    from_plus = y - x
     variance = (
-        x * x * (v_minus + v_plus)
-        + y * y * (4.0 * v_zero + v_minus + v_plus)
-        - 2.0 * x * y * (v_plus - v_minus)
+        from_minus * from_minus * v_minus + from_plus * from_plus * v_plus + 4.0 * y * y * v_zero
     ) / (r2 * r2)
     return theta, math.sqrt(variance)
 
