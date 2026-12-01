@@ -3136,14 +3136,19 @@ class PulseIREmitter:
             outcome = _REGION_DONE
         if returns:
             if outcome is not None:
-                raise CompilationError(
-                    "a measurement-conditioned branch cannot return a value",
-                    code="runtime_value",
-                )
-        elif outcome is not _REGION_DONE:
-            from ._conditions import rejoin_error
+                # One arm returned a value where the arms do not meet at one
+                # return statement: _return_join says why.
+                from ._return_join import returns_apart
 
-            raise rejoin_error(view, branch)
+                raise returns_apart(view, branch)
+        elif outcome is not _REGION_DONE:
+            # An arm that returns where the arms meet at the return statement
+            # they all end with (a join that is no plain int: _return_join)
+            # ended at its own copy of the statement, which only reads.
+            if join.__class__ is int:
+                from ._conditions import rejoin_error
+
+                raise rejoin_error(view, branch)
         copies: list[tuple[Any, Any]] = []
         slots: list[tuple[list[Any], int, IRValue]] | None
         if lazy:
