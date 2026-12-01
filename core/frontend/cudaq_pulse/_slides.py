@@ -288,6 +288,7 @@ def rolled(
     ranges: Mapping[int, int | None],
     loops: Sequence[Loop],
     together: Callable[[list[Pulse]], int] | None = None,
+    ends: bool = False,
 ) -> tuple[dict[int, Sequence[Pulse]], list[int | None], list[int | None], dict[int, Steps]]:
     """What ``most_at_once`` takes (pulses, after, ranges, counted), for the
     segments a walk listed (*pulses*, *after* and *ranges* by segment)
@@ -296,10 +297,7 @@ def rolled(
     The trips of a loop not walked are counted as a block per timeline of
     the loop: it plays, from a period after the last trip walked to the
     end of the last trip, the most that trips in a row play at once on
-    that timeline, and where only its first trips play, or only its last,
-    what those play as scheduled (``_block``): the last trip's pulses that
-    are listed play with the block's last pulses, not with all a trip has
-    (a trip's last pulses are in one segment with the next
+    that timeline (a trip's last pulses are in one segment with the next
     trip's first; those of the first trip not walked that sit in a listed
     segment are counted there); it follows the last segment the last trip
     walked opened on
@@ -310,7 +308,14 @@ def rolled(
     come in the order of their segments on each timeline, a later
     segment's after an earlier one's; ``OrderError`` for a loop where they
     do not (line delays can move one before another), which is counted
-    trip by trip."""
+    trip by trip.
+
+    With *ends*, a block plays what its trips play as scheduled where only
+    its first trips play, and where only its last do (``_block``): the last
+    trip's pulses that are listed then play with the block's last pulses,
+    not with all a trip has. That takes counting those trips and never
+    counts more than without *ends*, so ``over_rolled`` asks for it only
+    when the count without is past the limit."""
     # A block by (loop, the segments the last walked trip opened on one
     # timeline): the segment it follows, its range, its pulses of one trip.
     blocks: dict[tuple[int, int], tuple[int, int | None, list[Pulse]]] = {}
@@ -415,13 +420,28 @@ def rolled(
             highest = max(count for _, count in own(pair, together))
             # The trips the block holds: from the second not walked for a
             # pulse listed above, from the first for any other.
-            held = [
-                (pulse, 2 if segment + loop.step < loop.first else 1)
+            if ends:
+                held = [
+                    (pulse, 2 if segment + loop.step < loop.first else 1)
+                    for pulse, segment in both[: len(played)]
+                ]
+                held = [(pulse, first) for pulse, first in held if first <= loop.trips]
+                if held:
+                    counted[at] = _block(held, loop.trips, loop.period, rows, highest, together)
+                continue
+            spans = [
+                (
+                    pulse[0] + loop.period * (2 if segment + loop.step < loop.first else 1),
+                    pulse[1] + loop.period * loop.trips,
+                )
                 for pulse, segment in both[: len(played)]
             ]
-            held = [(pulse, first) for pulse, first in held if first <= loop.trips]
-            if held:
-                counted[at] = _block(held, loop.trips, loop.period, rows, highest, together)
+            spans = [span for span in spans if span[0] < span[1]]
+            if spans:
+                counted[at] = [
+                    (min(span[0] for span in spans), highest),
+                    (max(span[1] for span in spans), 0),
+                ]
     return out_pulses, out_after, out_ranges, counted
 
 
@@ -655,6 +675,13 @@ def over_rolled(
         made = rolled(pulses, after, ranges, loops, together)
     except OrderError:
         return False, None
+    found = first_over(most_at_once(made[0], made[1], made[2], together, counted=made[3]), limit)
+    if found is None:
+        return True, None
+    # Past the limit with each block at its most from end to end: counted
+    # again with the blocks' ends as their trips play them, which is never
+    # more and never fewer than the trips one by one.
+    made = rolled(pulses, after, ranges, loops, together, ends=True)
     found = first_over(most_at_once(made[0], made[1], made[2], together, counted=made[3]), limit)
     if found is None:
         return True, None

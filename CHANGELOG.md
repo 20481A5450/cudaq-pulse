@@ -868,11 +868,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `ControllerLimitError: ... 3 drives can play at once` under `alap_rcp`
   (and, with five drives in a row on one of the lines, under `rcp` too),
   although only two lines play in it and the same program compiled with
-  `unroll_threshold=10**6`. Where only the first of those trips play, and
-  where only the last do, they are now counted as they are scheduled; in
-  between, as before. The same count serves `max_concurrent_readouts` and a
-  shared line's `max_concurrent_tones`. A count past a limit that some run
-  reaches is reported as before.
+  `unroll_threshold=10**6`. A count past the limit is now taken again with
+  those trips counted as they are scheduled where only the first of them
+  play, and where only the last do; a count within the limit stands as it
+  is. The same count serves `max_concurrent_readouts` and a shared line's
+  `max_concurrent_tones`. A count past a limit that some run reaches is
+  reported as before. Under `asap` and `alap` a program the check refuses
+  is placed again as `rcp` and `alap_rcp` place it, so such a loop, refused
+  wrongly, compiled with that placement instead of its own: these programs
+  now keep their `asap` or `alap` schedule, which is the written-out
+  program's (100 trips of two lines synced after each wait, under `alap`
+  with `max_concurrent_drives=2`: 9.9585 us before, 9.1665 us now and
+  written out).
 - **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
   before it by its first use.** A classical call made before a loop, with
   its answer used in the loop as an amplitude, a phase or a condition, had
