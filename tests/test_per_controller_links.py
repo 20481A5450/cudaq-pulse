@@ -352,3 +352,66 @@ def test_a_program_of_calls_only_is_exported_by_the_controller_making_them():
     assert [c["function"] for c in program["calls"]] == ["gain"]
     assert [e["kind"] for e in program["events"]] == ["submit", "answer"]
     assert lowered.export_to_controller(controller=1)["calls"] == []
+
+
+# ── Loops ─────────────────────────────────────────────────────────────────────
+
+
+def _paired_rounds(unroll_threshold: int = 0):
+    """Rounds of a readout, a call and a drive on each controller, the second
+    controller's drive the longer, the lines of each controller synced
+    apart."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def rounds(a, b, n: int):
+        ra = get_readout_line(a)
+        da = get_drive_line(a)
+        rb = get_readout_line(b)
+        db = get_drive_line(b)
+        for _ in range(n):
+            ma = readout(ra, square(40, 0.1))
+            mb = readout(rb, square(40, 0.1))
+            drive(da, square(8, decode.submit([ma]).result()))
+            drive(db, square(24, decode.submit([mb]).result()))
+            sync(ra, da)
+            sync(rb, db)
+
+    return rounds
+
+
+def _timed_ops(lowered):
+    import re
+
+    return len(re.findall(r"= (?:pulse\.(?:drive|readout)|classical\.submit) ", lowered.mlir()))
+
+
+def _submissions(lowered):
+    return [(c.controller, c.submit_cycles, c.due_cycles) for c in lowered.classical_report()]
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+def test_a_loop_whose_controllers_repeat_with_periods_of_their_own_stays_rolled(schedule):
+    # Each controller's instance of the link keeps its own order, so the two
+    # controllers' rounds are as two lines: each repeats with its own period.
+    qpu = _device(True)
+
+    def lowered(kernel, n):
+        return pulse.compile(kernel, quantum_system=qpu, schedule=schedule).lower(
+            qpu.qudits[0], qpu.qudits[2], n
+        )
+
+    kept = lowered(_paired_rounds(), 40)
+    assert "scf.for" in kept.mlir()
+    # The round, and backward the last round apart.
+    assert _timed_ops(kept) == (6 if schedule in ("asap", "rcp") else 12)
+    written_out = lowered(_paired_rounds(10**6), 40)
+    assert "scf.for" not in written_out.mlir() and _timed_ops(written_out) == 240
+    assert kept.schedule == written_out.schedule
+    assert _submissions(kept) == _submissions(written_out)
+    periods = {
+        (call.controller, later.submit_cycles - call.submit_cycles)
+        for call, later in zip(kept.classical_report(), kept.classical_report()[2:], strict=False)
+    }
+    assert len(periods) == 2 and {controller for controller, _ in periods} == {0, 1}
+    # The module does not grow with the rounds.
+    assert _timed_ops(lowered(_paired_rounds(), 4000)) == _timed_ops(lowered(_paired_rounds(), 400))

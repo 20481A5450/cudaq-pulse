@@ -6148,6 +6148,12 @@ static void unrollFully(mlir::scf::ForOp loop) {
 /// A loop in which two ops on one physical line move by different periods
 /// per iteration. Each op's timing is affine, but the line's timeline is not
 /// one pattern repeated, which happens when the first iteration differs.
+///
+/// A link is one line for the submissions that share its order. On a link
+/// with an instance per controller each controller's submissions keep an
+/// order of their own (ownOrder) and slots of their own, so each instance
+/// is a line: two of them repeat apart, each with the lines it reads and
+/// decides, as two lines do.
 static std::optional<NotAffine> periodMismatch(mlir::Region &region,
                                                mlir::Operation *root) {
   std::optional<NotAffine> problem;
@@ -6160,9 +6166,16 @@ static std::optional<NotAffine> periodMismatch(mlir::Region &region,
       return mlir::WalkResult::advance();
     size_t level = pulse::enclosingLoops(loop, root).size();
     llvm::DenseMap<mlir::Operation *, int64_t> periodOf;
-    auto check = [&](mlir::Value line, int64_t period) {
+    // Whether the submissions of some link move by several periods: then
+    // they are looked at again, instance by instance.
+    bool linkPeriods = false;
+    auto check = [&](mlir::Operation *timed, mlir::Value line, int64_t period) {
       auto [it, inserted] = periodOf.try_emplace(trace(line), period);
-      if (!inserted && it->second != period)
+      if (inserted || it->second == period)
+        return;
+      if (mlir::isa<classical::SubmitOp>(timed))
+        linkPeriods = true;
+      else
         problem = NotAffine{loop, 1};
     };
     forEachScheduled(loop.getRegion(), [&](mlir::Operation *timed) {
@@ -6172,10 +6185,27 @@ static std::optional<NotAffine> periodMismatch(mlir::Region &region,
       if (mlir::isa<classical::WaitOp>(timed))
         return;
       if (!mlir::isa<pulse::ScheduleBlockOp>(timed))
-        return check(timed->getOperand(0), periods[level]);
+        return check(timed, timed->getOperand(0), periods[level]);
       for (mlir::Value input : timed->getOperands())
         if (isLineType(input.getType()))
-          check(input, periods[level]);
+          check(timed, input, periods[level]);
+    });
+    if (problem || !linkPeriods)
+      return mlir::WalkResult::advance();
+    // By link and the controller whose instance a submission is on (-1: the
+    // link's one order).
+    llvm::DenseMap<std::pair<mlir::Operation *, int64_t>, int64_t> ofInstance;
+    forEachScheduled(loop.getRegion(), [&](mlir::Operation *timed) {
+      llvm::ArrayRef<int64_t> periods = pulse::periodCycles(timed);
+      if (problem || periods.size() <= level ||
+          !mlir::isa<classical::SubmitOp>(timed))
+        return;
+      int64_t instance =
+          classical::intAttr(timed, classical::kInstanceAttr, -1);
+      auto [it, inserted] = ofInstance.try_emplace(
+          {trace(timed->getOperand(0)), instance}, periods[level]);
+      if (!inserted && it->second != periods[level])
+        problem = NotAffine{loop, 1};
     });
     return mlir::WalkResult::advance();
   });
