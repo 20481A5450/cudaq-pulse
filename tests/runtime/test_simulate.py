@@ -9,6 +9,7 @@ cuDensityMat backend agrees with it.
 from __future__ import annotations
 
 import math
+import re
 import warnings
 
 import cudaq_pulse as pulse
@@ -116,6 +117,74 @@ def test_simulate_takes_the_kernel_and_its_arguments():
         pulse.InvalidTypeError, match=r"expects a kernel and its arguments.*got str"
     ):
         pulse.simulate("rabi", q, levels=2)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("initial_state", "error", "message"),
+    [
+        ("ground", pulse.InvalidTypeError, "initial_state"),
+        ([["ground", 0], [0, 1]], pulse.InvalidTypeError, "initial_state"),
+        ([math.nan, 0], pulse.InvalidValueError, "finite"),
+        ([[1, 0], [0, math.inf]], pulse.InvalidValueError, "finite"),
+        ([2, 0], pulse.InvalidValueError, r"norm 2"),
+        ([0, 0], pulse.InvalidValueError, r"norm 0"),
+        ([[2, 0], [0, 0]], pulse.InvalidValueError, r"trace.*2"),
+        ([[0, 0], [0, 0]], pulse.InvalidValueError, r"trace.*0"),
+    ],
+)
+def test_simulate_rejects_an_invalid_initial_state(initial_state, error, message):
+    with pytest.raises(error, match=message):
+        _run(measure, levels=2, initial_state=initial_state)
+
+
+@pytest.mark.parametrize(
+    "initial_state",
+    [
+        np.array([1.0, 1j]) / math.sqrt(2.0),
+        np.outer(np.array([1.0, 1j]) / math.sqrt(2.0), np.array([1.0, -1j]) / math.sqrt(2.0)),
+    ],
+)
+def test_simulate_preserves_a_normalized_initial_state(initial_state):
+    result = _run(_rabi(0.0), levels=2, initial_state=initial_state)
+    expected = np.outer(np.array([1.0, 1j]) / math.sqrt(2.0), np.array([1.0, -1j]) / math.sqrt(2.0))
+    np.testing.assert_allclose(result.density_matrix, expected, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [
+        -1,
+        np.int64(-1),
+        1.5,
+        np.float32(1.5),
+        True,
+        np.bool_(True),
+        "4",
+        np.str_("4"),
+        [4, 5],
+    ],
+)
+def test_simulate_rejects_invalid_seeds(seed):
+    with pytest.raises(
+        pulse.InvalidTypeError, match=re.escape(f"seed must be a non-negative int, got {seed!r}")
+    ):
+        _run(measure, shots_count=2, seed=seed)
+
+
+def test_simulate_rejects_an_invalid_seed_before_lowering(monkeypatch):
+    def unexpected_lower(*args, **kwargs):
+        pytest.fail("simulate lowered the kernel before checking the seed")
+
+    monkeypatch.setattr(type(measure), "lower", unexpected_lower)
+    with pytest.raises(pulse.InvalidTypeError, match="seed must be a non-negative int, got -1"):
+        pulse.simulate(measure, Q[0], seed=-1)
+
+
+@pytest.mark.parametrize("seed", [None, 1 << 128, np.int64(4), np.uint64(4)])
+def test_simulate_accepts_valid_seeds(seed):
+    result = _run(measure, shots_count=2, seed=seed)
+    assert result.records is not None
+    assert result.records.shape == (2, 1)
 
 
 @pulse.kernel
@@ -279,6 +348,51 @@ def test_each_qudit_has_its_model_s_levels_unless_simulate_sets_them():
     assert pulse.simulate(lowered).dims == (3, 4)
     assert pulse.simulate(lowered, levels=2).dims == (2, 2)
     assert pulse.simulate(lowered, levels={0: 2}).dims == (2, 4)
+
+
+@pytest.mark.parametrize(
+    ("levels", "message"),
+    [
+        (2.0, "got 2.0"),
+        (2.9, "got 2.9"),
+        (True, "got True"),
+        ("3", "got '3'"),
+        ([2, 3], r"got \[2, 3\]"),
+        ({0: 2.0}, "got 2.0 for qudit 0"),
+        ({0: 2, 1: False}, "got False for qudit 1"),
+        ({1: "3"}, "got '3' for qudit 1"),
+    ],
+    ids=["float", "fractional", "bool", "str", "list", "dict-float", "dict-bool", "dict-str"],
+)
+def test_levels_that_are_not_ints_are_refused(levels, message):
+    lowered = on(_target(2), conditional_flip, Q[0], Q[1])
+    with pytest.raises(
+        pulse.InvalidTypeError,
+        match=f"^levels must be an int or a dict of ints by qudit index, {message}$",
+    ):
+        pulse.simulate(lowered, levels=levels)
+
+
+@pytest.mark.parametrize(
+    ("levels", "dims"),
+    [
+        (2, (2, 2)),
+        (np.int64(3), (3, 3)),
+        ({0: 2, 1: 3}, (2, 3)),
+        ({0: np.int32(3)}, (3, 3)),
+    ],
+    ids=["int", "numpy-int", "dict-int", "dict-numpy-int"],
+)
+def test_levels_that_are_ints_are_accepted(levels, dims):
+    lowered = on(_target(2), conditional_flip, Q[0], Q[1])
+    assert pulse.simulate(lowered, levels=levels).dims == dims
+
+
+def test_levels_below_two_are_still_refused_as_values():
+    with pytest.raises(
+        pulse.InvalidValueError, match="^qudit 0 has 1 level; every qudit needs at least two$"
+    ):
+        _run(_rabi(_HALF_PI), levels=1)
 
 
 def test_level_populations_are_the_diagonal_of_a_qudit_s_reduced_state():

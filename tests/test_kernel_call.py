@@ -12,10 +12,12 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from typing import NamedTuple
 
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
+from cudaq_pulse.kernel import _guard
 from cudaq_pulse.kernel.ir_builder import CompilationError
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit, TransmonModel
 from cudaq_pulse.quantum_systems._registry import ENV_VAR
@@ -258,6 +260,81 @@ def test_a_dict_used_whole_is_guarded_whole(kernel, change):
         SCALES.update(a=0.5, b=0.25)
 
 
+class _Tables(NamedTuple):
+    amplitudes: np.ndarray
+    widths: dict[str, int]
+
+
+PAIR = ([0.1], [40])
+TABLES = _Tables(np.array([0.1, 0.3]), {"x": 40})
+ARRAYS = [np.linspace(0.05, 0.15, 8)]
+
+
+@pulse.kernel
+def reads_a_tuple_of_lists(q):
+    drive(get_drive_line(q), square(PAIR[1][0], PAIR[0][0]))
+
+
+@pulse.kernel
+def reads_a_namedtuple_by_index(q):
+    drive(get_drive_line(q), square(TABLES[1]["x"], TABLES[0][0]))
+
+
+@pulse.kernel
+def reads_a_list_of_arrays(q):
+    drive(get_drive_line(q), square(40, ARRAYS[0][0]))
+
+
+@pytest.mark.parametrize(
+    ("kernel", "amplitudes", "widths", "key"),
+    [
+        (reads_a_tuple_of_lists, PAIR[0], PAIR[1], 0),
+        (reads_a_namedtuple_by_index, TABLES.amplitudes, TABLES.widths, "x"),
+    ],
+    ids=["tuple of lists", "NamedTuple of an array and a dict"],
+)
+def test_a_change_inside_a_global_tuple_is_seen_on_the_next_call(kernel, amplitudes, widths, key):
+    q = _device().qudits[0]
+    first = kernel.lower(q)
+    assert kernel.lower(q) is first
+    try:
+        amplitudes[0] = 0.2
+        widths[key] = 16
+        second = kernel.lower(q)
+        assert "2.000000e-01" in second.mlir()
+        assert second.schedule[0].duration_cycles == 16
+    finally:
+        amplitudes[0] = 0.1
+        widths[key] = 40
+
+
+QUDITS = (Q[0], Q[1])
+
+
+@pulse.kernel
+def reads_a_tuple_of_qudits(q):
+    drive(get_drive_line(q), square(20 * len(QUDITS), 0.1))
+
+
+def test_a_global_tuple_of_qudits_is_compared_by_identity_alone():
+    assert reads_a_tuple_of_qudits.lower(Q[0]).schedule[0].duration_cycles == 40
+    guard = _guard.build_guard(reads_a_tuple_of_qudits.__pulse_kernel_fn__)
+    (step,) = [step for step in guard.plan if step[5] is QUDITS]
+    assert step[4:] == (_guard._SAME_OBJECT, QUDITS, None)
+
+
+def test_a_global_list_of_arrays_is_cached_until_an_array_changes():
+    q = _device().qudits[0]
+    first = reads_a_list_of_arrays.lower(q)
+    for _ in range(5):
+        assert reads_a_list_of_arrays.lower(q) is first
+    try:
+        ARRAYS[0][0] = 0.2
+        assert "2.000000e-01" in reads_a_list_of_arrays.lower(q).mlir()
+    finally:
+        ARRAYS[0][0] = 0.05
+
+
 class _Pulses:
     def __init__(self, amplitude):
         self.amplitude = amplitude
@@ -293,6 +370,69 @@ def test_a_method_of_a_global_is_cached_until_the_global_changes():
     assert calls_a_method.cache_info().compiled == 2
 
 
+class _Gate:
+    def __init__(self, amplitude):
+        self.amplitude = amplitude
+        self.runs = 0
+
+    def play(self, d):
+        drive(d, square(40, self.amplitude))
+
+    def current(self):
+        return self.amplitude
+
+
+GATE = _Gate(0.1)
+
+
+def _play_gate(d, gate):
+    drive(d, square(40, gate.amplitude))
+
+
+@pulse.kernel
+def reads_a_named_global(q):
+    gate = GATE
+    drive(get_drive_line(q), square(40, gate.amplitude))
+
+
+@pulse.kernel
+def reads_in_a_helper(q):
+    _play_gate(get_drive_line(q), GATE)
+
+
+@pulse.kernel
+def reads_in_a_method(q):
+    GATE.play(get_drive_line(q))
+
+
+@pulse.kernel
+def reads_in_a_host_method(q):
+    drive(get_drive_line(q), square(40, GATE.current()))
+
+
+@pytest.mark.parametrize(
+    "kernel",
+    [reads_a_named_global, reads_in_a_helper, reads_in_a_method, reads_in_a_host_method],
+    ids=["through a local name", "in a helper", "in an inlined method", "in a host method"],
+)
+def test_a_changed_attribute_of_a_global_object_is_seen_however_the_kernel_reads_it(kernel):
+    q = _device().qudits[0]
+    first = kernel.lower(q)
+    assert kernel.lower(q) is first
+    try:
+        GATE.amplitude = 0.2
+        assert "2.000000e-01" in kernel.lower(q).mlir()
+    finally:
+        GATE.amplitude = 0.1
+
+
+def test_an_attribute_the_trace_did_not_read_does_not_compile_again():
+    q = _device().qudits[0]
+    first = reads_in_a_method.lower(q)
+    GATE.runs += 1
+    assert reads_in_a_method.lower(q) is first
+
+
 def test_a_changed_closure_cell_is_seen_on_the_next_call():
     amplitude = 0.1
 
@@ -305,6 +445,164 @@ def test_a_changed_closure_cell_is_seen_on_the_next_call():
     assert "1.000000e-01" in k.lower(q).mlir()
     amplitude = 0.3
     assert "3.000000e-01" in k.lower(q).mlir()
+
+
+@dataclasses.dataclass
+class _Pulse:
+    amplitude: float
+    durations: np.ndarray
+
+
+class _Settings:
+    def __init__(self, scale):
+        self.scale = scale
+
+
+@pulse.kernel
+def plays_its_arguments(q, p, s, amplitudes):
+    d = get_drive_line(q)
+    drive(d, square(int(p.durations[0]), p.amplitude * s.scale))
+    for a in amplitudes:
+        drive(d, square(8, float(a)))
+
+
+def test_an_argument_changed_in_place_is_seen_on_the_next_call():
+    q = _device().qudits[0]
+    p, s, amplitudes = _Pulse(0.25, np.array([40])), _Settings(0.5), np.array([0.1, 0.2])
+    first = plays_its_arguments.lower(q, p, s, amplitudes)
+    for _ in range(3):  # the last once the guard runs as generated code
+        assert plays_its_arguments.lower(q, p, s, amplitudes) is first
+    p.amplitude = 0.5
+    assert "2.500000e-01" in plays_its_arguments.lower(q, p, s, amplitudes).mlir()
+    p.durations[0] = 16
+    assert plays_its_arguments.lower(q, p, s, amplitudes).schedule[0].duration_cycles == 16
+    s.scale = 0.75
+    assert "3.750000e-01" in plays_its_arguments.lower(q, p, s, amplitudes).mlir()
+    amplitudes[:] = [0.3, 0.4]
+    assert "4.000000e-01" in plays_its_arguments.lower(q, p, s, amplitudes).mlir()
+    assert plays_its_arguments.cache_info().compiled == 5
+
+
+class _Sweep:
+    def __init__(self):
+        self.amp = 0.2
+        self.shots_done = 0
+        self.log = []
+
+    def doubled(self):
+        return 2 * self.amp
+
+
+def _twice_its_amp(s):
+    return 2 * s.amp
+
+
+@pulse.kernel
+def plays_its_amplitude(q, s):
+    drive(get_drive_line(q), square(16, s.amp))
+
+
+def test_an_argument_is_compared_at_the_attributes_the_kernel_reads():
+    q = _device().qudits[0]
+    s = _Sweep()
+    first = plays_its_amplitude.lower(q, s)
+    for i in range(3):  # the last once the guard runs as generated code
+        s.shots_done += 1
+        s.log.append(i)
+        assert plays_its_amplitude.lower(q, s) is first
+    s.amp = 0.4
+    assert "4.000000e-01" in plays_its_amplitude.lower(q, s).mlir()
+    assert plays_its_amplitude.cache_info().compiled == 2
+
+
+@pulse.kernel
+def calls_its_method(q, s):
+    drive(get_drive_line(q), square(16, s.doubled()))
+
+
+@pulse.kernel
+def passes_it_on(q, s):
+    drive(get_drive_line(q), square(16, _twice_its_amp(s)))
+
+
+@pytest.mark.parametrize("kernel", [calls_its_method, passes_it_on])
+def test_an_argument_a_kernel_calls_a_method_of_or_passes_on_is_compared_whole(kernel):
+    q = _device().qudits[0]
+    s = _Sweep()
+    first = kernel.lower(q, s)
+    s.amp = 0.3
+    assert "6.000000e-01" in kernel.lower(q, s).mlir()
+    s.log.append(0)
+    assert kernel.lower(q, s) is not first
+    assert kernel.cache_info().compiled == 3
+
+
+class _SlottedSweep:
+    __slots__ = ("amp", "__scale")
+
+    def __init__(self):
+        self.amp = 0.2
+        self.__scale = 1
+
+    def scaled(self):
+        return self.__scale * self.amp
+
+    def rescale(self, scale):
+        self.__scale = scale
+
+
+@pulse.kernel
+def plays_its_slotted_amplitude(q, s):
+    drive(get_drive_line(q), square(16, s.amp))
+
+
+@pulse.kernel
+def plays_its_scaled_amplitude(q, s):
+    drive(get_drive_line(q), square(16, s.scaled()))
+
+
+def test_an_argument_with_slots_is_compared_at_the_attributes_the_kernel_reads():
+    q = _device().qudits[0]
+    s = _SlottedSweep()
+    first = plays_its_slotted_amplitude.lower(q, s)
+    for i in range(3):  # the last once the guard runs as generated code
+        s.rescale(i + 2)
+        assert plays_its_slotted_amplitude.lower(q, s) is first
+    s.amp = 0.4
+    assert "4.000000e-01" in plays_its_slotted_amplitude.lower(q, s).mlir()
+    assert plays_its_slotted_amplitude.cache_info().compiled == 2
+
+
+def test_an_argument_with_slots_a_kernel_calls_a_method_of_is_compared_whole():
+    q = _device().qudits[0]
+    s = _SlottedSweep()
+    first = plays_its_scaled_amplitude.lower(q, s)
+    for _ in range(3):  # the last once the guard runs as generated code
+        assert plays_its_scaled_amplitude.lower(q, s) is first
+    s.rescale(2)  # the slot __scale, kept as _SlottedSweep__scale
+    assert "4.000000e-01" in plays_its_scaled_amplitude.lower(q, s).mlir()
+    assert plays_its_scaled_amplitude.cache_info().compiled == 2
+
+
+_HOLDS_NAN = np.array([0.1, np.nan])
+
+
+@pulse.kernel
+def reads_arrays_holding_nan(q, amplitudes):
+    d = get_drive_line(q)
+    drive(d, square(16, float(_HOLDS_NAN[0])))
+    drive(d, square(16, float(amplitudes[0])))
+
+
+def test_an_array_holding_nan_is_reused_until_it_changes():
+    q = _device().qudits[0]
+    amplitudes = np.array([0.2, np.nan])
+    first = reads_arrays_holding_nan.lower(q, amplitudes)
+    for _ in range(3):  # the last once the guard runs as generated code
+        assert reads_arrays_holding_nan.lower(q, amplitudes) is first
+    amplitudes[1] = 0.5
+    assert reads_arrays_holding_nan.lower(q, amplitudes) is not first
+    assert reads_arrays_holding_nan.cache_info().compiled == 2
 
 
 def test_a_trace_that_calls_an_impure_host_function_is_never_reused():
@@ -654,6 +952,84 @@ def test_the_launcher_lists_the_quantum_systems_for_a_bad_quantum_system_argumen
     )
     assert run.returncode != 0
     assert "available quantum systems:" in run.stderr and "transmon_surface17" in run.stderr
+
+
+def test_the_launcher_prints_its_version(tmp_path: Path):
+    version = _launch_module(tmp_path, "--version")
+    assert version.returncode == 0, version.stderr
+    assert version.stdout.strip() == f"cudaq-pulse {pulse.__version__}"
+    assert version.stderr == ""
+
+    help_run = _launch_module(tmp_path, "--help")
+    assert help_run.returncode == 0, help_run.stderr
+    assert "--version" in help_run.stdout
+
+    passthrough = _launch_module(
+        tmp_path, "--quantum-system", "transmon_lattice:3", "-m", "launcher_probe", "--version"
+    )
+    assert passthrough.returncode == 0, passthrough.stderr
+    assert passthrough.stdout.strip() == "transmon_lattice:3 ['--version']"
+
+
+def test_the_launcher_reports_a_missing_script_or_module_without_a_traceback(tmp_path: Path):
+    missing_script = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", "missing.py"
+    )
+    assert missing_script.returncode == 2
+    assert "Traceback" not in missing_script.stderr
+    assert (
+        missing_script.stderr.splitlines()[-1]
+        == "python -m cudaq_pulse: error: cannot find the script missing.py"
+    )
+
+    directory_script = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", str(tmp_path)
+    )
+    assert directory_script.returncode == 2
+    assert "Traceback" not in directory_script.stderr
+    assert (
+        directory_script.stderr.splitlines()[-1]
+        == f"python -m cudaq_pulse: error: cannot find the script {tmp_path}"
+    )
+
+    missing_module = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", "-m", "missing_module"
+    )
+    assert missing_module.returncode == 2
+    assert "Traceback" not in missing_module.stderr
+    assert (
+        missing_module.stderr.splitlines()[-1]
+        == "python -m cudaq_pulse: error: no module named missing_module"
+    )
+
+    missing_nested_module = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", "-m", "missing_pkg.sub"
+    )
+    assert missing_nested_module.returncode == 2
+    assert "Traceback" not in missing_nested_module.stderr
+    assert (
+        missing_nested_module.stderr.splitlines()[-1]
+        == "python -m cudaq_pulse: error: no module named missing_pkg.sub"
+    )
+
+
+def test_the_launcher_keeps_the_traceback_for_errors_inside_a_running_script_or_module(
+    tmp_path: Path,
+):
+    script = tmp_path / "failing_script.py"
+    script.write_text("import missing_module\n")
+    script_run = _launch_module(tmp_path, "--quantum-system", "transmon_surface17", str(script))
+    assert script_run.returncode != 0 and script_run.returncode != 2
+    assert "Traceback (most recent call last):" in script_run.stderr
+    assert "ModuleNotFoundError: No module named 'missing_module'" in script_run.stderr
+
+    (tmp_path / "failing_module.py").write_text("open('missing_file.txt')\n")
+    module_run = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", "-m", "failing_module"
+    )
+    assert module_run.returncode != 0 and module_run.returncode != 2
+    assert "Traceback (most recent call last):" in module_run.stderr
+    assert "FileNotFoundError" in module_run.stderr
 
 
 # ── Floats that shape the program are specialized on ─────────────────────

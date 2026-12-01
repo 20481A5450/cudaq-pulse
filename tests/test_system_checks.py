@@ -455,11 +455,71 @@ def test_a_problem_names_the_qudit_by_its_index_and_holds_the_value():
     assert (problem.path, problem.value) == ("qudits[5].t1_us", -50.0)
 
 
+_NOT_AN_INDEX = (
+    "is not a qudit index, an int 0 or more; give each qudit its index as an int, 0 or more"
+)
+
+
+@pytest.mark.parametrize(
+    ("key", "index", "problem"),
+    [
+        (1, 0, "0 does not match the qudit's key, 1; key each qudit by its own index"),
+        (-1, -1, f"-1 {_NOT_AN_INDEX}"),
+        (True, True, f"True {_NOT_AN_INDEX}"),
+        (0, 0.0, f"0.0 {_NOT_AN_INDEX}"),
+    ],
+)
+def test_a_qudit_is_keyed_by_its_index_an_int_0_or_more(key, index, problem):
+    assert _qudit_problems({key: PhysicalQudit(index, 5.0e9, 50.0, 40.0)}) == [
+        f"qudits[{key}].index: {problem}"
+    ]
+
+
+def test_qudit_indices_need_not_be_consecutive():
+    qudits = {i: PhysicalQudit(i, 5.0e9 + 1.0e8 * i, 50.0, 40.0) for i in (0, 5)}
+    assert pulse.quantum_system(name="sparse", qudits=qudits).physical_qudits == qudits
+
+
+def test_qudit_labels_are_strings_and_distinct_when_not_empty():
+    qudits = _qudits()
+    qudits[0] = qudits[0].replace(label="control")
+    qudits[1] = qudits[1].replace(label=3)  # type: ignore[arg-type]
+    qudits[2] = qudits[2].replace(label="control")
+    assert _qudit_problems(qudits) == [
+        "qudits[1].label: must be a string, got int; give the qudit a string label, or the "
+        "empty string for no label",
+        "qudits[2].label: duplicates the label of qudit 0; give each labelled qudit a "
+        "distinct label",
+    ]
+
+    pulse.quantum_system(
+        name="unlabelled",
+        qudits={index: qudit.replace(label="") for index, qudit in _qudits().items()},
+    )
+
+
 @pytest.mark.parametrize("thermal_population", [1.0, -0.01, math.nan, True])
 def test_a_thermal_population_is_a_fraction_below_one(thermal_population):
     qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, thermal_population=thermal_population)}
     [problem] = _qudit_problems(qudits)
     assert problem.startswith("qudits[0].thermal_population: ")
+
+
+@pytest.mark.parametrize("alpha", [math.nan, math.inf, "-2.5e8"])
+def test_an_anharmonicity_is_a_finite_number_of_hz(alpha):
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, anharmonicity_hz=alpha)}
+    assert _qudit_problems(qudits) == [
+        f"qudits[0].anharmonicity_hz: {alpha!r} is not a finite number of Hz; give the "
+        "anharmonicity in Hz, or None (null in a file) if it is not known"
+    ]
+
+
+@pytest.mark.parametrize("alpha", [None, 0.0, -2.5e8, 1.0e8])
+def test_an_unknown_zero_negative_or_positive_anharmonicity_is_allowed(alpha):
+    target = pulse.quantum_system(
+        name="checked", qudits={0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, anharmonicity_hz=alpha)}
+    )
+    assert target.anharmonicities == {0: alpha}
 
 
 def test_zero_decay_unmeasured_echo_and_int_values_are_allowed():

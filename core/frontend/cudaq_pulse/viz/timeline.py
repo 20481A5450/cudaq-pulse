@@ -12,7 +12,7 @@ import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from .._errors import InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -53,8 +53,19 @@ def plot_schedule(
     Returns:
         matplotlib Figure.
     """
-    events = schedule if isinstance(schedule, Sequence) else schedule.schedule
-    names = {} if isinstance(schedule, Sequence) else dict(schedule.options.machine.link_names)
+    if isinstance(schedule, Sequence) and not isinstance(schedule, (str, bytes)):
+        events = schedule
+        names = {}
+    else:
+        from ..compiler import ScheduledKernel
+
+        if not isinstance(schedule, ScheduledKernel):
+            raise InvalidTypeError(
+                "plot_schedule() takes a scheduled kernel or its events, "
+                f"got {type(schedule).__name__}"
+            )
+        events = schedule.schedule
+        names = dict(schedule.options.machine.link_names)
     link_label = {v: k for k, v in names.items()}
     # Rows are lines, then the links of classical calls.
     spans: list[tuple[str, tuple[bool, int], int, int]] = []
@@ -66,8 +77,13 @@ def plot_schedule(
         spans.append(
             (ev.kind, (ev.kind in _CLASSICAL_KINDS, ev.line), ev.start_cycles, ev.duration_cycles)
         )
-    import matplotlib.patches as mpatches
-    import matplotlib.pyplot as plt
+    try:
+        import matplotlib.patches as mpatches
+        import matplotlib.pyplot as plt
+    except ImportError as error:
+        raise ImportError(
+            'plotting a schedule needs matplotlib; install it with pip install "cudaq-pulse[viz]"'
+        ) from error
 
     line_ids: list[tuple[bool, int]] = []
     for _, line, _, _ in spans:
@@ -177,6 +193,10 @@ def save_schedule(
         figsize: Figure size (width, height).
         title: Optional figure title.
     """
+    if not isinstance(path, (str, os.PathLike)):
+        raise InvalidTypeError(
+            f"save_schedule(): path is a str or a path-like object, got {type(path).__name__}"
+        )
     fig = plot_schedule(schedule, figsize=figsize, title=title)
     fig.savefig(path, dpi=150, bbox_inches="tight")
     import matplotlib.pyplot as plt

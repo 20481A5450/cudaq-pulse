@@ -8,6 +8,7 @@ import inspect
 import socket
 
 import cudaq_pulse as pulse
+import numpy as np
 import pytest
 from cudaq_pulse import ops
 from cudaq_pulse.classical import emulation, wire
@@ -16,6 +17,26 @@ from cudaq_pulse.kernel.ir_builder import Parameter, SymbolicValueError
 from tests._handles import Q
 
 NOT_CALLABLE = object()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+@pytest.mark.parametrize(
+    ("call", "what"),
+    [
+        ("wait(d, value)", "wait(): duration"),
+        ("drive(d, gaussian(value, 0.1, 4.0))", "gaussian(): duration"),
+        ("wait(d, 8, bounds=(value, 40))", "wait(): bounds"),
+        ("wait(d, 8, bounds=(0, value))", "wait(): bounds"),
+    ],
+)
+def test_a_nonfinite_duration_names_the_problem_without_suggestions(value, call, what):
+    source = f"def k(q):\n    d = get_drive_line(q)\n    {call}\n"
+    namespace = {"value": value}
+    exec(compile(source, "<kernel>", "exec"), namespace)
+    with pytest.raises(pulse.CompilationError) as info:
+        pulse.kernel(namespace["k"]).lower(Q[0])
+    assert info.value.code == "invalid_duration"
+    assert str(info.value) == f"{what} must be finite, got {value!r}"
 
 
 @pytest.mark.parametrize("name", ops.__all__)
@@ -259,3 +280,41 @@ def test_a_qudit_index_past_a_register_says_how_many_qudits_it_has():
     assert str(info.value) == (
         "qudit index 5 is out of range: the register has 3 qudits, indexed 0 to 2 (or -3 to -1)"
     )
+
+
+@pytest.mark.parametrize(
+    ("items", "message"),
+    [
+        ([1], "a Register holds Qudit handles; item 0 is int"),
+        ([Q[0], "q1"], "a Register holds Qudit handles; item 1 is str"),
+    ],
+)
+def test_a_register_of_what_is_not_a_qudit_handle_is_refused(items, message):
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        pulse.Register(items)
+    assert str(info.value) == message
+
+
+@pytest.mark.parametrize(
+    ("index", "kind"), [("a", "str"), (1.0, "float"), (None, "NoneType"), ([0, "a"], "str")]
+)
+def test_a_register_indexed_by_what_is_not_an_index_says_what_it_takes(index, kind):
+    handles = pulse.quantum_system("transmon_surface17").qudits
+    for indexed in (pulse.Register([handles[0], handles[1]]), handles):
+        with pytest.raises(pulse.InvalidTypeError) as info:
+            indexed[index]
+        assert str(info.value) == (
+            f"a register is indexed by an int, a slice or a list of ints, got {kind}"
+        )
+
+
+def test_registers_of_a_systems_qudits_index_as_before():
+    handles = pulse.quantum_system("transmon_surface17").qudits
+    register = handles[0:4]
+    assert type(register) is pulse.Register
+    assert register == pulse.Register([handles[0], handles[1], handles[2], handles[3]])
+    assert handles[[0, 2]] == pulse.Register([handles[0], handles[2]])
+    assert register[np.int64(3)] is register[-1] is handles[3]
+    assert register[[1, 0]] == handles[[1, 0]]
+    assert register[1:] == handles[1:4]
+    assert repr(register) == "Register([0, 1, 2, 3])"

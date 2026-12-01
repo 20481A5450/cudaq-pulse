@@ -40,7 +40,13 @@ from .._native._cudaq_pulse_native import evaluate_callback
 from .._units import Time, as_nanoseconds
 from ..compiler import _LISTED_EVENTS, ScheduledEvent
 from . import _propagate
-from ._attributes import _VALID_INTEGRATORS, _f64, _level_attributes, _target_attributes
+from ._attributes import (
+    _VALID_INTEGRATORS,
+    _check_levels,
+    _f64,
+    _level_attributes,
+    _target_attributes,
+)
 
 try:
     # hashlib's own blake2b, without hashlib's import of OpenSSL (a millisecond).
@@ -162,6 +168,11 @@ class SimulationResult:
         A test that keeps no branch raises ``InvalidValueError``. A result
         merged from the shot chunks of a quantum system with parameter drift
         holds no state per branch, and raises ``UnsupportedError``."""
+        if not callable(keep):
+            raise InvalidTypeError(
+                "postselect() takes a function of a branch that returns True to keep it, "
+                f"got {type(keep).__name__}"
+            )
         branches = self.branches
         states = self._states
         if len(states) != len(branches):
@@ -398,6 +409,13 @@ def simulate(
     from ..compiler import ScheduledKernel
     from ..kernel._kernel import CompiledKernel, Kernel
 
+    if seed is not None:
+        is_integer = (isinstance(seed, int) and not isinstance(seed, bool)) or (
+            isinstance(seed, np.integer) and seed.dtype.kind in ("i", "u")
+        )
+        if not is_integer or seed < 0:
+            raise InvalidTypeError(f"seed must be a non-negative int, got {seed!r}")
+
     if isinstance(program, ScheduledKernel):
         if not args:
             lowered = program
@@ -490,6 +508,10 @@ def _simulate_lowered(
         )
     if backend not in ("cpu", "gpu"):
         raise InvalidValueError(f"unknown backend {backend!r}; choose 'cpu' or 'gpu'")
+    # Before the step is worked out from the levels, which reads them with
+    # int(), and before a kept step is found for a float equal to an int.
+    if levels is not None and levels.__class__ is not int:
+        _check_levels(levels)
     if dephasing not in ("t2_star", "t2_echo"):
         raise InvalidValueError(f"unknown dephasing {dephasing!r}; choose 't2_star' or 't2_echo'")
     if readout not in ("ideal", "model", "model_with_decay"):
@@ -498,6 +520,10 @@ def _simulate_lowered(
         )
     if t_end is not None:
         t_end = as_nanoseconds(t_end)
+        # A NaN passes every comparison below and ends the simulation at
+        # time NaN; an infinite end cannot be reached.
+        if not math.isfinite(t_end):
+            raise InvalidValueError(f"t_end must be a finite time, got {t_end}")
     if integrator not in _VALID_INTEGRATORS:
         raise InvalidValueError(
             f"Unknown integrator {integrator!r}. "
@@ -575,8 +601,11 @@ def _step(
     step: float
     if given is None:
         step = _default_step(lowered, target, levels)
-    elif given <= 0:
+    elif not given > 0:
+        # `not given > 0` also refuses a NaN, which `given <= 0` lets through.
         raise InvalidValueError(f"dt_ns must be positive, got {given}")
+    elif not math.isfinite(given):
+        raise InvalidValueError(f"dt_ns must be finite, got {given}")
     else:
         step = given
         # A step of fewer than 20 per period of what the simulation holds
@@ -1365,9 +1394,29 @@ def _initial_state(state: npt.ArrayLike | None, dim: int) -> npt.NDArray[np.comp
         psi = np.zeros(dim, dtype=np.complex128)
         psi[0] = 1.0
         return psi
-    array = np.asarray(state, dtype=np.complex128)
+    try:
+        array = np.asarray(state, dtype=np.complex128)
+    except (OverflowError, TypeError, ValueError):
+        raise InvalidTypeError(
+            "initial_state must contain values convertible to complex numbers"
+        ) from None
     if array.shape not in ((dim,), (dim, dim)):
         raise InvalidValueError(f"initial_state must have shape ({dim},) or ({dim}, {dim})")
+    if not np.isfinite(array).all():
+        raise InvalidValueError("initial_state must contain only finite values")
+    with np.errstate(over="ignore", invalid="ignore"):
+        if array.ndim == 1:
+            norm = float(np.linalg.norm(array))
+            if abs(norm - 1.0) > 1e-9:
+                raise InvalidValueError(
+                    f"initial_state is a state vector with norm {norm:.17g}; it must be 1"
+                )
+        else:
+            trace = np.trace(array)
+            if abs(trace - 1.0) > 1e-9:
+                raise InvalidValueError(
+                    f"initial_state is a density matrix with trace {trace}; it must be 1"
+                )
     return array
 
 
