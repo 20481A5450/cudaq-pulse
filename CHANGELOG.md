@@ -856,6 +856,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A `return` after a measurement-conditioned `if`/`else` traces.** Python
+  compiles a short `return` that follows an `if`/`else` into each arm, so
+  `if m: ... else: ...` followed by `return m` was refused with `a
+  measurement-conditioned branch cannot return a value`, as was the same
+  `return` written in an arm and after the `if` (`return m, m2` in both
+  places). When every return the arms can reach is one statement that reads
+  names and constants and builds tuples and lists of them, the arms now
+  meet at that statement: the `if` is traced as any `if` with a join, the
+  statement once after it, and the program is the one of the kernel
+  without the `return`. Arms that end with different returns, of which
+  only one returns a value, whose return does more than read (a call, a
+  subscript, `not`, a comparison, a conditional expression) or that return
+  inside a `for` loop are refused with the reason; arms that reach the
+  return by a `break` are refused as before. The join is found the first
+  time an `if` on a result is traced in a process, and what a function
+  returns is looked at once for its ifs, or again for an `if` that the
+  earlier ones do not lead to. Later compiles do the work they did, and so
+  do importing the package and kernels without such an `if`.
 - **A per-controller link keeps its instance for a call in a loop whose
   answer is branched on.** With `Link(per_controller=True)` on several
   controllers, a call runs on the instance of the controller that reads
