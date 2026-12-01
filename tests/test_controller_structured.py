@@ -448,6 +448,29 @@ def test_waveforms_are_listed_once_and_lines_list_their_qudits():
     assert all("index" not in e and "qudit" not in e and "end_cycles" not in e for e in played)
 
 
+@pulse.kernel
+def _many_lengths(q):
+    d = get_drive_line(q)
+    for _ in range(3):
+        for i in range(24):
+            drive(d, gaussian(16 + 4 * i, 0.1, 4.0))
+
+
+def test_shapes_that_differ_only_in_their_operands_are_listed_apart():
+    # 24 ops of one name and the same attributes, told apart by their
+    # operands alone, each driven three times: whichever of them meet in the
+    # table of shapes, each drive is given the waveform of its own length.
+    lowered = pulse.compile(_many_lengths, unroll_threshold=10**6).lower(Q[0])
+    program = lowered.export_to_controller(version=2)
+    played = list(_played(program["events"]))
+    assert len(played) == 72 and len(program["waveforms"]) == 24
+    lengths: dict[int, set[int]] = {}
+    for event in played:
+        lengths.setdefault(event["waveform"], set()).add(event["duration_cycles"])
+    assert sorted(lengths) == list(range(24))
+    assert sorted(n for (n,) in lengths.values()) == [16 + 4 * i for i in range(24)]
+
+
 def test_the_structured_format_is_refused_by_an_unknown_version():
     lowered, _ = _lower("branches")
     with pytest.raises(ValueError, match="version must be 1 or 2"):
