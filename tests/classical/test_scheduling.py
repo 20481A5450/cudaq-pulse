@@ -563,7 +563,9 @@ def test_a_request_too_big_for_its_slot_is_rejected():
         m = readout(r, square(READOUT, 0.05))
         big.submit([m] * 16)
 
-    with pytest.raises(RuntimeError, match="a request of 'big__16' takes 26 bytes"):
+    with pytest.raises(
+        RuntimeError, match=r"a request of 'big' \(compiled as 'big__16'\) takes 26 bytes"
+    ):
         pulse.compile(k, control_system=machine).lower(Q[0])
 
 
