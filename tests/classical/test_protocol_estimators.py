@@ -13,7 +13,9 @@ give per shot: from 1 MHz to about 0.37 MHz in 15 shots.
 
 from __future__ import annotations
 
+import itertools
 import math
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -213,3 +215,45 @@ def test_ramsey_phases_give_the_detuning(detuning):
 def test_counting_ones():
     assert cal.count_ones([1, 0, 1, 1, 0]) == 3
     assert cal.count_ones.controller_cost(150) == OpCounts(popcount=5, add=5)
+
+
+# ── Rounding at the edges of the estimators' domains ────────────────────────
+
+
+def _count_triples(shots_count):
+    return itertools.product(range(shots_count + 1), repeat=3)
+
+
+@pytest.mark.level0
+def test_the_sparse_phase_error_of_counts_at_a_fringe_edge():
+    # 20, 50 and 50 ones of 50 shots: the error is 0, and written as a
+    # difference its variance rounded to -8.4e-19.
+    theta, sigma = cal.sparse_phase(20 / 50, 1.0, 1.0, 50)
+    assert theta == pytest.approx(-math.pi / 4, abs=1e-15)
+    assert 0.0 <= sigma < 1e-15
+
+
+@pytest.mark.parametrize("shots_count", [12, 25, 50, 100])
+def test_the_sparse_phase_estimator_takes_every_count(shots_count):
+    n = shots_count
+    for minus, zero, plus in _count_triples(n):
+        theta, sigma = cal.sparse_phase(minus / n, zero / n, plus / n, n)
+        assert -math.pi <= theta <= math.pi and 0.0 <= sigma < math.inf, (minus, zero, plus)
+
+
+@pytest.mark.parametrize("shots_count", [12, 25])
+def test_the_sparse_phase_error_is_the_exact_one_for_every_count(shots_count):
+    n = shots_count
+    for minus, zero, plus in _count_triples(n):
+        p_minus, p_zero, p_plus = Fraction(minus, n), Fraction(zero, n), Fraction(plus, n)
+        y = p_minus - p_plus
+        x = 2 * p_zero - p_minus - p_plus
+        if x == 0 and y == 0:
+            continue
+        variance = (
+            (x + y) ** 2 * p_minus * (1 - p_minus)
+            + (y - x) ** 2 * p_plus * (1 - p_plus)
+            + 4 * y**2 * p_zero * (1 - p_zero)
+        ) / (n * (x * x + y * y) ** 2)
+        _, sigma = cal.sparse_phase(minus / n, zero / n, plus / n, n)
+        assert sigma == pytest.approx(math.sqrt(variance), rel=1e-9, abs=1e-15), (minus, zero, plus)

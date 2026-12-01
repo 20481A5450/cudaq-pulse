@@ -755,10 +755,12 @@ def sparse_phase(
     r2 = x * x + y * y
     if r2 == 0.0:
         return theta, math.pi
+    # d(theta) = ((x + y) d(p-) + (y - x) d(p+) - 2 y d(p0)) / r2, so the
+    # variance is a sum of squares: no rounding makes it negative.
+    from_minus = x + y
+    from_plus = y - x
     variance = (
-        x * x * (v_minus + v_plus)
-        + y * y * (4.0 * v_zero + v_minus + v_plus)
-        - 2.0 * x * y * (v_plus - v_minus)
+        from_minus * from_minus * v_minus + from_plus * from_plus * v_plus + 4.0 * y * y * v_zero
     ) / (r2 * r2)
     return theta, math.sqrt(variance)
 

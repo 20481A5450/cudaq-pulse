@@ -1802,6 +1802,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same rules as Python's on either side of a time, and a NumPy array times
   a unit is a `TypeError` that says to multiply its elements, rather than
   an array that lost its unit.
+- **`calibration.sparse_phase` no longer fails on counts whose phase error
+  is zero.** It raised `ValueError: math domain error` for counts such as
+  20, 50 and 50 ones of 50 shots (7 of the 132,651 count triples of 50
+  shots): the variance of its phase was written as a difference that
+  rounded below zero. It is now a sum of squares, and other counts give the
+  same error to within rounding.
 
 ## [0.1.0] - 2026-11-13
 
