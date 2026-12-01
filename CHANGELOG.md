@@ -856,6 +856,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A long rolled loop with a run-time wait is counted against
+  `max_concurrent_drives` as the loop written out.** For a loop kept rolled
+  whose trips each wait a length computed at run time, the controller check
+  counts the trips it does not walk together, as the most that trips in a
+  row play at once. It held that count from the first of those trips to
+  the end of the last, where only that trip's last pulses still play, so
+  the pulses of the loop's last trip, which the check lists, were counted
+  on top of pulses that had ended. A loop of 100 trips on two drive lines
+  that wait together, with `max_concurrent_drives=2`, failed with
+  `ControllerLimitError: ... 3 drives can play at once` under `alap_rcp`
+  (and, with five drives in a row on one of the lines, under `rcp` too),
+  although only two lines play in it and the same program compiled with
+  `unroll_threshold=10**6`. Where only the first of those trips play, and
+  where only the last do, they are now counted as they are scheduled; in
+  between, as before. The same count serves `max_concurrent_readouts` and a
+  shared line's `max_concurrent_tones`. A count past a limit that some run
+  reaches is reported as before.
 - **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
   before it by its first use.** A classical call made before a loop, with
   its answer used in the loop as an amplitude, a phase or a condition, had

@@ -296,7 +296,10 @@ def rolled(
     The trips of a loop not walked are counted as a block per timeline of
     the loop: it plays, from a period after the last trip walked to the
     end of the last trip, the most that trips in a row play at once on
-    that timeline (a trip's last pulses are in one segment with the next
+    that timeline, and where only its first trips play, or only its last,
+    what those play as scheduled (``_block``): the last trip's pulses that
+    are listed play with the block's last pulses, not with all a trip has
+    (a trip's last pulses are in one segment with the next
     trip's first; those of the first trip not walked that sit in a listed
     segment are counted there); it follows the last segment the last trip
     walked opened on
@@ -412,20 +415,63 @@ def rolled(
             highest = max(count for _, count in own(pair, together))
             # The trips the block holds: from the second not walked for a
             # pulse listed above, from the first for any other.
-            spans = [
-                (
-                    pulse[0] + loop.period * (2 if segment + loop.step < loop.first else 1),
-                    pulse[1] + loop.period * loop.trips,
-                )
+            held = [
+                (pulse, 2 if segment + loop.step < loop.first else 1)
                 for pulse, segment in both[: len(played)]
             ]
-            spans = [span for span in spans if span[0] < span[1]]
-            if spans:
-                counted[at] = [
-                    (min(span[0] for span in spans), highest),
-                    (max(span[1] for span in spans), 0),
-                ]
+            held = [(pulse, first) for pulse, first in held if first <= loop.trips]
+            if held:
+                counted[at] = _block(held, loop.trips, loop.period, rows, highest, together)
     return out_pulses, out_after, out_ranges, counted
+
+
+def _block(
+    held: Sequence[tuple[Pulse, int]],
+    trips: int,
+    period: int,
+    rows: int,
+    highest: int,
+    together: Callable[[list[Pulse]], int] | None,
+) -> Steps:
+    """The count over time of a block of trips: each pulse of *held* (with
+    the first trip of the block that plays it) has a copy a *period* later
+    per trip, up to trip *trips*. Where only the block's first trips play,
+    and where only its last do, the count is what those trips play as
+    scheduled; between, it is *highest*, the most that trips in a row play
+    at once. The pulses of a block that play at one time are of one
+    segment, so they keep their scheduled distances however the block's
+    waits slide: a count that is the scheduled one at the ends and no less
+    between never counts fewer than the trips one by one.
+
+    *rows* trips in a row span every time a trip's pulses play at, so before
+    trip ``rows + 2`` starts only the trips up to ``rows + 1`` play, and
+    once trip ``trips - rows - 1`` is over only the trips after it do."""
+
+    def copies(first: int, last: int) -> list[Pulse]:
+        return sorted(
+            (
+                (pulse[0] + trip * period, pulse[1] + trip * period, pulse[2])
+                for pulse, start in held
+                for trip in range(max(start, first), last + 1)
+            ),
+            key=by_start,
+        )
+
+    head_end = min(pulse[0] for pulse, _ in held) + (rows + 2) * period
+    tail_start = max(pulse[1] for pulse, _ in held) + (trips - rows - 1) * period
+    if head_end >= tail_start:
+        return own(copies(1, trips), together)
+    steps = [step for step in own(copies(1, rows + 1), together) if step[0] < head_end]
+    steps.append((head_end, highest))
+    tail = own(copies(trips - rows, trips), together)
+    at_start = 0
+    for at, count in tail:
+        if at > tail_start:
+            break
+        at_start = count
+    steps.append((tail_start, at_start))
+    steps.extend(step for step in tail if step[0] > tail_start)
+    return [step for k, step in enumerate(steps) if k == 0 or steps[k - 1][1] != step[1]]
 
 
 # The trips in a row whose pulses ``rolled`` compares, at most.

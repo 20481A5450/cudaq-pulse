@@ -19,6 +19,8 @@ from cudaq_pulse._errors import UnsupportedError
 from cudaq_pulse.controller import ControllerLimitError, ReadoutLine
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
+from tests._handles import Q
+
 _SCHEDULES = ("asap", "alap", "rcp", "alap_rcp")
 
 
@@ -314,6 +316,70 @@ def test_a_loop_whose_pulses_do_not_all_move_with_its_waits_is_counted_trip_by_t
         _compiled(_mixed(3_000_000), limit=1)
 
 
+@pulse.classical(max_latency_ns=100)
+def wait_length(bits: pulse.Bits) -> float:
+    return 0.1 * bits[0]
+
+
+@pulse.kernel
+def _two_lines_wait_together(q, r, t):
+    a = get_drive_line(q)
+    b = get_drive_line(r)
+    c = get_drive_line(t)
+    drive(a, square(1, 0.1))
+    m = readout(get_readout_line(q), square(21, 0.05))
+    y = wait_length.submit([m]).result()
+    for _ in range(100):
+        drive(b, square(137, 0.1))
+        drive(c, square(197, 0.1))
+        wait(b, (y * 400.0 + 20.0) * pulse.ns, bounds=(8 * pulse.ns, 400 * pulse.ns))
+        drive(b, square(151, 0.1))
+
+
+@pulse.kernel
+def _a_line_plays_five_in_a_row(q, r, t):
+    a = get_drive_line(q)
+    b = get_drive_line(r)
+    c = get_drive_line(t)
+    m = readout(get_readout_line(r), square(28, 0.05))
+    y = wait_length.submit([m]).result()
+    drive(b, square(2, 0.1))
+    for _ in range(100):
+        drive(a, square(46, 0.1))
+        wait(a, (y * 400.0 + 20.0) * pulse.ns, bounds=(8 * pulse.ns, 400 * pulse.ns))
+        for _ in range(5):
+            drive(c, square(29, 0.1))
+    drive(a, square(8, 0.1))
+
+
+@pytest.mark.parametrize("schedule", ["rcp", "alap_rcp"])
+@pytest.mark.parametrize(
+    "kernel",
+    [_two_lines_wait_together, _a_line_plays_five_in_a_row],
+    ids=["two lines", "five in a row"],
+)
+def test_a_long_loop_on_two_lanes_is_counted_as_the_loop_written_out(kernel, schedule):
+    # Two lines play in the loop, held together at each trip's wait, and a
+    # third outside it: at most two drives at once in any run. The trips the
+    # check does not walk end with a drive on one line, which a drive of the
+    # loop's last trip on the other plays into; where one line plays five
+    # drives in a row, one of them at a time.
+    lanes = ControlSystem(controllers=[Controller()], max_concurrent_drives=2)
+    rolled, written_out = (
+        pulse.compile(
+            kernel,
+            schedule=schedule,
+            unroll_threshold=threshold,
+            passes=(),
+            control_system=lanes,
+        ).lower(Q[0], Q[1], Q[2])
+        for threshold in (0, 10**6)
+    )
+    assert "scf.for" in rolled.mlir() and "scf.for" not in written_out.mlir()
+    assert sorted(_events(rolled)) == sorted(_events(written_out))
+    assert list(pulse.controller.check(rolled)) == []
+
+
 # ── The count ────────────────────────────────────────────────────────────────
 
 
@@ -495,6 +561,41 @@ def test_a_loop_counted_from_three_trips_never_counts_fewer_than_trip_by_trip(se
         exact_too += ours == theirs
     assert exact_too > 20
     assert declined < 60
+
+
+def test_a_block_of_trips_ends_with_the_pulses_its_last_trip_plays_last():
+    # A trip plays a pulse, waits, and plays a second pulse into the next
+    # trip's first: two at once. What follows the loop plays into the last
+    # trip's second pulse, with no first pulse of a next trip: two, not three.
+    period, trips = 20, 8
+    after, ranges, pulses, opened = [None], [0], {0: []}, []
+    current = 0
+    for trip in range(trips):
+        at = trip * period
+        pulses[current].append((at, at + 14, {"segment": current, "trip": trip}))
+        after.append(current)
+        ranges.append(3)
+        current = len(after) - 1
+        opened.append(current)
+        pulses[current] = [(at + 15, at + 23, {"segment": current, "trip": trip})]
+    end = trips * period
+    pulses[current].append((end + 1, end + 6, {"segment": current, "trip": None}))
+    every = _slides.most_at_once(pulses, after, ranges, blocks=False)
+    assert max(count for _, count in every) == 2
+
+    walked = {
+        at: [item for item in played if (item[2]["trip"] or 0) < 3] for at, played in pulses.items()
+    }
+    walked = {at: played for at, played in walked.items() if played}
+    listed = {at: after[at] for at in range(len(after)) if at not in set(opened[3:])}
+    last = [item for played in pulses.values() for item in played if item[2]["trip"] == 2]
+    loop = _slides.Loop(opened[3], 1, trips - 3, period, last)
+    made = _slides.rolled(walked, listed, {at: ranges[at] for at in listed}, [loop])
+    rolled = _slides.most_at_once(made[0], made[1], made[2], counted=made[3])
+    span = end + 60
+    ours = [_value(rolled, at) for at in range(span)]
+    assert all(a >= b for a, b in zip(ours, (_value(every, at) for at in range(span)), strict=True))
+    assert max(ours) == 2
 
 
 def test_the_segments_of_a_long_loop_are_counted_as_one_block():
