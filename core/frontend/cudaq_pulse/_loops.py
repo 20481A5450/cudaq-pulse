@@ -12,6 +12,7 @@ schedule, loads this."""
 from __future__ import annotations
 
 import bisect
+import heapq
 import math
 import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -542,13 +543,13 @@ _At = tuple[int, int, tuple[Any, ...]]
 
 
 class _Pairs:
-    """Each event of a line or detector with the latest earlier one it can
-    follow on one path (``controller._pairs``), a loop's copies alike."""
+    """Each event of a line with the latest earlier one it can follow on
+    one path (``controller._pairs``), a loop's copies alike."""
 
     def __init__(
         self,
         events: Sequence[Mapping[str, Any]],
-        pair: Callable[[Mapping[str, Any], int, Mapping[str, Any], int], Any],
+        pair: Callable[..., Any],
         budget: _Budget,
         lines: Iterable[int],
     ) -> None:
@@ -665,6 +666,426 @@ class _Pairs:
                 )
                 seen.append(last)
         return parts, last
+
+
+# A readout that holds a detector: (minus when it frees it, its place in
+# start order, the readout, and for one before a loop that is held against
+# several of its copies, the cycles it starts after its event: its times
+# do not move with the copies).
+_Lease = tuple[int, int, _At, int | None]
+# Events to check: an event, or copies ``first`` to ``first + count`` - 1 of
+# loops in step, as (node, shift in cycles, the copies it is in, first,
+# count, its place in the program: of its parents and itself, the index of
+# its first event and, of a loop, the copy).
+_Item = tuple[Any, int, tuple[Any, ...], int, int, tuple[int, ...]]
+# The places of the leases a copy is given: an earlier readout, then those
+# of the copy before, then its own.
+_EARLIER, _BEFORE = -(1 << 60), -(1 << 40)
+
+
+class _Group:
+    """Loops of one period that run beside each other, in step: copy c of
+    the group is copy ``base`` + c of each of ``members``, which are (loop,
+    shift in cycles, the copies it is in, base, its place in the program).
+    ``lo`` and ``hi`` are the first and last start of the group's copy 0."""
+
+    __slots__ = ("members", "period", "lo", "hi")
+
+    def __init__(self, members: list[tuple[_Rep, int, tuple[Any, ...], int, tuple[int, ...]]]):
+        self.members = members
+        self.period = 0
+        self.lo = self.hi = 0
+
+
+class _Held(_Pairs):
+    """Each readout of a detector that starts while an earlier one holds it
+    on a path they share, with the one that frees it last
+    (``controller._busy``), a loop's copies alike: readouts held *hold*
+    cycles past their end. ``pair`` gives the violation of a readout and the
+    one that holds the detector (event, shift; the cycles that one starts
+    after its event when its times do not move with the copies; and the
+    index of the readout, which its times carry)."""
+
+    def __init__(
+        self,
+        events: Sequence[Mapping[str, Any]],
+        pair: Callable[..., Any],
+        budget: _Budget,
+        lines: Iterable[int],
+        hold: int,
+    ) -> None:
+        super().__init__(events, pair, budget, lines)
+        self.hold = hold
+        self.count = 0
+
+    def group(
+        self, members: list[tuple[_Rep, int, tuple[Any, ...], int, tuple[int, ...]]]
+    ) -> _Group:
+        group = _Group(members)
+        loop = members[0][0]
+        group.period = period = self.period(loop)
+        spans = []
+        for node, dt, _, base, _ in members:
+            lo, hi = self.body_window(node)
+            spans.append((lo + dt + base * period, hi + dt + base * period))
+        group.lo, group.hi = min(lo for lo, _ in spans), max(hi for _, hi in spans)
+        return group
+
+    def items(
+        self, nodes: Sequence[Any], dt: int, path: tuple[Any, ...], where: tuple[int, ...]
+    ) -> list[_Item]:
+        """*nodes*, each whole, *dt* cycles after their first copy, in the
+        copies *path*, at *where* in the program."""
+        return [
+            (n, dt, path, 0, 1, (*where, n))
+            if type(n) is int
+            else (
+                self.group([(n, dt, path, 0, (*where, n.begin))]),
+                0,
+                path,
+                0,
+                n.copies,
+                (*where, n.begin, 0),
+            )
+            for n in nodes
+        ]
+
+    def span(self, item: _Item) -> tuple[tuple[int, tuple[int, ...]], tuple[int, tuple[int, ...]]]:
+        """The first and last start of *item*, each with its place in the
+        program, which orders events that start together."""
+        node, dt, _, first, count, where = item
+        if type(node) is int:
+            start = self.events[node]["start_cycles"] + dt
+            return (start, where), (start, where)
+        period = node.period
+        if len(node.members) > 1:
+            # Loops in step are around the events between them in the
+            # program: one that starts with theirs is ordered in the copy.
+            low = min(member[4] for member in node.members)
+            high = max(member[4] for member in node.members)
+            return (
+                (node.lo + first * period, (*low, first)),
+                (node.hi + (first + count - 1) * period, (*high, first + count)),
+            )
+        return (node.lo + first * period, where), (node.hi + (first + count - 1) * period, where)
+
+    def copy(self, item: _Item, c: int) -> list[_Item]:
+        """The body of copy *c* of the loops of *item*."""
+        group = item[0]
+        found: list[_Item] = []
+        for node, dt, path, base, where in group.members:
+            at = base + c
+            inner = (*path, (id(node.orig), at))
+            found.extend(self.items(node.body, dt + at * group.period, inner, (*where, at)))
+        return found
+
+    def body(self, item: _Item) -> list[_Item]:
+        """The body of the loops of *item* where copy 0 is: it stands for
+        copy c, c periods on."""
+        group = item[0]
+        found: list[_Item] = []
+        for node, dt, path, base, where in group.members:
+            inner = (*path, id(node.orig))
+            found.extend(self.items(node.body, dt + base * group.period, inner, (*where, base)))
+        return found
+
+    def arranged(self, items: list[_Item]) -> list[_Item]:
+        """*items* in start order, a loop a block of copies that each come
+        whole. Copies that do not are played one by one. A loop that an
+        event starts in is cut there, into the copies before it and those
+        after it; loops of one period that run beside each other become
+        one loop of both, in step."""
+        # By first start: (first start and place, last, the item).
+        ahead = [(*self.span(item), item) for item in items]
+        heapq.heapify(ahead)
+        ordered: list[_Item] = []
+        while ahead:
+            _, last, item = heapq.heappop(ahead)
+            node, _, _, first, count, _ = item
+            pieces: list[_Item] | None = None
+            if type(node) is not int and count > 1 and node.hi - node.lo > node.period:
+                self.budget.spend(count)
+                pieces = [i for c in range(first, first + count) for i in self.copy(item, c)]
+            elif ahead and last > ahead[0][0]:
+                other = ahead[0][2]
+                pieces = self.joined(item, other)
+                if pieces is not None:
+                    heapq.heappop(ahead)
+                elif type(other[0]) is int:
+                    pieces = self.cut(item, ahead[0][0][0])
+                    if len(pieces) == 1 and pieces[0][3:5] == (first, count):
+                        # Nothing cut: its first copy is opened, so that
+                        # there is less to order each time.
+                        pieces = self.opened(item)
+                elif other[0].period > node.period:
+                    # Loops that are not in step: the one of the longer
+                    # period gives its first copy, which the other may run
+                    # in step with what is in.
+                    heapq.heappop(ahead)
+                    pieces = [item, *self.opened(other, last[0])]
+                else:
+                    pieces = self.opened(item, self.span(other)[1][0])
+            if pieces is None:
+                ordered.append(item)
+            else:
+                for piece in pieces:
+                    heapq.heappush(ahead, (*self.span(piece), piece))
+        return ordered
+
+    def joined(self, item: _Item, other: _Item) -> list[_Item] | None:
+        """The loops of *item* and those of *other*, which start beside
+        them, as one loop of both in step, with the copies of either that
+        the other does not run beside; ``None`` when they are not loops of
+        one period, or when the copies of one do not each come whole
+        beside those of the other."""
+        node, _, path, first, count, where = item
+        beside, _, _, start, copies, place = other
+        if type(beside) is int or beside.period != node.period:
+            return None
+        period = node.period
+        # The copy that starts last before the others' first, or with it.
+        begins = beside.lo + start * period
+        mine = max((begins - node.lo) // period, first)
+        both = min(first + count - mine, copies)
+        if both <= 0:
+            return None
+        members = [(n, dt, at, base + mine, w) for n, dt, at, base, w in node.members]
+        members += [(n, dt, at, base + start, w) for n, dt, at, base, w in beside.members]
+        group = self.group(members)
+        if group.hi - group.lo >= period:
+            return None
+        pieces: list[_Item] = [(group, 0, path, 0, both, (*where[:-1], mine))]
+        if mine > first:
+            pieces.append((node, 0, path, first, mine - first, (*where[:-1], first)))
+        if first + count > mine + both:
+            pieces.append(
+                (
+                    node,
+                    0,
+                    path,
+                    mine + both,
+                    first + count - mine - both,
+                    (*where[:-1], mine + both),
+                )
+            )
+        if copies > both:
+            pieces.append(
+                (beside, 0, path, start + both, copies - both, (*place[:-1], start + both))
+            )
+        return pieces
+
+    def opened(self, item: _Item, until: int | None = None) -> list[_Item]:
+        """The body of the first copy that *item* has of its loops, and
+        the copies after it. Beside loops they are not in step with, whose
+        last event starts at *until*, each copy that starts before then is
+        opened in its turn: more of them than are played stop the check
+        here."""
+        node, dt, path, first, count, where = item
+        if until is not None:
+            beside = min(count, (until - node.lo) // node.period - first + 1)
+            if beside > self.budget.left:
+                self.budget.spend(beside)
+        self.budget.spend(1)
+        pieces = self.copy(item, first)
+        if count > 1:
+            pieces.append((node, dt, path, first + 1, count - 1, (*where[:-1], first + 1)))
+        return pieces
+
+    def cut(self, item: _Item, start: int) -> list[_Item]:
+        """The loops of *item* around an event that starts in them at
+        *start*: the copies before it, the body of each copy that it
+        starts in, and the copies after."""
+        node, dt, path, first, count, where = item
+        period = node.period
+        end = first + count
+        # The copies that start their last event before the event starts,
+        # and those that start their first after it, of the copies it has:
+        # a copy's last event can start a whole period after its first, with
+        # the next copy, so the copy before the first that is left may
+        # count as not before, and one past the last as not after. A copy
+        # between is opened: the order of its events and this one is theirs
+        # to find.
+        before = max((start - node.hi - 1) // period + 1, first)
+        after = min((start - node.lo) // period + 1, end)
+        pieces: list[_Item] = []
+        if before > first:
+            pieces.append((node, dt, path, first, before - first, (*where[:-1], first)))
+        if after > before:
+            self.budget.spend(after - before)
+            for c in range(before, after):
+                pieces.extend(self.copy(item, c))
+        if end > after:
+            pieces.append((node, dt, path, after, end - after, (*where[:-1], after)))
+        return pieces
+
+    def keep(self, leases: list[_Lease], lease: _Lease) -> None:
+        """*lease* among *leases*, the longest held first. A readout
+        without conditions is on every path: what it outlasts is never
+        looked at again, so it is the last kept."""
+        events = self.events
+        if leases and lease > leases[-1] and not events[leases[-1][2][0]]["conditions"]:
+            return
+        if events[lease[2][0]]["conditions"]:
+            bisect.insort(leases, lease)
+        else:
+            del leases[bisect.bisect_left(leases, lease) :]
+            leases.append(lease)
+
+    def reach(self, leases: list[_Lease], group: _Group, after: int) -> list[_Lease]:
+        """Those of *leases* that free the detector later than *after* and
+        that a readout of the loops of *group* can share a path with, the
+        longest held first: of one loop, whose readouts share their paths
+        with the same readouts outside it, the first of them alone."""
+        body = [
+            (i, 0, (*path, id(node.orig)))
+            for node, _, path, _, _ in group.members
+            for i in _events_of(node.body)
+        ]
+        found: list[_Lease] = []
+        for lease in leases:
+            if -lease[0] <= after:
+                break
+            if not all(self.apart(lease[2], at) for at in body):
+                found.append(lease)
+                if len(group.members) == 1:
+                    break
+        return found
+
+    def held(self, items: list[_Item], leases: list[_Lease]) -> tuple[list[Any], list[_Lease]]:
+        """The violations of *items* after the readouts of *leases*, which
+        *items* are added to, and the leases of *items*: of a loop, those
+        of its last copy."""
+        events = self.events
+        parts: list[Any] = []
+        made: list[_Lease] = []
+        for item in self.arranged(items):
+            node, dt, path = item[0], item[1], item[2]
+            if type(node) is not int:
+                found, last = self.loop(item, leases)
+                parts.extend(found)
+                made.extend(last)
+                continue
+            event = events[node]
+            at = (node, dt, path)
+            start = event["start_cycles"] + dt
+            conditional = bool(event["conditions"])
+            for held, _, mate, fixed in leases:
+                if -held <= start:
+                    break
+                if not conditional or not self.apart(mate, at):
+                    parts.append(self.pair(events[mate[0]], mate[1], event, dt, fixed, node))
+                    break
+            lease: _Lease = (-(event["end_cycles"] + dt + self.hold), self.count, at, None)
+            self.count += 1
+            self.keep(leases, lease)
+            made.append(lease)
+        return parts, made
+
+    def loop(self, item: _Item, leases: list[_Lease]) -> tuple[list[Any], list[_Lease]]:
+        """``held`` of the copies that *item* has of its loops. The first
+        is held against *leases*. Each later one follows the readouts of
+        the copy before it, so one copy stands for them all; while earlier
+        readouts of *leases* still hold the detector, the copies are taken
+        in runs through which each of those meets the same readouts of a
+        copy in the same order."""
+        group, _, _, first, count, _ = item
+        period = group.period
+        end = first + count
+        single = len(group.members) == 1
+
+        def moved(lease: _Lease, by: int, c: int | None, place: int) -> _Lease:
+            # The lease *by* cycles on, in copy *c* of the group: the copy
+            # before the one that stands for all when *c* is ``None``.
+            index, shift, at = lease[2]
+            depth, rid, base = next(
+                (len(path), id(node.orig), base)
+                for node, _, path, base, _ in group.members
+                if len(at) > len(path)
+                and at[: len(path)] == path
+                and id(node.orig)
+                in (at[len(path)], at[len(path)][0] if type(at[len(path)]) is tuple else None)
+            )
+            copy = (rid, -1 if c is None else base + c)
+            return (lease[0] - by, place, (index, shift + by, _copied(at, depth, copy)), None)
+
+        def lasting(made: list[_Lease]) -> list[_Lease]:
+            # The readouts of one loop share their paths with the same
+            # readouts outside a copy: the longest held stands for them.
+            return [min(made)] if single and made else made
+
+        earlier = self.reach(leases, group, group.lo + (first + 1) * period) if count > 1 else []
+        parts, made = self.held(self.copy(item, first), leases)
+        if count == 1:
+            return parts, made
+        seeds = [
+            moved(lease, -(first + 1) * period, None, _BEFORE + k)
+            for k, lease in enumerate(lasting(made))
+        ]
+        body = self.body(item)
+        flat = all(type(child[0]) is int for child in body)
+        inside = [i for node, _, _, _, _ in group.members for i in _events_of(node.body)]
+        c = first + 1
+        while c < end:
+            # The earlier readouts that hold the detector into copy c. One
+            # loop's copy before shares every path of this one: what it
+            # outlasts is never looked at again.
+            least = max(group.lo, -seeds[0][0] - 1) if single and seeds else group.lo
+            still = [lease for lease in earlier if -lease[0] - c * period > least]
+            if not still:
+                break
+            given: list[_Lease] = []
+            for k, lease in enumerate(still):
+                index, shift, at = lease[2]
+                stays = shift if lease[3] is None else lease[3]
+                mate: _Lease = (
+                    lease[0] + c * period,
+                    _EARLIER + k,
+                    (index, shift - c * period, at),
+                    stays,
+                )
+                self.keep(given, mate)
+            for seed in seeds:
+                self.keep(given, seed)
+            again, made = self.held(body, given)
+            run = end
+            if period > 0:
+                # The first copy in which one of them frees the detector
+                # before a readout it frees it after now does: of this copy
+                # or of the copy before, which every readout that it still
+                # outlasts follows.
+                frees = [-seed[0] for seed in seeds] + [-lease[0] for lease in made]
+                longest = max(frees)
+                for lease in still:
+                    free = -lease[0]
+                    if flat:
+                        for other in frees:
+                            if free - c * period >= other:
+                                run = min(run, (free - other) // period + 1)
+                    elif free - c * period >= longest:
+                        # It outlasts every readout of the copy, loops in it
+                        # too, as long as it outlasts the longest held.
+                        run = min(run, (free - longest) // period + 1)
+                    else:
+                        run = c + 1
+            if again:
+                parts.append(_Copies(again, c, run, dict.fromkeys(inside, period), 0))
+            seeds = [
+                moved(lease, -period, None, _BEFORE + k) for k, lease in enumerate(lasting(made))
+            ]
+            c = run
+        if c < end:
+            given = []
+            for seed in seeds:
+                self.keep(given, seed)
+            again, made = self.held(body, given)
+            if again:
+                parts.append(_Copies(again, c, end, period, 0))
+        final = []
+        for lease in lasting(made):
+            final.append(moved(lease, (end - 1) * period, end - 1, self.count))
+            self.count += 1
+            self.keep(leases, final[-1])
+        return parts, final
 
 
 def _copied(path: tuple[Any, ...], depth: int, copy: tuple[int, int]) -> tuple[Any, ...]:
@@ -989,18 +1410,26 @@ def parts(
         hold = limits.detector_recovery_cycles
 
         def acquired(
-            previous: Mapping[str, Any], dp: int, event: Mapping[str, Any], de: int
-        ) -> _Text | None:
-            free = previous["end_cycles"] + dp + hold
-            if event["start_cycles"] + de >= free:
-                return None
+            previous: Mapping[str, Any],
+            dp: int,
+            event: Mapping[str, Any],
+            de: int,
+            fixed: int | None,
+            key: int,
+        ) -> _Text:
+            # The times of the readout move with its copy (they carry its
+            # index); those of a readout before its loop, at *fixed*, do not.
+            there = fixed is None
+            at = dp if fixed is None else fixed
+            free = previous["end_cycles"] + at + hold
+            start = previous["start_cycles"] + at
             return _Text(
                 f"detector {detectors[event['qudit']]}: the readout of qudit {event['qudit']} at ",
-                event["start_cycles"] + de,
+                (event["start_cycles"] + de, key),
                 " starts before the detector is free at ",
-                free,
+                (free, key) if there else free,
                 f" (the readout of qudit {previous['qudit']} at ",
-                previous["start_cycles"] + dp,
+                (start, key) if there else start,
                 ")",
             )
 
@@ -1010,9 +1439,8 @@ def parts(
         for detector in sorted({detectors[events[i]["qudit"]] for i in _events_of(readouts)}):
             items = _keep(readouts, lambda i: detectors[events[i]["qudit"]] == detector)  # noqa: B023
             joint = {events[i]["line"] for i in _events_of(items)}
-            found.extend(
-                _Pairs(events, acquired, budget, joint).walk([(n, 0, ()) for n in items], [])[0]
-            )
+            sweep = _Held(events, acquired, budget, joint, hold)
+            found.extend(sweep.held(sweep.items(items, 0, (), ()), [])[0])
     if limits.feedback_latency_cycles:
         found.extend(
             _Feedback(events, chains, limits.feedback_latency_cycles, budget, mine).walk(timed, {})

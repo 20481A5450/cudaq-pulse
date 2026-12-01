@@ -901,6 +901,32 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   no longer catches these: a `CompilationError` is a `RuntimeError`. A
   `TypeError` of an operator on plain values, an error of any other class
   and an error cudaq-pulse raises itself are raised as before.
+- **A detector shared by several readout lines is checked on every path.**
+  With `Controller(detectors={...})` mapping several qudits to one
+  detector, a readout was held only against the readout that started last
+  before it. Under a measured `if` whose arms read different qudits, a
+  readout after a short readout in one arm was accepted while the long
+  readout in the other arm still held the detector: for example a readout
+  at cycle 72 after arms reading over cycles 40 to 140 and 48 to 56, with
+  16 cycles of recovery. A readout is now refused when it starts before
+  the end plus `detector_recovery_cycles` of any earlier readout on its
+  detector that it can share a path with, in flat programs, in rolled
+  loops and for each controller of a control system, and the violation
+  names the readout that frees the detector last. Readouts in rolled
+  loops are held against every iteration, from the loops' periods,
+  whatever the number of iterations; only when pairing the iterations of
+  two readouts takes more than 32,768 trials (several long loops of
+  different periods around each) are the first two iterations and the
+  last of those loops compared alone, as all rolled loops were before.
+  Where the readouts that overlap are in rolled loops that are not in
+  step and listing them takes more than 1,048,576 copies of the loops
+  played one by one, compiling ends in the `ValueError` of that limit,
+  which names no readout, as it does for other checks of loops that long.
+  Programs whose readouts on one detector do not overlap on any path
+  compile as before. The
+  `Controller` documentation said readouts on one detector "are
+  serialized"; they are checked, and the scheduler does not move them.
+
 - **A schedule that cannot hold a declared limit raises the library's own
   error.** A call that cannot answer within its function's
   `reaction_deadline_ns` or `deadline_ns`, a kernel over its
