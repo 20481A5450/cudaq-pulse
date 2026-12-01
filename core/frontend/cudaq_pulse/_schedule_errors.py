@@ -158,24 +158,30 @@ def declared_limit_error(
     if not messages:
         return None
     names = {f.name: f.base_name for f in builder.classical}
+
+    def called_as(symbol: str) -> str:
+        return names.get(symbol) or symbol
+
     # The cycles the latest answer of each function is due after, by the
     # limit it misses: what fits that one fits every call of the function.
+    # By the name the kernel calls it: the versions a function is compiled
+    # to, one per size of its request, share its limit.
     latest: dict[tuple[str, Any], int] = {}
     for message in messages:
         for form, allowed in ((_REACTION, _reaction_cycles), (_DEADLINE, _deadline_cycles)):
             if found := form.match(message):
-                key = (found["symbol"], allowed)
+                key = (called_as(found["symbol"]), allowed)
                 latest[key] = max(latest.get(key, 0), int(found[3]))
     parsed: list[tuple[str | None, str, str, bool]] = []
     for message in messages:
         timing = True
         if found := _REACTION.match(message):
-            due = latest[found["symbol"], _reaction_cycles]
+            due = latest[called_as(found["symbol"]), _reaction_cycles]
             least = _least_ns(due, clock_ghz, _reaction_cycles)
             what = f"cannot react in time: {found['what']}"
             fix = f"{found['fix']} to {least} or more"
         elif found := _DEADLINE.match(message):
-            due = latest[found["symbol"], _deadline_cycles]
+            due = latest[called_as(found["symbol"]), _deadline_cycles]
             least = _least_ns(due, clock_ghz, _deadline_cycles)
             what = f"cannot meet its deadline: {found['what']}"
             fix = f"{found['fix']} to {least} or more{found['rest']}"

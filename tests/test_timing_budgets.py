@@ -440,6 +440,39 @@ def test_calls_that_miss_by_different_times_name_the_one_value_that_fits_all():
         twice(400.999, host=False).lower(Q[0])
 
 
+def test_the_versions_of_a_function_name_the_one_value_that_fits_all():
+    def sized(reaction_deadline_ns: float):
+        @pulse.classical(
+            max_latency_ns=400, reaction_deadline_ns=reaction_deadline_ns, name="sized"
+        )
+        def respond(b: pulse.Bits) -> float:
+            return 0.1
+
+        @pulse.kernel
+        def run(q):
+            r, d = get_readout_line(q), get_drive_line(q)
+            m = readout(r, square(100, 0.05))
+            # One version of the function per size of the request.
+            drive(d, square(16, respond.submit([m]).result()))
+            drive(d, square(16, respond.submit([m, m]).result()))
+            drive(d, square(16, respond.submit([m, m, m]).result()))
+
+        return run
+
+    with pytest.raises(pulse.TimingError) as raised:
+        sized(300.0).lower(Q[0])
+    problems = raised.value.problems
+    assert [re.search(r"due (\d+) cycles", p.message)[1] for p in problems] == ["801", "802", "803"]
+    assert all(p.message.startswith("'sized' cannot react in time") for p in problems)
+    assert {p.fix for p in problems} == {
+        "submit it sooner, lower max_latency_ns, use a faster link or raise "
+        "reaction_deadline_ns to 401.5 or more"
+    }
+    sized(401.5).lower(Q[0])
+    with pytest.raises(pulse.TimingError):
+        sized(401.499).lower(Q[0])
+
+
 @pytest.mark.parametrize("clock_ghz", [0.3, 1.0, 2.4, 3.0])
 @pytest.mark.parametrize("limit", ["deadline_ns", "reaction_deadline_ns"])
 def test_the_value_an_error_says_fits_is_the_least_that_does(limit, clock_ghz):
