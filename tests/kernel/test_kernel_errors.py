@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+import functools
+import re
+
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import CompilationError
@@ -299,6 +302,191 @@ def test_raise_still_names_the_exception():
         python_ir(k, 0)
 
 
+# ── Python's own refusal of a computation names the kernel line ──────
+
+
+class _Refusing:
+    """An operand whose operators raise, for the tests below."""
+
+    def __init__(self, error, text=None):
+        self.error, self.text = error, text
+
+    def __radd__(self, other):
+        raise self.error
+
+    def __neg__(self):
+        raise self.error
+
+    def __gt__(self, other):
+        raise self.error
+
+    def __repr__(self):
+        if self.text is None:
+            raise RuntimeError("repr failed")
+        return self.text
+
+
+def _python_says(operation):
+    """What Python says when *operation* fails. Python words its own errors
+    differently from one version to the next, so a test that expects such a
+    text takes it from the Python that runs it."""
+    with pytest.raises(Exception) as e:  # noqa: PT011
+        operation()
+    return str(e.value)
+
+
+def _refused(body, **scope):
+    namespace: dict = {"pulse": pulse, **scope}
+    source = f"def k(q, a: float):\n    d = get_drive_line(q)\n    {body}\n"
+    exec(compile(source, "<refused>", "exec"), namespace)
+    return pulse.compile(pulse.kernel(namespace["k"]))
+
+
+@pytest.mark.parametrize(
+    ("body", "written", "operation"),
+    [
+        ("drive(d, square(8, 1 / 0))", "1 / 0", lambda: 1 / 0),
+        ("wait(d, 8 // 0)", "8 // 0", lambda: 8 // 0),
+        ("wait(d, 8 % 0)", "8 % 0", lambda: 8 % 0),
+        ("drive(d, square(8, 10.0**400))", "10.0 ** 400", lambda: 10.0**400),
+        ("drive(d, square(8, 0**-1))", "0 ** -1", lambda: 0**-1),
+        ("wait(d, 1 << -1)", "1 << -1", lambda: 1 << -1),
+        (
+            "drive(d, square(8, 10**400 * 0.5))",
+            "10000000... (401 digits) * 0.5",
+            lambda: 10**400 * 0.5,
+        ),
+        ("drive(d, square(8, a % 0))", "0.5 % 0", lambda: 0.5 % 0),
+        ("x = 1\n    x /= 0", "1 /= 0", lambda: 1 / 0),
+        ("x = 8\n    x <<= -1", "8 <<= -1", lambda: 8 << -1),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:pulse kernel k")
+def test_an_operator_python_refuses_is_a_python_error_at_its_line(body, written, operation):
+    with pytest.raises(CompilationError) as e:
+        _refused(body).lower(Q[0], 0.5)
+    # The operation as written, then Python's own words for refusing it.
+    assert str(e.value) == f"failed to evaluate {written}: {_python_says(operation)}"
+    assert str(e.value.__cause__) == _python_says(operation)
+    assert isinstance(e.value.__cause__, (ArithmeticError, ValueError))
+    assert e.value.code == "python_error"
+    assert 'File "<refused>", line' in _note(e) and ", in k" in _note(e)
+
+
+def test_an_operator_of_a_time_that_the_library_refuses_is_a_python_error_too():
+    with pytest.raises(CompilationError) as e:
+        _refused("wait(d, 8 * pulse.ns / 0)").lower(Q[0], 0.5)
+    # The text after the colon is the library's own ZeroDivisionError.
+    assert str(e.value) == "failed to evaluate 8 ns / 0: Fraction(1, 0)"
+    assert type(e.value.__cause__) is ZeroDivisionError
+    assert e.value.code == "python_error"
+
+
+@pytest.mark.parametrize(
+    ("body", "error", "message"),
+    [
+        ("wait(d, 8 + o)", ValueError("no offset"), "failed to evaluate 8 + <o>: no offset"),
+        ("wait(d, -o)", ValueError("mine"), "failed to evaluate -<o>: mine"),
+        ("x = 8 < o", ArithmeticError("no order"), "failed to evaluate 8 < <o>: no order"),
+    ],
+)
+def test_an_operator_of_an_object_that_raises_names_the_operation(body, error, message):
+    with pytest.raises(CompilationError) as e:
+        _refused(body, o=_Refusing(error, "<o>")).lower(Q[0], 0.5)
+    assert str(e.value) == message
+    assert e.value.__cause__ is error
+    assert e.value.code == "python_error"
+
+
+def test_an_operand_is_named_in_a_bounded_text_and_naming_it_never_raises():
+    inner = ValueError("inner")
+    with pytest.raises(CompilationError) as e:
+        _refused("wait(d, ('a' * 100000) + o)", o=_Refusing(inner, "<o>")).lower(Q[0], 0.5)
+    assert str(e.value) == (
+        "failed to evaluate 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... (100002 characters) "
+        "+ <o>: inner"
+    )
+    # An operand whose repr raises is named by its type: the error stays Python's.
+    with pytest.raises(CompilationError) as e:
+        _refused("wait(d, 8 + o)", o=_Refusing(inner)).lower(Q[0], 0.5)
+    assert str(e.value) == "failed to evaluate 8 + <_Refusing>: inner"
+    assert e.value.__cause__ is inner
+
+
+@pytest.mark.parametrize(
+    ("body", "kind", "message"),
+    [
+        # An error cudaq-pulse raises from an operator is its own, as it is.
+        ("wait(d, 10**400 * pulse.ns)", pulse.InvalidValueError, "a time is at most"),
+        # Any other class an operator raises is not Python refusing a number.
+        ("wait(d, 8 + o)", RuntimeError, "not arithmetic"),
+        ("wait(d, 8 + 'a')", TypeError, lambda: 8 + "a"),
+        # A ValueError of an instruction that is no operator is not an operator's.
+        ("x = f'{1.5:d}'", ValueError, lambda: format(1.5, "d")),
+    ],
+)
+def test_only_an_arithmetic_error_of_an_operator_is_relabelled(body, kind, message):
+    with pytest.raises(kind) as e:
+        _refused(body, o=_Refusing(RuntimeError("not arithmetic"), "<o>")).lower(Q[0], 0.5)
+    assert type(e.value) is kind
+    # A text of the library or of the test, or Python's own for the operation.
+    assert str(e.value).startswith(message if isinstance(message, str) else _python_says(message))
+    assert "failed to evaluate" not in str(e.value)
+    assert 'File "<refused>", line 3, in k' in _note(e)
+
+
+def test_a_failing_call_keeps_the_call_form():
+    def helper(x):
+        return 8 // x
+
+    with pytest.raises(CompilationError) as e:
+        _refused("wait(d, divmod(8, 0)[0])").lower(Q[0], 0.5)
+    says = _python_says(lambda: divmod(8, 0))
+    assert str(e.value) == f"failed to evaluate divmod([8, 0]): {says}"
+    # So does a function Python runs: the operator in it is not the trace's.
+    with pytest.raises(CompilationError) as e:
+        _refused("wait(d, helper(0))", helper=helper).lower(Q[0], 0.5)
+    assert str(e.value) == f"failed to evaluate helper([0]): {_python_says(lambda: 8 // 0)}"
+
+
+@pytest.mark.parametrize(
+    ("body", "argument"),
+    [
+        ("drive(d, square(8, 10**400))", "square amplitude"),
+        ("drive(d, square(8, amplitude=10**400))", "square amplitude"),
+        ("drive(d, gaussian(32, 0.1, 10**400))", "gaussian sigma"),
+        ("drive(d, gaussian(32, 0.1, sigma=10**400))", "gaussian sigma"),
+        ("drive(d, gaussian(32, 10**400, 8))", "gaussian amplitude"),
+        ("drive(d, drag(32, 0.1, 8, 10**400))", "drag beta"),
+        ("drive(d, custom_samples([10**400, 0.0]))", "custom_samples() samples"),
+        ("shift_phase(d.tone, 10**400)", "shift_phase phase"),
+        ("set_phase(d.tone, 10**400)", "set_phase phase"),
+        ("shift_frequency(d.tone, 10**400)", "shift_frequency frequency"),
+        ("set_frequency(d.tone, 10**400)", "set_frequency frequency"),
+        ("set_frequency(d.tone, frequency=10**400)", "set_frequency frequency"),
+        ("drive(d, square(8, a * 10**400))", "a pulse op operand"),
+        ("wait(d, a * 10**400)", "a pulse op operand"),
+    ],
+)
+def test_a_number_no_float_holds_names_the_argument_it_was_given_as(body, argument):
+    with pytest.raises(CompilationError) as e:
+        _refused(body).lower(Q[0], 0.5)
+    assert (
+        str(e.value) == f"{argument} must be a number a float holds, got 10000000... (401 digits)"
+    )
+    assert e.value.code == "wrong_argument"
+    assert type(e.value.__cause__) is OverflowError
+    assert 'File "<refused>", line 3, in k' in _note(e)
+
+
+def test_a_list_amplitude_no_float_holds_is_named_too():
+    with pytest.raises(
+        CompilationError, match="square amplitude must be a number a float holds, got "
+    ) as e:
+        _refused("drive(d, square(8, [10**400, 0]))").lower(Q[0], 0.5)
+    assert len(str(e.value)) < 120
+
+
 # ── Unsupported constructs are named, with what to write instead ─────
 
 
@@ -319,3 +507,338 @@ def test_unsupported_constructs_say_what_they_are(body, message):
     with pytest.raises(CompilationError, match=message) as e:
         python_ir(pulse.kernel(namespace["k"]), Q[0])
     assert "bytecode" not in str(e.value)
+
+
+# ── A pulse value in a message is named by what it is ────────────────
+
+_INTERNAL_NAME = re.compile(r"%v\d|IRValue|_NotMeasurement|UndecidableComparison|_Choice")
+# Where the message is Python's own, Python words the class of what it got.
+_IR_NAME = re.compile(r"%v\d")
+_RUNS = "a measurement result is known only when the program runs"
+
+
+def _named(body, **scope):
+    namespace: dict = {"pulse": pulse, **scope}
+    exec(
+        "def k(q):\n    d = get_drive_line(q)\n    r = get_readout_line(q)\n"
+        "    s0 = readout(r, square(200, 0.05))\n    s1 = readout(r, square(200, 0.05))\n"
+        f"    {body}\n",
+        namespace,
+    )
+    return pulse.compile(pulse.kernel(namespace["k"]))
+
+
+@pytest.mark.parametrize(
+    ("body", "message", "code"),
+    [
+        # A function of one number given a pulse value alone: the error is the value's.
+        ("x = int(not s0)", f"cannot trace int() of (not measurement): {_RUNS}", "python_error"),
+        ("x = float(not s0)", f"cannot trace float() of (not measurement): {_RUNS}", None),
+        ("x = int(s0 == 1)", f"cannot trace int() of (measurement == 1): {_RUNS}", None),
+        ("x = int(s0 != s1)", "cannot trace int() of (measurement != measurement): ", None),
+        (
+            "import math\n    x = math.sqrt(not s0)",
+            "cannot trace sqrt() of (not measurement)",
+            None,
+        ),
+        ("x = int(d)", "cannot trace int() of a drive line: a drive line is not a number", None),
+        ("x = float(d.tone)", "cannot trace float() of a tone: a tone is not a number", None),
+        ("x = abs(square(8, 0.1))", "cannot trace abs() of a waveform: a waveform is not", None),
+        ("x = int(s0)", "cannot trace int() of a measurement result: it is", "runtime_value"),
+        # A list, tuple or string indexed by one.
+        ("x = [0.1, 0.2][s0]", f"cannot trace list[measurement]: {_RUNS}, so it", "python_error"),
+        ("x = [0.1, 0.2][not s0]", "cannot trace list[(not measurement)]: ", "python_error"),
+        ("x = [0.1, 0.2][s0:]", f"cannot trace list[measurement:]: {_RUNS}", "python_error"),
+        ("x = (1, 2)[d]", "cannot trace tuple[drive line]: a drive line is not an index", None),
+        ("a = [0, 1]\n    a[s0] = 2", "cannot trace list[measurement]: ", "python_error"),
+        ("a = [0, 1]\n    del a[s0]", "cannot trace list[measurement]: ", "python_error"),
+        # Arguments of pulse operations.
+        (
+            "wait(d, s0)",
+            "wait duration must be an integer number of clock cycles, got a meas",
+            None,
+        ),
+        ("wait(d, not s0)", "clock cycles, got `not` of a measurement result", "invalid_duration"),
+        ("wait(d, s0 == 1)", "clock cycles, got (measurement == 1)", None),
+        ("wait(d, r)", "clock cycles, got a readout line", None),
+        ("drive(d, square(s0, 0.1))", "square duration must be an integer number of clock", None),
+        ("drive(d, square(8, s0))", "or [re, im], got a measurement result", "wrong_argument"),
+        ("drive(d, square(8, [s0, 0.0]))", "or [re, im], got [measurement, 0.0]", None),
+        (
+            "drive(d, gaussian(32, 0.1, s0))",
+            "gaussian sigma must be a real number, got a meas",
+            None,
+        ),
+        (
+            "drive(d, custom_samples([d, 0.0]))",
+            "samples must be real numbers, got a drive line",
+            None,
+        ),
+        ("shift_phase(d.tone, s0)", "shift_phase phase must be a real number, got a meas", None),
+        ("wait(d, 10, bounds=(s0, 20))", "the lowest length of a wait must be an integer", None),
+        ("drive(s0 == 1, square(8, 0.1))", "got the comparison (measurement == 1)", None),
+        ("sync(d, s0 == 1)", "must be a line, got the comparison (measurement == 1)", None),
+        (
+            "x = pulse.round_duration(s0, 3)",
+            "round_duration() takes a line from get_drive_line or get_readout_line, got a meas",
+            "wrong_argument",
+        ),
+        (
+            "x = pulse.round_duration(d, s0)",
+            "round_duration() takes a finite, non-negative number of cycles, got a measurement",
+            "invalid_duration",
+        ),
+        (
+            "x = pulse.round_duration(d, 8, s0)",
+            "round_duration() direction must be one of up, down, nearest, got a measurement",
+            "invalid_duration",
+        ),
+        ("for _ in range(s0):\n        pass", "got (a measurement result)", "wrong_argument"),
+        # Comparisons and operators.
+        (
+            "if d == 1:\n        pass",
+            "cannot compare a pulse value at trace time (drive line == 1)",
+            None,
+        ),
+        ("x = d & 1", "cannot trace drive line & 1: a drive line is not a", "runtime_value"),
+        ("x = d + 1", "cannot trace (drive line + 1): a drive line is not a number", None),
+        ("x = d\n    x += 1", "cannot trace (drive line += 1): a drive line is not a number", None),
+        ("x = square(8, 0.1) * s0", "cannot trace (waveform * measurement): ", None),
+        ("x = -(not s0)", "cannot trace `-` of a pulse value", "runtime_value"),
+        ("s0()", "cannot call a measurement result in a kernel", "unsupported_construct"),
+        ("x = bool(d)", "cannot decide a drive line at trace time", "runtime_value"),
+    ],
+)
+def test_a_pulse_value_in_a_message_is_named_by_what_it_is(body, message, code):
+    with pytest.raises(CompilationError) as e:
+        _named(body).lower(Q[0])
+    assert message in str(e.value)
+    assert not _INTERNAL_NAME.search(str(e.value)), str(e.value)
+    assert code is None or e.value.code == code
+
+
+@pytest.mark.parametrize(
+    ("body", "call"),
+    [
+        (
+            "x = 0.5 * square(8, 0.1)",
+            "(0.5 * waveform): operators do not take waveforms; call wf_scale(",
+        ),
+        (
+            "x = square(8, 0.1) * 0.5",
+            "(waveform * 0.5): operators do not take waveforms; call wf_scale(",
+        ),
+        (
+            "x = square(8, 0.1) + square(8, 0.1)",
+            "(waveform + waveform): operators do not take waveforms; call wf_add(",
+        ),
+        (
+            "x = square(8, 0.1) - square(8, 0.2)",
+            "(waveform - waveform): operators do not take waveforms; call wf_sub(",
+        ),
+        (
+            "x = square(8, 0.1) * square(8, 0.1)",
+            "(waveform * waveform): operators do not take waveforms; call wf_mul(",
+        ),
+        (
+            "x = square(8, 0.1) / 2",
+            "(waveform / 2): operators do not take waveforms; the waveform functions are wf_scale",
+        ),
+        (
+            "x = square(8, 0.1) * d",
+            "(waveform * drive line): operators do not take waveforms; call wf_scale(",
+        ),
+    ],
+)
+def test_an_operator_on_a_waveform_names_the_function_to_call(body, call):
+    with pytest.raises(CompilationError) as e:
+        _named(body).lower(Q[0])
+    assert str(e.value).startswith("cannot trace " + call)
+    # The functions it names exist.
+    for name in re.findall(r"wf_\w+", str(e.value)):
+        assert callable(getattr(pulse.ops, name))
+
+
+class _Fails:
+    """A callable Python runs as it is, which fails for its own reason."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def __call__(self, *args):
+        raise self.error
+
+
+class _OwnError(ValueError):
+    pass
+
+
+def _raise_own(value):
+    raise ValueError("own reason")
+
+
+# A function of the math module, as the tracer tells one, that Python runs.
+_of_math = functools.partial(_raise_own)
+_of_math.__module__ = "math"  # type: ignore[attr-defined]
+_of_math.__name__ = "of_math"  # type: ignore[attr-defined]
+
+
+class _Shown:
+    """A value Python prints as *text*, where the library names a pulse value."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def __repr__(self):
+        return self.text
+
+
+# A value of a class named as the tracer's, for the texts in which Python
+# names the class of what it was given.
+_IR_VALUE = type("IRValue", (), {})()
+
+
+@pytest.mark.parametrize(
+    ("body", "written", "says"),
+    [
+        # The cause is the argument count, a keyword, another argument: Python's
+        # words, taken from the same call on plain values.
+        (
+            "L = []\n    L.append(d, r)",
+            "failed to evaluate append([drive line, readout line])",
+            lambda: [].append(1, 2),
+        ),
+        (
+            "L = []\n    L.insert(d)",
+            "failed to evaluate insert([drive line])",
+            lambda: [].insert(1),
+        ),
+        (
+            "x = isinstance(d, 5)",
+            "failed to evaluate isinstance([drive line, 5])",
+            lambda: isinstance(1, 5),
+        ),
+        (
+            "x = sorted([d], key=5)",
+            "failed to evaluate sorted([[drive line]])",
+            lambda: sorted([1], key=5),
+        ),
+        (
+            "x = int(d, base=2)",
+            "failed to evaluate int([drive line])",
+            lambda: int(1.5, base=2),
+        ),
+        (
+            "x = max([s0, 1], 1)",
+            "failed to evaluate max([[measurement, 1], 1])",
+            lambda: max([object(), 1], 1),
+        ),
+        (
+            "x = sum([s0, s1])",
+            "failed to evaluate sum([[measurement, measurement]])",
+            lambda: sum([_IR_VALUE, _IR_VALUE]),
+        ),
+        (
+            "L = [1]\n    x = L.index([d])",
+            "failed to evaluate index([[drive line]])",
+            lambda: [1].index([_Shown("drive line")]),
+        ),
+        # Not a list, tuple or string: the TypeError is the dict's, of an unhashable key.
+        (
+            "x = {0: 1}[[d]]",
+            "subscript failed: dict[[drive line]]",
+            lambda: {0: 1}[[1]],
+        ),
+        (
+            "x = {0: 1}[[s0]]",
+            "subscript failed: dict[[measurement]]",
+            lambda: {0: 1}[[1]],
+        ),
+        # The library's own words for a key that is not there.
+        ("x = {0: 1}[s0]", "subscript failed: dict[measurement]", "measurement"),
+        # A callable that fails for its own reason, whatever it was given.
+        ("x = fails(not s0)", "([(not measurement)])", "division by zero"),
+        ("x = missing(not s0)", "([(not measurement)])", lambda: {}["nokey"]),
+        ("x = own(not s0)", "([(not measurement)])", "mine in helper"),
+        ("x = fails([d, r])", "([[drive line, readout line]])", "division by zero"),
+        # A function of one number that fails with another class than TypeError.
+        ("x = of_math(d)", "of_math([drive line])", "own reason"),
+        ("x = of_math(not s0)", "of_math([(not measurement)])", "own reason"),
+    ],
+)
+def test_an_error_that_is_not_the_pulse_values_keeps_pythons_message(body, written, says):
+    scope = {
+        "fails": _Fails(ZeroDivisionError("division by zero")),
+        "missing": _Fails(KeyError("nokey")),
+        "own": _Fails(_OwnError("mine in helper")),
+        "of_math": _of_math,
+    }
+    with pytest.raises(CompilationError) as e:
+        _named(body, **scope).lower(Q[0])
+    # What was written, then the reason: the test's own text, or Python's own
+    # for the same call.
+    reason = says if isinstance(says, str) else _python_says(says)
+    assert str(e.value).endswith(f"{written}: {reason}")
+    assert e.value.code == "python_error"
+    assert "known only when the program runs" not in str(e.value)
+    assert "is not a number" not in str(e.value) and "is not an index" not in str(e.value)
+    assert not _IR_NAME.search(str(e.value)), str(e.value)
+
+
+@pytest.mark.parametrize(
+    ("body", "written", "operation"),
+    [
+        ("x = int('a')", "failed to evaluate int(['a'])", lambda: int("a")),
+        ("x = [1, 2][5]", "subscript failed: list[5]", lambda: [1, 2][5]),
+        ("x = {0: 1}['k']", "subscript failed: dict['k']", lambda: {0: 1}["k"]),
+        (
+            "a = [1]\n    a[3] = 0",
+            "assignment failed: list[3] = ...",
+            lambda: [1].__setitem__(3, 0),
+        ),
+        ("a = [1]\n    del a[3]", "del failed: list[3]", lambda: [1].__delitem__(3)),
+        (
+            "x = [1, 2]['a':]",
+            "subscript failed: list[slice('a', None, None)]",
+            lambda: [1, 2]["a":],
+        ),
+    ],
+)
+def test_python_errors_about_plain_values_read_as_before(body, written, operation):
+    with pytest.raises(CompilationError) as e:
+        _named(body).lower(Q[0])
+    assert str(e.value) == f"{written}: {_python_says(operation)}"
+    assert e.value.code == "python_error"
+
+
+@pytest.mark.parametrize(
+    ("body", "message", "code"),
+    [
+        (
+            "wait(d, 'a')",
+            r"wait duration must be an integer .* cycles, got 'a'",
+            "invalid_duration",
+        ),
+        ("wait(d, None)", r"wait duration must be an integer .* cycles, got None", None),
+        (
+            "drive(d, square(8, 'a'))",
+            r"square amplitude must be a number or \[re, im\], got 'a'",
+            None,
+        ),
+        ("for _ in range('a'):\n        pass", r"range\(\) bounds must be .* got \(str\)", None),
+        (
+            "x = pulse.round_duration(d, -1)",
+            r"finite, non-negative number of cycles, got -1",
+            "invalid_duration",
+        ),
+        (
+            "x = pulse.round_duration(d, 8, 'x')",
+            r"direction must be one of .*, got 'x'",
+            "invalid_duration",
+        ),
+    ],
+)
+def test_messages_about_plain_values_read_as_before(body, message, code):
+    with pytest.raises(CompilationError, match=message) as e:
+        _named(body).lower(Q[0])
+    assert code is None or e.value.code == code
