@@ -1786,8 +1786,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   roll for another reason was unrolled from the second value on. Such a
   body is now unrolled from the state before the loop. A call in the body
   to anything but a builtin, `math`, `cmath`, NumPy outside `numpy.random`
-  or cudaq-pulse itself, such as a helper that runs as plain Python, now
-  unrolls the loop too, since it may change state the next iteration reads.
+  or cudaq-pulse itself now unrolls the loop too, since it may change state
+  the next iteration reads. A helper that runs as plain Python keeps the
+  loop rolled when its code, which is read and not run, is known to change
+  nothing and to give the same value at each call. Such a helper holds,
+  through its arguments, defaults, closure and global names, only numbers,
+  strings, bytes, `None`, ranges, and tuples, frozensets, lists, dicts and
+  sets of them; calls only a fixed list of builtins (`len`, `range`, `sum`,
+  `sorted`, `max`, `int` and the like, not `str` or `bytes`), the functions
+  of `math` and `cmath` and other such helpers; and either holds no list,
+  dict or set that existed before the call, or has no item assignment, no
+  `del` of an item, no augmented assignment and reads no attribute (so
+  calls no method) other than a function or constant of `math` or `cmath`.
+  Every other helper unrolls the loop, as before: one that touches NumPy
+  in any way (calls a NumPy function, or holds, is given or makes a NumPy
+  scalar or array), one that reads an object of any other class or calls
+  its methods, and one with an assignment to a global or a closure name,
+  an import, a `while` loop, a `try` that guards a statement (one whose
+  body is only `pass` guards nothing), `with`, a `match` with a sequence,
+  mapping or class pattern, a nested function, a lambda or a generator
+  expression. A helper that reads a global list or dict and also uses
+  `+=` or reads an attribute, as in `"-".join(names)`, is among them,
+  though it changes nothing.
 - **A call of a method whose object reaches many others no longer takes
   time that grows with the square of their number to trace.** To tell
   whether a method is a pulse helper, the tracer goes through the objects
