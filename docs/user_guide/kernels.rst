@@ -249,6 +249,8 @@ is read and not run, is known to change nothing:
 
 .. code-block:: python
 
+   import math
+
    LEVELS = {"low": 0.1, "high": 0.3}
 
    def amplitude(name, scale=1.0):
