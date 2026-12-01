@@ -616,7 +616,19 @@ its own calls, with the call's ``"controller"`` in its submit, answer and
 answer is due without the start uncertainty of a second controller. The
 call's measurements and the pulses that use its answer must be on one
 controller, or the program fails to compile with a ``CompilationError``
-naming the function and both controllers.
+naming the function and both controllers. A pulse uses an answer when the
+answer decides it: a pulse in a branch on the answer, one whose amplitude,
+waveform or length the answer sets, and the pulses of a tone whose phase
+or frequency it shifts. What a branch on the answer hands on carries the
+answer further: a tone an arm shifts, an outcome an arm reads out, a
+number an arm sets. A ``sync`` inside an arm of such a branch holds its
+lines only when the arm is taken, so the controllers of all its lines use
+the answer. A line that only waited for the answer does not:
+the answer is due at a cycle known when compiling, so a ``sync`` of that
+line with another controller's lines lines up known cycles. An answer
+taken when it comes (``latency_mode="blocking"`` or ``"timeout"``, or
+``result(timeout=...)``) holds its lines for a time only a run tells, and
+the controllers of the lines synced with them count as its users too.
 When the scheduler cannot tell a call's controller (it reads no
 measurement and its answer is unused, or leaves the kernel), the link's
 calls share one set of slots, as on a shared link. Each controller may

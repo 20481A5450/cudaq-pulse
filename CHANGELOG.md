@@ -856,6 +856,44 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A per-controller link keeps its instance for a call in a loop whose
+  answer is branched on.** With `Link(per_controller=True)` on several
+  controllers, a call runs on the instance of the controller that reads
+  its measurements and uses its answer. Finding that controller stopped at
+  a value a loop carries: after `if f.submit([m]).result()[0]:` in a
+  loop, the line the branch leaves on goes round the loop, so the call's
+  controller counted as unknown and the link's calls shared one set of
+  slots (`ClassicalCall.controller` was `None`; two controllers' calls on a
+  one-slot link ran one after the other). The same held for an answer that
+  shifts the phase or frequency of a tone that goes round the loop (a tone
+  driven in the round before the shift, or a readout tone), and for a
+  branch before a loop that plays on its line. A carried value is now
+  followed as in the loop written out: into the loop, to the next
+  iteration while the loop has one, and out of it.
+
+  What counts as using an answer over such a link is now what the answer
+  decides: a pulse in a branch on it, a pulse whose amplitude, waveform or
+  length it sets, and the pulses of a tone whose phase or frequency it
+  shifts. What a branch on it hands on carries it further: a tone an arm
+  shifts, an outcome an arm reads out, a number an arm sets. A `sync`
+  inside an arm holds its lines only when the arm is taken, so the
+  controllers of all its lines use the answer. A line that only waited for
+  an answer due at a cycle known when
+  compiling is no use of it, so a `sync` of that line with another
+  controller's lines no longer makes the call one of two controllers: such
+  a program was refused when its loop was written out and ran its calls
+  one after the other, with no controller, when the loop was kept. Now
+  both forms compile alike, each call on the controller it decides a pulse
+  on, and the calls of two controllers in one round go out together. A
+  call whose answer decides a pulse of another controller than the one
+  that reads its measurements, directly or through what a branch on it
+  hands on, or whose branch syncs another controller's line in an arm, is
+  refused in both forms, as is one taken
+  when it comes (`latency_mode="blocking"` or `"timeout"`, or
+  `result(timeout=...)`) whose line is then synced with another
+  controller's. The answer's budget counts no second controller's start
+  uncertainty. Programs on one controller, calls over a shared link, and
+  loops whose answers set an amplitude only, compile as before.
 - **Errors about a kernel's own Python name a pulse value by what it
   is.** A message that quoted a measurement result, a line, a tone or a
   waveform printed its name in the IR: `int(not s0)` on a result gave
