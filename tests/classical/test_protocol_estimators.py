@@ -272,12 +272,36 @@ def test_the_decay_estimator_forms_an_estimate_where_the_counts_give_one(shots_c
             assert 0.0 < t < 1000.0 * 2 * n * n and 0.0 <= sigma < math.inf, (first, second, third)
 
 
-@pytest.mark.parametrize("excited", [0, 1])
-def test_the_t1_update_keeps_the_prior_of_an_outcome_without_likelihood(excited):
-    # A readout without assignment errors never reads 0 after no wait, and
-    # never 1 after a wait whose survival rounds to nothing.
-    wait = 1e200 if excited else 0.0
-    assert cal.adaptive_t1_update(3.0, 1e5, excited, wait, 0.0, 0.0) == (3.0, 1e5)
+@pytest.mark.parametrize(
+    ("excited", "wait", "error_1to0", "error_0to1"),
+    [
+        (0, 0.0, 0.0, 0.0),  # no wait, and |1> is never read as 0
+        (0, 0.0, 0.0, 0.3),
+        (1, 200.0, 1.0, 0.0),  # the readout never reports 1
+        (0, 200.0, 0.0, 1.0),  # the readout never reports 0
+    ],
+)
+def test_the_t1_update_keeps_the_prior_of_an_outcome_without_likelihood(
+    excited, wait, error_1to0, error_0to1
+):
+    found = cal.adaptive_t1_update(3.0, 1e5, excited, wait, error_1to0, error_0to1)
+    assert found == (3.0, 1e5)
+
+
+def test_the_t1_update_where_the_survival_rounds_to_0_or_1():
+    # Read as 1 with error_0to1 = 0, the likelihood is exp(-Gamma wait): the
+    # posterior is Gamma(shape, rate + wait), also past the wait whose
+    # survival rounds to 0.
+    assert cal.adaptive_t1_update(3.0, 1e5, 1, 1e7, 0.0, 0.0) == pytest.approx((3.0, 1e5 + 1e7))
+    assert cal.adaptive_t1_update(3.0, 1e5, 1, 1e200, 0.0, 0.0) == (3.0, 1e200)
+    assert cal.adaptive_t1_update(3.0, 1e5, 1, 1e200, 0.25, 0.0) == (3.0, 1e200)
+    # Read as 0 with error_1to0 = 0 after a short wait, the likelihood is
+    # Gamma wait: Gamma(shape + 1, rate), also below the wait whose survival
+    # rounds to 1.
+    near = cal.adaptive_t1_update(3.0, 1e5, 0, 1e-3, 0.0, 0.0)
+    assert near == pytest.approx((4.0, 1e5), rel=1e-7)
+    assert cal.adaptive_t1_update(3.0, 1e5, 0, 1e-12, 0.0, 0.0) == (4.0, 1e5)
+    assert cal.adaptive_t1_update(3.0, 1e5, 0, 1e-12, 0.0, 0.25) == (4.0, 1e5)
 
 
 def test_the_t1_update_takes_perfect_readouts_and_waits_far_from_the_rate():

@@ -620,6 +620,11 @@ def adaptive_t1_update(
     gamma distribution (moment matching), as in Berritta et al.; with
     r = theta / (theta + wait), E[Gamma^n exp(-Gamma wait)] is
     k (k + 1) ... (k + n - 1) r^k / (theta + wait)^n.
+
+    An outcome that has no likelihood (a 0 after no wait through a readout
+    whose *error_1to0* is 0, say), or whose posterior moments round to
+    nothing, returns the prior with no sign of it: the same result as an
+    update that changes nothing.
     """
     wait = as_nanoseconds(wait)
     contrast = 1.0 - error_1to0 - error_0to1
@@ -637,9 +642,17 @@ def adaptive_t1_update(
         weight = -contrast
     norm = base + weight * decay
     if not norm > 0.0:
-        # The prior gives the outcome no likelihood: a 0 after no wait
-        # through a readout that never reads |1> as 0, or one whose
-        # likelihood rounds to nothing. The posterior is the prior.
+        if excited and contrast > 0.0:
+            # error_0to1 is 0 and the survival rounds to 0: the likelihood
+            # is exp(-Gamma wait) alone, whose posterior is this one exactly.
+            return shape, rate + wait
+        if not excited and wait > 0.0 and error_1to0 == 0.0 and error_0to1 < 1.0:
+            # The survival rounds to 1: the likelihood 1 - exp(-Gamma wait)
+            # is Gamma wait to within rounding.
+            return shape + 1.0, rate
+        # The outcome has no likelihood: a 0 after no wait through a
+        # readout that never reads |1> as 0, or a level the readout never
+        # reports. The posterior is the prior.
         return shape, rate
     mean = (base * mean_prior + weight * first) / norm
     variance = (base * square_prior + weight * second) / norm - mean * mean
