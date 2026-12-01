@@ -557,8 +557,10 @@ def test_an_error_of_the_program_is_the_one_it_raises_without_the_rule():
         pulse.compile(budgeted).replace_idle(pulse.IdleReplacement(None, threshold=100)).lower(Q[0])
     assert "max_duration_cycles=500" in str(plain.value)
     assert str(ruled.value) == str(plain.value)
-    assert type(ruled.value) is type(plain.value)
-    assert ruled.value.__context__ is None
+    assert type(ruled.value) is type(plain.value) is pulse.TimingError
+    # Each is made of the schedule's own error, which neither shows.
+    assert type(ruled.value.__context__) is type(plain.value.__context__) is RuntimeError
+    assert ruled.value.__suppress_context__ and plain.value.__suppress_context__
 
 
 # -- Fills --------------------------------------------------------------------
