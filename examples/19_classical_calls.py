@@ -119,6 +119,11 @@ def track_t1(
     readout_line = get_readout_line(qudit)
     pi_pulse = square(pi_duration, pi_amp)
     readout_pulse = square(readout_duration, 0.05)
+    # A controller may time operations only every few cycles, its lines'
+    # timestep. With it and the cycles of a microsecond, an answer in ns
+    # becomes whole timesteps of the line, whatever its clock.
+    timestep = pulse.round_duration(drive_line, 1)
+    cycles_per_us = pulse.round_duration(drive_line, 1 * pulse.us)
 
     drive(drive_line, pi_pulse)
     wait(drive_line, first_wait)
@@ -131,7 +136,11 @@ def track_t1(
         if m:  # active reset
             drive(drive_line, pi_pulse)
         drive(drive_line, pi_pulse)
-        wait(drive_line, tau_ns * pulse.ns, bounds=wait_bounds)
+        # The answer's whole ns in cycles, to the nearest whole timestep; the
+        # next update is given the wait that was played.
+        tau = (tau_ns * cycles_per_us // 1000 + timestep // 2) // timestep * timestep
+        wait(drive_line, tau, bounds=wait_bounds)
+        tau_ns = tau * 1000 / cycles_per_us
     sync(drive_line, readout_line)
     readout(readout_line, readout_pulse)
 

@@ -72,11 +72,18 @@ def binary_search(q, rounds: int, pi_duration, pi_amp, readout_duration):
     half_pi_pulse = square(pi_duration, pi_amp / 2)
     readout_pulse = square(readout_duration, 0.05)
     mean, sigma = 0.0, initial_sigma_hz
-    gap_ns = initial_wait_ns - pi_duration_ns
     phase = initial_phase
+    # A controller may time operations only every few cycles, its lines'
+    # timestep. With it and the cycles of a microsecond, a wait in ns
+    # becomes whole timesteps of the line, whatever its clock, and the
+    # estimator is given the wait that was played.
+    timestep = pulse.round_duration(d, 1)
+    cycles_per_us = pulse.round_duration(d, 1 * pulse.us)
+    gap = pulse.round_duration(d, (initial_wait_ns - pi_duration_ns) * pulse.ns, "down")
+    gap_ns = gap * 1000 / cycles_per_us
     # A Ramsey shot: pi/2, wait, pi/2 with its tone shifted by pi - phase.
     drive(d, half_pi_pulse)
-    wait(d, pulse.round_duration(d, gap_ns * pulse.ns, "down"))
+    wait(d, gap)
     shift_phase(d.tone, math.pi - phase)
     drive(d, half_pi_pulse)
     for _ in range(rounds):
@@ -89,7 +96,10 @@ def binary_search(q, rounds: int, pi_duration, pi_amp, readout_duration):
         if m:  # active reset
             drive(d, pi_pulse)
         drive(d, half_pi_pulse)
-        wait(d, gap_ns * pulse.ns, bounds=wait_bounds)
+        # The answer's whole ns in cycles, to the nearest whole timestep.
+        gap = (gap_ns * cycles_per_us // 1000 + timestep // 2) // timestep * timestep
+        wait(d, gap, bounds=wait_bounds)
+        gap_ns = gap * 1000 / cycles_per_us
         shift_phase(d.tone, math.pi - phase)
         drive(d, half_pi_pulse)
     sync(d, r)

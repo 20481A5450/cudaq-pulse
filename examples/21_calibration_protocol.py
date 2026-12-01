@@ -89,18 +89,15 @@ def in_cycles(time):
     return round(time / pulse.ns * clock_ghz)
 
 
-# Every wait is a whole number of timesteps of 4 cycles (2 ns), so the chain
-# also runs on a controller that starts and times operations only every 2 or
-# 4 cycles. The fixed lengths above are; a wait an estimator chooses is
-# rounded to the nearest one, at most 2 cycles (1 ns) away, before it is
-# returned, so the estimator and the qubit see the same wait.
-timestep_cycles = 4
-
-
-def on_timesteps(cycles):
-    """*cycles* rounded to the nearest whole number of timesteps."""
-    return float(timestep_cycles * math.floor(cycles / timestep_cycles + 0.5))
-
+# A controller may start and time operations only every few cycles: its
+# lines' timestep, ``pulse.round_duration(line, 1)`` cycles. The fixed
+# lengths above are whole timesteps of 2, 4 or 8 cycles. A wait an estimator
+# chooses is cut to whole cycles and rounded to the nearest whole timestep of
+# its line where the kernel waits, ``(w + step // 2) // step * step``, at
+# most half a timestep away, and the estimator is given the wait that was
+# played. On a line that takes every cycle the wait is the answer's whole
+# cycles. The binary search rounds in its estimator instead, which also
+# returns the phase for the wait.
 
 pulse_cycles = in_cycles(pulse_time)
 first_delay_cycles = in_cycles(first_delay)
@@ -171,13 +168,10 @@ def amplitude_estimator(
 
 
 @pulse.classical(max_latency_ns=200, link="controller")
-def decay_delays(t1_cycles: float) -> tuple[float, float]:
-    """The decay estimator's second and third delays, spaced by the last
-    T1 estimate rounded to a timestep."""
-    spacing = on_timesteps(
-        min(max(t1_cycles, 64.0), (wait_range_cycles[1] - first_delay_cycles) / 3.0)
-    )
-    return first_delay_cycles + spacing, first_delay_cycles + 3.0 * spacing
+def decay_spacing(t1_cycles: float) -> float:
+    """The spacing of the decay estimator's delays: the last T1 estimate,
+    within what the longest wait allows."""
+    return min(max(t1_cycles, 64.0), (wait_range_cycles[1] - first_delay_cycles) / 3.0)
 
 
 @pulse.classical(max_latency_ns=1000, link="controller")
@@ -200,11 +194,9 @@ def decay_estimator(
 
 @pulse.classical(max_latency_ns=200, link="controller")
 def first_wait(shape: float, rate: float) -> float:
-    return on_timesteps(
-        min(
-            max(cal.adaptive_t1_wait(shape, rate, tracker_wait_scale), wait_range_cycles[0]),
-            wait_range_cycles[1],
-        )
+    return min(
+        max(cal.adaptive_t1_wait(shape, rate, tracker_wait_scale), wait_range_cycles[0]),
+        wait_range_cycles[1],
     )
 
 
@@ -218,13 +210,11 @@ def adaptive_t1(
     error_0to1: float,
 ) -> tuple[float, float, float]:
     """Update the gamma posterior over 1/T1 (rate in clock cycles) from one
-    shot; pick the next wait, rounded to a timestep."""
+    shot; pick the next wait."""
     shape, rate = cal.adaptive_t1_update(shape, rate, bit[0], wait_cycles, error_1to0, error_0to1)
-    wait_cycles = on_timesteps(
-        min(
-            max(cal.adaptive_t1_wait(shape, rate, tracker_wait_scale), wait_range_cycles[0]),
-            wait_range_cycles[1],
-        )
+    wait_cycles = min(
+        max(cal.adaptive_t1_wait(shape, rate, tracker_wait_scale), wait_range_cycles[0]),
+        wait_range_cycles[1],
     )
     return shape, rate, wait_cycles
 
@@ -357,7 +347,9 @@ def amplitude(
 @pulse.kernel
 def decay(q, pi_amp: float, t1_cycles: float, pulse_time, readout_time, readout_amplitude):
     d = get_drive_line(q)
-    second, third = decay_delays.submit(t1_cycles).result()
+    step = pulse.round_duration(d, 1)  # the line's timestep, in cycles
+    # The spacing in whole timesteps: the estimator gets the one played.
+    spacing = (decay_spacing.submit(t1_cycles).result() + step // 2) // step * step
     first_bits = []
     second_bits = []
     third_bits = []
@@ -366,14 +358,12 @@ def decay(q, pi_amp: float, t1_cycles: float, pulse_time, readout_time, readout_
         wait(d, first_delay)
         first_bits.append(shot_end(q, pi_amp, pulse_time, readout_time, readout_amplitude))
         drive(d, square(pulse_time, pi_amp))
-        wait(d, second, bounds=wait_range_cycles)
+        wait(d, first_delay_cycles + spacing, bounds=wait_range_cycles)
         second_bits.append(shot_end(q, pi_amp, pulse_time, readout_time, readout_amplitude))
         drive(d, square(pulse_time, pi_amp))
-        wait(d, third, bounds=wait_range_cycles)
+        wait(d, first_delay_cycles + 3 * spacing, bounds=wait_range_cycles)
         third_bits.append(shot_end(q, pi_amp, pulse_time, readout_time, readout_amplitude))
-    return decay_estimator.submit(
-        first_bits, second_bits, third_bits, second - first_delay_cycles, t1_cycles
-    ).result()
+    return decay_estimator.submit(first_bits, second_bits, third_bits, spacing, t1_cycles).result()
 
 
 @pulse.kernel
@@ -392,8 +382,10 @@ def tracked_t1(
     """Adaptive T1; with a *settle* time, a passive reset of that length after
     each readout instead of the active one."""
     d = get_drive_line(q)
+    step = pulse.round_duration(d, 1)  # the line's timestep, in cycles
     w = first_wait.submit(shape, rate).result()
     for _ in range(tracker_shots):
+        w = (w + step // 2) // step * step  # whole timesteps; the update gets this wait
         drive(d, square(pulse_time, pi_amp))
         wait(d, w, bounds=wait_range_cycles)
         if settle:
@@ -449,21 +441,16 @@ coherence_ns = 10_000.0
 search_wait_range_cycles = (pulse_cycles, in_cycles(20 * pulse.us))
 
 
-def _search_setting(mean_hz, sigma_hz):
+def _search_setting(mean_hz, sigma_hz, timestep_cycles):
     """The next binary-search wait (between the pi/2 pulses, in clock
-    cycles, rounded to a timestep) and the phase for that wait."""
+    cycles, to the nearest whole timestep) and the phase for that wait."""
     wait_ns = cal.binary_search_wait(sigma_hz, coherence_ns)
-    wait_cycles = on_timesteps(
-        min(
-            max(wait_ns * clock_ghz - pulse_cycles, search_wait_range_cycles[0]),
-            search_wait_range_cycles[1],
-        )
+    wait_cycles = min(
+        max(wait_ns * clock_ghz - pulse_cycles, search_wait_range_cycles[0]),
+        search_wait_range_cycles[1],
     )
+    wait_cycles = timestep_cycles * math.floor(wait_cycles / timestep_cycles + 0.5)
     return wait_cycles, cal.binary_search_phase(mean_hz, (wait_cycles + pulse_cycles) / clock_ghz)
-
-
-# The first wait: 275.8 cycles for a 1 MHz width, rounded to 276 (0.1 ns longer).
-initial_wait_cycles, initial_phase = _search_setting(0.0, initial_sigma_hz)
 
 
 @pulse.classical(max_latency_ns=2000, link="controller")
@@ -472,8 +459,12 @@ def search_step(
     mean_hz: float,
     sigma_hz: float,
     wait_cycles: float,
+    timestep_cycles: float,
 ) -> tuple[float, float, float, float]:
-    """Without a reset, a shot's outcome is whether the readout changed."""
+    """Without a reset, a shot's outcome is whether the readout changed.
+    The next wait is rounded here, to the line's timestep the kernel
+    passes, and not where the kernel waits: the phase is for the wait
+    played, and the kernel cannot compute it from two answers."""
     outcome = 2 * abs(bits[0] - bits[1]) - 1
     mean_hz, sigma_hz = cal.binary_search_update(
         mean_hz,
@@ -484,7 +475,7 @@ def search_step(
         0.6,
         coherence_ns,
     )
-    wait_cycles, phase = _search_setting(mean_hz, sigma_hz)
+    wait_cycles, phase = _search_setting(mean_hz, sigma_hz, timestep_cycles)
     return mean_hz, sigma_hz, wait_cycles, phase
 
 
@@ -492,17 +483,21 @@ def search_step(
 def binary_search(q, rounds: int, pulse_time, readout_time, readout_amplitude):
     d = get_drive_line(q)
     r = get_readout_line(q)
+    step = pulse.round_duration(d, 1)  # the line's timestep, in cycles
     previous = readout(r, square(readout_time, readout_amplitude))
     sync(d, r)
-    mean, sigma, w, phase = 0.0, initial_sigma_hz, initial_wait_cycles, initial_phase
+    # The first wait and its phase: 275.8 cycles for a 1 MHz width, which is
+    # 276 on a line of 1, 2 or 4 cycles (0.1 ns longer).
+    w, phase = _search_setting(0.0, initial_sigma_hz, step)
+    mean, sigma = 0.0, initial_sigma_hz
     drive(d, square(pulse_time, nominal_pi_amplitude * 0.5))
-    wait(d, int(initial_wait_cycles))
-    shift_phase(d.tone, math.pi - initial_phase)
+    wait(d, w)
+    shift_phase(d.tone, math.pi - phase)
     drive(d, square(pulse_time, nominal_pi_amplitude * 0.5))
     for i in range(rounds):
         sync(d, r)
         m = readout(r, square(readout_time, readout_amplitude))
-        mean, sigma, w, phase = search_step.submit([m, previous], mean, sigma, w).result()
+        mean, sigma, w, phase = search_step.submit([m, previous], mean, sigma, w, step).result()
         previous = m
         if i < rounds - 1:
             sync(d, r)
