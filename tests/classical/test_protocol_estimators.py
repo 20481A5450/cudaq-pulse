@@ -13,6 +13,7 @@ give per shot: from 1 MHz to about 0.37 MHz in 15 shots.
 
 from __future__ import annotations
 
+import decimal
 import itertools
 import math
 from fractions import Fraction
@@ -272,42 +273,136 @@ def test_the_decay_estimator_forms_an_estimate_where_the_counts_give_one(shots_c
             assert 0.0 < t < 1000.0 * 2 * n * n and 0.0 <= sigma < math.inf, (first, second, third)
 
 
+def _exact_t1_update(shape, rate, excited, wait, error_1to0, error_0to1):
+    """The moment-matched posterior from its definition, in 120 digits."""
+    with decimal.localcontext() as context:
+        context.prec = 120
+        k, theta, w, e10, e01 = (
+            decimal.Decimal(x) for x in (shape, rate, wait, error_1to0, error_0to1)
+        )
+        decay = ((theta / (theta + w)).ln() * k).exp()
+        base, weight = (e01, 1 - e10 - e01) if excited else (1 - e01, e10 + e01 - 1)
+        norm = base + weight * decay
+        mean = (base * k / theta + weight * k / (theta + w) * decay) / norm
+        square = (
+            base * k * (k + 1) / theta**2 + weight * k * (k + 1) / (theta + w) ** 2 * decay
+        ) / norm
+        variance = square - mean * mean
+        return float(mean * mean / variance), float(mean / variance)
+
+
+_PRIORS = [(3.0, 1e5), (60.0, 2.4e6), (0.5, 49.0), (24.2, 2618428.3), (1000.0, 7.0)]
+_READOUTS = [(0.0, 0.0), (0.0, 0.25), (0.25, 0.0), (0.03, 0.02), (0.11, 0.14)]
+
+
+def test_the_t1_update_without_a_wait_is_the_prior_at_every_rate():
+    # rate * (1 / rate) is below 1 for one rate in seven; the survival of no
+    # wait is 1 all the same.
+    rng = np.random.default_rng(21)
+    shapes = 10.0 ** rng.uniform(-1, 3, 20_000)
+    rates = 10.0 ** rng.uniform(0, 8, 20_000)
+    assert sum(float(rate) * (1.0 / float(rate)) != 1.0 for rate in rates) > 1000
+    priors = [(3.0, 49.0), (3.0, 1604376.48), (24.2, 2618428.3), *zip(shapes, rates, strict=True)]
+    for shape, rate in priors:
+        prior = (float(shape), float(rate))
+        for excited in (0, 1):
+            for error_1to0, error_0to1 in ((0.0, 0.0), (0.0, 0.3), (0.03, 0.02)):
+                found = cal.adaptive_t1_update(*prior, excited, 0.0, error_1to0, error_0to1)
+                assert found == prior, (prior, excited, error_1to0, error_0to1)
+
+
+@pytest.mark.parametrize(("shape", "rate"), _PRIORS)
+def test_a_1_through_a_readout_that_never_reads_0_as_1_adds_the_wait_to_the_rate(shape, rate):
+    # The likelihood is exp(-Gamma wait): Gamma(shape, rate + wait), from
+    # waits far below the rate to those whose survival is 0 in a double.
+    for exponent in np.arange(-30.0, 120.0, 0.5):
+        wait = 10.0 ** float(exponent)
+        for error_1to0 in (0.0, 0.25):
+            found = cal.adaptive_t1_update(shape, rate, 1, wait, error_1to0, 0.0)
+            assert found == (shape, rate + wait), (wait, error_1to0)
+
+
+@pytest.mark.parametrize(("shape", "rate"), _PRIORS)
+@pytest.mark.parametrize("excited", [0, 1])
+def test_the_t1_update_is_the_exact_posterior_from_short_waits_to_long(shape, rate, excited):
+    # Against 120-digit arithmetic, from waits of 1e-18 of the rate, where
+    # the survival is 1 in a double, to 1e14 of it, where it is 0.
+    worst = 0.0
+    for error_1to0, error_0to1 in _READOUTS:
+        if excited and error_0to1 == 0.0:
+            continue
+        for exponent in np.arange(-18.0, 14.0, 0.25):
+            wait = rate * 10.0 ** float(exponent)
+            found = cal.adaptive_t1_update(shape, rate, excited, wait, error_1to0, error_0to1)
+            exact = _exact_t1_update(shape, rate, excited, wait, error_1to0, error_0to1)
+            assert found == pytest.approx(exact, rel=1e-9), (wait, error_1to0, error_0to1)
+            worst = max(worst, abs(found[0] / exact[0] - 1.0))
+    # The shape is one over a difference from 1: 16 digits less the shape's.
+    assert worst < 1e-12 * max(shape, 1.0)
+
+
+def test_the_t1_update_is_the_exact_posterior_for_random_shots():
+    rng = np.random.default_rng(22)
+    for _ in range(2000):
+        shape = 10.0 ** rng.uniform(-1, 3)
+        rate = 10.0 ** rng.uniform(0, 8)
+        wait = rate * 10.0 ** rng.uniform(-18, 14)
+        excited = int(rng.integers(2))
+        error_1to0 = float(rng.choice([0.0, rng.uniform(0, 0.3)]))
+        error_0to1 = float(rng.choice([0.0, rng.uniform(0, 0.3)]))
+        found = cal.adaptive_t1_update(shape, rate, excited, wait, error_1to0, error_0to1)
+        if excited and error_0to1 == 0.0:
+            assert found == (shape, rate + wait)
+            continue
+        exact = _exact_t1_update(shape, rate, excited, wait, error_1to0, error_0to1)
+        assert found == pytest.approx(exact, rel=1e-9), (shape, rate, excited, wait)
+        # Nothing here is near the shape the variance's floor gives.
+        assert found[0] < 1e4
+
+
+def test_a_0_after_a_short_wait_tends_to_one_more_in_the_shape():
+    # The likelihood 1 - exp(-Gamma wait) tends to Gamma wait.
+    for error_0to1 in (0.0, 0.25):
+        for wait in (1e-3, 1e-9, 1e-10, 10.0**-10.6, 1e-12, 1e-30, 1e-200):
+            found = cal.adaptive_t1_update(3.0, 1e5, 0, wait, 0.0, error_0to1)
+            assert found == pytest.approx((4.0, 1e5 + wait / 2), rel=1e-12), wait
+        # A wait whose ratio to the rate is not a double: the limit itself.
+        assert cal.adaptive_t1_update(3.0, 1e5, 0, 5e-324, 0.0, error_0to1) == (4.0, 1e5)
+
+
 @pytest.mark.parametrize(
     ("excited", "wait", "error_1to0", "error_0to1"),
     [
         (0, 0.0, 0.0, 0.0),  # no wait, and |1> is never read as 0
         (0, 0.0, 0.0, 0.3),
+        (1, 0.0, 0.0, 0.0),  # no wait says nothing
         (1, 200.0, 1.0, 0.0),  # the readout never reports 1
         (0, 200.0, 0.0, 1.0),  # the readout never reports 0
+        (0, math.inf, 0.03, 0.02),  # the qudit has decayed whatever the rate
+        (1, math.inf, 0.03, 0.02),
+        (1, math.inf, 0.0, 0.0),
+        (0, -5.0, 0.03, 0.02),  # no wait is negative
+        (1, -5.0, 0.0, 0.0),
+        (0, math.nan, 0.03, 0.02),
+        (1, math.nan, 0.0, 0.0),
     ],
 )
-def test_the_t1_update_keeps_the_prior_of_an_outcome_without_likelihood(
+def test_the_t1_update_keeps_the_prior_of_a_shot_that_says_nothing(
     excited, wait, error_1to0, error_0to1
 ):
     found = cal.adaptive_t1_update(3.0, 1e5, excited, wait, error_1to0, error_0to1)
     assert found == (3.0, 1e5)
 
 
-def test_the_t1_update_where_the_survival_rounds_to_0_or_1():
-    # Read as 1 with error_0to1 = 0, the likelihood is exp(-Gamma wait): the
-    # posterior is Gamma(shape, rate + wait), also past the wait whose
-    # survival rounds to 0.
-    assert cal.adaptive_t1_update(3.0, 1e5, 1, 1e7, 0.0, 0.0) == pytest.approx((3.0, 1e5 + 1e7))
-    assert cal.adaptive_t1_update(3.0, 1e5, 1, 1e200, 0.0, 0.0) == (3.0, 1e200)
-    assert cal.adaptive_t1_update(3.0, 1e5, 1, 1e200, 0.25, 0.0) == (3.0, 1e200)
-    # Read as 0 with error_1to0 = 0 after a short wait, the likelihood is
-    # Gamma wait: Gamma(shape + 1, rate), also below the wait whose survival
-    # rounds to 1.
-    near = cal.adaptive_t1_update(3.0, 1e5, 0, 1e-3, 0.0, 0.0)
-    assert near == pytest.approx((4.0, 1e5), rel=1e-7)
-    assert cal.adaptive_t1_update(3.0, 1e5, 0, 1e-12, 0.0, 0.0) == (4.0, 1e5)
-    assert cal.adaptive_t1_update(3.0, 1e5, 0, 1e-12, 0.0, 0.25) == (4.0, 1e5)
+@pytest.mark.parametrize(("shape", "rate"), [(3.0, 0.0), (3.0, -1.0), (0.0, 1e5), (-2.0, 1e5)])
+def test_the_t1_update_keeps_a_prior_that_is_no_gamma_distribution(shape, rate):
+    assert cal.adaptive_t1_update(shape, rate, 0, 200.0, 0.03, 0.02) == (shape, rate)
 
 
-def test_the_t1_update_takes_perfect_readouts_and_waits_far_from_the_rate():
+def test_the_t1_update_is_finite_and_positive_far_from_the_rate():
     shapes = (1e-3, 1.0, 3.0, 50.0, 1e3, 1e6)
     rates = (1e-6, 64.0, 1.2e5, 1e12)
-    waits_per_rate = (0.0, 1e-300, 1e-17, 2e-16, 1e-12, 1e-6, 1.0, 1e3, 1e12)
+    waits_per_rate = (0.0, 1e-300, 1e-17, 2e-16, 1e-12, 1e-6, 1.0, 1e3, 1e12, 1e100, 1e290)
     errors = (0.0, 1e-300, 1e-17, 0.03, 0.5, 1.0)
     for shape, rate, excited, per_rate, error_1to0, error_0to1 in itertools.product(
         shapes, rates, (0, 1), waits_per_rate, errors, errors
@@ -325,6 +420,7 @@ def test_the_t1_update_takes_perfect_readouts_and_waits_far_from_the_rate():
             error_1to0,
             error_0to1,
         )
+        assert found[0] <= 1e12
 
 
 def test_the_binary_search_wait_of_a_narrow_posterior_is_the_coherence_time():

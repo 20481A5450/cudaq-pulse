@@ -621,46 +621,80 @@ def adaptive_t1_update(
     r = theta / (theta + wait), E[Gamma^n exp(-Gamma wait)] is
     k (k + 1) ... (k + n - 1) r^k / (theta + wait)^n.
 
-    An outcome that has no likelihood (a 0 after no wait through a readout
-    whose *error_1to0* is 0, say), or whose posterior moments round to
-    nothing, returns the prior with no sign of it: the same result as an
-    update that changes nothing.
+    Two outcomes have a posterior that is a gamma distribution, returned as
+    it is. A 1 through a readout whose *error_0to1* is 0 has the likelihood
+    exp(-Gamma wait): (shape, rate + wait), for every wait. A 0 through a
+    readout whose *error_1to0* is 0 has 1 - exp(-Gamma wait), which a wait
+    much shorter than the rate makes Gamma wait: the result tends to
+    (shape + 1, rate) as the wait tends to 0, and is that once the wait is
+    too short to compute with.
+
+    The prior is returned unchanged, with no sign of it, where the shot says
+    nothing or has no meaning: a wait of 0 (also of a 0 that such a readout
+    cannot give then), an infinite, negative or NaN wait, a wait too long to
+    compare with the rate, a rate or shape that is not positive, and an
+    outcome the readout never reports. A caller cannot tell these from an
+    update that changes nothing. The variance is kept at 1e-12 of the mean
+    squared or more, so the shape returned is at most 1e12; the difference
+    it is computed from keeps about 16 digits less those of the shape.
     """
     wait = as_nanoseconds(wait)
-    contrast = 1.0 - error_1to0 - error_0to1
-    inverse = 1.0 / (rate + wait)
-    decay = math.exp(shape * math.log(rate * inverse))
-    first = shape * inverse * decay
-    second = (shape + 1.0) * inverse * first
-    mean_prior = shape / rate
-    square_prior = mean_prior * (shape + 1.0) / rate
+    if not (wait > 0.0 and math.isfinite(wait) and rate > 0.0 and shape > 0.0):
+        return shape, rate
+    # The likelihood is here * (1 - exp(-Gamma wait)) + gone * exp(-Gamma wait):
+    # how likely the outcome is of a qudit that has decayed, and of one that
+    # has not.
     if excited:
-        base = error_0to1
-        weight = contrast
+        here = error_0to1
+        gone = 1.0 - error_1to0
     else:
-        base = 1.0 - error_0to1
-        weight = -contrast
-    norm = base + weight * decay
-    if not norm > 0.0:
-        if excited and contrast > 0.0:
-            # error_0to1 is 0 and the survival rounds to 0: the likelihood
-            # is exp(-Gamma wait) alone, whose posterior is this one exactly.
+        here = 1.0 - error_0to1
+        gone = error_1to0
+    if not here > 0.0:
+        if gone > 0.0:
             return shape, rate + wait
-        if not excited and wait > 0.0 and error_1to0 == 0.0 and error_0to1 < 1.0:
-            # The survival rounds to 1: the likelihood 1 - exp(-Gamma wait)
-            # is Gamma wait to within rounding.
+        return shape, rate
+    ratio = wait / rate
+    if not math.isfinite(ratio):
+        return shape, rate
+    # log(1 + ratio) and 1 - exp(exponent) without the digits that 1 + ratio
+    # and 1 - decay lose when the wait is short: each is the rounded value
+    # times the ratio of what it should have been computed from to what it
+    # was.
+    grown = 1.0 + ratio
+    if grown == 1.0:
+        exponent = -shape * ratio
+    else:
+        exponent = -shape * math.log(grown) * ratio / (grown - 1.0)
+    decay = math.exp(exponent)
+    if decay == 1.0:
+        lost = -exponent
+    elif decay > 0.5:
+        lost = (1.0 - decay) * exponent / math.log(decay)
+    else:
+        lost = 1.0 - decay
+    norm = here * lost + gone * decay
+    if not norm > 0.0:
+        if gone == 0.0:
             return shape + 1.0, rate
-        # The outcome has no likelihood: a 0 after no wait through a
-        # readout that never reads |1> as 0, or a level the readout never
-        # reports. The posterior is the prior.
         return shape, rate
-    mean = (base * mean_prior + weight * first) / norm
-    variance = (base * square_prior + weight * second) / norm - mean * mean
-    variance = max(variance, mean * mean * 1e-12)
-    if not (mean > 0.0 and variance > 0.0):
-        # Moments that round to nothing are those of no gamma distribution.
+    # With r = rate / (rate + wait) and s = 1 - r, the posterior's mean is
+    # shape / rate * first / norm and its mean square shape (shape + 1) /
+    # rate^2 * second / norm: sums of terms that are not negative.
+    r = 1.0 / grown
+    s = ratio * r
+    first = here * (s + r * lost) + gone * decay * r
+    second = here * (s * (r + r + s) + r * r * lost) + gone * decay * r * r
+    if not first > 0.0:
         return shape, rate
-    return mean * mean / variance, mean / variance
+    # The mean is shape * scale / rate, and the variance over the mean
+    # squared is one over the new shape.
+    scale = first / norm
+    inverse = 1.0 / (shape * scale)
+    spread = (shape + 1.0) * (second / first) * inverse - 1.0
+    spread = max(spread, 1e-12)
+    new_shape = 1.0 / spread
+    return new_shape, new_shape * rate * inverse
 
 
 def adaptive_t1_wait(shape: float, rate: float, scale: float = 0.51) -> float:
