@@ -2487,6 +2487,15 @@ class PulseIREmitter:
                 if error is not None:
                     _note_source(error, prog, pc - 1)
                     raise error from e
+            elif op is _binary or op is _compare or op is _unary:
+                # Python refused an operator the trace evaluated on values
+                # it knows (1 / 0).
+                from ._emit_errors import refused_operation
+
+                error = refused_operation(e, arg, None if op is _unary else (left, right))
+                if error is not None:
+                    _note_source(error, prog, pc - 1)
+                    raise error from e
             elif op is _subscr or op is bc.STORE_SUBSCR or op is bc.DELETE_SUBSCR:
                 # A subscript by a pulse value: the error names it by what it is.
                 from ._emit_errors import named_subscript

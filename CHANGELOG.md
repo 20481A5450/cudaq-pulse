@@ -882,6 +882,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   attributes and iteration of `not result` or of a comparison, `[*d]`,
   calling a comparison and `type(d)(1)` read as before. Messages about
   plain values read as before.
+- **A computation Python refuses while a kernel traces is a
+  `CompilationError`.** An operator on values known while tracing that
+  raised an `ArithmeticError` or a `ValueError`, or a subclass of one
+  (`square(8, 1 / 0)`, `10.0 ** 400`, `1 << -1`, `x /= 0`, an operator of a
+  helper object), left the trace as that bare error. It is now a
+  `CompilationError` with the code `python_error` that names the operation
+  and its operands (`failed to evaluate 1 / 0: division by zero`) at the
+  kernel line, as a failing subscript or helper call already was; a long
+  operand is cut short. A pulse operation given a number no float holds, by
+  position or by keyword (`square(8, 10**400)`, `gaussian(32, 0.1,
+  sigma=10**400)`), raised a bare `OverflowError`; it is now a
+  `CompilationError` with the code `wrong_argument` that names the argument
+  (`square amplitude must be a number a float holds, got 10000000... (401
+  digits)`). Code that caught `ZeroDivisionError`, `OverflowError`,
+  `ValueError` or, for the operators above, `TypeError` around a compile
+  no longer catches these: a `CompilationError` is a `RuntimeError`. A
+  `TypeError` of an operator on plain values, an error of any other class
+  and an error cudaq-pulse raises itself are raised as before.
 - **A schedule that cannot hold a declared limit raises the library's own
   error.** A call that cannot answer within its function's
   `reaction_deadline_ns` or `deadline_ns`, a kernel over its

@@ -164,6 +164,93 @@ def no_broadcast_line(count: int) -> CompilationError:
     )
 
 
+# The operators an operand error does not name: comparisons, bit
+# operators and the in-place forms.
+_OPERATORS = {
+    "lt": "<",
+    "le": "<=",
+    "eq": "==",
+    "ne": "!=",
+    "gt": ">",
+    "ge": ">=",
+    "and_": "&",
+    "or_": "|",
+    "xor": "^",
+    "iadd": "+=",
+    "isub": "-=",
+    "imul": "*=",
+    "itruediv": "/=",
+    "ifloordiv": "//=",
+    "imod": "%=",
+    "ipow": "**=",
+    "ilshift": "<<=",
+    "irshift": ">>=",
+    "imatmul": "@=",
+    "iand": "&=",
+    "ior": "|=",
+    "ixor": "^=",
+}
+
+
+def refused_operation(
+    error: Exception, fn: Any, operands: tuple[Any, Any] | None
+) -> CompilationError | None:
+    """The error for the operator *fn* that the trace evaluated on values
+    it knows and Python refused with *error*, an ArithmeticError or a
+    ValueError (a division by zero, a result no float holds); None for
+    any other error, and for one cudaq-pulse raised itself. *operands*
+    are those of a binary operator or a comparison; a unary operator's
+    is read from the call that raised."""
+    from .._errors import PulseError
+    from ._conditions import _SYMBOLS
+
+    if not isinstance(error, (ArithmeticError, ValueError)) or isinstance(error, PulseError):
+        return None
+    name = getattr(fn, "__name__", "")
+    symbol = _SYMBOLS.get(name) or _OPERATORS.get(name) or name or "an operator"
+    if operands is not None:
+        written = f"{_operand(operands[0])} {symbol} {_operand(operands[1])}"
+    else:
+        # The operand is the first argument of the method Python called.
+        trace = error.__traceback__
+        frame = None if trace is None or trace.tb_next is None else trace.tb_next.tb_frame
+        if frame is not None and frame.f_code.co_argcount:
+            written = f"{symbol}{_operand(frame.f_locals.get(frame.f_code.co_varnames[0]))}"
+        else:
+            written = f"`{symbol}` of a value"
+    return CompilationError(f"failed to evaluate {written}: {error}", code="python_error")
+
+
+_LONGEST_OPERAND = 60
+
+
+# An operand in refused_operation's message, at most _LONGEST_OPERAND
+# characters and a note of what was cut: an int of hundreds of digits, a
+# long string. Naming it never raises: a value whose repr does is named
+# by its type.
+def _operand(value: Any) -> str:
+    from ._conditions import _text
+
+    try:
+        text = _text(value)
+    except Exception:
+        return f"<{type(value).__name__}>"
+    if len(text) <= _LONGEST_OPERAND:
+        return text
+    if value.__class__ is int:
+        return f"{text[:8]}... ({len(text.lstrip('-'))} digits)"
+    return f"{text[:40]}... ({len(text)} characters)"
+
+
+def not_finite(description: str, value: Any) -> CompilationError:
+    """The error for *value*, a number no float holds (an int above about
+    1.8e308), where the pulse op argument *description* takes a float."""
+    return CompilationError(
+        f"{description} must be a number a float holds, got {_operand(value)}",
+        code="wrong_argument",
+    )
+
+
 def range_error(args: list[Any]) -> CompilationError:
     choice = _find_choice(args)
     if choice is not None:

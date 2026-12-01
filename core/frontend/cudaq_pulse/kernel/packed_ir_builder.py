@@ -140,6 +140,13 @@ def _got(value: Any) -> str:
 _PRINTED = frozenset({int, float, complex, str, bool, type(None)})
 
 
+# The error for *value*, a number no float holds, given as *description*.
+def _not_finite(description: str, value: Any) -> CompilationError:
+    from ._emit_errors import not_finite
+
+    return not_finite(description, value)
+
+
 # *value* as a float, or the error naming *description* and what it got.
 def _real(value: Any, description: str) -> float:
     try:
@@ -150,6 +157,8 @@ def _real(value: Any, description: str) -> float:
         raise CompilationError(
             f"{description} must be a real number, got {_got(value)}", code="wrong_argument"
         ) from None
+    except OverflowError as e:
+        raise _not_finite(description, value) from e
 
 
 # Per link id, the keys *machine*'s controllers fix.
@@ -653,6 +662,8 @@ class PackedIRBuilder:
                             f"square amplitude must be a number or [re, im], got {_got(amp_raw)}",
                             code="wrong_argument",
                         ) from None
+                    except OverflowError as e:
+                        raise _not_finite("square amplitude", amp_raw) from e
                     vals = [dur, re, im]
                 self._emit_wf(_WF_SQUARE, rv, vals, ["i64", "f64", "f64"])
             elif wf_code == _WF_DRAG:
@@ -1652,6 +1663,8 @@ class PackedIRBuilder:
                 value: complex = sample.__float__()
             except (AttributeError, TypeError, ValueError):
                 value = _sample_number(sample)
+            except OverflowError as e:
+                raise _not_finite("custom_samples() samples", sample) from e
             if value.imag != 0.0:
                 raise CompilationError(
                     "complex custom samples are not supported yet; provide "

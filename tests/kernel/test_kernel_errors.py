@@ -302,6 +302,169 @@ def test_raise_still_names_the_exception():
         python_ir(k, 0)
 
 
+# ── Python's own refusal of a computation names the kernel line ──────
+
+
+class _Refusing:
+    """An operand whose operators raise, for the tests below."""
+
+    def __init__(self, error, text=None):
+        self.error, self.text = error, text
+
+    def __radd__(self, other):
+        raise self.error
+
+    def __neg__(self):
+        raise self.error
+
+    def __gt__(self, other):
+        raise self.error
+
+    def __repr__(self):
+        if self.text is None:
+            raise RuntimeError("repr failed")
+        return self.text
+
+
+def _refused(body, **scope):
+    namespace: dict = {"pulse": pulse, **scope}
+    source = f"def k(q, a: float):\n    d = get_drive_line(q)\n    {body}\n"
+    exec(compile(source, "<refused>", "exec"), namespace)
+    return pulse.compile(pulse.kernel(namespace["k"]))
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("drive(d, square(8, 1 / 0))", "failed to evaluate 1 / 0: division by zero"),
+        ("wait(d, 8 // 0)", "failed to evaluate 8 // 0: integer division or modulo by zero"),
+        ("wait(d, 8 % 0)", "failed to evaluate 8 % 0: integer modulo by zero"),
+        ("drive(d, square(8, 10.0**400))", "failed to evaluate 10.0 ** 400: (34, "),
+        ("drive(d, square(8, 0**-1))", "failed to evaluate 0 ** -1: 0.0 cannot be raised"),
+        ("wait(d, 1 << -1)", "failed to evaluate 1 << -1: negative shift count"),
+        (
+            "drive(d, square(8, 10**400 * 0.5))",
+            "failed to evaluate 10000000... (401 digits) * 0.5: int too large to convert to float",
+        ),
+        ("wait(d, 8 * pulse.ns / 0)", "failed to evaluate 8 ns / 0: Fraction(1, 0)"),
+        ("drive(d, square(8, a % 0))", "failed to evaluate 0.5 % 0: float modulo"),
+        ("x = 1\n    x /= 0", "failed to evaluate 1 /= 0: division by zero"),
+        ("x = 8\n    x <<= -1", "failed to evaluate 8 <<= -1: negative shift count"),
+    ],
+)
+@pytest.mark.filterwarnings("ignore:pulse kernel k")
+def test_an_operator_python_refuses_is_a_python_error_at_its_line(body, message):
+    with pytest.raises(CompilationError) as e:
+        _refused(body).lower(Q[0], 0.5)
+    assert str(e.value) == message or str(e.value).startswith(message)
+    assert isinstance(e.value.__cause__, (ArithmeticError, ValueError))
+    assert e.value.code == "python_error"
+    assert 'File "<refused>", line' in _note(e) and ", in k" in _note(e)
+
+
+@pytest.mark.parametrize(
+    ("body", "error", "message"),
+    [
+        ("wait(d, 8 + o)", ValueError("no offset"), "failed to evaluate 8 + <o>: no offset"),
+        ("wait(d, -o)", ValueError("mine"), "failed to evaluate -<o>: mine"),
+        ("x = 8 < o", ArithmeticError("no order"), "failed to evaluate 8 < <o>: no order"),
+    ],
+)
+def test_an_operator_of_an_object_that_raises_names_the_operation(body, error, message):
+    with pytest.raises(CompilationError) as e:
+        _refused(body, o=_Refusing(error, "<o>")).lower(Q[0], 0.5)
+    assert str(e.value) == message
+    assert e.value.__cause__ is error
+    assert e.value.code == "python_error"
+
+
+def test_an_operand_is_named_in_a_bounded_text_and_naming_it_never_raises():
+    inner = ValueError("inner")
+    with pytest.raises(CompilationError) as e:
+        _refused("wait(d, ('a' * 100000) + o)", o=_Refusing(inner, "<o>")).lower(Q[0], 0.5)
+    assert str(e.value) == (
+        "failed to evaluate 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... (100002 characters) "
+        "+ <o>: inner"
+    )
+    # An operand whose repr raises is named by its type: the error stays Python's.
+    with pytest.raises(CompilationError) as e:
+        _refused("wait(d, 8 + o)", o=_Refusing(inner)).lower(Q[0], 0.5)
+    assert str(e.value) == "failed to evaluate 8 + <_Refusing>: inner"
+    assert e.value.__cause__ is inner
+
+
+@pytest.mark.parametrize(
+    ("body", "kind", "message"),
+    [
+        # An error cudaq-pulse raises from an operator is its own, as it is.
+        ("wait(d, 10**400 * pulse.ns)", pulse.InvalidValueError, "a time is at most"),
+        # Any other class an operator raises is not Python refusing a number.
+        ("wait(d, 8 + o)", RuntimeError, "not arithmetic"),
+        ("wait(d, 8 + 'a')", TypeError, "unsupported operand type(s) for +: 'int' and 'str'"),
+        # A ValueError of an instruction that is no operator is not an operator's.
+        ("x = f'{1.5:d}'", ValueError, "Unknown format code 'd'"),
+    ],
+)
+def test_only_an_arithmetic_error_of_an_operator_is_relabelled(body, kind, message):
+    with pytest.raises(kind) as e:
+        _refused(body, o=_Refusing(RuntimeError("not arithmetic"), "<o>")).lower(Q[0], 0.5)
+    assert type(e.value) is kind
+    assert str(e.value).startswith(message)
+    assert "failed to evaluate" not in str(e.value)
+    assert 'File "<refused>", line 3, in k' in _note(e)
+
+
+def test_a_failing_call_keeps_the_call_form():
+    def helper(x):
+        return 8 // x
+
+    with pytest.raises(CompilationError) as e:
+        _refused("wait(d, divmod(8, 0)[0])").lower(Q[0], 0.5)
+    assert str(e.value) == "failed to evaluate divmod([8, 0]): integer division or modulo by zero"
+    # So does a function Python runs: the operator in it is not the trace's.
+    with pytest.raises(CompilationError) as e:
+        _refused("wait(d, helper(0))", helper=helper).lower(Q[0], 0.5)
+    assert str(e.value) == "failed to evaluate helper([0]): integer division or modulo by zero"
+
+
+@pytest.mark.parametrize(
+    ("body", "argument"),
+    [
+        ("drive(d, square(8, 10**400))", "square amplitude"),
+        ("drive(d, square(8, amplitude=10**400))", "square amplitude"),
+        ("drive(d, gaussian(32, 0.1, 10**400))", "gaussian sigma"),
+        ("drive(d, gaussian(32, 0.1, sigma=10**400))", "gaussian sigma"),
+        ("drive(d, gaussian(32, 10**400, 8))", "gaussian amplitude"),
+        ("drive(d, drag(32, 0.1, 8, 10**400))", "drag beta"),
+        ("drive(d, custom_samples([10**400, 0.0]))", "custom_samples() samples"),
+        ("shift_phase(d.tone, 10**400)", "shift_phase phase"),
+        ("set_phase(d.tone, 10**400)", "set_phase phase"),
+        ("shift_frequency(d.tone, 10**400)", "shift_frequency frequency"),
+        ("set_frequency(d.tone, 10**400)", "set_frequency frequency"),
+        ("set_frequency(d.tone, frequency=10**400)", "set_frequency frequency"),
+        ("drive(d, square(8, a * 10**400))", "a pulse op operand"),
+        ("wait(d, a * 10**400)", "a pulse op operand"),
+    ],
+)
+def test_a_number_no_float_holds_names_the_argument_it_was_given_as(body, argument):
+    with pytest.raises(CompilationError) as e:
+        _refused(body).lower(Q[0], 0.5)
+    assert (
+        str(e.value) == f"{argument} must be a number a float holds, got 10000000... (401 digits)"
+    )
+    assert e.value.code == "wrong_argument"
+    assert type(e.value.__cause__) is OverflowError
+    assert 'File "<refused>", line 3, in k' in _note(e)
+
+
+def test_a_list_amplitude_no_float_holds_is_named_too():
+    with pytest.raises(
+        CompilationError, match="square amplitude must be a number a float holds, got "
+    ) as e:
+        _refused("drive(d, square(8, [10**400, 0]))").lower(Q[0], 0.5)
+    assert len(str(e.value)) < 120
+
+
 # ── Unsupported constructs are named, with what to write instead ─────
 
 
