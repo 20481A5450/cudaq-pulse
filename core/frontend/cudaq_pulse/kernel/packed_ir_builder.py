@@ -127,6 +127,26 @@ _UNSCHEDULED = -1
 _ZERO = (0,)
 
 
+# *value* after "got" in an error: a pulse value by what it is, any other
+# as Python prints it.
+def _got(value: Any) -> str:
+    if value.__class__ in _PRINTED:
+        return repr(value)
+    from ._conditions import got
+
+    return got(value)
+
+
+_PRINTED = frozenset({int, float, complex, str, bool, type(None)})
+
+
+# The error for *value*, a number no float holds, given as *description*.
+def _not_finite(description: str, value: Any) -> CompilationError:
+    from ._emit_errors import not_finite
+
+    return not_finite(description, value)
+
+
 # *value* as a float, or the error naming *description* and what it got.
 def _real(value: Any, description: str) -> float:
     try:
@@ -135,8 +155,10 @@ def _real(value: Any, description: str) -> float:
         return float(value)
     except (TypeError, ValueError):
         raise CompilationError(
-            f"{description} must be a real number, got {value!r}", code="wrong_argument"
+            f"{description} must be a real number, got {_got(value)}", code="wrong_argument"
         ) from None
+    except OverflowError as e:
+        raise _not_finite(description, value) from e
 
 
 # Per link id, the keys *machine*'s controllers fix.
@@ -271,7 +293,7 @@ def _sample_number(sample: Any) -> complex:
         except (TypeError, ValueError):
             pass
     raise CompilationError(
-        f"custom_samples() samples must be real numbers, got {sample!r}",
+        f"custom_samples() samples must be real numbers, got {_got(sample)}",
         code="invalid_waveform",
     )
 
@@ -295,7 +317,7 @@ def _as_i64(value: Any, description: str) -> int:
     if isinstance(value, numbers.Real) and float(value).is_integer():
         return int(float(value))
     raise CompilationError(
-        f"{description} must be an integer number of clock cycles, got {value!r}",
+        f"{description} must be an integer number of clock cycles, got {_got(value)}",
         code="invalid_duration",
     )
 
@@ -637,9 +659,11 @@ class PackedIRBuilder:
                         re, im = _complex_parts(amp_raw)
                     except (TypeError, ValueError):
                         raise CompilationError(
-                            f"square amplitude must be a number or [re, im], got {amp_raw!r}",
+                            f"square amplitude must be a number or [re, im], got {_got(amp_raw)}",
                             code="wrong_argument",
                         ) from None
+                    except OverflowError as e:
+                        raise _not_finite("square amplitude", amp_raw) from e
                     vals = [dur, re, im]
                 self._emit_wf(_WF_SQUARE, rv, vals, ["i64", "f64", "f64"])
             elif wf_code == _WF_DRAG:
@@ -1639,6 +1663,8 @@ class PackedIRBuilder:
                 value: complex = sample.__float__()
             except (AttributeError, TypeError, ValueError):
                 value = _sample_number(sample)
+            except OverflowError as e:
+                raise _not_finite("custom_samples() samples", sample) from e
             if value.imag != 0.0:
                 raise CompilationError(
                     "complex custom samples are not supported yet; provide "
