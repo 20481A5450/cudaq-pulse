@@ -779,8 +779,8 @@ from the ``Processor`` of a controller that runs the functions on its
 
 .. :spellcheck-enable:
 
-The report is a table: for the chain's adaptive T1 update, 47 operations
-(one ``exp``, one ``log``, eight divisions) and 0.5 us at these costs, called
+The report is a table: for the chain's adaptive T1 update, 68 operations
+(one ``exp``, one ``log``, eight divisions) and 0.6 us at these costs, called
 50 times per shot. ``processor.usage(fn)`` is one function's cost on a
 processor on its own: its cycles always, its time only when the processor
 has a ``clock_ghz``, and no calls per shot, which come from a compiled
