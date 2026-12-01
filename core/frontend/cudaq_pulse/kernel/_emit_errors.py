@@ -182,8 +182,93 @@ def range_error(args: list[Any]) -> CompilationError:
             tuple(names),
             "a range() bound",
         )
-    kinds = ", ".join(type(a).__name__ for a in args)
+    kinds = ", ".join(_kind(a) for a in args)
     return CompilationError(
         f"range() bounds must be integers known at compile time; got ({kinds})",
         code="wrong_argument",
     )
+
+
+# What a range() bound is, for range_error: a pulse value by what it is.
+def _kind(value: Any) -> str:
+    from ._conditions import got, pulse_value
+
+    return type(value).__name__ if pulse_value((value,)) is None else got(value)
+
+
+# Python's functions of one number: given a pulse value alone, the
+# TypeError they raise is about that value.
+_OF_ONE_NUMBER = (int, float, complex, abs, round, len)
+
+
+def call_error(
+    fn: Any, fname: str, args: list[Any], kwargs: Any, error: Exception
+) -> CompilationError:
+    """The error for the Python call ``fname(*args)`` that raised *error*
+    while the kernel traced. A pulse value among *args* is named by what it
+    is. The message is Python's own unless the error is that value's: a
+    measurement result passed as an argument, as before, or a pulse value
+    passed alone to a function of one number, which says what it is not."""
+    from ._conditions import _BRANCH_ON_IT, measured, measurement_operand_error, pulse_value, quoted
+
+    if any(a.__class__ is IRValue and a.vtype == "measurement" for a in args):
+        return measurement_operand_error(f"{fname}()")
+    if (
+        error.__class__ is TypeError
+        and len(args) == 1
+        and not kwargs
+        and pulse_value(args) is args[0]
+        and (any(fn is f for f in _OF_ONE_NUMBER) or getattr(fn, "__module__", None) == "math")
+    ):
+        if measured(args[0]):
+            return CompilationError(
+                f"cannot trace {fname}() of {quoted(args[0])}: a measurement result is known "
+                "only when the program runs",
+                code="python_error",
+                fix=_BRANCH_ON_IT,
+            )
+        return CompilationError(
+            f"cannot trace {fname}() of {_describe(args[0])}: {_describe(args[0])} is not a number",
+            code="python_error",
+        )
+    # Python's message, with an argument it prints named as above.
+    said = str(error)
+    for a in args:
+        if pulse_value((a,)) is not None:
+            said = said.replace(repr(a), quoted(a))
+    return CompilationError(
+        f"failed to evaluate {fname}({quoted(args)}): {said}", code="python_error"
+    )
+
+
+def named_subscript(error: Exception, obj: Any, index: Any) -> CompilationError | None:
+    """The error in place of *error*, the tracer's for ``obj[index]`` read,
+    assigned or deleted that Python refused, when *index* is or holds a
+    pulse value: it names the value by what it is. Indexing a list, tuple
+    or string by one is refused for what the value is, and the message
+    says so; any other failure keeps Python's message. None for an index
+    of plain values, whose message stands."""
+    from ._conditions import _BRANCH_ON_IT, measured, pulse_value, quoted
+
+    cause = error.__cause__
+    if error.__class__ is not CompilationError or cause is None:
+        return None
+    found = pulse_value((index,))
+    if found is None:
+        return None
+    written = f"{type(obj).__name__}[{quoted(index)}]"
+    if cause.__class__ is TypeError and obj.__class__ in (list, tuple, str):
+        if measured(found):
+            return CompilationError(
+                f"cannot trace {written}: a measurement result is known only when the "
+                "program runs, so it is not an index while the kernel traces",
+                code="python_error",
+                fix=_BRANCH_ON_IT,
+            )
+        return CompilationError(
+            f"cannot trace {written}: {_describe(found)} is not an index", code="python_error"
+        )
+    form = str(error).partition(":")[0]
+    assigned = " = ..." if form.startswith("assignment") else ""
+    reason = quoted(index) if cause.__class__ is KeyError else str(cause)
+    return CompilationError(f"{form}: {written}{assigned}: {reason}", code="python_error")

@@ -856,6 +856,32 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Errors about a kernel's own Python name a pulse value by what it
+  is.** A message that quoted a measurement result, a line, a tone or a
+  waveform printed its name in the IR: `int(not s0)` on a result gave
+  `failed to evaluate int([(not %v12:measurement)])`. It is now `cannot
+  trace int() of (not measurement): a measurement result is known only
+  when the program runs`. The same holds where a pulse value is given to a
+  Python call, as an index of a list, tuple or string (slices included), as
+  a duration, amplitude, sigma, phase, sample or wait bound, as a `range()`
+  bound, to `round_duration`, to a comparison or `&`, and in place of a
+  line or waveform (`wait duration must be an integer number of clock
+  cycles, got a measurement result`). A message states a cause only where
+  the pulse value is the cause; a call or subscript that fails for another
+  reason keeps Python's message, with the value named in the arguments.
+  Error codes are those of before. One kind of error changes class: an
+  operator given a line, tone, waveform or qudit (`d + 1`, `x += 1`, `0.5
+  * waveform`), and a unary operator on `not result`, raised a bare
+  `TypeError` and now raises `CompilationError` with the code
+  `runtime_value`; for a waveform the message names the function to call
+  (`wf_scale`, `wf_add`, `wf_sub`, `wf_mul`). Not covered: where Python
+  words the message itself it names the value's class (`sum([s0, s1])`,
+  `list(d)`, `iter(d)`, `divmod(d, 2)`, `pow(d, 2)`, `hash(not s0)`,
+  `math.fsum([d, 1.0])`, a NumPy conversion of a pulse value), `str()` of a
+  pulse value is its IR name, and the messages for `|` with a list,
+  attributes and iteration of `not result` or of a comparison, `[*d]`,
+  calling a comparison and `type(d)(1)` read as before. Messages about
+  plain values read as before.
 - **A schedule that cannot hold a declared limit raises the library's own
   error.** A call that cannot answer within its function's
   `reaction_deadline_ns` or `deadline_ns`, a kernel over its

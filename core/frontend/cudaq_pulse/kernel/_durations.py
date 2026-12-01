@@ -403,14 +403,27 @@ def traced_round_duration(builder: Any, args: list[Any], kwargs: dict[str, Any] 
     """``round_duration(line, duration, direction)`` while tracing: a number,
     from the grid of the line's controller."""
     from .. import _clocks
+    from ._conditions import got, pulse_value
     from ._emitter import _bound, _parameter_names
     from .ir_builder import IRValue, SymbolicValueError
 
     line, n, direction = _bound(_clocks.round_duration, args, kwargs or {}).args
     if not isinstance(line, IRValue) or line.vtype not in ("drive_line", "readout_line"):
         raise CompilationError(
-            f"round_duration() takes a line from get_drive_line or get_readout_line, got {line!r}",
+            "round_duration() takes a line from get_drive_line or get_readout_line, "
+            f"got {got(line)}",
             code="wrong_argument",
+        )
+    if pulse_value((n,)) is not None:
+        raise CompilationError(
+            f"round_duration() takes a finite, non-negative number of cycles, got {got(n)}",
+            code="invalid_duration",
+        )
+    if pulse_value((direction,)) is not None:
+        raise CompilationError(
+            "round_duration() direction must be one of "
+            f"{', '.join(m.value for m in _clocks.RoundDirection)}, got {got(direction)}",
+            code="invalid_duration",
         )
     if is_symbolic(n):
         names = tuple(dict.fromkeys(_parameter_names(n)))

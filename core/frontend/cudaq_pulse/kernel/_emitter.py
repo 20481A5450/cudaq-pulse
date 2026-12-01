@@ -1108,6 +1108,10 @@ def _describe(value: Any) -> str:
         return str(value.origin)
     if value.__class__ is _NotMeasurement:
         return f"`not` of {_describe(value.value)}"
+    if value.__class__ is UndecidableComparison:
+        from ._conditions import quoted
+
+        return f"the comparison {quoted(value)}"
     return f"{type(value).__name__} {value!r}"
 
 
@@ -2483,6 +2487,14 @@ class PulseIREmitter:
                 if error is not None:
                     _note_source(error, prog, pc - 1)
                     raise error from e
+            elif op is _subscr or op is bc.STORE_SUBSCR or op is bc.DELETE_SUBSCR:
+                # A subscript by a pulse value: the error names it by what it is.
+                from ._emit_errors import named_subscript
+
+                error = named_subscript(e, obj, index)
+                if error is not None:
+                    _note_source(error, prog, pc - 1)
+                    raise error from e.__cause__
             _note_source(e, prog, pc - 1)
             raise
 
@@ -3828,13 +3840,9 @@ class PulseIREmitter:
             try:
                 result = callable_val(*call_args, **(kwargs or {}))
             except _EVALUATION_ERRORS as e:
-                if any(a.__class__ is IRValue and a.vtype == "measurement" for a in call_args):
-                    from ._conditions import measurement_operand_error
+                from ._emit_errors import call_error
 
-                    raise measurement_operand_error(f"{fname}()") from e
-                raise CompilationError(
-                    f"failed to evaluate {fname}({call_args!r}): {e}", code="python_error"
-                ) from e
+                raise call_error(callable_val, fname, call_args, kwargs, e) from e
             except NameError as e:
                 if e.name not in _PULSE_OP_NAMES:
                     raise
@@ -3866,8 +3874,12 @@ class PulseIREmitter:
                 self._track_slots(owner, len(owner) - 1 if fname == "append" else 0)
             return
 
+        if callable_val.__class__ is IRValue or callable_val.__class__ is _NotMeasurement:
+            called = _describe(callable_val)
+        else:
+            called = f"an object of type {type(callable_val).__name__!r}"
         raise CompilationError(
-            f"cannot call an object of type {type(callable_val).__name__!r} in a kernel; "
+            f"cannot call {called} in a kernel; "
             "a kernel calls pulse ops, other kernels, Python functions and methods, "
             "and classical functions' .submit()",
             code="unsupported_construct",
@@ -3910,9 +3922,9 @@ class PulseIREmitter:
         try:
             result = _choice_map(call, *call_args, *(kwargs or {}).values())
         except _EVALUATION_ERRORS as e:
-            raise CompilationError(
-                f"failed to evaluate {fname}({call_args!r}): {e}", code="python_error"
-            ) from e
+            from ._emit_errors import call_error
+
+            raise call_error(fn, fname, call_args, kwargs, e) from e
         self.stack.append(result)
         return True
 
