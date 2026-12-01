@@ -54,7 +54,8 @@ def uhrig_dd(qudit, sigma, amplitude_pi, total_cycles, pulse_count):
 
     Optimal for pure dephasing from a soft-cutoff noise spectrum.
     The intervals are computed at compile time from pulse_count, in whole
-    clock cycles of a sequence *total_cycles* long.
+    timesteps of the drive line (clock cycles, unless its controller times
+    operations more coarsely) of a sequence *total_cycles* long.
     """
     drive_line = get_drive_line(qudit)
 
@@ -64,7 +65,7 @@ def uhrig_dd(qudit, sigma, amplitude_pi, total_cycles, pulse_count):
     prev_time = 0
     for j in range(pulse_count):
         frac = math.sin(math.pi * (j + 1) / (2 * pulse_count + 2)) ** 2
-        tj = int(total_cycles * frac)
+        tj = pulse.round_duration(drive_line, int(total_cycles * frac), "nearest")
         gap = tj - prev_time - dur_pi
         if gap > 0:
             wait(drive_line, gap)

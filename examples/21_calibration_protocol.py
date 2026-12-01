@@ -89,6 +89,19 @@ def in_cycles(time):
     return round(time / pulse.ns * clock_ghz)
 
 
+# Every wait is a whole number of timesteps of 4 cycles (2 ns), so the chain
+# also runs on a controller that starts and times operations only every 2 or
+# 4 cycles. The fixed lengths above are; a wait an estimator chooses is
+# rounded to the nearest one, at most 2 cycles (1 ns) away, before it is
+# returned, so the estimator and the qubit see the same wait.
+timestep_cycles = 4
+
+
+def on_timesteps(cycles):
+    """*cycles* rounded to the nearest whole number of timesteps."""
+    return float(timestep_cycles * math.floor(cycles / timestep_cycles + 0.5))
+
+
 pulse_cycles = in_cycles(pulse_time)
 first_delay_cycles = in_cycles(first_delay)
 wait_range_cycles = (
@@ -160,8 +173,10 @@ def amplitude_estimator(
 @pulse.classical(max_latency_ns=200, link="controller")
 def decay_delays(t1_cycles: float) -> tuple[float, float]:
     """The decay estimator's second and third delays, spaced by the last
-    T1 estimate."""
-    spacing = min(max(t1_cycles, 64.0), (wait_range_cycles[1] - first_delay_cycles) / 3.0)
+    T1 estimate rounded to a timestep."""
+    spacing = on_timesteps(
+        min(max(t1_cycles, 64.0), (wait_range_cycles[1] - first_delay_cycles) / 3.0)
+    )
     return first_delay_cycles + spacing, first_delay_cycles + 3.0 * spacing
 
 
@@ -185,9 +200,11 @@ def decay_estimator(
 
 @pulse.classical(max_latency_ns=200, link="controller")
 def first_wait(shape: float, rate: float) -> float:
-    return min(
-        max(cal.adaptive_t1_wait(shape, rate, tracker_wait_scale), wait_range_cycles[0]),
-        wait_range_cycles[1],
+    return on_timesteps(
+        min(
+            max(cal.adaptive_t1_wait(shape, rate, tracker_wait_scale), wait_range_cycles[0]),
+            wait_range_cycles[1],
+        )
     )
 
 
@@ -201,11 +218,13 @@ def adaptive_t1(
     error_0to1: float,
 ) -> tuple[float, float, float]:
     """Update the gamma posterior over 1/T1 (rate in clock cycles) from one
-    shot; pick the next wait."""
+    shot; pick the next wait, rounded to a timestep."""
     shape, rate = cal.adaptive_t1_update(shape, rate, bit[0], wait_cycles, error_1to0, error_0to1)
-    wait_cycles = min(
-        max(cal.adaptive_t1_wait(shape, rate, tracker_wait_scale), wait_range_cycles[0]),
-        wait_range_cycles[1],
+    wait_cycles = on_timesteps(
+        min(
+            max(cal.adaptive_t1_wait(shape, rate, tracker_wait_scale), wait_range_cycles[0]),
+            wait_range_cycles[1],
+        )
     )
     return shape, rate, wait_cycles
 
@@ -432,15 +451,18 @@ search_wait_range_cycles = (pulse_cycles, in_cycles(20 * pulse.us))
 
 def _search_setting(mean_hz, sigma_hz):
     """The next binary-search wait (between the pi/2 pulses, in clock
-    cycles) and phase."""
+    cycles, rounded to a timestep) and the phase for that wait."""
     wait_ns = cal.binary_search_wait(sigma_hz, coherence_ns)
-    wait_cycles = min(
-        max(wait_ns * clock_ghz - pulse_cycles, search_wait_range_cycles[0]),
-        search_wait_range_cycles[1],
+    wait_cycles = on_timesteps(
+        min(
+            max(wait_ns * clock_ghz - pulse_cycles, search_wait_range_cycles[0]),
+            search_wait_range_cycles[1],
+        )
     )
     return wait_cycles, cal.binary_search_phase(mean_hz, (wait_cycles + pulse_cycles) / clock_ghz)
 
 
+# The first wait: 275.8 cycles for a 1 MHz width, rounded to 276 (0.1 ns longer).
 initial_wait_cycles, initial_phase = _search_setting(0.0, initial_sigma_hz)
 
 

@@ -49,6 +49,13 @@ def _adaptive_t1(q):
 
 
 _calibration_chain = P["calibration_chain"]
+_decay = P["decay"]
+
+
+@pulse.kernel
+def _decay_then_track(q, t1_guess_cycles: float):
+    t1, _ = _decay(q, PI_AMP, t1_guess_cycles, PULSE_TIME, READOUT_TIME, READOUT_AMP)
+    tracked_t1(q, PI_AMP, 3.0, 3.0 * t1, 0.03, 0.02, PULSE_TIME, READOUT_TIME, READOUT_AMP)
 
 
 @pulse.kernel
@@ -186,3 +193,103 @@ def test_two_qudits_calibrate_side_by_side():
     alone, side_by_side = (max(e.end for e in low.schedule) for low in (one, two))
     assert alone <= side_by_side < alone * 1.01
     assert two.controller_usage.violations == ()
+
+
+# ── On a controller of coarser timesteps ────────────────────────────────────
+
+
+def _coarse(cycles_per_timestep):
+    """The example's control system, its controller starting and timing
+    operations only every *cycles_per_timestep* cycles."""
+    system = P["control_system"]
+    return dataclasses.replace(
+        system,
+        controllers=[
+            dataclasses.replace(c, cycles_per_timestep=cycles_per_timestep)
+            for c in system.controllers
+        ],
+    )
+
+
+def _waits_on_the_controller(lowered, branch):
+    """The length of each wait a classical answer sets, as the controller
+    computes it from the answers of *branch*: it fails the run
+    (``ExecutionError``) on a length that is not whole timesteps."""
+    program = controller.export(lowered)
+    answered = [e["index"] for e in program["events"] if e["kind"] == "answer"]
+    answers = {
+        index: call.answer if isinstance(call.answer, tuple) else (call.answer,)
+        for index, call in zip(answered, branch.calls, strict=True)
+    }
+    return [
+        controller.evaluate_expression(e["length"], answers=answers)
+        for e in program["events"]
+        if e["kind"] == "wait" and "length" in e
+    ]
+
+
+@pytest.mark.parametrize("cycles_per_timestep", [2, 4])
+def test_the_example_compiles_for_a_controller_of_coarser_timesteps(cycles_per_timestep):
+    dev, q = _device(transmon_surface17())
+    system = _coarse(cycles_per_timestep)
+    chain = pulse.compile(P["calibration_chain"], quantum_system=dev, control_system=system).lower(
+        q, 20_000.0 * CLOCK, PULSE_TIME, READOUT_TIME, READOUT_AMP
+    )
+    # The first wait of the search is a constant: 275.8 cycles, rounded to 276.
+    search = pulse.compile(P["binary_search"], quantum_system=dev, control_system=system).lower(
+        q, 15, PULSE_TIME, READOUT_TIME, READOUT_AMP
+    )
+    assert P["initial_wait_cycles"] == 276.0
+    for lowered in (chain, search):
+        timed = [e for e in lowered.schedule if e.kind in ("drive", "readout", "wait")]
+        assert timed and all(
+            e.start % cycles_per_timestep == 0 and e.duration_cycles % cycles_per_timestep == 0
+            for e in timed
+        )
+
+
+def test_the_binary_search_waits_whole_timesteps_of_a_coarser_controller():
+    target = transmon_surface17()
+    dev, q = _device(target)
+    lowered = pulse.compile(
+        P["binary_search"], quantum_system=dev, control_system=_coarse(4)
+    ).lower(q, 15, PULSE_TIME, READOUT_TIME, READOUT_AMP)
+    for seed, offset in enumerate((-200e3, 120e3)):
+        result = pulse.simulate(
+            lowered,
+            quantum_system=P["search_system"](target, offset),
+            shots_count=1,
+            seed=seed,
+            branches="sampled",
+            readout="model",
+        )
+        waits = _waits_on_the_controller(lowered, result.branches[0])
+        assert len(waits) == 14 and all(wait % 4 == 0 for wait in waits)
+        # The waits grow as the posterior narrows, so they are not all one length.
+        assert len(set(waits)) > 5
+
+
+@pytest.mark.slow
+def test_the_decay_and_tracker_waits_are_whole_timesteps_of_a_coarser_controller():
+    target = transmon_surface17()
+    dev, q = _device(target)
+    # A T1 guess off the timesteps: the delays are spaced by it, rounded.
+    lowered = pulse.compile(_decay_then_track, quantum_system=dev, control_system=_coarse(4)).lower(
+        q, 20_000.0 * CLOCK + 3.0
+    )
+    result = pulse.simulate(
+        lowered,
+        quantum_system=P["chain_system"](target),
+        shots_count=1,
+        seed=5,
+        branches="sampled",
+        readout="model",
+    )
+    branch = result.branches[0]
+    waits = _waits_on_the_controller(lowered, branch)
+    assert len(waits) == 2 * P["shots_per_setting"] + P["tracker_shots"]
+    assert all(wait % 4 == 0 for wait in waits)
+    second, third = branch.answers("decay_delays")[-1]
+    assert (second, third) == (32.0 + 40_004.0, 32.0 + 3 * 40_004.0)
+    # The tracker's waits follow its estimate: more than a few lengths.
+    assert len(set(waits)) > 10

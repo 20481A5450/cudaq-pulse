@@ -1821,6 +1821,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   readout with no assignment error, which 50 calibration shots can
   measure); the posterior is then the prior. Other inputs give the same
   results to within rounding.
+- **`examples/21_calibration_protocol.py` on a controller of coarser
+  timesteps.** The binary search's first wait was 275 cycles, and the
+  waits its estimators choose were any whole number of cycles, so on a
+  controller that starts and times operations every 4 cycles
+  (`Controller(cycles_per_timestep=4)`) the search did not compile and the
+  chain's waits were not whole timesteps. Every wait of the example is now
+  a whole number of 4-cycle timesteps: the estimators round the waits they
+  return to the nearest one, at most 1 ns away, and use the rounded wait.
+  The Uhrig sequence of `examples/13_dynamical_decoupling.py` places its
+  pulses with `pulse.round_duration`, which changes nothing on a line that
+  takes every cycle.
 
 ## [0.1.0] - 2026-11-13
 
