@@ -1080,6 +1080,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   failed with an `AttributeError`. Both now raise `pulse.InvalidTypeError`:
   the first says what `qudits=` takes, the second names the key and the type
   of the value. A mapping of `PhysicalQudit` builds the same system as before.
+- **`pulse.quantum_system` checks its name and attribution.** With
+  `qudits=`, an empty `name=""` and an `attribution` that is not a string,
+  such as `attribution=3`, built a system. The first now raises
+  `pulse.InvalidValueError` and the second `pulse.InvalidTypeError` that
+  names the type given.
 - `divmod()` of two times now agrees with `//` and `%`: it gives the same
   quotient and remainder, with a time (not a bare float) as the remainder.
 - **`pulse.load` keeps a phase folded into a drive.** The compiler folds a

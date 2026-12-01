@@ -187,6 +187,20 @@ def test_qudits_that_are_not_a_mapping_of_physical_qudits_are_refused():
     assert pulse.quantum_system(name="x", qudits={0: qudit}).physical_qudits == {0: qudit}
 
 
+def test_an_empty_name_and_an_attribution_that_is_not_a_string_are_refused():
+    qudit = PhysicalQudit(0, 5.0e9, 50.0, 30.0)
+    with pytest.raises(pulse.InvalidValueError) as info:
+        pulse.quantum_system(name="", qudits={0: qudit})
+    assert str(info.value) == (
+        "pulse.quantum_system(qudits=...) builds a quantum system and needs a name that "
+        "is not empty"
+    )
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        pulse.quantum_system(name="x", qudits={0: qudit}, attribution=3)
+    assert str(info.value) == "pulse.quantum_system's attribution must be a str, got int"
+    assert pulse.quantum_system(name="x", qudits={0: qudit}, attribution="lab").attribution == "lab"
+
+
 def test_the_device_constructor_checks_its_layout():
     target = _pair()._description
     with pytest.raises(
