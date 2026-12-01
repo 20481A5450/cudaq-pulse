@@ -121,7 +121,9 @@ def track_t1(
     readout_pulse = square(readout_duration, 0.05)
     # A controller may time operations only every few cycles, its lines'
     # timestep. With it and the cycles of a microsecond, an answer in ns
-    # becomes whole timesteps of the line, whatever its clock.
+    # becomes whole timesteps of the line. The lengths the caller gives (the
+    # pulses, the first wait) and the bounds of the wait are not rounded:
+    # they must be whole timesteps themselves.
     timestep = pulse.round_duration(drive_line, 1)
     cycles_per_us = pulse.round_duration(drive_line, 1 * pulse.us)
 

@@ -1819,14 +1819,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   coherence time. Its values for wide posteriors are the same to within
   rounding; for narrow ones they are the digits the old ones had lost: at
   the default coherence time, about 1e-11 of the wait at a width of 20 Hz
-  and 1e-8 at 1 Hz. `calibration.adaptive_t1_update` divided by zero for an
-  outcome its prior gives no likelihood (a 0 after no wait through a
-  readout with no assignment error, which 50 calibration shots can
-  measure), and where the survival probability rounds to 0 or 1. It now
-  returns the prior for the first, which a caller cannot tell from an
-  update that changes nothing, and the exact posterior for the second.
-  Other inputs of `decay_time` and `adaptive_t1_update` give the same
-  results.
+  and 1e-8 at 1 Hz. Other inputs of `decay_time` give the same results.
+- **`calibration.adaptive_t1_update` far from the rate and at its edges.**
+  For a 0 after no wait through a readout with no assignment error (which
+  50 calibration shots can measure) it divided by zero at most rates and
+  returned a changed posterior at the others, and where the wait is far
+  shorter or longer than the rate it lost its digits to differences, down
+  to a shape of 1e12 or a division by zero. It is now computed from sums of
+  terms that are not negative. A 1 through a readout whose `error_0to1` is
+  0 gives `(shape, rate + wait)` for every wait, and a 0 through one whose
+  `error_1to0` is 0 tends to `(shape + 1, rate)` as the wait tends to 0. A
+  shot that says nothing or has no meaning returns the prior, which a
+  caller cannot tell from an update that changes nothing: no wait, an
+  infinite, negative or NaN wait (a negative or NaN wait gave numbers
+  before), a rate or shape that is not positive, and an outcome the readout
+  never reports. Shots between these give the same results to within
+  rounding.
 - **Examples 19, 20 and 21 on a controller of coarser timesteps.** On a
   controller that starts and times operations every 4 cycles
   (`Controller(cycles_per_timestep=4)`), the binary search of

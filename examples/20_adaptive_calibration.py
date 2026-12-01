@@ -75,8 +75,9 @@ def binary_search(q, rounds: int, pi_duration, pi_amp, readout_duration):
     phase = initial_phase
     # A controller may time operations only every few cycles, its lines'
     # timestep. With it and the cycles of a microsecond, a wait in ns
-    # becomes whole timesteps of the line, whatever its clock, and the
-    # estimator is given the wait that was played.
+    # becomes whole timesteps of the line, and the estimator is given the
+    # wait that was played. The pulses and the bounds of the wait (10 ns
+    # and 20 us) are not rounded: they must be whole timesteps themselves.
     timestep = pulse.round_duration(d, 1)
     cycles_per_us = pulse.round_duration(d, 1 * pulse.us)
     first_gap = pulse.round_duration(d, (initial_wait_ns - pi_duration_ns) * pulse.ns, "down")
