@@ -1882,8 +1882,9 @@ struct ControllerWaveforms {
     mlir::Operation *shape = op->getOperand(1).getDefiningOp();
     if (shape && shape->getNumRegions() != 0)
       shape = nullptr;
+    ShapeKey shapeKey{shape, shape ? SameShape::hash(shape) : 0};
     if (shape) {
-      auto same = byShape.find(shape);
+      auto same = byShape.find(shapeKey);
       if (same != byShape.end()) {
         of[op] = same->second;
         return;
@@ -1912,30 +1913,50 @@ struct ControllerWaveforms {
       distinct.push_back(std::move(nodes));
     of[op] = it->second;
     if (shape)
-      byShape.try_emplace(shape, it->second);
+      byShape.try_emplace(shapeKey, it->second);
   }
 
 private:
+  /// An op without regions and its hash, worked out once. Two keys that
+  /// meet in a bucket of the table with different hashes are told apart by
+  /// the hashes, without comparing the ops: the hash is of addresses, so
+  /// which keys meet changes from one run to another, and the comparisons
+  /// made must not.
+  struct ShapeKey {
+    mlir::Operation *op;
+    unsigned hash;
+  };
+
   /// Ops without regions alike as CSE compares them: name, attributes,
   /// properties, result types and the very same operands.
-  struct SameShape : llvm::DenseMapInfo<mlir::Operation *> {
-    static unsigned getHashValue(const mlir::Operation *op) {
-      auto *mutableOp = const_cast<mlir::Operation *>(op);
-      llvm::hash_code hash = llvm::hash_combine(
-          mutableOp->getName().getAsOpaquePointer(),
-          mutableOp->getRawDictionaryAttrs().getAsOpaquePointer());
-      for (mlir::Value operand : mutableOp->getOperands())
+  struct SameShape {
+    using Pointers = llvm::DenseMapInfo<mlir::Operation *>;
+    static ShapeKey getEmptyKey() { return {Pointers::getEmptyKey(), 0}; }
+    static ShapeKey getTombstoneKey() {
+      return {Pointers::getTombstoneKey(), 0};
+    }
+    static unsigned hash(mlir::Operation *op) {
+      llvm::hash_code hash =
+          llvm::hash_combine(op->getName().getAsOpaquePointer(),
+                             op->getRawDictionaryAttrs().getAsOpaquePointer());
+      for (mlir::Value operand : op->getOperands())
         hash = llvm::hash_combine(hash, operand.getAsOpaquePointer());
       return static_cast<unsigned>(hash);
     }
-    static bool isEqual(const mlir::Operation *a, const mlir::Operation *b) {
-      if (a == b)
-        return true;
-      if (a == getEmptyKey() || a == getTombstoneKey() || b == getEmptyKey() ||
-          b == getTombstoneKey())
+    static unsigned getHashValue(const ShapeKey &key) { return key.hash; }
+    /// Two comparisons in every probe of the table; the ops are compared
+    /// (`alike`, out of line) only for two keys of one hash.
+    LLVM_ATTRIBUTE_ALWAYS_INLINE static bool isEqual(const ShapeKey &a,
+                                                     const ShapeKey &b) {
+      return a.op == b.op || (a.hash == b.hash && alike(a.op, b.op));
+    }
+    /// Two different keys of one hash, either of which may be the empty or
+    /// the tombstone key.
+    LLVM_ATTRIBUTE_NOINLINE static bool alike(mlir::Operation *x,
+                                              mlir::Operation *y) {
+      if (x == Pointers::getEmptyKey() || x == Pointers::getTombstoneKey() ||
+          y == Pointers::getEmptyKey() || y == Pointers::getTombstoneKey())
         return false;
-      auto *x = const_cast<mlir::Operation *>(a);
-      auto *y = const_cast<mlir::Operation *>(b);
       return x->getName() == y->getName() &&
              x->getRawDictionaryAttrs() == y->getRawDictionaryAttrs() &&
              x->getOperands() == y->getOperands() &&
@@ -1946,7 +1967,7 @@ private:
   };
 
   std::unordered_map<std::string, int64_t> index;
-  llvm::DenseMap<mlir::Operation *, int64_t, SameShape> byShape;
+  llvm::DenseMap<ShapeKey, int64_t, SameShape> byShape;
 };
 
 // ── Controller clocks ─────────────────────────────────────────────────────

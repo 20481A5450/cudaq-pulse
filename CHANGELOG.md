@@ -843,6 +843,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   5.4 MB. Every report, every exported program in format /1 and /2, and
   every error are as before, and a program in which any answer is used
   is read as it was.
+- **A controller export compares two waveform shapes only when their
+  hashes agree.** `export_to_controller` finds the drives and readouts
+  that compute their waveform as an earlier one does in a table hashed on
+  the addresses of the ops. Two different shapes that met in one slot of
+  the table were compared operand by operand on every lookup, so the work
+  of an export depended on where the program's ops were in memory. Each
+  shape's hash is now worked out once per drive or readout and kept with
+  its entry, and shapes with different hashes are told apart without
+  being compared. Every exported program, in format /1 and /2, with and
+  without samples, is as before.
 
 ### Fixed
 
