@@ -1204,6 +1204,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - `pulse.simulate()` checks `seed` before lowering the program. A seed other
   than `None` or a non-negative Python or NumPy integer raises
   `InvalidTypeError`.
+- **`classical.dispatch_key` and `classical.random_index` check the name.**
+  `dispatch_key(3)` and `random_index(2, name=3)` failed with an
+  `AttributeError`, and `dispatch_key("")` returned a key no function can
+  have. A name that is not a `str` now raises `pulse.InvalidTypeError`, and
+  `dispatch_key` raises `pulse.InvalidValueError` for a name that is not an
+  identifier. Every valid name keeps its key.
 - **The classical check reports a call whose times run past what it
   counts in, and no longer writes a long loop of calls out one entry per
   iteration in two cases.** The check counts and orders the calls of a
