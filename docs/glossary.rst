@@ -1,0 +1,112 @@
+..
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+Glossary
+========
+
+Words that have a specific meaning in CUDA-Q Pulse, and the pages that explain
+them in full.
+
+.. glossary::
+
+   calibration
+      The pulses a quantum system is tuned for on each qudit and coupling
+      (its gate calibrations, named by ``pulse.gates``), or a
+      ``Calibration`` holding fitted circuit, coupling, pulse and readout
+      values with their provenance alongside the quantum system. See
+      :doc:`user_guide/quantum_systems`.
+
+   clock cycle
+      One period of the quantum system's program clock (``clock_ghz``, 2 GHz
+      by default, or 0.5 ns per cycle). A bare ``int`` duration counts clock
+      cycles, and a scheduled program gives every event's start, duration
+      and end in whole cycles from 0 at the start of the program. See
+      :doc:`user_guide/conventions` and :doc:`user_guide/kernels`.
+
+   control system
+      The controllers that play a quantum system, their wiring and the
+      classical links beside them (``ControlSystem``). Compiling for a
+      control system checks the program against its controllers'
+      capabilities and limits, and schedules across its links and drive or
+      readout lanes. See :doc:`user_guide/controller_backends` and
+      :doc:`user_guide/compilation`.
+
+   controller
+      An instrument that plays pulses and reads out qudits on the lines
+      wired to it. ``Controller`` states what one controller can play in its
+      own clock cycles (its clock, timestep, sample rate, waveform memory,
+      feedback latency and instruction limits), and a controller backend
+      lowers a scheduled program to the controller's instructions. See
+      :doc:`user_guide/controller_backends`.
+
+   frame
+      The rotating reference frame in which a tone's phase is tracked from
+      the start of a shot. Advancing a tone's frame phase with
+      ``shift_phase(tone, phase)`` is bookkeeping on the control side that
+      rotates the axis of later pulses on that tone (a virtual Z rotation)
+      without playing a pulse. See :doc:`user_guide/conventions` and
+      :doc:`user_guide/operations`.
+
+   kernel
+      A Python function decorated with ``@pulse.kernel`` that expresses a
+      pulse-level quantum program. Its bytecode is traced into an
+      intermediate representation and compiled to MLIR when called or passed
+      to ``pulse.compile(kernel)``. See :doc:`user_guide/kernels` and
+      :doc:`user_guide/compilation`.
+
+   line
+      A qudit's drive channel (``get_drive_line(qudit)``) or readout channel
+      (``get_readout_line(qudit)``), on which pulses and waits play in
+      sequence and which ``sync(line1, line2)`` aligns in time with other
+      lines. See :doc:`user_guide/operations` and
+      :doc:`user_guide/kernels`.
+
+   lower
+      To compile and schedule a kernel for one call's arguments without
+      running it (``kernel.lower(*args)`` or ``compiled.lower(*args)``),
+      returning a ``ScheduledKernel`` with its scheduled events, MLIR and
+      controller export. See :doc:`user_guide/compilation`.
+
+   quantum system
+      The calibrated physics of a machine (qudit frequencies and
+      anharmonicities, couplings, residual ZZ, T1/T2, the pulses its gates
+      are calibrated for, and the pulse clock) together with a layout that
+      maps the qudit numbering a program uses to its physical carriers. See
+      :doc:`user_guide/quantum_systems`.
+
+   qudit
+      A quantum information carrier of two or more levels in a quantum
+      system, described physically by ``PhysicalQudit`` (its frequencies,
+      anharmonicity, coherence times, drive and readout) and passed to
+      kernels as a ``Qudit`` handle (``qs.qudits[i]``). See
+      :doc:`user_guide/quantum_systems` and :doc:`user_guide/kernels`.
+
+   register
+      An ordered sequence of qudit handles from one quantum system
+      (``Register``, such as ``qs.qudits[0:4]`` or a kernel's ``*qudits``
+      parameter) that a kernel indexes, slices and iterates like a list.
+      See :doc:`user_guide/kernels` and :doc:`user_guide/quantum_systems`.
+
+   schedule
+      The placement of a kernel's drives, readouts and waits in clock
+      cycles across its lines (``ScheduledKernel.schedule``), or the policy
+      (``"asap"``, ``"alap"``, ``"rcp"`` or ``"alap_rcp"``) that chooses
+      when each operation starts. See :doc:`user_guide/compilation`.
+
+   timestep
+      The shortest time, in program clock cycles, at whose multiples a
+      line's controller can start and end operations: the fewest whole
+      program cycles that are a whole number of the controller's steps
+      (``cycles_per_timestep``) and of its samples.
+      ``pulse.round_duration(line, duration)`` rounds a duration to whole
+      timesteps of a line. See :doc:`user_guide/controller_backends` and
+      :doc:`user_guide/kernels`.
+
+   tone
+      A frequency and phase channel on a line that targets a qudit
+      transition: ``line.tone`` for the default 0-1 transition, or
+      ``line.tones[(lower, upper)]`` for another transition such as
+      ``(1, 2)``. Phase and frequency operations (``shift_phase``,
+      ``set_phase``, ``shift_frequency``, ``set_frequency``) act on a tone.
+      See :doc:`user_guide/operations` and :doc:`user_guide/conventions`.

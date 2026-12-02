@@ -87,6 +87,7 @@ Project status
 
    examples
    performance
+   glossary
 
 .. toctree::
    :maxdepth: 1
