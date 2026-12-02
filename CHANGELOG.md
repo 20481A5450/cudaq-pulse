@@ -911,6 +911,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line's next sync, the cycles the qudit idles through from where the
   fill's window now ends to that sync are listed as left alone where
   they are as long as the threshold.
+- **`segments()` of a call that binds a wait length.** A kernel with a
+  `float` wait length is scheduled at its lowest lengths and again with each
+  call's values. `segments()`, and the `segments` of the controller export,
+  gave the starts of the first of the two, so a segment opened after such a
+  wait started too early and did not move with the call's value. They are
+  those of the call's own schedule, as its events and its duration are. A
+  segment starts where its opener ends at its lowest length (the opener's
+  start plus that length), as before.
 - **A loop of calls on two controllers stays one loop when each controller
   repeats with a period of its own.** With `Link(per_controller=True)`, each
   controller's calls keep their own order on its instance of the link, but
