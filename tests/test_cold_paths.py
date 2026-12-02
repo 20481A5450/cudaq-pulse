@@ -502,13 +502,13 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 # comments and the text of a docstring are none. Each ceiling is the
 # module's count when it was set, so a statement more is seen.
 #
-# _emitter, 31,277 -> 31,279: where an arm of an if on a value known only
+# _emitter, 31,277 -> 31,281: where an arm of an if on a value known only
 # when the program runs goes back to a loop's header and the other does
 # not, the arm handler asks kernel._loop_exit (loaded there) for the
-# refusal, in place of the one sentence it raised: the call takes one
-# argument more, the arm's start (2 nodes).
+# refusal, in place of the one sentence it raised: the call takes two
+# arguments more, the tracer and the arm's start (2 nodes each).
 _FIRST_COMPILE = {
-    "cudaq_pulse.kernel._emitter": 31_279,
+    "cudaq_pulse.kernel._emitter": 31_281,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     "cudaq_pulse.kernel.packed_ir_builder": 12_665,
 }

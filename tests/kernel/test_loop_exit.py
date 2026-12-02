@@ -788,6 +788,39 @@ def test_unit_warnings_before_the_loop_are_issued_once():
     ]
 
 
+@pulse.kernel
+def calls_itself(qudit, tries: int, depth: int):
+    d = get_drive_line(qudit)
+    r = get_readout_line(qudit)
+    for _ in range(tries):
+        m = readout(r, square(64, 0.05))
+        sync(d, r)
+        if not m:
+            break
+        if depth:
+            calls_itself(qudit, tries, depth - 1)
+
+
+@pytest.mark.level0
+def test_a_kernel_that_calls_itself_in_the_round_of_its_left_loop():
+    """The call's loop has the same code and header as the loop around it,
+    and is kept and left on its own."""
+    plain = kinds(python_ir(calls_itself, Q0, 16, 0))
+    assert plain.count("scf.for") == 1 and plain.count("pulse.leave_if") == 1
+    for depth in (1, 2):
+        names = kinds(python_ir(calls_itself, Q0, 16, depth))
+        assert names.count("scf.for") == depth + 1
+        assert names.count("pulse.leave_if") == depth + 1
+        text = module_text(calls_itself, Q0, 16, depth)
+        assert text.count("pulse.leave_if") == depth + 1
+
+
+def test_a_run_time_if_around_a_python_if_that_holds_the_break_is_several_values():
+    body, message, _ = REFUSED["a condition of two values"]
+    with pytest.raises(CompilationError, match=message):
+        python_ir(_kernel(body), Q0, 12)
+
+
 # ── What a kernel without such a loop runs ───────────────────────────
 
 

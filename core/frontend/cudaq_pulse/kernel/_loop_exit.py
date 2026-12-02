@@ -158,8 +158,8 @@ def _cannot_stay(prog: DecodedCode, branch: int, header: int) -> CompilationErro
     )
 
 
-def left_or_refused(view: DecodedCode, branch: int, start: int) -> BaseException:
-    """The refusal for the ``if`` at ``view.instrs[branch]`` whose arm
+def left_or_refused(tracer: Any, view: DecodedCode, branch: int, start: int) -> BaseException:
+    """For *tracer*, the refusal for the ``if`` at ``view.instrs[branch]`` whose arm
     starting at *start* went back to a loop's header where the other arm
     does not: what the other arm does that a loop left at run time may not,
     or why its loop cannot be one."""
@@ -178,7 +178,7 @@ def left_or_refused(view: DecodedCode, branch: int, start: int) -> BaseException
     other = branch + 1 if start == target else target
     how = _arm(instrs, other, exit_index)
     if how == "leaves":
-        return _kept_or_refused(prog, branch, header, exit_index)
+        return _kept_or_refused(tracer, prog, branch, header, exit_index)
     if how == "else":
         return CompilationError(
             "`for ... else` on a loop that is left when the program runs is not supported: "
@@ -208,8 +208,6 @@ def left_or_refused(view: DecodedCode, branch: int, start: int) -> BaseException
 # ── The loop, kept ───────────────────────────────────────────────────
 
 _LOOP = PulseIREmitter._loop.__code__
-_ROLL = PulseIREmitter._roll.__code__
-_BRANCH = PulseIREmitter._runtime_branch.__code__
 _LEFT: dict[Any, Any] = {}
 
 
@@ -280,42 +278,73 @@ def _too_short(prog: DecodedCode, branch: int, count: int, threshold: int) -> Co
     )
 
 
-def _kept_or_refused(prog: DecodedCode, branch: int, header: int, exit_index: int) -> BaseException:
+def _innermost(stack: Any) -> Any:
+    """The loop whose round a tracer with *stack* is in, if it is over a
+    range."""
+    for value in reversed(stack):
+        if value.__class__ is _Loop:
+            return value
+    return None
+
+
+def _open_ifs(builder: Any) -> int:
+    """How many ifs are open in *builder* inside the innermost open loop."""
+    flow = getattr(builder, "flow", None)
+    count = 0
+    if flow is not None:
+        for _, is_loop in reversed(flow):
+            if is_loop:
+                break
+            count += 1
+        return count
+    depth = 0
+    for op in reversed(builder.ops):
+        kind = op.kind
+        if kind in ("scf.for_end", "scf.if_end"):
+            depth += 1
+        elif kind in ("scf.for", "scf.if"):
+            if depth:
+                depth -= 1
+            elif kind == "scf.for":
+                break
+            else:
+                count += 1
+    return count
+
+
+def _in_an_arm(instrs: Any, branch: int, header: int) -> bool:
+    """Whether the if at *branch* is inside an arm of another if of the
+    round of the loop at *header*."""
+    return any(
+        instrs[index][0] in (JUMP_IF_FALSE, JUMP_IF_TRUE) and instrs[index][1] > branch
+        for index in range(header + 1, branch)
+    )
+
+
+def _kept_or_refused(
+    tracer: Any, prog: DecodedCode, branch: int, header: int, exit_index: int
+) -> BaseException:
     """For the if at *branch*, one arm of which only leaves the loop at
     *header*: what stops the tracer's attempt at the loop as one loop, with
     the loop set to be kept (``_Kept``), or the refusal."""
-    # The tracer's frames, innermost first: the arm of the if; the if; the
-    # round, in its attempt at the loop as one loop, or the code around a
-    # loop that is written out.
-    frame: Any = sys._getframe(2)
-    tracer = frame.f_locals["self"]
-    ifs_open = 0
-    attempt = None
-    loop = None
-    while frame is not None:
-        code = frame.f_code
-        if code is _BRANCH:
-            ifs_open += 1
-        elif code is _ROLL:
-            held = frame.f_locals
-            if held["for_idx"] == header and _own(held["prog"]).code is prog.code:
-                attempt = loop = held["loop"]
-                break
-        elif code is _LOOP:
-            held = frame.f_locals
-            if held["lo"] < header and _own(held["prog"]).code is prog.code:
-                loop = next((v for v in reversed(held["stack"]) if v.__class__ is _Loop), None)
-                break
-        frame = frame.f_back
-    if ifs_open > 1 and loop is not None:
-        return _several(prog, branch, header, exit_index)
-    if attempt is not None:
-        if attempt.it.__class__ is _Kept:
+    # The loop is the innermost on the tracer's own stack, and the tracer is
+    # in its attempt at it as one loop exactly while it has not decided
+    # (``rolled`` is None); else the loop is being written out.
+    loop = _innermost(tracer.stack)
+    builder = tracer.b
+    # The if itself is open; another open one holds it in an arm.
+    ifs_open = _open_ifs(builder)
+    if loop is not None and loop.rolled is None:
+        if ifs_open > 1:
+            return _several(prog, branch, header, exit_index)
+        if loop.it.__class__ is _Kept:
             return _cannot_stay(prog, branch, header)
         # The attempt is undone by the tracer, which then asks the loop for
         # its first value.
-        attempt.it = _Kept()
+        loop.it = _Kept()
         return _NotRollableError()
+    if ifs_open > 1 and _in_an_arm(prog.instrs, branch, header):
+        return _several(prog, branch, header, exit_index)
     # Written out: for one of the reasons a loop cannot stay one loop, or
     # because it is short.
     if (
@@ -359,7 +388,7 @@ def _keep(tracer: Any, prog: Any, for_idx: int, loop: Any) -> bool:
     rounds = vars(builder).setdefault("left_rounds", [])
     plain = tracer.__class__
     tracer.__class__ = left_tracer(plain)
-    frame = _Round(own.code, for_idx, _leaving_ifs(instrs, for_idx, exit_idx))
+    frame = _Round(loop, own.code, for_idx, _leaving_ifs(instrs, for_idx, exit_idx))
     rounds.append(frame)
     try:
         kept = tracer._roll(loop, prog, for_idx, exit_idx)
@@ -383,6 +412,7 @@ class _Round:
     names hold there."""
 
     __slots__ = (
+        "loop",
         "code",
         "header",
         "ifs",
@@ -398,7 +428,10 @@ class _Round:
         "opens",
     )
 
-    def __init__(self, code: Any, header: int, ifs: tuple[int, ...]) -> None:
+    def __init__(self, loop: Any, code: Any, header: int, ifs: tuple[int, ...]) -> None:
+        # The loop itself: a call of the same function inside the round has
+        # a loop of the same code and header, and its own record.
+        self.loop = loop
         self.code = code
         self.header = header
         self.ifs = ifs
@@ -545,7 +578,7 @@ class _Left:
     ) -> bool:
         rounds = vars(self.b).get("left_rounds")
         frame = rounds[-1] if rounds else None
-        if frame is None or frame.code is not prog.code or frame.header != for_idx:
+        if frame is None or frame.loop is not loop:
             return super()._roll(loop, prog, for_idx, exit_idx, hoisted, unbound)  # type: ignore[misc, no-any-return]
         builder = self.b
         frame.begin(self, unbound)
@@ -593,7 +626,12 @@ class _Left:
     def _runtime_branch(self: Any, prog: Any, index: int, cond: Any, jump_if_true: bool) -> int:
         rounds = vars(self.b).get("left_rounds")
         frame = rounds[-1] if rounds else None
-        if frame is None or frame.code is not prog.code or index not in frame.ifs:
+        if (
+            frame is None
+            or frame.code is not prog.code
+            or index not in frame.ifs
+            or frame.loop is not _innermost(self.stack)
+        ):
             return super()._runtime_branch(prog, index, cond, jump_if_true)  # type: ignore[misc, no-any-return]
         negated = isinstance(cond, _NotMeasurement)
         value = cond.value if negated else cond

@@ -3059,7 +3059,7 @@ class PulseIREmitter:
             # left at run time, else this is the refusal.
             from ._loop_exit import left_or_refused
 
-            raise left_or_refused(view, branch, start) from None
+            raise left_or_refused(self, view, branch, start) from None
         finally:
             self._mutated = outer
             if lazy:
