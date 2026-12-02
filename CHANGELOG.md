@@ -942,6 +942,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`GoldenSection.start` validates its interval and tolerance.** A reversed
+  or non-finite interval, or a non-positive or non-finite `tolerance`, now
+  raises `InvalidValueError` instead of converging immediately on step one
+  or looping without converging.
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second

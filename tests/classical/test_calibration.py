@@ -183,6 +183,23 @@ def test_golden_section_finds_a_minimum_in_logarithmic_steps():
     assert evaluations <= 23
 
 
+@pytest.mark.parametrize(
+    ("lo", "hi", "tolerance", "message"),
+    [
+        (1.0, 0.0, 0.01, "the interval must be finite with lo <= hi"),
+        (0.0, float("inf"), 0.01, "the interval must be finite with lo <= hi"),
+        (float("nan"), 1.0, 0.01, "the interval must be finite with lo <= hi"),
+        (0.0, 1.0, 0.0, "tolerance must be a positive, finite number"),
+        (0.0, 1.0, -0.01, "tolerance must be a positive, finite number"),
+        (0.0, 1.0, float("inf"), "tolerance must be a positive, finite number"),
+        (0.0, 1.0, float("nan"), "tolerance must be a positive, finite number"),
+    ],
+)
+def test_golden_section_start_refuses_invalid_interval_or_tolerance(lo, hi, tolerance, message):
+    with pytest.raises(pulse.InvalidValueError, match=message):
+        cal.GoldenSection.start(lo, hi, tolerance)
+
+
 def test_nelder_mead_minimizes_a_quadratic_and_its_state_packs():
     def cost(p):
         x, y = p
