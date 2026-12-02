@@ -1166,6 +1166,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulation. Building a system now reports a NaN, infinite or non-numeric
   `anharmonicity_hz` at `qudits[<index>].anharmonicity_hz`; `None`, zero,
   negative and positive values are accepted as before.
+- **A qudit's drive or readout of the wrong type is reported.** A
+  `PhysicalQudit` given a `drive` that is not a `Drive`, or a `readout`
+  that is not a `Readout`, failed when its quantum system was built with
+  `AttributeError: 'int' object has no attribute '_values'`. Building a
+  system now reports each at `qudits[<index>].drive` or
+  `qudits[<index>].readout`, with the system's other problems in one
+  `QuantumSystemDefinitionError`; `None` and every `Drive` and `Readout`
+  are accepted as before.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
