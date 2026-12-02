@@ -415,7 +415,8 @@ the controller picks how long to wait from the readout's outcome:
        drive(drive_line, gaussian(flip_duration, 0.5, flip_sigma))
 
 The link the function is reached over belongs to the control system. This
-one takes 4 ns to send a request and 8 ns to bring the answer back:
+one takes 4 ns to send a request, and a pulse can use an answer 8 ns after
+it arrives:
 
 .. code-block:: python
 
@@ -689,10 +690,11 @@ What is not on this page
   their own distributions and are found by an entry point
   (:doc:`../user_guide/writing_backends`). The backend here is a
   starting point for one.
-- The run above returns the outcomes it was given. A run without hardware that follows a
-  program's classical calls in virtual time is
+- The run above returns the outcomes it was given. A run without hardware
+  that follows a program's classical calls in virtual time is
   ``cudaq_pulse.classical.emulation.emulate``, and a simulation of the
   qubits is ``pulse.simulate``; see :doc:`../simulation/index`.
+- :doc:`../status` says what runs today and what is not available yet.
 
 Where to go next
 ----------------

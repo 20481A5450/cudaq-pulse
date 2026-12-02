@@ -54,10 +54,9 @@ their compiler passes. `cudaq-pulse` does not depend on CUDA-Q. The wheel
 contains its own statically linked MLIR, so `pip` is the only installer you
 need.
 
-`cudaq-pulse` is an experimental, community-driven research project under
-active development. We're releasing it now because our partners want a
-stable, universal pulse dialect that separates Python DSLs from quantum
-control interfaces.
+We're releasing `cudaq-pulse` now, as a community-driven research project,
+because our partners want a stable, universal pulse dialect that separates
+Python DSLs from quantum control interfaces.
 
 Documentation: <https://nvidia.github.io/cudaq-pulse/>
 

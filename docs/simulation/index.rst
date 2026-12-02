@@ -478,3 +478,4 @@ Where to go next
   cover programs that call classical functions.
 - :doc:`../api/simulation` is the reference of ``pulse.simulate`` and its
   result.
+- :doc:`../status` says what of simulation and emulation runs today.

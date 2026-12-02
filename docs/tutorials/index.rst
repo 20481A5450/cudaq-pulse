@@ -213,7 +213,7 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
       :link-type: doc
       :link-alt: Real-Time Decoding with a Deadline
 
-      Run one round of a repetition code with a decoder that must answer in time
+      Decode a repetition code's syndrome with a deadline, and fall back to a table when the decoder is late
 
       .. card-footer::
 
