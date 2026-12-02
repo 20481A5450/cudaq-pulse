@@ -1261,6 +1261,10 @@ def stop():
     sys.setprofile(None)
 
 def first_import():
+    # The modules it imports are loaded first, so that the trace function
+    # sees the import of this one module (see _IMPORTED_FIRST).
+    for name in ("_bytecode_normalize", "_emitter", "ir_builder", "packed_ir_builder"):
+        importlib.import_module("cudaq_pulse.kernel." + name)
     start()
     importlib.import_module("cudaq_pulse.kernel._loop_entries")
     stop()
@@ -1289,6 +1293,14 @@ found = programs()
 stop()
 print(json.dumps(found))
 """
+# _IMPORTED_FIRST: CPython 3.12.0 to 3.12.9 give the variables of a
+# comprehension at the top of a module None where a trace function reads the
+# module's locals while the comprehension runs ("RuntimeWarning: assigning
+# None to unbound local"), and the tracer's modules build three of their
+# tables that way: imported under such a trace function there, they hold
+# wrong tables and a compile fails with "unknown pulse op". 3.12.10 and later
+# read the locals without changing them. This module has no such statement,
+# and its import is what these cases are about.
 _TRACED_CASES = {
     "a second name": _CASES["tested"],
     "a list": _CASES["held in a list"],
