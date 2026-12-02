@@ -1017,6 +1017,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line's next sync, the cycles the qudit idles through from where the
   fill's window now ends to that sync are listed as left alone where
   they are as long as the threshold.
+- **`round_duration` and `custom()` on a line that has had an operation,
+  where the controllers' timesteps or sample rates differ.** A kernel lost
+  track of the line's qudit after the line's first operation.
+  `round_duration(line, 13)` then rounded to the timestep every controller's
+  divide (16 cycles on a line that moves in timesteps of 2, where it gives
+  14 before the first operation), so the pulse was a different length; and
+  a drive of `custom()` samples on such a line, or in a loop, was refused
+  as if the line were a runtime qudit's. Both take the line's own
+  controller, wherever in the kernel they are asked.
 - **`segments()` of a call that binds a wait length.** A kernel with a
   `float` wait length is scheduled at its lowest lengths and again with each
   call's values. `segments()`, and the `segments` of the controller export,

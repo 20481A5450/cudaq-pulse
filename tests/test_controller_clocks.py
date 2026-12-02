@@ -1503,3 +1503,93 @@ def test_pulses_a_sync_lines_up_across_controllers_land_within_their_alignment_t
     # GHz cycle) adds to it.
     with pytest.raises(ControllerLimitError, match="raise its alignment_tolerance_cycles to 2"):
         compiled(tolerance=1, delays={("drive", 2): 2.4})
+
+
+# ── A line that has had an operation is still its qudit's ────────────────────
+
+HOST_RUNS = [0]
+
+
+def _host_length():
+    HOST_RUNS[0] += 1
+    return 13
+
+
+@pulse.kernel
+def rounded_after_a_drive(q):
+    d = get_drive_line(q)
+    n = _host_length()
+    drive(d, square(4, 0.1))
+    wait(d, 4)
+    drive(d, square(pulse.round_duration(d, n), 0.1))
+
+
+@pulse.kernel
+def shaped_first(q):
+    d = get_drive_line(q)
+    drive(d, custom(8, ramp))
+
+
+@pulse.kernel
+def shaped_after_a_drive(q):
+    d = get_drive_line(q)
+    _host_length()
+    drive(d, square(4, 0.1))
+    wait(d, 4)
+    drive(d, custom(8, ramp))
+
+
+@pulse.kernel
+def shaped_in_a_loop_after_rounding_elsewhere(a, b):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    r0 = pulse.round_duration(db, 9)
+    r2 = pulse.round_duration(rb, 15)
+    for _ in range(3):
+        sync(db, rb)
+        drive(db, square(8, 0.1))
+    drive(db, square(r0, 0.1))
+    for _ in range(2):
+        drive(da, custom(8, ramp))
+        readout(rb, square(r2, 0.05))
+
+
+def _fresh(kernel):
+    return pulse.kernel(kernel.__pulse_kernel_fn__)
+
+
+def _drives(lowered):
+    return [(e.qudit, e.start, e.duration_cycles) for e in lowered.schedule if e.kind == "drive"]
+
+
+def test_a_line_that_has_had_an_operation_keeps_its_own_timestep():
+    # Qudit 0's line moves in timesteps of 2 cycles and qudit 2's in
+    # timesteps of 4: 13 cycles round to 14 and to 16 on a line that has
+    # had a drive and a wait, as before its first operation.
+    qpu = _mixed()
+    rounded = pulse.compile(_fresh(rounded_after_a_drive), schedule="asap", quantum_system=qpu)
+    before = HOST_RUNS[0]
+    assert _drives(rounded.lower(qpu.qudits[0])) == [(0, 0, 4), (0, 8, 14)]
+    # The kernel's own Python ran once for the program: it is traced once.
+    assert HOST_RUNS[0] == before + 1
+    assert _drives(rounded.lower(qpu.qudits[2])) == [(2, 0, 4), (2, 8, 16)]
+    assert HOST_RUNS[0] == before + 2
+
+
+def test_samples_on_a_line_that_has_had_an_operation_are_made_at_its_own_rate():
+    qpu = _mixed()
+    shaped = pulse.compile(_fresh(shaped_after_a_drive), schedule="asap", quantum_system=qpu)
+    first = pulse.compile(_fresh(shaped_first), schedule="asap", quantum_system=qpu)
+    before = HOST_RUNS[0]
+    for qudit in (0, 2):
+        exported = shaped.lower(qpu.qudits[qudit]).export_to_controller(controller=qudit // 2)
+        expected = first.lower(qpu.qudits[qudit]).export_to_controller(controller=qudit // 2)
+        assert exported["events"][-1]["waveform"] == expected["events"][0]["waveform"]
+    assert HOST_RUNS[0] == before + 2
+    # Samples in a loop, on a line the trace has asked nothing of, after it
+    # rounded durations on other lines.
+    looped = pulse.compile(
+        _fresh(shaped_in_a_loop_after_rounding_elsewhere), schedule="asap", quantum_system=qpu
+    )
+    assert _drives(looped.lower(qpu.qudits[0], qpu.qudits[2]))[-2:] == [(0, 0, 8), (0, 8, 8)]
