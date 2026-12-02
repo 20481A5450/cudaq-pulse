@@ -41,7 +41,7 @@ def _kernel(body: str) -> pulse.Kernel:
         "    sync(f, rf)\n"
         "    readout(rf, square(100, 0.05))\n"
     )
-    scope = {"PI_AMP": PI_AMP, "get_n": get_n}
+    scope = {"PI_AMP": PI_AMP, "get_n": get_n, "math": math}
     exec(compile(source, "<conditions>", "exec"), scope)  # noqa: S102 - one kernel per case
     return pulse.kernel(scope["k"])
 
@@ -82,8 +82,111 @@ def test_a_kept_condition_compiles_as_the_condition_in_the_if(condition, _):
     assert runs[0].outcomes == runs[1].outcomes and runs[0].ends_ns == runs[1].ends_ns
 
 
+# Numbers the results choose: a bit worth 1 and a bit worth 2.
+_REGISTER = "    lo = 1 if s0 else 0\n    hi = 2 if s1 else 0\n"
+
+# A test of such numbers and the condition on the results it is; the ifs it
+# compiles to test only the results its truth depends on.
+_NUMERIC = [
+    pytest.param("lo + hi == 2", "not s0 and s1", marks=pytest.mark.level0),
+    ("lo + hi", "s0 or s1"),
+    ("lo + hi != 3", "not (s0 and s1)"),
+    ("lo * hi", "s0 and s1"),
+    ("lo - hi < 0", "s1"),
+    ("lo + hi >= 2", "s1"),
+    ("(lo + hi) % 2 == 0", "not s0"),
+    ("lo + hi < 4", "True"),
+    ("lo + hi < 0", "False"),
+    # Bitwise operations, shifts and membership.
+    pytest.param("(lo + hi) & 2", "s1", marks=pytest.mark.level0),
+    ("lo | hi", "s0 or s1"),
+    ("(lo == 1) & (hi == 2)", "s0 and s1"),
+    ("~(lo + hi) == -3", "not s0 and s1"),
+    ("(lo + hi) >> 1", "s1"),
+    ("1 << (lo + hi) == 4", "not s0 and s1"),
+    pytest.param("lo + hi in (2, 5)", "not s0 and s1", marks=pytest.mark.level0),
+    ("lo + hi not in range(3)", "s0 and s1"),
+    ("lo + hi in {0, 1, 2, 3}", "True"),
+    ("lo + hi in ()", "False"),
+]
+
+
+# The bound on an integer is on the length of the result itself: one of
+# exactly 2 ** 22 bits is computed, whatever the lengths of the operands.
+_NUMERIC += [
+    ("2 ** (hi * 2097152 - 1) > 1", "s1"),
+    ("1 << (hi * 2097151 + 1) > 2", "s1"),
+    # Between what the operands' lengths allow and what they refuse.
+    ("3 ** (hi * 1300000) > 1", "s1"),
+    ("7 ** (hi * 2000) > 1", "s1"),
+    ("(7 if s0 else 3) ** (hi * 1984 + 1) > 7", "s1"),
+    ("2 ** (hi * 2000) > 1", "s1"),
+    # The truths of two comparisons, chosen by a result, stay bools among
+    # numbers.
+    ("((lo == 1) if s1 else (hi == 0)) + 1 == 2", "not s1 or s0"),
+]
+
+
+@pytest.mark.parametrize(("test", "condition"), _NUMERIC)
+def test_a_test_of_numbers_results_chose_compiles_as_the_condition_on_the_results(test, condition):
+    numeric = _lower(f"{_REGISTER}    if {test}:\n{_FLAG}")
+    direct = _lower(f"    if {condition}:\n{_FLAG}")
+    if "scf.if" in direct.mlir():
+        assert _mlir(numeric) == _mlir(direct)
+    else:
+        # No result decides it: the readouts are numbered, and nothing else differs.
+        assert "scf.if" not in numeric.mlir()
+    assert "arith.select" not in numeric.mlir() and "pulse.selected_values" not in numeric.mlir()
+    for version in (1, 2):
+        assert numeric.export_to_controller(version=version) == direct.export_to_controller(
+            version=version
+        )
+
+
 _KEPT = [
     *[(f"    x = {c}\n    if x:\n{_FLAG}", fn) for c, fn in _FORMS],
+    # Tests of numbers the results chose.
+    (_REGISTER + "    if lo + hi == 2:\n" + _FLAG, lambda a, b: not a and b),
+    (_REGISTER + "    if lo + hi:\n" + _FLAG, lambda a, b: a or b),
+    (_REGISTER + "    if not 0 < lo + hi < 3:\n" + _FLAG, lambda a, b: a == b),
+    (_REGISTER + "    if abs(lo - hi) == 1 or lo * hi == 2:\n" + _FLAG, lambda a, b: a),
+    (_REGISTER + "    x = lo + hi == 1\n    if not x:\n" + _FLAG, lambda a, b: not a or b),
+    (
+        "    x = (0.5 if s0 else 0.25) + (0.5 if s1 else 0.125)\n    if x > 0.7:\n" + _FLAG,
+        lambda a, b: b,
+    ),
+    (
+        "    if s0:\n        x = -1\n    else:\n        x = 1\n"
+        "    if x * (-2 if s1 else 2) < 0:\n" + _FLAG,
+        lambda a, b: a != b,
+    ),
+    # The number picks one of three arms; the flag goes up in the second.
+    (
+        _REGISTER + "    n = lo + hi\n    if n == 0:\n        wait(f, 8)\n"
+        "    elif n == 2:\n" + _FLAG + "    else:\n        wait(f, 16)\n",
+        lambda a, b: not a and b,
+    ),
+    # Tested twice: the flag goes up and back down where the test holds.
+    (
+        _REGISTER + "    n = lo + hi\n    if n == 1:\n" + _FLAG + "    if n == 1:\n" + _FLAG,
+        lambda a, b: False,
+    ),
+    # With a number an answer's condition chose (n = 5).
+    (
+        "    n = get_n.submit().result()\n    x = 1 if n > 3 else 0\n"
+        "    if x + (2 if s1 else 0) == 3:\n" + _FLAG,
+        lambda a, b: b,
+    ),
+    (
+        "    n = get_n.submit().result()\n    x = 1 if n > 3 else 0\n"
+        "    if (2 if s1 else 0) + x == 3:\n        wait(f, 8)\n    else:\n" + _FLAG,
+        lambda a, b: not b,
+    ),
+    (
+        "    n = get_n.submit().result()\n    x = 1 if n > 9 else 0\n"
+        "    if x + (2 if s1 else 0) + (4 if s0 else 0) != 6:\n" + _FLAG,
+        lambda a, b: not (a and b),
+    ),
     ("    x = s0 and s1\n    if not x:\n" + _FLAG, lambda a, b: not (a and b)),
     ("    x = any([s0, s1])\n    if x:\n" + _FLAG, lambda a, b: a or b),
     ("    x = all([not s0, s1])\n    if x:\n" + _FLAG, lambda a, b: not a and b),
@@ -107,6 +210,101 @@ _KEPT = [
     (
         "    n = get_n.submit().result()\n    x = (n < 3) or not s1\n    if x:\n" + _FLAG,
         lambda a, b: not b,
+    ),
+]
+
+
+# Tests of the register that Python evaluates on ints and bools: bitwise
+# operations, shifts and membership, alone and with arithmetic.
+_PYTHON_S = [
+    "(lo + hi) & 1",
+    "(lo + hi) & 1 == 1",
+    "lo ^ hi == 3",
+    "(lo + hi) ^ 3",
+    "~lo & hi",
+    "3 & (lo + hi) == 3",
+    "2 | lo == 3",
+    "1 ^ lo",
+    "(lo + hi) & True",
+    "(lo == 1) | (hi == 2)",
+    "(lo == 1) ^ (hi == 2)",
+    "not (lo & 1)",
+    "-(lo + hi) & 3 == 1",
+    "hi >> 1",
+    "lo << 1 == hi",
+    "(lo + hi) << lo == 6",
+    "8 >> (lo + hi) == 1",
+    "(lo + hi) >> hi",
+    "((lo + hi) >> 1) & 1",
+    "(lo == 1) << 1 == 2",
+    "lo + hi in (1, 2)",
+    "lo + hi not in (0, 3)",
+    "lo + hi in [1, 2]",
+    "lo + hi in {1, 2}",
+    "lo + hi in frozenset((0, 3))",
+    "lo + hi in range(0, 4, 2)",
+    "lo + hi in (2.0,)",
+    "lo in (True,)",
+    "lo + hi in {1: 'a', 2: 'b'}",
+    "1 in (lo, hi)",
+    "lo in (hi, 1)",
+    "hi / 2 + lo in (0.5, 2.0)",
+    "(lo + hi in (1, 2)) == (hi == 2)",
+    "lo + hi in (1, 2) and lo + hi in (2, 3)",
+    # `and`, `or` and a chained comparison keep the number on the stack.
+    "((lo + hi) or 7) == 3",
+    "((lo + hi) and 5) == 5",
+    "((lo + hi) if 0 < lo + hi <= 3 else 7) == 3",
+    "(lo + hi or hi) >= 2",
+    # Text, identity and methods of the values.
+    "str(lo + hi) == '2'",
+    "repr(lo + hi) in ('1', '3')",
+    "(lo + hi == 3) is True",
+    "(lo + hi).bit_length() == 2",
+    "isinstance(hi / 2 + lo, float) and hi > 0",
+    "divmod(lo + hi, 2)[1] == 1",
+    "int.__add__(lo + hi, 1) == 3",
+    "pow(2, lo + hi) == 8",
+]
+
+
+def _python_s(test):
+    def expected(a, b):
+        values = {"lo": 1 if a else 0, "hi": 2 if b else 0}
+        return eval(test, values)  # noqa: S307 - the tests listed above
+
+    return expected
+
+
+_KEPT += [(f"{_REGISTER}    if {test}:\n{_FLAG}", _python_s(test)) for test in _PYTHON_S]
+_KEPT += [
+    # With a condition kept in a value.
+    (_REGISTER + "    x = s0 and s1\n    if (lo + hi) & x:\n" + _FLAG, lambda a, b: a and b),
+    (_REGISTER + "    x = s0 and s1\n    if x << hi == 4:\n" + _FLAG, lambda a, b: a and b),
+    ("    x = s0 and s1\n    if x in (True,):\n" + _FLAG, lambda a, b: a and b),
+    # Kept in a name, and as the alternatives of a match.
+    (_REGISTER + "    x = lo + hi in (1, 2)\n    if not x:\n" + _FLAG, lambda a, b: a == b),
+    (_REGISTER + "    match lo + hi:\n        case 1 | 2:\n    " + _FLAG, lambda a, b: a != b),
+    (_REGISTER + "    match lo + hi == 3:\n        case True:\n    " + _FLAG, lambda a, b: a and b),
+    # A default: the number where it is not zero.
+    (_REGISTER + "    n = (lo + hi) or 4\n    if n >= 3:\n" + _FLAG, lambda a, b: a == b),
+    # Two values chosen under one test are the same choice of the results.
+    (
+        _REGISTER + "    v = 1 if lo + hi == 3 else 0\n    w = 1 if lo + hi == 3 else 0\n"
+        "    if 1 / (1 + v - w) == 1:\n" + _FLAG,
+        lambda a, b: True,
+    ),
+    # A value chosen under a test of two results, tested again.
+    (
+        _REGISTER + "    if lo + hi == 2:\n        v = 5\n    else:\n        v = lo\n"
+        "    if v > 0:\n" + _FLAG,
+        lambda a, b: a or b,
+    ),
+    # An if on the number inside an if on a result, each arm leaving a value.
+    (
+        _REGISTER + "    if s1:\n        if lo + hi == 3:\n            v = 1\n        else:\n"
+        "            v = 2\n    else:\n        v = 3\n    if v == 1 or v == 3:\n" + _FLAG,
+        lambda a, b: a or not b,
     ),
 ]
 
@@ -147,6 +345,332 @@ _REJECTED = [
     ("    if s0 == s1:\n" + _FLAG, r"cannot trace \(measurement == measurement\)"),
     ("    x = s1 if s0 else 0.5\n", r"an if chooses only between two numbers"),
 ]
+
+
+_TOO_LARGE = r"the result would be an integer of more than 4,194,304 bits"
+
+_NUMBERS_REJECTED = [
+    # More than 64 values: one per combination of seven results.
+    (
+        "".join(
+            f"    m{i} = readout(get_readout_line(a), square(100, 0.05))\n"
+            f"    b{i} = {1 << i} if m{i} else 0\n"
+            for i in range(7)
+        )
+        + "    if b0 + b1 + b2 + b3 + b4 + b5 + b6 == 1:\n"
+        + _FLAG,
+        r"would have more than 64 values, one for each combination of measurement outcomes",
+    ),
+    # With the answer of a classical call.
+    (
+        _REGISTER + "    n = get_n.submit().result()\n    if lo + hi == n:\n" + _FLAG,
+        r"would test both a measurement result and .* an answer known only when the program runs",
+    ),
+    # A result itself is not a number.
+    ("    if s0 + s1 == 1:\n" + _FLAG, r"cannot trace \(measurement \+ measurement\)"),
+    # A bitwise operation takes the number with a number, not with a result
+    # itself or with an answer.
+    (_REGISTER + "    if (lo + hi) & s1:\n" + _FLAG, r"cannot trace \(measurement & 3\)"),
+    (
+        _REGISTER + "    n = get_n.submit().result()\n    if (lo + hi) & n:\n" + _FLAG,
+        r"bitwise operations on numbers known only when",
+    ),
+    # What Python refuses for one outcome is refused: a float, a negative
+    # shift count.
+    (
+        "    v = 0.5 if s0 else 1\n    if v & 1:\n" + _FLAG,
+        r"cannot trace 0\.5 & 1, a value of a number that measurement results chose: "
+        r"`&` takes ints and bools",
+    ),
+    ("    v = 0.5 if s0 else 1.5\n    if ~v:\n" + _FLAG, r"cannot trace ~0\.5, .*`~` takes ints"),
+    (_REGISTER + "    if 2.0 >> lo:\n" + _FLAG, r"cannot trace 2\.0 >> 1, .*`>>` takes ints"),
+    (
+        _REGISTER + "    if 1 << (lo - 1):\n" + _FLAG,
+        r"cannot trace 1 << -1, a value of a number that measurement results chose: "
+        r"a shift count is not negative",
+    ),
+    # `~` of a bool, which Python is removing: `not` is its negation.
+    (_REGISTER + "    if ~(lo == 1):\n" + _FLAG, r"cannot trace ~True, .*write `not`"),
+    # A condition kept in a value is not a number to invert or to shift.
+    ("    x = s0 and s1\n    if ~x:\n" + _FLAG, rf"cannot trace `~` of {_KEPT_AT}"),
+    ("    x = s0 and s1\n    if x >> 1:\n" + _FLAG, rf"cannot trace `>>` of {_KEPT_AT}"),
+    (
+        _REGISTER + "    n = get_n.submit().result()\n    if lo + hi in (1, n):\n" + _FLAG,
+        r"would test both a measurement result and .* an answer known only when the program runs",
+    ),
+    ("    if s0 in (True,):\n" + _FLAG, r"cannot trace \(measurement == True\)"),
+    # No text of its own: an f-string would show none of its values.
+    (_REGISTER + "    if f'{lo + hi}' == '2':\n" + _FLAG, r"has no text while the kernel traces"),
+    (_REGISTER + "    if f'{lo + hi:02b}' == '10':\n" + _FLAG, r"has no text while the kernel"),
+    (_REGISTER + "    if '{}'.format(lo) == '1':\n" + _FLAG, r"has no text while the kernel"),
+    # No hash: a set or a dict would look it up by identity.
+    (_REGISTER + "    if 1 in {lo, hi}:\n" + _FLAG, r"has no hash: a set or a dict can neither"),
+    (_REGISTER + "    if 3 in set((lo, lo + hi)):\n" + _FLAG, r"has no hash"),
+    (_REGISTER + "    if {3: 1}.get(lo + hi):\n" + _FLAG, r"has no hash"),
+    (_REGISTER + "    if {lo + hi: 1}.get(3):\n" + _FLAG, r"has no hash"),
+    (_REGISTER + "    if len({lo, hi}) == 2:\n" + _FLAG, r"has no hash"),
+    (_REGISTER + "    if {0: 5, 1: 6, 2: 7, 3: 8}[lo + hi] == 7:\n" + _FLAG, r"has no hash"),
+    # type() would be the tracer's class.
+    (_REGISTER + "    if type(lo + hi) is int:\n" + _FLAG, r"cannot trace type\(\) of the value"),
+    (_REGISTER + "    if type(lo) == int:\n" + _FLAG, r"cannot trace type\(\) of the value"),
+    # With a result itself.
+    (_REGISTER + "    if s0 & lo:\n" + _FLAG, r"cannot trace \(measurement & the value the"),
+    (_REGISTER + "    if s0 == lo:\n" + _FLAG, r"cannot trace \(measurement == the value the"),
+    # A method no value has, and a function out of its domain.
+    (_REGISTER + "    if (lo + hi).nope() == 2:\n" + _FLAG, r"has no attribute 'nope'"),
+    (_REGISTER + "    if math.log(lo + hi) > 0:\n" + _FLAG, r"failed to evaluate log"),
+    # An integer too large to compute: of more than 2 ** 22 bits, one more
+    # than the largest that is computed (below).
+    (_REGISTER + "    if 7 ** (hi * 5000000) > 0:\n" + _FLAG, _TOO_LARGE),
+    (_REGISTER + "    if pow(7, hi * 5000000) > 0:\n" + _FLAG, _TOO_LARGE),
+    (_REGISTER + "    if 2 ** (hi * 2097152) > 0:\n" + _FLAG, _TOO_LARGE),
+    (_REGISTER + "    if 3 ** (hi * 1400000) > 0:\n" + _FLAG, _TOO_LARGE),
+    (_REGISTER + "    if 1 << (hi * 2097152) > 0:\n" + _FLAG, _TOO_LARGE),
+    (_REGISTER + "    if 3 << (hi * 2097151 + 1) > 0:\n" + _FLAG, _TOO_LARGE),
+]
+
+
+@pytest.mark.parametrize(("body", "message"), _NUMBERS_REJECTED)
+def test_a_test_of_numbers_results_chose_is_refused_where_it_was(body, message):
+    with pytest.raises(CompilationError, match=message) as info:
+        _lower(body)
+    text = str(info.value)
+    if "AnswerValue" not in text:  # an answer is named as the tracer holds it
+        assert "%v" not in text and "_Choice" not in text
+
+
+def _python_says(operation):
+    """What Python says when *operation* fails, as a pattern. Python words
+    its own errors differently from one version and one platform to the
+    next, so a test that expects such a text takes it from the Python that
+    runs it."""
+    with pytest.raises(Exception) as e:  # noqa: PT011
+        operation()
+    return re.escape(str(e.value.args[-1]))
+
+
+_DIVIDED_BY_ZERO = [
+    pytest.param(
+        "    if 1 / (lo + hi) < 0.6:\n" + _FLAG,
+        "division by zero",
+        "the result of readout 0 is not set and the result of readout 1 is not set",
+        marks=pytest.mark.level0,
+    ),
+    (
+        "    if hi // lo == 2:\n" + _FLAG,
+        _python_says(lambda: 2 // 0),
+        "the result of readout 0 is not set and the result of readout 1 is set",
+    ),
+    (
+        "    if hi % lo:\n" + _FLAG,
+        _python_says(lambda: 2 % 0),
+        "the result of readout 0 is not set and the result of readout 1 is set",
+    ),
+    ("    if 0 ** -lo == 0:\n" + _FLAG, "negative power", "the result of readout 0 is set"),
+    (
+        "    drive(f, square(40, 0.01 / (lo + hi)))\n",
+        _python_says(lambda: 0.01 / 0),
+        "the result of readout 0 is not set and the result of readout 1 is not set",
+    ),
+    # Also where the test of the divisor comes first: the number is computed
+    # for every outcome.
+    (
+        "    if hi and 1 / hi < 0.6:\n" + _FLAG,
+        "division by zero",
+        "the result of readout 1 is not set",
+    ),
+    # An overflow, and a value int() cannot take, likewise.
+    (
+        "    if (1e200 * (lo + 1)) ** 2 > 0:\n" + _FLAG,
+        _python_says(lambda: 1e200**2),
+        "the result of readout 0 is",
+    ),
+    (
+        "    if int(1e400 * hi) > 0:\n" + _FLAG,
+        "cannot convert float infinity",
+        "the result of readout 1 is set",
+    ),
+    (
+        "    if int(lo * math.nan) > 0:\n" + _FLAG,
+        "cannot convert float NaN",
+        "the result of readout 0 is",
+    ),
+]
+
+
+@pytest.mark.parametrize(("body", "what", "where"), _DIVIDED_BY_ZERO)
+def test_a_division_by_zero_for_an_outcome_names_the_outcome(body, what, where):
+    with pytest.raises(CompilationError, match=what) as info:
+        _lower(_REGISTER + body)
+    text = str(info.value)
+    assert f"in a number that measurement results chose where {where}" in text
+    assert info.value.code == "python_error"
+    assert "%v" not in text and "_Choice" not in text
+    # The note names the line of the kernel that divides: the seventh.
+    assert 'File "<conditions>", line 7, in k' in "\n".join(info.value.__notes__)
+
+
+def _register(bits: int, first: int = 0) -> str:
+    """Readouts m<first> onwards of qudit a, and their weighted sum."""
+    made = "".join(
+        f"    m{i} = readout(get_readout_line(a), square(100, 0.05))\n"
+        f"    b{i} = {1 << (i - first)} if m{i} else 0\n"
+        for i in range(first, first + bits)
+    )
+    return (
+        made + f"    r{first} = " + " + ".join(f"b{i}" for i in range(first, first + bits)) + "\n"
+    )
+
+
+def test_an_operation_is_evaluated_for_at_most_4096_combinations():
+    """One operation on two numbers of 64 values each is 4,096 evaluations,
+    here with one result for all of them. A third number makes it more."""
+    two = _register(6) + _register(6, 6)
+    low = _lower(two + "    if min(r0, r6, -1) == -1:\n" + _FLAG)
+    assert "scf.if" not in low.mlir()
+    third = "    m12 = readout(get_readout_line(a), square(100, 0.05))\n    t = 1 if m12 else 0\n"
+    with pytest.raises(CompilationError, match="more than 4096 combinations") as info:
+        _lower(two + third + "    if min(r0, r6, t, -1) == -1:\n" + _FLAG)
+    assert info.value.code == "limit_exceeded"
+    assert "%v" not in str(info.value) and "_Choice" not in str(info.value)
+
+
+def test_a_number_from_before_a_loop_is_tested_in_the_loop_with_one_made_there():
+    """The outer number's if is around the loop, so each round tests its own
+    result and the one from before the loop, as the loop written out does."""
+    body = (
+        "    lo = 1 if s0 else 0\n"
+        "    for _ in range(3):\n"
+        "        hi = 2 if readout(get_readout_line(b), square(100, 0.05)) else 0\n"
+        "        if hi + lo == 3:\n    " + _FLAG
+    )
+    rolled, written_out = (
+        pulse.compile(_kernel(body), quantum_system=_DEVICE, unroll_threshold=threshold).lower(
+            *_DEVICE.qudits[:3]
+        )
+        for threshold in (0, 10**6)
+    )
+    assert "scf.for" in rolled.mlir() and "scf.for" not in written_out.mlir()
+    # The events differ only in the round each says it is in.
+    events = [
+        [
+            {k: v for k, v in e.items() if k != "iteration"}
+            for e in low.export_to_controller()["events"]
+        ]
+        for low in (rolled, written_out)
+    ]
+    assert events[0] == events[1]
+    drives = [e for e in events[0] if e["kind"] == "drive"]
+    assert len(drives) == 3 and all(len(e["conditions"]) == 2 for e in drives)
+
+
+def _exported(body: str) -> tuple[str, list[dict]]:
+    low = _lower(body)
+    return low.mlir(), low.export_to_controller()["events"]
+
+
+def _chain(kind: str, bits: int, arms: int) -> str:
+    """An if / elif chain, a match, or separate ifs on a register of *bits*
+    results of qudit a, one drive of the flag per value 0 .. arms - 1."""
+    made = "".join(
+        f"    b{i} = {1 << i} if readout(get_readout_line(a), square(100, 0.05)) else 0\n"
+        for i in range(bits)
+    )
+    made += "    n = " + " + ".join(f"b{i}" for i in range(bits)) + "\n"
+    drive = "drive(f, square(40, {}))\n"
+    if kind == "match":
+        return (
+            made
+            + "    match n:\n"
+            + "".join(
+                f"        case {k}:\n            " + drive.format(0.01 * (k + 1))
+                for k in range(arms)
+            )
+        )
+    word = {"elif": "elif", "ifs": "if"}[kind]
+    return made + "".join(
+        f"    {'if' if k == 0 else word} n == {k}:\n        " + drive.format(0.01 * (k + 1))
+        for k in range(arms)
+    )
+
+
+@pytest.mark.parametrize("kind", [pytest.param("elif", marks=pytest.mark.level0), "match"])
+def test_a_chain_on_a_number_tests_each_result_once_on_the_way_to_an_arm(kind):
+    """Each arm of an if / elif chain or a match on a register runs for one
+    value: one conditional drive per arm, on the results that tell its value
+    from the others, each tested once; no more ifs than separate ifs make."""
+    text, events = _exported(_chain(kind, 3, 8))
+    separate, _ = _exported(_chain("ifs", 3, 8))
+    assert text.count("scf.if") <= separate.count("scf.if") == 24
+    drives = [e for e in events if e["kind"] == "drive"]
+    assert len(drives) == 8
+    seen = set()
+    for event in drives:
+        tests = [(c["readouts"][0], c["arm"]) for c in event["conditions"]]
+        assert all(c["test"] == "is_set" and len(c["readouts"]) == 1 for c in event["conditions"])
+        assert len({readout for readout, _ in tests}) == len(tests) == 3
+        seen.add(tuple(sorted(tests)))
+    assert len(seen) == 8
+
+
+def test_a_chain_on_a_wide_register_stays_small():
+    text, events = _exported(_chain("elif", 6, 8))
+    assert text.count("scf.if") < 48
+    assert sum(1 for e in events if e["conditions"]) == 8
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # A value chosen under a test of two results and tested again.
+        "    v = 1 if lo + hi == 3 else 0\n    if v:\n" + _FLAG,
+        "    v = 7 if lo + 6 <= hi + 5 else -hi\n    if lo < v > min(lo, hi - 7):\n" + _FLAG,
+        "    if lo + hi >= 1:\n        if lo + hi == 3:\n    " + _FLAG,
+        "    if lo + hi == 1:\n        wait(f, 8)\n    elif lo + hi == 2:\n"
+        + _FLAG
+        + "    elif lo + hi >= 1:\n"
+        + _FLAG,
+    ],
+)
+def test_no_test_is_of_a_constant_or_of_one_result_twice(body):
+    text, events = _exported(_REGISTER + body)
+    assert "scf.if %true" not in text and "scf.if %false" not in text
+    assert "arith.select" not in text and "pulse.selected_values" not in text
+    for event in events:
+        tested = [c["readouts"][0] for c in event["conditions"]]
+        assert all(c["test"] == "is_set" and len(c["readouts"]) == 1 for c in event["conditions"])
+        assert len(set(tested)) == len(tested)
+
+
+_IN_ANOTHER_LOOP = (
+    "    for _ in range(3):\n"
+    "        lo = 1 if readout(get_readout_line(a), square(100, 0.05)) else 0\n"
+    "    for _ in range(3):\n"
+    "        hi = 2 if readout(get_readout_line(b), square(100, 0.05)) else 0\n"
+)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "        if hi + lo == 3:\n    " + _FLAG,
+        "        if lo + hi == 3:\n    " + _FLAG,
+        "        drive(f, square(40, 0.01 * (hi + lo)))\n",
+        # Held in a tuple or a list, or left by an arm of a conditional expression.
+        "        if 1 in (hi, lo):\n    " + _FLAG,
+        "        if 1 in [hi, hi, lo]:\n    " + _FLAG,
+        "        if (lo if hi else 0) == 1:\n    " + _FLAG,
+        "        drive(f, square(40, 0.01 * max(hi, 1, lo)))\n",
+        # After both loops.
+        "    if 1 in (hi, lo):\n" + _FLAG,
+    ],
+)
+def test_numbers_chosen_in_two_loops_do_not_combine(use):
+    """Each number exists in the iterations of its own loop: a test or an
+    amplitude made from both has no one place."""
+    kernel = _kernel(_IN_ANOTHER_LOOP + use)
+    with pytest.raises(CompilationError, match="is used outside the loop or branch that if is in"):
+        pulse.compile(kernel, quantum_system=_DEVICE, unroll_threshold=0).lower(*_DEVICE.qudits[:3])
 
 
 @pytest.mark.parametrize(("body", "message"), _REJECTED)

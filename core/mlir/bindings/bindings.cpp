@@ -94,6 +94,7 @@
 #include "LengthInference.h"
 #include "ModuleLoader.h"
 #include "SegmentBoundaries.h"
+#include "TimingBreaks.h"
 #include "cudaq-pulse/Analysis/ClassicalTiming.h"
 #include "cudaq-pulse/Analysis/Execution.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
@@ -4787,6 +4788,13 @@ public:
     return std::move(walk.boundaries);
   }
 
+  /// The lines, and the points where the timing of a scheduled program can
+  /// move while it runs, one per kernel line (TimingBreaks.h).
+  cudaq_pulse::TimingRead timing_breaks() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return cudaq_pulse::timingBreaks(*module_);
+  }
+
   /// The segment of each event of `events()` (with `syncs`, of
   /// `controller_program()` not rolled), in the same order.
   std::vector<int64_t> event_segments(bool syncs) {
@@ -8090,7 +8098,9 @@ public:
 
       case kOpVariableWait: {
         // [line, result line, cycles id, lowest, highest (-1: none),
-        //  1 if the length is an answer of a classical call]
+        //  0 for a length from floats; for one that is an answer of a
+        //  classical call 1, or 2 + the index of its kernel line in the
+        //  table the trace keeps]
         // What follows a wait whose length is an answer moves with its
         // length. Such waits are numbered in the order the kernel writes
         // them, kept on the op as pulse.break_site: what is said of one
@@ -8105,10 +8115,15 @@ public:
         // Its marks, as one dictionary in the order of their names: each
         // set alone would build the op's dictionary again, and a list in
         // another order would be sorted first.
-        llvm::SmallVector<mlir::NamedAttribute, 5> marks;
+        llvm::SmallVector<mlir::NamedAttribute, 6> marks;
         if (p[5]) {
           marks.push_back(builder_->getNamedAttr("classical.variable",
                                                  builder_->getUnitAttr()));
+          // The kernel line it was traced at, as its index in the table
+          // the trace kept (the record's last word less 2), when it has one.
+          if (p[5] > 1)
+            marks.push_back(builder_->getNamedAttr(
+                "pulse.break_line", builder_->getI64IntegerAttr(p[5] - 2)));
           marks.push_back(builder_->getNamedAttr(
               "pulse.break_site", builder_->getI64IntegerAttr(answerWaits++)));
         }
@@ -9056,6 +9071,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "This module with unbound answers set to zero")
       .def("segment_boundaries", &PulseModule::segment_boundaries,
            "The variable and blocking waits that start new segments")
+      .def("timing_breaks", &PulseModule::timing_breaks,
+           "The lines, the points where timing can move, one per kernel "
+           "line, and the time reserved for each function's answers")
       .def("event_segments", &PulseModule::event_segments, nb::arg("syncs"),
            "The segment of each event, in the order the events are listed")
       .def("classical_calls", &PulseModule::classical_calls,

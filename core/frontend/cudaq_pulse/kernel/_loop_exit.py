@@ -220,9 +220,11 @@ def _cannot_stay(prog: DecodedCode, branch: int, header: int) -> CompilationErro
         f"this loop is left when the program runs (line {_line(prog, branch)}), so it must stay "
         "one loop, and it cannot: it does not run over a range, its body reads the loop "
         f"variable {var!r} or updates a name in place (`+=`), or a round changes a Python "
-        "value the next round reads (a counter, a list it adds to)",
+        "value the next round reads (a counter, a list it adds to), or binds again a name "
+        "that holds a condition on results as the loop begins (`c = not m`)",
         code="runtime_value",
-        fix="loop over range(n), and keep in the loop only what every round does alike",
+        fix="loop over range(n), keep in the loop only what every round does alike, and test "
+        "a result itself (`if not m: break`) where a round binds the condition again",
     )
 
 

@@ -704,9 +704,6 @@ inline bool takers(mlir::Value value, const pulse::Controllers &controllers,
 struct CallTakers {
   TakersByValue waiting;
   TakersByValue deciding;
-  /// Whether the module has a link with an instance per controller: only
-  /// then is a call looked at for one.
-  std::optional<bool> perController;
 
   CallTakers() { deciding.waits = false; }
 };
@@ -728,27 +725,6 @@ inline bool usedWhereItDecides(SubmitOp submit, CallableOp callable,
                                const LinkModel &link) {
   return link.perController && callable.getMode() == "bounded" &&
          !waitTimeoutNs(submit);
-}
-
-/// The same from the module alone: it looks the callable and its link up,
-/// unless the module has no link with an instance per controller.
-inline bool usedWhereItDecides(SubmitOp submit, mlir::ModuleOp module,
-                               CallTakers &takers) {
-  if (!takers.perController) {
-    auto links = module->getAttrOfType<mlir::DictionaryAttr>("classical.links");
-    takers.perController =
-        links && llvm::any_of(links, [](mlir::NamedAttribute entry) {
-          auto link = mlir::dyn_cast<mlir::DictionaryAttr>(entry.getValue());
-          return link && link.get("per_controller");
-        });
-  }
-  if (!*takers.perController)
-    return false;
-  auto callable = mlir::dyn_cast_or_null<CallableOp>(
-      mlir::SymbolTable::lookupSymbolIn(module, submit.getCalleeAttr()));
-  return callable &&
-         usedWhereItDecides(submit, callable,
-                            linkModel(module, callable.getDevice()));
 }
 
 /// The controllers that send the request of `submit` (`senders`) and take

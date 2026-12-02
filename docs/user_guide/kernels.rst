@@ -525,6 +525,122 @@ duration from it are a ``CompilationError``), and ``&``, ``==`` and the
 other operators do not take a measurement result itself, whose level they
 would compare.
 
+Inside an arm of an ``if`` on a result the result is known, and a test of
+it there is no ``if`` of the program: the kernel goes the way Python goes.
+An ``if`` / ``elif`` chain on results therefore tests each result once on
+the way to an arm:
+
+.. code-block:: python
+   :class: fragment
+
+   if s0 and s1:
+       drive(drive_line, x)
+   elif s0 and not s1:
+       drive(drive_line, y)
+   elif s0:
+       drive(drive_line, z)  # no outcome reaches this arm
+
+The program tests ``s0`` and, where it is set, ``s1``. No outcome reaches
+the third arm, so it is not traced: its ops are not in the program, it
+does not lengthen the schedule, and Python code in it does not run. The
+same holds in a helper called in the arm, for a number the results chose
+and for a condition kept in a name: the first arm of ``if flip:`` above
+knows ``s0`` and ``s1``. Three tests stay ifs as they are written: one
+whose value is used as a value (``flip = s0 and not s1``,
+``amp = 0.5 if s0 else 0.0``); one in a ``for`` loop that compiles to a
+loop, of a result from before the loop, since the body of such a loop is
+compiled once for all its rounds; and one outside the arms of the ``if``
+that tested the result (two ``if s0:`` in a row are two tests). After a
+test that was settled, a ``for`` loop whose body rebinds a name of a result
+while it reads another holder of that result (another name, a list, a
+value the result chose) compiles to its rounds written out, not to a loop.
+
+A number the results chose can be tested as well. Arithmetic on such
+numbers gives a number with one value per combination of outcomes, and an
+``if`` on it, or on a comparison of it, is evaluated for each combination
+while the kernel traces:
+
+.. code-block:: python
+   :class: fragment
+
+   lo = 1 if s0 else 0
+   hi = 2 if s1 else 0
+   if lo + hi == 2:
+       drive(drive_line, x)
+
+This compiles to the ifs ``if not s0 and s1:`` gives. A result is not
+tested where the test comes out the same whichever way it went, given the
+results tested before it: ``if lo + hi >= 2:`` is ``if s1:``. No arithmetic runs with the
+program; the controller tests results, as for any ``if`` on them, and the
+controller program holds the same kind of condition as for
+``if s0 and s1:``.
+
+An ``if`` / ``elif`` chain or a ``match`` on such a number tests each
+result once on the way to an arm, and each arm is reached by the outcomes
+that give its value. A chain of eight arms on a register of three results
+is eight conditional arms of three tests each, no larger than eight
+separate ``if n == k:``. Inside an arm, a further test of the number, or of the
+results that chose it, tests only the results the arm has not settled.
+
+What can be written is what Python computes on each value:
+
+- ``+``, ``-``, ``*``, ``/``, ``//``, ``%``, ``**``, unary minus, ``abs``,
+  ``min``, ``max``, ``int``, ``float``, ``round``, ``divmod``, ``str``,
+  ``isinstance``, pure functions such as ``math.sqrt``, the methods of the
+  values (``n.bit_length()``), the six comparisons and ``is``, on ints and
+  floats;
+- ``&``, ``|``, ``^``, ``~``, ``<<`` and ``>>``, on ints and bools:
+  ``if (lo + hi) & 2:``, ``if (lo + hi) >> 1 == 1:``. A float for any
+  outcome, a negative shift count and ``~`` of a bool (which Python is
+  removing; write ``not``) are a ``CompilationError``;
+- ``in`` and ``not in`` against a tuple, list, set, frozenset, dict or
+  range of numbers known when the kernel traces:
+  ``if lo + hi in (1, 2):``. A tuple or a list may also hold such numbers
+  (``if 1 in (lo, hi):``);
+- ``and``, ``or`` and conditional expressions of such numbers
+  (``n = (lo + hi) or 4``), and the test kept in a name, negated, or
+  combined with ``and``, ``or`` and ``not``.
+
+What is refused, each with a ``CompilationError``:
+
+- arithmetic on a result itself (``s0 + s1``), and a test that depends on
+  results and on the answer of a classical call, which is written as
+  nested ifs;
+- ``range()`` of such a number and indexing with it;
+- such a number as a member of a set or a key of a dict, and a lookup of
+  it in one (``1 in {lo, hi}``, ``table[n]``): a set and a dict find a
+  member by its hash, and the number has none while the kernel traces.
+  Use a tuple or a list, or an ``if`` / ``elif`` chain;
+- an f-string or ``%s`` of it, which would show none of its values
+  (``str(n)`` and ``format(n)`` are the text of each value), and ``type(n)``, which may be
+  ``int`` for one outcome and ``float`` for another (``isinstance`` is
+  tested for each value);
+- an operation Python raises for, for any combination of outcomes: a
+  division by zero, an overflow, a value outside a function's domain. The
+  number is computed for every combination, also for one that no ``if``
+  uses it for, so ``if hi and 1 / hi < 0.6:`` is refused where ``hi`` can
+  be zero. The error names the kernel line and the combination, by the
+  readouts' numbers;
+- an integer of more than 4,194,304 bits from ``**``, ``pow()`` or ``<<``.
+
+The bounds are on the number, not on the ``if``. A number is kept for at
+most 64 combinations of the outcomes it depends on. A register of six
+results has 64; so has any number computed from all combinations of six
+results, even one that takes fewer values (the count of six bits that are
+set takes seven). A number that few combinations tell apart depends on
+more results: one set by the first of a list of results that is set
+depends on up to 63. Past the limit the ``CompilationError`` has the code
+``limit_exceeded``; so has one operation on three or more such numbers
+that would be evaluated for more than 4,096 combinations of their values.
+A test of more results is written on the results, or left to a classical
+call (:doc:`classical_calls`).
+
+A number is used where its ``if`` is. Two numbers combine when the loop or
+branch that chose one is around the other's, and the result belongs to the
+inner one; numbers chosen in two loops that are not one inside the other,
+or a number used after the loop that chose it, are a ``CompilationError``,
+also where a tuple, a list or a conditional expression holds them.
+
 Python Inside Kernels
 ---------------------
 
