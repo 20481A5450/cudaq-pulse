@@ -103,16 +103,20 @@ def test_the_t_state_scenes_say_what_the_t_state_page_prints():
     # sent, and the pi pulse that reads it starts then.
     first = loop["calls"][0]
     assert (first["submit"], first["due"]) == (300.0, 352.0)
-    flips = [s for s in loop["spans"] if s.get("when")]
-    assert [s["a"] for s in flips] == [call["due"] for call in loop["calls"]]
-    # "1  0.972" and "2  0.999": the shots kept after one and two attempts.
+    flips = [s for s in loop["spans"] if s.get("label", "").startswith("π")]
+    assert flips[0]["a"] == first["due"]
+    assert all(s["a"] >= call["due"] for s, call in zip(flips, loop["calls"], strict=True))
+    # "1  0.9723" and "2  0.9992": the shots that succeed at the first attempt,
+    # and by the second, which only a shot the first rejected takes.
     once = sum(c["weight"] for c in loop["cases"] if c["given"]["accepted 1"])
-    twice = sum(c["weight"] for c in loop["cases"] if c["given"]["accepted 2"])
+    twice = once + sum(c["weight"] for c in loop["cases"] if c["given"].get("accepted 2"))
     assert (round(once, 3), round(twice, 3)) == (0.972, 0.999)
+    assert all(c["given"]["succeeded"] == c["given"][list(c["given"])[-2]] for c in loop["cases"])
     assert sum(c["weight"] for c in loop["cases"]) == pytest.approx(1, abs=1e-6)
 
     tree = {n["id"]: n for n in _scene("t_state_injection", "herald_branches")["tree"]["nodes"]}
-    # "shots kept: 0.972", split about equally by the Z readout.
+    # "ideal  1  0.9723": the shots one attempt keeps, split about equally by
+    # the Z readout.
     assert round(tree["h0"]["p"], 3) == 0.972
     assert tree["z0"]["p"] + tree["z1"]["p"] == pytest.approx(tree["h0"]["p"], abs=1e-3)
     assert {n for n, node in tree.items() if "drop" in node} == {"h1", "h2"}

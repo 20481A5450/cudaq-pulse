@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="484.75pt" height="118.71pt" viewBox="0 0 484.75 118.71" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">What one herald buys</title>
- <desc id="desc">Infidelity of the prepared state with the T state: start in |0⟩, 2.4e-05; thermal start, 2.6e-02; thermal, 1 herald, 2.4e-05. One herald brings the thermal start back to the error of the ground-state start.</desc>
+ <desc id="desc">Infidelity of the prepared state with the T state, measured with the ideal readout: start in |0⟩, 2.4e-05; thermal start, 2.6e-02; thermal, 1 herald, 2.4e-05. One herald brings the thermal start back to the error of the ground-state start.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>
@@ -393,7 +393,7 @@ L 0 2
      </g>
     </g>
     <g id="text_6">
-     <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="280.99" y="113.66" transform="rotate(-0 280.99 113.66)">infidelity with |T⟩</text>
+     <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="280.99" y="113.66" transform="rotate(-0 280.99 113.66)">infidelity with |T⟩, ideal readout</text>
     </g>
    </g>
    <g id="matplotlib.axis_2">
@@ -418,7 +418,7 @@ L 0 2
    </g>
    <g id="LineCollection_1">
     <path d="M 80.11 6.88
-L 113.84 6.88
+L 113.85 6.88
 " clip-path="url(#p8e693632ea)" style="fill: none; stroke: #2c2f33; stroke-width: 2"/>
     <path d="M 80.11 44.68
 L 386.99 44.68
@@ -447,7 +447,7 @@ z
 "/>
     </defs>
     <g clip-path="url(#p8e693632ea)">
-     <use xlink:href="#C0_0_880dacaef8" x="113.84" y="6.88" style="fill: #76b900"/>
+     <use xlink:href="#C0_0_880dacaef8" x="113.85" y="6.88" style="fill: #76b900"/>
     </g>
     <g clip-path="url(#p8e693632ea)">
      <use xlink:href="#C0_0_880dacaef8" x="386.99" y="44.68" style="fill: #f06292"/>
@@ -457,7 +457,7 @@ z
     </g>
    </g>
    <g id="text_10">
-    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="119.84" y="8.95" transform="rotate(-0 119.84 8.95)">2.4e-05</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="119.85" y="8.95" transform="rotate(-0 119.85 8.95)">2.4e-05</text>
    </g>
    <g id="text_11">
     <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="392.99" y="46.75" transform="rotate(-0 392.99 46.75)">2.6e-02</text>
