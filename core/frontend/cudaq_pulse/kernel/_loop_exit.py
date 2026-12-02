@@ -436,7 +436,20 @@ def _twin(kernel: Any, loop_exit: str) -> Any:
     programs) that says so while it compiles, made once."""
     if getattr(kernel, "loop_exit", None) == loop_exit:
         return kernel
-    twins = vars(kernel).setdefault("_loop_exit_twins", {})
+    twins = vars(kernel).get("_loop_exit_twins")
+    if twins is None:
+        twins = kernel._loop_exit_twins = {}
+        # kernel.cache_clear() clears its twins' specializations too (the
+        # traced programs are one dictionary).
+        own_calls = kernel._dispatch
+        clear = own_calls.clear
+
+        def cleared() -> None:
+            clear()
+            for made in twins.values():
+                made._dispatch.clear()
+
+        own_calls.clear = cleared
     twin = twins.get(loop_exit)
     if twin is None:
         twin = object.__new__(_LoopExitKernel)
@@ -477,10 +490,11 @@ def _refused(prog: DecodedCode, index: int, loop_exit: Any) -> CompilationError:
         f"this loop is left when the program runs (line {line}), and the control system "
         'cannot leave a counted loop early (it does not support "loop_exit")',
         code="control_system",
-        fix="say what to do instead with loop_exit=..., on pulse.compile or on @pulse.kernel: "
-        '"run_out" runs the rounds that remain as waits, so the program always lasts its '
-        'whole budget; "host", where the host stops and restarts the program, is not '
-        "available yet",
+        fix="say what to do instead with loop_exit=..., on pulse.compile or on the "
+        "@pulse.kernel that is compiled (the choice is the compilation's: a kernel called "
+        'from another is compiled with its caller, not with its own): "run_out" runs the '
+        "rounds that remain as waits, so the program always lasts its whole budget; "
+        '"host", where the host stops and restarts the program, is not available yet',
     )
 
 
@@ -639,7 +653,6 @@ def _kept_or_refused(
     # Written out: for one of the reasons a loop cannot stay one loop, or
     # because it is short. A compilation that does not say what to do with
     # the loop is told that first.
-    builder = tracer.b
     if not _keeps(builder):
         loop_exit = _choice(builder)
         if loop_exit != "run_out":

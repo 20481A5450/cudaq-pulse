@@ -278,7 +278,15 @@ line fused. A control system has to be able to leave a counted
 loop early for the program to end sooner; none can yet, so the compilation
 says what to do instead, and is refused without it: ``loop_exit=`` on the
 kernel, as above, or on ``pulse.compile(kernel, loop_exit="run_out")``, which
-is taken before the kernel's. With
+is taken before the kernel's. The choice is the compilation's: a kernel
+called from another kernel is compiled with its caller, so the caller's
+choice (or ``pulse.compile``'s) counts and the called kernel's own does not.
+``pulse.compile(kernel, loop_exit=...)`` leaves ``kernel`` as it is and
+compiles a twin of it that has the choice: the compiled kernel's ``kernel``
+is that twin, not the object given. A kernel keeps one twin for each choice
+it was compiled with (the kernel's attributes and its own cache of
+specializations; the function and the traced programs are the kernel's),
+and ``kernel.cache_clear()`` clears them with it. With
 ``loop_exit="run_out"`` the loop runs its whole budget: once it is left, the
 rounds that remain do nothing and take the time they would have taken. The
 program then always lasts as long (the qubits idle for the rest of the

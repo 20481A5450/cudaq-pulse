@@ -195,7 +195,7 @@ def test_refused_unless_the_compilation_says_what_to_do():
     message = str(refused.value)
     assert "this loop is left when the program runs (line " in message
     assert 'cannot leave a counted loop early (it does not support "loop_exit")' in message
-    assert "loop_exit=..., on pulse.compile or on @pulse.kernel" in message
+    assert "loop_exit=..., on pulse.compile or on the @pulse.kernel that is compiled" in message
     assert '"run_out" runs the rounds that remain as waits' in message
     assert '"host"' in message
     assert refused.value.code == "control_system"
@@ -426,6 +426,51 @@ def test_compile_with_the_choice_compiles_a_twin_of_the_kernel():
     assert pulse.compile(reset_until_zero, loop_exit="run_out").kernel is reset_until_zero
     assert pickle.loads(pickle.dumps(twin)) is twin
     assert "pulse.run_out" in twin.lower(Q0, 16).mlir()
+
+
+def test_the_choice_is_the_compilation_s_not_a_called_kernel_s():
+    """A kernel called from another is compiled with its caller: the
+    caller's choice counts, the called kernel's own does not, and the
+    refusal says so."""
+
+    @pulse.kernel
+    def says_nothing(qudit, tries: int):
+        reset_until_zero(qudit, tries)
+
+    @pulse.kernel(loop_exit="run_out")
+    def says_it(qudit, tries: int):
+        left_without_a_choice(qudit, tries)
+
+    with pytest.raises(CompilationError) as refused:
+        pulse.compile(says_nothing, control_system=CS).lower(Q0, 16)
+    assert "a kernel called from another is compiled with its caller" in str(refused.value)
+    assert "pulse.run_out" in pulse.compile(says_it, control_system=CS).lower(Q0, 16).mlir()
+    with_it = pulse.compile(says_nothing, control_system=CS, loop_exit="run_out")
+    assert "pulse.run_out" in with_it.lower(Q0, 16).mlir()
+
+
+def test_cache_clear_of_the_kernel_clears_its_twins():
+    @pulse.kernel
+    def said_later(qudit, tries: int):
+        d = get_drive_line(qudit)
+        r = get_readout_line(qudit)
+        for _ in range(tries):
+            m = readout(r, square(64, 0.05))
+            sync(d, r)
+            if not m:
+                break
+            drive(d, square(16, 0.1))
+            sync(d, r)
+
+    twin = pulse.compile(said_later, loop_exit="run_out").kernel
+    twin.lower(Q0, 16)
+    assert twin.cache_info()[0] == 1 and twin._traced is said_later._traced
+    said_later.cache_clear()
+    assert twin.cache_info()[0] == 0
+    twin.lower(Q0, 16)
+    assert twin.cache_info()[0] == 1
+    twin.cache_clear()
+    assert twin.cache_info()[0] == 0
 
 
 def test_the_kernel_called_has_its_choice():
