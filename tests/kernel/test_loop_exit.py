@@ -152,16 +152,33 @@ def rolled(budget: int) -> int | None:
     return 0 if budget < 16 else None
 
 
+def ops_of(ir) -> list:
+    """The ops of a traced kernel, without the loops of no iterations that
+    the in-memory program holds where a result that a loop's round rebinds
+    is held elsewhere too (kernel/_loop_entries.py): they are not loops of
+    the kernel."""
+    kept, skipping = [], 0
+    for op in ir.ops:
+        if skipping:
+            skipping += (op.kind == "scf.for") - (op.kind == "scf.for_end")
+        elif op.kind == "scf.for" and op.attrs.get("ub") == 0:
+            skipping = 1
+        else:
+            kept.append(op)
+    return kept
+
+
 def kinds(ir) -> list[str]:
-    return [op.kind for op in ir.ops]
+    return [op.kind for op in ops_of(ir)]
 
 
 def the_loop(ir):
     """(ops of the one loop's round, its end) of a traced kernel."""
-    names = kinds(ir)
+    ops = ops_of(ir)
+    names = [op.kind for op in ops]
     assert names.count("scf.for") == 1
     start, end = names.index("scf.for"), names.index("scf.for_end")
-    return ir.ops[start + 1 : end], ir.ops[end]
+    return ops[start + 1 : end], ops[end]
 
 
 # ── The four kernels ─────────────────────────────────────────────────
@@ -204,7 +221,7 @@ def test_reset_leaves_in_the_middle_of_the_round_when_the_readout_is_zero(budget
     ir = python_ir(reset, Q0, budget, unroll_threshold=rolled(budget))
     names = kinds(ir)
     assert names.count("scf.for") == 1 and names.count("scf.if") == 0
-    begin = ir.ops[names.index("scf.for")]
+    begin = ops_of(ir)[names.index("scf.for")]
     assert (begin.attrs["lb"], begin.attrs["ub"], begin.attrs["step"]) == (0, budget, 1)
     round_ops, end = the_loop(ir)
     assert [op.kind for op in round_ops] == [
@@ -234,7 +251,7 @@ def test_reset_leaves_in_the_middle_of_the_round_when_the_readout_is_zero(budget
     assert carried["d.tone"] is end.operands[labels.index("d.tone")]
     assert flip.operands[0] is first_sync.results[0]
     # What follows the loop takes the loop's results.
-    after = ir.ops[names.index("scf.for_end") + 1]
+    after = ops_of(ir)[names.index("scf.for_end") + 1]
     assert after.kind == "pulse.wait"
     assert after.operands[0] is end.results[labels.index("d")]
 
@@ -408,7 +425,7 @@ def test_a_name_bound_after_the_break_enters_the_op_as_it_entered_the_round():
     assert carried["m"] is first.results[2]
     # A value read before the break is the loop's result after it.
     names = kinds(ir)
-    branch = ir.ops[names.index("scf.if")]
+    branch = ops_of(ir)[names.index("scf.if")]
     assert names.index("scf.if") > names.index("scf.for_end")
     assert branch.operands[0] is end.results[end.attrs["iter_args"].index("m")]
     module_text(bound_after_the_break, Q0, 4)
@@ -897,6 +914,31 @@ SHAPES = {
         (1, 1),
     ),
 }
+# A result that the round carries into the next round, or that is held
+# elsewhere too as the loop begins: the tracer gives such a name a value of
+# its own before it traces the round (kernel/_loop_entries.py), in its own
+# attempt at the loop and again in the trace of the loop that is left.
+_READ = "m = readout(r, ro)\nsync(d, r)\n"
+_UNTIL = (
+    "for _ in range(tries):\n    if not m:\n        break\n    drive(d, flip)\n"
+    "    sync(d, r)\n    m = readout(r, ro)\n    sync(d, r)"
+)
+SHAPES |= {
+    "the flag is the last round's result": (_READ + _UNTIL, (1, 1)),
+    "the first result is held under another name too": (
+        _READ + "first = m\n" + _UNTIL + "\nif first:\n    drive(d, flip)",
+        (1, 1, 1),
+    ),
+    "the first result is held in a list too": (
+        _READ + "kept = [m]\n" + _UNTIL + "\nif kept[0]:\n    drive(d, flip)",
+        (1, 1, 1),
+    ),
+    "a reset after a readout": ("first = readout(r, ro)\nsync(d, r)\n" + _RESET, (1, 1)),
+    "the reset in rounds after a readout": (
+        _READ + "for _ in range(rounds):\n    drive(d, flip)\n    sync(d, r)\n" + _indented(_RESET),
+        (2, 1),
+    ),
+}
 _OLD_REFUSAL = "break, continue or return in only one branch is not supported"
 # By shape: the body, and what its refusal says.
 REFUSED_SHAPES = {
@@ -947,13 +989,14 @@ def _shape(body: str):
 @pytest.mark.parametrize("rounds", [100, 2])
 @pytest.mark.parametrize("shape", SHAPES)
 def test_a_break_leaves_its_loop_wherever_the_interpreter_sends_it(shape, rounds):
-    body, (loops, ops) = SHAPES[shape]
+    # The loops and ops it traces to, and the ifs after the loop, if any.
+    body, (loops, ops, *ifs) = SHAPES[shape]
     kernel = _shape(body)
     names = kinds(python_ir(kernel, Q0, rounds, 16))
     assert (names.count("scf.for"), names.count("pulse.leave_if")) == (loops, ops)
-    assert "scf.if" not in names
+    assert names.count("scf.if") == sum(ifs)
     text = module_text(kernel, Q0, rounds, 16)
-    assert text.count("pulse.leave_if") == ops and "scf.if" not in text
+    assert text.count("pulse.leave_if") == ops and text.count("scf.if") == sum(ifs)
 
 
 @pytest.mark.level0
@@ -1012,7 +1055,7 @@ def test_the_round_of_a_reset_last_in_its_round_is_the_reset_s():
     assert outer < inner < ends[0] < ends[1]
     leave = names.index("pulse.leave_if")
     assert inner < leave < ends[0]
-    assert (ir.ops[outer].attrs["ub"], ir.ops[inner].attrs["ub"]) == (100, 16)
+    assert (ops_of(ir)[outer].attrs["ub"], ops_of(ir)[inner].attrs["ub"]) == (100, 16)
     # Nothing of the round of the loop around follows the reset but its yield.
     assert names[ends[0] + 1 : ends[1]] == ["scf.yield"]
 
