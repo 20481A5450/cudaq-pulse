@@ -500,16 +500,19 @@ def expected_error(case: Case) -> tuple[type[Exception], str] | None:
             r"remove schedule= from the called kernels.*flatten_schedules",
         )
     if case.take == "blocking" and case.placement == "branch":
-        return RuntimeError, r"blocking wait cannot be inside one arm of an scf.if; wait before"
+        return pulse.CompilationError, (
+            r"is waited for as long as it takes, which cannot be inside one arm of a branch "
+            r"taken while the program runs; take it before or after the branch"
+        )
     if case.blocks and case.take == "blocking" and case.placement in TAKEN_IN_CALLEE:
-        return RuntimeError, (
-            r"blocking wait cannot be inside a pulse.schedule_block.*take the answer "
+        return pulse.CompilationError, (
+            r"cannot be inside a kernel called with its own schedule=.*take the answer "
             r"after it returns, or call the kernel without schedule="
         )
     if case.blocks and case.placement == "callee_variable":
-        return RuntimeError, (
-            r"variable wait cannot be inside a pulse.schedule_block.*call the kernel "
-            r"without schedule="
+        return pulse.CompilationError, (
+            r"a wait whose length is an answer cannot be inside a kernel called with its own "
+            r"schedule=.*call the kernel without schedule="
         )
     return None
 

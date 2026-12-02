@@ -414,6 +414,42 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Errors about a point where timing can move name the kernel line.** A wait
+  whose length is the answer of a classical call inside one arm of a branch
+  on a measurement, or inside a kernel called with its own `schedule=`, was
+  a plain `RuntimeError` that showed the operation as MLIR. It is now a
+  `CompilationError` (`code` `"runtime_value"` or `"schedule_block"`) that
+  gives the file and line of the wait and what to write instead; the same
+  for an answer of a `latency_mode="blocking"` function waited for in those
+  places, which names the function, and for the schedule's own refusal of
+  either inside a kernel with its own `schedule=` when a compile runs no
+  pass (`passes=()`). Such a wait without a highest length
+  under `Controller(max_program_duration=...)` or `max_duration_cycles`
+  names its line too. A `CompilationError` is a `RuntimeError`, so code that
+  catches the old error still does. The wait's op carries its number among
+  the kernel's such waits as a `pulse.break_site` attribute, and the line is
+  found when an error names the wait, by tracing the kernel again. That is
+  done only for a kernel whose code, read whole with every function it
+  names, has nothing but what a short list allows: kernel operations,
+  other such kernels and functions, classical calls, `math`, a few
+  builtins that only compute, numbers, strings and plain tuples, lists
+  and dicts of its module (read, not changed), and lists and dicts it
+  builds itself. Of any other kernel (one that calls a method of an
+  object, uses NumPy, holds a nested function or a lambda, takes from an
+  iterator, or changes a list of its module) the error has its text
+  without the line. Tracing a kernel does no more work
+  than before, and programs without such a wait are unchanged.
+- **The `"wait"` capability is documented as what it checks.** A controller
+  whose `supports` leaves out `"wait"` refuses every wait, of a fixed length
+  as of one computed while the QPU runs; the documentation said only the
+  latter. A capability a controller lacks is now reported once per answer
+  (an answer a branch tests was listed twice), with the function's name as
+  the kernel calls it.
+- **A new guide page, "Where Timing Is Exact and Where It Can Move"**, puts
+  the waits and answers of a program side by side: which leave its schedule
+  exact, which let it move, which lines move together, and how to read that
+  from `segments()` and the controller export.
+
 - **The first compile in a process loads less of the tracer.** The error
   for a program past its controller's `max_instructions` and the note of
   kernel source lines an error carries are loaded with the tracer's other
@@ -881,6 +917,51 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop kept rolled leaves a second holder of a result the value it had
+  before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
+  body tests `a` and ends with `m0 = readout(...)` tested, from its second
+  iteration on, the readout of the iteration before: the loop carried `m0`,
+  and every use in its body of the value `m0` held as the loop began became
+  the carried value, the uses through `a` among them. Python, and the same
+  program with its loop written out (`unroll_threshold=10**6`), test the
+  readout from before the loop in every iteration. The same happened when
+  the result was held in a list, a tuple, a dict, a deque or an object's
+  attribute that the body reads, or in a condition or a choice kept in a
+  name (`c = not m0`, `amp = 0.11 if m0 else 0.05`), and whatever the use:
+  a condition, an amplitude, the bits of a classical call. And a body that
+  rebound two names of one result to different values (`m1 = m2` before
+  the loop, `m1 = readout(...)` and `m2 = readout(...)` in it) did not
+  compile: `ValueError: packed: one loop value carried to two different
+  values`. Before the body is traced, each name its code assigns that
+  holds a result with any other holder is now given a value of its own to
+  enter the loop on, so the other holder keeps the value it had, and two
+  names that leave the body on different values are carried apart. The
+  body is traced as often as before, and a loop that was kept is kept.
+  Not covered, and compiled as before:
+  - a loop whose body assigns to a slot of a list or a dict, whatever it
+    assigns and to whichever list or dict (`u[0] = 0` on a list of numbers,
+    with `a = m0` before the loop): none of that loop's names is given a
+    value of its own, so a second holder that such a body reads still
+    follows the rebound name;
+  - a list, tuple, dict or object that the body itself makes around a
+    result (`h = [m0]` in the body), and a negation, an `and`/`or` or a
+    choice of a result that the body keeps in a name (`h = not m0`,
+    `amp = 0.11 if m0 else 0.05`), when read after the loop, or by a later
+    iteration before the body makes it again: it holds the value of the
+    one iteration that was traced. A few such programs that failed with
+    the `ValueError` above now compile, to a loop that reads that value;
+  - a copy of a result (`a = copy.copy(m0)`): the copy is another object
+    for the same value, the result has one holder by count, and a body
+    that reads the copy still follows the rebound name;
+  - a waveform under two names: a kept loop that rebinds a waveform does
+    not schedule, with or without a second name.
+
+  `PythonIRBuilder`, the builder that keeps every op of a trace, holds
+  each result itself. There, every name of a result that a loop's body
+  assigns enters the loop on a value of its own, and the op list shows the
+  three ops of a loop of no iterations (`scf.for` with `ub` 0, `scf.yield`,
+  `scf.for_end`) before such a loop. The program that is compiled is built
+  from the packed records and is the same with or without them.
 - **A tone change made in one segment is not listed under a condition of a
   later one.** A change of a tone's phase or frequency made before a branch
   that only one arm takes is listed for the other arm, at that arm's start
