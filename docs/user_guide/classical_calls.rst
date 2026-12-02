@@ -271,7 +271,9 @@ nanoseconds:
 Such a variable wait is a barrier for the lines that depend on it, and it
 opens a new *segment* for them. The static schedule places it at its lower
 bound, and what follows it on those lines shifts by the wait's actual length,
-which is clamped to the bounds. ``ScheduledKernel.segments()`` lists the segments. A
+which is clamped to the bounds. ``ScheduledKernel.segments()`` lists the segments, and
+``ScheduledKernel.timing`` each such wait once, with its kernel line and the
+lines that move with it (see :doc:`timing`). A
 variable wait may not be inside a ``schedule_block`` or a branch; a blocking
 wait is a barrier in the same way.
 

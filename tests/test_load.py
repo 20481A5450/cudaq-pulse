@@ -1328,6 +1328,28 @@ def test_a_compiled_wait_whose_length_is_an_answer_loads_with_its_mark(system):
         )
 
 
+def test_a_loaded_wait_whose_length_is_an_answer_reports_where_timing_can_move(system):
+    machine = _links()
+    lowered, text = _as_written(system, machine, _waits_for_an_answer)
+    program = pulse.load(
+        text, entry="main", qudits=[system.qudits[0], system.qudits[2]], control_system=machine
+    )
+    (point,) = program.timing.breaks
+    (compiled,) = lowered.timing.breaks
+    # The module's text does not say which kernel line the wait is.
+    assert compiled.source_file == __file__
+    assert (point.source_file, point.source_line) == (None, 0)
+    for name in ("cause", "wait_line", "bounds_cycles", "shift_cycles", "held_lines", "trips"):
+        assert getattr(point, name) == getattr(compiled, name)
+    assert (point.cause, point.bounds_cycles, point.trips) == ("wait", (16, None), 1)
+    assert point.first_cycles == compiled.first_cycles
+    assert "  (no kernel line)  wait on q2.drive, its length an answer of" in str(program.timing)
+    assert [(row.calls, row.cycles) for row in program.timing.reserved] == [
+        (row.calls, row.cycles) for row in lowered.timing.reserved
+    ]
+    assert program.timing.latest_end_cycles is None
+
+
 def test_a_wait_whose_length_is_an_answer_reserves_its_lowest_length(system):
     machine, qudits = _links(), system.qudits[:1]
 
