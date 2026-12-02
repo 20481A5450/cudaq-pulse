@@ -27,6 +27,7 @@ def kernel(
     schedule: str | None = None,
     unroll_threshold: int | None = None,
     max_duration_cycles: int | None = None,
+    loop_exit: str | None = None,
 ) -> KernelDecorator: ...
 
 
@@ -38,6 +39,7 @@ def kernel[**P](
     schedule: str | None = None,
     unroll_threshold: int | None = None,
     max_duration_cycles: int | None = None,
+    loop_exit: str | None = None,
 ) -> Kernel[P] | KernelDecorator:
     """Decorator that makes a Python function a pulse kernel.
 
@@ -79,6 +81,19 @@ def kernel[**P](
     loop that must fit its cycle), or the whole program, for the kernel
     compiled. Waits whose length is only known when the program runs count
     at their highest length.
+
+    *loop_exit* says what a loop that is left when the program runs
+    (``if flag: break`` on a measurement result or an answer, in
+    ``for _ in range(budget)``) compiles to on a control system that cannot
+    leave a counted loop early, which is refused without it. With
+    ``"run_out"`` the loop runs its whole budget: once it is left, the
+    rounds that remain do nothing and take the time they would have taken,
+    so the program always lasts as long, the names hold after the loop
+    what they held where it was left, and a readout of a round that did
+    not run has no outcome. ``"host"`` is not available yet. A kernel with
+    ``loop_exit=`` keeps every loop one loop, as ``unroll_threshold=0``
+    does (any other *unroll_threshold* with it is refused), so that a short
+    loop can be left too.
     """
     from ._bytecode_normalize import check_interpreter
     from ._kernel import Kernel
@@ -100,4 +115,8 @@ def kernel[**P](
             max_duration_cycles=max_duration_cycles,
         )
 
+    if loop_exit is not None:
+        from ._loop_exit import choosing
+
+        return choosing(wrap, fn, loop_exit)  # type: ignore[no-any-return]
     return wrap if fn is None else wrap(fn)

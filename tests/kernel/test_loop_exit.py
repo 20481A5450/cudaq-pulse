@@ -126,8 +126,8 @@ def module_text(kernel, *args, unroll_threshold=None) -> str:
         builder.unroll_threshold = unroll_threshold
     builder.line_tones = QS._line_tones
     builder.machine = CS._machine
-    # No schedule places such a loop yet, so compile() refuses one where
-    # its trace meets it; this builder says it keeps the op.
+    # compile() refuses such a loop where its trace meets it, unless it is
+    # told what to do with one; this builder says it keeps the op.
     builder.keeps_left_loops = True
     _trace_kernel_with_builder(fn, builder, args)
     _, freq, readout_freqs = QS._frequency_tables(builder.qudit_count)
@@ -659,14 +659,14 @@ print("not loaded")
     assert done.returncode == 0 and done.stdout.strip() == "not loaded", done.stderr
 
 
-def test_compiling_stops_until_a_schedule_takes_the_loop():
+def test_compiling_is_refused_unless_the_compilation_says_what_to_do():
     with pytest.raises(
         CompilationError,
-        match=r"this loop is left when the program runs \(line \d+\), and no schedule places "
-        "such a loop yet",
+        match=r"this loop is left when the program runs \(line \d+\), and the control system "
+        "cannot leave a counted loop early",
     ) as refused:
         pulse.compile(reset_until_zero, control_system=CS).lower(Q0, 16)
-    assert refused.value.code == "unsupported_construct"
+    assert refused.value.code == "control_system"
     # What the trace refuses is refused as it is.
     body, message, _ = REFUSED["a condition of two values"]
     with pytest.raises(CompilationError, match=message):
@@ -779,7 +779,7 @@ def test_unit_warnings_before_the_loop_are_issued_once():
     kernel = _once("wait(d, 40)", "break", {})
     with (
         pytest.warns(pulse.UnitWarning) as issued,
-        pytest.raises(CompilationError, match="no schedule places such a loop yet"),
+        pytest.raises(CompilationError, match="cannot leave a counted loop early"),
     ):
         pulse.compile(kernel, unit_warnings=True).lower(Q0, 16)
     # The wait before the loop (the kernel's fourth line) warns once.

@@ -2329,6 +2329,7 @@ def compile[**P](
     flatten_schedules: bool = False,
     unroll_threshold: int | None = None,
     unit_warnings: bool = False,
+    loop_exit: str | None = None,
 ) -> CompiledKernel[P]:
     """Compile a ``@cudaq_pulse.kernel`` without its arguments.
 
@@ -2377,6 +2378,19 @@ def compile[**P](
         frequency far below the quantum system's carriers (one probably in
         MHz or kHz rather than Hz). Off by default. The warnings are
         issued when the kernel traces; they do not change the program.
+    loop_exit:
+        What a loop that is left when the program runs (``if flag: break``
+        on a measurement result or an answer, in ``for _ in
+        range(budget)``) compiles to on a control system that cannot leave
+        a counted loop early, which is refused without it. With
+        ``"run_out"`` the loop runs its whole budget: once it is left, the
+        rounds that remain do nothing and take the time they would have
+        taken, so the program always lasts as long. ``"host"`` is not
+        available yet. By default the kernel's own ``loop_exit=``. A
+        compilation with ``loop_exit=`` keeps every loop one loop, as
+        ``unroll_threshold=0`` does (any other *unroll_threshold* with it
+        is refused), so that a short loop can be left too; the program,
+        its schedule and its simulation are the same either way.
     quantum_system:
         Pin the compiled kernel to one quantum system: a call with handles of
         another raises ``QuantumSystemMismatchError``, and a call without handles
@@ -2396,4 +2410,8 @@ def compile[**P](
         kernel.unroll_threshold if unroll_threshold is None else unroll_threshold,
         unit_warnings,
     )
+    if loop_exit is not None:
+        from .kernel._loop_exit import compiling
+
+        kernel, options = compiling(kernel, options, loop_exit, unroll_threshold)
     return CompiledKernel(kernel, options, quantum_system)
