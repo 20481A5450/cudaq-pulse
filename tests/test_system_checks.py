@@ -924,3 +924,36 @@ def test_readout_frequency_shift_and_linewidth_accept_valid_and_zero_values():
         qudits={0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)},
     )
     assert system.physical_qudits[0].readout == readout
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"frequency_hz": 0.0}, "frequency_hz: 0.0 is not a positive, finite number of Hz"),
+        ({"frequency_hz": -0.0}, "frequency_hz: -0.0 is not a positive, finite number of Hz"),
+        ({"frequency_hz": math.inf}, "frequency_hz: inf is not a positive, finite number of Hz"),
+        ({"frequency_hz": True}, "frequency_hz: True is not a positive, finite number of Hz"),
+        ({"dispersive_shift_hz": -math.inf}, "dispersive_shift_hz: -inf is not a finite number"),
+        ({"dispersive_shift_hz": "1e6"}, "dispersive_shift_hz: '1e6' is not a finite number"),
+        ({"linewidth_hz": -1e-9}, "linewidth_hz: -1e-09 is not a finite number of Hz, 0 or more"),
+        ({"linewidth_hz": math.inf}, "linewidth_hz: inf is not a finite number of Hz, 0 or more"),
+    ],
+)
+def test_a_readout_value_among_many_qudits_is_reported_at_its_qudit(changes, problem):
+    # The readouts of all qudits are checked at once before any is checked
+    # alone: one that is refused among readouts that are fine, readouts that
+    # leave the value out and qudits with no readout is still reported.
+    fine = DispersiveReadout(frequency_hz=7.0e9, dispersive_shift_hz=-2.0e6, linewidth_hz=0.0)
+    qudits = {i: PhysicalQudit(i, 5.0e9 + 1e7 * i, 50.0, 40.0, readout=fine) for i in range(6)}
+    qudits[0] = PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=DispersiveReadout())
+    qudits[1] = PhysicalQudit(1, 5.01e9, 50.0, 40.0)
+    assert pulse.quantum_system(name="checked", qudits=qudits).physical_qudits == qudits
+    qudits[4] = PhysicalQudit(4, 5.04e9, 50.0, 40.0, readout=fine.replace(**changes))
+    [found] = _qudit_problems(qudits)
+    assert found.startswith(f"qudits[4].readout.{problem}")
+
+
+def test_readout_values_given_as_ints_are_accepted():
+    readout = DispersiveReadout(frequency_hz=7, dispersive_shift_hz=-2, linewidth_hz=0)
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)}
+    assert pulse.quantum_system(name="checked", qudits=qudits).physical_qudits == qudits

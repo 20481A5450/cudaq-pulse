@@ -2321,9 +2321,19 @@ _QUDIT_VALUES = attrgetter(
     "label",
 )
 _DRIVE = attrgetter("drive")
-_COMPONENT_VALUES = attrgetter("_values")
-_READOUT_FRACTIONS = itemgetter(
-    *map(DispersiveReadout._fields.index, ("efficiency", "error_1to0", "error_0to1"))
+# What the checks read of every DispersiveReadout at once, of its ``_values``.
+_READOUT_VALUES = itemgetter(
+    *map(
+        DispersiveReadout._fields.index,
+        (
+            "frequency_hz",
+            "dispersive_shift_hz",
+            "linewidth_hz",
+            "efficiency",
+            "error_1to0",
+            "error_0to1",
+        ),
+    )
 )
 
 
@@ -2333,37 +2343,32 @@ def _none_or(kind: type, values: Any) -> bool:
 
 
 # Whether no readout of *readouts*, one per qudit, needs the complete checks:
-# each is None or a DispersiveReadout, and the efficiency and assignment
-# errors of those are floats in [0, 1].
+# each is None or a DispersiveReadout, and of those the efficiency and
+# assignment errors are floats in [0, 1], the frequency is None or a float
+# above 0, the dispersive shift None or a finite float, and the linewidth
+# None or a float 0 or more.
 def _readouts_ok(readouts: Sequence[Any]) -> bool:
     kinds = set(map(type, readouts))
     if kinds == {_NONE}:
         return True
     if not kinds <= {_NONE, DispersiveReadout}:
         return False
-    fractions = tuple(
-        chain.from_iterable(map(_READOUT_FRACTIONS, map(_COMPONENT_VALUES, filter(None, readouts))))
+    frequencies, shifts, linewidths, efficiencies, errors_1to0, errors_0to1 = zip(
+        *map(_READOUT_VALUES, map(_COMPONENT_VALUES, filter(None, readouts))), strict=True
     )
-    return _finite_floats(fractions) and min(fractions) >= 0.0 and max(fractions) <= 1.0
-
-
-# Whether every qudit's readout is None or has finite, valid frequency, shift and linewidth.
-def _readout_properties_ok(readouts: Sequence[Any]) -> bool:
-    for r in readouts:
-        if r is None:
-            continue
-        if not isinstance(r, DispersiveReadout):
-            return False
-        freq = r.frequency_hz
-        if freq is not None and not (_finite(freq) and freq > 0):
-            return False
-        shift = r.dispersive_shift_hz
-        if shift is not None and not _finite(shift):
-            return False
-        lw = r.linewidth_hz
-        if lw is not None and not (_finite(lw) and lw >= 0):
-            return False
-    return True
+    fractions = efficiencies + errors_1to0 + errors_0to1
+    return (
+        _finite_floats(fractions)
+        and min(fractions) >= 0.0
+        and max(fractions) <= 1.0
+        and _finite_floats(frequencies, optional=True)
+        # filter(None, ...) leaves a frequency of 0.0 out, which is refused.
+        and 0.0 not in frequencies
+        and min(filter(None, frequencies), default=1.0) > 0.0
+        and _finite_floats(shifts, optional=True)
+        and _finite_floats(linewidths, optional=True)
+        and min(filter(None, linewidths), default=0.0) >= 0.0
+    )
 
 
 # Every problem with the values of *qudits*, a system's qudits by index.
@@ -2395,7 +2400,6 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
             and _readouts_ok(readouts)
             and set(map(type, qudit_labels)) == {str}
             and len(set(nonempty_labels)) == len(nonempty_labels)
-            and _readout_properties_ok(readouts)
             and _none_or(Drive, map(_DRIVE, values))
         ):
             return []
