@@ -1018,6 +1018,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   now placed where the arm that plays ends, as with the loop written out,
   in both export formats and with or without passes.
 
+- **`deadline_ns` is checked against each call as scheduled.**
+  `pulse-classical-check` compared the deadline with the function's own
+  latency and a send from one line, while the schedule and
+  `classical_report()` count each call's wait for the other lines' requests
+  on a shared link and the timeout of the wait that takes the answer. Two
+  qudits calling a function with `deadline_ns=700` over a
+  `Link(fixed_ns=500)` compiled with `deadline_slack_cycles` of -800, a
+  `.result(timeout=...)` past the deadline compiled, and one inside it was
+  refused because `max_latency_ns` was not. Each call is now checked from
+  its scheduled send and budget, and the error names the wait's timeout
+  when that sets the budget.
 - **A tone change written after a point where timing can move is made no
   earlier than its segment starts.** A `shift_phase`, `set_phase`,
   `shift_frequency` or `set_frequency` written after an answer of a
