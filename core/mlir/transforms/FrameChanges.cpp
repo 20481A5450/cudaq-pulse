@@ -565,6 +565,17 @@ private:
     return free.find(tone)->second;
   }
 
+  /// Whether `value` is what a round of a kept loop is given: a value the
+  /// loop carries from one round to the next, which its rounds change.
+  static bool roundsOwn(mlir::Value value) {
+    auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+    if (!argument || argument.getArgNumber() == 0)
+      return false;
+    auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+        argument.getOwner()->getParentOp());
+    return loop && !passesThrough(loop, argument.getArgNumber() - 1);
+  }
+
   /// The values findFree(`tone`) asks freeAt for.
   static void readsOf(mlir::Value tone,
                       llvm::SmallVectorImpl<mlir::Value> &reads) {
@@ -653,6 +664,19 @@ private:
       std::optional<Time> then = freeAt(branch.thenYield().getOperand(index));
       std::optional<Time> otherwise =
           freeAt(branch.elseYield().getOperand(index));
+      // One arm plays and the other hands on what a kept loop's round was
+      // given: that was free before the round began, so the value is free
+      // where the arm that plays ends, as it is with the loop written out.
+      mlir::Value thenValue = branch.thenYield().getOperand(index);
+      mlir::Value elseValue = branch.elseYield().getOperand(index);
+      auto plays = [&](mlir::Value value) {
+        mlir::Operation *source = sourceOf(value);
+        return source && branch->isAncestor(source);
+      };
+      if (then && !otherwise && roundsOwn(elseValue) && plays(thenValue))
+        otherwise = then;
+      else if (otherwise && !then && roundsOwn(thenValue) && plays(elseValue))
+        then = otherwise;
       if (!then || !otherwise)
         return std::nullopt;
       then->periods.resize(depth, 0);
