@@ -498,6 +498,7 @@ def _placed_outputs(compiled, args):
         "segments": _read("segments", lowered.segments),
         "duration": _read("duration", lambda: float(lowered.duration)),
         "report": _read("report", lowered.classical_report),
+        "exposure": _read("exposure", lambda: tuple(lowered.exposure)),
     }
     for version in (1, 2):
         for controller in (None, 0, 1):

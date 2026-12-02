@@ -24,6 +24,7 @@ from .compiler import (
 if TYPE_CHECKING:
     from . import _clocks
     from ._device import QuantumSystem
+    from ._exposure import Exposure
     from .compiler import CompileOptions
 
 # Placements whose qudits a role remembers.
@@ -247,6 +248,30 @@ class _Placed(ScheduledKernel):
             segments.append(Segment(k, kind, line, start + lowest, 0, extra))
             after.append(before)
         return segments, after
+
+    @property
+    def exposure(self) -> Exposure:
+        """``ScheduledKernel.exposure``; of a call placed on given qudits,
+        read from the placed module, whose lines have their qudits."""
+        from ._exposure import report
+
+        if not self.carriers:
+            return report(self)
+        return report(_PlacedProgram(self))
+
+
+class _PlacedProgram:
+    """What ``_exposure.report`` reads of a program, for a call placed on
+    given qudits: its lock, its quantum system and its module with the
+    carriers bound and, as a program without carriers has it, the float
+    arguments kept."""
+
+    __slots__ = ("_lock", "_module", "quantum_system")
+
+    def __init__(self, view: ScheduledKernel) -> None:
+        self._lock = view._lock
+        self._module = _placement(view) if view.arguments else view._concrete()
+        self.quantum_system = view.quantum_system
 
 
 def _placement(view: ScheduledKernel) -> Any:
