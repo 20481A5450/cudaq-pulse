@@ -56,6 +56,10 @@ def attribute_error(obj: Any, attr: str) -> CompilationError:
         return unknown(
             f"cannot resolve attribute {attr!r} on module {module!r}", code, attr, dir(obj)
         )
+    if type(obj).__qualname__ == "_Choice":
+        from ._chosen_numbers import no_attribute
+
+        return no_attribute(obj, attr)
     try:
         names = dir(obj)
     except Exception:  # a broken __dir__ only loses the suggestion

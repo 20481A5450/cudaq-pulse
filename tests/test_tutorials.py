@@ -240,7 +240,7 @@ def test_an_abridged_output_block_is_the_printout_rewrapped(tmp_path):
     )
     assert not _abridges(["module {a = 1, b = 2} {", "...", "{", *printed[1:]], printed)
     # With text left out, the start, the end and the order still count.
-    assert not _abridges(["modul {...} {", *printed[1:]], printed)
+    assert not _abridges(["modul {...} {", *printed[1:]], printed)  # codespell:ignore modul
     assert not _abridges(["module {...} {", "  %0 = op %x, %y : i64, f32", "}"], printed)
     assert not _abridges(["module {...} {", "  %0 = op %x, %y : i64, f64"], printed)
     assert not _abridges(["module {a = 1, b = 2} {", "  %0 = op ... %y ... %x ...", "}"], printed)

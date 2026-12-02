@@ -1698,7 +1698,12 @@ def build(
 
             refused = refused_error(str(e), name, fn, trace_args, builder)
             if refused is None:
-                raise
+                # A value of one round of a loop kept as a loop, read after it.
+                if "does not dominate this use" not in str(e):
+                    raise
+                from ._schedule_errors import declared_limit_error
+
+                raise declared_limit_error(str(e), name, fn, (), builder, 1.0) from None  # type: ignore[misc]
             raise refused from None
     metrics.passes_ms = (time.perf_counter() - t0) * 1000
 

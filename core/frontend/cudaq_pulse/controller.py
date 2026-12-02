@@ -1073,9 +1073,11 @@ def export(
 
 def _native_frequencies(program: dict[str, Any], quantum_system: Any) -> None:
     """Give each line of *program* the frequency of its own tone, at which
-    every shot starts its frame: its qudit's 0-1 frequency on a drive line,
-    its readout's frequency (else the 0-1 frequency) on a readout line, as
-    the compiled module records them; in place. Format /1 gives its qudit's
+    every shot starts its frame: on a drive line the frequency its qudit's
+    0-1 drive tone plays at (the qudit's ``dressed_frequency_hz``: with the
+    system's couplings included, unless the system was made with
+    ``frames="bare"``), on a readout line its readout's frequency (else that
+    drive frequency), as the compiled module records them; in place. Format /1 gives its qudit's
     (``native_frequency_hz``), format /2 one for each of its ``qudits``
     (``native_frequencies_hz``)."""
     lines = program["lines"]
@@ -2343,9 +2345,10 @@ def _symbol_plan(
 ) -> list[tuple[dict[str, Any], int, int]]:
     """Each symbol of a role without its value, and where the value comes
     from (see ``_symbols``). By the runtime-qudit *slots* of *lines*, a slot
-    with a drive line has its 0-1 frequency (``s0.f01``), and one with a
-    readout line its readout frequency (``s0.f_ro``): the native frequency
-    of each such line's tone."""
+    with a drive line has the frequency its 0-1 drive tone plays at
+    (``s0.f01``, its ``dressed_frequency_hz``), and one with a readout line
+    its readout frequency (``s0.f_ro``): the native frequency of each such
+    line's tone."""
     lined = {(slot, line["role"]) for slot, line in zip(slots, lines, strict=True)}
     symbols: list[tuple[dict[str, Any], int, int]] = []
     argument = 0
