@@ -141,7 +141,11 @@ Convert them to nanoseconds:
 Where those times come from:
 
 - the request leaves when the 300 ns readout ends;
-- the answer is due after the 4 µs timeout and the link's 50 ns;
+- the answer is due 4,050.5 ns later: half a nanosecond to send the
+  request, the 4 µs timeout and the link's 50 ns;
+- the half nanosecond is one cycle of the 2 GHz clock: a request holds its
+  link for at least one cycle, and this link declares no sending time of
+  its own (``fixed_ns``);
 - the conditional π pulse is placed right after the answer is due.
 
 A slack of zero means the program uses the answer the moment it arrives.
