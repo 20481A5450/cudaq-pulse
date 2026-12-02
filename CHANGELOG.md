@@ -960,6 +960,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   returns is looked at once for its ifs, or again for an `if` that the
   earlier ones do not lead to. Later compiles do the work they did, and so
   do importing the package and kernels without such an `if`.
+- **`pulse.simulate` follows a measurement that a kept loop hands from one
+  name to another.** In a loop kept rolled, `mb = ma` followed by
+  `ma = readout(...)` hands each round's measurement on to the next. The
+  walk that runs a module round by round bound the loop's carried values
+  one after another, in the order of their names: where the name handed
+  to comes after the one it takes (`mb = ma`, not `ma = mb`), it got the
+  measurement of the same round instead of the one before, and read after
+  the loop it got the last round's whichever the order. A call on it then
+  saw another outcome than the program written out gives it, or, due
+  before that readout, failed with a `KeyError`. A round's values are now
+  carried together, and a loop's results are those of its last round.
 - **A per-controller link keeps its instance for a call in a loop whose
   answer is branched on.** With `Link(per_controller=True)` on several
   controllers, a call runs on the instance of the controller that reads
