@@ -926,6 +926,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   three ops of a loop of no iterations (`scf.for` with `ub` 0, `scf.yield`,
   `scf.for_end`) before such a loop. The program that is compiled is built
   from the packed records and is the same with or without them.
+- **A tone change written after a point where timing can move is made no
+  earlier than its segment starts.** A `shift_phase`, `set_phase`,
+  `shift_frequency` or `set_frequency` written after an answer of a
+  `latency_mode="blocking"` function was placed where its tone and its
+  line were free, which can be before the answer is in: a change on a line
+  that last played a 400-cycle readout, written after an answer that is in
+  at cycle 824, was at cycle 400, in a segment that starts at cycle 824.
+  The schedule now places such a change no earlier than the start of the
+  segment it is in by program order (where the answer is in, or where a
+  wait whose length is an answer ends at its lowest length), on the
+  timeline of its tone. The time from the change to the drive or readout
+  that takes it, and so the phase a retuned tone gains in it, no longer
+  depends on how long the answer takes. A change at the start of each
+  round of a loop of such answers has the same cycles with the loop kept
+  and written out, and the round a kept loop writes out no longer has its
+  change at cycle 0. Programs without such a point are scheduled as
+  before.
+
 - **A measurement carried into a loop kept rolled keeps the timelines of
   its readout lines.** A measurement read on one readout line before a loop
   and on another in it, with a classical call on it in the body, tied the

@@ -179,7 +179,14 @@ the phase gained. The next drive or readout on
 its tone takes it in its ``frequency_hz`` and ``phase_rad``; in a loop, the
 next iteration's do. In a loop whose iterations do not play its tone, a
 change is at the start of each iteration, or, where it depends on
-readouts, once they complete. A change takes no time: every
+readouts, once they complete. A change written after a wait whose length
+is an answer, or after an answer waited for as long as it takes, is no
+earlier than the segment that point opens starts, however early its tone
+and its line are free: the controller reaches it only then. So the time
+from the change to the drive or readout that takes it does not depend on
+how long the wait or the answer takes, nor does the phase the tone gains
+in it; and the change has the same place whether the loop around it is
+kept or written out. A change takes no time: every
 drive, readout, wait and loop, and the program, starts and lasts as it does
 without it.
 
