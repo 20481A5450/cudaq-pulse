@@ -1523,6 +1523,12 @@ class PackedIRBuilder:
                 self.variable_waits.append((floats, None, highest, text))
                 if self.wait_grids is not None:
                     self.wait_grids.append(grid or 1)
+            # What follows the wait moves with its length: its record names
+            # the kernel line, for what is said about the wait later.
+            from ._break_sites import put_wait
+
+            put_wait(self, line, result, cycles, lowest, highest)
+            return
         else:
             cycles = self._get_numeric_vid(rounded, "i64", specializes=False)
             self.variable_waits.append((duration, lowest, highest))

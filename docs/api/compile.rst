@@ -37,6 +37,13 @@ for how calling a kernel compiles it and reuses the compilation.
 
 .. autoclass:: cudaq_pulse.compiler.Exposure
 
+.. autoclass:: cudaq_pulse.compiler.Timing
+   :members:
+
+.. autoclass:: cudaq_pulse.compiler.TimingBreak
+
+.. autoclass:: cudaq_pulse.compiler.ReservedAnswer
+
 .. autoclass:: cudaq_pulse.compiler.IRLevel
    :members:
    :undoc-members:

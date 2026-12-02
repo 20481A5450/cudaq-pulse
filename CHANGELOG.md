@@ -17,6 +17,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
 - **An `if` tests a number that several measurement results chose.** A number the arms of measurement-conditioned ifs or conditional expressions set (`lo = 1 if s0 else 0`, `hi = 2 if s1 else 0`) already took part in arithmetic and in pulse ops, and an `if` on it compiled where one result alone decided it; a test that depends on two or more results, such as `if lo + hi == 2:`, raised `CompilationError` ("would depend on more than one measurement"). It now compiles: the test is evaluated while the kernel traces for each combination of outcomes, and the `if` is traced as the nested ifs on the results that the same condition written on them gives (`if not s0 and s1:`), with the same IR, schedule and export for a single test. A result is not tested where the test comes out the same whichever way it went, given the results tested before it (`lo + hi >= 2` tests `s1` alone). An `if` / `elif` chain or a `match` on such a number tests each result once on the way to an arm: eight arms on a register of three results are eight conditional arms of three tests each. The controller export gains no term: every condition is `is_set` of one readout, as before. What such a number takes is what Python computes on each of its values: `+`, `-`, `*`, `/`, `//`, `%`, `**`, unary minus, `abs`, `min`, `max`, `int`, `float`, `round`, `divmod`, `str`, `isinstance`, pure functions such as `math.sqrt`, methods of the values, the six comparisons and `is`, on ints and floats; `&`, `|`, `^`, `~`, `<<` and `>>` on ints and bools (`if (lo + hi) & 2:`), which raised `CompilationError` or a `TypeError`; `in` and `not in` against a tuple, list, set, frozenset, dict or range of numbers known when the kernel traces (`if lo + hi in (1, 2):`), which raised a `CompilationError` that printed internal names; `and`, `or` and conditional expressions of such numbers; and a test kept in a name, negated, or combined with `and`, `or` and `not`. What Python raises for, for any combination of outcomes, is a `CompilationError` that names the kernel line and the combination by the readouts' numbers, where a bare `ZeroDivisionError`, `OverflowError` or `ValueError` escaped: a division by zero, an overflow, `int()` of a NaN; so are a float in a bitwise operation, a negative shift count, `~` of a bool, and an integer of more than 4,194,304 bits from `**`, `pow()` or `<<`. Such a number has no hash and no text while the kernel traces: as a member of a set or a key of a dict, in a lookup in one, in an f-string or under `%s`, and under `type()`, it gave a constant answer about the tracer's own value (`1 in {lo, hi}` and `str(n) == "2"` were always false) and is now a `CompilationError`, except `str(n)` and `format(n)`, which are the text of each value. The limit of 64 combinations of outcomes per number is unchanged (six results where every combination counts), one operation on three or more such numbers is evaluated for at most 4,096 combinations of their values, and a test that also depends on the answer of a classical call is refused as before. Numbers chosen in two loops that are not one inside the other do not combine, also where a tuple, a list or a conditional expression holds them: that is a `CompilationError`, where an amplitude made from both failed in lowering with a `RuntimeError`.
+- **`scheduled.timing`: where a compiled program's timing is exact and where
+  it can move.** A wait whose length is the answer of a classical call, and
+  an answer of a `latency_mode="blocking"` function, let what follows them
+  start later while the program runs. `ScheduledKernel.timing` lists each
+  such point once per kernel line (`timing.breaks`, of
+  `cudaq_pulse.compiler.TimingBreak`): its source file and line, what decides it,
+  its bounds, how far it moves what follows, the lines it holds back (which
+  move together and stay exact relative to each other), the lines with
+  later operations that it does not hold (which keep their scheduled time),
+  how often it runs and where it is first scheduled. `timing.exact` is
+  whether there is none, `timing.reserved` the time the schedule keeps for
+  each classical function's answers, and `timing.latest_end_cycles` the
+  latest the program can end: the latest any of its lines can, each later
+  by what the points that hold it back add. `print(scheduled.timing)` shows
+  all of it. A loop is one row with its trips, read from the rolled
+  program: the work does not grow with the trip count. The kernel lines are
+  kept with the compiled program and pickle with it; a program read from
+  MLIR text, and an answer waited for as long as it takes, have none, and
+  such points are one row per function and the lines they hold. Programs
+  without such a point are
+  compiled, printed and pickled as before.
+
 - **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
@@ -982,6 +1004,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   where an update moved in front of them, and so are the readouts and
   answers that conditions refer to. A change in the segment of its branch,
   and every program without such a wait or answer, is listed as before.
+- **A loop kept rolled places a tone change after the conditional pulse
+  written before it.** In a round of `m = readout(...)`, `if m: drive(...)`,
+  `shift_phase(tone, 0.25)`, the change follows the drive. With the loop
+  written out it was placed where the drive ends; with the loop kept rolled
+  it was placed at the start of the round, so the controller export listed
+  the change before the drive, whose own phase did not have it: a backend
+  applying tone changes as listed played that pulse at the wrong phase.
+  For a change of frequency the place decides the phase the tone has
+  gained at every later drive, so the program itself was wrong: the kept
+  loop simulated to another state than the loop written out, and a drive
+  after the loop was stated with another phase. The arm that does not play hands on what the
+  round was given, which was free before the round began, so the change is
+  now placed where the arm that plays ends, as with the loop written out,
+  in both export formats and with or without passes.
 
 - **A tone change written after a point where timing can move is made no
   earlier than its segment starts.** A `shift_phase`, `set_phase`,
@@ -1779,6 +1815,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `controller.check(scheduled, 3)` failed with an `AttributeError`. They now
   raise `pulse.InvalidTypeError`: the first two say they take a scheduled
   kernel, the third that the limits are a `pulse.Controller` or `None`.
+- **A `figsize` that is not two numbers greater than 0 is refused when a
+  schedule is plotted.** `viz.plot_schedule`, `viz.save_schedule` and
+  `timeline()` passed `figsize` to matplotlib unchecked, so
+  `timeline(figsize=(0, 0))` failed with a `LinAlgError` and
+  `timeline(figsize="big")` with an error about units. They now raise
+  `pulse.InvalidValueError` that says what `figsize` takes, before
+  matplotlib is imported. A valid `figsize` plots as before.
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with

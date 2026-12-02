@@ -45,6 +45,9 @@ if TYPE_CHECKING:
     from ._idle_windows import IdleWindows as IdleWindows
     from ._programs import _Role
     from ._system import Controller, ControlSystem
+    from ._timing import ReservedAnswer as ReservedAnswer
+    from ._timing import Timing as Timing
+    from ._timing import TimingBreak as TimingBreak
     from ._waits import _WaitLengths
     from .classical import Link
     from .controller import UsageReport, _Parts
@@ -101,6 +104,25 @@ class _Module(ModuleType):
         from ._exposure import QuditExposure
 
         return QuditExposure
+
+    # The types of ScheduledKernel.timing, loaded with the first one read.
+    @property
+    def Timing(self) -> type[Timing]:  # noqa: N802
+        from ._timing import Timing
+
+        return Timing
+
+    @property
+    def TimingBreak(self) -> type[TimingBreak]:  # noqa: N802
+        from ._timing import TimingBreak
+
+        return TimingBreak
+
+    @property
+    def ReservedAnswer(self) -> type[ReservedAnswer]:  # noqa: N802
+        from ._timing import ReservedAnswer
+
+        return ReservedAnswer
 
 
 sys.modules[__name__].__class__ = _Module
@@ -1217,6 +1239,25 @@ class ScheduledKernel:
 
         return report(self)
 
+    @property
+    def timing(self) -> Timing:
+        """Where the program's timing is exact and where it can move while it
+        runs, built when read (``cudaq_pulse.compiler.Timing``); ``print`` it.
+        Its ``breaks`` are the points that can move it, a wait whose length
+        is an answer of a classical call or an answer waited for as long as
+        it takes: one ``TimingBreak`` per kernel line, with the lines that
+        move together after it, the lines that keep their time, how far it
+        moves them and how often it runs. An answer waited for as long as it
+        takes has no recorded kernel line: the answers of one function that
+        hold the same lines are one ``TimingBreak``, which counts them all.
+        A loop is read once, so it costs
+        the same for 2 rounds as for a million. ``reserved`` is the time the
+        schedule keeps for each classical function's answers, and
+        ``latest_end_cycles`` the latest the program can end."""
+        from ._timing import report
+
+        return report(self)
+
     def export_to_emulator(self, *, controller: int | None = None) -> dict[str, Any]:
         """The program for a controller emulator: its schedule by segment, its
         calls and the manifest of its classical functions (see
@@ -2263,6 +2304,18 @@ class _ClassicalFunctions(tuple[Any, ...]):
     routes: list[tuple[int, int, str | None]]
     # Per compiled name, its key and what fixes it, made when first read.
     by_name: dict[str, tuple[int, str | None]]
+
+    # A pickle holds plain types only, so that any build can read it far
+    # enough to say which build it needs: the routes as a list, and the
+    # table of kernel lines that came with them (``break_sites``) beside it.
+    def __getstate__(self) -> dict[str, Any]:
+        state = dict(self.__dict__)
+        routes = state.get("routes")
+        sites = getattr(routes, "sites", None)
+        if sites is not None:
+            state["routes"] = list(routes)  # type: ignore[arg-type]
+            state["break_sites"] = sites
+        return state
 
 
 _NO_KEYS: dict[str, tuple[int, str | None]] = {}
