@@ -175,6 +175,15 @@ public:
     return openers.lookup(change);
   }
 
+  /// Whether `change` is in another segment than the branch `site`, whose
+  /// arms would list it at their start.
+  bool crosses(mlir::Operation *change, mlir::Operation *site) {
+    auto found = listed.find(site);
+    if (found == listed.end())
+      return false;
+    return found->second.lookup(timelineOf(change)) != openers.lookup(change);
+  }
+
 private:
   pulse::AllocationTracer trace;
   /// The current version of each line, by its acquisition, and the earlier
@@ -188,6 +197,10 @@ private:
   /// order, and the one before each change.
   llvm::SmallDenseMap<int64_t, mlir::Operation *, 2> opened;
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> openers;
+  /// What `opened` held where a branch starts, once a segment was opened.
+  llvm::DenseMap<mlir::Operation *,
+                 llvm::SmallDenseMap<int64_t, mlir::Operation *, 2>>
+      listed;
 
   /// Whether `op` opens a segment: a scheduled wait whose length is an
   /// answer of a classical call, or answer waited for as long as it takes.
@@ -235,8 +248,14 @@ private:
             openers[&op] = opener;
         continue;
       }
-      if (segments && opens(&op))
-        opened[timelineOf(&op)] = &op;
+      // One question at an op of a module without a classical function, as
+      // before a branch could be in another segment than a change.
+      if (segments) {
+        if (opens(&op))
+          opened[timelineOf(&op)] = &op;
+        else if (!opened.empty() && mlir::isa<mlir::scf::IfOp>(op))
+          listed[&op] = opened;
+      }
       for (mlir::Region &region : op.getRegions())
         for (mlir::Block &inner : region) {
           size_t mark = replaced.size();
@@ -777,8 +796,9 @@ bool follows(mlir::Operation *before, mlir::Operation *user) {
 class PendingChanges {
 public:
   PendingChanges(mlir::func::FuncOp function, const Names &names,
-                 int64_t &nextId)
-      : live(liveTones(function)), names(names), nextId(nextId) {}
+                 int64_t &nextId, LinesAtChanges *segments)
+      : live(liveTones(function)), names(names), nextId(nextId),
+        segments(segments) {}
 
   llvm::DenseSet<mlir::Value> live;
   /// The changes that are frame updates where they are made.
@@ -828,6 +848,8 @@ public:
 private:
   const Names &names;
   int64_t &nextId;
+  /// The segments of the function, when its module can have any.
+  LinesAtChanges *segments;
 
   /// Whether `user` of `tone` plays with it, or passes it on to what does.
   bool plays(mlir::Operation *user, mlir::Value tone) const {
@@ -960,12 +982,34 @@ private:
     }
     if (changes.empty())
       return;
-    llvm::SmallVector<int64_t> &into = lists[{site, name}];
+    // A change made in one segment is not listed with an arm in another:
+    // the update would be at a cycle before the segment it is listed in
+    // starts, under a condition known only there. It is made where it is
+    // written, whichever way the program goes after it: an update of its
+    // own there, or, in a loop the branch is not in, the loop's after its
+    // last round, as a change the loop carries out to nothing.
     for (mlir::Operation *change : changes) {
+      mlir::Operation *listing = site;
+      mlir::StringAttr under = name;
+      if (segments && segments->crosses(change, site)) {
+        listing = nullptr;
+        for (mlir::scf::ForOp around : pulse::enclosingLoops(change))
+          if (!around->isAncestor(site)) {
+            listing = around;
+            under = names.exitUpdates;
+            break;
+          }
+        if (!listing) {
+          inPlace.insert(change);
+          continue;
+        }
+      }
       auto [it, inserted] = ids.try_emplace(change, nextId);
       if (inserted)
         ++nextId;
-      into.push_back(it->second);
+      llvm::SmallVector<int64_t> &into = lists[{listing, under}];
+      if (listing == site || !llvm::is_contained(into, it->second))
+        into.push_back(it->second);
     }
   }
 };
@@ -1016,7 +1060,14 @@ bool placeAndMark(mlir::ModuleOp module) {
     // Without a frame change, none is pending anywhere.
     if (persistent || !changes)
       continue;
-    PendingChanges pending(function, names, nextId);
+    // Placing found the segments; marking alone finds them here.
+    if constexpr (!Place) {
+      segments = classical::declaresClassicalCalls(module);
+      if (*segments)
+        lines.emplace(function, true);
+    }
+    PendingChanges pending(function, names, nextId,
+                           lines && *segments ? &*lines : nullptr);
     function.walk([&](mlir::Operation *op) {
       if (isFrameChange(op))
         pending.unconsumed(op);

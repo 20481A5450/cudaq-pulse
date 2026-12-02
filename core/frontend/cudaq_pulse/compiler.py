@@ -1152,9 +1152,9 @@ class ScheduledKernel:
         # float values and has no other schedule. A call that binds float
         # values has a schedule of its own where it binds wait lengths or
         # could not be scheduled without them, which its events and its
-        # duration read too. Neither this nor ``_event_segments`` looks at
-        # the carriers: a kernel of any qudits placed on given ones is read
-        # from the unplaced module, as placing it moves no operation today.
+        # duration read too. A kernel of any qudits placed on given ones
+        # has a schedule of its own as well, where the control system lists
+        # a line of theirs: its class reads that one (``_Placed``).
         module = (
             self._module
             if not self.arguments
