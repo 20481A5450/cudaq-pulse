@@ -12,6 +12,7 @@ import cudaq_pulse as pulse
 import pytest
 
 from tests._handles import Q, rebuilt
+from tests._work import bytecodes
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -305,6 +306,41 @@ def test_bind_refuses_a_mapping_a_str_and_a_bytes(values, kind):
         for _ in range(2):
             with pytest.raises(pulse.InvalidTypeError, match=message):
                 generic.bind(values)
+
+
+class _Looked(set):
+    """A set that counts the times it is asked whether it holds an item."""
+
+    lookups = 0
+
+    def __contains__(self, item):
+        self.lookups += 1
+        return super().__contains__(item)
+
+
+def test_a_call_of_a_placed_kernel_does_not_check_the_type_of_its_values(monkeypatch):
+    # A call makes the list of its float values itself, so what bind() checks
+    # about the type of its values is checked by bind() alone: a call runs
+    # the bytecodes it ran before bind() had that check.
+    from cudaq_pulse import _programs, compiler
+
+    looked = _Looked(compiler._VALUES_TYPES)
+    monkeypatch.setattr(_programs, "_VALUES_TYPES", looked)
+    first = _placed_amplitudes.lower(Q[0], 0.1, 1e6)
+    again = _placed_amplitudes.lower(Q[1], 0.3, 2e6)
+    assert (first.arguments, again.arguments) == ((0.1, 1e6), (0.3, 2e6))
+    assert looked.lookups == 0
+    generic = first.generic
+    assert generic.bind([0.3, 2e6]).arguments == (0.3, 2e6)
+    assert looked.lookups == 1
+    monkeypatch.undo()
+    # bind() runs what a call runs and the check: 5 bytecodes on Python 3.12.
+    values = [0.3, 2e6]
+    call, public = (
+        bytecodes(lambda: generic._bind_call(values)),
+        bytecodes(lambda: generic.bind(values)),
+    )
+    assert 0 < public - call <= 8, (call, public)
 
 
 @pytest.mark.parametrize(
