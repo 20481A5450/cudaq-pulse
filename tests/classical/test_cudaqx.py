@@ -555,6 +555,51 @@ def test_a_final_round_releases_the_logical_measurements():
     assert {c[4] for c in decoders.calls if c[0] == "enqueue"} == {0, FINAL}
 
 
+def test_the_three_calls_of_cudaq_qec_0_6_ask_only_what_its_library_answers():
+    class Library:
+        """A decoder library with what cudaq-qec 0.6.0 to 0.8.1 has: no
+        mapped enqueue, no logical read, and an enqueue of three arguments.
+        Its correction is the parity of the rounds since the last reset."""
+
+        def __init__(self):
+            self.rounds = {}
+
+        def reset(self, decoder_id):
+            self.rounds[decoder_id] = 0
+
+        def enqueue(self, decoder_id, syndromes, tag):
+            self.rounds[decoder_id] += 1
+
+        def get(self, decoder_id, size, reset):
+            rounds = self.rounds[decoder_id]
+            if reset:
+                self.rounds[decoder_id] = 0
+            return [rounds % 2] * size
+
+    @pulse.kernel
+    def k(a):
+        ra = get_readout_line(a)
+        reset_decoder.submit(0)
+        for r in range(3):
+            enqueue_syndromes.submit(0, [readout(ra, square(100, 0.05))], r)
+        get_corrections.submit(0, 1, True).result()
+
+    dev = _device()
+    low = pulse.compile(k, quantum_system=dev).lower(dev.qudits[0])
+    before = _cudaqx._use_backend(Library())
+    try:
+        reset_decoder(0)
+        enqueue_syndromes(0, [1], 0)
+        assert get_corrections(0, 1, True) == [1]
+        result = pulse.simulate(low, initial_state=np.array([1, 1]) / np.sqrt(2), levels=2)
+        run = emulation.emulate(low, shots_count=5, seed=3, service_time="none")
+    finally:
+        _cudaqx._use_backend(before)
+    assert len(result.branches) == 2
+    assert all(branch.calls[-1].answer == [1] for branch in result.branches)
+    assert [calls[-1].answer for calls in run.calls] == [[1]] * 5
+
+
 def test_outside_a_kernel_a_logical_read_asks_the_decoder_now():
     with answering(Decoders(d0=_parity)):
         reset_decoder(0)
@@ -583,7 +628,7 @@ def test_without_cudaq_qec_0_9_a_call_of_its_messages_says_so():
     with pytest.raises(
         pulse.ExecutionError, match=r"enqueue_syndromes_mapped needs cudaq-qec 0\.9"
     ):
-        library.enqueue(0, [1], 0, FINAL)
+        library.enqueue_mapped(0, [1], 0, FINAL)
 
 
 def test_a_decoder_s_error_is_an_execution_error():

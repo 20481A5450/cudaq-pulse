@@ -68,7 +68,9 @@ _SYMBOLS = {
     "enqueue": "simulation_enqueue_syndromes",
     "get": "simulation_get_corrections",
 }
-# Those of the messages cudaq-qec 0.9.0 added, which only their calls need.
+# The messages cudaq-qec 0.9.0 added.
+_ADDED = ("enqueue_syndromes_mapped", "get_logical_measurements")
+# Those of the added messages, which only their calls need.
 _ADDED_SYMBOLS = {
     "enqueue_mapped": "simulation_enqueue_syndromes_mapped",
     "logical": "simulation_get_logical_measurements",
@@ -335,7 +337,15 @@ def _make(call: _Calls, key: tuple[int, ...]) -> ClassicalFunction[..., Any]:
         args, results = (i64, i64, _Byte()), (_Bits(key[1]),)
     else:
         args, results = (i64, i64, i64, _Byte()), (_Bits(key[1]),)
-    answer = _Answer(message, decoder_id, key[1] if len(key) > 1 else 0, call)
+    # The one place that tells the added messages apart: their versions have
+    # an answer of their own, kept apart from those of the three earlier calls.
+    answers: type[_Answer]
+    named: dict[str, _Answer]
+    if message.name in _ADDED:
+        answers, named = _AddedAnswer, _ADDED_ANSWERS
+    else:
+        answers, named = _Answer, _ANSWERS
+    answer = answers(message, decoder_id, key[1] if len(key) > 1 else 0, call)
     version = ClassicalFunction._declared(
         answer,
         args,
@@ -348,13 +358,16 @@ def _make(call: _Calls, key: tuple[int, ...]) -> ClassicalFunction[..., Any]:
     version.base_name = message.name
     version.__doc__ = call.function.__doc__
     version.__wrapped__ = None
-    _ANSWERS[version.name] = answer
+    named[version.name] = answer
     return version
 
 
 # Per version name, what answers it: the replay of a path's calls finds
-# them by their compiled names.
+# them by their compiled names. The versions of the messages cudaq-qec 0.9.0
+# added are in a table of their own, so the replay of the three earlier
+# calls looks at no more than it did.
 _ANSWERS: dict[str, _Answer] = {}
+_ADDED_ANSWERS: dict[str, _Answer] = {}
 
 
 class _Answer:
@@ -374,8 +387,8 @@ class _Answer:
     def __call__(self, *inputs: Any, history: Sequence[Any] | None = None) -> Any:
         name = self.message.name
         decoder_id = self.decoder_id
-        if history is not None and not self.message.answers:
-            return None  # the read that needs the state replays it
+        if history is not None and name != "get_corrections":
+            return None  # the get that needs the state replays it
         with _LOCK:
             decoders = _decoders(name)
             if history is None:
@@ -383,7 +396,7 @@ class _Answer:
             pending = _replay(decoders, decoder_id, history)
             if not pending:
                 raise _NotReadyError
-            return _read(decoders, self, inputs)
+            return decoders.get(decoder_id, self.size, bool(inputs[2]))
 
     def _key(self) -> tuple[int, ...]:
         if self.message.name == "reset_decoder":
@@ -410,25 +423,17 @@ def _live(decoders: Any, answer: _Answer, inputs: Sequence[Any]) -> Any:
         decoders.reset(decoder_id)
         _PENDING[decoder_id] = False
         return None
-    if name.startswith("enqueue_syndromes"):
-        decoders.enqueue(decoder_id, inputs[4], int(inputs[1]), int(inputs[2]))
+    if name == "enqueue_syndromes":
+        decoders.enqueue(decoder_id, inputs[4], int(inputs[1]))
         _PENDING[decoder_id] = True
         return None
     if not _PENDING.get(decoder_id, False):
         raise _NotReadyError
-    read = _read(decoders, answer, inputs)
-    if inputs[-1]:
+    reset = bool(inputs[2])
+    corrections = decoders.get(decoder_id, answer.size, reset)
+    if reset:
         _PENDING[decoder_id] = False
-    return read
-
-
-def _read(decoders: Any, answer: _Answer, inputs: Sequence[Any]) -> Any:
-    """What a read answers: the corrections, or the logical measurements
-    from ``first``. Its last input is its reset, which consumes the shot
-    for both."""
-    if answer.message.name == "get_corrections":
-        return decoders.get(answer.decoder_id, answer.size, bool(inputs[2]))
-    return decoders.logical(answer.decoder_id, int(inputs[1]), answer.size, bool(inputs[3]))
+    return corrections
 
 
 def _replay(decoders: Any, decoder_id: int, history: Sequence[Any]) -> bool:
@@ -438,20 +443,82 @@ def _replay(decoders: Any, decoder_id: int, history: Sequence[Any]) -> bool:
     pending = False
     for record in history:
         answer = _ANSWERS.get(getattr(record, "compiled_name", record.function))
-        if answer is None or answer.decoder_id != decoder_id:
+        if answer is None:
+            # Not one of the three earlier calls: an added one, once a
+            # version of one exists, or a call of another function. Made
+            # again in a function of its own, so this loop runs for the
+            # three earlier calls what it ran.
+            if _ADDED_ANSWERS:
+                pending = _replay_added(decoders, decoder_id, record, pending)
+            continue
+        if answer.decoder_id != decoder_id:
             continue
         name = answer.message.name
         inputs = record.inputs
-        if name.startswith("enqueue_syndromes"):
-            decoders.enqueue(decoder_id, inputs[4], int(inputs[1]), int(inputs[2]))
+        if name == "enqueue_syndromes":
+            decoders.enqueue(decoder_id, inputs[4], int(inputs[1]))
             pending = True
         elif name == "reset_decoder":
             decoders.reset(decoder_id)
             pending = False
-        elif pending and inputs[-1]:
-            _read(decoders, answer, inputs)
+        elif pending and inputs[2]:
+            decoders.get(decoder_id, answer.size, True)
             pending = False
     return pending
+
+
+def _replay_added(decoders: Any, decoder_id: int, record: Any, pending: bool) -> bool:
+    """``_replay`` for one call that is not of the three earlier messages:
+    a mapped enqueue is made again, and a logical read with reset consumes
+    the shot, for the corrections too. Whether something is enqueued after it."""
+    answer = _ADDED_ANSWERS.get(getattr(record, "compiled_name", record.function))
+    if answer is None or answer.decoder_id != decoder_id:
+        return pending
+    inputs = record.inputs
+    if not answer.message.answers:
+        decoders.enqueue_mapped(decoder_id, inputs[4], int(inputs[1]), int(inputs[2]))
+        return True
+    if pending and inputs[3]:
+        decoders.logical(decoder_id, int(inputs[1]), answer.size, True)
+        return False
+    return pending
+
+
+class _AddedAnswer(_Answer):
+    """What answers a version of a message cudaq-qec 0.9.0 added
+    (``enqueue_syndromes_mapped``, ``get_logical_measurements``)."""
+
+    __slots__ = ()
+
+    def __call__(self, *inputs: Any, history: Sequence[Any] | None = None) -> Any:
+        message = self.message
+        decoder_id = self.decoder_id
+        if history is not None and not message.answers:
+            return None  # the read that needs the state replays it
+        with _LOCK:
+            decoders = _decoders(message.name)
+            if history is None:
+                return _live_added(decoders, self, inputs)
+            pending = _replay(decoders, decoder_id, history)
+            if not pending:
+                raise _NotReadyError
+            return decoders.logical(decoder_id, int(inputs[1]), self.size, bool(inputs[3]))
+
+
+def _live_added(decoders: Any, answer: _Answer, inputs: Sequence[Any]) -> Any:
+    decoder_id = answer.decoder_id
+    if not answer.message.answers:
+        decoders.enqueue_mapped(decoder_id, inputs[4], int(inputs[1]), int(inputs[2]))
+        _PENDING[decoder_id] = True
+        return None
+    if not _PENDING.get(decoder_id, False):
+        raise _NotReadyError
+    # A read with reset consumes the shot for the corrections too.
+    reset = bool(inputs[3])
+    logical = decoders.logical(decoder_id, int(inputs[1]), answer.size, reset)
+    if reset:
+        _PENDING[decoder_id] = False
+    return logical
 
 
 # The decoders: CUDA-Q QEC's simulation library, loaded at the first answer.
@@ -510,14 +577,22 @@ class _SimulationLibrary:
 
         _checked(decoder_reset, decoder_id, self._addresses["reset"], decoder_id)
 
-    def enqueue(self, decoder_id: int, syndromes: Sequence[Any], tag: int, mapping: int) -> None:
-        from .._native import decoder_enqueue, decoder_enqueue_mapped
+    def enqueue(self, decoder_id: int, syndromes: Sequence[Any], tag: int) -> None:
+        from .._native import decoder_enqueue
 
         bits = bytes(1 if s else 0 for s in syndromes)
+        _checked(decoder_enqueue, decoder_id, self._addresses["enqueue"], decoder_id, bits, tag)
+
+    def enqueue_mapped(
+        self, decoder_id: int, syndromes: Sequence[Any], tag: int, mapping: int
+    ) -> None:
+        from .._native import decoder_enqueue_mapped
+
         if not mapping:
             # What enqueue_syndromes sends, which every release takes.
-            _checked(decoder_enqueue, decoder_id, self._addresses["enqueue"], decoder_id, bits, tag)
+            self.enqueue(decoder_id, syndromes, tag)
             return
+        bits = bytes(1 if s else 0 for s in syndromes)
         address = self._added("enqueue_mapped", "enqueue_syndromes_mapped")
         _checked(decoder_enqueue_mapped, decoder_id, address, decoder_id, bits, tag, mapping)
 
@@ -556,7 +631,8 @@ def _checked(call: Any, decoder_id: int, *args: Any) -> Any:
 
 
 def _use_backend(backend: Any) -> Any:
-    """Answer with *backend* (``reset``, ``enqueue``, ``get``, ``logical``)
+    """Answer with *backend* (``reset``, ``enqueue``, ``get``, and for the
+    messages cudaq-qec 0.9.0 added ``enqueue_mapped`` and ``logical``)
     instead of CUDA-Q QEC's library; returns the one before. For tests."""
     global _backend
     with _LOCK:

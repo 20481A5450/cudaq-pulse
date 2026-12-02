@@ -76,7 +76,12 @@ class Decoders:
         self.corrections.pop(decoder_id, None)
         self.ended.discard(decoder_id)
 
-    def enqueue(self, decoder_id: int, syndromes: Sequence[int], tag: int, mapping: int) -> None:
+    def enqueue(self, decoder_id: int, syndromes: Sequence[int], tag: int) -> None:
+        self.enqueue_mapped(decoder_id, syndromes, tag, 0)
+
+    def enqueue_mapped(
+        self, decoder_id: int, syndromes: Sequence[int], tag: int, mapping: int
+    ) -> None:
         bits = [1 if s else 0 for s in syndromes]
         self.calls.append(("enqueue", decoder_id, tuple(bits), tag, mapping))
         fix = list(self._decoder(decoder_id)(bits))
