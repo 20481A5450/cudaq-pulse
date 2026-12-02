@@ -1,15 +1,34 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""QEC scaling benchmark: compile time vs distance for surface-code-like programs.
+"""QEC scaling benchmark: compile time of one syndrome-extraction cycle.
 
-Compiles a synthetic surface-code syndrome extraction cycle at several code
-distances (trace, module build, verify, ALAP schedule; no optimization
-passes) and prints each stage's time and its growth relative to the smallest
-distance, to compare against the growth in qubit and op count.
+Compiles one syndrome-extraction cycle of the rotated surface code at
+several odd distances, with the default pass pipeline and schedule, and
+prints each stage's time (trace, module build, passes, schedule) and its
+growth relative to the smallest distance, next to the growth in qudits and
+operations.
 
-``--code gross`` compiles the same kind of cycle for the [[144,12,12]]
-bivariate bicycle ("gross") code instead, and prints its one row.
+The cycle is the standard one (Fowler et al., Phys. Rev. A 86, 032324
+(2012); the step order of Tomita and Svore, Phys. Rev. A 90, 062320
+(2014)): d^2 data qudits and d^2 - 1 ancillas, one per stabilizer
+(weight 4 in the bulk, weight 2 on the boundary). Every X-check ancilla
+gets a Hadamard; four steps of CNOTs follow, all stabilizers in parallel,
+X checks visiting their data qudits in the order NW, NE, SW, SE and Z
+checks in the order NW, SW, NE, SE; the X-check ancillas get their second
+Hadamard and every ancilla is read out. A CNOT is an echoed
+cross-resonance sequence (two cross-resonance pulses on the control's
+drive line at the target's tone around an X pulse, and two SX pulses on
+the target); a Hadamard is an SX pulse between two phase shifts of the
+tone. The amplitudes and durations are fixed, uncalibrated values: the
+benchmark measures compilation, and simulates nothing.
+
+``--code gross`` compiles a cycle of the [[144,12,12]] bivariate bicycle
+("gross") code instead (Bravyi et al., Nature 627, 778 (2024)): 144 data
+qudits, 72 X and 72 Z checks of weight 6. Its CNOTs run in twelve steps,
+the six terms of the Z checks and then the six terms of the X checks, each
+step one CNOT per check in parallel. That order measures every stabilizer;
+it is not the depth-7 interleaved order of the paper.
 
 Usage:
   python benchmarks/simulation/qec_scaling.py [--distances D ...] [--repeats N]
@@ -37,71 +56,111 @@ def _device(frequencies: dict[int, float]) -> pulse.QuantumSystem:
 
 _STAGES = ("trace_ms", "ffi_ms", "passes_ms", "schedule_ms", "total_ms")
 
+# One step of a cycle: the (control, target) qudits of the CNOTs it plays
+# together.
+Step = list[tuple[int, int]]
 
-def _extraction_cycle(data_count: int, checks: list[tuple[bool, list[int]]]) -> pulse.Kernel[Any]:
-    """One syndrome extraction cycle on data_count data qudits, then one
-    ancilla qudit per check, in order.
 
-    Each check is (wrapped, data qudits): the ancilla interacts with each of
-    its data qudits in turn via echoed CR, and a wrapped check's ancilla gets
-    a Hadamard (phase, SX, phase) before and after.
-    """
-    check_count = len(checks)
-    total_count = data_count + check_count
-    wrapped = [w for w, _ in checks]
-    neighbors = [row for _, row in checks]
+def _extraction_cycle(
+    qudit_count: int, x_ancillas: list[int], steps: list[Step], ancillas: list[int]
+) -> pulse.Kernel[Any]:
+    """One syndrome-extraction cycle: a Hadamard on each of *x_ancillas*,
+    the CNOTs of each of *steps* in parallel, the second Hadamards, and a
+    readout of every one of *ancillas*."""
+    step_count = len(steps)
 
     @pulse.kernel
     def cycle(qudits):
+        sx = drag(20 * pulse.ns, 0.025, 5 * pulse.ns, 0.25 * pulse.ns)
+        x = drag(20 * pulse.ns, 0.047, 5 * pulse.ns, 0.25 * pulse.ns)
+        cr = gaussian_square(100 * pulse.ns, 0.10, 5 * pulse.ns, 80 * pulse.ns)
+        cr_back = gaussian_square(100 * pulse.ns, -0.10, 5 * pulse.ns, 80 * pulse.ns)
+        measurement = square(400 * pulse.ns, 0.05)
+
         lines = []
-        tones = []
-        for q in range(total_count):
-            dl = get_drive_line(qudits[q])
-            lines.append(dl)
-            tones.append(dl.tone)
-        for check in range(check_count):
-            anc = data_count + check
-            if wrapped[check]:
-                shift_phase(tones[anc], 1.5708)
-                drive(lines[anc], drag(20, 0.44, 5.0, 0.5), tone=tones[anc])
-                shift_phase(tones[anc], 1.5708)
-            row = neighbors[check]
-            for j in range(len(row)):
-                data_q = row[j]
-                drive(lines[data_q], gaussian(98, 0.32, 24.5), tone=tones[data_q])
-                drive(lines[anc], drag(20, 0.44, 5.0, 0.5), tone=tones[anc])
-            if wrapped[check]:
-                shift_phase(tones[anc], 1.5708)
-                drive(lines[anc], drag(20, 0.44, 5.0, 0.5), tone=tones[anc])
-                shift_phase(tones[anc], 1.5708)
+        for q in range(qudit_count):
+            lines.append(get_drive_line(qudits[q]))
+
+        for half in range(2):
+            # A Hadamard on every X-check ancilla, before and after the CNOTs.
+            for a in x_ancillas:
+                shift_phase(lines[a].tone, 1.5708)
+                drive(lines[a], sx)
+                shift_phase(lines[a].tone, 1.5708)
+            if half == 0:
+                for s in range(step_count):
+                    sync(*lines)
+                    for control, target in steps[s]:
+                        # CNOT: echoed cross-resonance.
+                        sync(lines[control], lines[target])
+                        drive(lines[target], sx)
+                        drive(lines[control], cr, tone=lines[target].tone)
+                        drive(lines[control], x)
+                        drive(lines[control], cr_back, tone=lines[target].tone)
+                        drive(lines[target], sx)
+                sync(*lines)
+
+        for a in ancillas:
+            readout_line = get_readout_line(qudits[a])
+            sync(lines[a], readout_line)
+            readout(readout_line, measurement)
 
     return cycle
 
 
-def surface_code_cycle(d: int) -> tuple[pulse.Kernel[Any], int]:
-    """A d-distance surface-code-like syndrome extraction kernel.
+def surface_code_checks(d: int) -> list[tuple[str, list[int | None]]]:
+    """The stabilizers of the rotated surface code of odd distance *d*:
+    each is ("X" or "Z", its data qudits at NW, NE, SW, SE, ``None`` where
+    the boundary cuts one off). Data qudit (row, column) is row * d + column.
 
-    Layout:
-      d^2 data qubits + (d^2 - 1) ancilla qubits = 2d^2 - 1 total
-      Each ancilla interacts with up to 4 data neighbors via echoed CR, and
-      Z-type ancillas are wrapped in Hadamards (phase, SX, phase).
-    """
-    data_count = d * d
-    ancilla_count = d * d - 1
-    checks = []
-    for anc_idx in range(ancilla_count):
-        row, col = anc_idx // (d - 1), anc_idx % (d - 1)
-        checks.append(
-            (
-                (row + col) % 2 == 0,
-                [
-                    (row + dr) * d + (col + dc)
-                    for dr, dc in ((0, 0), (0, 1), (1, 0), (1, 1))
-                    if row + dr < d and col + dc < d
-                ],
+    A stabilizer sits at each corner (r, c) shared by data qudits (r - 1,
+    c - 1), (r - 1, c), (r, c - 1) and (r, c): X where r + c is even. The
+    top and bottom boundaries keep their X stabilizers and the left and
+    right ones their Z stabilizers, d^2 - 1 in all."""
+    checks: list[tuple[str, list[int | None]]] = []
+    for r in range(d + 1):
+        for c in range(d + 1):
+            kind = "X" if (r + c) % 2 == 0 else "Z"
+            inside_rows, inside_columns = 0 < r < d, 0 < c < d
+            if not (
+                (inside_rows and inside_columns)
+                or (inside_columns and kind == "X")
+                or (inside_rows and kind == "Z")
+            ):
+                continue
+            corners = [(r - 1, c - 1), (r - 1, c), (r, c - 1), (r, c)]
+            checks.append(
+                (kind, [i * d + j if 0 <= i < d and 0 <= j < d else None for i, j in corners])
             )
-        )
-    return _extraction_cycle(data_count, checks), data_count + ancilla_count
+    return checks
+
+
+def surface_code_steps(d: int) -> tuple[list[int], list[Step], list[int]]:
+    """(the X-check ancillas, the four steps of CNOTs, every ancilla) of
+    one cycle. Ancilla k is qudit d^2 + k. An X check's ancilla controls
+    its data qudits in the order NW, NE, SW, SE; a Z check's data qudits
+    control its ancilla in the order NW, SW, NE, SE."""
+    checks = surface_code_checks(d)
+    steps: list[Step] = [[], [], [], []]
+    x_ancillas = []
+    for k, (kind, corners) in enumerate(checks):
+        ancilla = d * d + k
+        if kind == "X":
+            x_ancillas.append(ancilla)
+        order = (0, 1, 2, 3) if kind == "X" else (0, 2, 1, 3)
+        for step, corner in enumerate(order):
+            data = corners[corner]
+            if data is not None:
+                steps[step].append((ancilla, data) if kind == "X" else (data, ancilla))
+    return x_ancillas, steps, [d * d + k for k in range(len(checks))]
+
+
+def surface_code_cycle(d: int) -> tuple[pulse.Kernel[Any], int]:
+    """One syndrome-extraction cycle of the rotated surface code of odd
+    distance *d*, and its number of qudits, 2 d^2 - 1."""
+    x_ancillas, steps, ancillas = surface_code_steps(d)
+    qudit_count = 2 * d * d - 1
+    return _extraction_cycle(qudit_count, x_ancillas, steps, ancillas), qudit_count
 
 
 # The gross code: l = 12, m = 6, A = x^3 + y + y^2, B = y^3 + x + x^2, as
@@ -111,13 +170,11 @@ _GROSS_A = ((3, 0), (0, 1), (0, 2))
 _GROSS_B = ((0, 3), (1, 0), (2, 0))
 
 
-def gross_code_checks() -> tuple[list[list[int]], list[list[int]]]:
-    """The data qudits of each X check (rows of H_X = [A|B]) and each Z check
-    (rows of H_Z = [B^T|A^T]) of the [[144,12,12]] bivariate bicycle code.
-
-    Data qudit (block, a, b) is block * 72 + a * 6 + b: 144 data qudits,
-    72 X and 72 Z checks of weight 6.
-    """
+def _gross_code_terms() -> tuple[list[list[int]], list[list[int]]]:
+    """Per X check and per Z check, its six data qudits term by term: the
+    three terms of A then of B on an X check (a row of H_X = [A|B]), of B^T
+    then of A^T on a Z check (a row of H_Z = [B^T|A^T]). Data qudit (block,
+    a, b) is block * 72 + a * 6 + b."""
     lx, my = _GROSS_L, _GROSS_M
 
     def support(
@@ -131,24 +188,44 @@ def gross_code_checks() -> tuple[list[list[int]], list[list[int]]]:
     z_checks = []
     for a in range(lx):
         for b in range(my):
-            x_checks.append(sorted(support(a, b, _GROSS_A, 1, 0) + support(a, b, _GROSS_B, 1, 1)))
-            z_checks.append(sorted(support(a, b, _GROSS_B, -1, 0) + support(a, b, _GROSS_A, -1, 1)))
+            x_checks.append(support(a, b, _GROSS_A, 1, 0) + support(a, b, _GROSS_B, 1, 1))
+            z_checks.append(support(a, b, _GROSS_B, -1, 0) + support(a, b, _GROSS_A, -1, 1))
     return x_checks, z_checks
 
 
-def gross_code_cycle() -> tuple[pulse.Kernel[Any], int]:
-    """A syndrome extraction kernel for the [[144,12,12]] bivariate bicycle code.
+def gross_code_checks() -> tuple[list[list[int]], list[list[int]]]:
+    """The data qudits of each X check and each Z check of the [[144,12,12]]
+    bivariate bicycle code: 144 data qudits, 72 X and 72 Z checks of
+    weight 6."""
+    x_checks, z_checks = _gross_code_terms()
+    return [sorted(row) for row in x_checks], [sorted(row) for row in z_checks]
 
-    Layout:
-      144 data qubits + 144 check qubits (72 X, then 72 Z) = 288 total
-      Each check qubit interacts with its 6 data qubits via echoed CR, and
-      Z-type check qubits are wrapped in Hadamards (phase, SX, phase), as in
-      surface_code_cycle. Any two qubits may couple.
-    """
-    x_checks, z_checks = gross_code_checks()
+
+def gross_code_steps() -> tuple[list[int], list[Step], list[int]]:
+    """(the X-check ancillas, the twelve steps of CNOTs, every ancilla) of
+    one cycle of the gross code. X check k is qudit 144 + k and Z check k
+    qudit 216 + k. Each step plays one term of one kind of check for all 72
+    checks: a term is a permutation, so no qudit is in two CNOTs of a step.
+    The six steps of the Z checks (data controls ancilla) come first, then
+    the six of the X checks (ancilla controls data)."""
+    x_checks, z_checks = _gross_code_terms()
     data_count = 2 * _GROSS_L * _GROSS_M
-    checks = [(False, row) for row in x_checks] + [(True, row) for row in z_checks]
-    return _extraction_cycle(data_count, checks), data_count + len(checks)
+    steps: list[Step] = []
+    for term in range(6):
+        steps.append([(row[term], data_count + 72 + k) for k, row in enumerate(z_checks)])
+    for term in range(6):
+        steps.append([(data_count + k, row[term]) for k, row in enumerate(x_checks)])
+    x_ancillas = [data_count + k for k in range(72)]
+    return x_ancillas, steps, [data_count + k for k in range(144)]
+
+
+def gross_code_cycle() -> tuple[pulse.Kernel[Any], int]:
+    """One syndrome-extraction cycle of the [[144,12,12]] bivariate bicycle
+    code, and its number of qudits: 144 data qudits and 144 check qudits.
+    Any two qudits may couple."""
+    x_ancillas, steps, ancillas = gross_code_steps()
+    qudit_count = 4 * _GROSS_L * _GROSS_M
+    return _extraction_cycle(qudit_count, x_ancillas, steps, ancillas), qudit_count
 
 
 def _bench(
@@ -158,7 +235,9 @@ def _bench(
 
     def compile_once() -> pulse.ScheduledKernel:
         # A fresh compiled kernel holds no specializations: this compiles.
-        return pulse.compile(kernel, passes=("verify",)).lower(quantum_system.qudits[:qudit_count])
+        return pulse.compile(kernel, quantum_system=quantum_system).lower(
+            quantum_system.qudits[:qudit_count]
+        )
 
     op_count = compile_once().metrics.op_count
     samples: dict[str, list[float]] = {stage: [] for stage in _STAGES}
@@ -178,7 +257,7 @@ def bench_gross(repeats: int) -> tuple[int, int, dict[str, float]]:
 
 
 def _print_header() -> None:
-    labels = ("Trace", "Build", "Verify", "Sched", "Total")
+    labels = ("Trace", "Build", "Passes", "Sched", "Total")
     print(
         f"  {'d':>3s}  {'Qubits':>7s}  {'Ops':>7s}"
         + "".join(f"  {s + ' (ms)':>11s}" for s in labels)
@@ -209,8 +288,8 @@ def main() -> None:
         return
 
     distances = args.distances or [3, 5, 7, 9, 11, 15, 21]
-    if any(d < 2 for d in distances):
-        parser.error("distances must be at least 2")
+    if any(d < 3 or d % 2 == 0 for d in distances):
+        parser.error("distances must be odd and at least 3")
 
     _print_header()
     rows = []
