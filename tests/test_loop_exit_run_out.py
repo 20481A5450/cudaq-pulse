@@ -119,9 +119,10 @@ def length(program) -> int:
     return max(e.start_cycles + e.duration_cycles for e in program.schedule)
 
 
-@pytest.mark.level0
+# Level 0 holds each kernel once, at a budget short enough to be written
+# out without the choice.
 @pytest.mark.parametrize("kernel", FOUR, ids=lambda k: k.__name__)
-@pytest.mark.parametrize("budget", [1, 2, 16])
+@pytest.mark.parametrize("budget", [1, pytest.param(2, marks=pytest.mark.level0), 16])
 def test_the_four_kernels_compile_to_one_loop_that_runs_its_budget(kernel, budget):
     """At any budget: a compilation with ``loop_exit=`` keeps every loop
     one loop."""
@@ -374,8 +375,13 @@ def _as_python(source: str, tries: int) -> list[int]:
     return row + levels[end:]
 
 
-@pytest.mark.level0
-@pytest.mark.parametrize("name", CARRIED)
+_AT_LEVEL_0 = {"the first result is held under another name too", "a condition of two results, and"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(n, marks=pytest.mark.level0) if n in _AT_LEVEL_0 else n for n in CARRIED],
+)
 def test_a_left_loop_that_carries_a_result_reads_what_python_reads(name):
     source, tries = CARRIED[name], 4
     scope = dict(vars(pulse.ops)) | {"pulse": pulse}
