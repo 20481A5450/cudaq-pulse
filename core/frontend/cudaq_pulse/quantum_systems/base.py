@@ -17,7 +17,7 @@ import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import FrozenInstanceError
 from itertools import chain
-from operator import attrgetter, eq, is_, methodcaller
+from operator import attrgetter, eq, is_, itemgetter, methodcaller
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -2317,15 +2317,34 @@ _QUDIT_VALUES = attrgetter(
     "t2_echo_us",
     "anharmonicity_hz",
     "thermal_population",
+    "readout",
     "label",
 )
 _DRIVE = attrgetter("drive")
-_READOUT = attrgetter("readout")
+_COMPONENT_VALUES = attrgetter("_values")
+_READOUT_FRACTIONS = itemgetter(
+    *map(DispersiveReadout._fields.index, ("efficiency", "error_1to0", "error_0to1"))
+)
 
 
 # Whether every one of *values* is None or a *kind*, checked once per type.
 def _none_or(kind: type, values: Any) -> bool:
     return all(t is _NONE or issubclass(t, kind) for t in set(map(type, values)))
+
+
+# Whether no readout of *readouts*, one per qudit, needs the complete checks:
+# each is None or a DispersiveReadout, and the efficiency and assignment
+# errors of those are floats in [0, 1].
+def _readouts_ok(readouts: Sequence[Any]) -> bool:
+    kinds = set(map(type, readouts))
+    if kinds == {_NONE}:
+        return True
+    if not kinds <= {_NONE, DispersiveReadout}:
+        return False
+    fractions = tuple(
+        chain.from_iterable(map(_READOUT_FRACTIONS, map(_COMPONENT_VALUES, filter(None, readouts))))
+    )
+    return _finite_floats(fractions) and min(fractions) >= 0.0 and max(fractions) <= 1.0
 
 
 # Every problem with the values of *qudits*, a system's qudits by index.
@@ -2336,8 +2355,8 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
         return []
     values = list(qudits.values())
     if set(map(type, values)) == {PhysicalQudit}:
-        indices, frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, qudit_labels = zip(
-            *map(_QUDIT_VALUES, values), strict=True
+        indices, frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, readouts, qudit_labels = (
+            zip(*map(_QUDIT_VALUES, values), strict=True)
         )
         nonempty_labels = tuple(filter(None, qudit_labels))
         if (
@@ -2354,10 +2373,10 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
             and _finite_floats(thermals)
             and min(thermals) >= 0.0
             and max(thermals) < 1.0
+            and _readouts_ok(readouts)
             and set(map(type, qudit_labels)) == {str}
             and len(set(nonempty_labels)) == len(nonempty_labels)
             and _none_or(Drive, map(_DRIVE, values))
-            and _none_or(Readout, map(_READOUT, values))
         ):
             return []
     problems: list[Problem] = []
@@ -2608,6 +2627,22 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
         "give how the qudit is read out as a Readout, such as DispersiveReadout(...), or "
         "None if it is not given",
     )
+    if isinstance(readout, DispersiveReadout):
+        for field, fix in (
+            ("efficiency", "give the measurement efficiency as a fraction from 0 to 1"),
+            ("error_1to0", "give the assignment error as a fraction from 0 to 1"),
+            ("error_0to1", "give the assignment error as a fraction from 0 to 1"),
+        ):
+            value = getattr(readout, field)
+            if not (_finite(value) and 0 <= value <= 1):
+                problems.append(
+                    Problem(
+                        f"{value!r} is not a finite number in [0, 1]",
+                        path=f"{where}.readout.{field}",
+                        value=value,
+                        fix=fix,
+                    )
+                )
     return problems
 
 
