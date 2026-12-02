@@ -442,11 +442,23 @@ def traced_round_duration(builder: Any, args: list[Any], kwargs: dict[str, Any] 
     grid = 1
     if grid_of is not None:
         qudit = getattr(builder, "_line_qudit", {}).get(line.vid, -1)
+        if qudit < 0:
+            # Not a line as it was allocated: one that has had an operation
+            # is traced back to its qudit.
+            qudit = _traced_back(builder, line)
         grid = grid_of(line.vtype.removesuffix("_line"), qudit)
     try:
         return _clocks.round_on_grid(n, grid, direction)
     except ValueError as e:
         raise CompilationError(str(e), code="invalid_duration") from None
+
+
+def _traced_back(builder: Any, line: Any) -> int:
+    """The qudit of *line*, which *builder* does not hold as it was
+    allocated: the qudit its channel names, or a negative number for a
+    runtime qudit's line."""
+    find = getattr(builder, "_role_and_qudit", None)
+    return -1 if find is None else int(find(line)[1])
 
 
 def at_rate(count: int, rate: tuple[int, int], envelope: Any) -> tuple[int, float, Any]:
@@ -637,14 +649,14 @@ def for_line(em: Any, fname: str, operands: tuple[Any, ...]) -> tuple[Any, ...]:
     b = em.b
     qudit = b._line_qudit.get(operands[0].vid, -1)
     if qudit < 0:
-        raise CompilationError(
-            f"{fname}(): plays samples on a runtime qudit's line, and the control "
-            "system's controllers play different sample rates, so the rate they "
-            "need depends on the qudit a call binds; play them on a static qudit's "
-            "line, or give the controllers one sample rate",
-            code="control_system",
-        )
-    rate = b.sample_rate_of(fname, qudit)
+        qudit = _traced_back(b, operands[0])
+    if qudit < 0:
+        # A runtime qudit's line: the rate of the qudit the call binds.
+        from .._placed_lines import slot_rate
+
+        rate = slot_rate(fname, qudit)
+    else:
+        rate = b.sample_rate_of(fname, qudit)
     again = _resampled(em, wave, rate)
     if again is None:
         program = getattr(b, "clock_ghz", 2.0)

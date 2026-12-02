@@ -510,7 +510,10 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 _FIRST_COMPILE = {
     "cudaq_pulse.kernel._emitter": 31_281,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
-    "cudaq_pulse.kernel.packed_ir_builder": 12_665,
+    # 12,665 and the four nodes of one opcode, _STAND_IN: the opcodes of the
+    # packed records are read from this module (tools/check-packed-schema.py).
+    # The code that writes the record is in kernel/_loop_entries.py.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_669,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
