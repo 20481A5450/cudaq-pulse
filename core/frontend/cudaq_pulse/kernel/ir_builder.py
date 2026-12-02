@@ -679,7 +679,13 @@ class IRValue(_UndecidableComparisons):
     def __init__(self, vid: int, vtype: str, name: str = ""):
         self.vid = vid
         self.vtype = vtype
-        self.name = name
+        # No value is made with a name. The tracer sets True on a measurement
+        # result or i1 while an if on it is traced (``_runtime_branch``), and
+        # on the results a condition kept in a value tests once an if on
+        # that condition was traced: a test of such a value inside an arm
+        # asks whether an arm around settles it (``_settled``); a test of
+        # any other value asks nothing.
+        self.name: str | bool = name
         # The qudit channel cell this line or tone value is, or was, a
         # version of; set by the tracer.
         self.chan: Any = None
@@ -693,7 +699,8 @@ class IRValue(_UndecidableComparisons):
         )
 
     def __repr__(self) -> str:
-        return f"{self.name or f'%v{self.vid}'}:{self.vtype}"
+        name = "" if self.name is True else self.name
+        return f"{name or f'%v{self.vid}'}:{self.vtype}"
 
 
 # A pulse value as an error names it: what it is.

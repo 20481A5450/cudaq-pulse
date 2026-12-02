@@ -82,6 +82,17 @@ This one emits one line of text per drive and readout:
        def run(self, artifact: Any, *, shots_count: int = 1) -> list[list[str]]:
            return [list(artifact) for _ in range(shots_count)]
 
+A backend that sets a carrier or a local oscillator for a line takes the
+line's frequency from the export's ``native_frequency_hz`` (the same number
+as ``dressed_frequency_hz`` of the line's qudit), not from the qudit's
+bare ``frequency_hz``. On a system with couplings the two differ. Two
+qudits at 5.0 GHz and 5.15 GHz coupled with 3 MHz have
+``native_frequency_hz`` 4999940023.980819 and 5150059976.019181: the first
+qudit's tone is 59976.02 Hz below its ``frequency_hz``. A carrier set to
+5.0 GHz leaves every pulse on that line with this offset, about 0.377 rad
+of phase per microsecond, and rounds that should repeat stop being equal
+in phase. See :doc:`backend_program` for the field.
+
 Its distribution registers it under its name in the
 ``cudaq_pulse.backends`` entry-point group, naming the backend class or any
 callable without arguments that returns one:
