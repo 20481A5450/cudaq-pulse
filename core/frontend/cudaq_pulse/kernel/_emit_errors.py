@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""The tracer's errors that take more than a line to word, loaded only
-when one is raised.
+"""The tracer's errors that take more than a line to word, and the note
+of kernel source lines an error carries, loaded only when one is raised.
 """
 
 from __future__ import annotations
 
+import linecache
 import types
 from typing import Any
 
@@ -19,7 +20,10 @@ from ._emitter import (
     _WAVEFORM,
     _describe,
     _find_choice,
+    _Loop,
     _parameter_names,
+    _unrolled_loops,
+    _widest,
 )
 from .ir_builder import OP_TABLE, CompilationError, IRValue, SymbolicValueError
 
@@ -359,3 +363,68 @@ def named_subscript(error: Exception, obj: Any, index: Any) -> CompilationError 
     assigned = " = ..." if form.startswith("assignment") else ""
     reason = quoted(index) if cause.__class__ is KeyError else str(cause)
     return CompilationError(f"{form}: {written}{assigned}: {reason}", code="python_error")
+
+
+def instruction_limit_error(
+    op_count: int, limit: int, checks: dict[int, tuple[int, int]]
+) -> CompilationError:
+    """The error for a program grown to *op_count* ops, past the
+    controller's *limit*, noted at the ``for`` line of the widest loop
+    being unrolled."""
+    holds = f"more than the {limit:,} the controller holds (Controller.max_instructions)"
+    loops = _unrolled_loops()
+    if not loops:
+        return CompilationError(
+            f"the program holds {op_count:,} operations, {holds}", code="limit_exceeded"
+        )
+    loop, trips, started, frames = _widest(loops)
+    seen = checks.get(id(loop))
+    if seen is not None and started > seen[0]:
+        per = (op_count - seen[1]) / (started - seen[0])
+    else:
+        per = op_count / max(started, 1)
+    each = f"{per:,.0f}" if per >= 10 or abs(per - round(per)) < 0.05 else f"{per:.1f}"
+    if type(loop) is _Loop:
+        what = f"for loop over {loop.rng!r}"
+        why = (
+            "a range() loop stays rolled, held once, only when its body does not "
+            "read the loop variable or change Python state"
+        )
+    else:
+        what = "for loop over a Python iterable"
+        why = "loops over Python iterables are always unrolled"
+    if trips is None:
+        size = f"has unrolled {started:,} iterations of about {each} operations"
+    else:
+        size = (
+            f"unrolls to about {round(trips * per):,} operations "
+            f"({trips:,} iterations of about {each})"
+        )
+    error = CompilationError(f"{what} {size}, {holds}; {why}", code="limit_exceeded")
+    error.pulse_source = frames[0]  # type: ignore[attr-defined]
+    error.pulse_callers = frames[1:]  # type: ignore[attr-defined]
+    add_source_note(error)
+    return error
+
+
+def add_source_note(e: BaseException, heading: str | None = None) -> None:
+    """Add a note to *e* with the kernel source lines that raised it, as a
+    traceback shows them: the kernel's own line first."""
+    source = getattr(e, "pulse_source", None)
+    if source is None or getattr(e, "pulse_noted", False):
+        return
+    frames = [source, *getattr(e, "pulse_callers", ())]
+    lines = [heading or "while tracing the kernel:"]
+    for prog, index in reversed(frames):
+        filename, lineno, *_ = prog.location(index)
+        lines.append(f'  File "{filename}", line {lineno}, in {prog.code.co_name}')
+        text = linecache.getline(filename, lineno).strip() if lineno else ""
+        if text:
+            lines.append(f"    {text}")
+    try:
+        e.add_note("\n".join(lines))
+        e.pulse_noted = True  # type: ignore[attr-defined]
+        # The line that raised, innermost, for PulseError.location.
+        e._traced_at = (filename, lineno, text, prog.code.co_name)  # type: ignore[attr-defined]
+    except AttributeError:
+        pass

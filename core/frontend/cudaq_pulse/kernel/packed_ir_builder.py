@@ -496,7 +496,7 @@ class PackedIRBuilder:
         # Every op writes at least one word after counting itself, so the
         # op past the limit reaches the cap set here, or an earlier one.
         if self._op_count > limit:
-            from ._emitter import instruction_limit_error
+            from ._emit_errors import instruction_limit_error
 
             raise instruction_limit_error(self._op_count, limit, self._limit_checks)
         from ._emitter import note_unrolled_progress

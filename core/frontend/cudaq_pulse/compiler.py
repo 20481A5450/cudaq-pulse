@@ -1330,7 +1330,7 @@ def _load_report() -> Callable[[ScheduledKernel], list[ClassicalCall]]:
 def _rejected_literal(
     fn: Any, trace_args: Sequence[Any], traced: Any, error: PackedValueError
 ) -> CompilationError:
-    from .kernel._emitter import add_source_note
+    from .kernel._emit_errors import add_source_note
 
     message, word = error.args
     limited = vars(traced).get("get_buffer")
