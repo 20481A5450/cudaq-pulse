@@ -16,6 +16,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
+- **`scheduled.timing`: where a compiled program's timing is exact and where
+  it can move.** A wait whose length is the answer of a classical call, and
+  an answer of a `latency_mode="blocking"` function, let what follows them
+  start later while the program runs. `ScheduledKernel.timing` lists each
+  such point once per kernel line (`timing.breaks`, of
+  `cudaq_pulse.compiler.TimingBreak`): its source file and line, what decides it,
+  its bounds, how far it moves what follows, the lines it holds back (which
+  move together and stay exact relative to each other), the lines with
+  later operations that it does not hold (which keep their scheduled time),
+  how often it runs and where it is first scheduled. `timing.exact` is
+  whether there is none, `timing.reserved` the time the schedule keeps for
+  each classical function's answers, and `timing.latest_end_cycles` the
+  latest the program can end: the latest any of its lines can, each later
+  by what the points that hold it back add. `print(scheduled.timing)` shows
+  all of it. A loop is one row with its trips, read from the rolled
+  program: the work does not grow with the trip count. The kernel lines are
+  kept with the compiled program and pickle with it; a program read from
+  MLIR text, and an answer waited for as long as it takes, have none, and
+  such points are one row per function and the lines they hold. Programs
+  without such a point are
+  compiled, printed and pickled as before.
+
 - **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
@@ -981,6 +1003,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   where an update moved in front of them, and so are the readouts and
   answers that conditions refer to. A change in the segment of its branch,
   and every program without such a wait or answer, is listed as before.
+- **A loop kept rolled places a tone change after the conditional pulse
+  written before it.** In a round of `m = readout(...)`, `if m: drive(...)`,
+  `shift_phase(tone, 0.25)`, the change follows the drive. With the loop
+  written out it was placed where the drive ends; with the loop kept rolled
+  it was placed at the start of the round, so the controller export listed
+  the change before the drive, whose own phase did not have it: a backend
+  applying tone changes as listed played that pulse at the wrong phase.
+  For a change of frequency the place decides the phase the tone has
+  gained at every later drive, so the program itself was wrong: the kept
+  loop simulated to another state than the loop written out, and a drive
+  after the loop was stated with another phase. The arm that does not play hands on what the
+  round was given, which was free before the round began, so the change is
+  now placed where the arm that plays ends, as with the loop written out,
+  in both export formats and with or without passes.
 
 - **`deadline_ns` is checked against each call as scheduled.**
   `pulse-classical-check` compared the deadline with the function's own
@@ -1476,6 +1512,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Readout efficiency and assignment error checks.** Building a quantum system
   refuses a `DispersiveReadout` whose `efficiency`, `error_1to0` or `error_0to1`
   is not a finite number in `[0, 1]`.
+- **Readout frequency, dispersive shift and linewidth checks.** Building a
+  quantum system refuses a `DispersiveReadout` whose `frequency_hz` is not a
+  positive finite number of Hz, whose `dispersive_shift_hz` is not finite, or
+  whose `linewidth_hz` is not a finite number of Hz, 0 or more.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
@@ -1698,6 +1738,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `controller.check(scheduled, 3)` failed with an `AttributeError`. They now
   raise `pulse.InvalidTypeError`: the first two say they take a scheduled
   kernel, the third that the limits are a `pulse.Controller` or `None`.
+- **A `figsize` that is not two numbers greater than 0 is refused when a
+  schedule is plotted.** `viz.plot_schedule`, `viz.save_schedule` and
+  `timeline()` passed `figsize` to matplotlib unchecked, so
+  `timeline(figsize=(0, 0))` failed with a `LinAlgError` and
+  `timeline(figsize="big")` with an error about units. They now raise
+  `pulse.InvalidValueError` that says what `figsize` takes, before
+  matplotlib is imported. A valid `figsize` plots as before.
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with

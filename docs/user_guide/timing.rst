@@ -106,7 +106,54 @@ point as anywhere else.
 Reading it from a compiled program
 ----------------------------------
 
-``ScheduledKernel.segments()`` lists the segments of a program. A program
+``ScheduledKernel.timing`` says it in one place. A program whose timing
+cannot move is *exact*; one with a point where it can is *elastic*, and
+each such point is a *break*:
+
+.. code-block:: python
+   :class: fragment
+
+   scheduled = pulse.compile(follow, control_system=control_system).lower(q0, q1)
+   print(scheduled)
+   print(scheduled.timing)
+
+.. code-block:: text
+   :class: output
+
+   <ScheduledKernel 13 ops on transmon_surface17>
+   elastic: timing can move at 1 point; exact up to cycle 1224
+     follow.py:18  wait on q1.drive, its length an answer of next_gap (40 to 200 cycles)
+         what follows starts 0 to 160 cycles later
+         held back, moving together: q0.drive, q1.drive, q1.readout
+   latest end: cycle 1544
+   reserved for answers, part of the schedule:
+     next_gap: 424 cycles from submit to answer
+
+There is one row per kernel line, however often the line runs: a wait in a
+loop of a thousand rounds is one row that says so (``1000 times:``),
+and reading the report does not walk the rounds. A line that has
+operations after the break and is not held is listed as ``not held, keeping
+their scheduled time``: if its pulses should follow the wait, ``sync`` it
+with a held line. ``latest end`` is the latest any line can end: its end
+as scheduled and what the breaks that hold it back add, each as often as it
+runs. The last part is the time the schedule reserves for each classical
+function's answers, from a submission's start to when its answer is due,
+which is exact.
+
+The same as data: ``timing.exact``, ``timing.breaks`` (a ``TimingBreak`` per
+row, with ``source_file``, ``source_line``, ``cause``, ``function``, ``bounds_cycles``,
+``shift_cycles``, ``held_lines``, ``free_lines``, ``trips`` and
+``first_cycles``), ``timing.lines`` (the program's lines as (role, qudit),
+which the line numbers above count; also for a program that calls no
+classical function), ``timing.reserved`` and ``timing.latest_end_cycles``
+(``None`` when a break has no limit); see :doc:`../api/compile`. The kernel
+line of an answer waited for as long as it takes is not recorded: its row
+names the function, and the answers of one function on one link that hold
+the same lines are one row, which counts them all. A loop that runs no
+round has no row.
+
+``ScheduledKernel.segments()`` lists the segments of a program, once for
+each time a break runs. A program
 whose timing cannot move has one. Each wait whose length is an answer, and
 each answer waited for as long as it takes, ends a segment of the lines it
 holds back and starts the next:

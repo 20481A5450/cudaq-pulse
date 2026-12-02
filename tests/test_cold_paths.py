@@ -507,7 +507,10 @@ _FIRST_COMPILE = {
     # 12,665 and the four nodes of one opcode, _STAND_IN: the opcodes of the
     # packed records are read from this module (tools/check-packed-schema.py).
     # The code that writes the record is in kernel/_loop_entries.py.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_669,
+    # And 19 nodes where a wait whose length is an answer hands its record
+    # to kernel/_break_sites.py, which notes its kernel line: the import,
+    # the call with the record's five values, and the return.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_688,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
@@ -541,3 +544,38 @@ def test_a_module_the_first_compile_imports_stays_under_its_ceiling(module):
         f"{module} has {nodes:,} syntax nodes, over its ceiling of {_FIRST_COMPILE[module]:,}: "
         "move what a plain kernel does not run into a module imported on first use"
     )
+
+
+_TIMING_BREAKS = (
+    "cudaq_pulse.kernel._break_sites",
+    "cudaq_pulse._break_errors",
+    "cudaq_pulse._timing",
+)
+
+_ANSWER_WAIT = """
+@p.classical(max_latency_ns=200, link="gpu")
+def gap(s: p.Bits) -> float:
+    return 40.0 if s[0] else 80.0
+
+@p.kernel
+def waits(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(500, 0.05))
+    t = gap.submit([m]).result()
+    wait(d, t * p.ns, bounds=(20 * p.ns, 100 * p.ns))
+
+waited = p.compile(waits, control_system=system).lower(dev.qudits[0])
+assert "pulse.break_line = 0" in waited.mlir()
+"""
+
+
+def test_only_a_wait_whose_length_is_an_answer_loads_what_notes_its_kernel_line(tmp_path):
+    # A program with classical calls, compiled and exported, loads nothing
+    # of the kernel lines of such waits; the first such wait loads the
+    # module that notes them, and neither the errors' nor the report's.
+    plain = _PROGRAM + "low.export_to_controller(); low.segments()\n"
+    assert _loaded(plain, tmp_path, _TIMING_BREAKS) == []
+    assert _loaded(_PROGRAM + _ANSWER_WAIT, tmp_path, _TIMING_BREAKS) == [
+        "cudaq_pulse.kernel._break_sites"
+    ]
