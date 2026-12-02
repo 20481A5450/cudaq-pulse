@@ -6,7 +6,7 @@
 functions, not Python ones), so ``pulse.classical`` takes them as it takes
 the real ones. ``Decoders`` answers as CUDA-Q QEC's simulation library does:
 each enqueued round is decoded and its corrections accumulate (XOR) until a
-reset or a get with reset.
+reset or a read with reset.
 """
 
 from __future__ import annotations
@@ -48,14 +48,21 @@ qec = types.SimpleNamespace(**{n: RealtimeFunction(n) for n in NAMES})
 #: As cudaq-qec 0.6.0 (pybind11) has it.
 qec_060 = types.SimpleNamespace(**{n: RealtimeFunction(n, f"PyCapsule.{n}") for n in NAMES})
 
+#: The syndrome mapping id of the FINAL row, which ends a shot, as CUDA-Q
+#: QEC's memory-experiment configurations number it.
+FINAL = 1
+
 
 class Decoders:
     """Decoders by id, each a function from one round's syndrome bits to
-    its corrections."""
+    its corrections. A decoder's logical measurements are its corrections
+    (a raw logical readout of zeros, corrected), released once a FINAL
+    round ends the shot."""
 
     def __init__(self, **decoders: Callable[[list[int]], Sequence[int]]) -> None:
         self.decode = {int(k.removeprefix("d")): fn for k, fn in decoders.items()}
         self.corrections: dict[int, list[int]] = {}
+        self.ended: set[int] = set()
         self.calls: list[tuple[object, ...]] = []
 
     def _decoder(self, decoder_id: int) -> Callable[[list[int]], Sequence[int]]:
@@ -67,13 +74,16 @@ class Decoders:
         self._decoder(decoder_id)
         self.calls.append(("reset", decoder_id))
         self.corrections.pop(decoder_id, None)
+        self.ended.discard(decoder_id)
 
-    def enqueue(self, decoder_id: int, syndromes: Sequence[int], tag: int) -> None:
+    def enqueue(self, decoder_id: int, syndromes: Sequence[int], tag: int, mapping: int) -> None:
         bits = [1 if s else 0 for s in syndromes]
-        self.calls.append(("enqueue", decoder_id, tuple(bits), tag))
+        self.calls.append(("enqueue", decoder_id, tuple(bits), tag, mapping))
         fix = list(self._decoder(decoder_id)(bits))
         held = self.corrections.get(decoder_id, [0] * len(fix))
         self.corrections[decoder_id] = [a ^ b for a, b in zip(held, fix, strict=True)]
+        if mapping == FINAL:
+            self.ended.add(decoder_id)
 
     def get(self, decoder_id: int, size: int, reset: bool) -> list[int]:
         self._decoder(decoder_id)
@@ -86,7 +96,21 @@ class Decoders:
             )
         if reset:
             self.corrections.pop(decoder_id, None)
+            self.ended.discard(decoder_id)
         return list(held)
+
+    def logical(self, decoder_id: int, first: int, size: int, reset: bool) -> list[int]:
+        self._decoder(decoder_id)
+        self.calls.append(("logical", decoder_id, first, size, reset))
+        if decoder_id not in self.ended:
+            raise _cudaqx.ExecutionError(
+                f"CUDA-Q QEC decoder {decoder_id}: its logical measurements are not released yet"
+            )
+        held = self.corrections.get(decoder_id, [])
+        if reset:
+            self.corrections.pop(decoder_id, None)
+            self.ended.discard(decoder_id)
+        return held[first : first + size]
 
 
 @contextlib.contextmanager

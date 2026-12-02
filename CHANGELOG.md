@@ -411,6 +411,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   only at run time, never costs more than its key in bytecodes, Python
   calls or calls of built-in functions. The answer, and the error for a
   waveform that is not well formed, are the key's.
+- **CUDA-Q QEC 0.9 decoder calls.** `pulse.classical` and `pulse.load` take
+  `cudaq_qec.qec.enqueue_syndromes_mapped` and `get_logical_measurements`,
+  which cudaq-qec 0.9.0 released, so a kernel can end a shot with a FINAL
+  syndrome mapping row and read a task-graph decoder's logical
+  measurements. Simulation and emulation answer them through the 0.9
+  simulation library. With an older one the other three calls work as
+  before, and a logical read, or a mapped enqueue with a mapping id other
+  than 0, says it needs cudaq-qec 0.9.0.
 
 ### Changed
 

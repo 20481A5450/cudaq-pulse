@@ -1622,7 +1622,9 @@ def _one_message(system, name):
     )
     arguments = {
         "enqueue_syndromes": "3, [s0, s1], 7",
+        "enqueue_syndromes_mapped": "3, [s0, s1], 7, 1",
         "get_corrections": "3, 2, True",
+        "get_logical_measurements": "3, 4, 2, True",
         "reset_decoder": "3",
     }[name]
     source = f"""
@@ -1662,7 +1664,13 @@ def _with_constant(text, old, value):
     )
 
 
-RELEASED = ("enqueue_syndromes", "get_corrections", "reset_decoder")
+RELEASED = (
+    "enqueue_syndromes",
+    "enqueue_syndromes_mapped",
+    "get_corrections",
+    "get_logical_measurements",
+    "reset_decoder",
+)
 
 
 def test_every_decoder_message_states_what_its_submissions_send():
@@ -1774,7 +1782,9 @@ def test_an_ordinary_function_is_not_given_for_a_decoder_message(system):
         )
 
 
-def test_a_decoder_messages_name_is_never_an_ordinary_function(system):
+def test_a_decoder_messages_name_is_never_an_ordinary_function(system, monkeypatch):
+    from cudaq_pulse.classical import _cudaqx
+
     machine, text, qudits, _, corrections = _decoder_text(system)
     # With its own key: neither an ordinary function nor the message.
     own = text.replace(f"dispatch_key = {0x882D5BA1} : i64", "dispatch_key = 77 : i64")
@@ -1787,6 +1797,7 @@ def test_a_decoder_messages_name_is_never_an_ordinary_function(system):
         ):
             pulse.load(own, entry="main", qudits=qudits, control_system=machine, classical=given)
     # A message that is in no release, whatever its key.
+    monkeypatch.setattr(_cudaqx._MESSAGES["enqueue_syndromes_mapped"], "released", False)
     for key in (0x7ED8BE82, 77):
         mapped = text.replace("enqueue_syndromes__3_2", "enqueue_syndromes_mapped__3_2").replace(
             f"dispatch_key = {0x7ED8BE82} : i64", f"dispatch_key = {key} : i64"
