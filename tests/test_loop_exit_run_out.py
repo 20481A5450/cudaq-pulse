@@ -235,6 +235,94 @@ def test_a_reset_inside_rounds_reads_until_zero_in_every_round():
     assert usual > 0.75 * 400, usual
 
 
+# ── A result carried into the next round, or held elsewhere too ──────
+
+_CARRIED_HEAD = (
+    "def k(qudit, tries: int):\n"
+    "    d = get_drive_line(qudit)\n"
+    "    r = get_readout_line(qudit)\n"
+    "    flip = d.get_calibration(pulse.gates.X)\n"
+    "    ro = r.get_calibration(pulse.gates.READOUT)\n"
+    "    drive(d, flip)\n"
+    "    sync(d, r)\n"
+    "    m = readout(r, ro)\n"
+    "    sync(d, r)\n"
+)
+_CARRIED_LOOP = (
+    "    for _ in range(tries):\n"
+    "        if not m:\n"
+    "            break\n"
+    "        drive(d, flip)\n"
+    "        sync(d, r)\n"
+    "        m = readout(r, ro)\n"
+    "        sync(d, r)\n"
+)
+_CARRIED_TAIL = "        drive(d, flip)\n        sync(d, r)\n    readout(r, ro)\n"
+# By name: the kernel's source. Each flips the qubit, reads it, and flips
+# and reads again until it reads 0.
+CARRIED = {
+    "the flag is the last round's result": _CARRIED_HEAD + _CARRIED_LOOP,
+    "the first result is held under another name too": (
+        _CARRIED_HEAD + "    first = m\n" + _CARRIED_LOOP + "    if first:\n" + _CARRIED_TAIL
+    ),
+    "the first result is held in a list too": (
+        _CARRIED_HEAD + "    kept = [m]\n" + _CARRIED_LOOP + "    if kept[0]:\n" + _CARRIED_TAIL
+    ),
+    "the last result is read after the loop": (
+        _CARRIED_HEAD + _CARRIED_LOOP + "    if m:\n" + _CARRIED_TAIL
+    ),
+}
+
+
+def _as_python(source: str, tries: int) -> list[int]:
+    """The levels an ideal qubit reads, running *source* as Python: one per
+    readout of the program, -1 for a readout that does not run."""
+    state = [0]
+    levels: list[int] = []
+
+    class Line:
+        def get_calibration(self, gate):
+            return gate
+
+    def drive(line, pulse_):
+        state[0] ^= 1
+
+    def readout(line, pulse_):
+        levels.append(state[0])
+        return state[0]
+
+    scope = {
+        "get_drive_line": lambda q: Line(),
+        "get_readout_line": lambda q: Line(),
+        "drive": drive,
+        "readout": readout,
+        "sync": lambda *lines: None,
+        "pulse": pulse,
+    }
+    exec(source, scope)
+    scope["k"](None, tries)
+    # The readout before the loop, one per round, and the one after it.
+    after = source.rstrip().endswith("readout(r, ro)")
+    in_loop = levels[1 : len(levels) - after]
+    padded = [levels[0], *in_loop, *[-1] * (tries - len(in_loop))]
+    return padded + levels[len(levels) - after :] if after else padded
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("name", CARRIED)
+def test_a_left_loop_that_carries_a_result_reads_what_python_reads(name):
+    source, tries = CARRIED[name], 4
+    scope = dict(vars(pulse.ops)) | {"pulse": pulse}
+    exec(source, scope)
+    kernel = pulse.kernel(scope["k"], loop_exit="run_out")
+    program = pulse.compile(kernel, control_system=CS).lower(Q0, tries)
+    assert program.mlir().count("scf.for") == 1 and "pulse.run_out" in program.mlir()
+    result = pulse.simulate(program, levels=2, shots_count=300, seed=9)
+    rows = [tuple(row) for row in np.asarray(result.records).tolist()]
+    expected = tuple(_as_python(source, tries))
+    assert rows.count(expected) > 0.8 * len(rows), (expected, max(set(rows), key=rows.count))
+
+
 @pulse.kernel
 def left_without_a_choice(qudit, tries: int):
     d = get_drive_line(qudit)

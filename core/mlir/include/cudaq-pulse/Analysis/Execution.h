@@ -331,14 +331,23 @@ private:
   }
 
   /// carry, for the bits (i1) among the values: each is what the path makes
-  /// of its source, or not decided where the path does not say yet.
+  /// of its source, or not decided where the path does not say yet. A value
+  /// of another type (a measurement) is not decided where its source is the
+  /// result of a branch the walk skipped.
   [[gnu::noinline]] void carryBits(mlir::ValueRange from, mlir::ValueRange to) {
     // Read before any is written: a value may be carried into another's
     // place.
     llvm::SmallVector<std::pair<mlir::Value, double>, 2> carried;
+    llvm::SmallVector<mlir::Value, 2> decided;
     for (auto [source, target] : llvm::zip(from, to)) {
-      if (!source.getType().isInteger(1))
+      if (!source.getType().isInteger(1)) {
+        if (auto known = bits.find(source);
+            known != bits.end() && std::isnan(known->second))
+          carried.push_back({target, kNotDecided});
+        else
+          decided.push_back(target);
         continue;
+      }
       std::optional<double> bit;
       if (auto known = bits.find(source); known != bits.end()) {
         bit = known->second;
@@ -350,18 +359,21 @@ private:
       }
       carried.push_back({target, bit.value_or(kNotDecided)});
     }
+    for (mlir::Value target : decided)
+      bits.erase(target);
     for (auto &[target, bit] : carried)
       bits[target] = bit;
   }
 
-  /// Whether `value` is computed from a carried bit the path has not
-  /// decided yet.
+  /// Whether `value` is computed from a carried bit, or tests a carried
+  /// measurement, that the path has not decided yet.
   bool notDecided(mlir::Value value) const {
     if (auto known = bits.find(value); known != bits.end())
       return std::isnan(known->second);
     mlir::Operation *def = value.getDefiningOp();
     if (!def || def->getNumRegions() != 0 || !def->getDialect() ||
-        !mlir::isa<mlir::arith::ArithDialect>(*def->getDialect()))
+        !(mlir::isa<mlir::arith::ArithDialect>(*def->getDialect()) ||
+          def->getName().getStringRef() == "pulse.is_set"))
       return false;
     return llvm::any_of(def->getOperands(), [&](mlir::Value operand) {
       return notDecided(operand);
@@ -464,13 +476,14 @@ private:
       bool later =
           undecided.size() > known || pendingAnswer(branch.getCondition());
       if (carriesBits) [[unlikely]] {
-        // A branch on a bit the path has not decided is skipped as one on
-        // a measurement without an outcome is, and so are the bits it gives.
+        // A branch on a value the path has not decided is skipped as one on
+        // a measurement without an outcome is, and what it gives is not
+        // decided either: its bits, and its measurements, which a later
+        // branch may test.
         later = later || notDecided(branch.getCondition());
         if (later)
           for (mlir::Value result : branch.getResults())
-            if (result.getType().isInteger(1))
-              bits[result] = kNotDecided;
+            bits[result] = kNotDecided;
       }
       if (later)
         return true;
