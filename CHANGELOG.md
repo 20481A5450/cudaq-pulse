@@ -1687,6 +1687,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `controller.check(scheduled, 3)` failed with an `AttributeError`. They now
   raise `pulse.InvalidTypeError`: the first two say they take a scheduled
   kernel, the third that the limits are a `pulse.Controller` or `None`.
+- **A `figsize` that is not two numbers greater than 0 is refused when a
+  schedule is plotted.** `viz.plot_schedule`, `viz.save_schedule` and
+  `timeline()` passed `figsize` to matplotlib unchecked, so
+  `timeline(figsize=(0, 0))` failed with a `LinAlgError` and
+  `timeline(figsize="big")` with an error about units. They now raise
+  `pulse.InvalidValueError` that says what `figsize` takes, before
+  matplotlib is imported. A valid `figsize` plots as before.
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with
