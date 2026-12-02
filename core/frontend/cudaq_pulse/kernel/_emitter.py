@@ -3228,10 +3228,6 @@ class PulseIREmitter:
         # ``delta`` is.
         crossing: list[str] = []
         try:
-            if lines.entering is not None:
-                # A test was settled before: the names entering the loop
-                # are checked (_settled.entering_names).
-                lines.entering(saved_locals, unbound, prog, for_idx, exit_idx)
             self._loop(prog, for_idx + 1, for_idx, exit_idx, for_idx)
             slot_changes = _slot_changes(containers)
             rebound = self._rebound(saved_locals, var)

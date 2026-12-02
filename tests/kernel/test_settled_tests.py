@@ -1314,7 +1314,9 @@ _BEFORE_A_LOOP = {
         None,
     ),
     # The condition holds the result the body rebinds, and the body tests
-    # it on its results: the loop is written out, on every Python.
+    # it on its results: the name enters the loop on a value of its own
+    # (kernel/_loop_entries.py), and the condition tests the result from
+    # before the loop, on every Python.
     "a kept condition of the result the body rebinds": (
         "    c = m1 and m0\n"
         + _LOOP
@@ -1323,7 +1325,7 @@ _BEFORE_A_LOOP = {
         + _drive(1, _P3)
         + "        else:\n"
         + _drive(2, _P3),
-        False,
+        True,
     ),
     # No i1 of it exists yet: its first test is in the body, on its results.
     "a kept condition never tested before, after a test that was settled": (
@@ -1359,7 +1361,7 @@ _BEFORE_A_LOOP = {
         + "        else:\n"
         + _drive(3, _P3)
         + _ROUND.format(name="m0"),
-        False,
+        True,
     ),
     "a number, in an arm of its result": (
         "    n = (1 if m0 else 0) + (2 if m1 else 0)\n"
@@ -1370,7 +1372,7 @@ _BEFORE_A_LOOP = {
         + "            else:\n"
         + _drive(2, _P4)
         + _ROUND.format(name="m0").replace("        ", _P3),
-        False,
+        True,
     ),
     "a number of one result": (
         "    n = 1 if m0 else 0\n"
@@ -1380,7 +1382,7 @@ _BEFORE_A_LOOP = {
         + "        else:\n"
         + _drive(2, _P3)
         + _ROUND.format(name="m0"),
-        False,
+        True,
     ),
     # No test of a result is settled, but one of a condition is: its else
     # arm, which would have rebound m2, cannot run.
@@ -1459,7 +1461,7 @@ _BEFORE_A_LOOP = {
         + "        elif x:\n"
         + _drive(3, _P3)
         + _ROUND.format(name="m1"),
-        False,
+        True,
     ),
 }
 
@@ -1996,6 +1998,156 @@ def test_tests_of_an_answer_and_of_results_drive_what_python_runs(name):
             assert _plays(low, outcomes, answer) == sorted(driven), (answer, outcomes)
 
 
+# ── A settled test in a kernel that has made no readout ──────────────
+#
+# The names entering a loop are checked where the loop is handed to
+# kernel/_loop_entries.py, which the tracer does after a readout. A test
+# of an answer's condition held in a name is settled without one.
+
+_NO_READOUT_HEAD = "def k(q):\n    d = get_drive_line(q)\n    n = five.submit().result()\n"
+_NO_READOUT_SETTLED = "    if x:\n        if x:\n" + _drive(1, _P3)
+_NO_READOUT_LOOP = "    for i in range(3):\n{again}        if y:\n" + _drive(2, _P3)
+# `not` of `not` of a comparison of an answer, held in a name, is the i1
+# itself. (In two statements: CPython 3.13 and later compile `not not c`
+# to the truth of c, which makes no i1.)
+_I1 = "    nx = not (n == 5)\n    x = not nx\n    y = x\n"
+_I1_AGAIN = "        nx = not (five.submit().result() == 6)\n        x = not nx\n"
+# The kernel, and the loops it keeps as loops (None: not looked at).
+_NO_READOUT = {
+    # The loop would carry the i1 for x, and y would follow x from the
+    # second round on.
+    "an i1": (_I1 + _NO_READOUT_SETTLED + _NO_READOUT_LOOP.format(again=_I1_AGAIN), 0),
+    "not of an i1": (
+        "    x = not (n == 5)\n    y = x\n"
+        + _NO_READOUT_SETTLED
+        + _NO_READOUT_LOOP.format(again="        x = not (five.submit().result() == 6)\n"),
+        0,
+    ),
+    # The test is settled in the body of the loop, which began unchecked:
+    # the loops being traced are checked then. A test settled after the
+    # loop finds none of them left.
+    "an i1, the test settled in the body": (
+        _I1
+        + "    for i in range(3):\n"
+        + "".join("    " + line + "\n" for line in _NO_READOUT_SETTLED.splitlines())
+        + _I1_AGAIN
+        + "        if y:\n"
+        + _drive(2, _P3)
+        + "    if y:\n        if y:\n"
+        + _drive(3, _P3),
+        0,
+    ),
+    # A loop after the one that was written out, with a settled test in
+    # its body and nothing held twice, is kept.
+    "an i1, and a loop after the loop that is written out": (
+        _I1
+        + "    for i in range(3):\n"
+        + "".join("    " + line + "\n" for line in _NO_READOUT_SETTLED.splitlines())
+        + _I1_AGAIN
+        + "        if y:\n"
+        + _drive(2, _P3)
+        + "    for i in range(3):\n        if y:\n            if y:\n"
+        + _drive(3, "                "),
+        1,
+    ),
+    # The loop that is written out is inside a loop with nothing held
+    # twice, which stays a loop once the one inside has ended.
+    "an i1, the loop that is written out inside a loop that is kept": (
+        "    for j in range(2):\n"
+        "        nx = not (five.submit().result() == 5)\n"
+        "        x = not nx\n"
+        "        y = x\n"
+        "        for i in range(2):\n"
+        + "".join("        " + line + "\n" for line in _NO_READOUT_SETTLED.splitlines())
+        + "    "
+        + _I1_AGAIN.replace("\n        x", "\n            x")
+        + "            if y:\n"
+        + _drive(2, "                "),
+        1,
+    ),
+    # The loop that fails is around the one whose body settles the test.
+    "an i1, the test settled in a loop inside": (
+        _I1
+        + "    for j in range(2):\n        for i in range(2):\n"
+        + "".join("        " + line + "\n" for line in _NO_READOUT_SETTLED.splitlines())
+        + _I1_AGAIN
+        + "        if y:\n"
+        + _drive(2, _P3),
+        None,
+    ),
+    # A number the i1 chose holds it: its test in the body is on the i1.
+    "a number an i1 chose": (
+        "    nx = not (n == 5)\n    x = not nx\n    k = 1 if x else 0\n"
+        "    for i in range(3):\n" + _I1_AGAIN + "        if k == 1:\n" + _drive(2, _P3),
+        0,
+    ),
+    # The loop around is traced again round by round, from before the test
+    # that was settled: the loop inside its first round is checked too.
+    "an i1, in a loop that is traced again": (
+        _I1
+        + "    t = 0\n    for j in range(2):\n        t = t + 1\n"
+        + "".join("    " + line + "\n" for line in _NO_READOUT_SETTLED.splitlines())
+        + "".join(
+            "    " + line + "\n" for line in _NO_READOUT_LOOP.format(again=_I1_AGAIN).splitlines()
+        ),
+        None,
+    ),
+}
+
+
+class _Answers:
+    """`five` for a kernel run as plain Python: each call's answer in turn."""
+
+    def __init__(self, answers):
+        self.left = iter(answers)
+
+    def submit(self):
+        return self
+
+    def result(self):
+        return next(self.left)
+
+
+def _plays_answers(low: pulse.ScheduledKernel, answers: list[int]) -> list[float]:
+    """What the program *low*, which reads nothing out, drives where its
+    classical calls answer *answers*, in the order they are due."""
+    arguments = _schedule_args(low.options, low.clocks)
+    module = low._concrete().simulation_module(*arguments)
+    left = iter(answers)
+    while (call := module.next_call([])) is not None:
+        module = module.bind_call(call[0], [float(next(left))], *arguments)
+    amplitudes = _drive_amplitudes(module.print())
+    return sorted(
+        amplitude
+        for index, *_ in module.drive_frames([])[0]
+        for amplitude in [amplitudes[index][0]] * amplitudes[index][1]
+    )
+
+
+@pytest.mark.parametrize("name", _NO_READOUT)
+def test_a_loop_after_a_settled_test_is_checked_in_a_kernel_without_a_readout(name):
+    body, kept_loops = _NO_READOUT[name]
+    scope: dict[str, object] = {"five": _five}
+    exec(compile(_NO_READOUT_HEAD + body, "<settled tests>", "exec"), scope)  # noqa: S102
+    kernel = pulse.kernel(scope["k"])
+    low = pulse.compile(kernel, quantum_system=_DEVICE, unroll_threshold=0).lower(_DEVICE.qudits[0])
+    if kept_loops is not None:
+        assert low.mlir().count("scf.for ") == kept_loops
+    driven: list[float] = []
+    plain: dict[str, object] = {
+        "drive": lambda line, amplitude: driven.append(amplitude),
+        "square": lambda duration, amplitude: round(amplitude, 6),
+        "get_drive_line": lambda q: None,
+    }
+    for first, later in itertools.product((5, 6), (6, 7)):
+        answers = [first] + [later] * 6
+        driven.clear()
+        plain["five"] = _Answers(answers)
+        exec(compile(_NO_READOUT_HEAD + body, "<plain>", "exec"), plain)  # noqa: S102
+        plain["k"](None)  # type: ignore[operator]
+        assert _plays_answers(low, answers) == sorted(driven), (first, later)
+
+
 def test_an_answer_made_inside_an_arm_is_refused_where_it_is_used():
     head = _ANSWER_HEAD.replace("    n = five.submit().result()\n", "")
     keep = "    if m0:\n        n = five.submit().result()\n    else:\n        n = 6\n"
@@ -2064,13 +2216,20 @@ def test_the_python_object_builder_knows_each_arm_s_truth_and_no_loop_s():
                 drive(d, square(40, 0.5))  # noqa: F821
                 drive(d, square(40, 0.5))  # noqa: F821
                 drive(d, square(40, 0.5))  # noqa: F821
+            for _ in range(200):
+                if m0:
+                    drive(d, square(40, 0.6))  # noqa: F821
 
     kinds = [op.kind for op in compile_kernel_bytecode(k)(Q[0]).ops]
     # The if on m0, and in the loop's one body the if on the name's value
     # of each round; two drives where m0 is set and three where it is not.
-    assert kinds.count("scf.for") == 1
-    assert kinds.count("scf.if") == 2
-    assert kinds.count("pulse.drive") == 2 + 1 + 3
+    # The loop, and before it the loop of no rounds that gives the name the
+    # body rebinds a value of its own (kernel/_loop_entries.py). The loop
+    # in the other arm rebinds nothing, and its if on m0 is an if all the
+    # same: what the arm knows does not cross into the loop.
+    assert kinds.count("scf.for") == 3
+    assert kinds.count("scf.if") == 3
+    assert kinds.count("pulse.drive") == 2 + 1 + 3 + 1
 
 
 def test_the_truth_kept_for_an_i1_is_that_i1_s_alone():

@@ -292,8 +292,10 @@ def _put_in(tree: Any, vid: int, taken: bool) -> Any:
 # body, for each round's value of that name. Another holder of the same
 # result (another name, a list, a value it chose) that the body reads
 # means the result as it was before the loop, which one id cannot say
-# too. A trace in which no test was settled meets such a loop as it
-# always did. Once an arm that no outcome reaches was left untraced, the
+# too. In a trace in which no test was settled such a name enters the loop
+# on a value of its own (``_loop_entries``), which is called for every
+# loop after a readout and checks the names here first, where a test was
+# settled. Once an arm that no outcome reaches was left untraced, the
 # names that arm would have rebound still hold what they held, so a loop
 # that follows may be entered by a result on two holders where it was not
 # before: from then on such a loop is written out round by round, in
@@ -331,6 +333,8 @@ def watch_entering(builder: Any, lines: Any) -> None:
     if first:
         late = builder.entering_late = []
         lines.entering = entering_names
+        if not builder._n_readouts:
+            _look_at_loops(builder)
     elif not late:
         return
     flow = getattr(builder, "_flow", None)
@@ -342,7 +346,10 @@ def watch_entering(builder: Any, lines: Any) -> None:
     traced = []
     while frame is not None:
         if frame.f_code is _ROLL:
-            traced.append(frame.f_locals)
+            at = frame.f_locals
+            # Not the call that only hands the loop to ``_loop_entries``.
+            if "saved_locals" in at:
+                traced.append(at)
         frame = frame.f_back
     if first:
         for at in traced:
@@ -351,13 +358,45 @@ def watch_entering(builder: Any, lines: Any) -> None:
                     at["saved_locals"], at["unbound"], at["prog"], at["for_idx"], at["exit_idx"]
                 )
             except EnteringResultError:
-                # Told by the dict of its names: the frame's own.
-                late.append(id(at["saved_locals"]))
+                # Told by the dict of its names, the frame's own; the dict
+                # is kept, so that no later loop's has its id.
+                late.append(at["saved_locals"])
     if late:
         still = {id(at["saved_locals"]) for at in traced}
-        late[:] = [loop for loop in late if loop in still]
+        late[:] = [loop for loop in late if id(loop) in still]
         if late:
             raise EnteringResultError
+
+
+class _NoReadoutYet(int):
+    """The packed builder's count of readouts while it is 0, and true."""
+
+    __slots__ = ()
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __reduce__(self) -> tuple[type, tuple[int]]:
+        return (int, (0,))
+
+
+def _look_at_loops(builder: Any) -> None:
+    """The names entering a loop are checked where the tracer hands the
+    loop to ``_loop_entries``, which it does after a readout. *builder*,
+    the packed builder, has recorded none, and a test was settled all the
+    same (one of an answer's condition held in a name, or of a number an
+    answer chose): its count of readouts is made true, at 0 as it is, so
+    that the loops from here on are handed over too. A count the builder
+    goes back to (a loop's body that is traced again) is made true again."""
+    builder._n_readouts = _NoReadoutYet()
+    rollback = builder.rollback
+
+    def rolled_back(checkpoint: Any) -> None:
+        rollback(checkpoint)
+        if not builder._n_readouts:
+            builder._n_readouts = _NoReadoutYet()
+
+    builder.rollback = rolled_back
 
 
 def entering_names(
