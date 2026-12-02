@@ -108,6 +108,24 @@ def branch_in_a_loop(q, r, s, t):
 
 
 @pulse.kernel
+def rounds_in_rounds(q, r, s, t, u):
+    a, b = get_drive_line(q), get_drive_line(r)
+    c, d = get_drive_line(s), get_drive_line(t)
+    ro = get_readout_line(u)
+    for _ in range(65):
+        drive(a, square(24, 0.05))
+    for _ in range(65):
+        sync(b, c)
+        drive(b, square(64, 0.05))
+        for _ in range(65):
+            if readout(ro, square(40, 0.05)):
+                drive(d, square(16, 0.05))
+            else:
+                drive(c, square(16, 0.05))
+                drive(b, square(16, 0.05))
+
+
+@pulse.kernel
 def after_a_wait(q, r, gap: float):
     a = get_drive_line(q)
     b = get_drive_line(r)
@@ -221,6 +239,16 @@ def test_a_loop_in_an_arm_counts_with_its_own_arm_only():
     with pytest.raises(ControllerLimitError, match="2 drives play at once from cycle 100;"):
         system = _system(max_concurrent_drives=1)
         _lower(loop_in_an_arm, system, "asap", *system.qudits[:4])
+
+
+def test_a_branch_in_a_loop_inside_a_loop_tells_the_rounds_apart():
+    # Under alap, a then-arm drive of one inner round, the two else-arm
+    # drives of a later round and a drive of the first loop play together.
+    system = _system(max_concurrent_drives=3)
+    with pytest.raises(ControllerLimitError, match="4 drives play at once from cycle 167456;"):
+        _lower(rounds_in_rounds, system, "alap", *system.qudits[:5])
+    system = _system(max_concurrent_drives=4)
+    _lower(rounds_in_rounds, system, "alap", *system.qudits[:5])
 
 
 @pytest.mark.parametrize("schedule", _RCP)

@@ -576,7 +576,19 @@ class _AtOnce:
             shared = mine if shared is None else shared & mine
             if not shared:
                 return {}
-        conditions = [{"branch": b, "arm": a} for b, a in sorted(shared or (), key=repr)]
+        # A branch in a loop of the node runs once a copy of that loop: one
+        # arm of it holds the pulses of one copy, not of every copy.
+        inside = set()
+        loops = [node]
+        while loops:
+            loop = loops.pop()
+            inside.add(id(loop.orig))
+            loops.extend(child for child in loop.body if type(child) is not int)
+        conditions = [
+            {"branch": b, "arm": a}
+            for b, a in sorted(shared or (), key=repr)
+            if inside.isdisjoint(self.enclosing.get(b, ()))
+        ]
         return self._arms(conditions, path)
 
 
