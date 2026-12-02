@@ -502,15 +502,22 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 # comments and the text of a docstring are none. Each ceiling is the
 # module's count when it was set, so a statement more is seen.
 _FIRST_COMPILE = {
-    "cudaq_pulse.kernel._emitter": 31_277,
+    # The test of a value that results chose and the check of what an if
+    # can choose are not counted here: they are in _conditions, each behind
+    # a name here that gives way to it at its first use.
+    "cudaq_pulse.kernel._emitter": 31_166,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
-    # 12,665 and the four nodes of one opcode, _STAND_IN: the opcodes of the
-    # packed records are read from this module (tools/check-packed-schema.py).
-    # The code that writes the record is in kernel/_loop_entries.py.
+    # The select of a value that results chose is not counted here: it is in
+    # _conditions, loaded at the first such value. The record of what an if
+    # tests is ("if": operands in the region record, 3 nodes): every if on
+    # a measurement result writes it. And the four nodes of one opcode,
+    # _STAND_IN: the opcodes of the packed records are read from this module
+    # (tools/check-packed-schema.py); the code that writes the record is in
+    # kernel/_loop_entries.py.
     # And 19 nodes where a wait whose length is an answer hands its record
     # to kernel/_break_sites.py, which notes its kernel line: the import,
     # the call with the record's five values, and the return.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_688,
+    "cudaq_pulse.kernel.packed_ir_builder": 12_522,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}

@@ -272,6 +272,10 @@ test-command = [
     "python -m pytest -m \"not gpu\"",
 ]
 
+[tool.codespell]
+ignore-words-list = "anc,ans,atleast,collet,expandin,fo,incase,ket,nd,notin,olt,ot,precess,precesses,retuned,startin,statics,stretchin,te"
+skip = "*.svg,*.json,uv.lock,LICENSES/*,THIRD_PARTY_NOTICES"
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

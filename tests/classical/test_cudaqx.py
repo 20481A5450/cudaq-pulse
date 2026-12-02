@@ -23,7 +23,7 @@ import pytest
 from cudaq_pulse import classical
 from cudaq_pulse.classical import _cudaqx, emulation, wire
 
-from tests.classical.fake_cudaq_qec import Decoders, answering, qec, qec_060, repetition
+from tests.classical.fake_cudaq_qec import FINAL, Decoders, answering, qec, qec_060, repetition
 from tests.classical.test_simulation import PI_AMP, _device
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "realtime_wire.json").read_text())
@@ -32,6 +32,8 @@ CUDAQX = FIXTURE["cudaqx_decoder"]
 enqueue_syndromes = pulse.classical(qec.enqueue_syndromes)
 get_corrections = pulse.classical(qec.get_corrections, max_latency_ns=100)
 reset_decoder = pulse.classical(qec.reset_decoder)
+enqueue_mapped = pulse.classical(qec.enqueue_syndromes_mapped)
+get_logical = pulse.classical(qec.get_logical_measurements, max_latency_ns=100)
 
 
 def _key(request):
@@ -83,10 +85,10 @@ def test_a_function_that_is_not_a_realtime_one_is_an_error():
         pulse.classical(len)
 
 
-def test_a_function_no_release_has_yet_is_an_error():
-    for fn in (qec.enqueue_syndromes_mapped, qec.get_logical_measurements):
-        with pytest.raises(pulse.InvalidTypeError, match="not in a cudaq-qec release yet"):
-            pulse.classical(fn, max_latency_ns=10)
+def test_a_function_no_release_has_yet_is_an_error(monkeypatch):
+    monkeypatch.setattr(_cudaqx._MESSAGES["get_logical_measurements"], "released", False)
+    with pytest.raises(pulse.InvalidTypeError, match="not in a cudaq-qec release yet"):
+        pulse.classical(qec.get_logical_measurements, max_latency_ns=10)
 
 
 def test_its_options_are_those_of_pulse_classical_but_name():
@@ -120,6 +122,25 @@ def test_calls_carry_the_cudaqx_ids_and_payloads():
     reset = wire.encode_request(version, wired)
     assert _key(reset) == CUDAQX["function_ids"]["reset_decoder"]
     assert len(reset) - 24 == CUDAQX["payload_bytes"]["reset_decoder"]
+
+
+def test_cudaq_qec_0_9_s_calls_carry_the_mapping_id_and_first():
+    version, wired = _cudaqx._calls(enqueue_mapped)._wire((3, [1, 0], 5, FINAL), TypeError)
+    assert version.name == "enqueue_syndromes_mapped__3_2" and wired == (3, 5, FINAL, 2, [1, 0])
+    enqueue = wire.encode_request(version, wired)
+    assert _key(enqueue) == CUDAQX["function_ids"]["enqueue_syndromes"]
+    assert struct.unpack_from("<qqqq", enqueue, 24) == (3, 5, FINAL, 2)
+    version, wired = _cudaqx._calls(get_logical)._wire((3, 4, 2, True), TypeError)
+    assert version.name == "get_logical_measurements__3_2" and wired == (3, 4, 2, 1)
+    get = wire.encode_request(version, wired)
+    assert _key(get) == CUDAQX["function_ids"]["get_logical_measurements"]
+    assert len(get) - 24 == CUDAQX["payload_bytes"]["get_logical_measurements"]
+    assert struct.unpack_from("<qqqB", get, 24) == (3, 4, 2, 1)
+    assert [r.descriptor for r in version.results] == ["bits:2"]
+    # Fire and forget, as enqueue_syndromes; a read needs its latency budget.
+    assert enqueue_mapped.max_latency_ns == 0.0
+    with pytest.raises(pulse.InvalidTypeError, match="needs max_latency_ns"):
+        pulse.classical(qec.get_logical_measurements)
 
 
 def test_the_message_table_has_the_server_s_keys():
@@ -504,11 +525,110 @@ def test_outside_a_kernel_a_call_asks_the_decoder_now():
             get_corrections(0, 1, False)
         enqueue_syndromes(0, [1, 1, 1], 4)
         assert get_corrections.submit(0, 1, False).result() == [1]
-        assert decoders.calls[-2:] == [("enqueue", 0, (1, 1, 1), 4), ("get", 0, 1, False)]
+        assert decoders.calls[-2:] == [("enqueue", 0, (1, 1, 1), 4, 0), ("get", 0, 1, False)]
     with pytest.raises(pulse.InvalidTypeError, match="takes 3 arguments"):
         get_corrections(0, 1)
     with pytest.raises(pulse.InvalidTypeError, match="takes positional arguments"):
         get_corrections.submit(0, return_size=1, reset=False)
+
+
+def test_a_final_round_releases_the_logical_measurements():
+    @pulse.kernel
+    def k(a, b):
+        ra, rb = get_readout_line(a), get_readout_line(b)
+        reset_decoder.submit(0)
+        enqueue_syndromes.submit(0, [readout(ra, square(100, 0.05))], 0)
+        enqueue_mapped.submit(0, [readout(rb, square(100, 0.05))], 1, FINAL)
+        get_logical.submit(0, 0, 1, True).result()
+
+    dev = _device(n=2)
+    low = pulse.compile(k, quantum_system=dev).lower(*dev.qudits[:2])
+    plus = np.array([1, 1]) / np.sqrt(2)
+    with answering(Decoders(d0=list)) as decoders:
+        result = pulse.simulate(low, initial_state=np.kron(plus, plus), levels=2)
+        run = emulation.emulate(low, shots_count=20, seed=3, service_time="none")
+    assert len(result.branches) == 4
+    for branch in result.branches:
+        assert branch.calls[-1].answer == [sum(branch.levels) % 2]
+    for outcomes, calls in zip(run.outcomes, run.calls, strict=True):
+        assert calls[-1].answer == [sum(outcomes) % 2]
+    assert {c[4] for c in decoders.calls if c[0] == "enqueue"} == {0, FINAL}
+
+
+def test_the_three_calls_of_cudaq_qec_0_6_ask_only_what_its_library_answers():
+    class Library:
+        """A decoder library with what cudaq-qec 0.6.0 to 0.8.1 has: no
+        mapped enqueue, no logical read, and an enqueue of three arguments.
+        Its correction is the parity of the rounds since the last reset."""
+
+        def __init__(self):
+            self.rounds = {}
+
+        def reset(self, decoder_id):
+            self.rounds[decoder_id] = 0
+
+        def enqueue(self, decoder_id, syndromes, tag):
+            self.rounds[decoder_id] += 1
+
+        def get(self, decoder_id, size, reset):
+            rounds = self.rounds[decoder_id]
+            if reset:
+                self.rounds[decoder_id] = 0
+            return [rounds % 2] * size
+
+    @pulse.kernel
+    def k(a):
+        ra = get_readout_line(a)
+        reset_decoder.submit(0)
+        for r in range(3):
+            enqueue_syndromes.submit(0, [readout(ra, square(100, 0.05))], r)
+        get_corrections.submit(0, 1, True).result()
+
+    dev = _device()
+    low = pulse.compile(k, quantum_system=dev).lower(dev.qudits[0])
+    before = _cudaqx._use_backend(Library())
+    try:
+        reset_decoder(0)
+        enqueue_syndromes(0, [1], 0)
+        assert get_corrections(0, 1, True) == [1]
+        result = pulse.simulate(low, initial_state=np.array([1, 1]) / np.sqrt(2), levels=2)
+        run = emulation.emulate(low, shots_count=5, seed=3, service_time="none")
+    finally:
+        _cudaqx._use_backend(before)
+    assert len(result.branches) == 2
+    assert all(branch.calls[-1].answer == [1] for branch in result.branches)
+    assert [calls[-1].answer for calls in run.calls] == [[1]] * 5
+
+
+def test_outside_a_kernel_a_logical_read_asks_the_decoder_now():
+    with answering(Decoders(d0=_parity)):
+        reset_decoder(0)
+        with pytest.raises(classical._NotReadyError):
+            get_logical(0, 0, 1, False)
+        enqueue_mapped(0, [1, 0], 0, 0)
+        with pytest.raises(pulse.ExecutionError, match="not released yet"):
+            get_logical(0, 0, 1, True)
+        enqueue_mapped(0, [1, 1], 1, FINAL)
+        assert get_logical(0, 0, 1, True) == [1]
+        # A read with reset consumes the shot for both reads.
+        with pytest.raises(classical._NotReadyError):
+            get_corrections(0, 1, False)
+
+
+def test_without_cudaq_qec_0_9_a_call_of_its_messages_says_so():
+    # The simulation library of cudaq-qec 0.6.0 to 0.8.1 has neither symbol.
+    library = object.__new__(_cudaqx._SimulationLibrary)
+    library._addresses = {"enqueue_mapped": 0, "logical": 0}
+    with pytest.raises(
+        pulse.ExecutionError,
+        match=r"get_logical_measurements needs cudaq-qec 0\.9\.0 or later: this cudaq_qec's "
+        r"libcudaq-qec-realtime-decoding-simulation\.so has no simulation_get_logical_measurements",
+    ):
+        library.logical(0, 0, 1, False)
+    with pytest.raises(
+        pulse.ExecutionError, match=r"enqueue_syndromes_mapped needs cudaq-qec 0\.9"
+    ):
+        library.enqueue_mapped(0, [1], 0, FINAL)
 
 
 def test_a_decoder_s_error_is_an_execution_error():
