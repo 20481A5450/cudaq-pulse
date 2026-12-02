@@ -84,6 +84,51 @@ def test_a_loop_multiplies_its_body_by_its_trip_count():
     assert cost.loop_count == 1 and cost.runs_on_processor
 
 
+@pulse.classical(max_latency_ns=100)
+def _chosen_in_a_branch(x: float) -> float:
+    k = 8
+    if x > 0:
+        k = 2
+    total = 0.0
+    for _ in range(k):
+        total += x
+    return total
+
+
+@pulse.classical(max_latency_ns=100)
+def _grown_in_a_loop(x: float) -> float:
+    k = 2
+    for _ in range(3):
+        k = k + 2
+    total = 0.0
+    for _ in range(k):
+        total += x
+    return total
+
+
+@pulse.classical(max_latency_ns=100)
+def _same_in_both_arms(x: float) -> float:
+    k = 4
+    if x > 0:
+        k = 4
+    total = 0.0
+    for _ in range(k):
+        total += x
+    return total
+
+
+@pytest.mark.parametrize("fn", [_chosen_in_a_branch, _grown_in_a_loop])
+def test_a_loop_bound_rebound_on_one_path_is_not_known(fn):
+    cost = _ALONE.usage(fn).cost
+    assert not cost.runs_on_processor
+    assert any("trip count is not known" in v for v in cost.violations)
+
+
+def test_a_loop_bound_both_arms_leave_alike_is_known():
+    cost = _ALONE.usage(_same_in_both_arms).cost
+    assert cost.runs_on_processor and cost.iteration_count == 4
+
+
 def test_a_branch_costs_its_longer_arm_and_holds_both():
     cost = _ALONE.usage(_branched).cost
     assert cost.ops == OpCounts(branch=1, compare=1, exp=1, mul=1)

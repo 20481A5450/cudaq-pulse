@@ -920,6 +920,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The controller cost model does not take a loop bound one path rebinds
+  as fixed.** It kept the last integer a name was assigned, whatever the
+  control flow: after `k = 8` and `if bits[0]: k = 2`, `range(k)` counted 2
+  trips, and after `k = 2` and a loop of 3 trips of `k = k + 2`, 4 trips.
+  Both functions ran on a `fixed_cost_only` processor and were costed below
+  the 8-trip path. A name now keeps its value past an `if` only when both
+  arms leave it the same, and a name a loop body assigns has no value in
+  the loop, so such a bound is a trip count not known when the program
+  compiles.
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
