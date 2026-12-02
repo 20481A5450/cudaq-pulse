@@ -1080,7 +1080,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   for those qudits would trace it, and shared by the later ones. A kernel
   whose trace takes none of these, and every kernel on a control system
   whose controllers move in one timestep at one rate, is traced once as
-  before.
+  before. Calls made from several threads before the kernel's first trace
+  is done wait for it, and each then takes the program of its lines if one
+  is there: a program is traced once, whichever threads ask for it first.
 - **`exposure` of a kernel of any qudits.** A call of a kernel with
   `pulse.Qudit` parameters gave an empty table: its rows were read from the
   module without the call's qudits, whose lines have none. They are read

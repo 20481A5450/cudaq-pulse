@@ -23,6 +23,8 @@ whose controllers move in one timestep at one rate.
 
 from __future__ import annotations
 
+import threading
+import weakref
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +38,7 @@ from .kernel._placing import _Placing, _tracing
 
 if TYPE_CHECKING:
     from ._device import QuantumSystem
+    from .kernel._kernel import _Entry
 
 # What a line has of its controller: its timestep in program cycles and its
 # samples per program cycle, as ``_clocks.sample_rate`` gives them.
@@ -167,18 +170,63 @@ def slot_rate(fname: str, qudit: int) -> tuple[int, int] | None:
     return line[1]
 
 
+_switching = threading.Lock()
+
+
 def _by_lines(kernel: Kernel[Any]) -> None:
     """Make *kernel*'s dispatchers, and those made for it later, keep a
-    specialization per distinct lines of its runtime qudits."""
+    specialization per distinct lines of its runtime qudits, and the kernel
+    look for one before it traces (``_AskingKernel``)."""
     if kernel._dispatcher_type is _ByLines:
         return
-    kernel._dispatcher_type = _ByLines
-    for dispatcher in list(_dispatchers):
-        held = dispatcher.kernel
-        if dispatcher.__class__ is _Placing and (
-            held is kernel or getattr(held, "_kernel", None) is kernel
-        ):
-            dispatcher.__class__ = _ByLines
+    with _switching:
+        if kernel._dispatcher_type is _ByLines:
+            return
+        keyed: weakref.WeakSet[Any] = weakref.WeakSet()
+        kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+        while True:
+            try:
+                dispatchers = list(_dispatchers)
+                break
+            except RuntimeError:
+                # Another thread made a dispatcher meanwhile.
+                continue
+        for dispatcher in dispatchers:
+            held = dispatcher.kernel
+            if dispatcher.__class__ is _Placing and (
+                held is kernel or getattr(held, "_kernel", None) is kernel
+            ):
+                dispatcher.__class__ = _ByLines
+                keyed.add(dispatcher)
+        if kernel.__class__ is Kernel:
+            kernel.__class__ = _AskingKernel
+        kernel._dispatcher_type = _ByLines
+
+
+class _AskingKernel(Kernel):  # type: ignore[type-arg]
+    """A kernel whose trace has asked for the lines of its runtime qudits.
+
+    A dispatcher looks a call up, and takes its lock and looks again before
+    it traces, with the key it made first. A call that made its key before
+    the kernel's first question made it without the lines of its qudits,
+    and finds nothing under it when the lock is its own, though the call
+    that held the lock meanwhile may have traced the very program. So the
+    kernel looks once more, with the key the dispatcher makes now, before
+    it traces: every program is traced once, whichever threads ask for it
+    first.
+    """
+
+    def _specialize(self, values: tuple[Any, ...], target: Any, options: Any) -> _Entry:
+        for dispatcher in tuple(self._keyed_by_lines):  # type: ignore[attr-defined]
+            # The dispatcher that asks holds its lock and passes its options.
+            if dispatcher.options is options:
+                entry: _Entry | None = dispatcher._entries.get(dispatcher._key(target, values))
+                if entry is not None and entry.guard.check():
+                    # Found, not compiled: the dispatcher counts what its
+                    # lookup gets from here as a compile.
+                    dispatcher.misses -= 1
+                    return entry
+        return Kernel._specialize(self, values, target, options)
 
 
 class _ByLines(_Placing):
@@ -192,6 +240,10 @@ class _ByLines(_Placing):
     # By id of a quantum system, the system and what the lines of each
     # carrier have on it (``_table``); made by the first key.
     _tables: dict[int, tuple[Any, _Table | None]]
+
+    def __init__(self, kernel: Any, options: Any, capacity: int | None) -> None:
+        super().__init__(kernel, options, capacity)
+        kernel._keyed_by_lines.add(self)
 
     def _key(self, target: QuantumSystem, values: tuple[Any, ...]) -> Any:
         key = _Placing._key(self, target, values)

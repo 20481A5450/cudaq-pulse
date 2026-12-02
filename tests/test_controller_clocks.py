@@ -8,6 +8,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import pickle
+import threading
+import time
 import warnings
 
 import cudaq_pulse as pulse
@@ -357,8 +359,6 @@ def test_a_kernel_traced_per_placement_keeps_one_trace_per_timestep_on_every_pat
 
 
 def test_threads_placing_on_different_timesteps_each_get_their_own_trace():
-    import threading
-
     qpu = _mixed()
     for _ in range(5):
         compiled = pulse.compile(_fresh(rounded_anywhere), schedule="asap", quantum_system=qpu)
@@ -1954,6 +1954,59 @@ def test_the_call_a_trace_is_made_for_is_recorded_only_while_it_is_traced():
         _fresh(fails_after_asking).lower(qpu.qudits[0])
     assert _tracing.placed is None
     assert _drives(_fresh(rounded_anywhere).lower(qpu.qudits[2])) == [(2, 0, 16)]
+
+
+def _slow_length():
+    # Long enough for every other thread to reach the dispatcher's lock.
+    time.sleep(0.05)
+    return 13
+
+
+@pulse.kernel
+def asks_slowly(q: pulse.Qudit):
+    d = get_drive_line(q)
+    drive(d, square(pulse.round_duration(d, _slow_length()), 0.1))
+
+
+def test_calls_that_wait_for_the_first_trace_of_a_kernel_that_asks_do_not_trace_it_again(
+    monkeypatch,
+):
+    # Eight threads make their first call at once. One traces the kernel,
+    # which asks for its line's timestep in that trace; the others looked
+    # the call up before, with a key that does not hold their qudit's
+    # lines, and wait for the dispatcher's lock. Each then finds the program
+    # of its lines, or traces it if no call has: two traces, one for each
+    # timestep, and the kernel's own Python run twice.
+    import importlib
+
+    placing = importlib.import_module("cudaq_pulse.kernel._placing")
+    traces = []
+    build = placing.build
+
+    def counted(*args, **kwargs):
+        traces.append(threading.get_ident())
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(placing, "build", counted)
+    qpu = _mixed()
+    for _ in range(3):
+        del traces[:]
+        compiled = pulse.compile(_fresh(asks_slowly), schedule="asap", quantum_system=qpu)
+        start = threading.Barrier(8)
+        found: dict[int, list] = {}
+
+        def place(k, compiled=compiled, start=start, found=found):
+            start.wait()
+            found[k] = _drives(compiled.lower(qpu.qudits[k % 4]))
+
+        threads = [threading.Thread(target=place, args=(k,)) for k in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert found == {k: [(k % 4, 0, 14 if k % 4 < 2 else 16)] for k in range(8)}
+        assert len(traces) == 2
+        assert compiled.cache_info().compiled == 2
 
 
 # ── A centred idle fill starts on a timestep of its line ─────────────────────
