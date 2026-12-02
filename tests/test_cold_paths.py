@@ -9,12 +9,14 @@ exports, classical calls and the modules behind them.
 """
 
 import ast
+import importlib.util
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 import cudaq_pulse as pulse
+import pytest
 
 _ROOT = str(Path(pulse.__file__).parent.parent)
 
@@ -480,3 +482,62 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
     # numpy.typing compiles regular expressions on import; the simulator
     # names its types for checkers only.
     assert _loaded(_PLAIN + "p.simulate(low)\n", tmp_path, ("numpy", "numpy.typing")) == ["numpy"]
+
+
+# The modules of the package a first compile imports, each with a ceiling on
+# its size: the nodes of its syntax tree, ``ast.walk`` of ``ast.parse`` of
+# its source. The first compile in a process loads all of a module's
+# compiled code, so everything added to one of these modules is paid by
+# every program, whether or not it runs, and the perf gate's first_compile
+# row counts its loading. Code a plain kernel does not run (an error's
+# wording, a feature's bookkeeping) belongs in a module imported where it is
+# first used, as _emit_errors is; raise a ceiling only for code every
+# compile runs.
+#
+# The nodes are counted, not the bytes of the compiled code, because the
+# count is the same for one source on every machine and every CPython the
+# package supports (3.12.0 to 3.12.16, 3.13, 3.14 and 3.15 agree), where
+# the compiled code of the tracer has four sizes over the releases of 3.12
+# alone, 477 bytes apart. A node is about six bytes of compiled code, and
+# comments and the text of a docstring are none. Each ceiling is the
+# module's count when it was set, so a statement more is seen.
+_FIRST_COMPILE = {
+    "cudaq_pulse.kernel._emitter": 31_277,
+    "cudaq_pulse.kernel.bytecode_bridge": 526,
+    # 12,665 and the four nodes of one opcode, _STAND_IN: the opcodes of the
+    # packed records are read from this module (tools/check-packed-schema.py).
+    # The code that writes the record is in kernel/_loop_entries.py.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_669,
+}
+# The standard library's modules packed_ir_builder imports with it.
+_FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
+# _PLAIN up to its compile: the kernel and the quantum system.
+_PLAIN_KERNEL = _PLAIN.rsplit("low = ", 1)[0]
+
+
+def test_a_first_compile_imports_only_the_tracer_and_the_packed_builder(tmp_path):
+    script = tmp_path / "probe.py"
+    script.write_text(
+        _PLAIN_KERNEL
+        + "before = set(sys.modules)\n"
+        + "p.compile(k).lower(dev.qudits[0])\n"
+        + "print(sorted(set(sys.modules) - before))\n"
+    )
+    env = dict(os.environ, PYTHONPATH=_ROOT)
+    result = subprocess.run(
+        [sys.executable, str(script)], env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    loaded = set(ast.literal_eval(result.stdout.strip().splitlines()[-1]))
+    assert {m for m in loaded if m.startswith("cudaq_pulse")} == set(_FIRST_COMPILE)
+    assert loaded - set(_FIRST_COMPILE) <= _FIRST_COMPILE_STDLIB
+
+
+@pytest.mark.parametrize("module", sorted(_FIRST_COMPILE))
+def test_a_module_the_first_compile_imports_stays_under_its_ceiling(module):
+    source = Path(importlib.util.find_spec(module).origin).read_text()
+    nodes = sum(1 for _ in ast.walk(ast.parse(source)))
+    assert nodes <= _FIRST_COMPILE[module], (
+        f"{module} has {nodes:,} syntax nodes, over its ceiling of {_FIRST_COMPILE[module]:,}: "
+        "move what a plain kernel does not run into a module imported on first use"
+    )

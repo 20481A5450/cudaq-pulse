@@ -5,9 +5,11 @@
 Controller Backends API
 =======================
 
-See :doc:`../user_guide/controller_backends` for the exported program and
-how backends are found, and :doc:`errors` for ``ControllerLimitError`` and
-the ``BackendError`` exceptions.
+See :doc:`../user_guide/backend_program` for the exported program,
+:doc:`../user_guide/writing_backends` for how backends are found,
+:doc:`../user_guide/control_systems` for the lines and limits of a
+controller, and :doc:`errors` for ``ControllerLimitError`` and the
+``BackendError`` exceptions.
 
 Export and limits
 -----------------

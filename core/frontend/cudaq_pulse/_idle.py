@@ -135,7 +135,10 @@ class IdleReplacement:
     operation and after its last is left alone unless *leading* or
     *trailing* is true. *align* places a fill shorter than its window in
     it, completed with waits: ``"center"``, ``"start"`` or ``"end"``; a fill
-    longer than its window is a ``CompilationError``.
+    longer than its window is a ``CompilationError``. A centred fill starts
+    on a timestep of its line: the wait before it is half of what the fill
+    leaves over, rounded down to the line's timestep, and the wait after it
+    takes the rest, so the fill sits early by less than one timestep.
 
     A rule is immutable; two rules are equal when they hold the same kernel
     and settings.
@@ -168,12 +171,15 @@ class IdleReplacement:
                 f"IdleReplacement(): unknown align {align!r}.{hint} Choose from: "
                 f"{', '.join(_ALIGNS)}"
             )
+        for name, flag in (("leading", leading), ("trailing", trailing)):
+            if flag is not True and flag is not False:
+                raise InvalidTypeError(f"IdleReplacement(): {name} is True or False, not {flag!r}")
         fields = (
             _fill(fill),
             _threshold(threshold),
             _qudits(qudits),
-            bool(leading),
-            bool(trailing),
+            leading,
+            trailing,
             align,
         )
         for name, value in zip(self.__slots__, fields, strict=True):

@@ -12,7 +12,8 @@ __all__ = ["Capability"]
 class Capability(enum.StrEnum):
     """What a controller can do, for ``Controller.supports``.
 
-    ``play`` a drive; ``readout`` a qudit; ``wait`` for a length computed
+    ``play`` a drive; ``readout`` a qudit; ``wait``, of any length: one
+    fixed when the program compiles, one a call binds, and one computed
     while the QPU runs; ``sync`` lines; ``call`` a classical function and
     take its ``answer``; ``branch`` on an outcome or an answer;
     ``runtime_frame_update`` a tone's frequency or phase from a value

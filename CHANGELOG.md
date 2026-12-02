@@ -45,6 +45,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   calls out. The schedule passes do not place calls yet and refuse them with
   a message naming the callee; kernels with their own `schedule=` compile as
   before.
+- **`pulse.leave_if`, the place where a loop is left at run time.** In MLIR,
+  `pulse.leave_if %flag, %values... : types` stands directly in the body of
+  an `scf.for`, anywhere in the round. When the `i1` flag is set the loop
+  ends there and its results are the op's operands, one per value the loop
+  carries, in their order; when it is not, the op gives the same values
+  back and the rest of the round runs. The loop's constant bounds stay the
+  most rounds it runs, and a loop holds at most one. The op round-trips in
+  the custom and generic forms and in bytecode, and its verifier names what
+  is wrong with one that is not directly in a loop, does not match the
+  values its loop carries, is the second of its loop or takes time. Nothing
+  schedules or runs it yet: the schedule passes,
+  `pulse-unroll-classical-loops`, `pulse-simplify-control-flow`,
+  `pulse-verify`, the lowering to the simulator and `pulse.load` each refuse
+  a function that holds one, by name. No kernel emits it, and a program
+  without it compiles as before.
 - **`python -m cudaq_pulse --version`.** Prints `cudaq-pulse <version>`
   using `cudaq_pulse.__version__` and exits with status 0 without requiring
   `--quantum-system`, and lists `--version` in `--help`.
@@ -399,6 +414,52 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Errors about a point where timing can move name the kernel line.** A wait
+  whose length is the answer of a classical call inside one arm of a branch
+  on a measurement, or inside a kernel called with its own `schedule=`, was
+  a plain `RuntimeError` that showed the operation as MLIR. It is now a
+  `CompilationError` (`code` `"runtime_value"` or `"schedule_block"`) that
+  gives the file and line of the wait and what to write instead; the same
+  for an answer of a `latency_mode="blocking"` function waited for in those
+  places, which names the function, and for the schedule's own refusal of
+  either inside a kernel with its own `schedule=` when a compile runs no
+  pass (`passes=()`). Such a wait without a highest length
+  under `Controller(max_program_duration=...)` or `max_duration_cycles`
+  names its line too. A `CompilationError` is a `RuntimeError`, so code that
+  catches the old error still does. The wait's op carries its number among
+  the kernel's such waits as a `pulse.break_site` attribute, and the line is
+  found when an error names the wait, by tracing the kernel again. That is
+  done only for a kernel whose code, read whole with every function it
+  names, has nothing but what a short list allows: kernel operations,
+  other such kernels and functions, classical calls, `math`, a few
+  builtins that only compute, numbers, strings and plain tuples, lists
+  and dicts of its module (read, not changed), and lists and dicts it
+  builds itself. Of any other kernel (one that calls a method of an
+  object, uses NumPy, holds a nested function or a lambda, takes from an
+  iterator, or changes a list of its module) the error has its text
+  without the line. Tracing a kernel does no more work
+  than before, and programs without such a wait are unchanged.
+- **The `"wait"` capability is documented as what it checks.** A controller
+  whose `supports` leaves out `"wait"` refuses every wait, of a fixed length
+  as of one computed while the QPU runs; the documentation said only the
+  latter. A capability a controller lacks is now reported once per answer
+  (an answer a branch tests was listed twice), with the function's name as
+  the kernel calls it.
+- **A new guide page, "Where Timing Is Exact and Where It Can Move"**, puts
+  the waits and answers of a program side by side: which leave its schedule
+  exact, which let it move, which lines move together, and how to read that
+  from `segments()` and the controller export.
+
+- **The first compile in a process loads less of the tracer.** The error
+  for a program past its controller's `max_instructions` and the note of
+  kernel source lines an error carries are loaded with the tracer's other
+  errors, when one is raised, and no longer with the tracer itself. Every
+  program, error and note is as before; a test now bounds the size of
+  each module a first compile imports.
+- **`simulate` checks a plain seed in place.** A seed that is a plain
+  `int` of zero or more is accepted without a call, and a program compiled
+  already is simulated without importing the kernel classes it is not
+  compared with. Seeds are accepted and refused as before.
 - **A readout resonator without a stated frequency sits at the tone its
   line starts at.** The IQ points of a readout whose `DispersiveReadout`
   gives no `frequency_hz` were drawn with the resonator at whatever tone the
@@ -856,6 +917,150 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop kept rolled leaves a second holder of a result the value it had
+  before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
+  body tests `a` and ends with `m0 = readout(...)` tested, from its second
+  iteration on, the readout of the iteration before: the loop carried `m0`,
+  and every use in its body of the value `m0` held as the loop began became
+  the carried value, the uses through `a` among them. Python, and the same
+  program with its loop written out (`unroll_threshold=10**6`), test the
+  readout from before the loop in every iteration. The same happened when
+  the result was held in a list, a tuple, a dict, a deque or an object's
+  attribute that the body reads, or in a condition or a choice kept in a
+  name (`c = not m0`, `amp = 0.11 if m0 else 0.05`), and whatever the use:
+  a condition, an amplitude, the bits of a classical call. And a body that
+  rebound two names of one result to different values (`m1 = m2` before
+  the loop, `m1 = readout(...)` and `m2 = readout(...)` in it) did not
+  compile: `ValueError: packed: one loop value carried to two different
+  values`. Before the body is traced, each name its code assigns that
+  holds a result with any other holder is now given a value of its own to
+  enter the loop on, so the other holder keeps the value it had, and two
+  names that leave the body on different values are carried apart. The
+  body is traced as often as before, and a loop that was kept is kept.
+  Not covered, and compiled as before:
+  - a loop whose body assigns to a slot of a list or a dict, whatever it
+    assigns and to whichever list or dict (`u[0] = 0` on a list of numbers,
+    with `a = m0` before the loop): none of that loop's names is given a
+    value of its own, so a second holder that such a body reads still
+    follows the rebound name;
+  - a list, tuple, dict or object that the body itself makes around a
+    result (`h = [m0]` in the body), and a negation, an `and`/`or` or a
+    choice of a result that the body keeps in a name (`h = not m0`,
+    `amp = 0.11 if m0 else 0.05`), when read after the loop, or by a later
+    iteration before the body makes it again: it holds the value of the
+    one iteration that was traced. A few such programs that failed with
+    the `ValueError` above now compile, to a loop that reads that value;
+  - a copy of a result (`a = copy.copy(m0)`): the copy is another object
+    for the same value, the result has one holder by count, and a body
+    that reads the copy still follows the rebound name;
+  - a waveform under two names: a kept loop that rebinds a waveform does
+    not schedule, with or without a second name.
+
+  `PythonIRBuilder`, the builder that keeps every op of a trace, holds
+  each result itself. There, every name of a result that a loop's body
+  assigns enters the loop on a value of its own, and the op list shows the
+  three ops of a loop of no iterations (`scf.for` with `ub` 0, `scf.yield`,
+  `scf.for_end`) before such a loop. The program that is compiled is built
+  from the packed records and is the same with or without them.
+- **A tone change written after a point where timing can move is made no
+  earlier than its segment starts.** A `shift_phase`, `set_phase`,
+  `shift_frequency` or `set_frequency` written after an answer of a
+  `latency_mode="blocking"` function was placed where its tone and its
+  line were free, which can be before the answer is in: a change on a line
+  that last played a 400-cycle readout, written after an answer that is in
+  at cycle 824, was at cycle 400, in a segment that starts at cycle 824.
+  The schedule now places such a change no earlier than the start of the
+  segment it is in by program order (where the answer is in, or where a
+  wait whose length is an answer ends at its lowest length), on the
+  timeline of its tone. The time from the change to the drive or readout
+  that takes it, and so the phase a retuned tone gains in it, no longer
+  depends on how long the answer takes. A change at the start of each
+  round of a loop of such answers has the same cycles with the loop kept
+  and written out, and the round a kept loop writes out no longer has its
+  change at cycle 0. Programs without such a point are scheduled as
+  before.
+
+- **A measurement carried into a loop kept rolled keeps the timelines of
+  its readout lines.** A measurement read on one readout line before a loop
+  and on another in it, with a classical call on it in the body, tied the
+  two lines into one timeline when the loop was kept rolled: the scheduler
+  joined what the loop starts the value from with what each round yields,
+  although only the first round reads the first and every later round the
+  second. A run-time wait that holds back one of the lines (a wait whose
+  length is an answer, a blocking call) then held back the other too. With
+  `unroll_threshold=0`, an 80-cycle readout on one qudit, a call on it for
+  the length of a wait on a second qudit's drive line, and five rounds of a
+  call on the carried measurement, that wait, a 16-cycle drive and an
+  80-cycle readout on the second qudit lasted 1045 cycles, the rounds'
+  readouts at 257, 434 and so on; the same program with its loop written
+  out lasts 402 cycles, its readouts back to back from cycle 0, under
+  `asap`, `alap`, `rcp` and `alap_rcp` alike. The round that reads the
+  value from before the loop is now executed ahead of the loop, one round
+  for each name the value is handed through (`m = n`), so each call is on
+  one timeline; that program then has the events, the classical report and
+  the duration of the written-out one, with one round ahead of its loop
+  whatever the trip count. Where the requests of the loop then wait for a
+  slot of their link (a link of two slots, three requests a round), they
+  repeat with no period, and the scheduler executes the loop's rounds one
+  by one as it does for any such loop: the program is scheduled as written
+  out, and its module grows with the trip count where it did not before.
+  The rounds ahead are kept where nothing that plays on a line reads the
+  carried value in the loop and where they set lines apart. Left as they
+  were, their lines on one timeline and their schedule as before: a loop
+  whose rounds exchange such values between names (`m, n = n, m`), and
+  every loop of a kernel that has one (beside an exchange, rounds ahead
+  set the lines apart in another way than written out and could end later
+  than before; an exchange of names that a loop in the body rebinds first
+  is not recognized, and such a kernel can still end later than before
+  without being scheduled as written out); a loop with a request that reads nothing of its
+  rounds where only the run-time waits of the joined timeline hold it to
+  them (apart, such requests go out in bursts of their share of the link's
+  slots, which no kept loop holds); and every loop of a program on several
+  controllers with a link that has an instance on each
+  (`Link(per_controller=True)`). Programs whose carried values stay on one
+  timeline are scheduled as before.
+- **A loop kept rolled holds requests of several timelines over one
+  link.** Where the lines of a loop wait independently and requests of two
+  of their timelines go over one link, each timeline's requests repeat
+  with the period of its own lines. The scheduler took the two periods on
+  one link for a first round that differs from the rest and executed the
+  loop's rounds ahead of it one by one, until the loop was written out:
+  with `unroll_threshold=0` and a link of 100,000 slots, 200 rounds of a
+  call on a measurement, a wait whose length is an answer, a drive, a call
+  on a measurement of a line that wait does not hold, the wait and the
+  drive again gave a module that grew with the rounds, 2000 rounds ten
+  times the operations of 200. The loop is now kept, one round ahead of
+  it, with the schedule it had.
+- **Values that a loop exchanges stay two after a round run behind it.**
+  A schedule may execute a loop's last round after the loop (under `alap`,
+  where the last round ends differently). For a loop that exchanges two
+  carried values between names (`m1, m0 = m0, m1`), that round and what
+  follows it then read one of the loop's two results for both: with five
+  rounds that read a measurement again where it is 1 and exchange it with
+  another, the call on one of them after the loop was given no
+  measurement, and `pulse.simulate` failed with `an argument of a
+  classical call is neither a measurement nor a number known on this
+  path`. Each now reads its own.
+- **`pulse.simulate` follows a measurement that a kept loop hands from one
+  name to another.** In a loop kept rolled, `mb = ma` followed by
+  `ma = readout(...)` hands each round's measurement on to the next. The
+  walk that runs a module round by round bound the loop's carried values
+  one after another, in the order of their names: where the name handed
+  to comes after the one it takes (`mb = ma`, not `ma = mb`), it got the
+  measurement of the same round instead of the one before, and read after
+  the loop it got the last round's whichever the order. A call on it then
+  saw another outcome than the program written out gives it, or, due
+  before that readout, failed with a `KeyError`. A round's values are now
+  carried together, and a loop's results are those of its last round.
+- **Kernel cache invalidation for indirect helpers.** A cached kernel is
+  recompiled when a global read by a helper changes, including helpers called
+  through bound methods, class methods, `functools.partial`, callable objects,
+  or dict, list and tuple lookups.
+- **A call bound again on other qudits without its values.**
+  `call.bind([], carriers, target)` on a call of a kernel of any qudits with
+  float parameters raised a bare `IndexError`. It is the `InvalidTypeError`
+  the module without values gives, naming the parameters whose values are
+  missing; too many values are refused the same way.
 - **Idle replacement in a loop inside a loop.** `replace_idle` raised an
   `InternalError` for two kinds of kernel. A window between the rounds of
   an inner loop is written at the end of the inner body, so its fill also
@@ -911,6 +1116,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line's next sync, the cycles the qudit idles through from where the
   fill's window now ends to that sync are listed as left alone where
   they are as long as the threshold.
+- **`round_duration` and `custom()` on a line that has had an operation,
+  where the controllers' timesteps or sample rates differ.** A kernel lost
+  track of the line's qudit after the line's first operation.
+  `round_duration(line, 13)` then rounded to the timestep every controller's
+  divide (16 cycles on a line that moves in timesteps of 2, where it gives
+  14 before the first operation), so the pulse was a different length; and
+  a drive of `custom()` samples on such a line, or in a loop, was refused
+  as if the line were a runtime qudit's. Both take the line's own
+  controller, wherever in the kernel they are asked.
+- **A centred idle fill starts on a timestep of its line.** The wait
+  `replace_idle` writes before a centred fill was half of what the fill
+  leaves over in its window, whatever the line's timestep: a fill of 14
+  cycles in a window of 392 on a line that moves in timesteps of 2 was to
+  start 189 cycles in, and the program was refused
+  (`ControllerLimitError: ... 189 cycles isn't a whole number of
+  timesteps`). The half is rounded down to the line's timestep: that fill
+  starts 188 cycles in and is followed by a wait of 190. A fill whose half
+  is whole timesteps, a fill at the start or the end of its window, and
+  every fill on a line whose timestep is one cycle are where they were.
 - **`segments()` of a call that binds a wait length.** A kernel with a
   `float` wait length is scheduled at its lowest lengths and again with each
   call's values. `segments()`, and the `segments` of the controller export,
@@ -919,6 +1143,50 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   those of the call's own schedule, as its events and its duration are. A
   segment starts where its opener ends at its lowest length (the opener's
   start plus that length), as before.
+- **A kernel of any qudits is scheduled as the kernel written for the
+  qudits a call binds.** A kernel with `pulse.Qudit` parameters is scheduled
+  once, before its qudits are known, and a call that bound no `float` kept
+  that schedule: the delay (`delay_ns`) of a line it was placed on moved
+  nothing. A 400 ns readout placed on a readout line delayed 30 ns started
+  at cycle 0 of a 2 GHz clock and the program lasted 400 ns, where the same
+  kernel written for that qudit starts it at cycle 60 and lasts 430 ns. The
+  call's events, its `duration`, its exports and its simulation were all
+  without the delay; a call that bound a `float` had the delay in its
+  events, and not in its `segments()` unless the value set a wait length,
+  nor in its simulation on the CPU. On several controllers such a call was
+  also placed where every controller's timesteps meet and waited for the
+  longest feedback latency of any of them, where a call with a `float` was
+  not. A call is now scheduled again with its lines placed wherever the
+  control system lists one of them (a delayed line, or any line of several
+  controllers), under every schedule policy, and its events, `segments()`,
+  `duration`, exports and simulation all read that schedule: on two
+  controllers with feedback latencies of 100 and 300 cycles, a measured
+  branch on the first one's qudits follows its readout after 100 cycles, not
+  302. A call on lines the control system does not list shares the schedule
+  made before, which is the written kernel's there.
+- **What a trace takes of a runtime qudit's line is taken for the qudit a
+  call binds.** On controllers with different timesteps or sample rates, a
+  kernel with `pulse.Qudit` parameters was traced once with what fits every
+  controller: `round_duration(line, 13)` on a runtime qudit's line gave 16
+  cycles on a line that moves in timesteps of 2, where the kernel written
+  for that qudit gets 14; a `float` wait of 30 cycles on it was refused for
+  the controller that moves in timesteps of 4; and `custom()` on it was a
+  compile error. A trace now takes them of the line of the qudit its call
+  binds: the durations, the check and the samples of the kernel written for
+  that qudit. Such a kernel has one program for each distinct combination
+  of timestep and sample rate its runtime qudits' lines have, traced once
+  by the first call with that combination, as compiling the written kernel
+  for those qudits would trace it, and shared by the later ones. A kernel
+  whose trace takes none of these, and every kernel on a control system
+  whose controllers move in one timestep at one rate, is traced once as
+  before. Calls made from several threads before the kernel's first trace
+  is done wait for it, and each then takes the program of its lines if one
+  is there: a program is traced once, whichever threads ask for it first.
+- **`exposure` of a kernel of any qudits.** A call of a kernel with
+  `pulse.Qudit` parameters gave an empty table: its rows were read from the
+  module without the call's qudits, whose lines have none. They are read
+  from the call's placed module and are the rows of the same kernel written
+  for those qudits.
 - **A loop of calls on two controllers stays one loop when each controller
   repeats with a period of its own.** With `Link(per_controller=True)`, each
   controller's calls keep their own order on its instance of the link, but
@@ -1166,6 +1434,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulation. Building a system now reports a NaN, infinite or non-numeric
   `anharmonicity_hz` at `qudits[<index>].anharmonicity_hz`; `None`, zero,
   negative and positive values are accepted as before.
+- **A qudit's drive or readout of the wrong type is reported.** A
+  `PhysicalQudit` given a `drive` that is not a `Drive`, or a `readout`
+  that is not a `Readout`, failed when its quantum system was built with
+  `AttributeError: 'int' object has no attribute '_values'`. Building a
+  system now reports each at `qudits[<index>].drive` or
+  `qudits[<index>].readout`, with the system's other problems in one
+  `QuantumSystemDefinitionError`; `None` and every `Drive` and `Readout`
+  are accepted as before.
+- **Readout efficiency and assignment error checks.** Building a quantum system
+  refuses a `DispersiveReadout` whose `efficiency`, `error_1to0` or `error_0to1`
+  is not a finite number in `[0, 1]`.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
@@ -1348,6 +1627,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   failed with an `AttributeError`. Both now raise `pulse.InvalidTypeError`:
   the first says what `qudits=` takes, the second names the key and the type
   of the value. A mapping of `PhysicalQudit` builds the same system as before.
+- **`pulse.quantum_system` checks its name and attribution.** With
+  `qudits=`, an empty `name=""` and an `attribution` that is not a string,
+  such as `attribution=3`, built a system. The first now raises
+  `pulse.InvalidValueError` and the second `pulse.InvalidTypeError` that
+  names the type given.
 - `divmod()` of two times now agrees with `//` and `%`: it gives the same
   quotient and remainder, with a time (not a bare float) as the remainder.
 - **`pulse.load` keeps a phase folded into a drive.** The compiler folds a
@@ -1378,6 +1662,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   an `AttributeError`. They now raise `pulse.InvalidTypeError` that says what
   they take, before matplotlib is imported. Scheduled kernels, their events
   and a `str` or path-like path plot and save as before.
+- **`controller.check` and `controller.usage` check their arguments.**
+  `controller.check(3)`, `controller.usage(3)` and
+  `controller.check(scheduled, 3)` failed with an `AttributeError`. They now
+  raise `pulse.InvalidTypeError`: the first two say they take a scheduled
+  kernel, the third that the limits are a `pulse.Controller` or `None`.
 - **A `figsize` that is not two numbers greater than 0 is refused when a
   schedule is plotted.** `viz.plot_schedule`, `viz.save_schedule` and
   `timeline()` passed `figsize` to matplotlib unchecked, so
@@ -1417,6 +1706,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `result.postselect(None)` or `result.postselect(3)` failed with a built-in
   `TypeError` about an object that is not callable. It now raises
   `pulse.InvalidTypeError` that says what `postselect()` takes.
+- **`ScheduledKernel.bind` refuses a mapping, a str and a bytes.**
+  `generic.bind({"amp": 0.5})` and `generic.bind("5")` took the keys or the
+  characters as the values and named the wrong problem, and `generic.bind(b"5")`
+  bound 53.0. Each now raises `pulse.InvalidTypeError` saying that `bind()`
+  takes a list or tuple of values, as a float does.
 - **CPU simulation of drives apart from each other takes time in proportion
   to the drives.** The CPU integrator steps each stretch of time in which
   some drive plays, and asked every drive of the interval at every stretch
@@ -1479,6 +1773,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - `pulse.simulate()` checks `seed` before lowering the program. A seed other
   than `None` or a non-negative Python or NumPy integer raises
   `InvalidTypeError`.
+- **`classical.dispatch_key` and `classical.random_index` check the name.**
+  `dispatch_key(3)` and `random_index(2, name=3)` failed with an
+  `AttributeError`, and `dispatch_key("")` returned a key no function can
+  have. A name that is not a `str` now raises `pulse.InvalidTypeError`, and
+  `dispatch_key` raises `pulse.InvalidValueError` for a name that is not an
+  identifier. Every valid name keeps its key.
 - **The classical check reports a call whose times run past what it
   counts in, and no longer writes a long loop of calls out one entry per
   iteration in two cases.** The check counts and orders the calls of a
@@ -1502,6 +1802,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - `pulse.Time()` refuses a string or a bool with an `InvalidTypeError`, as
   `n * pulse.ns` does: `pulse.Time("3")` and `pulse.Time(True)` made 3 ns
   and 1 ns.
+- **`Calibration` says what is wrong with its data.** `Calibration(3,
+  name="x")` failed with an `AttributeError`, and data with no measurement
+  runs said the run `None` was missing from an empty list. Data that is not
+  a mapping now raises `pulse.InvalidTypeError`, and data with no
+  measurement runs `pulse.InvalidValueError` saying it has none. A run asked
+  for by name that the data lacks is reported as before.
 - **`pulse.load` holds a module's calls and loops to the bounds it states.**
   Several of the bounds the guide gives for a loaded module could be passed.
   Calls nest at most 256 deep, but a function already counted for an
@@ -1687,6 +1993,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   against every other, in `compile` and again in `check`. Eight times the
   drives at once took about 60 times as long to count; they now take about
   11 times. What is counted, and each message, is the same.
+- **`IdleReplacement` checks `leading` and `trailing`.** Both were converted
+  with `bool()`, so `leading="no"` turned leading windows on. A value other
+  than `True` or `False` now raises `pulse.InvalidTypeError`.
 - **A controller description written again is the one loaded.**
   `pulse.controller(path)` kept a file's parsed description by the file's
   modification time alone, so a file written twice within one tick of the
@@ -2149,6 +2458,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   before), a rate or shape that is not positive, and an outcome the readout
   never reports. Shots between these give the same results to within
   rounding.
+- **`controller.sample_waveform`, `shape_key` and `shape_known` say what a
+  waveform node is.** A node that is not a mapping, or a mapping without a
+  `"shape"`, failed with a `TypeError` or a `KeyError` about indexing. It now
+  raises `pulse.InvalidTypeError` or `pulse.InvalidValueError` that says a
+  waveform node of an exported program is a mapping with a `"shape"` and
+  shows what was given. `sample_waveform` refuses a `samples_per_cycle` that
+  is NaN, infinite, zero or negative with `pulse.InvalidValueError`. `None`
+  is still taken by `shape_key` and `shape_known`.
 - **Examples 19, 20 and 21 on a controller of coarser timesteps.** On a
   controller that starts and times operations every 4 cycles
   (`Controller(cycles_per_timestep=4)`), the binary search of

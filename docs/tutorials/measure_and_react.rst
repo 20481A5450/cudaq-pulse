@@ -236,6 +236,65 @@ On the other shots, its line idles for the same 80 cycles.
 What to notice: the second readout starts at cycle 760 on every shot, so
 the program's timing doesn't depend on the outcome.
 
+With a controller's feedback latency
+------------------------------------
+
+In that schedule the conditional drive starts on the very cycle the readout
+ends. No electronics can do that: turning an outcome into a pulse takes
+time. The schedule is that tight because this QPU has no control system
+attached, so nothing says how long the feedback takes.
+
+Attach one. A controller's feedback latency is the time from the end of a
+readout to the first pulse that can depend on its outcome. Give it 200 ns,
+which is 400 cycles, and compile the same kernel again:
+
+.. code-block:: python
+
+   controller = pulse.Controller(feedback_latency_cycles=400)
+   control_system = pulse.ControlSystem(controllers=[controller])
+   controlled = system.replace(control_system=control_system)
+
+   compiled = pulse.compile(active_reset, quantum_system=controlled)
+   delayed = compiled.lower(controlled.qudits[0])
+
+   print(f"{'kind':8} {'start':>6} {'length':>6}")
+   for event in delayed.schedule:
+       start = event.start_cycles
+       length = event.duration_cycles
+       print(f"{event.kind:8} {start:>6} {length:>6}")
+
+.. code-block:: text
+   :class: output
+
+   kind      start length
+   drive         0     80
+   readout      80    600
+   drive      1080     80
+   readout    1160    600
+
+The conditional drive moved from cycle 680 to cycle 1080, the 400 cycles of
+feedback latency after the readout ends at 680. The second readout moved
+with it.
+
+The qubit waits for the decision, and a qubit that read 1 decays while it
+waits. Compare the two schedules:
+
+.. code-block:: python
+
+   for name, program in (("no control system", scheduled), ("200 ns feedback", delayed)):
+       ground = pulse.simulate(program).level_population(0)
+       print(f"{name:18} ground state at the end: {ground:.4f}")
+
+.. code-block:: text
+   :class: output
+
+   no control system  ground state at the end: 0.9987
+   200 ns feedback    ground state at the end: 0.9952
+
+What to notice: the latency costs 200 ns and about 0.4% of the reset, with
+no change to the kernel. :doc:`control_systems` compares control systems
+this way, with several controllers and the links between them.
+
 Where to go next
 ----------------
 

@@ -64,11 +64,15 @@ RELATED: dict[str, Entry] = {
     },
     "user_guide/conventions": {
         "start": None,
-        "see": ["user_guide/controller_backends"],
+        "see": ["user_guide/backend_program"],
     },
     "user_guide/compilation": {
         "start": "tutorials/several_qubits",
         "see": ["api/compile", "architecture/pipeline"],
+    },
+    "user_guide/scheduling": {
+        "start": "tutorials/several_qubits",
+        "see": ["api/compile", "architecture/mlir_passes"],
     },
     "user_guide/quantum_systems": {
         "start": "tutorials/own_quantum_system",
@@ -76,7 +80,7 @@ RELATED: dict[str, Entry] = {
     },
     "user_guide/transmon_surface17": {
         "start": None,
-        "see": ["api/quantum_systems", "user_guide/controller_backends"],
+        "see": ["api/quantum_systems", "user_guide/control_systems"],
     },
     "user_guide/custom_passes": {
         "start": None,
@@ -90,14 +94,37 @@ RELATED: dict[str, Entry] = {
         "start": "tutorials/classical_calls",
         "see": ["api/classical", "architecture/dialects/classical"],
     },
-    "user_guide/controller_backends": {
-        "start": "tutorials/kernel_to_controller",
-        "see": ["api/controller"],
+    "user_guide/timing": {
+        "start": None,
+        "see": ["user_guide/classical_calls", "user_guide/backend_program"],
     },
+    "user_guide/control_systems": {
+        "start": "tutorials/control_electronics",
+        "see": [
+            "user_guide/backend_program",
+            "user_guide/writing_backends",
+            "api/controller",
+            "api/quantum_systems",
+        ],
+    },
+    "user_guide/backend_program": {
+        "start": "tutorials/kernel_to_controller",
+        "see": ["user_guide/writing_backends", "user_guide/control_systems", "api/controller"],
+    },
+    "user_guide/writing_backends": {
+        "start": "tutorials/kernel_to_controller",
+        "see": ["user_guide/backend_program", "user_guide/control_systems", "api/controller"],
+    },
+    # The page that stood where these three are now lists them itself.
+    "user_guide/controller_backends": {"start": None, "see": []},
     "user_guide/gpu_execution": {
         "start": "tutorials/gpu_simulation",
         "see": ["api/simulation", "architecture/pipeline"],
     },
+    # These index pages list their pages or name them in their own text.
+    "user_guide/index": {"start": None, "see": []},
+    "architecture/index": {"start": None, "see": []},
+    "architecture/simulation_dialects": {"start": None, "see": ["user_guide/gpu_execution"]},
     # The index lists its pages, and these four name their guide pages in
     # their own text.
     "api/index": {"start": None, "see": []},

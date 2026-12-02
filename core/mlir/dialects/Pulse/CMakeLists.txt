@@ -5,6 +5,7 @@ add_mlir_dialect_library(CudaqPulsePulse
   PulseAttrs.cpp
   PulseCallOp.cpp
   PulseDialect.cpp
+  PulseLeaveIfOp.cpp
   PulseOps.cpp
   PulseTypes.cpp
 

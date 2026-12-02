@@ -2,33 +2,34 @@
 # SPDX-License-Identifier: Apache-2.0
 """The README's quick example and the getting-started Hello World run.
 
-Both run as a reader would run them, in a fresh namespace, and print what
-their own comments say they print: the README's one-shot readout is a level
-of its transmon, 1 as often as its comment says, and the rest is the
-scheduled Pulse MLIR; the Hello World simulation prints the P(1) and the
-shots count its comments state.
+Both run as a reader would run them, in a fresh namespace. The README's
+example is the Hello World kernel: it prints the schedule that the README
+and Getting Started both show, then the outcome of one simulated shot, a
+level of its transmon. The Hello World of Getting Started
+prints the schedule its output block shows, and the simulation page, which
+defines the same kernel, the P(1) and the shots count of its own.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import re
-import textwrap
 from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
 
-from tests.test_tutorials import expected_output
+from tests.test_tutorials import code_blocks
 
 _ROOT = Path(__file__).resolve().parents[1]
 _README = _ROOT / "README.md"
 _GETTING_STARTED = _ROOT / "docs" / "getting_started.rst"
+_SIMULATION = _ROOT / "docs" / "simulation" / "index.rst"
 _BUILD_BIN = _ROOT / "build" / "dev" / "bin"
 _PYTHON_FENCE = re.compile(r"```python\n(.*?)\n```", re.S)
-_CODE_BLOCK = re.compile(r"\s*\.\. code-block:: python\s*$")
-# The README's comment on its one shot: how many shots of 100 read 1.
-_READS_ONE = re.compile(r"# the readout's outcome: 1 in about (\d+) shots of 100")
+_TEXT_FENCE = re.compile(r"```text\n(.*?)\n```", re.S)
 
 
 @pytest.fixture(autouse=True)
@@ -47,76 +48,58 @@ def _first_python_fence(text: str) -> str:
     return match.group(1)
 
 
-def _section_lines(text: str, title: str) -> list[str]:
-    """The lines of the ``.rst`` section headed *title*, up to the next section."""
-    lines = text.splitlines()
-    start = next(
-        i
-        for i, line in enumerate(lines)
-        if line.strip() == title and i + 1 < len(lines) and set(lines[i + 1].strip()) <= {"-", "="}
-    )
-    end = len(lines)
-    for i in range(start + 2, len(lines) - 1):
-        if lines[i].strip() and set(lines[i + 1].strip()) in ({"-"}, {"="}):
-            end = i
-            break
-    return lines[start + 2 : end]
-
-
-def _python_blocks(lines: list[str]) -> list[str]:
-    """The ``.. code-block:: python`` bodies in *lines*, in order, dedented."""
-    blocks: list[str] = []
-    i = 0
-    while i < len(lines):
-        if _CODE_BLOCK.match(lines[i]):
-            i += 1
-            body: list[str] = []
-            while i < len(lines) and (not lines[i].strip() or lines[i][:1] in " \t"):
-                body.append(lines[i])
-                i += 1
-            blocks.append(textwrap.dedent("\n".join(body)).strip())
-        else:
-            i += 1
-    return blocks
-
-
-@pytest.mark.skipif(not _README.is_file(), reason="needs the source tree's README.md")
+@pytest.mark.skipif(
+    not (_README.is_file() and _GETTING_STARTED.is_file()),
+    reason="needs the source tree's README.md and docs/",
+)
 def test_the_readme_quick_example_runs(capsys):
-    code = _first_python_fence(_README.read_text())
+    readme = _README.read_text()
+    code = _first_python_fence(readme)
     namespace: dict = {"__name__": "readme_quick_example"}
     exec(compile(code, "README.md, quick example", "exec"), namespace)
     lines = capsys.readouterr().out.splitlines()
-    assert lines, "the quick example printed nothing"
-    # The example's one shot is not seeded, so its line is any outcome the
-    # simulated transmon can give: one of its three levels, the third one
-    # included (a few shots in a thousand end in it).
-    kernel = namespace["rabi_oscillation"]
-    arguments = (namespace["qubit"], 0.5, namespace["duration"], namespace["sigma"])
-    result = pulse.simulate(kernel, *arguments)
+    # The schedule comes first: the lines Getting Started shows for the same
+    # kernel, which are also the lines of the README's own output block.
+    outputs = [output for _, _, output in code_blocks(_GETTING_STARTED) if output is not None]
+    shown = outputs[0]
+    assert len(shown) == 3 and shown[0].startswith("length:")
+    assert lines[:-1] == shown, "the schedule is not the one Getting Started shows"
+    fence = _TEXT_FENCE.search(readme, readme.index(code) + len(code))
+    assert fence is not None, "no ```text block after the quick example"
+    assert fence.group(1).splitlines() == shown, "the README shows another schedule"
+    # Then the one simulated shot. It is not seeded, so its line is any
+    # outcome the simulated transmon can give: one of its three levels, the
+    # third one included (a few shots in a thousand end in it).
+    kernel = namespace["rabi"]
+    assert "rabi(qubit, 0.16)" in code and "rabi.lower(qubit, 0.16)" in code
+    result = pulse.simulate(kernel, namespace["qubit"], 0.16)
     probability = {branch.levels[0]: branch.probability for branch in result.branches}
     assert set(probability) == {0, 1, 2}
     assert all(p > 0 for p in probability.values())
-    assert lines[0] in {str(level) for level in probability}, (
-        f"first line {lines[0]!r} is not a readout outcome"
+    assert lines[-1] in {str(level) for level in probability}, (
+        f"last line {lines[-1]!r} is not a readout outcome"
     )
-    assert "pulse.drive" in "\n".join(lines[1:]), "the rest is not the scheduled Pulse MLIR"
-    # The outcome is 1 as often as the example's comment says.
-    stated = _READS_ONE.search(code)
-    assert stated is not None, "the quick example no longer says how often its shot reads 1"
-    assert abs(probability[1] - int(stated[1]) / 100) < 0.005
+    # The README says most shots read 1 and states no number.
+    assert "most shots read 1" in " ".join(readme.split())
+    assert probability[1] > 0.9
 
 
 @pytest.mark.skipif(not _GETTING_STARTED.is_file(), reason="needs the source tree's docs/")
-def test_the_hello_world_blocks_run_and_print_their_comments(capsys):
-    blocks = _python_blocks(_section_lines(_GETTING_STARTED.read_text(), "Hello World"))
-    assert len(blocks) == 2, f"Hello World has {len(blocks)} python blocks, expected 2"
+def test_the_hello_world_blocks_run_and_print_what_the_pages_show():
+    # Getting Started compiles the kernel and prints its schedule; the
+    # simulation page defines the same kernel again and simulates it. They
+    # run in one namespace, one page after the other, and each output block
+    # is what the block before it prints.
     namespace: dict = {"__name__": "getting_started_hello_world"}
-    for code in blocks:
-        exec(compile(code, "getting_started.rst, Hello World", "exec"), namespace)
-    out = capsys.readouterr().out
-    # The numbers come from the simulate block's own comments, so the test
-    # follows the page when a number is updated on purpose.
-    expected = expected_output(blocks[1])
-    assert len(expected) == 2, f"the simulate block states {len(expected)} outputs, expected 2"
-    for line in expected:
-        assert line in out, f"the Hello World output has no {line!r}"
+    checked = 0
+    for page in (_GETTING_STARTED, _SIMULATION):
+        blocks = code_blocks(page)
+        assert blocks, f"{page.name} has no python block"
+        for _, code, shown in blocks:
+            printed = io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                exec(compile(code, f"{page.name}, Hello World", "exec"), namespace)
+            if shown is not None:
+                assert printed.getvalue().rstrip("\n").splitlines() == shown, page.name
+                checked += 1
+    assert checked == 2, f"{checked} output blocks were checked, expected 2"

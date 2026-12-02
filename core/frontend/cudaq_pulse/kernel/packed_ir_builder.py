@@ -84,6 +84,9 @@ _SELECT = 41
 _MAX_CYCLES = 42
 # [site number, kind] of the op just written: idle replacement's trace only.
 _SITE = 43
+# [0, a result, what stands for it] and [1, what stood for it, the same or
+# its twin]: written by kernel/_loop_entries.py.
+_STAND_IN = 46
 _LATENCY_MODE = {"bounded": 0, "timeout": 1, "blocking": 2}
 # "and" and "or" take two i1 values only (compare_bits).
 _COMPARE = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5, "and": 6, "or": 7}
@@ -455,12 +458,8 @@ class PackedIRBuilder:
         self._n_readouts = 0
         # Set by the emitter when the trace evaluated an impure host call.
         self.impure = False
-        # For the guard, kept by the emitter: the dict items the trace read,
-        # (id(dict), key) -> (dict, key, value), and the ids of the dicts it
-        # iterated or tested with `in`, whose every item matters. dict_items
-        # holds too the attributes the trace read off other objects,
-        # (id(obj), name) -> (obj, name, value).
-        self.dict_items: dict[tuple[int, Any], tuple[dict[Any, Any], Any, Any]] = {}
+        # Item and attribute reads and indirect helpers, plus the dicts used whole.
+        self.dict_items: dict[Any, Any] = {}
         self.dict_whole: set[int] = set()
         # The compilation's loop-unroll threshold; None for the default.
         self.unroll_threshold: int | None = None
@@ -500,7 +499,7 @@ class PackedIRBuilder:
         # Every op writes at least one word after counting itself, so the
         # op past the limit reaches the cap set here, or an earlier one.
         if self._op_count > limit:
-            from ._emitter import instruction_limit_error
+            from ._emit_errors import instruction_limit_error
 
             raise instruction_limit_error(self._op_count, limit, self._limit_checks)
         from ._emitter import note_unrolled_progress

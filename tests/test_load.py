@@ -3218,3 +3218,61 @@ module {{
     ) as refused:
         pulse.load(text(f"{called}\n      scf.yield %b1, %bt1 : {T}"), entry="shot", qudits=qudits)
     assert "the drive line of qudit 0 and the drive line of qudit 1" in str(refused.value)
+
+
+LEFT_AT_RUN_TIME = """
+module {
+  func.func @reset(%q: !pulse.qudit) attributes {pulse.schedule_state =
+        #pulse.schedule_state<timed>} {
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+    %r, %u = pulse.get_readout_line %q : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
+    %n = arith.constant 64 : i64
+    %amp = arith.constant 0.05 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %true = arith.constant true
+    %r9, %u9 = scf.for %i = %c0 to %c4 step %c1 iter_args(%ri = %r, %ui = %u)
+        -> (!pulse.readout_line, !pulse.tone) {
+      %r1, %u1, %m = pulse.readout %ri, %w, %ui, iq <{duration_cycles = 64 : i64,
+            period_cycles = array<i64: 64>, start_cycles = 0 : i64}>
+          : !pulse.readout_line, !pulse.waveform, !pulse.tone
+            -> !pulse.readout_line, !pulse.tone, !pulse.measurement
+      %one = pulse.is_set %m : !pulse.measurement -> i1
+      %read_zero = arith.xori %one, %true : i1
+      LEAVE
+      scf.yield %r2, %u2 : !pulse.readout_line, !pulse.tone
+    }
+    return
+  }
+}
+"""
+
+
+def test_a_loop_left_at_run_time_is_refused_at_load(system):
+    """pulse.leave_if has no schedule yet: a loaded function that holds one
+    is refused by name, placed or not, and the same loop without it loads."""
+    placed = (
+        "<{duration_cycles = 0 : i64, period_cycles = array<i64: 64>, start_cycles = 64 : i64}>"
+    )
+    for timing in ("", " " + placed):
+        leave = (
+            f"%r2, %u2 = pulse.leave_if %read_zero, %r1, %u1{timing}"
+            " : !pulse.readout_line, !pulse.tone"
+        )
+        with pytest.raises(
+            pulse.CompilationError,
+            match=r"load: reset leaves a loop at run time with pulse\.leave_if, "
+            "which is not scheduled yet",
+        ) as refused:
+            pulse.load(
+                LEFT_AT_RUN_TIME.replace("LEAVE", leave), entry="reset", qudits=system.qudits[:1]
+            )
+        assert refused.value.code == "wrong_argument"
+    whole = LEFT_AT_RUN_TIME.replace("LEAVE\n", "").replace(
+        "scf.yield %r2, %u2", "scf.yield %r1, %u1"
+    )
+    program = pulse.load(whole, entry="reset", qudits=system.qudits[:1])
+    assert [e[2] for e in events(program)] == [0, 64, 128, 192]

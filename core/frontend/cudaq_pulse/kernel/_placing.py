@@ -8,6 +8,7 @@ the first such kernel.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,19 @@ from .ir_builder import Parameter
 if TYPE_CHECKING:
     from .._device import QuantumSystem
     from ._kernel import Kernel
+
+
+class _Tracing(threading.local):
+    """In each thread, the call a kernel with list or qudit parameters is
+    being traced for (``_build_placed``): the kernel, the call's values, its
+    quantum system and options, and the record of the trace this one runs
+    inside, if any. A trace reads it where its answer depends on the qudits
+    the call binds (``_placed_lines``)."""
+
+    placed: tuple[Any, tuple[Any, ...], Any, Any, Any] | None = None
+
+
+_tracing = _Tracing()
 
 
 class _Placing(_Dispatcher):
@@ -191,7 +205,8 @@ def _relocate(
         if view is not None:
             return view
     # A module with list or qudit parameters is a _Placed or _CheckedPlaced.
-    place: Callable[..., ScheduledKernel] = lowered.bind
+    # numbers is a list: _bind_call is bind() without the check of its type.
+    place: Callable[..., ScheduledKernel] = lowered._bind_call  # type: ignore[attr-defined]
     view = place(numbers, placement, quantum_system)
     if views is not None and quantum_system is not None and len(views) < _PLACEMENTS:
         views[(placement, quantum_system)] = view
@@ -236,6 +251,8 @@ def _build_placed(
 ) -> tuple[ScheduledKernel, Any]:
     """``build`` for a kernel with list, qudit or register parameters:
     *trace_args*, the call's values, gets their tracing stand-ins."""
+    outer = _tracing.placed
+    _tracing.placed = (kernel, tuple(trace_args), target, options, outer)
     names = kernel._names
     kinds = kernel._kinds
     for i in kernel._declared_float:
@@ -284,16 +301,19 @@ def _build_placed(
     # parameters, bound as any other.
     relocated = any(kinds[i] != _FLOAT for i in runtime)
     role = _Role((*symbols, *slotted)) if relocated else None
-    return build(
-        fn,
-        trace_args,
-        tuple(parameters),
-        target,
-        options,
-        len(slotted),
-        role,
-        kernel.max_duration_cycles,
-    )
+    try:
+        return build(
+            fn,
+            trace_args,
+            tuple(parameters),
+            target,
+            options,
+            len(slotted),
+            role,
+            kernel.max_duration_cycles,
+        )
+    finally:
+        _tracing.placed = outer
 
 
 def _real(value: Any) -> float:

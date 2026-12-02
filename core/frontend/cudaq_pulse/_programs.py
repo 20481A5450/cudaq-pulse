@@ -12,11 +12,19 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from .compiler import ScheduledKernel, _bind_checked
+from .compiler import (
+    _VALUES_TYPES,
+    ScheduledKernel,
+    Segment,
+    _bind_checked,
+    _bind_count_error,
+    _values_type,
+)
 
 if TYPE_CHECKING:
     from . import _clocks
     from ._device import QuantumSystem
+    from ._exposure import Exposure
     from .compiler import CompileOptions
 
 # Placements whose qudits a role remembers.
@@ -205,7 +213,65 @@ class _Placed(ScheduledKernel):
         """This module with values for its float parameters and, with
         *carriers*, its runtime qudits bound on *target*, sharing it. The
         values are checked as ``ScheduledKernel.bind`` checks them."""
+        if values.__class__ not in _VALUES_TYPES:
+            _values_type(values)
         return _place(self, values, carriers, target)
+
+    def _bind_call(
+        self,
+        values: Sequence[float],
+        carriers: tuple[int, ...] = (),
+        target: QuantumSystem | None = None,
+    ) -> ScheduledKernel:
+        """``bind`` for a call of the kernel, whose values are a list the
+        call made: their type needs no check."""
+        return _place(self, values, carriers, target)
+
+    # A call placed on given qudits has a schedule of its own where the
+    # control system lists one of their lines (a delayed line, or any line
+    # of several controllers): its segments are read from the placed
+    # module, which its events and its duration read too.
+    # ``ScheduledKernel._segments`` builds them the same way from the module
+    # a program without carriers has. Which segment each event lies in is
+    # the same in both modules (``_event_segments``).
+    def _segments(self) -> tuple[list[Segment], list[int | None]]:
+        if not self.carriers:
+            return super()._segments()
+        module = self._concrete()
+        with self._lock:
+            boundaries = module.segment_boundaries()
+        segments = [Segment(0, "start", -1, 0, 0, 0)]
+        after: list[int | None] = [None]
+        for k, (kind, line, start, lowest, highest, before) in enumerate(boundaries, start=1):
+            most = segments[before].max_shift_cycles
+            extra = None if most is None or highest < 0 else most + highest - lowest
+            segments.append(Segment(k, kind, line, start + lowest, 0, extra))
+            after.append(before)
+        return segments, after
+
+    @property
+    def exposure(self) -> Exposure:
+        """``ScheduledKernel.exposure``; of a call placed on given qudits,
+        read from the placed module, whose lines have their qudits."""
+        from ._exposure import report
+
+        if not self.carriers:
+            return report(self)
+        return report(_PlacedProgram(self))
+
+
+class _PlacedProgram:
+    """What ``_exposure.report`` reads of a program, for a call placed on
+    given qudits: its lock, its quantum system and its module with the
+    carriers bound and, as a program without carriers has it, the float
+    arguments kept."""
+
+    __slots__ = ("_lock", "_module", "quantum_system")
+
+    def __init__(self, view: ScheduledKernel) -> None:
+        self._lock = view._lock
+        self._module = _placement(view) if view.arguments else view._concrete()
+        self.quantum_system = view.quantum_system
 
 
 def _placement(view: ScheduledKernel) -> Any:
@@ -219,7 +285,11 @@ def _placement(view: ScheduledKernel) -> Any:
         with view._lock:
             target = view.quantum_system
             _, frequencies, readouts = target._frequency_tables(max(view.carriers) + 1)
-            module = view._module.place_carriers(view.carriers, frequencies, readouts)
+            # A scheduled module is scheduled again where the control system
+            # lists a line of a carrier, as the call's own module is
+            # (``_concrete_general``).
+            args = _schedule_args(view.options, view.clocks) if view.scheduled else ()
+            module = view._module.place_carriers(view.carriers, frequencies, readouts, *args)
         if len(role.modules) >= _PLACED_MODULES:
             role.modules.clear()
         role.modules[key] = module
@@ -232,14 +302,29 @@ def _place(
     carriers: tuple[int, ...],
     target: QuantumSystem | None,
 ) -> _Placed:
-    """``ScheduledKernel.bind`` of a module with list or qudit parameters."""
-    if (
-        lowered._generic is not None
-        and not carriers
-        and not _bind_checked(lowered.parameters, values)
-    ):
-        # A call's values and qudits are bound: binding none keeps them.
-        return lowered  # type: ignore[return-value]
+    """``ScheduledKernel.bind`` of a module with list or qudit parameters,
+    after the check of what *values* is."""
+    if lowered._generic is not None:
+        if not carriers:
+            if not _bind_checked(lowered.parameters, values):
+                # A call's values and qudits are bound: binding none keeps
+                # them.
+                return lowered  # type: ignore[return-value]
+        else:
+            # A call placed on other qudits takes its values anew, one per
+            # float parameter of the module without values, which a call
+            # that was itself placed again reaches through the calls
+            # before it.
+            module = lowered._generic
+            while module._generic is not None:
+                module = module._generic
+            try:
+                fits = len(values) == len(module.parameters)
+            except TypeError:
+                # Not a list of values at all: the same error says so.
+                fits = False
+            if not fits:
+                raise _bind_count_error(module.parameters, values)
     try:
         fits = len(values) == len(lowered.parameters)
     except TypeError:
@@ -358,6 +443,18 @@ class _CheckedPlaced(_CheckedPerCall):
         carriers: tuple[int, ...] = (),
         target: QuantumSystem | None = None,
     ) -> ScheduledKernel:
+        if values.__class__ not in _VALUES_TYPES:
+            _values_type(values)
+        return self._bind_call(values, carriers, target)
+
+    def _bind_call(
+        self,
+        values: Sequence[float],
+        carriers: tuple[int, ...] = (),
+        target: QuantumSystem | None = None,
+    ) -> ScheduledKernel:
+        """``bind`` for a call of the kernel, whose values are a list the
+        call made: their type needs no check."""
         view = _place(self, values, carriers, target)
         if not carriers:
             return self._accept(view)

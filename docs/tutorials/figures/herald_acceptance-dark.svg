@@ -3,8 +3,8 @@
    SPDX-License-Identifier: Apache-2.0
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="303.24pt" height="126.09pt" viewBox="0 0 303.24 126.09" xmlns="http://www.w3.org/2000/svg" version="1.1">
- <title id="title">Shots kept by each attempt</title>
- <desc id="desc">The share of shots the herald keeps, by the number of attempts: 1, 97.2%; 2, 99.9%; 3, 99.9%. The second attempt recovers most of the shots the first dropped; a third adds almost nothing.</desc>
+ <title id="title">Shots that succeed</title>
+ <desc id="desc">The share of shots whose herald succeeds, by the attempts allowed, with the ideal readout: 1, 97.2%; 2, 99.9%; 3, 99.9%. The second attempt recovers most of the shots the first rejected; a third adds almost nothing.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>
@@ -41,7 +41,7 @@ L 0 3
       </g>
      </g>
      <g id="text_1">
-      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="80.34" y="121.17" transform="rotate(-0 80.34 121.17)">1 attempt</text>
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="80.34" y="121.17" transform="rotate(-0 80.34 121.17)">at most 1</text>
      </g>
     </g>
     <g id="xtick_2">
@@ -51,7 +51,7 @@ L 0 3
       </g>
      </g>
      <g id="text_2">
-      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="172.02" y="121.17" transform="rotate(-0 172.02 121.17)">2 attempts</text>
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="172.02" y="121.17" transform="rotate(-0 172.02 121.17)">at most 2</text>
      </g>
     </g>
     <g id="xtick_3">
@@ -61,7 +61,7 @@ L 0 3
       </g>
      </g>
      <g id="text_3">
-      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="263.69" y="121.17" transform="rotate(-0 263.69 121.17)">3 attempts</text>
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="263.69" y="121.17" transform="rotate(-0 263.69 121.17)">at most 3</text>
      </g>
     </g>
    </g>
@@ -100,13 +100,13 @@ L 300.36 12.45
      </g>
     </g>
     <g id="text_7">
-     <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="9.71" y="55.54" transform="rotate(-90 9.71 55.54)">shots kept</text>
+     <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="9.71" y="55.54" transform="rotate(-90 9.71 55.54)">shots that succeeded</text>
     </g>
    </g>
    <g id="line2d_10">
     <path d="M 80.34 78.83
-L 172.02 15.16
-L 263.69 14.99
+L 172.02 14.40
+L 263.69 14.21
 " clip-path="url(#p4a7a10aff2)" style="fill: none; stroke: #2c2f33; stroke-width: 2; stroke-linecap: round"/>
    </g>
    <g id="patch_3">
@@ -130,18 +130,18 @@ z
     </defs>
     <g clip-path="url(#p4a7a10aff2)">
      <use xlink:href="#mbcd65741a7" x="80.34" y="78.83" style="fill: #4dd0c4"/>
-     <use xlink:href="#mbcd65741a7" x="172.02" y="15.16" style="fill: #4dd0c4"/>
-     <use xlink:href="#mbcd65741a7" x="263.69" y="14.99" style="fill: #4dd0c4"/>
+     <use xlink:href="#mbcd65741a7" x="172.02" y="14.40" style="fill: #4dd0c4"/>
+     <use xlink:href="#mbcd65741a7" x="263.69" y="14.21" style="fill: #4dd0c4"/>
     </g>
    </g>
    <g id="text_8">
     <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="80.34" y="91.91" transform="rotate(-0 80.34 91.91)">97.2%</text>
    </g>
    <g id="text_9">
-    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="172.02" y="28.24" transform="rotate(-0 172.02 28.24)">99.9%</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="172.02" y="27.48" transform="rotate(-0 172.02 27.48)">99.9%</text>
    </g>
    <g id="text_10">
-    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="263.69" y="28.07" transform="rotate(-0 263.69 28.07)">99.9%</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="263.69" y="27.29" transform="rotate(-0 263.69 27.29)">99.9%</text>
    </g>
   </g>
  </g>
