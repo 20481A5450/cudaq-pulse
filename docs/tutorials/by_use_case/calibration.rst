@@ -8,26 +8,41 @@ Calibrate a device
 For people who tune up and characterize qubits. Read first:
 :doc:`../coherence`.
 
-.. list-table::
-   :header-rows: 1
-   :widths: 26 40 12 22
+.. grid:: 1 1 2 3
+   :gutter: 3
 
-   * - Tutorial
-     - What you do
-     - Level
-     - Needs
-   * - :doc:`../coherence`
-     - Measure T1, Ramsey fringes and an echo on a simulated qubit
-     - First steps
-     - A CPU
-   * - :doc:`../idle_replacement`
-     - Fill a qubit's idle time during a readout with echo pulses
-     - Core
-     - A CPU
-   * - :doc:`../adaptive_calibration`
-     - Track a drifting T1 with an estimator that picks each wait during the run
-     - Advanced
-     - A CPU; :doc:`../classical_calls` first
+   .. grid-item-card:: Coherence: T1, Ramsey and Echo
+      :link: ../coherence
+      :link-type: doc
+      :link-alt: Coherence: T1, Ramsey and Echo
+
+      Measure T1, Ramsey fringes and an echo on a simulated qubit
+
+      .. card-footer::
+
+         :bdg-primary:`Read first` First steps · A CPU
+
+   .. grid-item-card:: Idle Replacement: Echoing a Readout's Crosstalk
+      :link: ../idle_replacement
+      :link-type: doc
+      :link-alt: Idle Replacement: Echoing a Readout's Crosstalk
+
+      Fill a qubit's idle time during a readout with echo pulses
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: Adaptive Calibration in One Program
+      :link: ../adaptive_calibration
+      :link-type: doc
+      :link-alt: Adaptive Calibration in One Program
+
+      Track a drifting T1 with an estimator that picks each wait during the run
+
+      .. card-footer::
+
+         Advanced · A CPU; "Calling Classical Code During Quantum Runtime" first
 
 All the groups are on :doc:`../index`.
 

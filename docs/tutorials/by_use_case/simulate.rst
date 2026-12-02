@@ -8,22 +8,30 @@ Simulation
 For people who run programs without control electronics; see also
 :doc:`../../simulation/index`. Read first: :doc:`../first_pulse_program`.
 
-.. list-table::
-   :header-rows: 1
-   :widths: 26 40 12 22
+.. grid:: 1 1 2 2
+   :gutter: 3
 
-   * - Tutorial
-     - What you do
-     - Level
-     - Needs
-   * - :doc:`../first_pulse_program`
-     - Install, write one kernel, simulate a Rabi oscillation and read the schedule
-     - First steps
-     - A CPU; listed under Start
-   * - :doc:`../gpu_simulation`
-     - Run a coupled pair on the CPU and then on a GPU (research preview)
-     - Core
-     - Linux and an NVIDIA GPU; its CPU parts run anywhere
+   .. grid-item-card:: Your First Pulse Program
+      :link: ../first_pulse_program
+      :link-type: doc
+      :link-alt: Your First Pulse Program
+
+      Install, write one kernel, simulate a Rabi oscillation and read the schedule
+
+      .. card-footer::
+
+         :bdg-primary:`Read first` First steps · A CPU; listed under Start
+
+   .. grid-item-card:: Simulating on a GPU
+      :link: ../gpu_simulation
+      :link-type: doc
+      :link-alt: Simulating on a GPU
+
+      Run a coupled pair on the CPU and then on a GPU (research preview)
+
+      .. card-footer::
+
+         Core · Linux and an NVIDIA GPU; its CPU parts run anywhere
 
 All the groups are on :doc:`../index`.
 
