@@ -881,6 +881,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A tone change made in one segment is not listed under a condition of a
+  later one.** A change of a tone's phase or frequency made before a branch
+  that only one arm takes is listed for the other arm, at that arm's start
+  and under its condition. When an answer waited for as long as it takes, or
+  a wait whose length is an answer, lies between the change and the branch,
+  the controller export listed that update at the change's cycle in the
+  arm's segment: before that segment starts, under a condition known only
+  in it. Such a change is now one `frame_update` event where it is made, in
+  its own segment and under no condition, in both export formats and with
+  the loop kept or written out; one a loop's last round leaves to such an
+  arm is one event after the loop, in the segment of its last round. The
+  arm that plays takes the change as before, and no cycle, phase or
+  frequency changes. The events before the branch are numbered one higher
+  where an update moved in front of them, and so are the readouts and
+  answers that conditions refer to. A change in the segment of its branch,
+  and every program without such a wait or answer, is listed as before.
+
 - **A tone change written after a point where timing can move is made no
   earlier than its segment starts.** A `shift_phase`, `set_phase`,
   `shift_frequency` or `set_frequency` written after an answer of a

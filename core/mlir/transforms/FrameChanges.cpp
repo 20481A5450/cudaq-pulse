@@ -156,20 +156,16 @@ bool notBefore(const Time &a, const Time &b) {
 /// it takes, before the change on the timeline of its tone.
 class LinesAtChanges {
 public:
-  LinesAtChanges(mlir::func::FuncOp function, bool segments) {
+  LinesAtChanges(mlir::func::FuncOp function, bool segments)
+      : segments(segments) {
     if (segments) {
       mlir::MLIRContext *context = function->getContext();
       timeline = mlir::StringAttr::get(context, classical::kTimelineAttr);
       variable = mlir::StringAttr::get(context, "classical.variable");
       blocking = mlir::StringAttr::get(context, "classical.blocking");
     }
-    // Decided once for the module: a walk that looks for segments, or one
-    // that does not ask at any op.
     for (mlir::Block &block : function.getBody())
-      if (segments)
-        walk<true>(block);
-      else
-        walk<false>(block);
+      walk(block);
   }
 
   mlir::Value at(mlir::Operation *change) const { return lines.lookup(change); }
@@ -179,8 +175,8 @@ public:
     return openers.lookup(change);
   }
 
-  /// Whether `change` is in another segment than `site` lists it in: the
-  /// start of the arms of a branch, or the end of a loop.
+  /// Whether `change` is in another segment than the branch `site`, whose
+  /// arms would list it at their start.
   bool crosses(mlir::Operation *change, mlir::Operation *site) {
     auto found = listed.find(site);
     if (found == listed.end())
@@ -195,13 +191,13 @@ private:
   llvm::DenseMap<mlir::Operation *, mlir::Value> current;
   llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>> replaced;
   llvm::DenseMap<mlir::Operation *, mlir::Value> lines;
+  bool segments;
   mlir::StringAttr timeline, variable, blocking;
   /// The latest op that opened a segment on each timeline, in program
   /// order, and the one before each change.
   llvm::SmallDenseMap<int64_t, mlir::Operation *, 2> opened;
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> openers;
-  /// What `opened` held where a branch starts and where a loop ends, once
-  /// a segment was opened.
+  /// What `opened` held where a branch starts, once a segment was opened.
   llvm::DenseMap<mlir::Operation *,
                  llvm::SmallDenseMap<int64_t, mlir::Operation *, 2>>
       listed;
@@ -239,7 +235,6 @@ private:
     }
   }
 
-  template <bool Segments>
   void walk(mlir::Block &block) {
     for (mlir::BlockArgument argument : block.getArguments())
       note(argument);
@@ -248,14 +243,14 @@ private:
         if (mlir::Operation *line = lineOfTone(&op))
           if (mlir::Value version = current.lookup(line))
             lines[&op] = version;
-        if constexpr (Segments) {
-          if (!opened.empty())
-            if (mlir::Operation *opener = opened.lookup(timelineOf(&op)))
-              openers[&op] = opener;
-        }
+        if (!opened.empty())
+          if (mlir::Operation *opener = opened.lookup(timelineOf(&op)))
+            openers[&op] = opener;
         continue;
       }
-      if constexpr (Segments) {
+      // One question at an op of a module without a classical function, as
+      // before a branch could be in another segment than a change.
+      if (segments) {
         if (opens(&op))
           opened[timelineOf(&op)] = &op;
         else if (!opened.empty() && mlir::isa<mlir::scf::IfOp>(op))
@@ -264,16 +259,12 @@ private:
       for (mlir::Region &region : op.getRegions())
         for (mlir::Block &inner : region) {
           size_t mark = replaced.size();
-          walk<Segments>(inner);
+          walk(inner);
           while (replaced.size() > mark) {
             auto [line, version] = replaced.pop_back_val();
             current[line] = version;
           }
         }
-      if constexpr (Segments) {
-        if (!opened.empty() && mlir::isa<mlir::scf::ForOp>(op))
-          listed[&op] = opened;
-      }
       for (mlir::Value result : op.getResults())
         note(result);
     }
@@ -991,23 +982,34 @@ private:
     }
     if (changes.empty())
       return;
-    // A change made in one segment is not listed in another: the update
-    // would be at a cycle before the segment it is listed in starts, under
-    // a condition known only there. It is made where it is written,
-    // whichever way the program goes after it, as a change on a path this
-    // does not follow is.
-    if (segments && llvm::any_of(changes, [&](mlir::Operation *change) {
-          return segments->crosses(change, site);
-        })) {
-      fallback(tone);
-      return;
-    }
-    llvm::SmallVector<int64_t> &into = lists[{site, name}];
+    // A change made in one segment is not listed with an arm in another:
+    // the update would be at a cycle before the segment it is listed in
+    // starts, under a condition known only there. It is made where it is
+    // written, whichever way the program goes after it: an update of its
+    // own there, or, in a loop the branch is not in, the loop's after its
+    // last round, as a change the loop carries out to nothing.
     for (mlir::Operation *change : changes) {
+      mlir::Operation *listing = site;
+      mlir::StringAttr under = name;
+      if (segments && segments->crosses(change, site)) {
+        listing = nullptr;
+        for (mlir::scf::ForOp around : pulse::enclosingLoops(change))
+          if (!around->isAncestor(site)) {
+            listing = around;
+            under = names.exitUpdates;
+            break;
+          }
+        if (!listing) {
+          inPlace.insert(change);
+          continue;
+        }
+      }
       auto [it, inserted] = ids.try_emplace(change, nextId);
       if (inserted)
         ++nextId;
-      into.push_back(it->second);
+      llvm::SmallVector<int64_t> &into = lists[{listing, under}];
+      if (listing == site || !llvm::is_contained(into, it->second))
+        into.push_back(it->second);
     }
   }
 };
