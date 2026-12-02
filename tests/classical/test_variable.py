@@ -483,10 +483,128 @@ def test_the_segments_of_a_kernel_of_any_qudits_are_the_same_on_each_pair():
 def test_a_program_that_binds_no_values_is_read_as_compiled():
     # What segments() relies on for such a program. One of given qudits is
     # scheduled when compiled; the module a call of a float kernel shares
-    # has no schedule but its own, at the lowest lengths.
+    # has no schedule but its own, at the lowest lengths. A kernel of any
+    # qudits placed on given ones is read from the placed module, where its
+    # events and its duration are read.
     placed = pulse.compile(answer_wait_on_any_qudits).lower(Q[3], Q[5])
     assert placed.arguments == () and placed.scheduled
+    assert placed._concrete() is not placed._module
     call = pulse.compile(answer_wait_after_a_bound_wait).lower(Q[0], Q[1], 2500.0)
     generic = call.generic
     assert generic.arguments == () and generic._concrete() is generic._module
     assert generic.segments()[1].start_cycles < call.segments()[1].start_cycles
+
+
+@pulse.kernel
+def answer_wait_on_given_qudits(a, b):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    drive(da, square(100 * pulse.ns, 0.2))
+    sync(da, db, rb)
+    m = readout(rb, square(400 * pulse.ns, 0.05))
+    t = gap_after.submit([m]).result()
+    wait(db, t * pulse.ns, bounds=(20 * pulse.ns, 100 * pulse.ns))
+    sync(da, db)
+    drive(da, square(20 * pulse.ns, 0.2))
+
+
+@pulse.kernel
+def answer_wait_after_a_bound_wait_on_any_qudits(a: pulse.Qudit, b: pulse.Qudit, tau: float):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    wait(da, tau * pulse.ns)
+    sync(da, db, rb)
+    m = readout(rb, square(400 * pulse.ns, 0.05))
+    t = gap_after.submit([m]).result()
+    wait(db, t * pulse.ns, bounds=(20 * pulse.ns, 100 * pulse.ns))
+    sync(da, db)
+    drive(da, square(20 * pulse.ns, 0.2))
+
+
+@pulse.kernel
+def answer_wait_after_a_scaled_drive(a, b, amplitude: float):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    drive(da, square(100 * pulse.ns, amplitude))
+    sync(da, db, rb)
+    m = readout(rb, square(400 * pulse.ns, 0.05))
+    t = gap_after.submit([m]).result()
+    wait(db, t * pulse.ns, bounds=(20 * pulse.ns, 100 * pulse.ns))
+    sync(da, db)
+    drive(da, square(20 * pulse.ns, 0.2))
+
+
+@pulse.kernel
+def answer_wait_after_a_scaled_drive_on_any_qudits(
+    a: pulse.Qudit, b: pulse.Qudit, amplitude: float
+):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    drive(da, square(100 * pulse.ns, amplitude))
+    sync(da, db, rb)
+    m = readout(rb, square(400 * pulse.ns, 0.05))
+    t = gap_after.submit([m]).result()
+    wait(db, t * pulse.ns, bounds=(20 * pulse.ns, 100 * pulse.ns))
+    sync(da, db)
+    drive(da, square(20 * pulse.ns, 0.2))
+
+
+def _readout_1_delayed():
+    from cudaq_pulse.controller import DriveLine, ReadoutLine
+
+    return pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(
+                drive_lines=[DriveLine(q) for q in range(4)],
+                readout_lines=[ReadoutLine(q, delay_ns=30.0 if q == 1 else 0.0) for q in range(4)],
+            )
+        ]
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "written, for_any, values",
+    [
+        (answer_wait_on_given_qudits, answer_wait_on_any_qudits, ()),
+        (answer_wait_after_a_bound_wait, answer_wait_after_a_bound_wait_on_any_qudits, (100.0,)),
+        (answer_wait_after_a_bound_wait, answer_wait_after_a_bound_wait_on_any_qudits, (2500.0,)),
+        # A value that sets no wait length: the call keeps its module's times.
+        (answer_wait_after_a_scaled_drive, answer_wait_after_a_scaled_drive_on_any_qudits, (0.2,)),
+    ],
+    ids=("no_values", "tau_100", "tau_2500", "amplitude"),
+)
+def test_the_segments_of_a_placed_call_are_those_of_its_delayed_lines(
+    written, for_any, values, policy
+):
+    # Qudit 1's readout line is delayed 60 cycles. A kernel of any qudits
+    # placed on it is scheduled with the delay, and its segments, events,
+    # duration and exports are those of that schedule: what the kernel
+    # written for the qudits gives.
+    machine = _readout_1_delayed()
+    placed = pulse.compile(for_any, schedule=policy, control_system=machine)
+    expected = pulse.compile(written, schedule=policy, control_system=machine)
+    starts = {}
+    for b in (1, 3):
+        lowered, same = placed.lower(Q[0], Q[b], *values), expected.lower(Q[0], Q[b], *values)
+        assert lowered.carriers == (0, b)
+        assert lowered.segments() == same.segments()
+        assert list(lowered.schedule) == list(same.schedule)
+        assert lowered.duration == same.duration
+        (opener,) = [e for e in lowered.schedule if e.kind == "wait" and e.line == 1]
+        segment = lowered.segments()[1]
+        assert segment.start_cycles == opener.start + opener.duration_cycles
+        exported, emulated = lowered.export_to_controller(), lowered.export_to_emulator()
+        assert exported["segments"] == same.export_to_controller()["segments"]
+        assert exported["segments"][1]["start_cycles"] == segment.start_cycles
+        assert [e["segment"] for e in exported["events"]] == [
+            e["segment"] for e in same.export_to_controller()["events"]
+        ]
+        assert emulated["segments"] == same.export_to_emulator()["segments"]
+        starts[b] = segment.start_cycles
+    # The segment after the readout on the delayed line starts 60 cycles later.
+    assert starts[1] == starts[3] + 60
