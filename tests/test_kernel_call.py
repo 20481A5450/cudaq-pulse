@@ -416,6 +416,51 @@ def test_cache_tracks_globals_of_indirect_helpers(route, monkeypatch):
     assert k.cache_info().compiled == 2
 
 
+def _package_drive(d):
+    drive(d, square(16, AMPLITUDE))
+
+
+def _package_factory(duration):
+    def made(d):
+        drive(d, square(duration, AMPLITUDE))
+
+    made.__module__ = "cudaq_pulse.gates"
+    return made
+
+
+# These stand for helpers defined in a module of the package. The guard does
+# not walk such a helper when a kernel names it; one a kernel takes out of a
+# list or a tuple is walked like any other.
+_package_drive.__module__ = "cudaq_pulse.gates"
+_PACKAGE_LIST = [_package_drive]
+_PACKAGE_CLOSURES = [_package_factory(16)]
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("route", ["list", "tuple", "closure"])
+def test_cache_tracks_globals_of_a_package_helper_in_a_sequence(route, monkeypatch):
+    in_tuple = (_package_drive,)
+
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        if route == "list":
+            _PACKAGE_LIST[0](d)
+        elif route == "tuple":
+            in_tuple[0](d)
+        else:
+            _PACKAGE_CLOSURES[0](d)
+
+    q = _device().qudits[0]
+    first = k.lower(q)
+    assert "1.000000e-01" in first.mlir()
+    for _ in range(3):
+        assert k.lower(q) is first
+    monkeypatch.setitem(globals(), "AMPLITUDE", 0.2)
+    assert "2.000000e-01" in k.lower(q).mlir()
+    assert k.cache_info().compiled == 2
+
+
 class _Gate:
     def __init__(self, amplitude):
         self.amplitude = amplitude
