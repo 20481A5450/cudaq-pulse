@@ -228,6 +228,36 @@ def _operation(value: Any) -> bool:
     return type(value) is types.FunctionType and vars(_operations).get(value.__name__) is value
 
 
+_JUMPS = frozenset(
+    {bc.JUMP, bc.JUMP_IF_FALSE, bc.JUMP_IF_TRUE, bc.JUMP_IF_NONE, bc.JUMP_IF_NOT_NONE, bc.FOR_ITER}
+)
+
+
+def _flows(instrs: Sequence[tuple[Any, Any]]) -> bool:
+    """Whether the flow of a function from its first instruction, through
+    its jumps, reaches no instruction that stands for code a kernel cannot
+    have: such a one is only where a comprehension is cleaned up after an
+    error, which no flow of the function's own leads to."""
+    seen: set[int] = set()
+    pending = [0]
+    while pending:
+        at = pending.pop()
+        if at in seen or at >= len(instrs):
+            continue
+        seen.add(at)
+        op, arg = instrs[at]
+        if op is bc.UNSUPPORTED:
+            return False
+        if op is bc.RETURN or op is bc.REGION_END:
+            continue
+        if op in _JUMPS:
+            pending.append(arg[0] if op is bc.FOR_ITER else arg)
+            if op is bc.JUMP:
+                continue
+        pending.append(at + 1)
+    return True
+
+
 def _self_contained(fn: Any, trace_args: Sequence[Any]) -> bool:
     """Whether tracing *fn* on *trace_args* runs no code but this package's
     and changes no object the trace did not make, shown from the code alone.
@@ -250,7 +280,10 @@ def _self_contained(fn: Any, trace_args: Sequence[Any]) -> bool:
 
     Besides, an attribute is read only as ``.tone`` of a local name, as
     ``.result`` of a local name or of what a call returns, and as one of ``_METHODS`` of a
-    local name that only ever holds a list or dict the function builds. And
+    local name that only ever holds a list or dict the function builds:
+    every store to it is of a list or dict the instruction before built, on
+    the only path to that store. Nothing is judged by the instruction
+    before it where a jump lands: an attribute read there is refused. And
     where a list or dict from outside the trace is in reach, no function
     assigns to an item or changes a value in place.
 
@@ -284,11 +317,30 @@ def _self_contained(fn: Any, trace_args: Sequence[Any]) -> bool:
             return False
         closed = dict(zip(code.co_freevars, cells, strict=True))
         instrs = bc.decode(code).instrs
-        # The names that only ever hold a list or dict the function builds.
-        built: dict[Any, bool] = {name: False for name in code.co_varnames[: code.co_argcount]}
+        # Where a jump lands: there the value on hand comes from more than
+        # one path, and the instruction before says nothing of it.
+        joins = set()
+        for op, arg in instrs:
+            if op in _JUMPS:
+                joins.add(arg[0] if op is bc.FOR_ITER else arg)
+        # Code a try, a with or another statement a kernel cannot have
+        # stands in, where the function's own flow reaches it, is not read.
+        if not _flows(instrs):
+            return False
+        # The names that only ever hold a list or dict the function builds:
+        # every store to one is of a list or dict built by the instruction
+        # before it, on the only path there. A parameter is none.
+        parameters = code.co_argcount + code.co_kwonlyargcount
+        parameters += bool(code.co_flags & 0x04) + bool(code.co_flags & 0x08)
+        built: dict[Any, bool] = {name: False for name in code.co_varnames[:parameters]}
         for at, (op, arg) in enumerate(instrs):
             if op is bc.STORE_FAST or op is bc.STORE_FAST_MAYBE:
-                made = at > 0 and instrs[at - 1][0] in (bc.BUILD_LIST, bc.BUILD_MAP)
+                made = (
+                    op is bc.STORE_FAST
+                    and at > 0
+                    and at not in joins
+                    and instrs[at - 1][0] in (bc.BUILD_LIST, bc.BUILD_MAP)
+                )
                 built[arg] = built.get(arg, True) and made
         # What the name read before each instruction is, when that is a
         # module or a classical function: only an attribute read may follow.
@@ -300,6 +352,9 @@ def _self_contained(fn: Any, trace_args: Sequence[Any]) -> bool:
             if op in _STORES:
                 stores = True
             elif op is bc.LOAD_ATTR:
+                if at in joins:
+                    # What the attribute is read of comes from several paths.
+                    return False
                 before = instrs[at - 1] if at else (None, None)
                 if type(holder) is types.ModuleType:
                     # A name the module does not hold is refused as the module is.

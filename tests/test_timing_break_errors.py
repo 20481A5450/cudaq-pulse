@@ -669,6 +669,163 @@ def test_host_code_out_of_plain_sight_is_not_run_twice(body, monkeypatch):
     _reset()
 
 
+# A name that holds a list of the module on one path and one the function
+# builds on another is not the function's to change.
+_LOG = [0]
+_FLAG = True
+
+
+def appends_through_or(a, b):
+    x = _LOG or []
+    x.append(1)
+    _tail(get_drive_line(b), get_readout_line(b))
+
+
+def appends_through_a_conditional(a, b):
+    x = _LOG if _FLAG else []
+    x.append(1)
+    _tail(get_drive_line(b), get_readout_line(b))
+
+
+def extends_through_or(a, b):
+    x = _LOG or []
+    x.extend([1])
+    _tail(get_drive_line(b), get_readout_line(b))
+
+
+def inserts_through_or(a, b):
+    x = _LOG or []
+    x.insert(1, 1)
+    _tail(get_drive_line(b), get_readout_line(b))
+
+
+@pulse.kernel
+def _kernel_that_appends_through_or(db):
+    x = _LOG or []
+    x.append(1)
+    drive(db, square(40 * pulse.ns, 0.2))
+
+
+def calls_a_kernel_that_appends_through_or(a, b):
+    db = get_drive_line(b)
+    _kernel_that_appends_through_or(db)
+    _tail(db, get_readout_line(b))
+
+
+def _helper_that_appends_through_or():
+    x = _LOG or []
+    x.append(1)
+    return 0.2
+
+
+def calls_a_helper_that_appends_through_or(a, b):
+    db = get_drive_line(b)
+    drive(db, square(40 * pulse.ns, _helper_that_appends_through_or()))
+    _tail(db, get_readout_line(b))
+
+
+def waits_elsewhere_once_the_list_grew(a, b):
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    x = _LOG or []
+    x.append(1)
+    m = readout(rb, square(400 * pulse.ns, 0.05))
+    t = next_wait.submit([m]).result()
+    if len(_LOG) > 2:
+        wait(db, t * pulse.ns)
+        return
+    wait(db, t * pulse.ns)
+
+
+def appends_to_either(a, b):
+    mine = []
+    (_LOG if _FLAG else mine).append(1)
+    _tail(get_drive_line(b), get_readout_line(b))
+
+
+def appends_through_a_walrus(a, b):
+    (x := _LOG).append(1)
+    db = get_drive_line(b)
+    drive(db, square(40 * pulse.ns, 0.2 if x else 0.1))
+    _tail(db, get_readout_line(b))
+
+
+def appends_in_one_case(a, b):
+    match _FLAG:
+        case True:
+            x = _LOG
+        case _:
+            x = []
+    x.append(1)
+    _tail(get_drive_line(b), get_readout_line(b))
+
+
+def _helper_with_a_try():
+    try:
+        x = []
+    finally:
+        _LOG.append(1)
+    return 0.2 + len(x)
+
+
+def calls_a_helper_with_a_try(a, b):
+    db = get_drive_line(b)
+    drive(db, square(40 * pulse.ns, _helper_with_a_try()))
+    _tail(db, get_readout_line(b))
+
+
+def _appends_to_a_keyword(*, into):
+    into.append(1)
+    return 0.2
+
+
+def calls_a_helper_that_appends_to_what_it_is_given(a, b):
+    db = get_drive_line(b)
+    drive(db, square(40 * pulse.ns, _appends_to_a_keyword(into=_LOG)))
+    _tail(db, get_readout_line(b))
+
+
+_ON_ONE_PATH = [
+    appends_through_or,
+    appends_through_a_conditional,
+    extends_through_or,
+    inserts_through_or,
+    calls_a_kernel_that_appends_through_or,
+    calls_a_helper_that_appends_through_or,
+    waits_elsewhere_once_the_list_grew,
+    appends_to_either,
+    appends_through_a_walrus,
+    appends_in_one_case,
+    calls_a_helper_with_a_try,
+    calls_a_helper_that_appends_to_what_it_is_given,
+]
+
+
+@pytest.mark.parametrize("body", _ON_ONE_PATH, ids=[body.__name__ for body in _ON_ONE_PATH])
+def test_a_list_of_the_module_reached_on_one_path_is_not_changed_twice(body):
+    from cudaq_pulse._break_errors import _self_contained
+
+    _LOG[:] = [0]
+    assert not _self_contained(body, (Q[0], Q[1]))
+    text = _too_long(body)
+    assert _OLD_TEXT in text and "the wait at" not in text
+    # One trace adds one entry.
+    assert _LOG == [0, 1]
+    _LOG[:] = [0]
+
+
+def takes_from_a_dict_through_or(a, b):
+    d = _TABLE or {}
+    d.pop("compiles")
+    _tail(get_drive_line(b), get_readout_line(b))
+
+
+def test_a_dict_of_the_module_reached_on_one_path_is_not_the_functions_own():
+    from cudaq_pulse._break_errors import _self_contained
+
+    assert not _self_contained(takes_from_a_dict_through_or, (Q[0], Q[1]))
+
+
 @pulse.classical(link="fb", max_latency_ns=200)
 def counted_amplitude(x: float) -> float:
     _SEEN.append(1)
