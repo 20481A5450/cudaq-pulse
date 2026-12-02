@@ -298,7 +298,7 @@ def _forwards(events, controllers, exports, clock: float) -> list[Forward]:
                 feedback = sender.feedback_latency_cycles / sender_ghz
                 peer = 0.0
                 if receiver != owner[readout["line"]]:
-                    peer = sender.peer_latency_cycles / sender_ghz
+                    peer = (sender.peer_latency_cycles or 0) / sender_ghz
                 forwards.append(
                     Forward(
                         _BUS,

@@ -409,6 +409,119 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `int` of zero or more is accepted without a call, and a program compiled
   already is simulated without importing the kernel classes it is not
   compared with. Seeds are accepted and refused as before.
+- **Breaking: a controller that plays after another controller's run-time
+  wait starts once it can know the wait ended, and the waiting controller
+  must state its `peer_latency_cycles`.** A wait whose end only a run
+  tells (an answer taken when it comes, `latency_mode="blocking"`, or a
+  wait whose length is an answer, `wait(line, value, bounds=...)`) holds
+  the lines of its timeline; what follows on them moves with it in a run.
+  When a pulse or a readout of another controller follows it there, that
+  controller has to learn when the wait ended. The schedule did not count
+  that: the pulse was placed at the cycle the lines were free, whatever
+  the system said of the time between the controllers. It is now placed
+  no earlier than the wait's end plus the waiting controller's
+  `peer_latency_cycles` to it and both controllers' start uncertainty
+  (the time a readout outcome already takes between them), under every
+  schedule, in loops kept and written out, over a shared link and over a
+  link with an instance per controller. The lines of a `sync` after the
+  wait leave it together, at the latest of those times. Under `alap` and
+  `alap_rcp` the late schedule is kept only where it holds these
+  distances, and a pulse of another controller that follows a run-time
+  wait is no longer started before the wait ends: such a program keeps
+  the early schedule.
+
+  `Controller.peer_latency_cycles` now defaults to `None`: not stated. A
+  readout outcome that crosses controllers counts it as 0, as before. A
+  program in which a controller plays a pulse or a readout after a
+  run-time wait on a controller that states no latency to it no longer
+  compiles. For example, on two controllers that state none:
+
+  ```python
+  m = readout(ra, square(40, 0.1))               # first controller
+  wait(da, 100.0 * length.submit([m]).result(), bounds=(0, 100))
+  sync(da, db)
+  drive(db, square(8, 0.1))                      # second controller
+  ```
+
+  fails with a `CompilationError` (`code` `control_system`):
+  "controllers[1] plays after a wait on controllers[0] whose end only a
+  run tells (a wait whose length is computed, placed to end at cycle
+  460), and controllers[0] states no peer_latency_cycles to
+  controllers[1]; state it (Controller(peer_latency_cycles=...), 0 if
+  controllers[1] learns the end at once), or keep its lines apart from
+  the lines that wait: a sync, a value computed on them or a branch on
+  the answer joins them here". The fix is one argument on the waiting
+  controller: `Controller(..., peer_latency_cycles=0)` where the other
+  controller learns of the wait at once (with a shared reference clock
+  and no clock skew the program then compiles to the schedule it had,
+  but for the `alap` case above), or the number of the controller's
+  cycles it takes. The error names why the two controllers share a
+  timeline and what else keeps them apart: lines joined by a `sync`, a
+  value or a branch; calls that share a slot of a link (give the link a
+  slot for each line that calls over it); more lines than lanes under
+  `rcp` and `alap_rcp` (`asap` and `alap` keep the lines apart); an
+  answer taken when it comes that nothing uses, or a controller that
+  blocks on calls. A loop kept as a loop joins its lines to the wait's
+  through a value it carries from before it (a name bound before the
+  loop on the waiting line and bound again in it), where the loop
+  written out does not: it then needs the latency stated, and the error
+  says so. A `sync` with another controller's line, or a wait on it, that
+  no pulse or readout of that controller follows needs no latency.
+  Programs on one controller and programs without a run-time wait are
+  scheduled as before; so are programs in which no other controller
+  plays after a run-time wait on its timeline.
+
+  A mapping states the latency to the receivers it lists only. A
+  receiver it does not list is not stated: `{1: 4}` on the first of three
+  controllers compiles a program in which the second plays after its
+  wait and refuses one in which the third does, naming `controllers[2]`.
+  An empty mapping states nothing: `Controller(peer_latency_cycles={})`
+  has `peer_latency_cycles` `None`.
+
+  `Controller.as_dict()`, system files and the `limits` of a controller
+  export hold `peer_latency_cycles` only when it is stated, 0 included;
+  they held `0` for a controller that stated none. An export of a system
+  that states none therefore differs from an earlier one by that line of
+  each controller's `limits`, and its `program_id` changes with it. The
+  module attribute prints the latency the same way
+  (`#pulse.controller<peer_latency_cycles = 0>` for a stated 0,
+  `#pulse.controller<>` for none).
+  A module in assembly records nothing about its writer, so in one
+  written before this change, which printed `#pulse.controller<>` for a
+  stated 0 too, an absent latency is not stated: scheduling it again with
+  `cudaq-pulse-opt` refuses a program that needs the latency, and the fix
+  is `peer_latency_cycles = 0` in its `#pulse.controller<...>`. Loading a
+  scheduled module does not schedule it again and gives the same export.
+
+  A system file written by a release before this one holds
+  `"peer_latency_cycles": 0` for a controller that stated none, which
+  cannot be told from a stated 0, so that 0 is read as not stated: the
+  system loads as the one built in code, and a program that needs the
+  latency is refused with the same error, which adds "the system file
+  was written before a peer latency could be left unstated, so its 0 for
+  this controller is read as not stated: state it and save the system
+  again". The file's `written_by` tells: a release below 0.1.1 wrote
+  every latency. A development build records the release it leads to
+  (`0.1.1.dev40+g1a2b3c4`) and its files are taken as written, as are
+  those of a build without a version (`0.0.0+unknown`) and files without
+  `written_by`. The format stays `cudaq-pulse.system/1`.
+
+  A request over a shared link that carries no readout outcome is on no
+  controller: the first controller to play after its answer took it, and
+  the others wait for that one. Over a link with an instance per
+  controller the controller that runs the call waits.
+
+  An answer taken with a timeout (`result(timeout=...)`,
+  `latency_mode="timeout"`) is placed at the end of its timeout, a cycle
+  known when compiling, so nothing has to be learned: over a link with an
+  instance per controller it now counts as an answer due at a known
+  cycle, and a `sync` of its line with another controller's compiles. An
+  answer taken when it comes over such a link, followed by such a `sync`,
+  compiles too, with the call on the controller its answer decides a
+  pulse on; it was refused as a call of two controllers. The budget of an
+  answer taken when it comes no longer counts the start uncertainty of a
+  controller that only waited for it.
+
 - **A readout resonator without a stated frequency sits at the tone its
   line starts at.** The IQ points of a readout whose `DispersiveReadout`
   gives no `frequency_hz` were drawn with the resonator at whatever tone the
@@ -989,11 +1102,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   decides: a pulse in a branch on it, a pulse whose amplitude, waveform or
   length it sets, and the pulses of a tone whose phase or frequency it
   shifts. What a branch on it hands on carries it further: a tone an arm
-  shifts, an outcome an arm reads out, a number an arm sets. A `sync`
-  inside an arm holds its lines only when the arm is taken, so the
-  controllers of all its lines use the answer. A line that only waited for
-  an answer due at a cycle known when
-  compiling is no use of it, so a `sync` of that line with another
+  shifts, an outcome an arm reads out, a number an arm sets. A line that
+  only waited for an answer is no use of it, so a `sync` of that line
+  with another
   controller's lines no longer makes the call one of two controllers: such
   a program was refused when its loop was written out and ran its calls
   one after the other, with no controller, when the loop was kept. Now
@@ -1001,11 +1112,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   on, and the calls of two controllers in one round go out together. A
   call whose answer decides a pulse of another controller than the one
   that reads its measurements, directly or through what a branch on it
-  hands on, or whose branch syncs another controller's line in an arm, is
-  refused in both forms, as is one taken
-  when it comes (`latency_mode="blocking"` or `"timeout"`, or
-  `result(timeout=...)`) whose line is then synced with another
-  controller's. The answer's budget counts no second controller's start
+  hands on, is refused in both forms. A `sync` inside an arm of a branch
+  on the answer compiles: every line leaves a branch at the later of its
+  arms' ends, so the other controller's line goes on at one cycle
+  whichever arm is taken, and that controller's export lists the sync
+  with no condition (a wait whose end only a run tells cannot be in an
+  arm). The answer's budget counts no second controller's start
   uncertainty. Programs on one controller, calls over a shared link, and
   loops whose answers set an amplitude only, compile as before.
 - **A long rolled loop with a run-time wait is counted against

@@ -712,8 +712,14 @@ def _two_controllers(limited):
     def machine(cycles):
         limits = [None, None]
         limits[limited] = cycles / 2
+        # Each learns at once when a wait on the other ends.
         controllers = [
-            Controller(drive_lines=[q], readout_lines=[q], max_program_duration=limits[q])
+            Controller(
+                drive_lines=[q],
+                readout_lines=[q],
+                max_program_duration=limits[q],
+                peer_latency_cycles=0,
+            )
             for q in (0, 1)
         ]
         return ControlSystem(controllers=controllers, links={"controller": Link()})

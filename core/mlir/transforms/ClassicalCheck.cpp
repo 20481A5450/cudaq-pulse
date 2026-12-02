@@ -1809,7 +1809,7 @@ static mlir::LogicalResult checkClassicalCalls(mlir::ModuleOp module,
     module.walk([&](classical::SubmitOp submit) {
       auto found = classical::callUncertaintyNs(
           submit, controllers, trace, takers,
-          classical::usedWhereItDecides(submit, module, takers));
+          classical::usedWhereItDecides(submit, module, controllers, takers));
       auto [it, inserted] = uncertainty.try_emplace(submit.getCallee(), found);
       if (!inserted && it->second)
         it->second = found

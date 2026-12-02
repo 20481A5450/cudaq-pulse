@@ -2233,6 +2233,20 @@ def _export_part(
                 key: list(synced) if key == "lines" else _copied(value, memo)
                 for key, value in source.items()
             }
+            if source.get("conditions"):
+                # A sync in an arm of a branch on an answer of another
+                # controller's instance: its line leaves the branch at one
+                # cycle whichever arm is taken, so here the sync holds the
+                # line until then with no condition (this controller does
+                # not hold the answer).
+                event["conditions"] = [
+                    condition
+                    for condition in event["conditions"]
+                    if all(
+                        events[answer].get("controller", index) == index
+                        for answer in condition.get("answers", ())
+                    )
+                ]
         else:
             event = _copied(source, memo)
         if plan is not None:
