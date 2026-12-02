@@ -942,6 +942,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`TransmonCircuit.flux_for_f01` and `flux_for_f12` validate `tol` and stop when bisection stalls.**
+  A `tol` that is zero, negative, NaN, or infinite now raises `InvalidValueError`, and bisection
+  stops if the midpoint equals either endpoint (e.g. `tol=1e-17` below float spacing).
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
