@@ -282,7 +282,11 @@ What to notice:
 - A program that ``"asap"`` or ``"alap"`` places within the lanes keeps
   its schedule exactly. One that the resource-constrained placement cannot
   keep within the limits either fails to compile with a
-  ``ControllerLimitError``. See "Clocks" in :doc:`control_systems`.
+  ``ControllerLimitError``. The ``pulse.ControlSystem`` field table of
+  :doc:`control_systems` has ``max_concurrent_drives`` and
+  ``max_concurrent_readouts``, and the paragraph on them in its
+  :ref:`Clocks <control-systems-clocks>` section says how they are counted
+  on several controllers and what the error names.
 
 .. _scheduling-idle:
 
@@ -429,6 +433,13 @@ Every policy keeps the order on each line and tone, every ``sync`` and the
 feedback latency. ``"rcp"`` and ``"alap_rcp"`` also keep a lane busy for
 ``line_switch_penalty_cycles`` of the ``ControlSystem`` after each
 operation.
+
+Under ``"asap"`` and ``"alap"`` the lanes are checked only when the control
+system states them (``ControlSystem(max_concurrent_drives=...)`` or
+``max_concurrent_readouts=...``) and has controllers. A program placed
+past them is then placed as ``"rcp"`` places it, for ``"asap"``, or as
+``"alap_rcp"`` does, for ``"alap"``, and its ``options.schedule`` names
+that policy.
 
 Schedules inside schedules
 --------------------------

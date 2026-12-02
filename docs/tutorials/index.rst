@@ -18,6 +18,10 @@ The group "Start" comes before the use cases of
 :doc:`the landing page <../index>` and is not one of them. "Extend the
 compiler" has no tutorial; it begins at :doc:`../architecture/pipeline`.
 
+Teaching with CUDA-Q Pulse? The tutorials form a sequence that runs on a laptop CPU, and
+the :ref:`Challenges <examples-challenges>` are exercises that score
+themselves.
+
 Most tutorials run on the built-in ``transmon_surface17`` quantum system.
 :doc:`../user_guide/transmon_surface17` shows its layout, frequencies and
 calibrated gates.
@@ -128,6 +132,13 @@ Calibrate a device
 For people who tune up and characterize qubits. Read first:
 :doc:`coherence`.
 
+Today "a device" is the simulated model: these tutorials calibrate the
+model of the built-in system, and on hardware the same kernels run through
+a backend. The step that puts a measured value back into the system
+description is "Follow a recalibration" in :doc:`own_quantum_system`.
+"Idle Replacement" is in this group but is not a calibration step: it
+protects a qubit while a neighbour is read out.
+
 .. grid:: 1 1 2 3
    :gutter: 3
 
@@ -147,7 +158,7 @@ For people who tune up and characterize qubits. Read first:
       :link-type: doc
       :link-alt: Idle Replacement: Echoing a Readout's Crosstalk
 
-      Fill a qubit's idle time during a readout with echo pulses
+      Protect a qubit during a neighbour's readout with echo pulses
 
       .. card-footer::
 

@@ -547,6 +547,8 @@ first: ``09_compilation_pipeline.py``.
 
 See also :doc:`user_guide/custom_passes`.
 
+.. _examples-challenges:
+
 Challenges
 ----------
 

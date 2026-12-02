@@ -92,6 +92,17 @@ program: what each line of the control electronics does, and when.
    drive    line 0  cycles 0 to 64
    readout  line 1  cycles 64 to 664
 
+.. themed-figure:: tutorials/figures/rabi_schedule.svg
+   :alt: Timeline of one call of the Rabi kernel on D1: a 32 ns Gaussian drive pulse, then, where sync puts it, a 300 ns square readout pulse on the readout line.
+   :width: 100%
+
+   The same schedule as a timeline, in nanoseconds: the drive from 0 to
+   32 ns, then the readout from 32 to 332 ns.
+
+At amplitude 0.16 this drive pulse is close to a π pulse, the pulse that
+takes the qubit from one state to the other;
+:doc:`tutorials/first_pulse_program` shows it by simulating the kernel.
+
 This is the kernel of :doc:`tutorials/first_pulse_program`, which explains
 it line by line. ``scheduled.mlir()`` is the same program as MLIR, and
 ``scheduled.metrics.total_ms`` how long it took to compile.
@@ -114,10 +125,11 @@ CUDA-Q Pulse is a Python-first compiler pipeline:
 
 1. **Write a kernel in Python** -- the ``@pulse.kernel`` DSL
    (``get_drive_line``, ``drive``, ``gaussian``, ``wait``, ``sync``, ...).
-2. **Compile to MLIR** -- calling a kernel compiles it on first use and runs
-   it; ``kernel.lower(*args)`` returns the compiled module, whose
-   ``.mlir()`` is the scheduled Pulse dialect, and ``pulse.compile(kernel)``
-   compiles ahead of the call. See :doc:`user_guide/compilation`.
+2. **Compile to MLIR** -- ``kernel.lower(*args)`` compiles and schedules a
+   call without running it, and returns the compiled module, whose
+   ``.mlir()`` is the scheduled Pulse dialect; ``pulse.compile(kernel)``
+   compiles ahead of the call. Calling the kernel compiles it on first use
+   and simulates one shot. See :doc:`user_guide/compilation`.
 3. **Extend the pipeline** -- check a compiled module's ``schedule`` in
    Python, or load your own MLIR passes into ``cudaq-pulse-opt`` as plugins.
    See :doc:`user_guide/custom_passes`.

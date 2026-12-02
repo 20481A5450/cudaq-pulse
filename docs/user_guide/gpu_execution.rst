@@ -4,8 +4,14 @@
 
 .. _gpu-execution:
 
-GPU Simulation
-==============
+.. _gpu-simulation:
+
+GPU Simulation Reference
+========================
+
+This is the reference page for GPU simulation: installation, errors, the
+lowering and what is unsupported. :doc:`../tutorials/gpu_simulation` is the
+tutorial, which runs one program on the CPU and then on a GPU.
 
 .. warning::
 
