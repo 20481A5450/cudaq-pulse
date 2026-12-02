@@ -91,7 +91,7 @@
     {
      "label": "Z axis: no pulse, Z is read as it is",
      "short": "Z axis",
-     "say": "Z axis: no pulse. The T gate shows as a +π/4 frame shift. The readout gives ⟨Z⟩ = 0.01.",
+     "say": "Z axis: no pulse. The T gate shows as a +π/4 phase shift of the tone. The readout gives ⟨Z⟩ = 0.01.",
      "spans": {
       "prep": [
        0.0,
@@ -126,7 +126,7 @@
   },
   {
    "clock_ghz": 2.0,
-   "end": 1157.72,
+   "end": 1116.52,
    "lanes": [
     {
      "id": "l0",
@@ -151,10 +151,38 @@
      "a": 0.0,
      "b": 300.0,
      "role": "readout",
-     "label": "outcome"
+     "label": "read 1"
     },
     {
      "id": "e4",
+     "lane": "l0",
+     "a": 744.0,
+     "b": 784.0,
+     "role": "drive",
+     "when": [
+      [
+       "succeeded",
+       1
+      ]
+     ],
+     "label": "Y90"
+    },
+    {
+     "id": "e7",
+     "lane": "l1",
+     "a": 784.0,
+     "b": 1084.0,
+     "role": "readout",
+     "label": "read Z",
+     "when": [
+      [
+       "succeeded",
+       1
+      ]
+     ]
+    },
+    {
+     "id": "e8",
      "lane": "l0",
      "a": 352.0,
      "b": 392.0,
@@ -168,48 +196,58 @@
      "label": "π 1"
     },
     {
-     "id": "e6",
+     "id": "e10",
      "lane": "l1",
      "a": 392.0,
      "b": 692.0,
      "role": "readout",
-     "label": "outcome"
+     "label": "read 2",
+     "when": [
+      [
+       "accepted 1",
+       0
+      ]
+     ]
     },
     {
-     "id": "e10",
+     "id": "e18",
      "lane": "l0",
-     "a": 744.0,
-     "b": 784.0,
+     "a": 1044.0,
+     "b": 1084.0,
      "role": "drive",
      "when": [
+      [
+       "accepted 1",
+       0
+      ],
       [
        "accepted 2",
        0
       ]
      ],
      "label": "π 2"
-    },
-    {
-     "id": "e12",
-     "lane": "l0",
-     "a": 784.0,
-     "b": 824.0,
-     "role": "drive",
-     "label": "Y90"
-    },
-    {
-     "id": "e15",
-     "lane": "l1",
-     "a": 824.0,
-     "b": 1124.0,
-     "role": "readout",
-     "label": "Z readout"
     }
    ],
    "marks": [
     {
      "role": "sync",
      "t": 300.0,
+     "lanes": [
+      "l0",
+      "l1"
+     ]
+    },
+    {
+     "role": "frame",
+     "t": 784.0,
+     "lanes": [
+      "l0"
+     ],
+     "label": "+π/4"
+    },
+    {
+     "role": "sync",
+     "t": 784.0,
      "lanes": [
       "l0",
       "l1"
@@ -232,6 +270,14 @@
      ]
     },
     {
+     "role": "frame",
+     "t": 784.0,
+     "lanes": [
+      "l0"
+     ],
+     "label": "+π/4"
+    },
+    {
      "role": "sync",
      "t": 784.0,
      "lanes": [
@@ -240,16 +286,8 @@
      ]
     },
     {
-     "role": "frame",
-     "t": 824.0,
-     "lanes": [
-      "l0"
-     ],
-     "label": "+π/4"
-    },
-    {
      "role": "sync",
-     "t": 824.0,
+     "t": 1084.0,
      "lanes": [
       "l0",
       "l1"
@@ -306,7 +344,7 @@
      "role": "answer"
     },
     {
-     "id": "req7",
+     "id": "req11",
      "from": "l1",
      "to": "k0",
      "a": 692.0,
@@ -314,7 +352,7 @@
      "role": "request"
     },
     {
-     "id": "ans8-l0",
+     "id": "ans12-l0",
      "from": "k0",
      "to": "l0",
      "a": 736.0,
@@ -355,16 +393,16 @@
     }
    ],
    "name": "herald_loop",
-   "title": "Two heralded attempts, then the T state",
+   "title": "A herald repeated until it succeeds, then the T state",
    "cases": [
     {
-     "label": "If herald accepts both attempts, no π pulse plays.",
-     "short": "accepts, then accepts: kept",
+     "label": "If herald accepts attempt 1, no π pulse plays.",
+     "short": "accepts: kept",
      "given": {
       "accepted 1": 1,
-      "accepted 2": 1
+      "succeeded": 1
      },
-     "weight": 0.971954,
+     "weight": 0.972272,
      "value": "97.2%",
      "moments": [
       [
@@ -377,27 +415,15 @@
       ],
       [
        352.0,
-       "herald accepts the shot: no π pulse."
-      ],
-      [
-       392.0,
-       "Attempt 2 reads D5 out."
-      ],
-      [
-       692.0,
-       "The outcome goes to herald on the controller link."
+       "herald accepts the shot."
       ],
       [
        744.0,
-       "herald accepts the shot: no π pulse."
+       "Y90 and the T gate's +π/4 phase shift of the tone prepare |T⟩."
       ],
       [
        784.0,
-       "Y90 and the T gate's +π/4 frame shift prepare |T⟩."
-      ],
-      [
-       824.0,
-       "The last readout measures Z. Post-selection keeps the shot."
+       "The last readout measures Z."
       ]
      ]
     },
@@ -406,7 +432,8 @@
      "short": "rejects, then accepts: kept",
      "given": {
       "accepted 1": 0,
-      "accepted 2": 1
+      "accepted 2": 1,
+      "succeeded": 1
      },
      "weight": 0.026913,
      "value": "2.7%",
@@ -421,7 +448,7 @@
       ],
       [
        352.0,
-       "herald rejects the shot: π 1 turns D5 back to |0⟩."
+       "herald rejects the shot. π 1 turns D5 back to |0⟩."
       ],
       [
        392.0,
@@ -433,15 +460,11 @@
       ],
       [
        744.0,
-       "herald accepts the shot: no π pulse."
+       "herald accepts the shot. Y90 and the T gate's +π/4 phase shift of the tone prepare |T⟩."
       ],
       [
        784.0,
-       "Y90 and the T gate's +π/4 frame shift prepare |T⟩."
-      ],
-      [
-       824.0,
-       "The last readout measures Z. Post-selection keeps the shot."
+       "The last readout measures Z."
       ]
      ]
     },
@@ -450,7 +473,8 @@
      "short": "rejects, then rejects: dropped",
      "given": {
       "accepted 1": 0,
-      "accepted 2": 0
+      "accepted 2": 0,
+      "succeeded": 0
      },
      "weight": 0.000815,
      "value": "8.2e-4",
@@ -465,7 +489,7 @@
       ],
       [
        352.0,
-       "herald rejects the shot: π 1 turns D5 back to |0⟩."
+       "herald rejects the shot. π 1 turns D5 back to |0⟩."
       ],
       [
        392.0,
@@ -477,59 +501,15 @@
       ],
       [
        744.0,
-       "herald rejects the shot: π 2 turns D5 back to |0⟩."
+       "herald rejects the shot."
       ],
       [
-       784.0,
-       "Y90 and the T gate's +π/4 frame shift prepare |T⟩."
+       1044.0,
+       "π 2 turns D5 back to |0⟩."
       ],
       [
-       824.0,
-       "The last readout measures Z. Post-selection drops the shot."
-      ]
-     ]
-    },
-    {
-     "label": "If herald accepts attempt 1 and rejects attempt 2, π 2 plays.",
-     "short": "accepts, then rejects: dropped",
-     "given": {
-      "accepted 1": 1,
-      "accepted 2": 0
-     },
-     "weight": 0.000318,
-     "value": "3.2e-4",
-     "moments": [
-      [
-       0.0,
-       "Attempt 1 reads D5 out."
-      ],
-      [
-       300.0,
-       "The outcome goes to herald on the controller link."
-      ],
-      [
-       352.0,
-       "herald accepts the shot: no π pulse."
-      ],
-      [
-       392.0,
-       "Attempt 2 reads D5 out."
-      ],
-      [
-       692.0,
-       "The outcome goes to herald on the controller link."
-      ],
-      [
-       744.0,
-       "herald rejects the shot: π 2 turns D5 back to |0⟩."
-      ],
-      [
-       784.0,
-       "Y90 and the T gate's +π/4 frame shift prepare |T⟩."
-      ],
-      [
-       824.0,
-       "The last readout measures Z. Post-selection drops the shot."
+       1084.0,
+       "No attempt is left. Post-selection drops the shot."
       ]
      ]
     }
@@ -621,9 +601,9 @@
      "spans": {}
     },
     {
-     "label": "Post-selection keeps what herald accepts",
+     "label": "Post-selection keeps the shots that succeeded",
      "short": "post-select",
-     "say": "Post-selection keeps the branches herald accepts, the 97.2% that read 0. The rest are dropped.",
+     "say": "Post-selection keeps the shots that succeeded, the 97.2% that read 0. The rest are dropped.",
      "spans": {}
     },
     {

@@ -82,6 +82,22 @@ print(f"fitted T1: {fitted_t1_us:.1f} µs")
 #   fitted T1: 29.3 µs
 
 
+leaked = pulse.simulate(t1, qubit, 20_000.0).level_population(2)
+print(f"level 2 after 20 µs:   {leaked:.3f}")
+
+two_level = []
+for wait_ns in waits:
+    result = pulse.simulate(t1, qubit, wait_ns, levels=2)
+    two_level.append(result.level_population(1))
+excess = np.array(two_level) - d1.thermal_population
+slope, intercept = np.polyfit(waits, np.log(excess), 1)
+print(f"fitted T1, two levels: {-1 / slope / 1000:.1f} µs")
+
+# Prints:
+#   level 2 after 20 µs:   0.011
+#   fitted T1, two levels: 29.1 µs
+
+
 # %% Ramsey fringes
 @pulse.kernel
 def ramsey(qudit, tau_ns: float):
@@ -148,3 +164,70 @@ for tau_ns in taus[::5]:
 #        3000  0.061
 #        3500  0.074
 #        4000  0.073
+
+
+# %% Any detuning, not only this one
+@pulse.kernel
+def detuned(
+    qudit,
+    tau_ns: float,
+    detuning_hz: float,
+    refocus: int,
+    last: int,
+):
+    drive_line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    half_flip = drive_line.get_calibration(pulse.gates.X90)
+    flip = drive_line.get_calibration(pulse.gates.X)
+    measurement = readout_line.get_calibration(pulse.gates.READOUT)
+
+    shift_frequency(drive_line.tone, detuning_hz)
+    drive(drive_line, half_flip)
+    wait(drive_line, tau_ns / 2 * pulse.ns)
+    if refocus:
+        drive(drive_line, flip)
+    wait(drive_line, tau_ns / 2 * pulse.ns)
+    drive(drive_line, half_flip.replace(amplitude=last * half_flip.amplitude))
+    sync(drive_line, readout_line)
+    return readout(readout_line, measurement)
+
+
+print("detuning (kHz)  no echo   echo")
+for detuning_hz in (0.0, 100e3, 250e3, 400e3, 1e6):
+    excited = []
+    for refocus in (0, 1):
+        result = pulse.simulate(detuned, qubit, 2000.0, detuning_hz, refocus, 1)
+        excited.append(result.level_population(1))
+    print(f"{detuning_hz / 1e3:14.0f}  {excited[0]:7.3f}  {excited[1]:.3f}")
+
+# Prints:
+#   detuning (kHz)  no echo   echo
+#                0    0.940  0.049
+#              100    0.619  0.048
+#              250    0.049  0.048
+#              400    0.681  0.048
+#             1000    0.919  0.048
+
+
+# %% Fit the echo's T2
+def echo_t2_us(**options):
+    contrast = []
+    for tau_ns in waits:
+        ends = []
+        for last in (-1, 1):
+            result = pulse.simulate(detuned, qubit, tau_ns, 0.0, 1, last, **options)
+            ends.append(result.level_population(1))
+        contrast.append(ends[0] - ends[1])
+    slope, intercept = np.polyfit(waits, np.log(contrast), 1)
+    return -1 / slope / 1000
+
+
+print(f"default dephasing:     {echo_t2_us():.1f} µs")
+print(f"dephasing='t2_echo':   {echo_t2_us(dephasing='t2_echo'):.1f} µs")
+two_level = echo_t2_us(dephasing="t2_echo", levels=2)
+print(f"the same, two levels:  {two_level:.1f} µs")
+
+# Prints:
+#   default dephasing:     34.0 µs
+#   dephasing='t2_echo':   44.6 µs
+#   the same, two levels:  46.2 µs
