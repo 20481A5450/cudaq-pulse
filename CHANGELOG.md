@@ -60,6 +60,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `pulse-verify`, the lowering to the simulator and `pulse.load` each refuse
   a function that holds one, by name. No kernel emits it, and a program
   without it compiles as before.
+- **`break` on a value known only when the program runs.** In a kernel,
+  `if flag: break` directly in `for _ in range(budget)`, where `flag` is a
+  measurement result or a boolean answer of a classical call, with or
+  without `not`, traces to one loop of at most `budget` rounds with
+  `pulse.leave_if` at the `if`: the flag, and each value the loop carries as
+  it is there, which is what the names hold after the loop when it is left.
+  The `break` may be anywhere directly in the round. The interpreter writes
+  a `break` that nothing follows as a `return`, so a `return` that is the
+  same instructions leaves the loop too. Refused, each by name: a loop
+  short enough to be written out round by round (under the unroll
+  threshold; `unroll_threshold=0` keeps every loop one loop), an arm that
+  does more than leave the loop, a `return` that skips code after the loop,
+  `for ... else`, a condition of several values (`and`, `or`, an `if`
+  inside an `if`), a second `break` in the loop, a loop that cannot stay
+  one loop (it reads its variable, changes a Python value from round to
+  round, or runs over a list), the loop variable read after the loop, and a
+  name first assigned after the `break` read after the loop. No schedule
+  places such a loop yet, so compiling one is refused where its trace meets
+  the `if` ("this loop is left when the program runs (line N), and no
+  schedule places such a loop yet"). A kernel is traced once: where the
+  trace of a loop's round as one loop comes to such an `if`, that trace of
+  the round is undone and the round is traced again as a loop that is left
+  there; nothing outside the round is traced again. A kernel without such
+  an `if` decodes and traces as before, a `break` on a Python value
+  included: what handles one is loaded only when a trace comes to one.
 - **`python -m cudaq_pulse --version`.** Prints `cudaq-pulse <version>`
   using `cudaq_pulse.__version__` and exits with status 0 without requiring
   `--quantum-system`, and lists `--version` in `--help`.

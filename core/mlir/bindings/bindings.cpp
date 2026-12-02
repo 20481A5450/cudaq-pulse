@@ -80,6 +80,8 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIfOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
 #define GET_TYPEDEF_CLASSES
@@ -98,6 +100,7 @@
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Dialect/Classical/Answers.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Runtime/WaveformCallback.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 
@@ -196,6 +199,9 @@ constexpr int kOpVariableWait = 40;
 constexpr int kOpSelect = 41;
 constexpr int kOpMaxCycles = 42;
 constexpr int kOpSite = 43;
+// 44 to 46 are other records'.
+constexpr int kOpLeavePoint = 47;
+constexpr int kOpLeaveValues = 48;
 // A payload length of 0xFF means the length is in the next word.
 constexpr int kExtendedPayload = 0xFF;
 
@@ -6949,6 +6955,11 @@ public:
       size_t excessAt = 0;
     };
     std::vector<Region> regions;
+    // The loops left at run time whose pulse.leave_if is made and not yet
+    // given its values: the op, where its round's trace reached it, and the
+    // links of classical calls as they were there.
+    std::vector<std::pair<mlir::Operation *, std::map<int64_t, mlir::Value>>>
+        leaves;
     // A record that fails leaves regions open, whose blocks use values of
     // the blocks around them, and a vector frees its elements in no set
     // order: every open block drops its uses before any is freed.
@@ -8163,6 +8174,112 @@ public:
         break;
       }
 
+      case kOpLeavePoint: {
+        // [condition, 1 if the loop is left when it does not hold]: the
+        // place in a round where the loop around it is left at run time.
+        // The pulse.leave_if is made here, with the flag; the values the
+        // loop carries are known when the loop closes (kOpLeaveValues).
+        requirePayload(2);
+        if (regions.empty() || !regions.back().isLoop)
+          throw std::invalid_argument(
+              "packed: a loop is left outside the body of a loop");
+        mlir::Value flag = look(p[0]);
+        if (mlir::isa<pulse::MeasurementType>(flag.getType()))
+          flag = pulse::IsSetOp::create(*builder_, loc, builder_->getI1Type(),
+                                        flag);
+        if (!flag.getType().isInteger(1))
+          throw std::invalid_argument(
+              "packed: a loop is left on a value that is no condition");
+        if (p[1]) {
+          mlir::Value holds =
+              mlir::arith::ConstantIntOp::create(*builder_, loc, 1, 1);
+          flag = mlir::arith::XOrIOp::create(*builder_, loc, flag, holds);
+        }
+        auto leave = pulse::LeaveIfOp::create(*builder_, loc, mlir::TypeRange(),
+                                              flag, mlir::ValueRange());
+        leaves.emplace_back(leave.getOperation(), links);
+        // The module is not parsed, so nothing verifies the op before a
+        // pass sees it: the passes that do not take one look for it from
+        // here on.
+        pulse::detail::leaveIfVerified.store(true, std::memory_order_relaxed);
+        break;
+      }
+
+      case kOpLeaveValues: {
+        // [n, the value each of the loop's n carried values had where the
+        // loop is left (-1: none yet), the loop's n results]: follows the
+        // end of a loop that holds a kOpLeavePoint. The op takes, for each
+        // value the loop carries, what it was there, and gives it back for
+        // the rest of the round.
+        if (leaves.empty() || plen < 1 || p[0] < 0 || plen != 1 + 2 * p[0])
+          throw std::invalid_argument("packed: malformed loop leave");
+        auto [placed, linksThere] = std::move(leaves.back());
+        leaves.pop_back();
+        auto loop =
+            mlir::dyn_cast_or_null<mlir::scf::ForOp>(placed->getParentOp());
+        if (!loop)
+          throw std::invalid_argument(
+              "packed: a loop is left in a round that is not its loop's");
+        const int64_t n = p[0];
+        const unsigned carried = loop.getNumResults();
+        // Inside the loop, a value that enters it is the loop's argument.
+        auto inside = [&](mlir::Value value) {
+          for (auto [init, argument] :
+               llvm::zip(loop.getInitArgs(), loop.getRegionIterArgs()))
+            if (init == value)
+              return mlir::Value(argument);
+          return value;
+        };
+        llvm::SmallVector<mlir::Value> there(carried);
+        for (int64_t i = 0; i < n; ++i) {
+          auto result = mlir::dyn_cast<mlir::OpResult>(look(p[1 + n + i]));
+          if (!result || result.getOwner() != loop.getOperation())
+            throw std::invalid_argument(
+                "packed: a loop is left with a value it does not carry");
+          unsigned at = result.getResultNumber();
+          mlir::Value value = p[1 + i] < 0
+                                  ? mlir::Value(loop.getRegionIterArgs()[at])
+                                  : inside(look(p[1 + i]));
+          if (value.getType() != result.getType())
+            throw std::invalid_argument(
+                "packed: a loop is left with a value of another type than "
+                "the loop carries");
+          if (!there[at])
+            there[at] = value;
+        }
+        // A link the round sends on is carried too: as it was there.
+        for (auto &[device, after] : links) {
+          auto result = mlir::dyn_cast<mlir::OpResult>(after);
+          if (!result || result.getOwner() != loop.getOperation())
+            continue;
+          auto was = linksThere.find(device);
+          if (was != linksThere.end())
+            there[result.getResultNumber()] = inside(was->second);
+        }
+        for (unsigned at = 0; at < carried; ++at)
+          if (!there[at])
+            there[at] = loop.getRegionIterArgs()[at];
+        mlir::OpBuilder::InsertionGuard guard(*builder_);
+        builder_->setInsertionPoint(placed);
+        auto leave = pulse::LeaveIfOp::create(*builder_, placed->getLoc(),
+                                              loop.getResultTypes(),
+                                              placed->getOperand(0), there);
+        placed->erase();
+        // What follows it in the round goes on with what it gives back.
+        mlir::Block *round = loop.getBody();
+        for (unsigned at = 0; at < carried; ++at)
+          there[at].replaceUsesWithIf(
+              leave.getResult(at), [&](mlir::OpOperand &use) {
+                mlir::Operation *user = use.getOwner();
+                if (user == leave.getOperation())
+                  return false;
+                while (user && user->getBlock() != round)
+                  user = user->getParentOp();
+                return user && leave->isBeforeInBlock(user);
+              });
+        break;
+      }
+
       default:
         throw std::invalid_argument("packed: unknown opcode " +
                                     std::to_string(opcode));
@@ -8172,6 +8289,9 @@ public:
     }
     if (!regions.empty())
       throw std::invalid_argument("packed: region left open");
+    if (!leaves.empty())
+      throw std::invalid_argument(
+          "packed: a loop is left without the values it carries");
 
     mlir::func::ReturnOp::create(*builder_, loc);
     // The kernel's numbers of its readouts, before any pass can copy one:
