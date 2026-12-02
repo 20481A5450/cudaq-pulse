@@ -184,9 +184,11 @@ def the_loop(ir):
 # ── The four kernels ─────────────────────────────────────────────────
 
 
-@pytest.mark.level0
+_BUDGETS = [1, 2, pytest.param(16, marks=pytest.mark.level0), 1024]
+
+
 @pytest.mark.parametrize("kernel", FOUR, ids=lambda k: k.__name__)
-@pytest.mark.parametrize("budget", [1, 2, 16, 1024])
+@pytest.mark.parametrize("budget", _BUDGETS)
 def test_the_loop_is_kept_and_left_at_one_place(kernel, budget):
     text = module_text(kernel, Q0, budget, unroll_threshold=rolled(budget))
     assert text.count("scf.for") == 1 and text.count("pulse.leave_if") == 1
@@ -215,8 +217,7 @@ def reset(qudit, tries: int):
     wait(d, 8)
 
 
-@pytest.mark.level0
-@pytest.mark.parametrize("budget", [1, 2, 16, 1024])
+@pytest.mark.parametrize("budget", _BUDGETS)
 def test_reset_leaves_in_the_middle_of_the_round_when_the_readout_is_zero(budget):
     ir = python_ir(reset, Q0, budget, unroll_threshold=rolled(budget))
     names = kinds(ir)
@@ -1025,8 +1026,8 @@ def _shape(body: str):
     return pulse.kernel(scope["k"])
 
 
-@pytest.mark.level0
-@pytest.mark.parametrize("rounds", [100, 2])
+# Level 0 holds each shape once.
+@pytest.mark.parametrize("rounds", [pytest.param(100, marks=pytest.mark.level0), 2])
 @pytest.mark.parametrize("shape", SHAPES)
 def test_a_break_leaves_its_loop_wherever_the_interpreter_sends_it(shape, rounds):
     # The loops and ops it traces to, and the ifs after the loop, if any.
