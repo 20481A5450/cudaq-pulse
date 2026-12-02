@@ -670,10 +670,7 @@ def _bind_count_error(parameters: tuple[str, ...], values: Any) -> InvalidTypeEr
     try:
         count = len(values)
     except TypeError:
-        return InvalidTypeError(
-            f"bind() takes a list or tuple of values, one per float parameter, "
-            f"got {type(values).__name__}"
-        )
+        return _not_values_error(values)
     got = f"{count} value" if count == 1 else f"{count} values"
     if not parameters:
         return InvalidTypeError(
@@ -689,6 +686,27 @@ def _bind_count_error(parameters: tuple[str, ...], values: Any) -> InvalidTypeEr
     return InvalidTypeError(
         f"bind() got {got} for {len(parameters)} float parameters ({names}); {detail}"
     )
+
+
+# The error for ``bind(values)`` with *values* that are not a list of values.
+def _not_values_error(values: Any) -> InvalidTypeError:
+    return InvalidTypeError(
+        "bind() takes a list or tuple of values, one per float parameter, "
+        f"got {type(values).__name__}"
+    )
+
+
+# The types bind() has taken its values in. Another type is checked once, by
+# _values_type, so a list, a tuple or an array costs bind() one set lookup.
+_VALUES_TYPES: set[type] = {list, tuple}
+
+
+# Add the type of *values* to _VALUES_TYPES, or raise for a mapping, a str or a
+# bytes, whose keys, characters or bytes bind() would take as the values.
+def _values_type(values: Any) -> None:
+    if isinstance(values, (Mapping, str, bytes)):
+        raise _not_values_error(values)
+    _VALUES_TYPES.add(values.__class__)
 
 
 # The types of the values bind() has checked and taken as real numbers. What
@@ -838,7 +856,8 @@ class ScheduledKernel:
         """This module with values for its float parameters, sharing it.
 
         *values* holds one real number per entry of ``parameters``, in that
-        order. Too few or too many values are an ``InvalidTypeError`` naming
+        order; a mapping, a str or a bytes is an ``InvalidTypeError``.
+        Too few or too many values are an ``InvalidTypeError`` naming
         the parameters, and a wait length computed from the values that is not
         a non-negative number of cycles within the wait's bounds a
         ``ValueError``. A value that is not a real number (a bool, a numpy
@@ -852,6 +871,8 @@ class ScheduledKernel:
         A module of one call, as ``lower()`` with values returns, has no
         parameters left: binding no values returns that call, and binding any
         is an ``InvalidTypeError``."""
+        if values.__class__ not in _VALUES_TYPES:
+            _values_type(values)
         try:
             arity = self._arity
             arguments = tuple(values)
@@ -1126,7 +1147,19 @@ class ScheduledKernel:
     # first): the one its barrier ends, on the lines the barrier holds
     # back. Its shift adds to that segment's.
     def _segments(self) -> tuple[list[Segment], list[int | None]]:
-        module = self._module if self.scheduled else self._concrete()
+        # A program that binds no float values is read from the module it
+        # was compiled as: that module is scheduled, or it waits for its
+        # float values and has no other schedule. A call that binds float
+        # values has a schedule of its own where it binds wait lengths or
+        # could not be scheduled without them, which its events and its
+        # duration read too. Neither this nor ``_event_segments`` looks at
+        # the carriers: a kernel of any qudits placed on given ones is read
+        # from the unplaced module, as placing it moves no operation today.
+        module = (
+            self._module
+            if not self.arguments
+            else (self._concrete() if self.rescheduled else self._module)
+        )
         with self._lock:
             boundaries = module.segment_boundaries()
         segments = [Segment(0, "start", -1, 0, 0, 0)]
@@ -1297,7 +1330,7 @@ def _load_report() -> Callable[[ScheduledKernel], list[ClassicalCall]]:
 def _rejected_literal(
     fn: Any, trace_args: Sequence[Any], traced: Any, error: PackedValueError
 ) -> CompilationError:
-    from .kernel._emitter import add_source_note
+    from .kernel._emit_errors import add_source_note
 
     message, word = error.args
     limited = vars(traced).get("get_buffer")

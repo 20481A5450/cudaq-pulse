@@ -6,8 +6,13 @@ Your First Pulse Program
 ========================
 
 This tutorial goes from installing CUDA-Q Pulse to a simulated Rabi
-oscillation on one transmon qubit. Everything runs on a laptop CPU, with no
-GPU or quantum hardware.
+oscillation on one transmon qubit. A Rabi oscillation is the qubit's
+population swinging between its two states as the drive's amplitude or
+length grows; this page sweeps the amplitude. Everything runs on a laptop
+CPU, with no GPU or quantum hardware.
+
+:doc:`../getting_started` installs CUDA-Q Pulse and compiles this page's
+kernel; this page explains it line by line and simulates it.
 
 What you'll learn:
 
@@ -22,7 +27,8 @@ All the code on this page is also one Python script,
 Install
 -------
 
-CUDA-Q Pulse needs Python 3.12 or newer, on Linux or macOS. Install it in a
+CUDA-Q Pulse needs Python 3.12 or newer, on Linux (x86_64 or aarch64, glibc
+2.28 or newer) or on macOS 11 or newer on arm64. Install it in a
 virtual environment, then run the doctor:
 
 .. code-block:: bash
@@ -139,7 +145,10 @@ use Pylance or pyright complete and check them with no setup (see
 :doc:`../user_guide/editors`).
 
 Durations carry units, so the same kernel runs unchanged on a quantum
-system with another clock.
+system with another clock. The amplitude has no unit: it is a
+dimensionless number that scales the samples the drive line plays, and the
+quantum system says how fast a given amplitude turns the qubit (see
+"Units" in :doc:`../user_guide/conventions`).
 
 Simulate it
 -----------
@@ -172,7 +181,8 @@ What to notice: level 2 holds a thousandth of the population, so this
 pulse barely leaks out of the qubit.
 
 At amplitude 0.16 the pulse is close to a π pulse (the sweep below puts it
-at 0.165), and 96% of the population ends up excited.
+at 0.165), and 96% of the population ends up excited. A π pulse is the
+pulse that takes the qubit from one state to the other, the X gate.
 
 Where the rest goes:
 

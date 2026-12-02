@@ -6,10 +6,12 @@ Usage: python docs/architecture/figures/pipeline.py
 
 Needs matplotlib (the ``[viz]`` extra). Writes ``pipeline.svg`` and its
 ``-dark`` twin next to this file: the stages of the compilation pipeline
-with one kernel followed through them. The kernel is the Hello World of
-``docs/getting_started.rst``, run as that page has it; the operations
-counted at each level are those of ``scheduled.mlir(level)``, and the
-length is the scheduled program's.
+with one kernel followed through them to the scheduled program, and the two
+ways on from there, to control electronics and to a simulator. The kernel is
+the one ``pipeline.rst`` compiles for a control system, run as that page has
+it; the operations counted are those of ``scheduled.mlir()``, the
+length is the scheduled program's, and the events are those of its
+``schedule``.
 """
 
 import contextlib
@@ -25,19 +27,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "tutorials" / "figures"))
 from _style import WIDTH_IN, _page_blocks, save_themed  # noqa: E402
 
-PAGE = HERE.parents[1] / "getting_started.rst"
-# Each IR level of ``mlir()``, the dialect its operations are in, and its name.
-LEVELS = (
-    ("pulse", "pulse", "scheduled Pulse dialect"),
-    ("qop", "qop", "QOp dialect"),
-    ("cudm", "cudm", "CuDensityMat dialect"),
-    ("llvm", "llvm", "LLVM dialect"),
-)
+PAGE = HERE.parent / "pipeline.rst"
 
 
 def page_namespace() -> dict:
-    """The names of the page's Hello World block, run as the page has it."""
-    (code,) = (code for _, code, _ in _page_blocks()(PAGE) if "def rabi_oscillation(" in code)
+    """The names of the page's block that compiles its kernel, run as the page has it."""
+    (code,) = (code for _, code, _ in _page_blocks()(PAGE) if "def measure_and_flip(" in code)
     namespace: dict = {"__name__": "guide"}
     with contextlib.redirect_stdout(io.StringIO()):
         exec(code, namespace)
@@ -52,86 +47,76 @@ def operations(text: str, dialect: str) -> int:
 
 def pipeline(page) -> None:
     scheduled = page["scheduled"]
-    name = "rabi_oscillation"
+    name = "measure_and_flip"
     assert f"module @{name} " in scheduled.mlir()
-    counts = {level: operations(scheduled.mlir(level), dialect) for level, dialect, _ in LEVELS}
-    assert all(counts.values()), counts
+    counts = {"pulse": operations(scheduled.mlir(), "pulse")}
+    assert counts["pulse"], counts
     length = scheduled.duration
-    # Each row: the step that leads to it, what exists after it, and the page's kernel there.
-    rows = [
+    events = len(scheduled.schedule)
+    # The trunk. Each row: the step that leads to it, what exists after it,
+    # and the page's kernel there.
+    trunk = [
         (None, "@pulse.kernel function", f"{name}()"),
         ("1. bytecode tracing", "packed int64 buffer", "a numpy array"),
         ("2. one zero-copy FFI call", "Pulse dialect, in memory", ""),
-        ("3. the passes of passes= (DEFAULT_PASSES by default)", "optimized Pulse dialect", ""),
+        ("3. the passes of passes=", "optimized Pulse dialect", ""),
         (
-            "4. the schedule of the policy (asap, alap, rcp, alap_rcp)",
-            LEVELS[0][2],
-            f"{counts['pulse']} pulse operations, {length}",
+            "4. the schedule of the policy",
+            "scheduled program",
+            f"{counts['pulse']} pulse operations, {length}: kernel.lower(...)",
         ),
-        ("5. Pulse to QOp", LEVELS[1][2], f"{counts['qop']} qop operations"),
-        ("5. QOp to CuDensityMat", LEVELS[2][2], f"{counts['cudm']} cudm operations"),
-        ("5. CuDensityMat to LLVM", LEVELS[3][2], f"{counts['llvm']} llvm operations"),
-        ("JIT compile and run", "simulation on the GPU", ""),
     ]
-    got = {
-        4: "kernel.lower(...)",
-        5: 'scheduled.mlir("qop")',
-        6: 'scheduled.mlir("cudm")',
-        7: 'scheduled.mlir("llvm")',
-        8: 'pulse.simulate(backend="gpu")',
-    }
-    optional_from = 5
-    assert len(rows) == max(got) + 1
+    # The two ways on. Each row: what exists, and the call that gives it.
+    electronics = [
+        ("checked against the control system", "controller.check(...)"),
+        ("read by a controller backend", f"scheduled.schedule: {events} timed events"),
+        ("the controller's instructions", "Backend.emit(...)"),
+        ("run on the control electronics", "Backend.run(...)"),
+    ]
+    simulator = [
+        ("simulation of the model", "pulse.simulate(...): the Simulation section"),
+    ]
+    assert len(electronics) >= len(simulator)
 
     def figure(p):
-        step, box_h, box_w, x = 0.62, 0.36, 2.0, 3.35
-        height = step * len(rows) + 0.1
+        step, box_h, box_w = 0.62, 0.36, 2.3
+        # A step of the two columns: its box, the call under it, the arrow.
+        column_step, column_w = 0.8, 3.0
+        height = step * (len(trunk) + 1) + column_step * len(electronics) + 0.3
         fig, ax = plt.subplots(figsize=(WIDTH_IN, height))
         ax.axis("off")
         ax.set_xlim(0, WIDTH_IN)
         ax.set_ylim(0, height)
-        for k, (via, what, here) in enumerate(rows):
-            y = height - 0.05 - step * k - box_h
-            lowering = k >= optional_from
+        middle = WIDTH_IN / 2
+
+        def box(x, y, what, color, dashed=False, width=box_w):
             ax.add_patch(
                 FancyBboxPatch(
                     (x, y),
-                    box_w,
+                    width,
                     box_h,
                     boxstyle="round,pad=0.0,rounding_size=0.06",
                     fc="none",
-                    ec=p.q if lowering else p.drive,
+                    ec=color,
                     lw=1.2,
-                    ls=(0, (4, 2)) if lowering else "solid",
+                    ls=(0, (4, 2)) if dashed else "solid",
                 )
             )
-            ax.text(x + box_w / 2, y + box_h / 2, what, ha="center", va="center", color=p.text)
-            both = bool(here) and k in got
+            ax.text(x + width / 2, y + box_h / 2, what, ha="center", va="center", color=p.text)
+
+        def arrow(start, end):
+            ax.annotate("", end, start, arrowprops=dict(arrowstyle="-|>", color=p.muted, lw=1.0))
+
+        x = middle - box_w / 2
+        y = height
+        for via, what, here in trunk:
+            y -= step
+            box(x, y, what, p.drive)
             if here:
-                ax.text(
-                    x + box_w + 0.14,
-                    y + box_h / 2 + (0.08 if both else 0),
-                    here,
-                    va="center",
-                    fontsize=8,
-                    color=p.muted,
-                )
-            if k in got:
-                ax.text(
-                    x + box_w + 0.14,
-                    y + box_h / 2 - (0.09 if both else 0),
-                    got[k],
-                    va="center",
-                    fontsize=8,
-                    color=p.text,
-                )
+                side = x + box_w + 0.14
+                ax.text(side, y + box_h / 2, here, va="center", fontsize=8, color=p.muted)
             if via:
-                ax.annotate(
-                    "",
-                    (x + box_w / 2, y + box_h + 0.01),
-                    (x + box_w / 2, y + step - 0.01),
-                    arrowprops=dict(arrowstyle="-|>", color=p.muted, lw=1.0),
-                )
+                arrow((middle, y + step - 0.01), (middle, y + box_h + 0.01))
                 ax.text(
                     x - 0.12,
                     y + (box_h + step) / 2,
@@ -141,6 +126,31 @@ def pipeline(page) -> None:
                     fontsize=8,
                     color=p.muted,
                 )
+        split = y
+        columns = (
+            (WIDTH_IN * 0.25, "5. to control electronics", electronics, p.drive, False),
+            (WIDTH_IN * 0.75, "6. to a simulator", simulator, p.q, True),
+        )
+        for centre, heading, steps, color, dashed in columns:
+            left = centre - column_w / 2
+            y = split - step
+            ax.text(
+                centre,
+                y + box_h / 2,
+                heading,
+                ha="center",
+                va="center",
+                color=p.text,
+                weight="bold",
+            )
+            arrow((middle, split - 0.01), (centre, y + box_h + 0.02))
+            y += box_h + 0.02
+            for k, (what, call) in enumerate(steps):
+                y -= column_step
+                box(left, y, what, color, dashed, column_w)
+                ax.text(centre, y - 0.13, call, ha="center", va="center", fontsize=8, color=p.muted)
+                if k:
+                    arrow((centre, y + column_step - 0.24), (centre, y + box_h + 0.01))
         return fig
 
     save_themed(
@@ -148,19 +158,21 @@ def pipeline(page) -> None:
         "pipeline",
         title="The compilation pipeline, with one kernel followed through it",
         desc=(
-            f"The pipeline as a column of stages, with the kernel {name} of Getting Started "
+            f"The pipeline as a column of stages, with the kernel {name} of this page "
             "followed through it, the steps numbered as the page's stages. A @pulse.kernel "
             "function is traced from its bytecode (1) into a packed int64 buffer, a numpy "
             "array, which one zero-copy FFI call (2) builds into the Pulse dialect in memory. "
-            "The passes of passes=, DEFAULT_PASSES by default (3), give the optimized Pulse "
-            "dialect, and the schedule of the policy, asap, alap, rcp or alap_rcp (4), the "
-            f"scheduled Pulse dialect: {counts['pulse']} pulse operations, {length}, what "
-            "kernel.lower(...) returns. Four optional steps, outlined dashed, follow: the "
-            f"lowerings (5) to the QOp dialect ({counts['qop']} qop operations), to the "
-            f"CuDensityMat dialect ({counts['cudm']} cudm operations) and to the LLVM dialect "
-            f"({counts['llvm']} llvm operations), each read with scheduled.mlir of its level, "
-            'and the simulation on the GPU, which pulse.simulate with backend="gpu" compiles '
-            "and runs."
+            "The passes of passes= (3) give the optimized Pulse dialect, and the schedule of "
+            f"the policy (4) the scheduled program: {counts['pulse']} pulse operations, "
+            f"{length}, what kernel.lower(...) returns. From the scheduled program two columns "
+            "go on, side by side, four steps on the left and one on the right. On the left, "
+            "to control electronics (5), "
+            "outlined solid: the program is checked against the control system, "
+            f"controller.check; read by a controller backend, scheduled.schedule with {events} "
+            "timed events; turned into the controller's instructions, Backend.emit; and run "
+            "on the control electronics, Backend.run. On the right, to a simulator (6), "
+            "outlined dashed, one box: the simulation of the model, pulse.simulate, which "
+            "the Simulation section describes."
         ),
         directory=HERE,
     )

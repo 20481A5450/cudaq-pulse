@@ -54,6 +54,7 @@
 
 #include "cudaq-pulse/Analysis/Execution.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Runtime/WaveformCallback.h"
 
 #include "ReadoutPhotons.h"
@@ -868,6 +869,12 @@ struct PulseToQOpPass
       module.emitError("no @main function found");
       return signalPassFailure();
     }
+    // A loop that is left at run time is not walked yet.
+    if (pulse::leaveIfVerified() &&
+        failed(pulse::refuseLeaveIf(
+            module, "the lowering to the simulator (pulse-to-qop)")))
+        [[unlikely]]
+      return signalPassFailure();
 
     const double clockGHz = pulse::clockGHz(module);
 

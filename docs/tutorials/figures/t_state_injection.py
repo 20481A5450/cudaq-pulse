@@ -7,14 +7,14 @@ Usage: python docs/tutorials/figures/t_state_injection.py
 Needs matplotlib (the ``[viz]`` extra). Writes, each with its ``-dark`` twin,
 next to this file and in the order the page shows them:
 
-- ``t_frame_change.svg``, the schedule of ``inject``;
+- ``t_frame_change.svg``, the schedule of ``prepare_t``;
 - ``tomography_axes``, the three schedules of ``t_tomography``, animated;
 - ``t_bloch.svg``, the Bloch vector the tomography measures from ``|0>``;
 - ``thermal_start.svg``, the levels D5 starts in;
-- ``herald_loop``, the heralded kernel with two attempts, animated;
+- ``herald_loop``, the heralded kernel with at most two attempts, animated;
 - ``herald_branches``, the branches one herald keeps, animated;
 - ``herald_infidelity.svg``, the error of each start;
-- ``herald_acceptance.svg``, the shots kept by each number of attempts;
+- ``herald_acceptance.svg``, the shots that succeed by the attempts allowed;
 - ``herald_latency.svg``, what the first answer's wait is made of.
 
 The animated figures are scenes of ``t_state_injection.json``; their stills,
@@ -34,8 +34,8 @@ from matplotlib.patches import Rectangle
 AXES = ("X", "Y", "Z")
 
 
-def frame_change(page) -> None:
-    timeline = Timeline.of(page["inject"].lower(page["qubit"]))
+def phase_change(page) -> None:
+    timeline = Timeline.of(page["prepare_t"].lower(page["qubit"]))
     (y90,) = timeline.pulses
     (mark,) = timeline.marks
     words = {(y90.lane, round(y90.start_ns, 3)): "Y90"}
@@ -44,11 +44,12 @@ def frame_change(page) -> None:
         return draw(timeline, p, pulse_labels=words, xlim=(-4, 2 * y90.end_ns))
 
     alt = (
-        f"Schedule of the inject kernel on D5's drive line: a Y90 pulse from 0 to "
-        f"{y90.end_ns:g} ns, then the T gate as a {mark.text} frame shift at {mark.t_ns:g} ns, "
+        f"Schedule of the prepare_t kernel on D5's drive line: a Y90 pulse from 0 to "
+        f"{y90.end_ns:g} ns, then the T gate as a {mark.text} phase shift of the tone at "
+        f"{mark.t_ns:g} ns, "
         "a point with no length and no pulse."
     )
-    save_themed(figure, "t_frame_change", title="The T gate is a frame shift", desc=alt)
+    save_themed(figure, "t_frame_change", title="The T gate is a phase shift of the tone", desc=alt)
 
 
 def tomography_axes(page) -> dict:
@@ -73,7 +74,8 @@ def tomography_axes(page) -> dict:
         else:
             word = None
             label = f"{name} axis: no pulse, Z is read as it is"
-            say = f"{name} axis: no pulse. The T gate shows as a {_t_mark(compiled)} frame shift."
+            shift = _t_mark(compiled)
+            say = f"{name} axis: no pulse. The T gate shows as a {shift} phase shift of the tone."
         steps.append(
             {
                 "label": label,
@@ -156,7 +158,7 @@ def bloch_vector(page) -> None:
         f"{angle:.0f} degrees from plus X, where the plus state would point, and reaches the "
         "unit circle."
     )
-    save_themed(figure, "t_bloch", title="The frame shift, seen by tomography", desc=alt)
+    save_themed(figure, "t_bloch", title="The tone's phase shift, seen by tomography", desc=alt)
 
 
 def _first_readout(page, attempts: int) -> dict[int, float]:
@@ -202,14 +204,17 @@ def thermal_start(page) -> None:
 
 
 def _herald_words(timeline) -> dict:
-    drives = [pl for pl in timeline.pulses if pl.kind == "drive"]
+    """A word for each pulse of ``heralded_t``: a pi pulse is the first pulse of
+    a reject arm, so it starts when a herald's answer is due."""
+    due = {round(call.use[1], 3) for call in timeline.calls}
+    last = max(pl.start_ns for pl in timeline.pulses if pl.kind != "drive")
     words = {}
     for pl in timeline.pulses:
         key = (pl.lane, round(pl.start_ns, 3))
         if pl.kind == "drive":
-            words[key] = "π if read 1" if pl.conditional else "Y90"
+            words[key] = "π if read 1" if round(pl.start_ns, 3) in due else "Y90"
         else:
-            words[key] = "herald" if pl.start_ns < drives[-1].start_ns else "tomography"
+            words[key] = "tomography" if pl.start_ns == last else "herald"
     return words
 
 
@@ -218,27 +223,44 @@ def _yes(value: int) -> str:
 
 
 def _answers_text(key: tuple[int, ...]) -> str:
-    if len(set(key)) == 1:
+    if len(key) > 1 and len(set(key)) == 1:
         return f"{_yes(key[0])} both attempts"
     return " and ".join(f"{_yes(v)} attempt {k}" for k, v in enumerate(key, start=1))
 
 
 def herald_loop(page) -> dict:
-    """``heralded_t`` with two attempts, played once per answer the herald can
-    give, with the share of shots the page's simulation gives each."""
+    """``heralded_t`` with at most two attempts, played once per way a shot can
+    go, with the share of shots the page's simulation gives each. The second
+    attempt is in the arm a rejected shot takes, so a shot that succeeds at
+    once has one answer. Both accept arms end with the program, so their
+    pulses share one slot, drawn once: it plays if the shot succeeded."""
     scheduled = page["compiled"].lower(page["qubit"], 2, 2)
     scene = program(
         scheduled,
-        names=Names(readouts=["outcome", "outcome", "Z readout"], answers={"herald": "accepted"}),
+        names=Names(
+            readouts=["read 1", "read Z", "read 2", "read Z"],
+            answers={"herald": "accepted"},
+        ),
     )
-    flips = [s for s in scene["spans"] if s.get("when")]
+    names = [call["answer"] for call in scene["calls"]]
+    drives = [s for s in scene["spans"] if s["role"] == "drive"]
+    # A drive in a reject arm is that attempt's pi pulse; one in an accept arm
+    # prepares the state.
+    flips = [s for s in drives if s["when"][-1][1] == 0]
     for k, span in enumerate(flips, start=1):
         span["label"] = f"π {k}"
-    (y90,) = [s for s in scene["spans"] if s["role"] == "drive" and not s.get("when")]
-    y90["label"] = "Y90"
-    readouts = [s for s in scene["spans"] if s["role"] == "readout"]
-    (mark,) = [m for m in scene["marks"] if m["role"] == "frame"]
-    names = [call["answer"] for call in scene["calls"]]
+    prepares = [s for s in drives if s["when"][-1][1] == 1]
+    for span in prepares:
+        span["label"] = "Y90"
+    heralds = [s for s in scene["spans"] if s["role"] == "readout" and s["label"] != "read Z"]
+    lasts = [s for s in scene["spans"] if s["role"] == "readout" and s["label"] == "read Z"]
+    mark = next(m for m in scene["marks"] if m["role"] == "frame")
+    for same in (prepares, lasts):
+        assert len({(s["a"], s["b"]) for s in same}) == 1, "the accept arms end together"
+        same[0]["when"] = [["succeeded", 1]]
+        for extra in same[1:]:
+            scene["spans"].remove(extra)
+    prepare, last = prepares[0], lasts[0]
 
     shares: dict[tuple[int, ...], float] = {}
     for branch in pulse.simulate(scheduled).branches:
@@ -246,30 +268,40 @@ def herald_loop(page) -> dict:
         shares[key] = shares.get(key, 0.0) + branch.probability
     cases = []
     for key, share in sorted(shares.items(), key=lambda item: -item[1]):
-        given = dict(zip(names, key, strict=True))
-        kept = page["herald_accepted"](_Answers(key))
-        flipped = [s["label"] for s in flips if s in plays(scene, given)]
+        kept = page["succeeded"](_Answers(key))
+        given = dict(zip(names, key, strict=False)) | {"succeeded": int(kept)}
+        played = plays(scene, given)
+        flipped = [s["label"] for s in flips if s in played]
         if not flipped:
             does = "no π pulse plays"
         elif len(flipped) == 1:
             does = f"{flipped[0]} plays"
         else:
             does = "both π pulses play"
-        moments = [[0.0, "Attempt 1 reads D5 out."]]
-        for k, (call, value) in enumerate(zip(scene["calls"], key, strict=True), start=1):
-            if k > 1:
-                moments.append([readouts[k - 1]["a"], f"Attempt {k} reads D5 out."])
-            moments.append([call["submit"], "The outcome goes to herald on the controller link."])
-            after = "no π pulse." if value else f"π {k} turns D5 back to |0⟩."
-            moments.append([call["due"], f"herald {_yes(value)} the shot: {after}"])
-        moments.append([y90["a"], f"Y90 and the T gate's {mark['label']} frame shift prepare |T⟩."])
-        moments.append(
-            [
-                readouts[-1]["a"],
-                "The last readout measures Z. Post-selection "
-                + ("keeps the shot." if kept else "drops the shot."),
-            ]
-        )
+        said: list[tuple[float, str]] = []
+        for k, (call, value) in enumerate(zip(scene["calls"], key, strict=False), start=1):
+            said.append((heralds[k - 1]["a"], f"Attempt {k} reads D5 out."))
+            said.append((call["submit"], "The outcome goes to herald on the controller link."))
+            said.append((call["due"], f"herald {_yes(value)} the shot."))
+            if not value:
+                said.append((flips[k - 1]["a"], f"π {k} turns D5 back to |0⟩."))
+        if kept:
+            said.append(
+                (
+                    prepare["a"],
+                    f"Y90 and the T gate's {mark['label']} phase shift of the tone prepare |T⟩.",
+                )
+            )
+            said.append((last["a"], "The last readout measures Z."))
+        else:
+            said.append((flips[-1]["b"], "No attempt is left. Post-selection drops the shot."))
+        # One sentence per moment: what happens at the same time is said together.
+        moments: list[list] = []
+        for at, sentence in said:
+            if moments and moments[-1][0] == at:
+                moments[-1][1] += " " + sentence
+            else:
+                moments.append([at, sentence])
         cases.append(
             {
                 "label": f"If herald {_answers_text(key)}, {does}.",
@@ -282,7 +314,7 @@ def herald_loop(page) -> dict:
         )
     scene.update(
         name="herald_loop",
-        title="Two heralded attempts, then the T state",
+        title="A herald repeated until it succeeds, then the T state",
         cases=cases,
         panels=["timeline", "cases"],
     )
@@ -290,7 +322,7 @@ def herald_loop(page) -> dict:
 
 
 class _Answers:
-    """A branch as ``herald_accepted`` reads it: only its herald answers."""
+    """A branch as ``succeeded`` reads it: only its herald answers."""
 
     def __init__(self, answers: tuple[int, ...]):
         self._answers = [bool(a) for a in answers]
@@ -310,7 +342,7 @@ def herald_branches(page) -> dict:
     for branch in result.branches:
         first = branch.levels[0]
         herald[first] = herald.get(first, 0.0) + branch.probability
-        if page["herald_accepted"](branch):
+        if page["succeeded"](branch):
             accepted += branch.probability
             tomography[min(branch.levels[-1], 1)] += branch.probability
     firsts = sorted(herald)
@@ -349,8 +381,8 @@ def herald_branches(page) -> dict:
         ),
         (
             "post-select",
-            "Post-selection keeps what herald accepts",
-            f"Post-selection keeps the branches herald accepts, the {_fmt(accepted)} that read 0. "
+            "Post-selection keeps the shots that succeeded",
+            f"Post-selection keeps the shots that succeeded, the {_fmt(accepted)} that read 0. "
             "The rest are dropped.",
         ),
         (
@@ -417,7 +449,7 @@ def _rows(page):
         ("start in |0⟩", unheralded(initial_state=page["ground"])),
         ("thermal start", unheralded()),
     ]
-    attempts = [(n, *page["heralded_fidelity"](n)) for n in (1, 2, 3)]
+    attempts = [(n, *page["heralded_fidelity"](n)[:2]) for n in (1, 2, 3)]
     return starts, attempts
 
 
@@ -439,11 +471,11 @@ def herald_infidelity(starts, attempts) -> None:
         ax.set_xscale("log")
         ax.set_xlim(1e-5, 0.3)
         ax.set_yticks(y, names)
-        ax.set_xlabel("infidelity with |T⟩")
+        ax.set_xlabel("infidelity with |T⟩, ideal readout")
         return fig
 
     alt = (
-        "Infidelity of the prepared state with the T state: "
+        "Infidelity of the prepared state with the T state, measured with the ideal readout: "
         + "; ".join(f"{n}, {i:.1e}" for n, i in zip(names, infidelity, strict=True))
         + ". One herald brings the thermal start back to the error of the ground-state start."
     )
@@ -462,19 +494,20 @@ def herald_acceptance(attempts) -> None:
             end_label(ax, x, k, f"{k:.1%}", p.text, dx=0, dy=-7, ha="center", va="top", fontsize=8)
         ax.set_xlim(0.6, 3.4)
         ax.set_ylim(0.96, 1.004)
-        ax.set_xticks(counts, [f"{n} attempt{'s' if n > 1 else ''}" for n in counts])
+        ax.set_xticks(counts, [f"at most {n}" for n in counts])
         ax.yaxis.set_major_formatter(lambda v, _: f"{v:.0%}")
         ax.set_yticks([0.96, 0.98, 1.0])
-        ax.set_ylabel("shots kept")
+        ax.set_ylabel("shots that succeeded")
         return fig
 
     alt = (
-        "The share of shots the herald keeps, by the number of attempts: "
+        "The share of shots whose herald succeeds, by the attempts allowed, with the ideal "
+        "readout: "
         + "; ".join(f"{n}, {k:.1%}" for n, k in zip(counts, kept, strict=True))
-        + ". The second attempt recovers most of the shots the first dropped; a third adds "
+        + ". The second attempt recovers most of the shots the first rejected; a third adds "
         "almost nothing."
     )
-    save_themed(figure, "herald_acceptance", title="Shots kept by each attempt", desc=alt)
+    save_themed(figure, "herald_acceptance", title="Shots that succeed", desc=alt)
 
 
 def herald_latency(timeline: Timeline) -> None:
@@ -515,8 +548,10 @@ def herald_latency(timeline: Timeline) -> None:
 
 
 def main() -> None:
-    page = page_namespace("t_state_injection.rst")
-    frame_change(page)
+    # The figures are of the physical state and its herald: the page's code up
+    # to the chain it injects into.
+    page = page_namespace("t_state_injection.rst", stop_before="DispersiveReadout")
+    phase_change(page)
     bloch_vector(page)
     thermal_start(page)
     starts, attempts = _rows(page)

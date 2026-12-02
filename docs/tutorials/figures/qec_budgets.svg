@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="477.08pt" height="116.37pt" viewBox="0 0 477.08 116.37" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">Two arms, the same result</title>
- <desc id="desc">The round with a 1 microsecond deadline, for the decoder as first declared and with a 500 ns budget. The share of shots that use the decoder's answer is 0 and 1; the share whose data qubits end back in 000 is 0.883 and 0.883.</desc>
+ <desc id="desc">The round with a flip of data 1 and a 1 microsecond deadline, for the decoder as first declared and with a 500 ns budget. The share of shots that use the decoder's answer is 0 and 1; the share whose data qubits end back in 000 is 0.92 and 0.92.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>
@@ -192,16 +192,16 @@ L 436.30 15.33
    </g>
    <g id="patch_7">
     <path d="M 284.69 42.58
-L 418.56 42.58
-L 418.56 19.11
+L 424.17 42.58
+L 424.17 19.11
 L 284.69 19.11
 z
 " clip-path="url(#pe7f2de7509)" style="fill: #3d6fa3; opacity: 0.85"/>
    </g>
    <g id="patch_8">
     <path d="M 284.69 94.71
-L 418.56 94.71
-L 418.56 71.25
+L 424.17 94.71
+L 424.17 71.25
 L 284.69 71.25
 z
 " clip-path="url(#pe7f2de7509)" style="fill: #3d6fa3; opacity: 0.85"/>
@@ -212,10 +212,10 @@ L 474.20 98.49
 " style="fill: none; stroke: #b8bdc2; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="text_12">
-    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="423.56" y="32.92" transform="rotate(-0 423.56 32.92)">0.883</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="429.17" y="32.92" transform="rotate(-0 429.17 32.92)">0.92</text>
    </g>
    <g id="text_13">
-    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="423.56" y="85.06" transform="rotate(-0 423.56 85.06)">0.883</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="429.17" y="85.06" transform="rotate(-0 429.17 85.06)">0.92</text>
    </g>
    <g id="text_14">
     <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="284.69" y="9.33" transform="rotate(-0 284.69 9.33)">data back in 000</text>

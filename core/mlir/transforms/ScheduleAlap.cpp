@@ -80,10 +80,13 @@
 #include "cudaq-pulse/Analysis/LineDelay.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
+#include "cudaq-pulse/Analysis/Timelines.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Analysis/Untimed.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 
 #include <map>
+#include <tuple>
 
 namespace pulse {
 /// Refuses each pulse.call of `function`: the schedule passes do not place
@@ -412,305 +415,7 @@ conditionMeasurements(mlir::Value cond, bool throughAnswers = true) {
   return found;
 }
 
-struct Resources {
-  bool enabled = false;
-  int64_t maxDrives = 0;
-  int64_t maxReadouts = 0;
-  int64_t readoutLatency = 0;
-  int64_t switchPenalty = 0;
-  /// By qudit, the delay of its readout line (see LineDelays); empty
-  /// without one.
-  llvm::ArrayRef<int64_t> readoutDelays;
-};
-
-// ── Timelines ────────────────────────────────────────────────────────────
-
-/// The lines of a function in timelines: a run-time wait (a variable wait,
-/// or a blocking wait for an answer) holds back the lines of its timeline
-/// only. Two lines share a timeline when one waits for the other: an op
-/// joins the timelines of the lines, tones, measurements and answers it is
-/// computed from, an op in a branch joins the condition's, a schedule block
-/// (placed whole) or a sync joins its inputs', and a loop-carried value
-/// joins what it starts from and what each iteration yields.
-///
-/// Other lines are held back too where their schedule could not just move
-/// with the wait: under rcp/alap_rcp when there are more lines than lanes, a
-/// blocking wait whose answer nothing uses (it stops everything), and a link
-/// with more timelines than slots, which merges them until each has one.
-struct Timelines {
-  /// The number of timelines, or 0 when one barrier would hold back every
-  /// line: a function without run-time waits, or with one timeline.
-  int64_t count = 0;
-  /// Under rcp/alap_rcp, the drive and readout lines of each timeline: its
-  /// own lanes.
-  llvm::SmallVector<int64_t> drives, readouts;
-};
-
-class TimelineAnalysis {
-public:
-  TimelineAnalysis(mlir::func::FuncOp function, const Resources &resources)
-      : function(function), resources(resources) {}
-
-  /// Find the timelines and write `classical.timeline` on the allocations,
-  /// calls and schedule blocks of the function, or remove it if there is
-  /// one. Returns whether the calls' attributes changed.
-  bool run(Timelines &result) {
-    // Every call of a controller that blocks on calls holds every line.
-    everyLine =
-        pulse::blocksOnCalls(function->getParentOfType<mlir::ModuleOp>());
-    // Without a run-time wait there is one timeline: skip the analysis.
-    bool numbered = false;
-    auto scan = function.walk([&](mlir::Operation *op) {
-      if (op->hasAttr("classical.variable") ||
-          (mlir::isa<classical::WaitOp>(op) &&
-           op->hasAttr("classical.blocking")))
-        return mlir::WalkResult::interrupt();
-      numbered |= op->hasAttr(classical::kTimelineAttr);
-      return mlir::WalkResult::advance();
-    });
-    if (!scan.wasInterrupted()) {
-      if (numbered)
-        function.walk([](mlir::Operation *op) {
-          op->removeAttr(classical::kTimelineAttr);
-        });
-      return numbered;
-    }
-    visitBlock(function.getBody().front(), kNone);
-    result = decide();
-    bool changed = stale;
-    if (result.count == 0) {
-      if (stale)
-        for (auto [op, c] : nodes)
-          op->removeAttr(classical::kTimelineAttr);
-      return changed;
-    }
-    mlir::Builder b(function.getContext());
-    for (auto [op, c] : nodes)
-      op->setAttr(classical::kTimelineAttr, b.getI64IntegerAttr(idOf[find(c)]));
-    return true;
-  }
-
-private:
-  static constexpr unsigned kNone = ~0u;
-
-  unsigned make() {
-    parent.push_back(static_cast<unsigned>(parent.size()));
-    return parent.back();
-  }
-  unsigned find(unsigned x) {
-    while (parent[x] != x) {
-      parent[x] = parent[parent[x]];
-      x = parent[x];
-    }
-    return x;
-  }
-  /// The joined class; the earlier one names it, so numbering is stable.
-  unsigned join(unsigned a, unsigned b) {
-    if (a == kNone)
-      return b;
-    if (b == kNone)
-      return a;
-    a = find(a);
-    b = find(b);
-    if (a == b)
-      return a;
-    if (b < a)
-      std::swap(a, b);
-    parent[b] = a;
-    return a;
-  }
-  unsigned of(mlir::Value value) const {
-    auto it = classOf.find(value);
-    return it == classOf.end() ? kNone : it->second;
-  }
-  static bool isLink(mlir::Value value) {
-    return mlir::isa<classical::LinkType>(value.getType());
-  }
-  unsigned operandClass(mlir::Operation *op, unsigned context) {
-    unsigned c = context;
-    for (mlir::Value operand : op->getOperands())
-      if (!isLink(operand))
-        c = join(c, of(operand));
-    return c;
-  }
-  void give(mlir::ValueRange values, unsigned c) {
-    if (c == kNone)
-      return;
-    for (mlir::Value value : values)
-      if (!isLink(value))
-        classOf[value] = c;
-  }
-  void note(mlir::Operation *op, unsigned c) {
-    stale |= op->hasAttr(classical::kTimelineAttr);
-    nodes.push_back({op, c});
-  }
-  /// A call with no inputs that carry time goes with what uses its answer.
-  unsigned orphan(unsigned c) { return c != kNone ? c : make(); }
-
-  void visitBlock(mlir::Block &block, unsigned context) {
-    for (mlir::Operation &op : block)
-      if (!op.hasTrait<mlir::OpTrait::IsTerminator>())
-        visitOp(&op, context);
-  }
-
-  void visitOp(mlir::Operation *op, unsigned context) {
-    if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op)) {
-      unsigned c = join(make(), context);
-      lines.push_back({op, c});
-      note(op, c);
-      give(op->getResults(), c);
-      return;
-    }
-    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
-      auto yield = loop.getBody()->getTerminator();
-      auto trips = pulse::constantTripCount(loop);
-      bool runs = trips && *trips > 0;
-      for (auto [init, arg, result] :
-           llvm::zip(loop.getInitArgs(), loop.getRegionIterArgs(),
-                     loop.getResults())) {
-        if (isLink(arg))
-          continue;
-        // A value the body does not read, in a loop that runs, reaches
-        // nothing from before the loop: each iteration yields its own.
-        bool reaches = !runs || !arg.use_empty();
-        unsigned c = join(make(), reaches ? join(context, of(init)) : context);
-        classOf[arg] = c;
-        classOf[result] = c;
-      }
-      visitBlock(*loop.getBody(), context);
-      for (auto [arg, yielded] :
-           llvm::zip(loop.getRegionIterArgs(), yield->getOperands()))
-        if (!isLink(arg))
-          join(of(arg), of(yielded));
-      return;
-    }
-    if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
-      unsigned c = join(context, of(branch.getCondition()));
-      visitBlock(*branch.thenBlock(), c);
-      if (!branch.getElseRegion().empty())
-        visitBlock(*branch.elseBlock(), c);
-      for (auto [index, result] : llvm::enumerate(branch.getResults())) {
-        unsigned r = join(c, of(branch.thenYield().getOperand(index)));
-        if (!branch.getElseRegion().empty())
-          r = join(r, of(branch.elseYield().getOperand(index)));
-        give(result, r);
-      }
-      return;
-    }
-    if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
-      unsigned c = operandClass(op, context);
-      if (c == kNone)
-        c = make();
-      give(block.getBody().getArguments(), c);
-      visitBlock(block.getBody().front(), c);
-      for (mlir::Value yielded :
-           block.getBody().front().getTerminator()->getOperands())
-        if (!isLink(yielded))
-          c = join(c, of(yielded));
-      give(op->getResults(), c);
-      note(op, c);
-      return;
-    }
-    if (auto submit = mlir::dyn_cast<classical::SubmitOp>(op)) {
-      unsigned c = orphan(operandClass(op, context));
-      give(submit.getFuture(), c);
-      note(op, c);
-      return;
-    }
-    if (auto wait = mlir::dyn_cast<classical::WaitOp>(op)) {
-      unsigned c = orphan(operandClass(op, context));
-      give(wait.getValues(), c);
-      note(op, c);
-      if (op->hasAttr("classical.blocking")) {
-        runtimeWait = true;
-        everyLine |= llvm::all_of(wait.getValues(),
-                                  [](mlir::Value v) { return v.use_empty(); });
-      }
-      return;
-    }
-    runtimeWait |= op->hasAttr("classical.variable");
-    unsigned c = operandClass(op, context);
-    for (mlir::Region &region : op->getRegions())
-      for (mlir::Block &nested : region)
-        visitBlock(nested, c);
-    give(op->getResults(), c);
-  }
-
-  /// Number the classes that hold lines in allocation order; a call or
-  /// block whose class holds none goes with the first line.
-  void number() {
-    llvm::DenseSet<unsigned> withLines;
-    for (auto [op, c] : lines)
-      withLines.insert(find(c));
-    for (auto [op, c] : nodes)
-      if (!withLines.count(find(c)))
-        join(c, lines.front().second);
-    idOf.clear();
-    for (auto [op, c] : lines)
-      idOf.try_emplace(find(c), static_cast<int64_t>(idOf.size()));
-  }
-
-  Timelines decide() {
-    Timelines result;
-    if (!runtimeWait || everyLine || lines.size() < 2)
-      return result;
-    if (resources.enabled) {
-      int64_t drives = 0, readouts = 0;
-      for (auto [op, c] : lines)
-        ++(mlir::isa<pulse::GetDriveLineOp>(op) ? drives : readouts);
-      if (drives > resources.maxDrives || readouts > resources.maxReadouts)
-        return result;
-    }
-    auto module = function->getParentOfType<mlir::ModuleOp>();
-    // Merge the timelines of a link round-robin until it has a slot for each.
-    while (true) {
-      number();
-      std::map<std::pair<int64_t, int64_t>, llvm::SmallVector<unsigned>>
-          perLink;
-      for (auto [op, c] : nodes) {
-        if (!mlir::isa<classical::SubmitOp>(op))
-          continue;
-        auto &list =
-            perLink[{classical::intAttr(op, "classical.device"),
-                     classical::intAttr(op, classical::kInstanceAttr, -1)}];
-        if (!llvm::is_contained(list, find(c)))
-          list.push_back(find(c));
-      }
-      bool merged = false;
-      for (auto &[key, list] : perLink) {
-        auto slots = static_cast<size_t>(std::max<int64_t>(
-            1, classical::linkModel(module, key.first).slots));
-        for (size_t k = slots; k < list.size(); ++k) {
-          join(list[k], list[k % slots]);
-          merged = true;
-        }
-      }
-      if (!merged)
-        break;
-    }
-    number();
-    if (idOf.size() < 2)
-      return result;
-    result.count = static_cast<int64_t>(idOf.size());
-    if (resources.enabled) {
-      result.drives.assign(idOf.size(), 0);
-      result.readouts.assign(idOf.size(), 0);
-      for (auto [op, c] : lines)
-        ++(mlir::isa<pulse::GetDriveLineOp>(op)
-               ? result.drives
-               : result.readouts)[idOf[find(c)]];
-    }
-    return result;
-  }
-
-  mlir::func::FuncOp function;
-  Resources resources;
-  llvm::SmallVector<unsigned> parent;
-  llvm::DenseMap<mlir::Value, unsigned> classOf;
-  llvm::SmallVector<std::pair<mlir::Operation *, unsigned>> lines, nodes;
-  llvm::DenseMap<unsigned, int64_t> idOf;
-  bool runtimeWait = false, everyLine = false, stale = false;
-};
+using TimelineAnalysis = TimelineAnalysisOf<TimelineMode::Schedule>;
 
 struct Sample {
   llvm::SmallVector<int64_t, 2> iteration;
@@ -1489,17 +1194,24 @@ public:
   /// Schedule without the last end, as before it (see cappedHolds).
   bool uncapped = false;
 
-  /// Whether the round under the last end can be written (as
-  /// scheduleRounds checks every round) and keeps to it (cappedHolds).
+  /// Whether the backward round can be written. Handing out resources in
+  /// reverse program order can need time before zero, take an answer
+  /// before it is due, start a request before the one before it on its
+  /// link ends, or leave a request kept at its forward start no slot; the
+  /// forward resource schedule is always feasible.
+  LLVM_ATTRIBUTE_NOINLINE bool backwardFits() {
+    return !skippedNegative && !answeredEarly && !linkOverrun &&
+           !(slotsOverrun && heldTooMany()) &&
+           llvm::all_of(samples, [](const auto &entry) {
+             return llvm::all_of(entry.second,
+                                 [](const Sample &s) { return s.start >= 0; });
+           });
+  }
+
+  /// Whether the round under the last end can be written (backwardFits)
+  /// and keeps to it (cappedHolds).
   LLVM_ATTRIBUTE_NOINLINE bool keepsLastEnd() {
-    bool written = !skippedNegative && !answeredEarly &&
-                   !(slotsOverrun && heldTooMany()) &&
-                   llvm::all_of(samples, [](const auto &entry) {
-                     return llvm::all_of(entry.second, [](const Sample &s) {
-                       return s.start >= 0;
-                     });
-                   });
-    return written && cappedHolds();
+    return backwardFits() && cappedHolds();
   }
 
   /// Whether the backward schedule keeps to the last end: every op, pulse,
@@ -1557,6 +1269,11 @@ public:
   /// tell: requests holding theirs for different times may still fit
   /// (heldTooMany).
   bool slotsOverrun = false;
+  /// The backward pass starts a request before the one before it on its
+  /// link, kept at its forward start, ends: lanes handed out in reverse
+  /// program order moved what its answer decides, and with it the request,
+  /// earlier than the forward pass placed them.
+  bool linkOverrun = false;
 
   /// Whether the requests the pass placed, as sampled, hold more of a
   /// link's slots at once than it has: those of the iterations it did not
@@ -4921,6 +4638,19 @@ private:
     return head;
   }
 
+  /// Note a request kept at its forward start that ends, at `end`, after
+  /// the request after it on its link starts (linkOverrun).
+  LLVM_ATTRIBUTE_NOINLINE void noteLinkOrder(classical::SubmitOp submit,
+                                             int64_t end) {
+    int64_t next = late(submit.getUpdatedLink());
+    if (ownOrder(submit)) {
+      auto it = linkLate.find(linkOf(submit));
+      next = it == linkLate.end() ? kNever : it->second;
+    }
+    if (end > next)
+      linkOverrun = true;
+  }
+
   void backwardSubmit(classical::SubmitOp submit) {
     mlir::Operation *op = submit;
     int64_t t = timelineOf(op);
@@ -4937,6 +4667,7 @@ private:
     if (kept) {
       start = forwardStartOf(op);
       pinned.insert(op);
+      noteLinkOrder(submit, start + duration);
     } else {
       int64_t link = late(submit.getUpdatedLink());
       if (ownOrder(op)) {
@@ -6131,17 +5862,24 @@ static void peelBack(mlir::scf::ForOp loop) {
     remapReadouts(readoutsIn(llvm::to_vector(clones)),
                   static_cast<int64_t>(pulse::enclosingLoops(loop).size()), 1,
                   trips - 1, true);
+  // What follows the loop reads what the last iteration yields. Each use is
+  // found before one is moved: a loop that hands a value from one carried
+  // name to another yields the one result for the other.
+  llvm::SmallVector<std::pair<mlir::OpOperand *, mlir::Value>> moved;
   for (auto [result, value] : llvm::zip(
            loop.getResults(), loop.getBody()->getTerminator()->getOperands())) {
     mlir::Value last = map.lookupOrDefault(value);
-    result.replaceUsesWithIf(last, [&](mlir::OpOperand &use) {
-      for (mlir::Operation *owner = use.getOwner(); owner;
+    for (mlir::OpOperand &use : result.getUses()) {
+      bool copied = false;
+      for (mlir::Operation *owner = use.getOwner(); owner && !copied;
            owner = owner->getParentOp())
-        if (clones.contains(owner))
-          return false;
-      return true;
-    });
+        copied = clones.contains(owner);
+      if (!copied)
+        moved.push_back({&use, last});
+    }
   }
+  for (auto [use, last] : moved)
+    use->set(last);
   mlir::OpBuilder bounds(loop);
   loop.setUpperBound(
       indexConstant(bounds, loop.getLoc(), lb + (trips - 1) * step));
@@ -6197,6 +5935,22 @@ static void unrollBy(mlir::scf::ForOp loop, int64_t factor) {
   loop.setStep(indexConstant(bounds, loop.getLoc(), step * factor));
 }
 
+template <>
+LLVM_ATTRIBUTE_NOINLINE void
+TimelineAnalysisOf<TimelineMode::Schedule>::splitApart() {
+  if (pulse::splitRoundsApart(function, resources.enabled, resources.maxDrives,
+                              resources.maxReadouts, peelFront)) {
+    parent.clear();
+    classOf.clear();
+    lines.clear();
+    nodes.clear();
+    oneTimeline =
+        pulse::blocksOnCalls(function->getParentOfType<mlir::ModuleOp>());
+    visitBlock(function.getBody().front(), kNone);
+  }
+  oneTimeline &= kEveryLine;
+}
+
 static void unrollFully(mlir::scf::ForOp loop) {
   while (auto trips = pulse::constantTripCount(loop)) {
     if (*trips == 0) {
@@ -6214,6 +5968,14 @@ static void unrollFully(mlir::scf::ForOp loop) {
 /// A loop in which two ops on one physical line move by different periods
 /// per iteration. Each op's timing is affine, but the line's timeline is not
 /// one pattern repeated, which happens when the first iteration differs.
+///
+/// A link is one line for the submissions that share its order and wait for
+/// its slots together. On a link with an instance per controller each
+/// controller's submissions keep an order of their own (ownOrder) and slots
+/// of their own, and the submissions of each timeline over a link move as
+/// that timeline's lines do: each instance, and on it each timeline, is a
+/// line. Two of them repeat apart, each with the lines it reads and decides,
+/// as two lines do.
 static std::optional<NotAffine> periodMismatch(mlir::Region &region,
                                                mlir::Operation *root) {
   std::optional<NotAffine> problem;
@@ -6226,9 +5988,17 @@ static std::optional<NotAffine> periodMismatch(mlir::Region &region,
       return mlir::WalkResult::advance();
     size_t level = pulse::enclosingLoops(loop, root).size();
     llvm::DenseMap<mlir::Operation *, int64_t> periodOf;
-    auto check = [&](mlir::Value line, int64_t period) {
+    // Whether the submissions of some link move by several periods: then
+    // they are looked at again, instance by instance and timeline by
+    // timeline.
+    bool linkPeriods = false;
+    auto check = [&](mlir::Operation *timed, mlir::Value line, int64_t period) {
       auto [it, inserted] = periodOf.try_emplace(trace(line), period);
-      if (!inserted && it->second != period)
+      if (inserted || it->second == period)
+        return;
+      if (mlir::isa<classical::SubmitOp>(timed))
+        linkPeriods = true;
+      else
         problem = NotAffine{loop, 1};
     };
     forEachScheduled(loop.getRegion(), [&](mlir::Operation *timed) {
@@ -6238,10 +6008,30 @@ static std::optional<NotAffine> periodMismatch(mlir::Region &region,
       if (mlir::isa<classical::WaitOp>(timed))
         return;
       if (!mlir::isa<pulse::ScheduleBlockOp>(timed))
-        return check(timed->getOperand(0), periods[level]);
+        return check(timed, timed->getOperand(0), periods[level]);
       for (mlir::Value input : timed->getOperands())
         if (isLineType(input.getType()))
-          check(input, periods[level]);
+          check(timed, input, periods[level]);
+    });
+    if (problem || !linkPeriods)
+      return mlir::WalkResult::advance();
+    // By link, the controller whose instance a submission is on (-1: the
+    // link's one order) and the timeline it is on (-1: the one of all).
+    std::map<std::tuple<mlir::Operation *, int64_t, int64_t>, int64_t>
+        ofInstance;
+    forEachScheduled(loop.getRegion(), [&](mlir::Operation *timed) {
+      llvm::ArrayRef<int64_t> periods = pulse::periodCycles(timed);
+      if (problem || periods.size() <= level ||
+          !mlir::isa<classical::SubmitOp>(timed))
+        return;
+      int64_t instance =
+          classical::intAttr(timed, classical::kInstanceAttr, -1);
+      int64_t timeline =
+          classical::intAttr(timed, classical::kTimelineAttr, -1);
+      auto [it, inserted] = ofInstance.try_emplace(
+          {trace(timed->getOperand(0)), instance, timeline}, periods[level]);
+      if (!inserted && it->second != periods[level])
+        problem = NotAffine{loop, 1};
     });
     return mlir::WalkResult::advance();
   });
@@ -7074,18 +6864,9 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         uncapped = true;
         continue;
       }
-      // Handing out resources in reverse program order can need time before
-      // zero, take an answer before it is due, or leave a request kept at
-      // its forward start no slot; the forward resource schedule is always
-      // feasible.
-      bool feasible = !scheduler.skippedNegative && !scheduler.answeredEarly &&
-                      !(scheduler.slotsOverrun && scheduler.heldTooMany()) &&
-                      llvm::all_of(scheduler.samples, [](const auto &entry) {
-                        return llvm::all_of(entry.second, [](const Sample &s) {
-                          return s.start >= 0;
-                        });
-                      });
-      if (!feasible) {
+      // A backward round that cannot be written gives way to the forward
+      // schedule (see backwardFits).
+      if (!scheduler.backwardFits()) {
         scheduler = Scheduler<Gridded>(region, resources, classical, grid,
                                        controllers, &timelines);
         scheduler.mayRegroup = false;
@@ -7207,6 +6988,11 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
     return mlir::success();
   // Nor do the passes place a pulse.call yet.
   if (mlir::failed(pulse::refuseCalls(function))) [[unlikely]]
+    return mlir::failure();
+  // Nor a loop that is left at run time.
+  if (pulse::leaveIfVerified() &&
+      mlir::failed(pulse::refuseLeaveIf(function, "the schedule passes")))
+      [[unlikely]]
     return mlir::failure();
   // The passes time the ops of one block, in their order.
   if (!function.getBody().hasOneBlock())
@@ -7484,6 +7270,12 @@ struct PulseUnrollClassicalLoopsPass
     return "Fully unroll loops that hold classical calls";
   }
   void runOnOperation() override {
+    // A loop that is left at run time is one loop: its rounds are not
+    // written out.
+    if (pulse::leaveIfVerified() &&
+        mlir::failed(pulse::refuseLeaveIf(
+            getOperation(), "pulse-unroll-classical-loops"))) [[unlikely]]
+      return signalPassFailure();
     while (true) {
       llvm::SmallVector<mlir::scf::ForOp> loops;
       getOperation().walk<mlir::WalkOrder::PreOrder>(

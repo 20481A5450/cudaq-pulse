@@ -12,7 +12,13 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from .compiler import ScheduledKernel, _bind_checked
+from .compiler import (
+    _VALUES_TYPES,
+    ScheduledKernel,
+    _bind_checked,
+    _bind_count_error,
+    _values_type,
+)
 
 if TYPE_CHECKING:
     from . import _clocks
@@ -205,6 +211,18 @@ class _Placed(ScheduledKernel):
         """This module with values for its float parameters and, with
         *carriers*, its runtime qudits bound on *target*, sharing it. The
         values are checked as ``ScheduledKernel.bind`` checks them."""
+        if values.__class__ not in _VALUES_TYPES:
+            _values_type(values)
+        return _place(self, values, carriers, target)
+
+    def _bind_call(
+        self,
+        values: Sequence[float],
+        carriers: tuple[int, ...] = (),
+        target: QuantumSystem | None = None,
+    ) -> ScheduledKernel:
+        """``bind`` for a call of the kernel, whose values are a list the
+        call made: their type needs no check."""
         return _place(self, values, carriers, target)
 
 
@@ -232,14 +250,29 @@ def _place(
     carriers: tuple[int, ...],
     target: QuantumSystem | None,
 ) -> _Placed:
-    """``ScheduledKernel.bind`` of a module with list or qudit parameters."""
-    if (
-        lowered._generic is not None
-        and not carriers
-        and not _bind_checked(lowered.parameters, values)
-    ):
-        # A call's values and qudits are bound: binding none keeps them.
-        return lowered  # type: ignore[return-value]
+    """``ScheduledKernel.bind`` of a module with list or qudit parameters,
+    after the check of what *values* is."""
+    if lowered._generic is not None:
+        if not carriers:
+            if not _bind_checked(lowered.parameters, values):
+                # A call's values and qudits are bound: binding none keeps
+                # them.
+                return lowered  # type: ignore[return-value]
+        else:
+            # A call placed on other qudits takes its values anew, one per
+            # float parameter of the module without values, which a call
+            # that was itself placed again reaches through the calls
+            # before it.
+            module = lowered._generic
+            while module._generic is not None:
+                module = module._generic
+            try:
+                fits = len(values) == len(module.parameters)
+            except TypeError:
+                # Not a list of values at all: the same error says so.
+                fits = False
+            if not fits:
+                raise _bind_count_error(module.parameters, values)
     try:
         fits = len(values) == len(lowered.parameters)
     except TypeError:
@@ -358,6 +391,18 @@ class _CheckedPlaced(_CheckedPerCall):
         carriers: tuple[int, ...] = (),
         target: QuantumSystem | None = None,
     ) -> ScheduledKernel:
+        if values.__class__ not in _VALUES_TYPES:
+            _values_type(values)
+        return self._bind_call(values, carriers, target)
+
+    def _bind_call(
+        self,
+        values: Sequence[float],
+        carriers: tuple[int, ...] = (),
+        target: QuantumSystem | None = None,
+    ) -> ScheduledKernel:
+        """``bind`` for a call of the kernel, whose values are a list the
+        call made: their type needs no check."""
         view = _place(self, values, carriers, target)
         if not carriers:
             return self._accept(view)

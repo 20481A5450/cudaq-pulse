@@ -1805,10 +1805,11 @@ static mlir::LogicalResult checkClassicalCalls(mlir::ModuleOp module,
   llvm::StringMap<std::optional<double>> uncertainty;
   if (controllers.enabled()) {
     pulse::AllocationTracer trace;
-    classical::TakersByValue takers;
+    classical::CallTakers takers;
     module.walk([&](classical::SubmitOp submit) {
-      auto found =
-          classical::callUncertaintyNs(submit, controllers, trace, takers);
+      auto found = classical::callUncertaintyNs(
+          submit, controllers, trace, takers,
+          classical::usedWhereItDecides(submit, module, takers));
       auto [it, inserted] = uncertainty.try_emplace(submit.getCallee(), found);
       if (!inserted && it->second)
         it->second = found

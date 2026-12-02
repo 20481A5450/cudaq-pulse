@@ -180,4 +180,4 @@ Lowering
 --------
 
 ``pulse-to-qop``, ``qop-to-cudm`` and ``cudm-to-llvm`` lower a scheduled
-module for GPU execution; see :doc:`pipeline`.
+module for GPU simulation; see :doc:`../simulation/index`.

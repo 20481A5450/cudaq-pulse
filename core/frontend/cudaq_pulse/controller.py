@@ -341,6 +341,15 @@ def _amplitude(node: Mapping[str, Any] | None) -> complex | None:
     return complex(real, imag)
 
 
+def _not_a_node(node: Any) -> InvalidTypeError | InvalidValueError:
+    """The error for *node* where a waveform node goes: not a mapping, or a
+    mapping without a ``"shape"``."""
+    what = 'a waveform node of an exported program is a mapping with a "shape"'
+    if isinstance(node, Mapping):
+        return InvalidValueError(f"{what}, got {node!r}")
+    return InvalidTypeError(f"{what}, got {type(node).__name__} {node!r}")
+
+
 def shape_key(node: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
     """A key equal for waveforms that differ only in overall amplitude.
 
@@ -351,7 +360,10 @@ def shape_key(node: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
     """
     if node is None:
         return None
-    shape = node["shape"]
+    try:
+        shape = node["shape"]
+    except (TypeError, LookupError):
+        raise _not_a_node(node) from None
     if shape in ("scale", "neg"):
         return shape_key(node["of"][0])
     if shape == "custom_samples":
@@ -389,7 +401,10 @@ def shape_known(node: Mapping[str, Any] | None) -> bool:
     """
     if node is None:
         return False
-    shape = node["shape"]
+    try:
+        shape = node["shape"]
+    except (TypeError, LookupError):
+        raise _not_a_node(node) from None
     if shape in ("scale", "neg"):
         return shape_known(node["of"][0])
     if shape == "custom_samples":
@@ -658,11 +673,35 @@ def sample_waveform(
 
     import numpy as np
 
+    rate = float(samples_per_cycle)
+    if not 0 < rate < math.inf:
+        raise InvalidValueError(
+            f"samples_per_cycle must be a positive finite number, got {samples_per_cycle!r}"
+        )
     # The rate as the decimal it is written as, so that rates such as 2.4
     # samples per cycle divide exactly.
-    return _sample(  # type: ignore[no-any-return]
-        node, duration_cycles, Fraction(repr(float(samples_per_cycle))), np.empty
-    )
+    try:
+        return _sample(  # type: ignore[no-any-return]
+            node, duration_cycles, Fraction(repr(rate)), np.empty
+        )
+    except (TypeError, LookupError):
+        error = _first_not_a_node(node)
+        if error is None:
+            raise
+        raise error from None
+
+
+def _first_not_a_node(node: Any) -> InvalidTypeError | InvalidValueError | None:
+    """The error for the first node of the tree *node* that is not a
+    waveform node, if one is not."""
+    if not isinstance(node, Mapping) or "shape" not in node:
+        return _not_a_node(node)
+    of = node.get("of", ())
+    for child in of if isinstance(of, (list, tuple)) else ():
+        error = _first_not_a_node(child)
+        if error is not None:
+            return error
+    return None
 
 
 # The kinds of the simulator's waveform callbacks (WaveformCallback.h) that
@@ -3339,7 +3378,20 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
     made, so a limit never fails first at export. A shared line of *limits*
     is checked as compiling for it checks it (the tones it plays at once).
     """
-    machine = lowered.options.machine
+    try:
+        machine = lowered.options.machine
+    except AttributeError:
+        raise InvalidTypeError(
+            "check() takes a scheduled kernel, as kernel.lower(...) returns; "
+            f"got {type(lowered).__name__}"
+        ) from None
+    if limits is not None:
+        from ._system import Controller
+
+        if not isinstance(limits, Controller):
+            raise InvalidTypeError(
+                f"check()'s limits are a pulse.Controller or None, got {type(limits).__name__}"
+            )
     limits = limits if limits is not None else machine.controller
     # The drives and readouts at once its control system was given, when
     # checked for that system's controller (or controllers).

@@ -12,6 +12,7 @@ import cudaq_pulse as pulse
 import pytest
 
 from tests._handles import Q, rebuilt
+from tests._work import bytecodes
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -288,6 +289,122 @@ def test_bind_names_the_parameters_when_the_count_does_not_fit(values, message):
         generic.bind(values)
 
 
+@pulse.kernel
+def _placed_amplitudes(q0: pulse.Qudit, amplitude: float, detuning: float):
+    d0 = get_drive_line(q0)
+    drive(d0, square(40, amplitude))
+    shift_frequency(d0.tone, detuning)
+
+
+@pytest.mark.parametrize(
+    ("values", "kind"),
+    [({"amplitude": 0.2, "detuning": 2e6}, "dict"), ("12", "str"), (b"12", "bytes")],
+)
+def test_bind_refuses_a_mapping_a_str_and_a_bytes(values, kind):
+    message = f"^bind\\(\\) takes a list or tuple of values, one per float parameter, got {kind}$"
+    for generic in (_unbound_module(), _placed_amplitudes.lower(Q[0], 0.1, 1e6).generic):
+        for _ in range(2):
+            with pytest.raises(pulse.InvalidTypeError, match=message):
+                generic.bind(values)
+
+
+class _Looked(set):
+    """A set that counts the times it is asked whether it holds an item."""
+
+    lookups = 0
+
+    def __contains__(self, item):
+        self.lookups += 1
+        return super().__contains__(item)
+
+
+def test_a_call_of_a_placed_kernel_does_not_check_the_type_of_its_values(monkeypatch):
+    # A call makes the list of its float values itself, so what bind() checks
+    # about the type of its values is checked by bind() alone: a call runs
+    # the bytecodes it ran before bind() had that check.
+    from cudaq_pulse import _programs, compiler
+
+    looked = _Looked(compiler._VALUES_TYPES)
+    monkeypatch.setattr(_programs, "_VALUES_TYPES", looked)
+    first = _placed_amplitudes.lower(Q[0], 0.1, 1e6)
+    again = _placed_amplitudes.lower(Q[1], 0.3, 2e6)
+    assert (first.arguments, again.arguments) == ((0.1, 1e6), (0.3, 2e6))
+    assert looked.lookups == 0
+    generic = first.generic
+    assert generic.bind([0.3, 2e6]).arguments == (0.3, 2e6)
+    assert looked.lookups == 1
+    monkeypatch.undo()
+    # bind() runs what a call runs and the check: 5 bytecodes on Python 3.12.
+    values = [0.3, 2e6]
+    call, public = (
+        bytecodes(lambda: generic._bind_call(values)),
+        bytecodes(lambda: generic.bind(values)),
+    )
+    assert 0 < public - call <= 8, (call, public)
+
+
+@pulse.kernel
+def _waits_on_any_qudit(q: pulse.Qudit, tau: float):
+    d = get_drive_line(q)
+    drive(d, square(40, 0.2))
+    wait(d, tau, bounds=(16, 4000))
+    drive(d, square(40, 0.2))
+
+
+@pytest.mark.level0
+def test_a_call_placed_on_another_qudit_without_its_value_names_it():
+    call = pulse.compile(_waits_on_any_qudit).lower(Q[3], 100.0)
+    with pytest.raises(pulse.InvalidTypeError, match=r"missing the value of 'tau'"):
+        call.bind([], (5,), call.quantum_system)
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ([], r"got 0 values for 1 float parameters \(tau\); missing the value of 'tau'"),
+        ([100.0, 200.0], r"got 2 values for 1 float parameters \(tau\); 1 more than it has"),
+    ],
+)
+def test_a_call_placed_on_another_qudit_names_the_values_it_lacks(values, message):
+    # A call of a kernel of any qudits, bound again on another qudit, takes
+    # its values anew: the wrong number of them is the error the module
+    # without values gives, however often the call was bound again before.
+    call = pulse.compile(_waits_on_any_qudit).lower(Q[3], 100.0)
+    again = call.bind([200.0], (5,), call.quantum_system)
+    third = again.bind([300.0], (7,), call.quantum_system)
+    for bound in (call.generic, call, again, third):
+        with pytest.raises(pulse.InvalidTypeError, match=message):
+            bound.bind(values, (9,), call.quantum_system)
+
+
+@pytest.mark.parametrize("values", [100.0, None, "100.0", {"tau": 100.0}], ids=repr)
+def test_a_call_placed_on_another_qudit_refuses_what_is_no_list_of_values(values):
+    # What the module without values says of it, the call and the calls
+    # bound again say too.
+    call = pulse.compile(_waits_on_any_qudit).lower(Q[3], 100.0)
+    again = call.bind([200.0], (5,), call.quantum_system)
+    with pytest.raises(pulse.InvalidTypeError) as expected:
+        call.generic.bind(values, (9,), call.quantum_system)
+    assert "bind() takes a list or tuple of values" in str(expected.value)
+    for bound in (call, again):
+        with pytest.raises(pulse.InvalidTypeError) as refused:
+            bound.bind(values, (9,), call.quantum_system)
+        assert str(refused.value) == str(expected.value)
+
+
+def test_a_call_is_placed_again_as_often_as_wanted():
+    call = pulse.compile(_waits_on_any_qudit).lower(Q[3], 100.0)
+    again = call.bind([200.0], (5,), call.quantum_system)
+    third = again.bind([300.0], (7,), call.quantum_system)
+    fourth = third.bind([400.0], (9,), call.quantum_system)
+    for bound, tau, qudit in ((again, 200.0, 5), (third, 300.0, 7), (fourth, 400.0, 9)):
+        assert (bound.arguments, bound.carriers) == ((tau,), (qudit,))
+        events = [(e.kind, e.qudit, e.start) for e in bound.schedule]
+        assert events == [("drive", qudit, 0), ("wait", qudit, 40), ("drive", qudit, 40 + tau)]
+    # Bound again without carriers and without values, a call is itself.
+    assert third.bind([]) is third
+
+
 @pytest.mark.parametrize(
     ("values", "error", "message"),
     [
@@ -327,13 +444,12 @@ def test_the_first_bind_of_a_module_takes_what_a_later_one_takes():
     for values in (
         lambda: iter([0.2, 2e6]),
         lambda: (v for v in (0.2, 2e6)),
-        lambda: {0.2: 0, 2e6: 1},
     ):
         generic = _unbound_module()
         first, later = generic.bind(values()), generic.bind(values())
         assert first.arguments == later.arguments == (0.2, 2e6)
         assert first.mlir() == later.mlir()
-    for values in (lambda: iter([0.2]), lambda: 0.2, lambda: None):
+    for values in (lambda: iter([0.2]), lambda: 0.2, lambda: None, lambda: {0.2: 0, 2e6: 1}):
         generic = _unbound_module()
         errors = []
         for _ in range(2):

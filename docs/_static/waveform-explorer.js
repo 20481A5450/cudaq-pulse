@@ -7,7 +7,7 @@
 // The envelopes are evaluateEnvelope's (core/mlir/include/cudaq-pulse/Runtime/
 // WaveformCallback.h), sampled at t = 0, 1, 2, ... clock cycles as
 // cudaq_pulse.controller.sample_waveform samples them. The modulated drive is
-// E(t) = envelope(t) exp(-i theta(t)) of the Conventions page.
+// E(t) = envelope(t) exp(-i theta(t)) of the page "Units, Time and Sign Conventions".
 // tests/test_waveform_explorer.py runs this file under Node, then compiles and
 // samples every code line it prints with the library and compares.
 "use strict";

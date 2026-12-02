@@ -2,8 +2,10 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Editor Support
-==============
+.. _editor-support:
+
+Set Up Your Editor
+==================
 
 Inside a ``@pulse.kernel`` the operations (``drive``, ``gaussian``,
 ``get_drive_line``, ...) are used by bare name, as extensions of the

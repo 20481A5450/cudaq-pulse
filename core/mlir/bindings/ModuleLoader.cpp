@@ -52,6 +52,7 @@
 
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 
 namespace pulse {
@@ -163,6 +164,17 @@ public:
           "load: " + name +
           " selects values at run time (pulse.selected_values), which a "
           "loaded function cannot do yet");
+    // A loop that is left at run time has no schedule to load yet. Looked
+    // for only in a process that has verified one.
+    if (pulse::leaveIfVerified()) [[unlikely]]
+      function.getBody().walk([&](mlir::Operation *op) {
+        if (op->getName().getStringRef() == "pulse.leave_if")
+          throw std::invalid_argument(
+              "load: " + name +
+              " leaves a loop at run time with pulse.leave_if, which is not "
+              "scheduled yet; a loaded function runs every round of its "
+              "loops");
+      });
     // The operations of the body: the function is not one of them.
     function.getBody().walk([&](mlir::Operation *op) {
       llvm::StringRef kind = op->getName().getStringRef();

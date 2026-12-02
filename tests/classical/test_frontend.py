@@ -69,6 +69,20 @@ def test_function_id_is_fnv1a_as_cuda_q_hashes_handler_names():
     assert classical.dispatch_key("reset_decoder") == 0x977A59CF
 
 
+@pytest.mark.parametrize(
+    ("call", "error", "message"),
+    [
+        (lambda: classical.dispatch_key(3), pulse.InvalidTypeError, "is a str, got int"),
+        (lambda: classical.dispatch_key(""), pulse.InvalidValueError, "must be an identifier"),
+        (lambda: classical.random_index(2, name=3), pulse.InvalidTypeError, "is a str, got int"),
+    ],
+)
+def test_dispatch_key_and_random_index_check_the_name(call, error, message):
+    with pytest.raises(error, match=f"^a classical function name {message}"):
+        call()
+    assert classical.dispatch_key("_syndromes__3") == 0xABFCD049
+
+
 def test_declaration_keeps_the_schema_and_timing():
     def fit(
         points: pulse.Length[list[complex], 4],
