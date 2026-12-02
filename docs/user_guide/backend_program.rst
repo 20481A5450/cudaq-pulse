@@ -179,7 +179,14 @@ the phase gained. The next drive or readout on
 its tone takes it in its ``frequency_hz`` and ``phase_rad``; in a loop, the
 next iteration's do. In a loop whose iterations do not play its tone, a
 change is at the start of each iteration, or, where it depends on
-readouts, once they complete. A change takes no time: every
+readouts, once they complete. A change written after a wait whose length
+is an answer, or after an answer waited for as long as it takes, is no
+earlier than the segment that point opens starts, however early its tone
+and its line are free: the controller reaches it only then. So the time
+from the change to the drive or readout that takes it does not depend on
+how long the wait or the answer takes, nor does the phase the tone gains
+in it; and the change has the same place whether the loop around it is
+kept or written out. A change takes no time: every
 drive, readout, wait and loop, and the program, starts and lasts as it does
 without it.
 
@@ -194,10 +201,27 @@ program alone:
 - A change a loop carries out of its last iteration, which nothing after
   the loop takes, is a ``frame_update`` event after the loop, at its place
   in the last iteration.
-- A change made before a branch that only one arm takes is a
-  ``frame_update`` event at the start of the other arm (or of the missing
-  ``else``), with that arm's ``conditions``; the arm that takes it plays
-  with it as before.
+- A change made before a branch that only one arm takes, in the segment
+  the branch is in, is a ``frame_update`` event at the start of the other
+  arm (or of the missing ``else``), with that arm's ``conditions``; the arm
+  that takes it plays with it as before.
+- When a segment starts between such a change and the branch (an answer
+  waited for as long as it takes, or a wait whose length is an answer, lies
+  between them), the change is a ``frame_update`` event where it is made,
+  in its own segment and with no ``conditions``: it happens whichever arm
+  runs, and the arm's condition is known only in the later segment. A
+  change of a tone's phase before the answer and a drive in one arm after
+  it are listed as::
+
+      {"index": 0, "kind": "frame_update", "start_cycles": 0, "segment": 0,
+       "conditions": [], "phase_rad": 0.5, ...}
+      {"index": 5, "kind": "drive", "start_cycles": 824, "segment": 1,
+       "conditions": [{"branch": 0, "arm": true, "answers": [3], ...}],
+       "phase_rad": 0.5, ...}
+
+  A change a loop's last iteration leaves to such an arm is one
+  ``frame_update`` event after the loop, at its place and in its segment in
+  the last iteration, the loop kept rolled or written out.
 - A change a loop carries through a branch, or out of a loop whose
   iterations do not play its tone, is a ``frame_update`` event at every
   execution; a drive or readout that takes it on another path has it in
