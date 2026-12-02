@@ -1298,6 +1298,18 @@ _TRACED_CASES = {
 }
 
 
+# CPython 3.13.0 to 3.13.2 end with a segmentation fault where a trace
+# function makes a dict of ``frame.f_locals`` while an inlined comprehension
+# runs over a name that is also a cell of its function (the comprehension's
+# value is where the cell is, and the interpreter reads it as the cell). A
+# compile runs such a function, ``Kernel._specialize``; 3.13.3 reads it.
+_F_LOCALS_ENDS_THE_PROCESS = pytest.mark.skipif(
+    (3, 13) <= sys.version_info < (3, 13, 3),
+    reason="CPython 3.13.0 to 3.13.2: dict(frame.f_locals) of a frame whose comprehension "
+    "runs over a name that is also a cell ends the process",
+)
+
+
 @pytest.mark.parametrize(
     ("kind", "when"),
     [
@@ -1310,8 +1322,8 @@ _TRACED_CASES = {
         ("profile", "compile"),
         ("stepper", "import"),
         ("frames", "import"),
-        ("frames", "compile"),
-        ("frames", "first compile"),
+        pytest.param("frames", "compile", marks=_F_LOCALS_ENDS_THE_PROCESS),
+        pytest.param("frames", "first compile", marks=_F_LOCALS_ENDS_THE_PROCESS),
     ],
 )
 def test_a_trace_function_that_reads_the_locals_of_frames_changes_no_program(kind, when):
