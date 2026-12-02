@@ -6,17 +6,20 @@ Compilation Pipeline
 ====================
 
 CUDA-Q Pulse compiles ``@pulse.kernel`` functions through a multi-stage pipeline
-that goes from Python source to GPU-executable code.
+that goes from Python source to a scheduled program: every operation with
+its line and its start in clock cycles. From there the program goes one of
+two ways: to control electronics, checked against a control system and
+handed to a controller backend, or to a simulator.
 
 .. themed-figure:: figures/pipeline.svg
-   :alt: The pipeline as a column of stages, with the kernel rabi_oscillation of Getting Started followed through it, the steps numbered as the page's stages. A @pulse.kernel function is traced from its bytecode (1) into a packed int64 buffer, a numpy array, which one zero-copy FFI call (2) builds into the Pulse dialect in memory. The passes of passes=, DEFAULT_PASSES by default (3), give the optimized Pulse dialect, and the schedule of the policy, asap, alap, rcp or alap_rcp (4), the scheduled Pulse dialect: 8 pulse operations, 332 ns, what kernel.lower(...) returns. Four optional steps, outlined dashed, follow: the lowerings (5) to the QOp dialect (24 qop operations), to the CuDensityMat dialect (31 cudm operations) and to the LLVM dialect (588 llvm operations), each read with scheduled.mlir of its level, and the simulation on the GPU, which pulse.simulate with backend="gpu" compiles and runs.
+   :alt: The pipeline as a column of stages, with the kernel measure_and_flip of this page followed through it, the steps numbered as the page's stages. A @pulse.kernel function is traced from its bytecode (1) into a packed int64 buffer, a numpy array, which one zero-copy FFI call (2) builds into the Pulse dialect in memory. The passes of passes= (3) give the optimized Pulse dialect, and the schedule of the policy (4) the scheduled program: 9 pulse operations, 440 ns, what kernel.lower(...) returns. From the scheduled program two columns go on, side by side, four steps on the left and one on the right. On the left, to control electronics (5), outlined solid: the program is checked against the control system, controller.check; read by a controller backend, scheduled.schedule with 2 timed events; turned into the controller's instructions, Backend.emit; and run on the control electronics, Backend.run. On the right, to a simulator (6), outlined dashed, one box: the simulation of the model, pulse.simulate, which the Simulation section describes.
    :width: 100%
 
-   The stages, numbered as the sections below, with the Hello World kernel
-   of :doc:`../getting_started` followed through them. A ``CompiledKernel``
-   holds the scheduled module. The steps outlined dashed are optional: the
-   three lowerings, each read with ``scheduled.mlir(level)``, and the run
-   on the GPU.
+   The stages, numbered as the sections below, with the kernel of
+   `Stage 5: To Control Electronics`_ followed through them. A
+   ``CompiledKernel`` holds the scheduled module. From the scheduled program
+   the way to control electronics goes on in four steps; the way to a
+   simulator is one box here and a section of its own.
 
 Stage 1: Bytecode Tracing
 --------------------------
@@ -45,6 +48,8 @@ rewrite. See :doc:`mlir_passes` for details on each pass.
 Stage 4: Scheduling
 --------------------
 
+:doc:`../user_guide/scheduling` shows each policy on one kernel.
+
 The schedule pass of the policy (``pulse-schedule-alap`` by default)
 assigns ``start_cycles`` and ``duration_cycles`` attributes to every timed
 operation, respecting data dependencies, sync constraints, and operation
@@ -57,49 +62,112 @@ tone is threaded through them.
 with values binds them on a copy, folds it, reruns ``fold_phases`` and
 ``fuse_pulses`` where the values open them, and schedules it again.
 
-Stage 5: Lowering (Optional)
------------------------------
+Stage 5: To Control Electronics
+-------------------------------
 
-For GPU execution, three dialect conversion passes lower the IR:
+A scheduled program is ready for a controller: nothing is lowered further
+inside the compiler, and a backend places every operation at the start the
+scheduler gave it.
 
-1. **Pulse -> QOp**: Converts pulse operations to quantum operator
-   algebra (Hamiltonians, Lindbladians)
-2. **QOp -> CuDensityMat**: Maps operators to cuDensityMat API calls
-3. **CuDensityMat -> LLVM**: Final lowering to LLVM IR with runtime
-   library calls
+**Checked against the control system.** A quantum system's
+``pulse.ControlSystem`` states each ``pulse.Controller``'s clock, timestep,
+sample rate, pulse lengths, waveform memory, feedback latency and lines.
+Compiling for it (``pulse.compile(kernel, control_system=...)``, or a
+quantum system that has one) checks the scheduled program against every
+limit, and a program a controller cannot run fails with
+``ControllerLimitError``, which names the line, the limit and the fix.
+``cudaq_pulse.controller.check(scheduled, controller)`` returns the same
+violations for any controller without raising.
 
-``mlir(level)`` on a scheduled kernel gives the program's text at the Pulse
-level or at any of the three levels below it. This block lowers the Hello World
-kernel of :doc:`../getting_started` and prints each level:
+**Read by a controller backend.** ``scheduled.schedule`` lists every drive,
+readout, wait and classical call with its line, start and length in clock
+cycles. ``scheduled.export_to_controller()`` gives the same program as
+plain data with each pulse's waveform, frequency and phase and the
+measurements each branch tests; on several controllers,
+``export_to_controller(controller=k)`` gives controller ``k`` its own part,
+in its own cycles. A backend (``cudaq_pulse.backends.Backend``) turns that
+into the controller's instructions in ``emit`` and runs them in ``run``.
+
+**Measurement feedback.** An operation that depends on a readout (a pulse
+in a branch on it, a value computed from it) starts no sooner than the
+reading controller's ``feedback_latency_cycles`` after the readout ends,
+plus its ``peer_latency_cycles`` when another controller uses the outcome.
+Every schedule waits that long, so the start a backend receives is one the
+electronics can meet.
+
+**Segments and run-time waits.** A wait whose length is known only during
+the shot, and a blocking wait for a classical answer, end one *segment* of
+the lines that wait and start the next. ``scheduled.segments()`` lists
+them: where each starts in the schedule, and how much later it can start
+in a run. ``scheduled.classical_report()`` lists every classical call with
+when it is sent, when its answer is due and its slack.
+
+This block does the first two steps for a box with a 4-cycle timestep and
+200 cycles of feedback latency: it compiles a kernel for the control
+system, checks it, and reads the timed program a backend receives:
 
 .. code-block:: python
 
    import cudaq_pulse as pulse
+   from cudaq_pulse import controller
+   from cudaq_pulse.quantum_systems import PhysicalQudit
+
+   box = pulse.Controller(clock_ghz=1.0, cycles_per_timestep=4, feedback_latency_cycles=200)
+   qudit = PhysicalQudit(
+       index=0, frequency_hz=5.0e9, t1_us=50.0, t2_star_us=30.0, anharmonicity_hz=-2.0e8
+   )
+   system = pulse.quantum_system(
+       name="one-qubit",
+       qudits={0: qudit},
+       clock_ghz=1.0,
+       control_system=pulse.ControlSystem(controllers=[box]),
+   )
 
    @pulse.kernel
-   def rabi_oscillation(qubit, amplitude: float, duration, sigma):
-       drive_line = get_drive_line(qubit)
-       readout_line = get_readout_line(qubit)
-       drive(drive_line, gaussian(duration, amplitude, sigma))
+   def measure_and_flip(qudit, duration, sigma, readout_duration):
+       drive_line = get_drive_line(qudit)
+       readout_line = get_readout_line(qudit)
+       outcome = readout(readout_line, square(readout_duration, 0.05))
        sync(drive_line, readout_line)
-       return readout(readout_line, readout_line.get_calibration(pulse.gates.READOUT))
+       if outcome:
+           drive(drive_line, gaussian(duration, 0.5, sigma))
 
-   qs = pulse.quantum_system("transmon_surface17")
-   scheduled = rabi_oscillation.lower(qs.qudits[0], 0.5, 32 * pulse.ns, 8 * pulse.ns)
-   print(scheduled.mlir("pulse"))  # the scheduled Pulse dialect
-   print(scheduled.mlir("qop"))    # quantum operators: the Hamiltonian and dissipators
-   print(scheduled.mlir("cudm"))   # cuDensityMat operators and evolution
-   print(scheduled.mlir("llvm"))   # the LLVM dialect, ready to compile
+   scheduled = measure_and_flip.lower(
+       system.qudits[0], 40 * pulse.ns, 10 * pulse.ns, 200 * pulse.ns
+   )
+   print(controller.check(scheduled))   # []: within every limit of the box
+   for event in scheduled.schedule:
+       print(event.kind, event.line, event.start, event.end)
+   # readout 1 0 200
+   # drive 0 400 440
 
-The execution lowering supports transmon models with any number of levels in
-a rotating frame. A program that measures is lowered one interval at a time
-along a measurement-outcome path, and the intervals are joined by projecting
-the state. Systems without a simulation model (a quantum system whose ``model`` is
-``None`` or has no simulator) and unspecialized waveforms are rejected
-instead of silently approximated. See
-:doc:`../user_guide/gpu_execution` for the complete model and limitations.
+The drive starts at cycle 400: the readout's end plus the box's feedback
+latency. :doc:`../tutorials/control_electronics` goes on from here to the
+instructions of each channel.
+
+Where to read on:
+
+- :doc:`../tutorials/control_electronics` takes one kernel through all of
+  this to a per-channel instruction list.
+- :doc:`../tutorials/control_systems` shows what latency, several
+  controllers and limits do to a schedule, and
+  :doc:`../tutorials/kernel_to_controller` the backend interface and its
+  validation.
+- :doc:`../tutorials/isa_lowering` and :doc:`../tutorials/isa_limits`
+  lower to a fuller instruction set.
+- :doc:`../user_guide/control_systems`,
+  :doc:`../user_guide/backend_program` and
+  :doc:`../user_guide/writing_backends` are the reference.
+
+.. _stage-5-lowering-optional:
+
+Stage 6: To a Simulator
+-----------------------
+
+The same scheduled program can be simulated instead: ``pulse.simulate``
+evolves the quantum system's model under its pulses, on a CPU or, through
+three further dialect conversions, on a GPU. :doc:`../simulation/index`
+holds that lowering, level by level, and what the model covers.
 
 :example:`09_compilation_pipeline.py` walks through ``pulse.compile()`` and
-``lower()``, and :example:`transmon/transmon_surface17_full_pipeline.py`
-prints each stage of the lowering: the Pulse MLIR, the QOp form and the LLVM
-IR.
+``lower()``.

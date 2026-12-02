@@ -2,8 +2,10 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Classical Calls at QPU Runtime
-==============================
+.. _classical-calls-at-qpu-runtime:
+
+Call Classical Code During a Shot
+=================================
 
 ``classical`` is a classical real-time dialect for co-processing at QPU
 runtime. A pulse program calls GPU, host or FPGA services while the QPU runs:
@@ -793,16 +795,9 @@ read function bodies.
 Running on hardware
 -------------------
 
-A controller that runs these programs needs, beyond its pulse sequencer: a
-way to send a request on a link at a scheduled time and to receive the
-answer into registers; branching on an answer; frequency, phase and
-amplitude updates from an answer; and, for variable waits, a wait whose
-length comes from a register, after which the rest of the segment is released
-together. The emulation artifact gives every event its segment and its time
-from the segment's start for that purpose. A segment holds the lines of its
-barrier's timeline, so segments of different timelines move independently: an
-segment's shift adds to that of the segment it follows, which is the one before
-it unless the segment names another in ``after``.
+What a controller that runs these programs needs, beyond its pulse
+sequencer, is in "What your electronics must provide" in
+:doc:`control_systems`.
 
 Not available yet: a channel through the CUDA-Q Realtime host library
 (``emulation.RealtimeChannel``), exporting calls as CUDA-Q

@@ -2,8 +2,10 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Pulse Kernels
-=============
+.. _pulse-kernels:
+
+Write a Pulse Kernel
+====================
 
 The ``@pulse.kernel`` decorator is the entry point for writing
 pulse-level quantum programs. It captures the decorated function's

@@ -10,6 +10,10 @@ A compiled pulse program doesn't depend on any one control system. A
 sequencer instructions and waveform memory.
 
 This tutorial is for people who build or program control systems.
+If you have not described a control system yet,
+:doc:`control_electronics` comes first: it goes from a controller's data
+sheet to a per-channel instruction list. The backends on both pages are
+teaching backends; :doc:`../status` says what ships and what does not.
 
 What you'll learn:
 
@@ -368,7 +372,8 @@ Where to go next
 
 For the details:
 
-- :doc:`../user_guide/controller_backends` documents every key of the
-  export format, clocks, shared lines and waveform memory;
+- :doc:`../user_guide/backend_program` documents every key of the
+  export format, and :doc:`../user_guide/control_systems` clocks, shared
+  lines and waveform memory;
 - :doc:`../user_guide/custom_passes` shows how to load your own MLIR passes
   into ``cudaq-pulse-opt``.

@@ -10,23 +10,76 @@ CUDA-Q Pulse
    :width: 100%
    :class: mb-4
 
-**CUDA-Q Pulse** puts the pulses, the measurements and the classical calls
-between them in one Python program, compiled to open MLIR, then simulated,
-emulated, or exported to your controller:
+**CUDA-Q Pulse** compiles pulse programs for quantum control electronics.
+It is for people who build and run QPUs and their control systems: hardware
+and control engineers, calibration and quantum error correction
+researchers, and controller vendors who want one open format to compile to.
+You write the pulses, the measurements and the classical decisions between
+them as one Python kernel, and you describe your control system as data. The
+compiler schedules the program, checks it against that control system, and
+hands a controller backend a timed program to turn into what your
+sequencers execute. The same compiled program can also be simulated and
+emulated.
 
-1. Write a pulse kernel with the ``@pulse.kernel`` DSL, calling classical
-   functions (``@pulse.classical``) where it needs their answers.
-2. Compile it with ``pulse.compile()`` and schedule it with ``lower()``;
-   inspect the schedule and the MLIR, or extend the pipeline with custom
-   passes.
-3. Send the one compiled program to any of three destinations: simulate it
-   (``pulse.simulate``, with the NumPy reference on any machine or on an
-   NVIDIA GPU), emulate it in virtual time against its classical services
-   (``classical.emulation.emulate``), or export it to a controller backend
-   (``export_to_controller()``).
+Start here
+----------
 
-New to CUDA-Q Pulse? Start with :doc:`tutorials/first_pulse_program`, which
-goes from installing it to a simulated Rabi oscillation.
+New here? Start with :doc:`getting_started`, then
+:doc:`tutorials/first_pulse_program`. Getting Started installs CUDA-Q
+Pulse, compiles one kernel and prints the timed program a controller would
+run; the tutorial explains that kernel line by line and simulates it.
+
+Then pick what you are doing
+----------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 44 26
+
+   * - You want to
+     - You will
+     - Read first
+   * - Bring up control electronics
+     - Describe your controllers, check programs against their limits and
+       write the backend that feeds your sequencers
+     - :doc:`tutorials/control_electronics`
+   * - Calibrate a device
+     - Sweep pulses, measure coherence and track a drifting qubit
+     - :doc:`tutorials/coherence`
+   * - Run feedback and error correction
+     - Branch on readouts and call decoders with a deadline during a shot
+     - :doc:`tutorials/measure_and_react`
+   * - Describe a QPU
+     - Give your own qudits, couplings and calibrations, in Python or a
+       system file
+     - :doc:`tutorials/own_quantum_system`
+   * - Simulation
+     - Run a compiled program on a CPU or an NVIDIA GPU, or in virtual time
+       against its classical services
+     - :doc:`simulation/index`; its CPU tutorial is
+       :doc:`tutorials/first_pulse_program`
+   * - Extend the compiler
+     - Read the MLIR dialects and add passes of your own
+     - :doc:`architecture/pipeline`
+
+:doc:`use_cases` is the full list: every tutorial, guide page, reference
+page and example under these six, in reading order.
+
+Teaching with CUDA-Q Pulse? The tutorials form a sequence that runs on a
+laptop CPU, and the challenges at the end of :doc:`examples` are exercises
+that score themselves.
+
+:doc:`status` says what runs on your machine today, what a backend you
+write receives, and what is not available yet. The project gives no access
+to a QPU.
+
+Looking for something else?
+---------------------------
+
+CUDA-Q Pulse works below gates, at the level of pulses and their timing.
+For gates, circuits and algorithms, and for GPU simulation of circuits, see
+`CUDA-Q <https://nvidia.github.io/cuda-quantum/>`_. For course material,
+see `CUDA-Q Academic <https://github.com/NVIDIA/cuda-q-academic>`_.
 
 Project status
 --------------
@@ -42,57 +95,37 @@ Project status
    you to try it with your own quantum systems and help shape its direction.
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Getting Started
+   :hidden:
+   :caption: Start here
 
    getting_started
+   status
 
 .. toctree::
-   :maxdepth: 1
-   :caption: Tutorials
+   :hidden:
+   :caption: Control electronics
+
+   user_guide/control_systems
+   user_guide/backend_program
+   user_guide/writing_backends
+
+.. toctree::
+   :hidden:
+   :caption: Learn
 
    tutorials/index
+   user_guide/index
+   simulation/index
 
 .. toctree::
-   :maxdepth: 2
-   :caption: User Guide
+   :hidden:
+   :caption: Reference
 
-   user_guide/kernels
-   user_guide/operations
-   user_guide/conventions
-   user_guide/compilation
-   user_guide/quantum_systems
-   user_guide/custom_passes
-   user_guide/editors
-   user_guide/classical_calls
-   user_guide/controller_backends
-
-.. toctree::
-   :maxdepth: 2
-   :caption: API Reference
-
+   use_cases
    api/index
-
-.. toctree::
-   :maxdepth: 2
-   :caption: Architecture
-
-   architecture/pipeline
-   architecture/dialects
-   architecture/mlir_passes
-
-.. toctree::
-   :maxdepth: 1
-   :caption: Resources
-
+   architecture/index
    examples
    performance
-
-.. toctree::
-   :maxdepth: 1
-   :caption: Preview / Experimental
-
-   user_guide/gpu_execution
 
 
 Indices and tables
