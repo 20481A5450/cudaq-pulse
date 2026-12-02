@@ -399,6 +399,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **The first compile in a process loads less of the tracer.** The error
+  for a program past its controller's `max_instructions` and the note of
+  kernel source lines an error carries are loaded with the tracer's other
+  errors, when one is raised, and no longer with the tracer itself. Every
+  program, error and note is as before; a test now bounds the compiled
+  size of each module a first compile imports.
 - **A readout resonator without a stated frequency sits at the tone its
   line starts at.** The IQ points of a readout whose `DispersiveReadout`
   gives no `frequency_hz` were drawn with the resonator at whatever tone the
