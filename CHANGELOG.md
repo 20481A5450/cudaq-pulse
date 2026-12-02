@@ -13,6 +13,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Glossary page.** A glossary page in the documentation lists words with a
+  specific meaning in CUDA-Q Pulse and links to the user guide pages that
+  explain them in full.
 - **`scheduled.timing`: where a compiled program's timing is exact and where
   it can move.** A wait whose length is the answer of a classical call, and
   an answer of a `latency_mode="blocking"` function, let what follows them

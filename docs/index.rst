@@ -173,6 +173,7 @@ Project status
    architecture/index
    examples
    Performance <performance>
+   glossary
 
 
 Indices and tables
