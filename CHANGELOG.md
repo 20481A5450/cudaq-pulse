@@ -13,6 +13,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`scheduled.timing`: where a compiled program's timing is exact and where
+  it can move.** A wait whose length is the answer of a classical call, and
+  an answer of a `latency_mode="blocking"` function, let what follows them
+  start later while the program runs. `ScheduledKernel.timing` lists each
+  such point once per kernel line (`timing.breaks`, of
+  `cudaq_pulse.compiler.TimingBreak`): its source file and line, what decides it,
+  its bounds, how far it moves what follows, the lines it holds back (which
+  move together and stay exact relative to each other), the lines with
+  later operations that it does not hold (which keep their scheduled time),
+  how often it runs and where it is first scheduled. `timing.exact` is
+  whether there is none, `timing.reserved` the time the schedule keeps for
+  each classical function's answers, and `timing.latest_end_cycles` the
+  latest the program can end: the latest any of its lines can, each later
+  by what the points that hold it back add. `print(scheduled.timing)` shows
+  all of it. A loop is one row with its trips, read from the rolled
+  program: the work does not grow with the trip count. The kernel lines are
+  kept with the compiled program and pickle with it; a program read from
+  MLIR text, and an answer waited for as long as it takes, have none, and
+  such points are one row per function and the lines they hold. Programs
+  without such a point are
+  compiled, printed and pickled as before.
+
 - **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
