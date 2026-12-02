@@ -730,6 +730,7 @@ class _Round:
         "lists",
         "names",
         "live",
+        "watching",
         "placed",
         "mark",
         "branch",
@@ -746,6 +747,8 @@ class _Round:
         self.header = header
         self.ifs = ifs
         self.live = True
+        # While the builder's emit is watched for the loop's end.
+        self.watching = False
         self.placed = False
         self.mark: int | None = None
         self.branch = -1
@@ -892,6 +895,12 @@ class _Left:
             return super()._roll(loop, prog, for_idx, exit_idx, hoisted, unbound)  # type: ignore[misc, no-any-return]
         builder = self.b
         frame.begin(self, unbound)
+        if frame.watching:
+            # The tracer's own next trace of the round: with a result that
+            # is held elsewhere too given a value of its own, with channels
+            # acquired before the loop, with names unbound.
+            return super()._roll(loop, prog, for_idx, exit_idx, hoisted, unbound)  # type: ignore[misc, no-any-return]
+        frame.watching = True
         emit = builder.emit
         had = "emit" in vars(builder)
         opens = frame.opens
@@ -920,6 +929,7 @@ class _Left:
         try:
             return super()._roll(loop, prog, for_idx, exit_idx, hoisted, unbound)  # type: ignore[misc, no-any-return]
         finally:
+            frame.watching = False
             if vars(builder).get("emit") is watched:
                 if had:
                     builder.emit = emit

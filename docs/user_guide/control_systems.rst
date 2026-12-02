@@ -488,18 +488,29 @@ that are not are a ``QuantumSystemDefinitionError`` listing the program clocks
 that would work, never one picked for you. Every line is then scheduled on
 the timesteps of the controller that plays it, and checked against that
 controller's limits in its own cycles. A sync, and a wait whose length
-comes from a classical answer, meet where every line's timesteps do. So do
-the lines of a runtime qudit, so that the kernel's one schedule fits
-whichever qudits a call binds. A line's delay is split by its own
-controller's fine delay, and every schedule keeps an operation that depends
+comes from a classical answer, meet where every line's timesteps do. A
+kernel with runtime qudits is scheduled for the qudits each call binds: the
+call's lines are on the timesteps of their own controllers, with their
+delays and their controllers' latencies, and the call's schedule is the one
+the same kernel written for those qudits has. What its trace takes of a
+runtime qudit's line is taken for the qudit a call binds too: a duration
+from ``round_duration``, the timestep a ``float`` wait length is checked
+on, the rate ``custom()`` is sampled at. Where the controllers differ in
+their timesteps or sample rates, such a kernel has one program for each
+distinct combination of them its runtime qudits' lines have: the first
+call with a new combination traces the kernel, running its Python once as
+compiling the kernel written for those qudits would, and the calls with
+the same combination share that program; a kernel that takes none of
+these is traced once for every call. A line's delay is split by
+its own controller's fine delay, and every schedule keeps an operation that depends
 on a readout for the reading controller's ``feedback_latency_cycles``
 converted to program cycles, counted from where the readout ends on its
 delayed line (its fine delay rounded up to a cycle).
 ``custom(duration, f)`` samples ``f`` at the rate of the line that plays
 it, the waveforms made from it too; samples given to
-``custom_samples`` play only on lines of the rate they were made for, and
-on a runtime qudit's line, whose rate depends on the call, ``custom()`` is
-a compile error when the controllers' rates differ.
+``custom_samples`` play only on lines of the rate they were made for. On a
+runtime qudit's line both are sampled and checked at the rate of the line
+of the qudit a call binds.
 
 Each controller gets its own program: ``scheduled.export_to_controller(controller=k)``
 is controller ``k``'s part, in its own cycles, with ``"controller": k``,
@@ -662,7 +673,9 @@ a controller that can delay a line's output by less than that
 (``Controller.max_fine_delay_ns``). A controller without fine delay
 rounds the delay to the nearest timestep if that is within its
 ``alignment_tolerance_cycles``, and otherwise the program fails to compile
-with an error naming the line, the rest and the fixes::
+with an error naming the line, the rest and the fixes. A kernel with
+runtime qudits has the delays of the lines each call places it on, as the
+kernel written for those qudits has::
 
     from cudaq_pulse.controller import DriveLine, ReadoutLine
 

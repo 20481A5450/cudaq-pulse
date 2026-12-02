@@ -100,6 +100,10 @@ def test_a_page_with_moved_anchors_sends_its_reader_on(site):
 
 
 def test_the_recorded_list_is_sorted_and_has_no_address_twice():
+    # A wheel's tests run from a copy of ``tests/`` without ``docs/``
+    # (tests/_sources.py): the list is checked where the checkout has it.
+    if not (_REDIRECTS / "published.txt").is_file():
+        pytest.skip("needs docs/_redirects of a checkout")
     published = _published()
     assert published == sorted(set(published))
     assert all(address.partition("#")[0].endswith(".html") for address in published)

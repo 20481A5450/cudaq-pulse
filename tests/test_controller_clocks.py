@@ -8,6 +8,9 @@ from __future__ import annotations
 import dataclasses
 import json
 import pickle
+import threading
+import time
+import warnings
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -195,21 +198,186 @@ def shaped_anywhere(q: pulse.Qudit):
     drive(d, custom(8, ramp))
 
 
-def test_a_runtime_qudits_one_schedule_is_on_every_controllers_grid():
-    # Compiled once for any qudit, its lines start where every grid meets...
+def test_a_runtime_qudit_is_scheduled_on_the_grid_of_the_controller_a_call_binds():
+    # Compiled once for any qudit, each call is scheduled on the grid of the
+    # controller that plays the qudit it binds, as the kernel written for
+    # that qudit is: qudit 0's line moves in timesteps of 2 cycles, qudit
+    # 2's in timesteps of 4.
     qpu = _mixed()
     compiled = pulse.compile(twice, schedule="asap", passes=[], quantum_system=qpu)
     for qudit in (0, 2):
         lowered = compiled.lower(qpu.qudits[qudit])
         assert [e.start for e in lowered.schedule if e.kind == "drive"] == [0, 4]
-    # ...and each call checks its lengths on the grid of the controller it binds.
     short = pulse.compile(short_twice, schedule="asap", passes=[], quantum_system=qpu)
-    assert [e.start for e in short.lower(qpu.qudits[0]).schedule if e.kind == "drive"] == [0, 4]
+    assert [e.start for e in short.lower(qpu.qudits[0]).schedule if e.kind == "drive"] == [0, 2]
+    # Each call checks its lengths on that grid too.
     with pytest.raises(ControllerLimitError, match="line d2 moves in timesteps of 4 cycles"):
         short(qpu.qudits[2])
-    # Which rate the samples need depends on the qudit.
-    with pytest.raises(pulse.CompilationError, match="runtime qudit's line"):
-        pulse.compile(shaped_anywhere, quantum_system=qpu).lower(qpu.qudits[0])
+
+
+# ── What a trace takes of a runtime qudit's line ─────────────────────────────
+
+
+@pulse.kernel
+def rounded_anywhere(q: pulse.Qudit):
+    d = get_drive_line(q)
+    drive(d, square(pulse.round_duration(d, 13), 0.1))
+
+
+@pulse.kernel
+def rounded_here(q):
+    d = get_drive_line(q)
+    drive(d, square(pulse.round_duration(d, 13), 0.1))
+
+
+@pulse.kernel
+def shaped_here(q):
+    d = get_drive_line(q)
+    drive(d, custom(8, ramp))
+
+
+@pulse.kernel
+def waits_anywhere(q: pulse.Qudit, tau: float):
+    d = get_drive_line(q)
+    drive(d, square(8, 0.1))
+    wait(d, tau)
+    drive(d, square(8, 0.1))
+
+
+@pulse.kernel
+def waits_here(q, tau: float):
+    d = get_drive_line(q)
+    drive(d, square(8, 0.1))
+    wait(d, tau)
+    drive(d, square(8, 0.1))
+
+
+@pulse.kernel
+def rounded_on_two(a: pulse.Qudit, b: pulse.Qudit):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    drive(db, square(pulse.round_duration(db, 13), 0.1))
+    sync(da, db)
+    drive(da, square(pulse.round_duration(da, 13) + 2 * pulse.round_duration(db, 13), 0.1))
+
+
+def test_a_duration_rounded_on_a_runtime_qudits_line_is_rounded_for_the_qudit_a_call_binds():
+    # Qudit 0's line moves in timesteps of 2 cycles and qudit 2's in
+    # timesteps of 4: 13 cycles round to 14 and to 16, as in the kernel
+    # written for each.
+    qpu = _mixed()
+    compiled = pulse.compile(_fresh(rounded_anywhere), schedule="asap", quantum_system=qpu)
+    written = pulse.compile(_fresh(rounded_here), schedule="asap", quantum_system=qpu)
+    for qudit, cycles in ((0, 14), (2, 16), (1, 14), (3, 16)):
+        lowered = compiled.lower(qpu.qudits[qudit])
+        assert _drives(lowered) == [(qudit, 0, cycles)]
+        assert _drives(lowered) == _drives(written.lower(qpu.qudits[qudit]))
+    # One trace for each timestep, shared by the qudits that have it.
+    assert compiled.cache_info().compiled == 2
+    # Two runtime qudits each round on their own line, and the results combine.
+    both = pulse.compile(_fresh(rounded_on_two), schedule="asap", quantum_system=qpu)
+    # The second rounds on lines that have had an operation.
+    for a, b, last in ((0, 1, 42), (0, 2, 46), (2, 0, 44), (2, 3, 48), (1, 3, 46), (3, 2, 48)):
+        assert _drives(both.lower(qpu.qudits[a], qpu.qudits[b]))[1][2] == last
+    assert both.cache_info().compiled == 4
+
+
+def test_a_float_wait_on_a_runtime_qudits_line_is_checked_on_its_own_timestep():
+    qpu = _mixed()
+    compiled = pulse.compile(_fresh(waits_anywhere), schedule="asap", quantum_system=qpu)
+    written = pulse.compile(_fresh(waits_here), schedule="asap", quantum_system=qpu)
+    # 30 cycles are whole timesteps of qudit 0's line and not of qudit 2's.
+    assert _drives(compiled.lower(qpu.qudits[0], 30.0)) == [(0, 0, 8), (0, 38, 8)]
+    assert _drives(written.lower(qpu.qudits[0], 30.0)) == [(0, 0, 8), (0, 38, 8)]
+    for program in (compiled, written):
+        with pytest.raises(pulse.InvalidValueError, match="moves in timesteps of 4 cycles"):
+            program.lower(qpu.qudits[2], 30.0)
+    assert _drives(compiled.lower(qpu.qudits[2], 32.0)) == [(2, 0, 8), (2, 40, 8)]
+    assert compiled.cache_info().compiled == 2
+
+
+def test_samples_on_a_runtime_qudits_line_are_made_at_the_rate_of_the_qudit_a_call_binds():
+    qpu = _mixed()
+    compiled = pulse.compile(_fresh(shaped_anywhere), schedule="asap", quantum_system=qpu)
+    written = pulse.compile(_fresh(shaped_here), schedule="asap", quantum_system=qpu)
+    for qudit in (0, 2, 1, 3):
+        controller = qudit // 2
+        placed = compiled.lower(qpu.qudits[qudit]).export_to_controller(controller=controller)
+        same = written.lower(qpu.qudits[qudit]).export_to_controller(controller=controller)
+        (event,), (expected,) = placed["events"], same["events"]
+        assert event["waveform"] == expected["waveform"]
+        assert (event["start_cycles"], event["duration_cycles"]) == (
+            expected["start_cycles"],
+            expected["duration_cycles"],
+        )
+    assert compiled.cache_info().compiled == 2
+
+
+def test_a_kernel_that_asks_nothing_of_its_lines_is_traced_once_for_every_placement():
+    # twice() takes no timestep and no rate of its line: one trace serves
+    # every qudit of both controllers, and its dispatcher is the one every
+    # kernel with runtime qudits has.
+    from cudaq_pulse.kernel._placing import _Placing
+
+    qpu = _mixed()
+    compiled = pulse.compile(_fresh(twice), schedule="asap", passes=[], quantum_system=qpu)
+    for qudit in (0, 1, 2, 3, 0, 2):
+        compiled.lower(qpu.qudits[qudit])
+    assert compiled.cache_info().compiled == 1
+    assert type(compiled._dispatch) is _Placing
+    # A kernel that asks is traced once on a control system of one
+    # timestep, where the answer is the same for every qudit.
+    one = ladder_target(4, control_system=_system(1.0, 1.0), clock_ghz=2.0)
+    rounded = pulse.compile(_fresh(rounded_anywhere), schedule="asap", quantum_system=one)
+    for qudit in (0, 1, 2, 3):
+        assert _drives(rounded.lower(one.qudits[qudit])) == [(qudit, 0, 14)]
+    assert rounded.cache_info().compiled == 1
+    assert type(rounded._dispatch) is _Placing
+
+
+def test_a_kernel_traced_per_placement_keeps_one_trace_per_timestep_on_every_path():
+    qpu = _mixed()
+    kernel = _fresh(rounded_anywhere)
+    compiled = pulse.compile(kernel, schedule="asap", quantum_system=qpu)
+    for _ in range(3):
+        for qudit in (0, 2, 1, 3):
+            compiled.lower(qpu.qudits[qudit])
+    assert compiled.cache_info().compiled == 2
+    # A kernel compiled again starts with what the first learned: no trace
+    # is made to find out, and none is shared between timesteps.
+    again = pulse.compile(kernel, schedule="asap", quantum_system=qpu)
+    assert _drives(again.lower(qpu.qudits[2])) == [(2, 0, 16)]
+    assert _drives(again.lower(qpu.qudits[0])) == [(0, 0, 14)]
+    assert again.cache_info().compiled == 2
+    # Called, not lowered, and pickled: the same programs.
+    assert _drives(kernel.lower(qpu.qudits[3])) == [(3, 0, 16)]
+    restored = pickle.loads(pickle.dumps(compiled.lower(qpu.qudits[0])))
+    assert _drives(restored) == [(0, 0, 14)]
+    assert restored.export_to_controller(controller=0) == compiled.lower(
+        qpu.qudits[0]
+    ).export_to_controller(controller=0)
+
+
+def test_threads_placing_on_different_timesteps_each_get_their_own_trace():
+    qpu = _mixed()
+    for _ in range(5):
+        compiled = pulse.compile(_fresh(rounded_anywhere), schedule="asap", quantum_system=qpu)
+        start = threading.Barrier(8)
+        found: dict[int, list] = {}
+
+        def place(k, compiled=compiled, start=start, found=found):
+            start.wait()
+            found[k] = [_drives(compiled.lower(qpu.qudits[(k + i) % 4])) for i in range(12)]
+
+        threads = [threading.Thread(target=place, args=(k,)) for k in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for k in range(8):
+            qudits = [(k + i) % 4 for i in range(12)]
+            assert found[k] == [[(q, 0, 14 if q < 2 else 16)] for q in qudits]
+        assert compiled.cache_info().compiled == 2
 
 
 def test_a_sync_meets_on_every_lines_grid():
@@ -1503,3 +1671,383 @@ def test_pulses_a_sync_lines_up_across_controllers_land_within_their_alignment_t
     # GHz cycle) adds to it.
     with pytest.raises(ControllerLimitError, match="raise its alignment_tolerance_cycles to 2"):
         compiled(tolerance=1, delays={("drive", 2): 2.4})
+
+
+# ── A line that has had an operation is still its qudit's ────────────────────
+
+HOST_RUNS = [0]
+
+
+def _host_length():
+    HOST_RUNS[0] += 1
+    return 13
+
+
+@pulse.kernel
+def rounded_after_a_drive(q):
+    d = get_drive_line(q)
+    n = _host_length()
+    drive(d, square(4, 0.1))
+    wait(d, 4)
+    drive(d, square(pulse.round_duration(d, n), 0.1))
+
+
+@pulse.kernel
+def shaped_first(q):
+    d = get_drive_line(q)
+    drive(d, custom(8, ramp))
+
+
+@pulse.kernel
+def shaped_after_a_drive(q):
+    d = get_drive_line(q)
+    _host_length()
+    drive(d, square(4, 0.1))
+    wait(d, 4)
+    drive(d, custom(8, ramp))
+
+
+@pulse.kernel
+def shaped_in_a_loop_after_rounding_elsewhere(a, b):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    r0 = pulse.round_duration(db, 9)
+    r2 = pulse.round_duration(rb, 15)
+    for _ in range(3):
+        sync(db, rb)
+        drive(db, square(8, 0.1))
+    drive(db, square(r0, 0.1))
+    for _ in range(2):
+        drive(da, custom(8, ramp))
+        readout(rb, square(r2, 0.05))
+
+
+def _fresh(kernel):
+    return pulse.kernel(kernel.__pulse_kernel_fn__)
+
+
+def _drives(lowered):
+    return [(e.qudit, e.start, e.duration_cycles) for e in lowered.schedule if e.kind == "drive"]
+
+
+def test_a_line_that_has_had_an_operation_keeps_its_own_timestep():
+    # Qudit 0's line moves in timesteps of 2 cycles and qudit 2's in
+    # timesteps of 4: 13 cycles round to 14 and to 16 on a line that has
+    # had a drive and a wait, as before its first operation.
+    qpu = _mixed()
+    rounded = pulse.compile(_fresh(rounded_after_a_drive), schedule="asap", quantum_system=qpu)
+    before = HOST_RUNS[0]
+    assert _drives(rounded.lower(qpu.qudits[0])) == [(0, 0, 4), (0, 8, 14)]
+    # The kernel's own Python ran once for the program: it is traced once.
+    assert HOST_RUNS[0] == before + 1
+    assert _drives(rounded.lower(qpu.qudits[2])) == [(2, 0, 4), (2, 8, 16)]
+    assert HOST_RUNS[0] == before + 2
+
+
+def test_samples_on_a_line_that_has_had_an_operation_are_made_at_its_own_rate():
+    qpu = _mixed()
+    shaped = pulse.compile(_fresh(shaped_after_a_drive), schedule="asap", quantum_system=qpu)
+    first = pulse.compile(_fresh(shaped_first), schedule="asap", quantum_system=qpu)
+    before = HOST_RUNS[0]
+    for qudit in (0, 2):
+        exported = shaped.lower(qpu.qudits[qudit]).export_to_controller(controller=qudit // 2)
+        expected = first.lower(qpu.qudits[qudit]).export_to_controller(controller=qudit // 2)
+        assert exported["events"][-1]["waveform"] == expected["events"][0]["waveform"]
+    assert HOST_RUNS[0] == before + 2
+    # Samples in a loop, on a line the trace has asked nothing of, after it
+    # rounded durations on other lines.
+    looped = pulse.compile(
+        _fresh(shaped_in_a_loop_after_rounding_elsewhere), schedule="asap", quantum_system=qpu
+    )
+    assert _drives(looped.lower(qpu.qudits[0], qpu.qudits[2]))[-2:] == [(0, 0, 8), (0, 8, 8)]
+
+
+# ── A kernel of any qudits that asks is traced once for a call ───────────────
+
+HOST_LENGTHS = iter(range(13, 1000, 8))
+
+
+@pulse.kernel
+def counted_anywhere(q: pulse.Qudit):
+    d = get_drive_line(q)
+    n = _host_length()
+    drive(d, square(pulse.round_duration(d, n), 0.1))
+
+
+@pulse.kernel
+def iterated_anywhere(q: pulse.Qudit):
+    d = get_drive_line(q)
+    n = next(HOST_LENGTHS)
+    drive(d, square(pulse.round_duration(d, n), 0.1))
+
+
+@pulse.kernel
+def iterated_here(q):
+    d = get_drive_line(q)
+    n = next(HOST_LENGTHS)
+    drive(d, square(4, 0.1))
+    drive(d, square(pulse.round_duration(d, n), 0.1))
+
+
+@pulse.kernel
+def warns_anywhere(q: pulse.Qudit):
+    d = get_drive_line(q)
+    warnings.warn("from the kernel's own Python", stacklevel=1)
+    drive(d, square(pulse.round_duration(d, 13), 0.1))
+
+
+@pulse.kernel
+def warns_here(q):
+    d = get_drive_line(q)
+    warnings.warn("from the kernel's own Python", stacklevel=1)
+    drive(d, square(4, 0.1))
+    drive(d, square(pulse.round_duration(d, 13), 0.1))
+
+
+def test_the_python_of_a_kernel_that_asks_runs_once_for_each_program():
+    # The first call, a second qudit with the same lines, a qudit with other
+    # lines, and each again: one run for the first program of each tuple of
+    # lines, as compiling the kernel written for those qudits would run it.
+    qpu = _mixed()
+    kernel = _fresh(counted_anywhere)
+    runs = []
+    for qudit in (0, 0, 1, 2, 3, 2):
+        before = HOST_RUNS[0]
+        assert _drives(kernel.lower(qpu.qudits[qudit])) == [(qudit, 0, 14 if qudit < 2 else 16)]
+        runs.append(HOST_RUNS[0] - before)
+    assert runs == [1, 0, 0, 1, 0, 0]
+    assert kernel.cache_info().compiled == 2
+
+
+def test_an_iterator_a_kernel_that_asks_reads_is_read_once_for_each_program():
+    # 13, then 21: each program is built from the one length its trace read.
+    global HOST_LENGTHS
+    HOST_LENGTHS = iter(range(13, 1000, 8))
+    qpu = _mixed()
+    placed = _fresh(iterated_anywhere)
+    assert _drives(placed.lower(qpu.qudits[0])) == [(0, 0, 14)]
+    assert _drives(placed.lower(qpu.qudits[2])) == [(2, 0, 24)]
+    assert next(HOST_LENGTHS) == 29
+    written = _fresh(iterated_here)
+    # A drive of 4 cycles and one of 38, back to back.
+    assert _drives(written.lower(qpu.qudits[0])) == [(0, 0, 42)]
+    assert next(HOST_LENGTHS) == 45
+
+
+def test_a_warning_of_a_kernel_that_asks_is_issued_once_for_each_program():
+    qpu = _mixed()
+    for kernel in (_fresh(warns_anywhere), _fresh(warns_here)):
+        for qudit, programs in ((0, 1), (2, 1)):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                kernel.lower(qpu.qudits[qudit])
+            assert len(caught) == programs, (kernel.__name__, qudit)
+
+
+IDLE_RUNS = [0]
+
+
+def _fill_length():
+    IDLE_RUNS[0] += 1
+    return 13
+
+
+@pulse.kernel
+def fill_that_asks(qudit, window):
+    line = get_drive_line(qudit)
+    drive(line, square(pulse.round_duration(line, _fill_length()), 0.1))
+
+
+@pulse.kernel
+def fill_that_does_not_ask(qudit, window):
+    line = get_drive_line(qudit)
+    _fill_length()
+    drive(line, square(16, 0.1))
+
+
+@pulse.kernel
+def idles(a, b):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    drive(da, square(8, 0.2))
+    drive(db, square(400, 0.1))
+    sync(da, db)
+    drive(da, square(8, 0.1))
+    drive(db, square(8, 0.1))
+
+
+def test_an_idle_fill_that_asks_is_traced_as_often_as_one_that_does_not():
+    # Qudit 2's line moves in timesteps of 4: the fill's 13 cycles round to
+    # 16 there, the length the other fill is written with.
+    qpu = _mixed()
+    traced = []
+    for fill in (fill_that_asks, fill_that_does_not_ask):
+        before = IDLE_RUNS[0]
+        rule = pulse.IdleReplacement(_fresh(fill), threshold=100, align="start")
+        program = pulse.compile(_fresh(idles), schedule="asap", quantum_system=qpu)
+        lowered = program.replace_idle(rule).lower(qpu.qudits[2], qpu.qudits[3])
+        assert (2, 8, 16) in _drives(lowered)
+        traced.append(IDLE_RUNS[0] - before)
+    assert traced[0] == traced[1]
+
+
+# ── A kernel traced inside another's trace ───────────────────────────────────
+
+
+@pulse.kernel
+def rounds_its_line(q):
+    d = get_drive_line(q)
+    drive(d, square(pulse.round_duration(d, _host_length()), 0.1))
+
+
+@pulse.kernel(schedule="asap")
+def rounds_its_line_as_a_block(q):
+    d = get_drive_line(q)
+    drive(d, square(pulse.round_duration(d, _host_length()), 0.1))
+
+
+@pulse.kernel
+def calls_on_any_qudits(a: pulse.Qudit, b: pulse.Qudit):
+    rounds_its_line(a)
+    rounds_its_line_as_a_block(b)
+
+
+@pulse.kernel
+def calls_on_given_qudits(a, b):
+    rounds_its_line(a)
+    rounds_its_line_as_a_block(b)
+
+
+def test_a_kernel_called_by_a_kernel_of_any_qudits_rounds_for_the_qudits_the_call_binds():
+    qpu = _mixed()
+    placed, written = _fresh(calls_on_any_qudits), _fresh(calls_on_given_qudits)
+    for a, b in ((0, 1), (0, 2), (2, 0), (2, 3), (1, 0)):
+        before = HOST_RUNS[0]
+        lowered = placed.lower(qpu.qudits[a], qpu.qudits[b])
+        runs = HOST_RUNS[0] - before
+        assert _drives(lowered) == _drives(written.lower(qpu.qudits[a], qpu.qudits[b]))
+        assert [(q, n) for q, _, n in _drives(lowered)] == [
+            (a, 14 if a < 2 else 16),
+            (b, 14 if b < 2 else 16),
+        ]
+        # Both called kernels are traced once inside the caller's one trace.
+        assert runs in (0, 2)
+
+
+@pulse.kernel
+def fails_after_asking(q: pulse.Qudit):
+    d = get_drive_line(q)
+    drive(d, square(pulse.round_duration(d, 13), 0.1))
+    drive(d, square(-1, 0.1))
+
+
+def test_the_call_a_trace_is_made_for_is_recorded_only_while_it_is_traced():
+    from cudaq_pulse.kernel._placing import _tracing
+
+    qpu = _mixed()
+    assert _tracing.placed is None
+    assert _drives(_fresh(rounded_anywhere).lower(qpu.qudits[0])) == [(0, 0, 14)]
+    assert _tracing.placed is None
+    # A trace that fails leaves no call behind for the next one.
+    with pytest.raises(pulse.CompilationError):
+        _fresh(fails_after_asking).lower(qpu.qudits[0])
+    assert _tracing.placed is None
+    assert _drives(_fresh(rounded_anywhere).lower(qpu.qudits[2])) == [(2, 0, 16)]
+
+
+def _slow_length():
+    # Long enough for every other thread to reach the dispatcher's lock.
+    time.sleep(0.05)
+    return 13
+
+
+@pulse.kernel
+def asks_slowly(q: pulse.Qudit):
+    d = get_drive_line(q)
+    drive(d, square(pulse.round_duration(d, _slow_length()), 0.1))
+
+
+def test_calls_that_wait_for_the_first_trace_of_a_kernel_that_asks_do_not_trace_it_again(
+    monkeypatch,
+):
+    # Eight threads make their first call at once. One traces the kernel,
+    # which asks for its line's timestep in that trace; the others looked
+    # the call up before, with a key that does not hold their qudit's
+    # lines, and wait for the dispatcher's lock. Each then finds the program
+    # of its lines, or traces it if no call has: two traces, one for each
+    # timestep, and the kernel's own Python run twice.
+    import importlib
+
+    placing = importlib.import_module("cudaq_pulse.kernel._placing")
+    traces = []
+    build = placing.build
+
+    def counted(*args, **kwargs):
+        traces.append(threading.get_ident())
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(placing, "build", counted)
+    qpu = _mixed()
+    for _ in range(3):
+        del traces[:]
+        compiled = pulse.compile(_fresh(asks_slowly), schedule="asap", quantum_system=qpu)
+        start = threading.Barrier(8)
+        found: dict[int, list] = {}
+
+        def place(k, compiled=compiled, start=start, found=found):
+            start.wait()
+            found[k] = _drives(compiled.lower(qpu.qudits[k % 4]))
+
+        threads = [threading.Thread(target=place, args=(k,)) for k in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert found == {k: [(k % 4, 0, 14 if k % 4 < 2 else 16)] for k in range(8)}
+        assert len(traces) == 2
+        assert compiled.cache_info().compiled == 2
+
+
+# ── A centred idle fill starts on a timestep of its line ─────────────────────
+
+
+def _fill_of(cycles):
+    @pulse.kernel
+    def fill(qudit, window):
+        line = get_drive_line(qudit)
+        drive(line, square(cycles, 0.1))
+
+    return fill
+
+
+def _filled(qpu, qudits, cycles, **rule):
+    program = pulse.compile(_fresh(idles), schedule="asap", quantum_system=qpu)
+    idled = program.replace_idle(pulse.IdleReplacement(_fill_of(cycles), threshold=100, **rule))
+    lowered = idled.lower(*(qpu.qudits[q] for q in qudits))
+    events = [e for e in lowered.schedule if e.qudit == qudits[0]]
+    return [(e.kind, e.start, e.duration_cycles) for e in events[1:-1]]
+
+
+def test_a_centred_fill_starts_on_a_timestep_of_its_line():
+    qpu = _mixed()
+    # A window of 392 cycles from cycle 8. On qudit 0's line (timesteps of
+    # 2) a fill of 14 leaves 378 over: half is 189, and the fill starts 188
+    # into the window.
+    assert _filled(qpu, (0, 1), 14) == [("wait", 8, 188), ("drive", 196, 14), ("wait", 210, 190)]
+    # On qudit 2's line (timesteps of 4) a fill of 12 leaves 380 over: half
+    # is 190, and the fill starts 188 in.
+    assert _filled(qpu, (2, 3), 12) == [("wait", 8, 188), ("drive", 196, 12), ("wait", 208, 192)]
+    # A fill whose half is whole timesteps is where it was.
+    assert _filled(qpu, (0, 1), 16) == [("wait", 8, 188), ("drive", 196, 16), ("wait", 212, 188)]
+    assert _filled(qpu, (2, 3), 8) == [("wait", 8, 192), ("drive", 200, 8), ("wait", 208, 192)]
+    # At the start and at the end nothing is halved.
+    assert _filled(qpu, (0, 1), 14, align="start") == [("drive", 8, 14), ("wait", 22, 378)]
+    assert _filled(qpu, (0, 1), 14, align="end") == [("wait", 8, 378), ("drive", 386, 14)]
+
+
+def test_a_centred_fill_on_a_line_of_one_cycle_timesteps_is_halved_as_before():
+    # Every cycle is a timestep: an odd rest is split 189 and 190.
+    one = ladder_target(4)
+    assert _filled(one, (0, 1), 13) == [("wait", 8, 189), ("drive", 197, 13), ("wait", 210, 190)]
+    assert _filled(one, (0, 1), 14) == [("wait", 8, 189), ("drive", 197, 14), ("wait", 211, 189)]
