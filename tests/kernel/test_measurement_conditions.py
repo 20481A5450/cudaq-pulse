@@ -439,6 +439,16 @@ def test_a_test_of_numbers_results_chose_is_refused_where_it_was(body, message):
         assert "%v" not in text and "_Choice" not in text
 
 
+def _python_says(operation):
+    """What Python says when *operation* fails, as a pattern. Python words
+    its own errors differently from one version and one platform to the
+    next, so a test that expects such a text takes it from the Python that
+    runs it."""
+    with pytest.raises(Exception) as e:  # noqa: PT011
+        operation()
+    return re.escape(str(e.value.args[-1]))
+
+
 _DIVIDED_BY_ZERO = [
     pytest.param(
         "    if 1 / (lo + hi) < 0.6:\n" + _FLAG,
@@ -448,18 +458,18 @@ _DIVIDED_BY_ZERO = [
     ),
     (
         "    if hi // lo == 2:\n" + _FLAG,
-        "integer division or modulo by zero",
+        _python_says(lambda: 2 // 0),
         "the result of readout 0 is not set and the result of readout 1 is set",
     ),
     (
         "    if hi % lo:\n" + _FLAG,
-        "integer modulo by zero",
+        _python_says(lambda: 2 % 0),
         "the result of readout 0 is not set and the result of readout 1 is set",
     ),
     ("    if 0 ** -lo == 0:\n" + _FLAG, "negative power", "the result of readout 0 is set"),
     (
         "    drive(f, square(40, 0.01 / (lo + hi)))\n",
-        "float division by zero",
+        _python_says(lambda: 0.01 / 0),
         "the result of readout 0 is not set and the result of readout 1 is not set",
     ),
     # Also where the test of the divisor comes first: the number is computed
@@ -472,7 +482,7 @@ _DIVIDED_BY_ZERO = [
     # An overflow, and a value int() cannot take, likewise.
     (
         "    if (1e200 * (lo + 1)) ** 2 > 0:\n" + _FLAG,
-        "Numerical result out of range",
+        _python_says(lambda: 1e200**2),
         "the result of readout 0 is",
     ),
     (

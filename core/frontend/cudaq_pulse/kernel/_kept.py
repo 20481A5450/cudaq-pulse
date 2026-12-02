@@ -92,13 +92,15 @@ def kept_test(choice: _Choice, decided: _Choice, emitter: PulseIREmitter) -> Any
     result. The if on the i1 is one if, whose arms are traced once."""
     builder = emitter.b
     left: Any = decided
+    from ._settled import reduced, watch_entering
+
     if getattr(builder, "_regions", True):
         # Inside an arm, or with a builder that keeps no record of them.
-        from ._settled import reduced, watch_entering
-
         left = reduced(decided, builder)
-        if left is not decided:
-            watch_entering(builder, emitter._lines)
+    # The condition is tested on its results here, in a loop traced as one
+    # body: a result that enters the loop on a name the body rebinds would
+    # stand for each round's value (as for a number, ``number_test``).
+    watch_entering(builder, emitter._lines)
     if left.__class__ is bool:
         return left
     if left.then.__class__ is bool and left.other.__class__ is bool:
@@ -564,6 +566,9 @@ def tested(choice: _Choice, decided: Any, emitter: PulseIREmitter) -> Any:
     its results, the arms of that if testing the others
     (``_chosen_numbers.number_test``)."""
     if choice.vtype == "condition":
+        around = _tested_around(emitter.b, decided)
+        if around is not None:
+            return around
         if emitter._mutated is None:
             return tree_bit(choice, decided)
         return kept_test(choice, decided, emitter)
@@ -574,6 +579,47 @@ def tested(choice: _Choice, decided: Any, emitter: PulseIREmitter) -> Any:
     while frame.f_code.co_name != "_loop":
         frame = frame.f_back
     return number_test(choice, decided, emitter, frame)
+
+
+def _tested_around(builder: Any, tree: Any) -> Any:
+    """The i1 of an if around this place, on a condition kept in a value,
+    whose truth per outcome is *tree* (or ``not`` of the i1, where it is
+    the opposite for every outcome): a test of the same condition inside
+    an arm of that if is the jump Python takes there, whatever results the
+    truth of the condition leaves open. None if no if around tests it, or
+    with a builder that keeps no record of the open ifs."""
+    regions = getattr(builder, "_regions", None)
+    if not regions:
+        return None
+    known = regions[-1].get("known")
+    if known is None:
+        from ._settled import _known
+
+        known = _known(builder, regions)
+    for at in known.get(None, ()):
+        bit = regions[at]["if"][0]
+        kept = _tree_of(builder, bit)
+        if kept is not None:
+            same = _same_truth(kept[0], tree)
+            if same:
+                return bit if same > 0 else _NotMeasurement(bit)
+    return None
+
+
+def _same_truth(a: Any, b: Any) -> int:
+    """1 where the truths per outcome *a* and *b* test the same results in
+    the same order and agree for every outcome, -1 where they disagree for
+    every outcome, else 0."""
+    if a.__class__ is not _Choice or b.__class__ is not _Choice:
+        if a.__class__ is bool and b.__class__ is bool:
+            return 1 if a == b else -1
+        return 0
+    if a.cond.vid != b.cond.vid:
+        return 0
+    same = _same_truth(a.then, b.then)
+    if same and _same_truth(a.other, b.other) == same:
+        return same
+    return 0
 
 
 def not_choosable(

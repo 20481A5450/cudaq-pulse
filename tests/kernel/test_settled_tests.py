@@ -1240,10 +1240,15 @@ _ROUND = (
 # made before the loop holds or was made from, and whether the loop is
 # then kept as a loop. Before the loop the value is the result as it was;
 # in a body traced once the result stands for every round's value.
+# `c = (m2 or m1) and m0` in two statements: `and` tests the value of
+# `m2 or m1` on every Python, which makes the i1 of the condition here.
+_KEPT_BEFORE = "    b = m2 or m1\n    c = b and m0\n"
+
 _BEFORE_A_LOOP = {
     # A condition kept in a name, tested in every round.
+    # (`_KEPT_BEFORE`: its i1 is made before the loop.)
     "a kept condition": (
-        "    c = (m2 or m1) and m0\n"
+        _KEPT_BEFORE
         + _LOOP
         + _ROUND.format(name="m1")
         + "        if c:\n"
@@ -1255,7 +1260,7 @@ _BEFORE_A_LOOP = {
     # The body reads m1 before it rebinds it: each round has its own, and
     # the condition keeps the one from before the loop.
     "a kept condition, its result read in the body": (
-        "    c = (m2 or m1) and m0\n"
+        _KEPT_BEFORE
         + _LOOP
         + "        if c:\n"
         + _drive(1, _P3)
@@ -1270,8 +1275,7 @@ _BEFORE_A_LOOP = {
     # `m2 or m1`: it is that value in every round, also after a test that
     # was settled.
     "a kept condition, after a test that was settled": (
-        "    c = (m2 or m1) and m0\n"
-        "    if m2:\n"
+        _KEPT_BEFORE + "    if m2:\n"
         "        if m2:\n"
         + _drive(3, _P3)
         + _LOOP
@@ -1281,6 +1285,45 @@ _BEFORE_A_LOOP = {
         + "        else:\n"
         + _drive(2, _P3),
         True,
+    ),
+    # Written as one expression, the compiler of CPython 3.14 jumps from the
+    # test of m2 past the test `and` makes of `m2 or m1`: no i1 is made
+    # before the loop, the body tests the results themselves, and the loop
+    # is written out. Before 3.14 it is kept, as above. The program is
+    # Python's either way.
+    "a kept condition in one expression": (
+        "    c = (m2 or m1) and m0\n"
+        + _LOOP
+        + _ROUND.format(name="m1")
+        + "        if c:\n"
+        + _drive(1, _P3)
+        + "        else:\n"
+        + _drive(2, _P3),
+        None,
+    ),
+    "a kept condition in one expression, its result read in the body": (
+        "    c = (m2 or m1) and m0\n"
+        + _LOOP
+        + "        if c:\n"
+        + _drive(1, _P3)
+        + "        else:\n"
+        + _drive(2, _P3)
+        + "        if m1:\n"
+        + _drive(3, _P3)
+        + _ROUND.format(name="m1"),
+        None,
+    ),
+    # The condition holds the result the body rebinds, and the body tests
+    # it on its results: the loop is written out, on every Python.
+    "a kept condition of the result the body rebinds": (
+        "    c = m1 and m0\n"
+        + _LOOP
+        + _ROUND.format(name="m1")
+        + "        if c:\n"
+        + _drive(1, _P3)
+        + "        else:\n"
+        + _drive(2, _P3),
+        False,
     ),
     # No i1 of it exists yet: its first test is in the body, on its results.
     "a kept condition never tested before, after a test that was settled": (
@@ -1427,6 +1470,8 @@ def test_what_was_made_before_a_loop_is_what_it_was_in_every_round(name):
     source = _HEAD + body
     truth = _python_table(source)
     low = _compile(source, unroll_threshold=0)
+    if kept_as_a_loop is None:
+        kept_as_a_loop = "scf.for" in low.mlir()
     assert ("scf.for" in low.mlir()) is kept_as_a_loop
     # The export is of a program without loops; the walk of the program
     # itself does not follow an if on a condition kept in a value.
@@ -1734,16 +1779,42 @@ print(json.dumps([_ifs(low), _driven(low, 3) == _python(3, body, helper)]))
 
 
 def test_a_kept_condition_tested_with_itself_is_reduced_in_its_own_arms(pytestconfig):
-    # Each test of c inside an arm of an earlier test of it is reduced by
-    # what that arm knows. Not reduced, the ifs are eight times as many and
-    # lowering takes that much longer; before, the process crashed.
+    # Each test of c inside an arm of an earlier test of it is the jump
+    # Python takes there: the kernel has the ifs of one test of c, however
+    # the compiler of the Python that runs it laid out the condition (8 on
+    # CPython 3.12 and 3.13, 14 on 3.14 and 3.15). Tested again in every
+    # arm, they are 696 on 3.12 and 64,624 on 3.14, where lowering takes
+    # minutes; before, the process crashed.
     script = _TESTED_WITH_ITSELF.format(root=str(pytestconfig.rootpath))
     done = subprocess.run(  # noqa: S603
         [sys.executable, "-c", script], capture_output=True, text=True, timeout=120, check=False
     )
     assert done.returncode == 0, done.stderr[-2000:]
     ifs, right = json.loads(done.stdout)
-    assert right and ifs <= 700
+    assert right and ifs <= 16
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        # The same condition again, and its opposite kept in another name.
+        "        if c:\n"
+        + _drive(1, "            ")
+        + "        else:\n"
+        + _drive(2, "            "),
+        "        if nc:\n"
+        + _drive(1, "            ")
+        + "        else:\n"
+        + _drive(2, "            "),
+    ],
+)
+def test_a_kept_condition_tested_in_an_arm_of_an_if_on_it_is_no_if(inner):
+    kept = "    c = m0 and m1 or m2\n    nc = not c\n"
+    once = _lower(3, kept + "    if c:\n" + _drive(3))
+    body = kept + "    if c:\n" + inner + "    else:\n" + inner
+    low = _lower(3, body)
+    assert _ifs(low) == _ifs(once)
+    assert _driven(low, 3) == _python(3, body)
 
 
 def test_a_loop_kept_as_a_loop_tests_as_one_written_out():

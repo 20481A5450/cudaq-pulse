@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import re
 
 import cudaq_pulse as pulse
 import cudaq_pulse.compiler
@@ -641,12 +642,21 @@ def test_python_s_type_error_on_a_kept_number_is_a_compilation_error():
         ),
         ("    lo = 1 if s0 else 0\n    x = (lo or 7) << -lo\n", "a shift count is not negative"),
         ("    lo = 1 if s0 else 0\n    x = 1 / (lo and 0)\n", "division by zero in a number that"),
-        ("    lo = 1 if s0 else 0\n    x = 8 % lo\n", "modulo by zero in a number that"),
+        # Python's own wording, which differs from one version to the next.
+        pytest.param(
+            "    lo = 1 if s0 else 0\n    x = 8 % lo\n",
+            None,
+            id="8 % lo, modulo by zero",
+        ),
         ("    lo = 1 if s0 else 0\n    x = 10.0 ** (lo * 400)\n", "in a number that measurement"),
         ("    lo = 1 if s0 else 0\n    x = 0 ** (lo - 1)\n", "in a number that measurement"),
     ],
 )
 def test_python_s_errors_on_a_chosen_number_are_compilation_errors(body, message):
+    if message is None:
+        with pytest.raises(ZeroDivisionError) as python_s:
+            8 % 0  # noqa: B018
+        message = re.escape(f"{python_s.value} in a number that")
     with pytest.raises(CompilationError, match=message) as info:
         _kept_kernel(body)
     assert "_Choice" not in str(info.value)
