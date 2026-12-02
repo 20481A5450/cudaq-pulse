@@ -1495,6 +1495,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - `pulse.Time()` refuses a string or a bool with an `InvalidTypeError`, as
   `n * pulse.ns` does: `pulse.Time("3")` and `pulse.Time(True)` made 3 ns
   and 1 ns.
+- **`Calibration` says what is wrong with its data.** `Calibration(3,
+  name="x")` failed with an `AttributeError`, and data with no measurement
+  runs said the run `None` was missing from an empty list. Data that is not
+  a mapping now raises `pulse.InvalidTypeError`, and data with no
+  measurement runs `pulse.InvalidValueError` saying it has none. A run asked
+  for by name that the data lacks is reported as before.
 - **`pulse.load` holds a module's calls and loops to the bounds it states.**
   Several of the bounds the guide gives for a loaded module could be passed.
   Calls nest at most 256 deep, but a function already counted for an
