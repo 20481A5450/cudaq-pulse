@@ -3,7 +3,7 @@
    SPDX-License-Identifier: Apache-2.0
 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1800 630" width="1800" height="630" role="img" aria-labelledby="t d">
-<title id="t">CUDA-Q Pulse</title><desc id="d">A Python pulse kernel beside a timeline of drive, readout, and GPU lanes. A readout result goes to a GPU decoder over NVQLink within a latency budget, and the answer conditions the next drive pulse.</desc>
+<title id="t">CUDA-Q Pulse</title><desc id="d">A Python pulse kernel beside a timeline of drive, readout and GPU lanes. As the kernel describes it, a readout result goes to a decoder on a GPU over NVQLink within a latency budget, and the answer conditions the next drive pulse. What Runs Today says which parts of this run.</desc>
 <style>.s{font-family:'NVIDIA Sans','Helvetica Neue',Helvetica,Arial,sans-serif}.m{font-family:'SFMono-Regular',Menlo,Consolas,'DejaVu Sans Mono',monospace}</style>
 <defs>
   <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9aa19a"/></marker>

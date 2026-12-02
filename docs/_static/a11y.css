@@ -187,6 +187,7 @@ pre,
 sup,
 sub,
 ul.bd-breadcrumbs,
+.sd-badge,
 .search-button-field .kbd-shortcut__modifier {
   font-size: max(0.875em, 14px);
 }
@@ -198,6 +199,17 @@ ul.bd-breadcrumbs,
 }
 
 :is(h1, h2, h3, h4, h5, h6) > code .pre {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The same for a file name that is the title of a card: on one line it would
+   be wider than the card on a narrow screen. */
+.sd-card-title > code {
+  max-width: 100%;
+}
+
+.sd-card-title > code .pre {
   white-space: normal;
   overflow-wrap: anywhere;
 }

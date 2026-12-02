@@ -3,8 +3,8 @@
    SPDX-License-Identifier: Apache-2.0
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="474.26pt" height="75.40pt" viewBox="0 0 474.26 75.40" xmlns="http://www.w3.org/2000/svg" version="1.1">
- <title id="title">The T gate is a frame shift</title>
- <desc id="desc">Schedule of the inject kernel on D5's drive line: a Y90 pulse from 0 to 40 ns, then the T gate as a +π/4 frame shift at 40 ns, a point with no length and no pulse.</desc>
+ <title id="title">The T gate is a phase shift of the tone</title>
+ <desc id="desc">Schedule of the prepare_t kernel on D5's drive line: a Y90 pulse from 0 to 40 ns, then the T gate as a +π/4 phase shift of the tone at 40 ns, a point with no length and no pulse.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>

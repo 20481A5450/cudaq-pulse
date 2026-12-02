@@ -3,7 +3,7 @@
    SPDX-License-Identifier: Apache-2.0
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="186.62pt" height="155.44pt" viewBox="0 0 186.62 155.44" xmlns="http://www.w3.org/2000/svg" version="1.1">
- <title id="title">The frame shift, seen by tomography</title>
+ <title id="title">The tone's phase shift, seen by tomography</title>
  <desc id="desc">The Bloch vector the tomography measures from the ground state, seen from above, in the X-Y plane: x 0.71, y 0.71, z 0.01. It points 45 degrees from plus X, where the plus state would point, and reaches the unit circle.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>

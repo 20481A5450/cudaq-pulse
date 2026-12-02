@@ -19,8 +19,11 @@ import pytest
 from cudaq_pulse import QuantumSystemDefinitionError
 from cudaq_pulse.quantum_systems import (
     Coupling,
+    DispersiveReadout,
     FluxCZ,
+    MicrowaveDrive,
     PhysicalQudit,
+    Readout,
     ResidualZZ,
     SimulationModel,
     TransmonModel,
@@ -498,11 +501,161 @@ def test_qudit_labels_are_strings_and_distinct_when_not_empty():
     )
 
 
+_NOT_A_DRIVE = (
+    "is not a Drive; give how the qudit is driven as a Drive, such as MicrowaveDrive(...), "
+    "or None if it is not given"
+)
+_NOT_A_READOUT = (
+    "is not a Readout; give how the qudit is read out as a Readout, such as "
+    "DispersiveReadout(...), or None if it is not given"
+)
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"drive": 1}, f"qudits[0].drive: 1 {_NOT_A_DRIVE}"),
+        ({"drive": "microwave"}, f"qudits[0].drive: 'microwave' {_NOT_A_DRIVE}"),
+        ({"readout": 1}, f"qudits[0].readout: 1 {_NOT_A_READOUT}"),
+        (
+            {"readout": MicrowaveDrive(amplitude_scale_rad_per_ns=1.0)},
+            f"qudits[0].readout: MicrowaveDrive(amplitude_scale_rad_per_ns=1.0) {_NOT_A_READOUT}",
+        ),
+    ],
+)
+def test_a_qudit_drive_or_readout_of_the_wrong_type_is_a_problem(changes, problem):
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, **changes)}
+    assert _qudit_problems(qudits) == [problem]
+
+
+def test_a_wrong_drive_and_readout_are_reported_with_the_other_problems():
+    qudits = _qudits()
+    qudits[1] = PhysicalQudit(1, 5.1e9, -50.0, 40.0, drive=1, readout="dispersive")
+    with pytest.raises(QuantumSystemDefinitionError) as raised:
+        pulse.quantum_system(name="checked", qudits=qudits)
+    assert [p.path for p in raised.value.problems] == [
+        "qudits[1].t1_us",
+        "qudits[1].drive",
+        "qudits[1].readout",
+    ]
+
+
+def test_a_drive_and_readout_or_none_are_allowed():
+    drive = MicrowaveDrive(amplitude_scale_rad_per_ns=1.0)
+    readout = DispersiveReadout(frequency_hz=7e9, dispersive_shift_hz=1e6, linewidth_hz=2e6)
+    qudits = {
+        0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, drive=drive, readout=readout),
+        1: PhysicalQudit(1, 5.1e9, 50.0, 40.0),
+    }
+    assert pulse.quantum_system(name="checked", qudits=qudits).physical_qudits == qudits
+
+
 @pytest.mark.parametrize("thermal_population", [1.0, -0.01, math.nan, True])
 def test_a_thermal_population_is_a_fraction_below_one(thermal_population):
     qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, thermal_population=thermal_population)}
     [problem] = _qudit_problems(qudits)
     assert problem.startswith("qudits[0].thermal_population: ")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "accepted"),
+    [
+        ("efficiency", 2.0, False),
+        ("efficiency", math.nan, False),
+        ("error_1to0", 2.0, False),
+        ("error_0to1", -0.1, False),
+        ("efficiency", 0.0, True),
+        ("efficiency", 1.0, True),
+        ("error_1to0", 0.0, True),
+        ("error_1to0", 1.0, True),
+        ("error_0to1", 0.0, True),
+        ("error_0to1", 1.0, True),
+    ],
+)
+def test_readout_efficiency_and_assignment_errors_are_fractions_from_0_to_1(field, value, accepted):
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=DispersiveReadout(**{field: value}))}
+    if accepted:
+        pulse.quantum_system(name="checked", qudits=qudits)
+    else:
+        [problem] = _qudit_problems(qudits)
+        assert problem.startswith(f"qudits[0].readout.{field}: ")
+        assert "is not a finite number in [0, 1]" in problem
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("efficiency", -0.1),
+        ("error_1to0", -0.1),
+        ("error_1to0", math.nan),
+        ("error_0to1", 2.0),
+        ("error_0to1", math.nan),
+    ],
+)
+def test_each_readout_fraction_is_refused_above_1_below_0_and_as_nan(field, value):
+    readout = DispersiveReadout(**{field: value})
+    [problem] = _qudit_problems({0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)})
+    assert problem.startswith(f"qudits[0].readout.{field}: ")
+
+
+@pytest.mark.parametrize("field", ["efficiency", "error_1to0", "error_0to1"])
+@pytest.mark.parametrize("end", [0, 1])
+def test_a_readout_fraction_given_as_an_int_is_accepted_at_both_ends(field, end):
+    readout = DispersiveReadout(**{field: end})
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)}
+    target = pulse.quantum_system(name="checked", qudits=qudits)
+    assert getattr(target.physical_qudits[0].readout, field) == end
+
+
+_NOT_A_FRACTION = "is not a finite number in [0, 1]; give the assignment error as a fraction"
+
+
+@pytest.mark.parametrize("value", [math.inf, -math.inf, True, "0.1", None, 1.0000001, -1e-12])
+def test_a_readout_fraction_among_many_qudits_is_reported_at_its_qudit(value):
+    # The readouts of all qudits are checked at once before any is checked
+    # alone: one that is refused among readouts that are fine and qudits
+    # with none is still reported, at its own path, as when it is alone.
+    def qudits(readout):
+        made = {
+            i: PhysicalQudit(i, 5.0e9 + 1e7 * i, 50.0, 40.0, readout=DispersiveReadout())
+            for i in range(6)
+        }
+        made[1] = PhysicalQudit(1, 5.01e9, 50.0, 40.0)
+        made[4] = PhysicalQudit(4, 5.04e9, 50.0, 40.0, readout=readout)
+        return made
+
+    refused = DispersiveReadout(efficiency=0.25, error_0to1=value)
+    assert _qudit_problems(qudits(refused)) == [
+        f"qudits[4].readout.error_0to1: {value!r} {_NOT_A_FRACTION} from 0 to 1"
+    ]
+    assert _qudit_problems({4: qudits(refused)[4]}) == [
+        f"qudits[4].readout.error_0to1: {value!r} {_NOT_A_FRACTION} from 0 to 1"
+    ]
+    kept = DispersiveReadout(efficiency=1.0, error_1to0=0.0, error_0to1=0.5)
+    built = pulse.quantum_system(name="checked", qudits=qudits(kept))
+    assert built.physical_qudits == qudits(kept)
+
+
+def test_a_readout_of_another_class_builds_beside_checked_ones():
+    class Counted(Readout):
+        __slots__ = ()
+        _fields = ("counts",)
+
+        def __init__(self, *, counts=3):
+            object.__setattr__(self, "_values", (counts,))
+
+    class Tuned(DispersiveReadout):
+        __slots__ = ()
+
+    qudits = {
+        0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=Counted()),
+        1: PhysicalQudit(1, 5.1e9, 50.0, 40.0, readout=DispersiveReadout(efficiency=0.9)),
+        2: PhysicalQudit(2, 5.2e9, 50.0, 40.0, readout=Tuned(error_1to0=0.01)),
+    }
+    assert pulse.quantum_system(name="checked", qudits=qudits).physical_qudits == qudits
+    qudits[2] = PhysicalQudit(2, 5.2e9, 50.0, 40.0, readout=Tuned(error_1to0=1.5))
+    [problem] = _qudit_problems(qudits)
+    assert problem.startswith("qudits[2].readout.error_1to0: 1.5 is not a finite number in [0, 1]")
 
 
 @pytest.mark.parametrize("alpha", [math.nan, math.inf, "-2.5e8"])

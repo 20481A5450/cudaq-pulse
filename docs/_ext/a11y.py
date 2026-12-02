@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Accessibility repairs for what the theme and Sphinx generate.
 
-* The sidebar's expand/collapse buttons get a name ("Pulse Kernels
+* The sidebar's expand/collapse buttons get a name ("User Guide
   subsections"), since the theme leaves each ``<summary>`` empty.
 * Multi-line signatures, which Sphinx writes as a ``<dl>`` of ``<dd>`` with no
   ``<dt>`` (an invalid list), are written as plain blocks.

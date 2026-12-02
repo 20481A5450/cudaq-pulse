@@ -8,8 +8,9 @@ Simulation API
 .. warning::
 
    Simulation is a research-preview interface with no stability or
-   numerical-accuracy guarantee. See :doc:`../user_guide/gpu_execution` for
-   the physical model and unsupported features.
+   numerical-accuracy guarantee. See :doc:`../simulation/index` for the
+   physical model and :doc:`../user_guide/gpu_execution` for unsupported
+   features.
 
 .. autofunction:: cudaq_pulse.simulate
 

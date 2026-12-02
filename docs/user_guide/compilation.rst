@@ -2,7 +2,9 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Calling and Compiling Kernels
+.. _calling-and-compiling-kernels:
+
+Compile and Inspect a Program
 =============================
 
 A ``@pulse.kernel`` is called like a Python function. The first call with
@@ -182,6 +184,9 @@ Options, all keyword-only:
 
 Calling the kernel directly always uses the defaults: ``k(...)`` takes only
 the kernel's own arguments.
+
+:doc:`scheduling` shows each schedule policy on one kernel and says when to
+choose which.
 
 .. themed-figure:: figures/schedule_policies.svg
    :alt: Four timelines of one kernel on the drive lines of D1, D2 and D3: an X pulse on D1, one on D2 and two on D3, then a sync of the three lines. asap: D1 at 0 ns, D2 at 0 ns, D3 at 0 and 40 ns, done at 80 ns; alap: D1 at 40 ns, D2 at 40 ns, D3 at 0 and 40 ns, done at 80 ns; rcp: D1 at 0 ns, D2 at 0 ns, D3 at 40 and 80 ns, done at 120 ns; alap_rcp: D1 at 0 ns, D2 at 40 ns, D3 at 40 and 80 ns, done at 120 ns. asap and alap drive 3 lines at once; rcp and alap_rcp never more than 2. Each pulse's Q quadrature is drawn dashed where it is large enough.
@@ -566,7 +571,7 @@ a simulation writes on its own copy of a program) are dropped, so that a
 loaded program takes every answer while it runs. A phase
 or frequency change keeps the start the module gives it; which changes no
 later drive or readout takes, and so are frame updates in the export
-(:doc:`controller_backends`), ``load`` finds from the function's operations
+(:doc:`backend_program`), ``load`` finds from the function's operations
 as ``compile`` does, and a module does not say. The
 function plays on the qudits it takes and allocates none. Each line, tone
 and link is one from where it starts (a line and its tone at

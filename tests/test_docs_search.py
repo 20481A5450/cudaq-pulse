@@ -85,10 +85,10 @@ _RESULTS = [
         16,
         10,
     ),
-    ("user_guide/controller_backends", "Writing a Controller Backend", None, 15, 15.8),
+    ("user_guide/writing_backends", "Write and Validate a Backend", None, 15, 15.3),
     ("tutorials/kernel_to_controller", "From Kernel to Controller", None, 15, 15.7),
     ("api/controller", "Controller Backends API", None, 15, 15.5),
-    ("user_guide/classical_calls", "Classical Calls at QPU Runtime", None, 15, 15.3),
+    ("user_guide/classical_calls", "Call Classical Code During a Shot", None, 15, 15.3),
     ("getting_started", "Getting Started", None, 15, 15.3),
     ("tutorials/coherence", "Coherence: T1, Ramsey and Echo", None, 15, 15.2),
     ("api/classical", "Classical Calls API", None, 15, 15),
@@ -96,8 +96,9 @@ _RESULTS = [
     ("tutorials/index", "Tutorials", None, 15, 14.7),
     ("index", "CUDA-Q Pulse", None, 15, 14.7),
     ("architecture/dialects/pulse", "‘pulse’ Dialect", None, 15, 14.6),
-    # A section of a page named after the query.
-    ("user_guide/controller_backends", "Writing a Controller Backend > Errors", None, 8, 8.8),
+    # A section of a page named after the query, and one of a page that is not.
+    ("api/controller", "Controller Backends API > Backends", None, 8, 8.5),
+    ("user_guide/writing_backends", "Write and Validate a Backend > Errors", None, 8, 8.3),
 ]
 
 # A stemmer as the search script calls one, which only drops a plural's "s".
@@ -268,13 +269,14 @@ def test_a_page_is_named_after_the_whole_query():
 
 
 def test_a_page_is_named_by_the_stem_of_a_word():
-    assert _score("kernel", "user_guide/kernels", "Pulse Kernels", 15) == pytest.approx(15.3)
-    stemmed = _score("kernel", "user_guide/kernels", "Pulse Kernels", 15, before=_STEMMER)
+    page = ("user_guide/operations", "Operations and Waveforms", 15)
+    assert _score("waveform", *page) == pytest.approx(15.3)
+    stemmed = _score("waveform", *page, before=_STEMMER)
     assert stemmed == pytest.approx(15.8)
 
 
 def test_a_search_with_no_query_in_the_address_is_scored():
-    assert _score(None, "user_guide/kernels", "Pulse Kernels", 15) == pytest.approx(15.3)
+    assert _score(None, "user_guide/kernels", "Write a Pulse Kernel", 15) == pytest.approx(15.3)
 
 
 def test_every_alias_is_a_word_its_page_uses():
