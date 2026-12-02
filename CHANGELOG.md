@@ -856,6 +856,61 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Idle replacement in a loop inside a loop.** `replace_idle` raised an
+  `InternalError` for two kinds of kernel. A window between the rounds of
+  an inner loop is written at the end of the inner body, so its fill also
+  runs after the inner loop's last round in every round of the outer loop;
+  only the stretch after the last round of all loops was counted and
+  checked for room ("runs 4 times where the windows it fills report 3").
+  Such a window is now filled in each of those stretches and reports their
+  rounds, or is left alone and says so when one of them has less room.
+  (When such a window is left alone under `rcp` or `alap_rcp` because its
+  fill would move another operation, the stretches after the inner
+  loop's last round that run on into the next round of an outer loop are
+  windows of their own, tried as the others are, together with the
+  windows kept. A stretch that is filled is listed as a filled window; one
+  that cannot be filled is counted as one more round of the window left
+  alone, where a stretch as long as that window was listed as a window
+  of its own before.) And
+  a filled program whose schedule lists a loop's rounds in loops of
+  another shape than the plain program's (a round apart from the others)
+  was taken for a kernel that "traced differently the second time". Where
+  the two programs first differ at a `sync` or in the number of their
+  operations, the operations are now compared execution by execution, for
+  up to 65,536 executions: the program is kept when none moved, and an
+  operation that moved is reported as any other is (a `CompilationError`
+  under `asap` and `alap`, the window left alone under `rcp` and
+  `alap_rcp`). With more executions the comparison is not made: under
+  `asap` and `alap` the error says that it was not, and under `rcp` and
+  `alap_rcp` the window is left alone and says that whether an operation
+  moved was not checked. A difference first seen at a drive, readout or
+  wait is reported at once, as before.
+- **The idle stretch after a loop's unwritten last round is a window of
+  its own, and what follows it is filled where it is planned.** When a
+  window between a loop's rounds has no statement to be written at,
+  nothing is written in the last round's cycles after the loop either.
+  When the qudit idles longer there than between the rounds, those
+  cycles were counted as one more round of the window between the rounds
+  if the program compiled at once, and listed as a window if its windows
+  were tried one at a time under `rcp` and `alap_rcp`; they are now
+  listed on their own in both cases, left alone for the same reason,
+  with their real start and length, and the window between the rounds
+  counts its own rounds. (A stretch exactly as long as that window is
+  one more round of it whenever the program compiles at once, as before;
+  a program that compiles at once only now had it listed as a window,
+  after its windows were tried one at a time.) Under `asap` and `rcp`
+  the fill of the window that follows played from where the line is
+  free, that much earlier than its window says, so a window could be
+  listed as filled with its pulse before it, and the fill could cross
+  the qudit's own readout (an `InternalError` when its pulse met the
+  readout). A wait now holds what
+  is written there where it is planned, in every program that compiles
+  with it; in one that does not (the held pulse can take the drive lane
+  of another fill under `rcp`), the fill plays earlier as before, its
+  window is listed where it plays, and, when that window ran up to the
+  line's next sync, the cycles the qudit idles through from where the
+  fill's window now ends to that sync are listed as left alone where
+  they are as long as the threshold.
 - **A loop of calls on two controllers stays one loop when each controller
   repeats with a period of its own.** With `Link(per_controller=True)`, each
   controller's calls keep their own order on its instance of the link, but

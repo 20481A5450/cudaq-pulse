@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -828,7 +829,7 @@ def test_the_windows_of_several_qudits_that_end_at_one_sync_are_all_filled(sched
 def test_fills_that_need_more_drive_lanes_than_there_are_are_left_alone(schedule):
     # Under rcp and alap_rcp a fill's pulses take drive lanes like any
     # pulse: a window whose fill would move an operation of the kernel is
-    # left unfilled and says why, and the program compiles (decision 280).
+    # left unfilled and says why, and the program compiles.
     from cudaq_pulse._idle_windows import LANES, UNTRIED
 
     program = _filled(many, Q[0], Q[1], Q[2], Q[3], Q[4], fill=pair, schedule=schedule)
@@ -1739,6 +1740,1490 @@ def test_a_fill_that_runs_other_than_its_windows_report_is_an_internal_error(mon
         _filled(rounds, Q[0], Q[1], 1)
 
 
+@pulse.kernel
+def synced_inner_rounds(a, b, c):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    for _ in range(2):
+        sync(da, db, dc)
+        for _ in range(2):
+            drive(dc, square(40, 0.1))
+            drive(db, square(1000, 0.1))
+            sync(da, db, dc)
+
+
+def test_a_fill_between_inner_rounds_runs_after_the_inner_loop_in_every_outer_round():
+    # The fill is written at the end of the inner body: it runs between
+    # the inner rounds and after the inner loop's last round, in the outer
+    # loop's first round (before the sync that starts the second) as after
+    # its last. The window reports all four.
+    kernel = synced_inner_rounds
+    program = _kept(kernel, Q[0], Q[1], Q[2], fill=one, leading=True, trailing=True, align="start")
+    host = _events(pulse.compile(kernel, schedule="asap").lower(Q[0], Q[1], Q[2]))
+    line = next(e.line for e in program.schedule if e.qudit == 2)
+    written = [e for e in _events(program) if e not in host and e[0] == "drive"]
+    assert written == [("drive", line, at, at + 40) for at in (40, 1040, 2040, 3040)]
+    # One window for the four: the stretches after the inner loop's last
+    # round are its rounds, not windows of their own.
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [(40, 1000, 4, True)]
+
+
+@pulse.kernel
+def six_outer_rounds(a, b, c):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    for _ in range(6):
+        sync(da, db, dc)
+        for _ in range(5):
+            drive(dc, square(40, 0.1))
+            drive(db, square(1000, 0.1))
+            sync(da, db, dc)
+
+
+@pytest.mark.parametrize("schedule", ["alap", "alap_rcp"])
+def test_a_window_refused_for_its_last_round_is_not_laid_out(schedule, monkeypatch):
+    # Under these policies the window between the inner rounds is left
+    # alone for what follows the loop's last round. That is decided from
+    # the gaps alone: the window is not laid out to find its points, in a
+    # loop inside a loop as in one that is in no other.
+    from cudaq_pulse import _idle_windows
+
+    laid_out = []
+    tiles = _idle_windows._tiles
+
+    def counted(gap, fills, log):
+        if gap.wraps():
+            laid_out.append((gap.qudit, gap.start, gap.end))
+        return tiles(gap, fills, log)
+
+    monkeypatch.setattr(_idle_windows, "_tiles", counted)
+    program = _filled(six_outer_rounds, Q[0], Q[1], Q[2], fill=one, schedule=schedule)
+    assert sum(w.rounds for w in program.idle_windows if w.filled) == 6
+    assert laid_out == []
+
+
+_NO_STATEMENT = "left alone: the program has no statement to write it before or after"
+_TRAILING = "left alone: after the qudit's last operation (trailing=True fills it)"
+
+
+@pulse.kernel
+def last_round_with_no_point(a, b, c):
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    for _ in range(2):
+        sync(ra, dc)
+        readout(ra, square(200, 0.05))
+        drive(dc, square(100, 0.1))
+        drive(dc, square(40, 0.1))
+    drive(db, square(460, 0.1))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+def test_a_window_after_an_unwritten_last_round_holds_its_pulse(schedule):
+    # The window between the rounds has no statement to be written at, so
+    # nothing is written in the last round's cycles after the loop either:
+    # they are a window of their own, left alone as the one between the
+    # rounds, which counts its two rounds only. A wait holds what is
+    # written into the rest of that stretch where it is planned.
+    kernel = last_round_with_no_point
+    program = _kept(
+        kernel,
+        Q[0],
+        Q[1],
+        Q[2],
+        fill=one,
+        schedule=schedule,
+        threshold=60,
+        align="end",
+        leading=True,
+        trailing=True,
+    )
+    host = _events(pulse.compile(kernel, schedule=schedule).lower(Q[0], Q[1], Q[2]))
+    pulses = [e for e in _events(program) if e not in host and e[0] == "drive"]
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (140, 200, 1, False),
+        (340, 400, 1, False),
+        (400, 460, 1, True),
+    ]
+    assert windows[0].result == windows[1].result
+    assert [(start, end) for _, _, start, end in pulses] == [(420, 460)]
+    assert ("wait", pulses[0][1], 340, 400) in _events(program)
+
+
+def test_a_fill_after_an_unwritten_last_round_plays_earlier_when_holding_it_fails(monkeypatch):
+    # The program is compiled as planned first, then with the wait that
+    # holds the fill in its window. When that one fails (here as under
+    # the drive lanes, where the held pulse can take the lane of another
+    # fill), the first is kept: the fill plays from where the line is
+    # free and its window is listed there; the cycles nothing is written
+    # in are then the ones after it, left alone.
+    from cudaq_pulse._idle import _LaneGapError
+
+    left = _failing(monkeypatch, [None, _LaneGapError()])
+    kernel = last_round_with_no_point
+    program = _kept(
+        kernel, Q[0], Q[1], Q[2], fill=one, threshold=60, align="end", leading=True, trailing=True
+    )
+    assert left == []
+    host = _events(pulse.compile(kernel, schedule="asap").lower(Q[0], Q[1], Q[2]))
+    written = [e for e in _events(program) if e not in host]
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (140, 200, 1, False),
+        (340, 400, 1, True),
+        (400, 460, 1, False),
+    ]
+    assert windows[2].result == windows[0].result
+    assert windows[2].before is None
+    assert [(kind, start, end) for kind, _, start, end in written] == [
+        ("wait", 340, 360),
+        ("drive", 360, 400),
+    ]
+
+
+def test_only_what_is_filled_before_the_lines_next_sync_plays_earlier(monkeypatch):
+    # Without the wait, what is written up to the line's next sync
+    # starts 60 cycles earlier than planned; the sync holds what is
+    # written after it. Only the first window is listed earlier.
+    from cudaq_pulse._idle import _LaneGapError
+
+    left = _failing(monkeypatch, [None, _LaneGapError()])
+    kernel = last_round_with_no_point_then_a_sync
+    program = _kept(
+        kernel, Q[0], Q[1], Q[2], fill=one, threshold=60, align="start", leading=True, trailing=True
+    )
+    assert left == []
+    host = _events(pulse.compile(kernel, schedule="asap").lower(Q[0], Q[1], Q[2]))
+    pulses = [e for e in _events(program) if e not in host and e[0] == "drive"]
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (140, 200, 1, False),
+        (340, 940, 1, True),
+        (940, 1000, 1, False),
+        (1000, 1400, 1, True),
+    ]
+    assert windows[2].before == windows[1].before
+    assert [(start, end) for _, _, start, end in pulses] == [(340, 380), (1000, 1040)]
+
+
+def test_what_plays_earlier_starts_at_the_sync_inside_the_unwritten_cycles(monkeypatch):
+    # The line is free from its sync at 3800, inside the unwritten
+    # cycles: without the wait the fill plays from there. The cycles
+    # before the sync are left alone, as are those the fill leaves
+    # before the program's end.
+    from cudaq_pulse._idle import _LaneGapError
+
+    left = _failing(monkeypatch, [None, _LaneGapError()])
+    kernel = last_round_with_no_point_across_a_sync
+    program = _kept(
+        kernel, Q[1], Q[2], fill=one, threshold=60, align="start", leading=True, trailing=True
+    )
+    assert left == []
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows[-3:]] == [
+        (2618, 3800, 1, False),
+        (3800, 3900, 1, True),
+        (3900, 4900, 1, False),
+    ]
+
+
+@pulse.kernel
+def last_round_with_no_point_then_a_fill_and_a_readout(a, b, c):
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    rc = get_readout_line(c)
+    for _ in range(2):
+        sync(ra, dc)
+        readout(ra, square(200, 0.05))
+        drive(dc, square(100, 0.1))
+        drive(dc, square(40, 0.1))
+    drive(db, square(600, 0.1))
+    sync(rc, db)
+    readout(rc, square(40, 0.05))
+    wait(rc, 40)
+    sync(dc, rc)
+    drive(dc, square(40, 0.1))
+
+
+@pulse.kernel
+def last_round_with_no_point_shortly_after_a_sync(b, c):
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    for _ in range(2):
+        sync(dc, db)
+        for _ in range(2):
+            drive(dc, square(18, 0.1))
+            drive(db, square(200, 0.1))
+            sync(db, dc)
+            drive(db, square(30, 0.1))
+    drive(db, square(100, 0.1))
+
+
+@pytest.mark.parametrize(
+    ("kernel", "args", "held", "earlier"),
+    [
+        # The fill ends at the qudit's readout, 80 cycles before the
+        # line's next sync: the cycles it leaves are not all idle.
+        (
+            last_round_with_no_point_then_a_fill_and_a_readout,
+            (Q[0], Q[1], Q[2]),
+            [(340, 400, False), (400, 600, True)],
+            [(340, 540, True)],
+        ),
+        # The line is free 30 cycles before the fill's window: what the
+        # fill leaves is shorter than the threshold.
+        (
+            last_round_with_no_point_shortly_after_a_sync,
+            (Q[1], Q[2]),
+            [(678, 890, False), (920, 1020, True)],
+            [(678, 890, False), (890, 990, True)],
+        ),
+    ],
+)
+def test_the_cycles_a_fill_that_plays_earlier_leaves_are_a_window_only_when_idle_and_long(
+    kernel, args, held, earlier, monkeypatch
+):
+    settings = {"fill": one, "threshold": 60, "align": "start", "leading": True, "trailing": True}
+    program = _kept(kernel, *args, **settings)
+    last = [(w.start, w.end, w.filled) for w in program.idle_windows if w.qudit == 2]
+    assert last[-len(held) :] == held
+    before = len(last) - len(held)
+    from cudaq_pulse._idle import _LaneGapError
+
+    left = _failing(monkeypatch, [None, _LaneGapError()])
+    program = _kept(kernel, *args, **settings)
+    assert left == []
+    last = [(w.start, w.end, w.filled) for w in program.idle_windows if w.qudit == 2]
+    assert last[-len(earlier) :] == earlier
+    assert len(last) == before + len(earlier)
+
+
+@pytest.mark.parametrize(
+    ("tail", "held", "calls"),
+    [
+        # The window after the unwritten cycles is filled: its wait is
+        # written once, for the second compilation.
+        (460, True, 1),
+        # What follows the unwritten cycles is too short to fill: there
+        # is no wait to write, and nothing asks for one.
+        (430, False, 0),
+    ],
+)
+def test_the_holding_waits_are_asked_for_once_and_only_by_a_plan_that_has_one(
+    tail, held, calls, monkeypatch
+):
+    from cudaq_pulse._idle_windows import Plan
+
+    asked = []
+    hold = Plan.hold
+
+    def counted(self):
+        asked.append(hold(self))
+        return asked[-1]
+
+    monkeypatch.setattr(Plan, "hold", counted)
+    program = _filled(
+        last_round_with_no_point_then,
+        Q[0],
+        Q[1],
+        Q[2],
+        tail,
+        fill=one,
+        threshold=60,
+        align="end",
+        leading=True,
+        trailing=True,
+    )
+    assert asked == [True] * calls
+    assert any(w.filled for w in program.idle_windows if w.qudit == 2) is held
+
+
+@pulse.kernel
+def pulses_under_500(qudit, window):
+    line = get_drive_line(qudit)
+    for _ in range((1000 - window) // 500):
+        drive(line, gaussian(40, 0.2, 10))
+
+
+def test_a_window_left_alone_before_the_lines_next_sync_needs_no_holding_wait(monkeypatch):
+    # The fill plays no pulse in the window before the line's sync at
+    # 1000 and one in the window after it, which the sync holds: there
+    # is no wait to write, and the program is compiled as planned.
+    from cudaq_pulse._idle_windows import Plan
+
+    asked = []
+    hold = Plan.hold
+
+    def counted(self):
+        asked.append(hold(self))
+        return asked[-1]
+
+    monkeypatch.setattr(Plan, "hold", counted)
+    kernel = last_round_with_no_point_then_a_sync
+    settings = {"fill": pulses_under_500, "threshold": 60, "align": "start"}
+    program = _kept(kernel, Q[0], Q[1], Q[2], leading=True, trailing=True, **settings)
+    assert not any(asked)
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.filled) for w in windows[2:]] == [
+        (400, 1000, False),
+        (1000, 1400, True),
+    ]
+    line = next(e.line for e in program.schedule if e.qudit == 2 and e.kind == "drive")
+    assert ("wait", line, 340, 400) not in _events(program)
+
+
+@pulse.kernel
+def last_round_with_no_point_then_a_readout_between_two_fills(a, b, c):
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    rc = get_readout_line(c)
+    for _ in range(2):
+        sync(ra, dc)
+        readout(ra, square(200, 0.05))
+        drive(dc, square(100, 0.1))
+        drive(dc, square(40, 0.1))
+    drive(db, square(500, 0.1))
+    sync(rc, db)
+    readout(rc, square(40, 0.05))
+    wait(rc, 160)
+    sync(dc, rc)
+    drive(dc, square(40, 0.1))
+
+
+def test_the_cycles_left_are_those_after_the_last_window_that_plays_earlier(monkeypatch):
+    # Two windows are filled before the line's next sync, at 700, one on
+    # each side of the qudit's readout. Without the wait both play 60
+    # cycles earlier; the cycles nothing is written in are those after
+    # the second, up to the sync.
+    from cudaq_pulse._idle import _LaneGapError
+
+    kernel = last_round_with_no_point_then_a_readout_between_two_fills
+    settings = {"fill": one, "threshold": 60, "align": "end", "leading": True, "trailing": True}
+    program = _kept(kernel, Q[0], Q[1], Q[2], **settings)
+    windows = [(w.start, w.end, w.filled) for w in program.idle_windows if w.qudit == 2]
+    assert windows == [(140, 200, False), (340, 400, False), (400, 500, True), (540, 700, True)]
+    left = _failing(monkeypatch, [None, _LaneGapError()])
+    program = _kept(kernel, Q[0], Q[1], Q[2], **settings)
+    assert left == []
+    windows = [(w.start, w.end, w.filled) for w in program.idle_windows if w.qudit == 2]
+    assert windows == [(140, 200, False), (340, 440, True), (480, 640, True), (640, 700, False)]
+    host = _events(pulse.compile(kernel, schedule="asap").lower(Q[0], Q[1], Q[2]))
+    line = next(e.line for e in program.schedule if e.qudit == 2)
+    pulses = [e for e in _events(program) if e not in host and e[:2] == ("drive", line)]
+    assert [(start, end) for _, _, start, end in pulses] == [(400, 440), (600, 640)]
+
+
+@pytest.mark.parametrize(
+    ("more", "early", "rows"),
+    [
+        # The line is free from the gap's start: the window plays from
+        # there, and the qudit idles from its end to the gap's end.
+        ([], 200, [(0, 158, True), (158, 358, False)]),
+        # The qudit is read out again in the round's cycles: only the
+        # cycles after that readout are a window.
+        ([(160, 200, "readout")], 200, [(0, 158, True), (200, 358, False)]),
+        # The line is free from a sync 40 cycles before the window: what
+        # the window leaves is shorter than the threshold.
+        (
+            [(160, 160, "sync")],
+            40,
+            [(0, 60, False), (100, 160, False), (160, 318, True)],
+        ),
+    ],
+)
+def test_the_cycles_a_window_that_plays_earlier_leaves_are_listed_where_the_qudit_idles(
+    more, early, rows
+):
+    # The gap after a loop's unwritten last round, whose 200 cycles hold
+    # the round's readout; the window filled in the rest of it, listed
+    # for a program compiled without its holding wait, and for the one
+    # with it.
+    from cudaq_pulse._idle_windows import Gap, IdleWindow, listed
+
+    inner = [(None, 60, 100, "readout"), *[(None, a, b, what) for a, b, what in more]]
+    gap = Gap(2, None, None, 0, 358, inner, False, False, False)
+    planned = IdleWindow(2, 200, 358, 1, None, True, "filled by one()")
+    noted = (0, gap, 200, True, False, 50, [], early, [0], None)
+    slid = listed([planned], [noted], True)
+    assert [(w.start, w.end, w.filled) for w in slid] == rows
+    assert all(w.result == _NO_STATEMENT for w in slid if not w.filled)
+    held = listed([planned], [noted])
+    assert [(w.start, w.end) for w in held if w.filled] == [(200, 358)]
+    assert all(w.end <= 200 for w in held if not w.filled)
+
+
+@pulse.kernel
+def last_round_with_no_point_then(a, b, c, tail: int):
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    for _ in range(2):
+        sync(ra, dc)
+        readout(ra, square(200, 0.05))
+        drive(dc, square(100, 0.1))
+        drive(dc, square(40, 0.1))
+    drive(db, square(tail, 0.1))
+
+
+@pytest.mark.parametrize(
+    ("tail", "trailing", "rows"),
+    [
+        # Nothing follows the last round's cycles: one more round of the
+        # window between the rounds.
+        (400, True, []),
+        # One cycle follows them: a window of its own, one cycle longer
+        # than the one between the rounds.
+        (401, True, [(340, 401, _NO_STATEMENT)]),
+        # What follows is shorter than the threshold: one window.
+        (430, True, [(340, 430, _NO_STATEMENT)]),
+        # What follows is left alone for where it lies: one window, which
+        # says that.
+        (460, False, [(340, 460, _TRAILING)]),
+    ],
+)
+def test_the_stretch_after_an_unwritten_last_round_is_one_window_or_one_more_round(
+    tail, trailing, rows
+):
+    kernel = last_round_with_no_point_then
+    args = (Q[0], Q[1], Q[2], tail)
+    program = _filled(
+        kernel, *args, fill=one, threshold=60, align="end", leading=True, trailing=trailing
+    )
+    plain = pulse.compile(kernel, schedule="asap").lower(*args)
+    assert [e for e in _events(program) if e[0] != "wait"] == _events(plain)
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    rounds = 1 if rows else 2
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows[:1]] == [
+        (140, 200, rounds, False)
+    ]
+    assert [(w.start, w.end, w.result) for w in windows[1:]] == rows
+    assert all(w.result.startswith("left alone: ") for w in windows)
+
+
+@pulse.kernel
+def last_round_with_no_point_then_a_sync(a, b, c):
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    for _ in range(2):
+        sync(ra, dc)
+        readout(ra, square(200, 0.05))
+        drive(dc, square(100, 0.1))
+        drive(dc, square(40, 0.1))
+    drive(db, square(1000, 0.1))
+    sync(dc, db)
+    drive(db, square(400, 0.1))
+    sync(dc, db)
+    drive(dc, square(40, 0.1))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+def test_a_window_after_a_sync_that_follows_an_unwritten_last_round_stays(schedule):
+    # The windows after the unwritten cycles are filled where they were
+    # planned, before the line's next sync and after it.
+    kernel = last_round_with_no_point_then_a_sync
+    program = _kept(
+        kernel,
+        Q[0],
+        Q[1],
+        Q[2],
+        fill=one,
+        schedule=schedule,
+        threshold=60,
+        align="start",
+        leading=True,
+        trailing=True,
+    )
+    host = _events(pulse.compile(kernel, schedule=schedule).lower(Q[0], Q[1], Q[2]))
+    pulses = [e for e in _events(program) if e not in host and e[0] == "drive"]
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (140, 200, 1, False),
+        (340, 400, 1, False),
+        (400, 1000, 1, True),
+        (1000, 1400, 1, True),
+    ]
+    assert [(start, end) for _, _, start, end in pulses] == [(400, 440), (1000, 1040)]
+
+
+def test_a_fill_that_plays_no_pulse_after_an_unwritten_last_round_is_left_alone():
+    # The same windows with a fill that only waits: each is left alone,
+    # where it was planned, and says that the fill plays no pulse in it.
+    kernel = last_round_with_no_point_then_a_sync
+    program = _kept(
+        kernel, Q[0], Q[1], Q[2], fill=only_waits, threshold=60, leading=True, trailing=True
+    )
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (140, 200, 1, False),
+        (340, 400, 1, False),
+        (400, 1000, 1, False),
+        (1000, 1400, 1, False),
+    ]
+    assert [w.result for w in windows[2:]] == [
+        "left alone: only_waits() plays no pulse in a window of 600 cycles",
+        "left alone: only_waits() plays no pulse in a window of 400 cycles",
+    ]
+    # No wait holds waits in place: what is written there is what it was.
+    line = next(e.line for e in program.schedule if e.qudit == 2 and e.kind == "drive")
+    plain = _events(pulse.compile(kernel, schedule="asap").lower(Q[0], Q[1], Q[2]))
+    assert [e for e in _events(program) if e not in plain] == [
+        ("wait", line, 340, 940),
+        ("wait", line, 1000, 1400),
+    ]
+
+
+@pulse.kernel
+def last_round_with_no_point_then_a_readout(a, b, c):
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    rc = get_readout_line(c)
+    for _ in range(2):
+        sync(ra, dc)
+        readout(ra, square(200, 0.05))
+        drive(dc, square(100, 0.1))
+        drive(dc, square(40, 0.1))
+    sync(ra, rc)
+    wait(rc, 30)
+    readout(rc, square(40, 0.05))
+    wait(rc, 330)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+@pytest.mark.parametrize("align", ["start", "end"])
+def test_a_fill_after_an_unwritten_last_round_stays_clear_of_the_qudits_readout(schedule, align):
+    # The qudit is read out at 430, 30 cycles after the unwritten cycles
+    # end at 400: they are one window with the 30 that follow, too short
+    # to be one. The window after the readout is filled where it is, held
+    # there by one wait from 340, where the line is free. (Without it the
+    # fill started 60 cycles earlier, across the readout.)
+    kernel = last_round_with_no_point_then_a_readout
+    program = _kept(
+        kernel,
+        Q[0],
+        Q[1],
+        Q[2],
+        fill=one,
+        schedule=schedule,
+        threshold=60,
+        align=align,
+        leading=True,
+        trailing=True,
+    )
+    host = _events(pulse.compile(kernel, schedule=schedule).lower(Q[0], Q[1], Q[2]))
+    written = [e for e in _events(program) if e not in host]
+    line = written[0][1]
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (140, 200, 1, False),
+        (340, 430, 1, False),
+        (470, 800, 1, True),
+    ]
+    at = 470 if align == "start" else 760
+    assert [e for e in written if e[0] == "drive"] == [("drive", line, at, at + 40)]
+    assert ("wait", line, 340, 470) in written
+
+
+@pulse.kernel
+def last_round_with_no_point_then_its_sync(a, b, c):
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    for _ in range(2):
+        sync(ra, dc)
+        readout(ra, square(200, 0.05))
+        drive(dc, square(100, 0.1))
+        drive(dc, square(40, 0.1))
+    sync(dc, ra)
+    drive(db, square(1000, 0.1))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+def test_a_sync_where_the_unwritten_last_round_ends_holds_the_window_that_follows(schedule):
+    # The line's sync meets where the last round's cycles end: what is
+    # written after it starts there, as planned, with no wait before it.
+    kernel = last_round_with_no_point_then_its_sync
+    program = _kept(
+        kernel,
+        Q[0],
+        Q[1],
+        Q[2],
+        fill=one,
+        schedule=schedule,
+        threshold=60,
+        align="start",
+        leading=True,
+        trailing=True,
+    )
+    host = _events(pulse.compile(kernel, schedule=schedule).lower(Q[0], Q[1], Q[2]))
+    pulses = [e for e in _events(program) if e not in host and e[0] == "drive"]
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (140, 200, 1, False),
+        (340, 400, 1, False),
+        (400, 1000, 1, True),
+    ]
+    assert [(start, end) for _, _, start, end in pulses] == [(400, 440)]
+    assert not [e for e in _events(program) if e[0] == "wait" and e[3] <= 400]
+
+
+@pulse.kernel
+def last_round_with_no_point_across_a_sync(b, c):
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    for _ in range(2):
+        sync(dc, db)
+        for _ in range(2):
+            drive(dc, square(18, 0.1))
+            drive(db, square(200, 0.1))
+            sync(db, dc)
+            drive(db, square(1000, 0.1))
+    drive(db, square(100, 0.1))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+def test_a_sync_inside_the_unwritten_last_round_is_where_the_wait_before_the_rest_starts(schedule):
+    # The window between the inner rounds runs across the body's sync of
+    # the line and has no statement to be written at. After the last
+    # round that sync meets at 3800, inside the cycles left unwritten:
+    # the line is free from there, not from where the stretch starts, so
+    # the wait that holds the rest in place is 1000 cycles long, and the
+    # unwritten cycles are two windows, before the sync and after it.
+    kernel = last_round_with_no_point_across_a_sync
+    program = _kept(
+        kernel,
+        Q[1],
+        Q[2],
+        fill=one,
+        schedule=schedule,
+        threshold=60,
+        align="start",
+        leading=True,
+        trailing=True,
+    )
+    host = _events(pulse.compile(kernel, schedule=schedule).lower(Q[1], Q[2]))
+    pulses = [e for e in _events(program) if e not in host and e[0] == "drive"]
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (18, 200, 2, False),
+        (218, 1400, 1, False),
+        (1400, 2400, 1, False),
+        (2618, 3800, 1, False),
+        (3800, 4800, 1, False),
+        (4800, 4900, 1, True),
+    ]
+    assert [(start, end) for _, _, start, end in pulses] == [(4800, 4840)]
+    assert ("wait", pulses[0][1], 3800, 4800) in _events(program)
+    # With a higher threshold only the part of the unwritten cycles that
+    # is as long is a window: not the 1100 cycles from the sync on.
+    program = _filled(kernel, Q[1], Q[2], fill=one, schedule=schedule, threshold=1150)
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (218, 1400, 1, False),
+        (2618, 3800, 1, False),
+    ]
+
+
+@pulse.kernel
+def last_round_with_no_point_placed_late(a, b, c):
+    da = get_drive_line(a)
+    dc = get_drive_line(c)
+    rc = get_readout_line(c)
+    for _ in range(2):
+        sync(rc, da, dc)
+        drive(dc, square(260, 0.1))
+        for _ in range(2):
+            sync(da, rc, dc)
+            sync(da, rc)
+            for _ in range(2):
+                sync(da, rc)
+                sync(dc, da, rc)
+                drive(da, square(1000, 0.1))
+    wait(da, 260)
+    drive(da, square(260, 0.1))
+
+
+def test_a_window_after_an_unwritten_last_round_stays_under_a_late_policy():
+    # Under alap what is written is placed as late as it can be: the
+    # cycles left unwritten after the loop's last round stay before it
+    # with no wait written, and the window that follows is filled where
+    # it was planned.
+    from cudaq_pulse._idle_windows import _NO_POINT
+
+    kernel = last_round_with_no_point_placed_late
+    program = _kept(
+        kernel,
+        Q[0],
+        Q[1],
+        Q[2],
+        fill=one,
+        schedule="alap",
+        threshold=60,
+        align="start",
+        leading=True,
+        trailing=True,
+    )
+    host = _events(pulse.compile(kernel, schedule="alap").lower(Q[0], Q[1], Q[2]))
+    line = next(e.line for e in program.schedule if e.qudit == 2 and e.kind == "drive")
+    pulses = [e for e in _events(program) if e not in host and e[:2] == ("drive", line)]
+    windows = [w for w in program.idle_windows if w.qudit == 2]
+    assert [(w.start, w.end, w.rounds, w.result) for w in windows] == [
+        (260, 1260, 1, _NO_POINT),
+        (1260, 2260, 1, _NO_POINT),
+        (2260, 3260, 1, _NO_POINT),
+        (3260, 4260, 1, _NO_POINT),
+        (4520, 5520, 1, _NO_POINT),
+        (5520, 6520, 1, _NO_POINT),
+        (6520, 7520, 1, _NO_POINT),
+        (7520, 8520, 1, _NO_POINT),
+        (8520, 9040, 1, "filled by one()"),
+    ]
+    assert [(start, end) for _, _, start, end in pulses] == [(8520, 8560)]
+    written = [e for e in _events(program) if e not in host and e[:2] == ("wait", line)]
+    assert written == [("wait", line, 8560, 9040)]
+
+
+@pulse.kernel
+def inner_rounds_then_a_sync(a, b, c):
+    da = get_drive_line(a)
+    rb = get_readout_line(b)
+    rc = get_readout_line(c)
+    for _ in range(2):
+        sync(da, rc)
+        for _ in range(2):
+            sync(da, rb)
+            drive(da, square(18, 0.1))
+            readout(rb, square(40, 0.05))
+            wait(rb, 100)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+def test_a_fill_with_no_room_after_the_inner_loop_in_an_outer_round_is_left_alone(schedule):
+    # After the inner loop's last round the outer loop's sync of the line
+    # comes at once in its first round: what is written between the inner
+    # rounds would run there too, so the window is left alone.
+    kernel = inner_rounds_then_a_sync
+    program = _filled(kernel, Q[2], Q[0], Q[1], schedule=schedule)
+    plain = pulse.compile(kernel, schedule=schedule).lower(Q[2], Q[0], Q[1])
+    assert _events(program) == _events(plain)
+    assert [(w.start, w.end, w.rounds, w.result) for w in program.idle_windows] == [
+        (158, 280, 1, "left alone: its rounds differ"),
+        (18, 140, 2, "left alone: there is less room for it after the loop's last round"),
+        (
+            438,
+            560,
+            1,
+            "left alone: after the qudit's last operation (trailing=True fills it)",
+        ),
+    ]
+
+
+@pulse.kernel
+def first_round_apart(b, c):
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    rc = get_readout_line(c)
+    drive(db, square(200, 0.1))
+    for _ in range(3):
+        sync(dc, rc)
+        drive(dc, square(40, 0.2))
+        drive(dc, square(1000, 0.1))
+        drive(db, square(40, 0.1))
+
+
+def test_a_fill_that_moves_a_round_the_schedule_listed_apart_is_left_alone():
+    # Under alap_rcp the loop's first round is scheduled apart from the
+    # others; with both windows before it filled, it is one of them, a
+    # round earlier: an operation moved, which under this policy leaves
+    # the window alone. (It was taken for a kernel traced differently.)
+    from cudaq_pulse._idle_windows import LANES
+
+    kernel = first_round_apart
+    program = _filled(
+        kernel, Q[1], Q[2], fill=echo, schedule="alap_rcp", threshold=300, leading=True
+    )
+    plain = pulse.compile(kernel, schedule="alap_rcp").lower(Q[1], Q[2])
+    host = _events(plain)
+    assert [event for event in _events(program) if event in host] == host
+    assert program.duration == plain.duration
+    assert [(w.start, w.end, w.filled, w.result) for w in program.idle_windows] == [
+        (0, 880, True, "filled by echo()"),
+        (1080, 2080, False, LANES),
+        (2120, 3040, False, "left alone: its rounds differ"),
+    ]
+
+
+@pulse.kernel
+def rounds_the_fill_evens_out(a, b, c):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    rb = get_readout_line(b)
+    rc = get_readout_line(c)
+    for _ in range(4):
+        sync(ra, da, db, rc, rb)
+        for _ in range(2):
+            sync(rb, db, dc, ra)
+        wait(rb, 1000)
+        for _ in range(3):
+            for _ in range(4):
+                wait(dc, 1000)
+
+
+def test_a_filled_program_scheduled_in_loops_of_another_shape_is_kept():
+    # The schedule gives the filled program other loops than the plain one
+    # (a round listed apart from its loop), and every operation of the
+    # kernel is where it was: the program is the kernel's, filled.
+    kernel = rounds_the_fill_evens_out
+    program = _kept(kernel, Q[2], Q[0], Q[1], fill=one, leading=True, trailing=True, align="start")
+    host = _events(pulse.compile(kernel, schedule="asap").lower(Q[2], Q[0], Q[1]))
+    pulses = [e for e in _events(program) if e not in host and e[0] == "drive"]
+    filled = [w for w in program.idle_windows if w.filled]
+    assert len(pulses) == sum(w.rounds for w in filled) == 10
+    lines = {e.qudit: e.line for e in program.schedule if e.kind == "drive"}
+    for window in filled:
+        assert ("drive", lines[window.qudit], window.start, window.start + 40) in pulses
+
+
+@pulse.kernel
+def synced_waits(a, b, c):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    rb = get_readout_line(b)
+    rc = get_readout_line(c)
+    sync(dc, db, ra)
+    sync(dc, ra, da, rb, db, rc)
+    for _ in range(4):
+        sync(da, dc)
+        sync(ra, dc)
+        wait(ra, 1000)
+
+
+def test_an_operation_moved_into_other_loops_is_reported_as_moved():
+    # Under alap these fills move the kernel's waits, and the schedule
+    # lists the rounds in other loops: the error names the operation and
+    # where it starts now, as for any operation a fill moves.
+    with pytest.raises(pulse.CompilationError, match="with the idle windows of") as error:
+        _filled(
+            synced_waits,
+            Q[2],
+            Q[0],
+            Q[1],
+            schedule="alap",
+            leading=True,
+            trailing=True,
+            align="start",
+        )
+    assert error.value.code == "timing"
+    assert re.search(
+        r"wait\(\) at line \d+ of synced_waits\(\) starts at cycle \d+ instead of \d+",
+        str(error.value),
+    )
+
+
+def _event(site, start, path=(), shifts=(), kind="drive", length=40):
+    from cudaq_pulse._idle_windows import _Event
+
+    return _Event(site, kind, 0, 0, start, start + length, shifts, path, ())
+
+
+def test_the_same_executions_in_loops_of_another_shape_are_the_same_program():
+    # A loop of three rounds, and its first round listed apart with a loop
+    # of the other two: every execution is where it was.
+    from cudaq_pulse._errors import InternalError
+    from cudaq_pulse._idle_windows import Site, _in_other_loops
+
+    log = [Site("pulse.drive", 0, (), None, 40, set(), 0)]
+    rolled = [
+        _event(0, 100, ((1, 0, 3),), (500,)),
+        _event(0, 600, ((1, 1, 3),), (500,)),
+        ("advance", 1, 0, 1),
+    ]
+    apart = [
+        _event(0, 100),
+        _event(0, 600, ((1, 0, 2),), (500,)),
+        _event(0, 1100, ((1, 1, 2),), (500,)),
+    ]
+    _in_other_loops(rolled, apart, log, "k")
+    _in_other_loops(apart, rolled, log, "k")
+    # A round that moved is named with where it starts now.
+    moved = [_event(0, 100), _event(0, 640, ((1, 0, 2),), (500,)), apart[2]]
+    with pytest.raises(pulse.CompilationError, match="starts at cycle 640 instead of 600") as error:
+        _in_other_loops(rolled, moved, log, "k")
+    assert error.value.code == "timing"
+    # Another number of rounds is another kernel.
+    with pytest.raises(InternalError, match="traced differently the second time"):
+        _in_other_loops(rolled, apart[:2], log, "k")
+
+
+def test_executions_too_many_to_list_in_other_loops_are_not_taken_for_the_same(monkeypatch):
+    from cudaq_pulse import _idle_windows
+
+    log = [_idle_windows.Site("pulse.drive", 0, (), None, 40, set(), 0)]
+    rolled = [_event(0, 100, ((1, 0, 3),), (500,)), _event(0, 600, ((1, 1, 3),), (500,))]
+    apart = [
+        _event(0, 100),
+        _event(0, 600, ((1, 0, 2),), (500,)),
+        _event(0, 1100, ((1, 1, 2),), (500,)),
+    ]
+    monkeypatch.setattr(_idle_windows, "_LISTED", 2)
+    # Not known to be the same, not known to differ: an error of its own,
+    # with the error's text and the reason of a window left alone for it.
+    from cudaq_pulse._idle_windows import _UncomparedError
+
+    with pytest.raises(_UncomparedError) as error:
+        _idle_windows._in_other_loops(rolled, apart, log, "k")
+    message, reason = error.value.args
+    assert "whether an operation moved was not checked" in message
+    assert reason.startswith("left alone: ")
+    for text in (message, reason):
+        assert "run more than 2 times, the most that are compared one by one" in text
+
+
+_NOT_COMPARED = (
+    "left alone: with it filled the schedule lists the rounds of the kernel's loops in loops "
+    "of another shape, and whether an operation moved was not checked: the kernel's "
+    "operations run more than {} times, the most that are compared one by one"
+)
+
+
+@pytest.mark.parametrize(
+    ("schedule", "kernel", "args", "settings", "limit"),
+    [
+        (
+            "asap",
+            rounds_the_fill_evens_out,
+            (Q[2], Q[0], Q[1]),
+            {"fill": one, "leading": True, "trailing": True, "align": "start"},
+            8,
+        ),
+        (
+            "alap",
+            synced_waits,
+            (Q[2], Q[0], Q[1]),
+            {"leading": True, "trailing": True, "align": "start"},
+            2,
+        ),
+    ],
+)
+def test_executions_too_many_to_compare_are_an_error_that_says_so(
+    schedule, kernel, args, settings, limit, monkeypatch
+):
+    # Under asap and alap a filled program that may hold a moved operation
+    # is an error: with more executions than are compared, the error says
+    # that the comparison was not made.
+    from cudaq_pulse import _idle_windows
+
+    monkeypatch.setattr(_idle_windows, "_LISTED", limit)
+    with pytest.raises(pulse.CompilationError, match="was not checked") as error:
+        _filled(kernel, *args, schedule=schedule, **settings)
+    assert type(error.value) is pulse.CompilationError
+    assert error.value.code == "timing"
+    assert f"run more than {limit} times, the most that are compared one by one" in str(error.value)
+    assert "left alone" not in str(error.value)
+
+
+def test_executions_too_many_to_compare_leave_the_window_alone_under_rcp(monkeypatch):
+    # Under rcp the program compiles without the fill that was not
+    # compared, and its window says that, not that the fill would move an
+    # operation.
+    from cudaq_pulse import _idle_windows
+
+    monkeypatch.setattr(_idle_windows, "_LISTED", 8)
+    kernel = rounds_the_fill_evens_out
+    program = _kept(
+        kernel,
+        Q[2],
+        Q[0],
+        Q[1],
+        fill=one,
+        schedule="rcp",
+        leading=True,
+        trailing=True,
+        align="start",
+    )
+    results = {(w.qudit, w.start, w.end): w.result for w in program.idle_windows}
+    assert results[(2, 0, 1000)] == _NOT_COMPARED.format(8)
+    assert _idle_windows.LANES not in results.values()
+    assert sum(w.filled for w in program.idle_windows) == 3
+
+
+def test_executions_too_many_to_compare_leave_the_window_alone_under_alap_rcp(monkeypatch):
+    # The window whose fill moves a round of the loop
+    # (test_a_fill_that_moves_a_round_the_schedule_listed_apart_is_left_alone)
+    # with fewer executions compared than the program has: nothing says
+    # that an operation would move.
+    from cudaq_pulse import _idle_windows
+
+    monkeypatch.setattr(_idle_windows, "_LISTED", 8)
+    kernel = first_round_apart
+    program = _filled(
+        kernel, Q[1], Q[2], fill=echo, schedule="alap_rcp", threshold=300, leading=True
+    )
+    assert [(w.start, w.end, w.filled, w.result) for w in program.idle_windows] == [
+        (0, 880, True, "filled by echo()"),
+        (1080, 2080, False, _NOT_COMPARED.format(8)),
+        (2120, 3040, False, "left alone: its rounds differ"),
+    ]
+
+
+@pulse.kernel
+def three_windows(a, b):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    drive(db, square(400, 0.1))
+    sync(da, db)
+    drive(da, square(40, 0.1))
+    drive(db, square(400, 0.1))
+    sync(da, db)
+    drive(da, square(40, 0.1))
+    drive(db, square(400, 0.1))
+    sync(da, db)
+    drive(da, square(40, 0.1))
+
+
+def _failing(monkeypatch, outcomes):
+    """Make the compilations of the filled program end as *outcomes* say,
+    one each in order: an exception to raise, or None to compile it."""
+    from cudaq_pulse import _idle
+
+    real = _idle._filled
+    left = list(outcomes)
+
+    def filled(*args):
+        outcome = left.pop(0) if left else None
+        if outcome is not None:
+            raise outcome
+        return real(*args)
+
+    monkeypatch.setattr(_idle, "_filled", filled)
+    return left
+
+
+def test_a_window_not_compared_is_not_called_moved_when_the_kept_fills_move(monkeypatch):
+    # The fills together fail; tried one at a time, the first was not
+    # compared and the other two are kept; those two together move an
+    # operation, so nothing is filled. The two say so; the first still
+    # says that it was not compared.
+    from cudaq_pulse._idle import _LaneGapError
+    from cudaq_pulse._idle_windows import LANES, _UncomparedError
+
+    unknown = _UncomparedError("not compared", "left alone: not compared")
+    left = _failing(monkeypatch, [_LaneGapError(), unknown, None, None, _LaneGapError()])
+    program = _filled(three_windows, Q[0], Q[1], schedule="rcp", leading=True)
+    plain = pulse.compile(three_windows, schedule="rcp").lower(Q[0], Q[1])
+    assert left == []
+    assert _events(program) == _events(plain)
+    assert [(w.start, w.end, w.result) for w in program.idle_windows if w.qudit == 0] == [
+        (0, 400, "left alone: not compared"),
+        (440, 800, LANES),
+        (840, 1200, LANES),
+    ]
+
+
+def test_kept_fills_not_compared_together_are_left_alone_and_say_so(monkeypatch):
+    # Each fill alone is kept; together they were not compared: none is
+    # written, and each window says why.
+    from cudaq_pulse._idle import _LaneGapError
+    from cudaq_pulse._idle_windows import LANES, _UncomparedError
+
+    unknown = _UncomparedError("not compared", "left alone: not compared")
+    left = _failing(monkeypatch, [_LaneGapError(), _LaneGapError(), None, None, unknown])
+    program = _filled(three_windows, Q[0], Q[1], schedule="rcp", leading=True)
+    plain = pulse.compile(three_windows, schedule="rcp").lower(Q[0], Q[1])
+    assert left == []
+    assert _events(program) == _events(plain)
+    assert [(w.start, w.end, w.result) for w in program.idle_windows if w.qudit == 0] == [
+        (0, 400, LANES),
+        (440, 800, "left alone: not compared"),
+        (840, 1200, "left alone: not compared"),
+    ]
+
+
+def test_a_program_not_compared_with_every_fill_is_tried_window_by_window(monkeypatch):
+    # With every window filled the program was not compared: under rcp
+    # each fill is then tried with those kept before it, as when a fill
+    # moves an operation, and here each is kept.
+    from cudaq_pulse._idle_windows import _UncomparedError
+
+    unknown = _UncomparedError("not compared", "left alone: not compared")
+    left = _failing(monkeypatch, [unknown])
+    program = _kept(three_windows, Q[0], Q[1], schedule="rcp", leading=True)
+    assert left == []
+    assert [w.filled for w in program.idle_windows if w.qudit == 0] == [True, True, True]
+
+
+@pulse.kernel
+def ends(qudit, window):
+    line = get_drive_line(qudit)
+    drive(line, square(44, 0.31))
+    wait(line, window - 88)
+    drive(line, square(44, 0.31))
+
+
+@pulse.kernel
+def one_then_the_other(x, y):
+    drive(x, square(260, 0.1))
+    sync(x, y)
+    drive(y, square(200, 0.1))
+
+
+@pulse.kernel
+def rounds_of_a_window_that_moves_something(a, b, c):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    rb = get_readout_line(b)
+    rc = get_readout_line(c)
+    drive(db, square(1000, 0.1))
+    drive(dc, square(100, 0.1))
+    for _ in range(2):
+        for _ in range(3):
+            readout(rb, square(40, 0.05))
+            sync(dc, rc)
+            shift_phase(db.tone, 0.25)
+            drive(dc, square(18, 0.1))
+        sync(rb, rc, db, dc, da, ra)
+        drive(dc, square(100, 0.1))
+        readout(rc, square(200, 0.05))
+        drive(da, square(1000, 0.1))
+    drive(db, square(18, 0.1))
+    for _ in range(2):
+        drive(da, square(1000, 0.1))
+        for _ in range(2):
+            drive(dc, square(18, 0.1))
+        for _ in range(2):
+            for _ in range(2):
+                one_then_the_other(db, da)
+            drive(dc, square(18, 0.1))
+            sync(rc, dc, rb)
+            for _ in range(3):
+                set_phase(dc.tone, 0.5)
+                sync(rc, da, dc, rb, db)
+                sync(rb, db, ra, dc, rc, da)
+                one_then_the_other(db, dc)
+                drive(da, square(100, 0.1))
+            for _ in range(2):
+                sync(rb, rc)
+                sync(ra, da, rc, db, rb, dc)
+                sync(da, rc, db, rb, dc, ra)
+                sync(dc, rc, ra, da, rb, db)
+
+
+def _stretches(monkeypatch=None, outcomes=()):
+    """The windows of 200 cycles of qudit 1 in the kernel above, and how
+    many compilations of those in *outcomes* were not made."""
+    left = _failing(monkeypatch, outcomes) if outcomes else []
+    program = _kept(
+        rounds_of_a_window_that_moves_something,
+        Q[0],
+        Q[1],
+        Q[2],
+        fill=ends,
+        schedule="rcp",
+        align="end",
+        leading=True,
+        trailing=True,
+        qudits=(Q[1], Q[2]),
+    )
+    windows = [w for w in program.idle_windows if w.qudit == 1 and w.end - w.start == 200]
+    return program, windows, len(left)
+
+
+def test_the_stretch_after_the_rounds_of_a_window_that_moves_something_is_filled(monkeypatch):
+    # Qudit 1 idles for 200 cycles in every round of the innermost loop
+    # of three rounds, and as long after its last round, a stretch that
+    # runs on into the next round of the loop around. With every window
+    # filled the stretch is a round of the window between the rounds,
+    # whose fill moves another operation under rcp: that window is left
+    # alone, the stretch is then a window of its own, and it is tried as
+    # the others were and filled, in each of its four rounds.
+    from cudaq_pulse import _idle_windows
+    from cudaq_pulse._idle_windows import LANES
+
+    chosen = []
+    plan = _idle_windows.plan
+
+    def noting(*args, **more):
+        chosen.append(args[7] if len(args) > 7 else None)
+        return plan(*args, **more)
+
+    monkeypatch.setattr(_idle_windows, "plan", noting)
+    spare = RuntimeError("a sixth compilation")
+    program, windows, left = _stretches(monkeypatch, [None, None, None, None, None, spare])
+    assert left == 1
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (4260, 4460, 4, False),
+        (4720, 4920, 8, False),
+        (5640, 5840, 4, True),
+    ]
+    # The plan of every window, one for each of its three filled
+    # windows, and one for the stretch with the window kept before it,
+    # which is the plan of the kept windows: it is compiled once.
+    assert chosen == [None, {(1, 4460)}, {(1, 4920)}, {(2, 2000)}, {(2, 2000), (1, 5840)}]
+    assert [w.result for w in windows[:2]] == [LANES, LANES]
+    assert sum(w.rounds for w in program.idle_windows if w.filled) == 6
+
+
+def test_a_stretch_tried_after_the_others_is_left_alone_when_its_fill_moves_something(
+    monkeypatch,
+):
+    # The fifth compilation tries the stretch: when it fails, the
+    # stretch says that its fill would move an operation. What follows
+    # its last round, which it then does not cover, was not tried.
+    from cudaq_pulse._idle import _LaneGapError
+    from cudaq_pulse._idle_windows import LANES, UNTRIED
+
+    gap = _LaneGapError
+    _, windows, left = _stretches(monkeypatch, [gap(), gap(), gap(), None, gap()])
+    assert left == 0
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows] == [
+        (4260, 4460, 4, False),
+        (4720, 4920, 8, False),
+        (5640, 5840, 3, False),
+        (12680, 12880, 1, False),
+    ]
+    assert [w.result for w in windows] == [LANES, LANES, LANES, UNTRIED]
+
+
+def test_a_stretch_tried_after_the_others_says_so_when_the_kept_fills_move_something(
+    monkeypatch,
+):
+    # The stretch's fill is kept, as qudit 2's, and another stretch
+    # follows it (here one the first covers, so no plan fills it); the
+    # kept fills together then fail: nothing is filled, and every window
+    # that was tried says that its fill would move an operation.
+    from cudaq_pulse import _idle_windows
+    from cudaq_pulse._idle import _LaneGapError
+    from cudaq_pulse._idle_windows import LANES, UNTRIED
+
+    monkeypatch.setattr(_idle_windows, "stretches", lambda *_: [[(1, 5840)], [(1, 12880)]])
+    gap = _LaneGapError
+    outcomes = [gap(), gap(), gap(), None, None, gap()]
+    program, windows, left = _stretches(monkeypatch, outcomes)
+    assert left == 0
+    assert not any(w.filled for w in program.idle_windows)
+    assert [(w.start, w.end, w.rounds) for w in windows] == [
+        (4260, 4460, 4),
+        (4720, 4920, 8),
+        (5640, 5840, 3),
+        (12680, 12880, 1),
+    ]
+    assert [w.result for w in windows] == [LANES, LANES, LANES, UNTRIED]
+
+
+def test_a_stretch_tried_after_the_others_says_so_when_it_was_not_compared(monkeypatch):
+    from cudaq_pulse._idle import _LaneGapError
+    from cudaq_pulse._idle_windows import _UncomparedError
+
+    gap = _LaneGapError
+    unknown = _UncomparedError("not compared", "left alone: not compared")
+    _, windows, left = _stretches(monkeypatch, [gap(), gap(), gap(), None, unknown])
+    assert left == 0
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows][2:] == [
+        (5640, 5840, 3, False),
+        (12680, 12880, 1, False),
+    ]
+    assert windows[2].result == "left alone: not compared"
+
+
+def test_only_the_stretches_across_the_end_of_an_outer_round_are_tried_after_the_others():
+    # What a plan notes of the stretches it writes as rounds of a window
+    # in a loop inside other loops gives the ones to try: those that run
+    # across the end of an outer round, by the ends of their idle parts,
+    # unless a part of the window is kept (the window covers them then).
+    # The stretch after every loop is not one: a window filled between
+    # the rounds covers it in any plan.
+    from cudaq_pulse._idle_windows import Gap, stretches
+
+    readout = [(None, 4800, 4820, "readout")]
+    window = Gap(1, _event(7, 4680), _event(7, 4920), 4720, 4920, readout, False, False, False)
+    across = Gap(1, _event(7, 5600), _event(3, 5840), 5640, 5840, [], False, False, False)
+    after = Gap(1, _event(7, 12640), None, 12680, 12880, [], False, False, False)
+    noted = ([window, across, after], {1: 200, 2: 200}, window, None)
+    assert stretches(None, []) == []
+    assert stretches(noted, []) == [[(1, 5840)]]
+    assert stretches(noted, [(2, 4920), (1, 5840)]) == [[(1, 5840)]]
+    assert stretches(noted, [(1, 4800)]) == []
+    assert stretches(noted, [(1, 4920)]) == []
+    # A plan notes each window's stretches before those noted earlier.
+    readout = [(None, 30200, 30240, "readout")]
+    other = Gap(2, _event(12, 20000), _event(12, 20400), 20040, 20400, [], False, False, False)
+    later = Gap(2, _event(12, 30000), _event(11, 30400), 30040, 30400, readout, False, False, False)
+    both = ([other, later], {1: 360}, other, noted)
+    assert stretches(both, []) == [[(1, 5840)], [(2, 30200), (2, 30400)]]
+    assert stretches(both, [(1, 4920)]) == [[(2, 30200), (2, 30400)]]
+    assert stretches(both, [(2, 20400)]) == [[(1, 5840)]]
+
+
+@pulse.kernel
+def two_lines_in_inner_rounds(a, b, c):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    for _ in range(3):
+        sync(da, db, dc)
+        for _ in range(3):
+            drive(dc, square(40, 0.1))
+            drive(da, square(40, 0.1))
+            drive(db, square(1000, 0.1))
+            sync(da, db, dc)
+
+
+def test_a_stretch_that_a_plan_does_not_fill_is_not_compiled_and_says_why(monkeypatch):
+    # The windows of a and c between the inner rounds cover the stretch
+    # after the inner loop's last round. Their fills fail, each alone
+    # too. On its own the stretch has no statement to be written at: no
+    # program is compiled for it (the fourth outcome is not used), and
+    # it says so, on both lines, with the stretch after the last round
+    # of all as one more round.
+    from cudaq_pulse import _idle_windows
+    from cudaq_pulse._idle import _LaneGapError
+    from cudaq_pulse._idle_windows import LANES
+
+    gap = _LaneGapError
+    program = _kept(two_lines_in_inner_rounds, Q[0], Q[1], Q[2], fill=one, schedule="rcp")
+    windows = [(w.qudit, w.start, w.end, w.rounds, w.filled) for w in program.idle_windows]
+    assert windows == [(0, 40, 1000, 9, True), (2, 40, 1000, 9, True)]
+    left = _failing(monkeypatch, [gap(), gap(), gap(), RuntimeError("not compiled")])
+    plans = []
+    plan = _idle_windows.plan
+    monkeypatch.setattr(_idle_windows, "plan", lambda *a, **k: plans.append(1) or plan(*a, **k))
+    program = _kept(two_lines_in_inner_rounds, Q[0], Q[1], Q[2], fill=one, schedule="rcp")
+    assert len(left) == 1
+    # One plan for every window, one for each of the two windows, one
+    # for each stretch; the last is the program's.
+    assert len(plans) == 5
+    assert [(w.qudit, w.start, w.end, w.rounds, w.result) for w in program.idle_windows] == [
+        (0, 40, 1000, 6, LANES),
+        (0, 2040, 3000, 3, _NO_STATEMENT),
+        (2, 40, 1000, 6, LANES),
+        (2, 2040, 3000, 3, _NO_STATEMENT),
+    ]
+
+
+@pulse.kernel
+def inner_rounds_then_a_longer_gap(a, b, c):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    for _ in range(3):
+        sync(da, db, dc)
+        for _ in range(3):
+            drive(dc, square(40, 0.1))
+            drive(db, square(1000, 0.1))
+            sync(da, db, dc)
+    drive(db, square(1000, 0.1))
+    sync(db, dc)
+    drive(dc, square(40, 0.1))
+
+
+def test_the_plan_of_a_stretch_with_no_statement_and_a_longer_gap_after_it_is_not_kept(
+    monkeypatch,
+):
+    # c idles longer after the last round of all than between the
+    # rounds. The window between the inner rounds is left alone; the
+    # stretch after the inner loop's last round has no statement to be
+    # written at, and its plan lays out what is left of the longer gap
+    # whatever the windows chosen: that plan is not the program's. The
+    # windows are those of the plan of the kept windows, and the stretch
+    # says why it is left alone.
+    from cudaq_pulse._idle import _LaneGapError
+    from cudaq_pulse._idle_windows import LANES, UNTRIED
+
+    kernel = inner_rounds_then_a_longer_gap
+    settings = {"fill": one, "schedule": "rcp", "qudits": (Q[2],)}
+    program = _kept(kernel, Q[0], Q[1], Q[2], **settings)
+    assert [(w.start, w.end, w.rounds, w.filled) for w in program.idle_windows] == [
+        (40, 1000, 9, True),
+        (9000, 10000, 1, True),
+    ]
+    gap = _LaneGapError
+    left = _failing(monkeypatch, [gap(), gap(), None, RuntimeError("not compiled")])
+    program = _kept(kernel, Q[0], Q[1], Q[2], **settings)
+    assert len(left) == 1
+    assert [(w.start, w.end, w.rounds, w.result) for w in program.idle_windows] == [
+        (40, 1000, 6, LANES),
+        (2040, 3000, 2, _NO_STATEMENT),
+        (8040, 9000, 1, UNTRIED),
+        (9000, 10000, 1, _NO_STATEMENT),
+    ]
+
+
+def test_a_stretch_no_plan_fills_keeps_its_reason_when_the_kept_fills_fail(monkeypatch):
+    # a's window between the inner rounds is left alone and c's is kept.
+    # a's stretch after the inner loop's last round has no statement to
+    # be written at. The program with c's fill then fails: nothing is
+    # filled, and a's stretch still says why it was left alone.
+    from cudaq_pulse._idle import _LaneGapError
+    from cudaq_pulse._idle_windows import LANES
+
+    gap = _LaneGapError
+    left = _failing(monkeypatch, [gap(), gap(), None, gap()])
+    program = _kept(two_lines_in_inner_rounds, Q[0], Q[1], Q[2], fill=one, schedule="rcp")
+    assert left == []
+    rows = [(w.start, w.end, w.rounds, w.result) for w in program.idle_windows if w.qudit == 0]
+    assert rows == [
+        (40, 1000, 6, LANES),
+        (2040, 3000, 2, _NO_STATEMENT),
+        (8040, 9000, 1, _TRAILING),
+    ]
+    assert not any(w.filled for w in program.idle_windows)
+
+
+def test_a_stretch_no_plan_fills_stays_a_window_of_the_plans_that_follow(monkeypatch):
+    # Two stretches: no plan fills the first (here one that names no
+    # window), the fill of the second moves an operation. The second is
+    # planned with the first, and so are the kept windows after it.
+    from cudaq_pulse import _idle_windows
+    from cudaq_pulse._idle import _LaneGapError
+
+    chosen = []
+    plan = _idle_windows.plan
+
+    def noting(*args, **more):
+        chosen.append(args[7] if len(args) > 7 else None)
+        return plan(*args, **more)
+
+    monkeypatch.setattr(_idle_windows, "plan", noting)
+    monkeypatch.setattr(_idle_windows, "stretches", lambda *_: [[(1, 99999)], [(1, 5840)]])
+    gap = _LaneGapError
+    _, windows, left = _stretches(monkeypatch, [gap(), gap(), gap(), None, gap()])
+    assert left == 0
+    assert chosen[4:] == [
+        {(2, 2000), (1, 99999)},
+        {(2, 2000), (1, 99999), (1, 5840)},
+        {(2, 2000), (1, 99999)},
+    ]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in windows][2:] == [
+        (5640, 5840, 3, False),
+        (12680, 12880, 1, False),
+    ]
+
+
+def test_a_numbered_and_an_unnumbered_operation_at_one_cycle_are_ordered():
+    # The moved operations are named in the order of their cycles; one
+    # without a number sorts with the others.
+    from cudaq_pulse._idle_windows import Site, _in_other_loops
+
+    log = [Site("pulse.drive", 0, (), None, 40, set(), 0)]
+    base = [_event(0, 100), _event(None, 100, kind="wait")]
+    moved = [_event(0, 140), _event(None, 140, kind="wait")]
+    with pytest.raises(pulse.CompilationError, match="starts at cycle 140 instead of 100"):
+        _in_other_loops(base, moved, log, "k")
+
+
 @pytest.mark.parametrize("schedule", ["asap", "alap"])
 @pytest.mark.parametrize("n", [3, 9, 12])
 def test_no_fill_plays_while_readouts_of_other_rounds_run(schedule, n):
@@ -1829,6 +3314,93 @@ def test_a_fill_past_the_systems_drive_limit_fails_and_names_it(schedule):
         "; fill fewer qudits (qudits=), use a fill with fewer pulses, or raise the "
         "control system's limit"
     )
+
+
+class _Bare(pulse.CompilationError):
+    """A compilation error that sets up nothing of its base."""
+
+    def __init__(self) -> None:
+        Exception.__init__(self, "bare")
+
+
+class ControllerLimitError(pulse.CompilationError):
+    """Not the controller's: only its name."""
+
+
+class _FromTheController(pulse.CompilationError):
+    """Not the controller's limit error: only its module's name."""
+
+    __module__ = "cudaq_pulse.controller"
+
+
+def _failing_trace(monkeypatch, error):
+    """Make the trace of a filled program raise *error*."""
+    from cudaq_pulse import _idle_windows
+
+    start = _idle_windows.Sites.__init__
+
+    def failing(self, plan=None, rule=None):
+        if plan is not None:
+            raise error
+        start(self, plan, rule)
+
+    monkeypatch.setattr(_idle_windows.Sites, "__init__", failing)
+
+
+def test_an_error_derived_from_the_controllers_limit_error_is_reworded(monkeypatch):
+    # As the controller's own: it lists its violations.
+    from cudaq_pulse.controller import ControllerLimitError as LimitError
+
+    class OwnLimitError(LimitError):
+        """A limit error of a library built on this one."""
+
+    error = OwnLimitError(["too many drives at once"], system=True)
+    _failing_trace(monkeypatch, error)
+    with pytest.raises(OwnLimitError) as raised:
+        _filled(two_lines, Q[0], Q[1], leading=True)
+    assert raised.value is error
+    assert str(error).startswith(
+        "idle replacement: with the idle windows of two_lines() filled by pi(), "
+        "the program does not fit the control system:"
+    )
+    assert error.violations == ("too many drives at once",)
+
+
+def test_a_compilation_error_that_lists_violations_is_taken_for_the_limit_error(monkeypatch):
+    # What tells the limit error is that it lists violations: another
+    # compilation error given that attribute is reworded too.
+    error = pulse.CompilationError("over a limit of its own")
+    error.violations = ("one",)
+    _failing_trace(monkeypatch, error)
+    with pytest.raises(pulse.CompilationError) as raised:
+        _filled(two_lines, Q[0], Q[1], leading=True)
+    assert raised.value is error
+    assert str(error).startswith(
+        "idle replacement: with the idle windows of two_lines() filled by pi(), "
+        "over a limit of its own; fill fewer qudits"
+    )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _Bare(),
+        pulse.CompilationError("not the controller's", code="controller_limit"),
+        ControllerLimitError("not the controller's", code="controller_limit"),
+        _FromTheController("not the limit error", code="controller_limit"),
+    ],
+    ids=["no code set", "the limit's code", "the limit's name", "the controller's module"],
+)
+def test_only_the_controllers_limit_error_is_reworded(error, monkeypatch):
+    # Any other compilation error of the filled program comes out as it
+    # is: one whose class sets no code, and one that carries the limit's
+    # code without being the controller's error.
+    before = error.args
+    _failing_trace(monkeypatch, error)
+    with pytest.raises(pulse.CompilationError) as raised:
+        _filled(two_lines, Q[0], Q[1], leading=True)
+    assert raised.value is error
+    assert error.args == before
 
 
 @pulse.kernel
