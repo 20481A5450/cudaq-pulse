@@ -84,6 +84,29 @@ def test_a_loop_multiplies_its_body_by_its_trip_count():
     assert cost.loop_count == 1 and cost.runs_on_processor
 
 
+@pulse.classical(max_latency_ns=100)
+def _sliced(bits: pulse.Length[pulse.Bits, 8]) -> float:
+    total = 0.0
+    for b in bits[:-1]:
+        total += b
+    for b in bits[-2:]:
+        total += b
+    for b in bits[::2]:
+        total += b
+    for _ in range(len(bits[5::-2])):
+        total += 1.0
+    return total
+
+
+def test_a_loop_over_a_slice_takes_its_length_as_python_does():
+    cost = _ALONE.usage(_sliced).cost
+    # bits[:-1], bits[-2:] and bits[::2] load 7, 2 and 4 bits; bits[5::-2]
+    # is 3 long. Each trip adds once and counts once.
+    assert cost.ops["load"] == 7 + 2 + 4
+    assert cost.ops["branch"] == 7 + 2 + 4 + 3
+    assert cost.ops["add"] == 2 * (7 + 2 + 4 + 3)
+
+
 def test_a_branch_costs_its_longer_arm_and_holds_both():
     cost = _ALONE.usage(_branched).cost
     assert cost.ops == OpCounts(branch=1, compare=1, exp=1, mul=1)
