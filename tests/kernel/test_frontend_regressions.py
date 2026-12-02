@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import math
+import re
 import sys
 import typing
 
@@ -315,3 +316,63 @@ def test_a_sync_of_one_line_with_itself_is_rejected_while_tracing():
 
     with pytest.raises(CompilationError):
         k(Q[0])
+
+
+# ── A kept loop and two names of one result ──────────────────────────
+
+
+def _kept_loop(kernel):
+    """The kept loop of *kernel* compiled for one qudit, as text."""
+    text = pulse.compile(kernel).lower(Q[0]).mlir()
+    assert text.count("scf.for") == 1
+    loop = text[text.index("scf.for") :]
+    return loop[: loop.index("\n    }")]
+
+
+def test_a_second_name_of_a_result_keeps_its_value_in_a_kept_loop():
+
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m0 = readout(r, square(200, 0.0501))
+        sync(d, r)
+        a = m0
+        for _ in range(3):
+            if a:
+                drive(d, square(40, 0.11))
+            sync(d, r)
+            m0 = readout(r, square(200, 0.0509))
+            sync(d, r)
+
+    # Every round tests the result from before the loop, as Python does, and
+    # not the result the loop carries for m0.
+    loop = _kept_loop(k)
+    assert "pulse.is_set %result :" in loop
+    assert "pulse.is_set %arg" not in loop
+
+
+def test_two_names_of_a_result_rebound_apart_are_carried_apart():
+
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m2 = readout(r, square(200, 0.0501))
+        sync(d, r)
+        m1 = m2
+        for _ in range(2):
+            drive(d, square(40, 0.11))
+            sync(d, r)
+            m1 = readout(r, square(200, 0.0502))
+            m2 = readout(r, square(200, 0.0503))
+            sync(d, r)
+        if m1:
+            drive(d, square(40, 0.12))
+        if m2:
+            drive(d, square(40, 0.13))
+
+    # Two results enter the loop, both as the result before it.
+    head = _kept_loop(k).splitlines()[0]
+    assert len(re.findall(r"= %result[,)]", head)) == 2
+    assert head.count("!pulse.measurement") == 2

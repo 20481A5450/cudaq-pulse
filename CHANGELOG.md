@@ -417,6 +417,42 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Errors about a point where timing can move name the kernel line.** A wait
+  whose length is the answer of a classical call inside one arm of a branch
+  on a measurement, or inside a kernel called with its own `schedule=`, was
+  a plain `RuntimeError` that showed the operation as MLIR. It is now a
+  `CompilationError` (`code` `"runtime_value"` or `"schedule_block"`) that
+  gives the file and line of the wait and what to write instead; the same
+  for an answer of a `latency_mode="blocking"` function waited for in those
+  places, which names the function, and for the schedule's own refusal of
+  either inside a kernel with its own `schedule=` when a compile runs no
+  pass (`passes=()`). Such a wait without a highest length
+  under `Controller(max_program_duration=...)` or `max_duration_cycles`
+  names its line too. A `CompilationError` is a `RuntimeError`, so code that
+  catches the old error still does. The wait's op carries its number among
+  the kernel's such waits as a `pulse.break_site` attribute, and the line is
+  found when an error names the wait, by tracing the kernel again. That is
+  done only for a kernel whose code, read whole with every function it
+  names, has nothing but what a short list allows: kernel operations,
+  other such kernels and functions, classical calls, `math`, a few
+  builtins that only compute, numbers, strings and plain tuples, lists
+  and dicts of its module (read, not changed), and lists and dicts it
+  builds itself. Of any other kernel (one that calls a method of an
+  object, uses NumPy, holds a nested function or a lambda, takes from an
+  iterator, or changes a list of its module) the error has its text
+  without the line. Tracing a kernel does no more work
+  than before, and programs without such a wait are unchanged.
+- **The `"wait"` capability is documented as what it checks.** A controller
+  whose `supports` leaves out `"wait"` refuses every wait, of a fixed length
+  as of one computed while the QPU runs; the documentation said only the
+  latter. A capability a controller lacks is now reported once per answer
+  (an answer a branch tests was listed twice), with the function's name as
+  the kernel calls it.
+- **A new guide page, "Where Timing Is Exact and Where It Can Move"**, puts
+  the waits and answers of a program side by side: which leave its schedule
+  exact, which let it move, which lines move together, and how to read that
+  from `segments()` and the controller export.
+
 - **The first compile in a process loads less of the tracer.** The error
   for a program past its controller's `max_instructions` and the note of
   kernel source lines an error carries are loaded with the tracer's other
@@ -884,6 +920,69 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop kept rolled leaves a second holder of a result the value it had
+  before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
+  body tests `a` and ends with `m0 = readout(...)` tested, from its second
+  iteration on, the readout of the iteration before: the loop carried `m0`,
+  and every use in its body of the value `m0` held as the loop began became
+  the carried value, the uses through `a` among them. Python, and the same
+  program with its loop written out (`unroll_threshold=10**6`), test the
+  readout from before the loop in every iteration. The same happened when
+  the result was held in a list, a tuple, a dict, a deque or an object's
+  attribute that the body reads, or in a condition or a choice kept in a
+  name (`c = not m0`, `amp = 0.11 if m0 else 0.05`), and whatever the use:
+  a condition, an amplitude, the bits of a classical call. And a body that
+  rebound two names of one result to different values (`m1 = m2` before
+  the loop, `m1 = readout(...)` and `m2 = readout(...)` in it) did not
+  compile: `ValueError: packed: one loop value carried to two different
+  values`. Before the body is traced, each name its code assigns that
+  holds a result with any other holder is now given a value of its own to
+  enter the loop on, so the other holder keeps the value it had, and two
+  names that leave the body on different values are carried apart. The
+  body is traced as often as before, and a loop that was kept is kept.
+  Not covered, and compiled as before:
+  - a loop whose body assigns to a slot of a list or a dict, whatever it
+    assigns and to whichever list or dict (`u[0] = 0` on a list of numbers,
+    with `a = m0` before the loop): none of that loop's names is given a
+    value of its own, so a second holder that such a body reads still
+    follows the rebound name;
+  - a list, tuple, dict or object that the body itself makes around a
+    result (`h = [m0]` in the body), and a negation, an `and`/`or` or a
+    choice of a result that the body keeps in a name (`h = not m0`,
+    `amp = 0.11 if m0 else 0.05`), when read after the loop, or by a later
+    iteration before the body makes it again: it holds the value of the
+    one iteration that was traced. A few such programs that failed with
+    the `ValueError` above now compile, to a loop that reads that value;
+  - a copy of a result (`a = copy.copy(m0)`): the copy is another object
+    for the same value, the result has one holder by count, and a body
+    that reads the copy still follows the rebound name;
+  - a waveform under two names: a kept loop that rebinds a waveform does
+    not schedule, with or without a second name.
+
+  `PythonIRBuilder`, the builder that keeps every op of a trace, holds
+  each result itself. There, every name of a result that a loop's body
+  assigns enters the loop on a value of its own, and the op list shows the
+  three ops of a loop of no iterations (`scf.for` with `ub` 0, `scf.yield`,
+  `scf.for_end`) before such a loop. The program that is compiled is built
+  from the packed records and is the same with or without them.
+- **A tone change written after a point where timing can move is made no
+  earlier than its segment starts.** A `shift_phase`, `set_phase`,
+  `shift_frequency` or `set_frequency` written after an answer of a
+  `latency_mode="blocking"` function was placed where its tone and its
+  line were free, which can be before the answer is in: a change on a line
+  that last played a 400-cycle readout, written after an answer that is in
+  at cycle 824, was at cycle 400, in a segment that starts at cycle 824.
+  The schedule now places such a change no earlier than the start of the
+  segment it is in by program order (where the answer is in, or where a
+  wait whose length is an answer ends at its lowest length), on the
+  timeline of its tone. The time from the change to the drive or readout
+  that takes it, and so the phase a retuned tone gains in it, no longer
+  depends on how long the answer takes. A change at the start of each
+  round of a loop of such answers has the same cycles with the loop kept
+  and written out, and the round a kept loop writes out no longer has its
+  change at cycle 0. Programs without such a point are scheduled as
+  before.
+
 - **A measurement carried into a loop kept rolled keeps the timelines of
   its readout lines.** A measurement read on one readout line before a loop
   and on another in it, with a classical call on it in the body, tied the
@@ -1020,6 +1119,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line's next sync, the cycles the qudit idles through from where the
   fill's window now ends to that sync are listed as left alone where
   they are as long as the threshold.
+- **`round_duration` and `custom()` on a line that has had an operation,
+  where the controllers' timesteps or sample rates differ.** A kernel lost
+  track of the line's qudit after the line's first operation.
+  `round_duration(line, 13)` then rounded to the timestep every controller's
+  divide (16 cycles on a line that moves in timesteps of 2, where it gives
+  14 before the first operation), so the pulse was a different length; and
+  a drive of `custom()` samples on such a line, or in a loop, was refused
+  as if the line were a runtime qudit's. Both take the line's own
+  controller, wherever in the kernel they are asked.
+- **A centred idle fill starts on a timestep of its line.** The wait
+  `replace_idle` writes before a centred fill was half of what the fill
+  leaves over in its window, whatever the line's timestep: a fill of 14
+  cycles in a window of 392 on a line that moves in timesteps of 2 was to
+  start 189 cycles in, and the program was refused
+  (`ControllerLimitError: ... 189 cycles isn't a whole number of
+  timesteps`). The half is rounded down to the line's timestep: that fill
+  starts 188 cycles in and is followed by a wait of 190. A fill whose half
+  is whole timesteps, a fill at the start or the end of its window, and
+  every fill on a line whose timestep is one cycle are where they were.
 - **`segments()` of a call that binds a wait length.** A kernel with a
   `float` wait length is scheduled at its lowest lengths and again with each
   call's values. `segments()`, and the `segments` of the controller export,
@@ -1028,6 +1146,50 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   those of the call's own schedule, as its events and its duration are. A
   segment starts where its opener ends at its lowest length (the opener's
   start plus that length), as before.
+- **A kernel of any qudits is scheduled as the kernel written for the
+  qudits a call binds.** A kernel with `pulse.Qudit` parameters is scheduled
+  once, before its qudits are known, and a call that bound no `float` kept
+  that schedule: the delay (`delay_ns`) of a line it was placed on moved
+  nothing. A 400 ns readout placed on a readout line delayed 30 ns started
+  at cycle 0 of a 2 GHz clock and the program lasted 400 ns, where the same
+  kernel written for that qudit starts it at cycle 60 and lasts 430 ns. The
+  call's events, its `duration`, its exports and its simulation were all
+  without the delay; a call that bound a `float` had the delay in its
+  events, and not in its `segments()` unless the value set a wait length,
+  nor in its simulation on the CPU. On several controllers such a call was
+  also placed where every controller's timesteps meet and waited for the
+  longest feedback latency of any of them, where a call with a `float` was
+  not. A call is now scheduled again with its lines placed wherever the
+  control system lists one of them (a delayed line, or any line of several
+  controllers), under every schedule policy, and its events, `segments()`,
+  `duration`, exports and simulation all read that schedule: on two
+  controllers with feedback latencies of 100 and 300 cycles, a measured
+  branch on the first one's qudits follows its readout after 100 cycles, not
+  302. A call on lines the control system does not list shares the schedule
+  made before, which is the written kernel's there.
+- **What a trace takes of a runtime qudit's line is taken for the qudit a
+  call binds.** On controllers with different timesteps or sample rates, a
+  kernel with `pulse.Qudit` parameters was traced once with what fits every
+  controller: `round_duration(line, 13)` on a runtime qudit's line gave 16
+  cycles on a line that moves in timesteps of 2, where the kernel written
+  for that qudit gets 14; a `float` wait of 30 cycles on it was refused for
+  the controller that moves in timesteps of 4; and `custom()` on it was a
+  compile error. A trace now takes them of the line of the qudit its call
+  binds: the durations, the check and the samples of the kernel written for
+  that qudit. Such a kernel has one program for each distinct combination
+  of timestep and sample rate its runtime qudits' lines have, traced once
+  by the first call with that combination, as compiling the written kernel
+  for those qudits would trace it, and shared by the later ones. A kernel
+  whose trace takes none of these, and every kernel on a control system
+  whose controllers move in one timestep at one rate, is traced once as
+  before. Calls made from several threads before the kernel's first trace
+  is done wait for it, and each then takes the program of its lines if one
+  is there: a program is traced once, whichever threads ask for it first.
+- **`exposure` of a kernel of any qudits.** A call of a kernel with
+  `pulse.Qudit` parameters gave an empty table: its rows were read from the
+  module without the call's qudits, whose lines have none. They are read
+  from the call's placed module and are the rows of the same kernel written
+  for those qudits.
 - **A loop of calls on two controllers stays one loop when each controller
   repeats with a period of its own.** With `Link(per_controller=True)`, each
   controller's calls keep their own order on its instance of the link, but
