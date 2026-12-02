@@ -860,6 +860,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   recompiled when a global read by a helper changes, including helpers called
   through bound methods, class methods, `functools.partial`, callable objects,
   or dict, list and tuple lookups.
+- **A call bound again on other qudits without its values.**
+  `call.bind([], carriers, target)` on a call of a kernel of any qudits with
+  float parameters raised a bare `IndexError`. It is the `InvalidTypeError`
+  the module without values gives, naming the parameters whose values are
+  missing; too many values are refused the same way.
 - **Idle replacement in a loop inside a loop.** `replace_idle` raised an
   `InternalError` for two kinds of kernel. A window between the rounds of
   an inner loop is written at the end of the inner body, so its fill also
