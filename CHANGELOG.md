@@ -1038,7 +1038,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   of a number that results chose and a test of a condition kept in a
   value leave out the settled results in the same way, and an `if` on a
   kept condition settles, for its arms, the results its truth forces
-  (with `c = s0 and s1`, both in the first arm of `if c:`). Tests that
+  (with `c = s0 and s1`, both in the first arm of `if c:`). A test of a
+  kept condition inside an arm of an `if` on the same condition, or on
+  its opposite, is the way Python goes as well, whatever results its
+  truth leaves open: `if c and c or (not c and (not c)):` has the ifs of
+  one test of `c`. A kept condition that a loop's body tests on results,
+  one of which the body rebinds (`c = m1 and m0`, then
+  `m1 = readout(...)` and `if c:` in the body), means the result from
+  before the loop: such a loop is written out round by round, where it
+  compiled to a loop that tested each round's result. Which conditions
+  are tested on their results depends on the Python that compiles the
+  kernel: CPython 3.14 and later jump from the test of `m2` in
+  `c = (m2 or m1) and m0` past the test `and` makes, so that no value
+  of `m2 or m1` exists before the loop; the loop is kept on 3.12 and
+  3.13 and written out from 3.14 on, and the program does what Python
+  does on each. Tests that
   stay ifs as written: one whose value is used as a value
   (`x = m0 and m1`, `amp = 0.6 if m0 else 0.7`); one, in a loop that is
   kept as a loop, of a result from before the loop; and one outside the
