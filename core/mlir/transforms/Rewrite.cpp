@@ -91,9 +91,8 @@ struct PulseRewritePass
     // a loop carries unchanged: neither knows a loop that is left at run
     // time, whose pulse.leave_if names every value its loop carries.
     if (rewritesLoops && pulse::leaveIfVerified() &&
-        mlir::failed(pulse::refuseLeaveIf(getOperation(),
-                                          "pulse-simplify-control-flow")))
-        [[unlikely]]
+        mlir::failed(pulse::refuseLeaveIf(
+            getOperation(), "pulse-simplify-control-flow"))) [[unlikely]]
       return signalPassFailure();
     if (unscheduledOnly) {
       pulse::ScheduleState state = pulse::scheduleStateOf(getOperation());

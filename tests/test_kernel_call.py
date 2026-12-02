@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import os
 import random
@@ -368,6 +369,96 @@ def test_a_method_of_a_global_is_cached_until_the_global_changes():
     finally:
         PULSES = previous
     assert calls_a_method.cache_info().compiled == 2
+
+
+def _drive(d, duration):
+    drive(d, square(duration, AMPLITUDE))
+
+
+class _Gates:
+    def method(self, d):
+        drive(d, square(16, AMPLITUDE))
+
+    @classmethod
+    def class_method(cls, d):
+        drive(d, square(16, AMPLITUDE))
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("route", ["method", "classmethod", "partial", "dict", "list", "tuple"])
+def test_cache_tracks_globals_of_indirect_helpers(route, monkeypatch):
+    gates = _Gates()
+    partial = functools.partial(_drive, duration=16)
+    table = {"x": _drive}
+    sequence = [_drive] if route == "list" else (_drive,)
+
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        if route == "method":
+            gates.method(d)
+        elif route == "classmethod":
+            _Gates.class_method(d)
+        elif route == "partial":
+            partial(d)
+        elif route == "dict":
+            table["x"](d, 16)
+        else:
+            sequence[0](d, 16)
+
+    q = _device().qudits[0]
+    first = k.lower(q)
+    assert "1.000000e-01" in first.mlir()
+    for _ in range(3):
+        assert k.lower(q) is first
+    monkeypatch.setitem(globals(), "AMPLITUDE", 0.2)
+    assert "2.000000e-01" in k.lower(q).mlir()
+    assert k.cache_info().compiled == 2
+
+
+def _package_drive(d):
+    drive(d, square(16, AMPLITUDE))
+
+
+def _package_factory(duration):
+    def made(d):
+        drive(d, square(duration, AMPLITUDE))
+
+    made.__module__ = "cudaq_pulse.gates"
+    return made
+
+
+# These stand for helpers defined in a module of the package. The guard does
+# not walk such a helper when a kernel names it; one a kernel takes out of a
+# list or a tuple is walked like any other.
+_package_drive.__module__ = "cudaq_pulse.gates"
+_PACKAGE_LIST = [_package_drive]
+_PACKAGE_CLOSURES = [_package_factory(16)]
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("route", ["list", "tuple", "closure"])
+def test_cache_tracks_globals_of_a_package_helper_in_a_sequence(route, monkeypatch):
+    in_tuple = (_package_drive,)
+
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        if route == "list":
+            _PACKAGE_LIST[0](d)
+        elif route == "tuple":
+            in_tuple[0](d)
+        else:
+            _PACKAGE_CLOSURES[0](d)
+
+    q = _device().qudits[0]
+    first = k.lower(q)
+    assert "1.000000e-01" in first.mlir()
+    for _ in range(3):
+        assert k.lower(q) is first
+    monkeypatch.setitem(globals(), "AMPLITUDE", 0.2)
+    assert "2.000000e-01" in k.lower(q).mlir()
+    assert k.cache_info().compiled == 2
 
 
 class _Gate:

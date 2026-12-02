@@ -261,6 +261,17 @@ class SimulationResult:
         return qudits.index(index)
 
 
+# Refuse a *seed* that is not an integer of zero or more; a NumPy integer is
+# one, a bool is not. ``simulate`` asks only for a seed that is not a plain
+# int of zero or more.
+def _check_seed(seed: Any) -> None:
+    is_integer = (isinstance(seed, int) and not isinstance(seed, bool)) or (
+        isinstance(seed, np.integer) and seed.dtype.kind in ("i", "u")
+    )
+    if not is_integer or seed < 0:
+        raise InvalidTypeError(f"seed must be a non-negative int, got {seed!r}")
+
+
 def simulate(
     program: Kernel[...] | CompiledKernel[...] | ScheduledKernel,
     /,
@@ -407,14 +418,10 @@ def simulate(
         the records in shot order.
     """
     from ..compiler import ScheduledKernel
-    from ..kernel._kernel import CompiledKernel, Kernel
 
-    if seed is not None:
-        is_integer = (isinstance(seed, int) and not isinstance(seed, bool)) or (
-            isinstance(seed, np.integer) and seed.dtype.kind in ("i", "u")
-        )
-        if not is_integer or seed < 0:
-            raise InvalidTypeError(f"seed must be a non-negative int, got {seed!r}")
+    # A plain int of zero or more is a seed; anything else is looked at.
+    if seed is not None and (seed.__class__ is not int or seed < 0):
+        _check_seed(seed)
 
     if isinstance(program, ScheduledKernel):
         if not args:
@@ -427,15 +434,19 @@ def simulate(
                 "arguments already; pass the kernel and its arguments, as in "
                 "simulate(kernel, q), or the module alone"
             )
-    elif isinstance(program, (Kernel, CompiledKernel)):
-        lowered = program.lower(*args)
     else:
-        raise InvalidTypeError(
-            "simulate() expects a kernel and its arguments, as in simulate(kernel, q), "
-            "a module and the values of its run-time parameters, as in "
-            "simulate(lowered.generic, 0.5), or the module of one call; "
-            f"got {type(program).__name__}"
-        )
+        # Named here, where a kernel is compiled: a program compiled already
+        # does not ask for them.
+        from ..kernel._kernel import CompiledKernel, Kernel
+
+        if not isinstance(program, (Kernel, CompiledKernel)):
+            raise InvalidTypeError(
+                "simulate() expects a kernel and its arguments, as in simulate(kernel, q), "
+                "a module and the values of its run-time parameters, as in "
+                "simulate(lowered.generic, 0.5), or the module of one call; "
+                f"got {type(program).__name__}"
+            )
+        lowered = program.lower(*args)
     if reset_time is not None:
         options: dict[str, Any] = {
             "levels": levels,

@@ -28,7 +28,6 @@ import collections
 import dis
 import functools
 import inspect
-import linecache
 import math
 import numbers
 import operator
@@ -1012,71 +1011,6 @@ def note_unrolled_progress(op_count: int, checks: dict[int, tuple[int, int]]) ->
         checks[id(loop)] = (started, op_count)
 
 
-def instruction_limit_error(
-    op_count: int, limit: int, checks: dict[int, tuple[int, int]]
-) -> CompilationError:
-    """The error for a program grown to *op_count* ops, past the
-    controller's *limit*, noted at the ``for`` line of the widest loop
-    being unrolled."""
-    holds = f"more than the {limit:,} the controller holds (Controller.max_instructions)"
-    loops = _unrolled_loops()
-    if not loops:
-        return CompilationError(
-            f"the program holds {op_count:,} operations, {holds}", code="limit_exceeded"
-        )
-    loop, trips, started, frames = _widest(loops)
-    seen = checks.get(id(loop))
-    if seen is not None and started > seen[0]:
-        per = (op_count - seen[1]) / (started - seen[0])
-    else:
-        per = op_count / max(started, 1)
-    each = f"{per:,.0f}" if per >= 10 or abs(per - round(per)) < 0.05 else f"{per:.1f}"
-    if type(loop) is _Loop:
-        what = f"for loop over {loop.rng!r}"
-        why = (
-            "a range() loop stays rolled, held once, only when its body does not "
-            "read the loop variable or change Python state"
-        )
-    else:
-        what = "for loop over a Python iterable"
-        why = "loops over Python iterables are always unrolled"
-    if trips is None:
-        size = f"has unrolled {started:,} iterations of about {each} operations"
-    else:
-        size = (
-            f"unrolls to about {round(trips * per):,} operations "
-            f"({trips:,} iterations of about {each})"
-        )
-    error = CompilationError(f"{what} {size}, {holds}; {why}", code="limit_exceeded")
-    error.pulse_source = frames[0]  # type: ignore[attr-defined]
-    error.pulse_callers = frames[1:]  # type: ignore[attr-defined]
-    add_source_note(error)
-    return error
-
-
-def add_source_note(e: BaseException, heading: str | None = None) -> None:
-    """Add a note to *e* with the kernel source lines that raised it, as a
-    traceback shows them: the kernel's own line first."""
-    source = getattr(e, "pulse_source", None)
-    if source is None or getattr(e, "pulse_noted", False):
-        return
-    frames = [source, *getattr(e, "pulse_callers", ())]
-    lines = [heading or "while tracing the kernel:"]
-    for prog, index in reversed(frames):
-        filename, lineno, *_ = prog.location(index)
-        lines.append(f'  File "{filename}", line {lineno}, in {prog.code.co_name}')
-        text = linecache.getline(filename, lineno).strip() if lineno else ""
-        if text:
-            lines.append(f"    {text}")
-    try:
-        e.add_note("\n".join(lines))
-        e.pulse_noted = True  # type: ignore[attr-defined]
-        # The line that raised, innermost, for PulseError.location.
-        e._traced_at = (filename, lineno, text, prog.code.co_name)  # type: ignore[attr-defined]
-    except AttributeError:
-        pass
-
-
 # The error for ``obj.attr`` when *obj* has no attribute *attr*.
 def _attribute_error(obj: Any, attr: str) -> CompilationError:
     from ._emit_errors import attribute_error
@@ -1833,7 +1767,9 @@ class PulseIREmitter:
     # would cost every process's first trace.
     if TYPE_CHECKING:
         _can_roll: bool
-        _dict_items: dict[tuple[int, Any], tuple[dict[Any, Any], Any, Any]] | None
+        # The guard's _TraceReads; not imported here, where a name more would
+        # move the numbers of the module's other names and cost its import.
+        _dict_items: dict[Any, Any] | None
         _slots: dict[int, tuple[list[Any], int, IRValue]]
         _durations: dict[int, int]
         _mutated: dict[int, tuple[Any, Any]] | None
@@ -1873,9 +1809,8 @@ class PulseIREmitter:
             self._lines = caller._lines
             self._unroll = caller._unroll
             return
-        # The builder's record of the dict items the trace read, for the
-        # guard (``_guard.py``); None for a builder that keeps none.
-        # It holds too the attributes the trace read off other objects.
+        # The guard's log of item and attribute reads and resolved helpers;
+        # None for a builder that does not keep it.
         self._dict_items = getattr(builder, "dict_items", None)
         self._can_roll = getattr(builder, "supports_regions", False)
         self._unroll = resolve_unroll_threshold(getattr(builder, "unroll_threshold", None))
@@ -3751,12 +3686,11 @@ class PulseIREmitter:
             callable_val.__class__ is types.MethodType
             and callable_val.__func__.__class__ is types.FunctionType
         ):
-            if _takes_ir(call_args, kwargs) or _uses_pulse_ops(
-                callable_val.__func__, owner=callable_val.__self__
-            ):
-                self._inline_helper(
-                    callable_val.__func__, [callable_val.__self__, *call_args], kwargs
-                )
+            fn = callable_val.__func__
+            if _takes_ir(call_args, kwargs) or _uses_pulse_ops(fn, owner=callable_val.__self__):
+                if self._dict_items is not None:
+                    self._dict_items.setdefault(fn, fn)
+                self._inline_helper(fn, [callable_val.__self__, *call_args], kwargs)
                 return
             # Run as plain Python below: it may read any attribute of its object.
             self._keep_attributes(callable_val.__self__)
@@ -3766,7 +3700,10 @@ class PulseIREmitter:
             and _uses_pulse_ops(callable_val.func)
         ):
             merged = {**callable_val.keywords, **(kwargs or {})}
-            self._inline_helper(callable_val.func, [*callable_val.args, *call_args], merged or None)
+            fn = callable_val.func
+            if self._dict_items is not None:
+                self._dict_items.setdefault(fn, fn)
+            self._inline_helper(fn, [*callable_val.args, *call_args], merged or None)
             return
 
         if callable_val.__class__ is _GenExpr:
@@ -3783,6 +3720,8 @@ class PulseIREmitter:
                     or _uses_pulse_ops(call, owner=callable_val, strict=True)
                 )
             ):
+                if self._dict_items is not None:
+                    self._dict_items.setdefault(call, call)
                 self._inline_helper(call, [callable_val, *call_args], kwargs)
                 return
 
@@ -3910,10 +3849,15 @@ class PulseIREmitter:
         kwargs: dict[str, StackVal] | None,
     ) -> bool:
         if fn.__class__ is types.FunctionType:
+            if self._dict_items is not None:
+                self._dict_items.setdefault(fn, fn)
             self._inline_helper(fn, call_args, kwargs)
             return True
         if fn.__class__ is types.MethodType and fn.__func__.__class__ is types.FunctionType:
-            self._inline_helper(fn.__func__, [fn.__self__, *call_args], kwargs)
+            method = fn.__func__
+            if self._dict_items is not None:
+                self._dict_items.setdefault(method, method)
+            self._inline_helper(method, [fn.__self__, *call_args], kwargs)
             return True
         if isinstance(fn, type):
             if fn not in (int, float, bool, complex):

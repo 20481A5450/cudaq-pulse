@@ -8,6 +8,7 @@ cuDensityMat backend agrees with it.
 
 from __future__ import annotations
 
+import builtins
 import math
 import re
 import warnings
@@ -18,6 +19,7 @@ import pytest
 from cudaq_pulse.quantum_systems import Coupling, MicrowaveDrive, PhysicalQudit
 
 from tests._handles import Q
+from tests._work import python_work
 from tests.runtime._lowering import on
 
 # 40 virtual units at 2 GHz is 20 ns; with H = amp X / 2 these amplitudes
@@ -178,6 +180,26 @@ def test_simulate_rejects_an_invalid_seed_before_lowering(monkeypatch):
     monkeypatch.setattr(type(measure), "lower", unexpected_lower)
     with pytest.raises(pulse.InvalidTypeError, match="seed must be a non-negative int, got -1"):
         pulse.simulate(measure, Q[0], seed=-1)
+
+
+def test_a_plain_seed_adds_no_call_and_a_compiled_program_names_no_kernel_class(monkeypatch):
+    lowered = on(_target(), _rabi(0.0), Q[0])
+    # The lines run and the calls made are those of a run without a seed.
+    with_seed = python_work(lambda: pulse.simulate(lowered, levels=2, seed=0))
+    assert with_seed == python_work(lambda: pulse.simulate(lowered, levels=2))
+    # A program compiled already is not compared with the kernel classes,
+    # so simulate() imports nothing to name them.
+    imported = []
+    builtin_import = builtins.__import__
+
+    def recording(name, *args, **kwargs):
+        imported.append(name)
+        return builtin_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", recording)
+    pulse.simulate(lowered, levels=2, seed=0)
+    monkeypatch.undo()
+    assert "kernel._kernel" not in imported, imported
 
 
 @pytest.mark.parametrize("seed", [None, 1 << 128, np.int64(4), np.uint64(4)])

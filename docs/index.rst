@@ -172,7 +172,7 @@ Project status
    api/index
    architecture/index
    examples
-   performance
+   Performance <performance>
 
 
 Indices and tables

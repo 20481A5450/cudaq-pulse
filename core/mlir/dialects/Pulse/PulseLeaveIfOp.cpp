@@ -65,8 +65,8 @@ LogicalResult LeaveIfOp::verify() {
            << "; it takes one for each value the loop carries, in their order";
   if (getKept().size() != getValues().size())
     return emitOpError("takes ")
-           << getValues().size() << " value(s) and gives "
-           << getKept().size() << "; it gives back each value it takes";
+           << getValues().size() << " value(s) and gives " << getKept().size()
+           << "; it gives back each value it takes";
   for (unsigned index = 0, count = loop->getNumResults(); index < count;
        ++index) {
     Type carried = loop->getResult(index).getType();

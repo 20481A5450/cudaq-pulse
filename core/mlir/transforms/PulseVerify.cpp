@@ -805,8 +805,7 @@ struct PulseVerifyPass
     auto module = getOperation();
     // The rules of a loop that is left at run time are not checked yet.
     if (pulse::leaveIfVerified() &&
-        mlir::failed(pulse::refuseLeaveIf(module, "pulse-verify")))
-        [[unlikely]]
+        mlir::failed(pulse::refuseLeaveIf(module, "pulse-verify"))) [[unlikely]]
       return signalPassFailure();
     // A module with pulse.call is checked as it is written out.
     if (pulse::moduleHasCalls(module)) [[unlikely]] {

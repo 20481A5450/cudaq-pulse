@@ -7540,9 +7540,8 @@ struct PulseUnrollClassicalLoopsPass
     // A loop that is left at run time is one loop: its rounds are not
     // written out.
     if (pulse::leaveIfVerified() &&
-        mlir::failed(pulse::refuseLeaveIf(getOperation(),
-                                          "pulse-unroll-classical-loops")))
-        [[unlikely]]
+        mlir::failed(pulse::refuseLeaveIf(
+            getOperation(), "pulse-unroll-classical-loops"))) [[unlikely]]
       return signalPassFailure();
     while (true) {
       llvm::SmallVector<mlir::scf::ForOp> loops;

@@ -414,6 +414,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **The first compile in a process loads less of the tracer.** The error
+  for a program past its controller's `max_instructions` and the note of
+  kernel source lines an error carries are loaded with the tracer's other
+  errors, when one is raised, and no longer with the tracer itself. Every
+  program, error and note is as before; a test now bounds the size of
+  each module a first compile imports.
+- **`simulate` checks a plain seed in place.** A seed that is a plain
+  `int` of zero or more is accepted without a call, and a program compiled
+  already is simulated without importing the kernel classes it is not
+  compared with. Seeds are accepted and refused as before.
 - **A readout resonator without a stated frequency sits at the tone its
   line starts at.** The IQ points of a readout whose `DispersiveReadout`
   gives no `frequency_hz` were drawn with the resonator at whatever tone the
@@ -871,6 +881,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Kernel cache invalidation for indirect helpers.** A cached kernel is
+  recompiled when a global read by a helper changes, including helpers called
+  through bound methods, class methods, `functools.partial`, callable objects,
+  or dict, list and tuple lookups.
 - **Idle replacement in a loop inside a loop.** `replace_idle` raised an
   `InternalError` for two kinds of kernel. A window between the rounds of
   an inner loop is written at the end of the inner body, so its fill also
