@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Good first issue
+description: A small, self-contained task for a first contribution (for maintainers to file).
+labels: ["good first issue", "help wanted"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        For maintainers: a task a newcomer can finish in one sitting. Give a
+        title that says what the library should do, and add the labels that
+        say where it is (`python`, an `area:` label, `bug` or `enhancement`).
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: >
+        What happens today, with the shortest runnable example and its real
+        output, and why that is a problem.
+    validations:
+      required: true
+  - type: textarea
+    id: where
+    attributes:
+      label: Where
+      description: The source file and function the change goes in, and the test file.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: >
+        The behavior after the change, as exact messages or results, and what
+        the new test covers.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Hints, what to leave alone, and the steps below.
+      value: |
+        - Keep the change to the files named above: no new public names, no new dependencies, and no changes to messages or behavior this issue does not name.
+        - Set up and build as [CONTRIBUTING.md](https://github.com/NVIDIA/cudaq-pulse/blob/main/CONTRIBUTING.md) describes: `cmake --preset dev`, `cmake --build --preset check`. To run one test file: `export PYTHONPATH="$PWD/build/dev/python"`, then `pytest tests/<file>.py`.
+        - Run `pre-commit run --all-files` before you push; it formats and lints the change.
+        - Add one entry to `CHANGELOG.md` under the unreleased version.
+        - Every commit must be signed off: `git commit -s` adds the `Signed-off-by:` line (see "Developer Certificate of Origin" in CONTRIBUTING.md).
+        - Comment on this issue before you start, so that two people do not do the same work.
+    validations:
+      required: true

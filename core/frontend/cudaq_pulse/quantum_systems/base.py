@@ -2321,9 +2321,19 @@ _QUDIT_VALUES = attrgetter(
     "label",
 )
 _DRIVE = attrgetter("drive")
-_COMPONENT_VALUES = attrgetter("_values")
-_READOUT_FRACTIONS = itemgetter(
-    *map(DispersiveReadout._fields.index, ("efficiency", "error_1to0", "error_0to1"))
+# What the checks read of every DispersiveReadout at once, of its ``_values``.
+_READOUT_VALUES = itemgetter(
+    *map(
+        DispersiveReadout._fields.index,
+        (
+            "frequency_hz",
+            "dispersive_shift_hz",
+            "linewidth_hz",
+            "efficiency",
+            "error_1to0",
+            "error_0to1",
+        ),
+    )
 )
 
 
@@ -2333,18 +2343,32 @@ def _none_or(kind: type, values: Any) -> bool:
 
 
 # Whether no readout of *readouts*, one per qudit, needs the complete checks:
-# each is None or a DispersiveReadout, and the efficiency and assignment
-# errors of those are floats in [0, 1].
+# each is None or a DispersiveReadout, and of those the efficiency and
+# assignment errors are floats in [0, 1], the frequency is None or a float
+# above 0, the dispersive shift None or a finite float, and the linewidth
+# None or a float 0 or more.
 def _readouts_ok(readouts: Sequence[Any]) -> bool:
     kinds = set(map(type, readouts))
     if kinds == {_NONE}:
         return True
     if not kinds <= {_NONE, DispersiveReadout}:
         return False
-    fractions = tuple(
-        chain.from_iterable(map(_READOUT_FRACTIONS, map(_COMPONENT_VALUES, filter(None, readouts))))
+    frequencies, shifts, linewidths, efficiencies, errors_1to0, errors_0to1 = zip(
+        *map(_READOUT_VALUES, map(_COMPONENT_VALUES, filter(None, readouts))), strict=True
     )
-    return _finite_floats(fractions) and min(fractions) >= 0.0 and max(fractions) <= 1.0
+    fractions = efficiencies + errors_1to0 + errors_0to1
+    return (
+        _finite_floats(fractions)
+        and min(fractions) >= 0.0
+        and max(fractions) <= 1.0
+        and _finite_floats(frequencies, optional=True)
+        # filter(None, ...) leaves a frequency of 0.0 out, which is refused.
+        and 0.0 not in frequencies
+        and min(filter(None, frequencies), default=1.0) > 0.0
+        and _finite_floats(shifts, optional=True)
+        and _finite_floats(linewidths, optional=True)
+        and min(filter(None, linewidths), default=0.0) >= 0.0
+    )
 
 
 # Every problem with the values of *qudits*, a system's qudits by index.
@@ -2482,6 +2506,7 @@ def _unstated(description: _Description, problems: list[Problem]) -> list[Proble
         )
         return problems
     own_carrier = "own_carrier" in ways
+    problems = [p for p in problems if not p.path.endswith(".readout.frequency_hz")]
     problems += _readout_frequency_problems(description, own_carrier)
     if own_carrier:
         problems += _own_carrier_problems(description)
@@ -2643,6 +2668,50 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
                         fix=fix,
                     )
                 )
+        freq = readout.frequency_hz
+        if (
+            freq is not None
+            and freq.__class__ is not Offset
+            and not isinstance(freq, Mapping)
+            and not (_finite(freq) and freq > 0)
+        ):
+            problems.append(
+                Problem(
+                    f"{freq!r} is not a positive, finite number of Hz",
+                    path=f"{where}.readout.frequency_hz",
+                    value=freq,
+                    fix=(
+                        "give the readout frequency in Hz, more than 0, or None (null in a "
+                        "file) if it is not given"
+                    ),
+                )
+            )
+        shift = readout.dispersive_shift_hz
+        if shift is not None and not _finite(shift):
+            problems.append(
+                Problem(
+                    f"{shift!r} is not a finite number of Hz",
+                    path=f"{where}.readout.dispersive_shift_hz",
+                    value=shift,
+                    fix=(
+                        "give the dispersive shift in Hz, or None (null in a file) if it is not "
+                        "known"
+                    ),
+                )
+            )
+        lw = readout.linewidth_hz
+        if lw is not None and not (_finite(lw) and lw >= 0):
+            problems.append(
+                Problem(
+                    f"{lw!r} is not a finite number of Hz, 0 or more",
+                    path=f"{where}.readout.linewidth_hz",
+                    value=lw,
+                    fix=(
+                        "give the readout linewidth in Hz, 0 or more, or None (null in a file) "
+                        "if it is not known"
+                    ),
+                )
+            )
     return problems
 
 

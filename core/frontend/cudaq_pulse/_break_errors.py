@@ -155,7 +155,7 @@ def _answer_waits(program: Sequence[int]) -> int:
     count = at = 0
     while at < len(program):
         word = program[at]
-        if word == wait and program[at + 6] == 1:
+        if word == wait and program[at + 6] >= 1:
             count += 1
         length = (word >> 8) & _MAX_PAYLOAD
         at += 2 + program[at + 1] if length == _MAX_PAYLOAD else 1 + length

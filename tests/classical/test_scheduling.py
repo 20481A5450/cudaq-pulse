@@ -550,6 +550,63 @@ def test_deadline_slack_is_reported():
     assert call.deadline_slack_cycles == math.ceil(1500 * CLOCK) - (1 + BUDGET)
 
 
+def test_a_deadline_counts_the_wait_for_other_lines_on_a_shared_link():
+    machine = ControlSystem(links={"host": Link(fixed_ns=500)})
+
+    @pulse.classical(max_latency_ns=100, deadline_ns=700, link="host")
+    def shared(b: pulse.Bits) -> int:
+        return 10
+
+    @pulse.kernel
+    def one(q0):
+        r0, d0 = get_readout_line(q0), get_drive_line(q0)
+        wait(d0, shared.submit([readout(r0, square(READOUT, 0.05))]).result(), bounds=(8, 400))
+
+    @pulse.kernel
+    def two(q0, q1):
+        r0, d0 = get_readout_line(q0), get_drive_line(q0)
+        r1, d1 = get_readout_line(q1), get_drive_line(q1)
+        wait(d0, shared.submit([readout(r0, square(READOUT, 0.05))]).result(), bounds=(8, 400))
+        wait(d1, shared.submit([readout(r1, square(READOUT, 0.05))]).result(), bounds=(8, 400))
+
+    (call,) = pulse.compile(one, control_system=machine).lower(Q[0]).classical_report()
+    assert call.deadline_slack_cycles == 200
+    # Each request waits for the other's 1000-cycle send.
+    with pytest.raises(pulse.TimingError, match="cannot meet 2 timings it declares") as raised:
+        pulse.compile(two, control_system=machine).lower(Q[0], Q[1])
+    for problem in raised.value.problems:
+        assert "due 2200 cycles after the submission starts, but the deadline is 1400" in (
+            problem.message
+        )
+
+
+def test_a_deadline_counts_the_timeout_of_the_wait_that_takes_the_answer():
+    @pulse.classical(max_latency_ns=1000, deadline_ns=1500)
+    def waited_long(b: pulse.Bits) -> pulse.Bits:
+        return b
+
+    @pulse.classical(max_latency_ns=4500, deadline_ns=2000)
+    def waited_short(b: pulse.Bits) -> pulse.Bits:
+        return b
+
+    @pulse.kernel
+    def long(q):
+        r = get_readout_line(q)
+        waited_long.submit([readout(r, square(READOUT, 0.05))]).result(timeout=3000 * pulse.ns)
+
+    @pulse.kernel
+    def short(q):
+        r = get_readout_line(q)
+        waited_short.submit([readout(r, square(READOUT, 0.05))]).result(timeout=1000 * pulse.ns)
+
+    with pytest.raises(
+        pulse.TimingError, match=r"due 6001 cycles .* lower the timeout of the wait that takes it"
+    ):
+        pulse.compile(long).lower(Q[0])
+    (call,) = pulse.compile(short).lower(Q[0]).classical_report()
+    assert call.deadline_slack_cycles == math.ceil(2000 * CLOCK) - (1 + math.ceil(1000 * CLOCK))
+
+
 def test_a_request_too_big_for_its_slot_is_rejected():
     machine = ControlSystem(links={"host": Link(slot_bytes=24 + 0 + 1 - 1 + 1)})
 
