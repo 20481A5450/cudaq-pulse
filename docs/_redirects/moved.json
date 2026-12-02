@@ -7,6 +7,7 @@
   "examples.html#id5": "examples.html#simulation",
   "getting_started.html#id1": "simulation/index.html#simulation-install",
   "getting_started.html#id2": "getting_started.html#doctor-options-table",
+  "performance.html#adaptive-t1-estimation": "simulation/index.html#adaptive-t1-estimation",
   "user_guide/controller_backends.html#a-minimal-backend": "user_guide/writing_backends.html#a-minimal-backend",
   "user_guide/controller_backends.html#broadcast-lines": "user_guide/control_systems.html#broadcast-lines",
   "user_guide/controller_backends.html#clocks": "user_guide/control_systems.html#clocks",
@@ -25,5 +26,8 @@
   "user_guide/controller_backends.html#validating-a-backend": "user_guide/writing_backends.html#validating-a-backend",
   "user_guide/controller_backends.html#waveform-memory": "user_guide/control_systems.html#waveform-memory",
   "user_guide/controller_backends.html#writing-a-controller-backend": "user_guide/writing_backends.html#write-and-validate-a-backend",
-  "user_guide/conventions.html#id1": "user_guide/conventions.html#conventions"
+  "user_guide/conventions.html#id1": "user_guide/conventions.html#conventions",
+  "user_guide/gpu_execution.html#measurement-and-feedback": "simulation/index.html#measurement-and-feedback",
+  "user_guide/gpu_execution.html#measurement-simulation": "simulation/index.html#measurement-simulation",
+  "user_guide/gpu_execution.html#physical-model": "simulation/index.html#physical-model"
 }

@@ -166,29 +166,5 @@ simulation) and blocks a change that makes one slower; ``CONTRIBUTING.md`` at th
 Simulation
 ----------
 
-Simulation has a section of its own, :doc:`simulation/index`. The number
-below is a statistic of a simulated experiment, not a timing.
-
-Adaptive T1 Estimation
-----------------------
-
-``benchmarks/classical/adaptive_t1_estimates.py`` runs the adaptive T1
-tracker of ``examples/21_calibration_protocol.py`` (after Berritta et al.,
-arXiv:2506.09576) 400 times in simulation, on a model qubit with a T1 of
-160 us, assignment errors of 0.11 and 0.14 and the paper's prior, for 50
-adaptive shots each, and writes every run's estimate.
-``benchmarks/classical/adaptive_t1_estimates.json`` is its output for seed 1:
-
-.. code-block:: bash
-
-   python benchmarks/classical/adaptive_t1_estimates.py --trajectories 400 --seed 1 \
-       --output benchmarks/classical/adaptive_t1_estimates.json
-   python benchmarks/classical/adaptive_t1_estimates.py \
-       --check benchmarks/classical/adaptive_t1_estimates.json
-
-The median estimate is 155 us (bootstrap 95% interval 151 to 160 us), and
-68% of runs fall between 123 and 195 us. The paper reports 159 us with a
-68% interval of 131 to 202 us on its processor. The file holds no timings,
-so the same seed and number of runs write the same estimates; ``--check``
-regenerates them and compares (one run takes about a minute on the host
-above).
+Simulation has a section of its own, :doc:`simulation/index`. "How large
+and how long" there holds the adaptive T1 estimation statistic.

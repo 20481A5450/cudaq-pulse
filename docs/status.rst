@@ -107,7 +107,7 @@ built-in ``transmon_surface17`` system:
        declare.
 
 "Calibrated gates" in :doc:`user_guide/transmon_surface17` and "Physical
-Model" in :doc:`user_guide/gpu_execution` give the details.
+Model" in :doc:`simulation/index` give the details.
 
 Stability
 ---------
