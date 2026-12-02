@@ -397,10 +397,6 @@ class PackedIRBuilder:
     # Per template, its versions in this program by key (list lengths);
     # made at the first call of a template.
     _versions: dict[Any, dict[Any, Any]] | None = None
-    # The kernel lines where the program's timing can move while it runs,
-    # (file, line) to the index its op carries as ``pulse.break_site``; made at
-    # the first such line.
-    break_sites: dict[tuple[str, int], int] | None = None
     # Where every line can meet, in program cycles: a wait whose length
     # comes from an answer moves every later op by it, so its bounds must be
     # multiples of this.
@@ -1506,23 +1502,6 @@ class PackedIRBuilder:
             qudit = -1 if held is None else self._qref_to_qudit.get(held.key[0], -1)
         return line.vtype.removesuffix("_line"), qudit
 
-    # The kernel line being traced, as its index in ``break_sites``: asked
-    # only where the program's timing can move while it runs (a wait whose
-    # length is an answer), so a program without such an op keeps no table.
-    # A line traced again, as an unrolled loop's is, has one index.
-    def _break_site(self) -> int:
-        from ._emitter import tracing_frames
-
-        frames = tracing_frames()
-        if not frames:
-            return -1
-        prog, at = frames[0]
-        filename, lineno, *_ = prog.location(at)
-        sites = self.break_sites
-        if sites is None:
-            sites = self.break_sites = {}
-        return sites.setdefault((filename, lineno or 0), len(sites))
-
     # A wait whose length is computed at run time, rounded to the nearest
     # cycle (ties up). From float arguments it does not specialize on them,
     # and each call checks it against the bounds; from the answer of a
@@ -1556,21 +1535,6 @@ class PackedIRBuilder:
                 self.variable_waits.append((floats, None, highest, text))
                 if self.wait_grids is not None:
                     self.wait_grids.append(grid or 1)
-            # What follows the wait moves with its length: its record names
-            # the kernel line (2 + its index, 1 when there is none), for
-            # what is said about the wait later.
-            self._put(
-                (
-                    _header(_VARIABLE_WAIT, 6),
-                    line,
-                    result,
-                    cycles,
-                    lowest,
-                    highest,
-                    2 + self._break_site(),
-                )
-            )
-            return
         else:
             cycles = self._get_numeric_vid(rounded, "i64", specializes=False)
             self.variable_waits.append((duration, lowest, highest))

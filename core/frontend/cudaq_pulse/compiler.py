@@ -1655,7 +1655,7 @@ def build(
             # error names the kernel line. Any other failure stays as it is.
             from ._break_errors import refused_error
 
-            refused = refused_error(str(e), name, builder)
+            refused = refused_error(str(e), name, fn, trace_args, builder)
             if refused is None:
                 raise
             raise refused from None
@@ -1680,7 +1680,7 @@ def build(
             from ._break_errors import placed
 
             at = text.rfind("kernel '", 0, at)
-            line = placed(text[at:].partition("\n")[0], text, builder)
+            line = placed(text[at:].partition("\n")[0], text, fn, trace_args, builder)
             raise CompilationError(line, code="limit_exceeded") from None
         # A call over a per-controller link that uses several controllers
         # fails with any values too. The error names the function as the
@@ -1707,7 +1707,7 @@ def build(
             # long as it takes, where neither can be: with any values too.
             from ._break_errors import refused_error
 
-            refused = refused_error(text, name, builder)
+            refused = refused_error(text, name, fn, trace_args, builder)
             if refused is not None:
                 raise refused from None
         # A timing budget counts every wait at its highest length, so it

@@ -9,7 +9,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from ._break_errors import refusals, site
+from ._break_errors import WaitLines, refusals
 from ._errors import CompilationError, Problem, TimingError
 from .kernel._emitter import tracing_frames
 from .kernel.packed_ir_builder import _RecordFinder
@@ -175,6 +175,7 @@ def declared_limit_error(
                 latest[key] = max(latest.get(key, 0), int(found[3]))
     parsed: list[tuple[str | None, str, str, bool]] = []
     operations: dict[str, str] | None = None
+    waits = WaitLines(fn, trace_args, builder)
     places: dict[int, tuple[str, int]] = {}
     for message in messages:
         timing = True
@@ -194,7 +195,7 @@ def declared_limit_error(
             # A wait that nothing bounds names its kernel line.
             if operations is None:
                 operations = dict(refusals(text) or ())
-            place = site(operations.get(message, ""), getattr(builder, "break_sites", None))
+            place = waits.of(operations.get(message, ""))
             if place is not None:
                 places[len(parsed)] = place
             parsed.append((None, found["what"], found["fix"], True))

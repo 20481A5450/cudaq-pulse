@@ -426,9 +426,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   pass (`passes=()`). Such a wait without a highest length
   under `Controller(max_program_duration=...)` or `max_duration_cycles`
   names its line too. A `CompilationError` is a `RuntimeError`, so code that
-  catches the old error still does. The wait's op carries the line as a
-  `pulse.break_site` attribute, an index into a table the compile keeps; programs
-  without such a wait are unchanged.
+  catches the old error still does. The wait's op carries its number among
+  the kernel's such waits as a `pulse.break_site` attribute, and the line is
+  found when an error names the wait, by tracing the kernel again. That is
+  done only for a kernel whose code, read whole with every function it
+  names, has nothing but what a short list allows: kernel operations,
+  other such kernels and functions, classical calls, `math`, a few
+  builtins that only compute, numbers, strings and plain tuples, lists
+  and dicts of its module (read, not changed), and lists and dicts it
+  builds itself. Of any other kernel (one that calls a method of an
+  object, uses NumPy, holds a nested function or a lambda, takes from an
+  iterator, or changes a list of its module) the error has its text
+  without the line. Tracing a kernel does no more work
+  than before, and programs without such a wait are unchanged.
 - **The `"wait"` capability is documented as what it checks.** A controller
   whose `supports` leaves out `"wait"` refuses every wait, of a fixed length
   as of one computed while the QPU runs; the documentation said only the
