@@ -271,14 +271,65 @@ CARRIED = {
     "the last result is read after the loop": (
         _CARRIED_HEAD + _CARRIED_LOOP + "    if m:\n" + _CARRIED_TAIL
     ),
+    # A condition on results kept in a name.
+    "a condition kept in the round": (
+        _CARRIED_HEAD + "    for _ in range(tries):\n"
+        "        stop = not m\n"
+        "        if stop:\n"
+        "            break\n"
+        "        drive(d, flip)\n"
+        "        sync(d, r)\n"
+        "        m = readout(r, ro)\n"
+        "        sync(d, r)\n"
+    ),
+    "a condition kept before the loop, its result bound again": (
+        _CARRIED_HEAD + "    c = not m\n"
+        "    for _ in range(tries):\n"
+        "        if c:\n"
+        "            break\n"
+        "        drive(d, flip)\n"
+        "        sync(d, r)\n"
+        "        m = readout(r, ro)\n"
+        "        sync(d, r)\n"
+    ),
+    "a condition of two results, and": (
+        _CARRIED_HEAD + "    for _ in range(tries):\n"
+        "        m0 = readout(r, ro)\n"
+        "        sync(d, r)\n"
+        "        drive(d, flip)\n"
+        "        sync(d, r)\n"
+        "        m1 = readout(r, ro)\n"
+        "        sync(d, r)\n"
+        "        c = m1 and m0\n"
+        "        if c:\n"
+        "            break\n"
+        "        drive(d, flip)\n"
+        "        sync(d, r)\n"
+    ),
+    "a condition of two results, or": (
+        _CARRIED_HEAD + "    for _ in range(tries):\n"
+        "        m0 = readout(r, ro)\n"
+        "        sync(d, r)\n"
+        "        m1 = readout(r, ro)\n"
+        "        sync(d, r)\n"
+        "        c = m1 or m0\n"
+        "        if not c:\n"
+        "            break\n"
+        "        drive(d, flip)\n"
+        "        sync(d, r)\n"
+    ),
 }
 
 
 def _as_python(source: str, tries: int) -> list[int]:
     """The levels an ideal qubit reads, running *source* as Python: one per
-    readout of the program, -1 for a readout that does not run."""
+    readout of the program, in the program's order, -1 for a readout that
+    does not run (the rest of the round the loop is left in, and the rounds
+    after it)."""
     state = [0]
     levels: list[int] = []
+    starts: list[int] = []
+    ends: list[int] = []
 
     class Line:
         def get_calibration(self, gate):
@@ -291,6 +342,15 @@ def _as_python(source: str, tries: int) -> list[int]:
         levels.append(state[0])
         return state[0]
 
+    def rounds(count):
+        # Where each round's readouts begin, and where the loop's end.
+        try:
+            for index in range(count):
+                starts.append(len(levels))
+                yield index
+        finally:
+            ends.append(len(levels))
+
     scope = {
         "get_drive_line": lambda q: Line(),
         "get_readout_line": lambda q: Line(),
@@ -298,14 +358,20 @@ def _as_python(source: str, tries: int) -> list[int]:
         "readout": readout,
         "sync": lambda *lines: None,
         "pulse": pulse,
+        "range": rounds,
     }
     exec(source, scope)
     scope["k"](None, tries)
-    # The readout before the loop, one per round, and the one after it.
-    after = source.rstrip().endswith("readout(r, ro)")
-    in_loop = levels[1 : len(levels) - after]
-    padded = [levels[0], *in_loop, *[-1] * (tries - len(in_loop))]
-    return padded + levels[len(levels) - after :] if after else padded
+    (end,) = ends
+    # The readouts of one round: those written in the loop's body.
+    a_round = sum("readout(" in line for line in source.splitlines() if line.startswith(" " * 8))
+    row = levels[: starts[0]]
+    for index in range(tries):
+        ran = (
+            levels[starts[index] : (starts[index + 1 :] + [end])[0]] if index < len(starts) else []
+        )
+        row += ran + [-1] * (a_round - len(ran))
+    return row + levels[end:]
 
 
 @pytest.mark.level0
