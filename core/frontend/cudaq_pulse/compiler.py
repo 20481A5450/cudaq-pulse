@@ -1640,29 +1640,36 @@ def build(
             [kind for kind in _RUNTIME_KINDS if _can_select_at_runtime(target, kind)]
         )
     cpp_passes = [_PASS_MAP[p] for p in options.passes]
-    if cpp_passes:
-        try:
-            module.run_passes(cpp_passes)
-        except RuntimeError as e:
-            # A value of one round of a loop kept as a loop, read after it.
-            if "does not dominate this use" not in str(e):
-                raise
-            from ._schedule_errors import declared_limit_error
-
-            raise declared_limit_error(str(e), name, fn, (), builder, 1.0) from None  # type: ignore[misc]
-    metrics.passes_ms = (time.perf_counter() - t0) * 1000
-
-    # Waveform durations never depend on a float parameter (a float that
-    # reaches one is specialized on); a wait whose length does is scheduled at
-    # its lowest length, and again with each call's values.
-    t0 = time.perf_counter()
-    scheduled = True
     if clocks is None or clocks.readout_latency_cycles is None:
         schedule_args = options.schedule_args()
     else:
         from ._programs import _schedule_args
 
         schedule_args = _schedule_args(options, clocks)
+    if cpp_passes:
+        try:
+            module.run_passes(cpp_passes)
+        except RuntimeError as e:
+            # A pass refused the program: where it is a wait whose length is
+            # an answer, or an answer waited for as long as it takes, the
+            # error names the kernel line. Any other failure stays as it is.
+            from ._break_errors import refused_error
+
+            refused = refused_error(str(e), name, fn, trace_args, builder)
+            if refused is None:
+                # A value of one round of a loop kept as a loop, read after it.
+                if "does not dominate this use" not in str(e):
+                    raise
+                from ._schedule_errors import declared_limit_error
+
+                raise declared_limit_error(str(e), name, fn, (), builder, 1.0) from None  # type: ignore[misc]
+            raise refused from None
+    metrics.passes_ms = (time.perf_counter() - t0) * 1000
+
+    # Waveform durations never depend on a float parameter (a float that
+    # reaches one is specialized on); a wait whose length does is scheduled at
+    # its lowest length, and again with each call's values.
+    t0 = time.perf_counter()
     try:
         module.schedule(*schedule_args)
     except Exception as e:
@@ -1675,8 +1682,11 @@ def build(
         # A scheduled program longer than a controller runs.
         at = text.find("'s max_program_duration of ")
         if at >= 0:
+            from ._break_errors import placed
+
             at = text.rfind("kernel '", 0, at)
-            raise CompilationError(text[at:].partition("\n")[0], code="limit_exceeded") from None
+            line = placed(text[at:].partition("\n")[0], text, fn, trace_args, builder)
+            raise CompilationError(line, code="limit_exceeded") from None
         # A call over a per-controller link that uses several controllers
         # fails with any values too. The error names the function as the
         # kernel calls it, not the version of it the module holds.
@@ -1697,13 +1707,23 @@ def build(
             declared = declared_limit_error(text, name, fn, trace_args, builder, target.clock_ghz)
             if declared is not None:
                 raise declared from None
+            # Without the pass that checks them first, the schedule refuses
+            # a wait whose length is an answer, or an answer waited for as
+            # long as it takes, where neither can be: with any values too.
+            from ._break_errors import refused_error
+
+            refused = refused_error(text, name, fn, trace_args, builder)
+            if refused is not None:
+                raise refused from None
         # A timing budget counts every wait at its highest length, so it
         # fails the same way with any values.
         if not parameters or any(name in text for name in _BUDGETS):
             raise
         scheduled = False
-    if scheduled and not plain:
-        module = _spaced(module, machine, target, schedule_args)
+    else:
+        scheduled = True
+        if not plain:
+            module = _spaced(module, machine, target, schedule_args)
     metrics.schedule_ms = (time.perf_counter() - t0) * 1000
     metrics.total_ms = metrics.trace_ms + metrics.ffi_ms + metrics.passes_ms + metrics.schedule_ms
 

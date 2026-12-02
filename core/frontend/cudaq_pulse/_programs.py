@@ -12,7 +12,13 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
-from .compiler import _VALUES_TYPES, ScheduledKernel, _bind_checked, _values_type
+from .compiler import (
+    _VALUES_TYPES,
+    ScheduledKernel,
+    _bind_checked,
+    _bind_count_error,
+    _values_type,
+)
 
 if TYPE_CHECKING:
     from . import _clocks
@@ -246,13 +252,27 @@ def _place(
 ) -> _Placed:
     """``ScheduledKernel.bind`` of a module with list or qudit parameters,
     after the check of what *values* is."""
-    if (
-        lowered._generic is not None
-        and not carriers
-        and not _bind_checked(lowered.parameters, values)
-    ):
-        # A call's values and qudits are bound: binding none keeps them.
-        return lowered  # type: ignore[return-value]
+    if lowered._generic is not None:
+        if not carriers:
+            if not _bind_checked(lowered.parameters, values):
+                # A call's values and qudits are bound: binding none keeps
+                # them.
+                return lowered  # type: ignore[return-value]
+        else:
+            # A call placed on other qudits takes its values anew, one per
+            # float parameter of the module without values, which a call
+            # that was itself placed again reaches through the calls
+            # before it.
+            module = lowered._generic
+            while module._generic is not None:
+                module = module._generic
+            try:
+                fits = len(values) == len(module.parameters)
+            except TypeError:
+                # Not a list of values at all: the same error says so.
+                fits = False
+            if not fits:
+                raise _bind_count_error(module.parameters, values)
     try:
         fits = len(values) == len(lowered.parameters)
     except TypeError:

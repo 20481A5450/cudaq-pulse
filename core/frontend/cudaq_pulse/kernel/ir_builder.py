@@ -761,6 +761,9 @@ class PythonIRBuilder:
 
     # Accepts scf.for regions, so the tracer may emit a loop once.
     supports_regions = True
+    # PackedIRBuilder counts the readouts made; here a loop is always
+    # looked at as one entered after a readout.
+    _n_readouts = 1
     # The samples every line plays per program cycle; see PackedIRBuilder.
     sample_rate: tuple[int, int] | None = None
     # Each line's sample rate, when they differ; see PackedIRBuilder.

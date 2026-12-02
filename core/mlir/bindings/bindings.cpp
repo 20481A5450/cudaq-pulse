@@ -196,6 +196,7 @@ constexpr int kOpVariableWait = 40;
 constexpr int kOpSelect = 41;
 constexpr int kOpMaxCycles = 42;
 constexpr int kOpSite = 43;
+constexpr int kOpStandIn = 46;
 // A payload length of 0xFF means the length is in the next word.
 constexpr int kExtendedPayload = 0xFF;
 
@@ -6777,6 +6778,69 @@ static int64_t waveformCycles(mlir::Value waveform) {
   return pulse::constantIndex(duration).value_or(0);
 }
 
+// What stands for measurement results while build_from_packed builds a
+// program. The kernel builder gives a name a value of its own as a loop
+// begins where the result the name holds has another holder (a second name,
+// a list) and the loop's body may rebind the name: the body's uses of the
+// name must become the iteration's value, and the other holder's must not.
+// It records that in a record of its own (kOpStandIn) before the loop: the
+// result of the record is the shared value under another value (a cast,
+// where the loop is about to begin), so the loop that carries the result
+// begins on the shared value and gives the iteration's value to the body's
+// uses of the cast alone, and a loop around both that carries the shared
+// value reaches the cast as any use in its body. A second record, written
+// once the loop has been traced, takes the cast out again: every use left
+// of it is of what it stood for, and no later record names it (the kernel
+// builder names what it stood for). No other record asks about stand-ins,
+// and build_from_packed keeps nothing for them.
+[[gnu::cold, gnu::noinline]] mlir::Value
+makeStandIn(mlir::OpBuilder &builder, mlir::Location loc, mlir::Value held) {
+  mlir::Type type = held.getType();
+  return mlir::UnrealizedConversionCastOp::create(
+             builder, loc, mlir::TypeRange(llvm::ArrayRef<mlir::Type>(type)),
+             mlir::ValueRange(held))
+      .getResult(0);
+}
+
+// The stand-in `held` has served: its loop is over, or was written out.
+// `twin`, if any, is the stand-in of another name that began on the same
+// shared value and leaves the loop on the same value: the loop was recorded
+// as carrying the twin under both names, so the body's uses of this one
+// are the iteration's value of the twin.
+[[gnu::cold, gnu::noinline]] void serveStandIn(mlir::Value held,
+                                               mlir::Value twin) {
+  auto standIn = [](mlir::Value value) -> mlir::Operation * {
+    mlir::Operation *op = value.getDefiningOp();
+    return op && mlir::isa<mlir::UnrealizedConversionCastOp>(op) ? op : nullptr;
+  };
+  mlir::Operation *cast = standIn(held);
+  if (!cast)
+    throw std::invalid_argument("packed: malformed stand-in");
+  // What every use of it becomes: the value it stood for, or, for a twin
+  // (whose uses are all in the loop's body), the iteration's value.
+  mlir::Value stood = cast->getOperand(0);
+  if (twin) {
+    mlir::Operation *first = standIn(twin);
+    mlir::scf::ForOp carries;
+    unsigned place = 0;
+    if (first && first != cast && first->getBlock() == cast->getBlock())
+      for (mlir::OpOperand &use : twin.getUses()) {
+        auto loop = mlir::dyn_cast<mlir::scf::ForOp>(use.getOwner());
+        if (loop && loop->getBlock() == cast->getBlock() &&
+            use.getOperandNumber() >= loop.getNumControlOperands()) {
+          carries = loop;
+          place = use.getOperandNumber() - loop.getNumControlOperands();
+          break;
+        }
+      }
+    if (!carries)
+      throw std::invalid_argument("packed: malformed stand-in");
+    stood = carries.getRegionIterArg(place);
+  }
+  held.replaceAllUsesWith(stood);
+  cast->erase();
+}
+
 class PulseModuleBuilder {
 public:
   PulseModuleBuilder() : ctx_(SharedContextPool::acquire()) {
@@ -7035,6 +7099,9 @@ public:
     bool loops = false;
     int64_t serialCycles = 0;
     std::vector<int64_t> waitRepeats;
+    // The waits whose length is an answer of a classical call, counted as
+    // the kernel writes them.
+    int64_t answerWaits = 0;
     // The loops and ifs around those waits, from the first: wait k is
     // [0, k], a loop [1, trips] ... [3], an if [2, then cycles, else
     // cycles] ... [4] ... [3] (its arms at their waits' lowest lengths).
@@ -7895,6 +7962,10 @@ public:
       case kOpVariableWait: {
         // [line, result line, cycles id, lowest, highest (-1: none),
         //  1 if the length is an answer of a classical call]
+        // What follows a wait whose length is an answer moves with its
+        // length. Such waits are numbered in the order the kernel writes
+        // them, kept on the op as pulse.break_site: what is said of one
+        // later finds its kernel line by that number.
         requirePayload(6);
         auto dur =
             pulse::DurationFromIntOp::create(*builder_, loc, durTy, look(p[2]));
@@ -7902,13 +7973,25 @@ public:
         auto waitOp = pulse::WaitOp::create(
             *builder_, loc, line.getType(), line, dur.getResult(),
             /*start_cycles=*/{}, /*duration_cycles=*/{}, /*period_cycles=*/{});
-        waitOp->setAttr("pulse.variable_wait", builder_->getUnitAttr());
-        waitOp->setAttr("pulse.min_cycles", builder_->getI64IntegerAttr(p[3]));
+        // Its marks, as one dictionary in the order of their names: each
+        // set alone would build the op's dictionary again, and a list in
+        // another order would be sorted first.
+        llvm::SmallVector<mlir::NamedAttribute, 5> marks;
+        if (p[5]) {
+          marks.push_back(builder_->getNamedAttr("classical.variable",
+                                                 builder_->getUnitAttr()));
+          marks.push_back(builder_->getNamedAttr(
+              "pulse.break_site", builder_->getI64IntegerAttr(answerWaits++)));
+        }
         if (p[4] >= 0)
-          waitOp->setAttr("pulse.max_cycles",
-                          builder_->getI64IntegerAttr(p[4]));
-        if (p[5])
-          waitOp->setAttr("classical.variable", builder_->getUnitAttr());
+          marks.push_back(builder_->getNamedAttr(
+              "pulse.max_cycles", builder_->getI64IntegerAttr(p[4])));
+        marks.push_back(builder_->getNamedAttr(
+            "pulse.min_cycles", builder_->getI64IntegerAttr(p[3])));
+        marks.push_back(builder_->getNamedAttr("pulse.variable_wait",
+                                               builder_->getUnitAttr()));
+        waitOp->setDiscardableAttrs(
+            mlir::DictionaryAttr::getWithSorted(builder_->getContext(), marks));
         bind(p[1], waitOp.getResult());
         // A length from floats is checked again with each call's values; one
         // that waits for an answer is clamped to its highest length.
@@ -8160,6 +8243,22 @@ public:
         if (site < 0)
           op->setAttr("pulse.written",
                       mlir::UnitAttr::get(builder_->getContext()));
+        break;
+      }
+
+      case kOpStandIn: {
+        // [0, the id of a result, a new id]: the new id names what stands
+        // for the result. [1, that id, that id or the id of its twin]: it
+        // has served, and no record after this one names it. See
+        // makeStandIn and serveStandIn.
+        requirePayload(3);
+        mlir::Value held = look(p[1]);
+        if (p[0] == 0)
+          bind(p[2], makeStandIn(*builder_, loc, held));
+        else if (p[0] == 1)
+          serveStandIn(held, p[2] == p[1] ? mlir::Value() : look(p[2]));
+        else
+          throw std::invalid_argument("packed: malformed stand-in");
         break;
       }
 

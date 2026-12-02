@@ -3183,6 +3183,14 @@ class PulseIREmitter:
         hoisted: bool = False,
         unbound: dict[str, StackVal] | None = None,
     ) -> bool:
+        if self.b._n_readouts and unbound is None:
+            # A name the body may rebind can hold a result that is held
+            # elsewhere too: looked at once, before the body is traced.
+            # (By its full name: a relative import works out the package
+            # each time it runs.)
+            from cudaq_pulse.kernel._loop_entries import roll
+
+            return roll(self, loop, prog, for_idx, exit_idx)
         rng = loop.rng
         stack = self.stack
         saved_stack = list(stack)

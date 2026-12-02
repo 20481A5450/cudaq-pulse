@@ -507,8 +507,11 @@ _FIRST_COMPILE = {
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
     # tests is ("if": operands in the region record, 3 nodes): every if on
-    # a measurement result writes it.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_499,
+    # a measurement result writes it. And the four nodes of one opcode,
+    # _STAND_IN: the opcodes of the packed records are read from this module
+    # (tools/check-packed-schema.py); the code that writes the record is in
+    # kernel/_loop_entries.py.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_503,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
