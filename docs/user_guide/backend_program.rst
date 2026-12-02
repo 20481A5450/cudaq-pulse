@@ -201,10 +201,27 @@ program alone:
 - A change a loop carries out of its last iteration, which nothing after
   the loop takes, is a ``frame_update`` event after the loop, at its place
   in the last iteration.
-- A change made before a branch that only one arm takes is a
-  ``frame_update`` event at the start of the other arm (or of the missing
-  ``else``), with that arm's ``conditions``; the arm that takes it plays
-  with it as before.
+- A change made before a branch that only one arm takes, in the segment
+  the branch is in, is a ``frame_update`` event at the start of the other
+  arm (or of the missing ``else``), with that arm's ``conditions``; the arm
+  that takes it plays with it as before.
+- When a segment starts between such a change and the branch (an answer
+  waited for as long as it takes, or a wait whose length is an answer, lies
+  between them), the change is a ``frame_update`` event where it is made,
+  in its own segment and with no ``conditions``: it happens whichever arm
+  runs, and the arm's condition is known only in the later segment. A
+  change of a tone's phase before the answer and a drive in one arm after
+  it are listed as::
+
+      {"index": 0, "kind": "frame_update", "start_cycles": 0, "segment": 0,
+       "conditions": [], "phase_rad": 0.5, ...}
+      {"index": 5, "kind": "drive", "start_cycles": 824, "segment": 1,
+       "conditions": [{"branch": 0, "arm": true, "answers": [3], ...}],
+       "phase_rad": 0.5, ...}
+
+  A change a loop's last iteration leaves to such an arm is one
+  ``frame_update`` event after the loop, at its place and in its segment in
+  the last iteration, the loop kept rolled or written out.
 - A change a loop carries through a branch, or out of a loop whose
   iterations do not play its tone, is a ``frame_update`` event at every
   execution; a drive or readout that takes it on another path has it in
