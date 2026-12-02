@@ -10,7 +10,6 @@ exports, classical calls and the modules behind them.
 
 import ast
 import importlib.util
-import marshal
 import os
 import subprocess
 import sys
@@ -486,20 +485,26 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 
 
 # The modules of the package a first compile imports, each with a ceiling on
-# its compiled code in bytes, as CPython 3.12 marshals it (the version the
-# perf gate counts instructions on). The first compile in a process loads
-# all of that code, so every byte added to one of these modules is paid by
+# its size: the nodes of its syntax tree, ``ast.walk`` of ``ast.parse`` of
+# its source. The first compile in a process loads all of a module's
+# compiled code, so everything added to one of these modules is paid by
 # every program, whether or not it runs, and the perf gate's first_compile
 # row counts its loading. Code a plain kernel does not run (an error's
 # wording, a feature's bookkeeping) belongs in a module imported where it is
 # first used, as _emit_errors is; raise a ceiling only for code every
-# compile runs. Each ceiling is the next round number above the module's
-# size when it was set (195,560, 4,655 and 89,856 bytes), so that a change
-# of a few dozen bytes is seen.
+# compile runs.
+#
+# The nodes are counted, not the bytes of the compiled code, because the
+# count is the same for one source on every machine and every CPython the
+# package supports (3.12.0 to 3.12.16, 3.13, 3.14 and 3.15 agree), where
+# the compiled code of the tracer has four sizes over the releases of 3.12
+# alone, 477 bytes apart. A node is about six bytes of compiled code, and
+# comments and the text of a docstring are none. Each ceiling is the
+# module's count when it was set, so a statement more is seen.
 _FIRST_COMPILE = {
-    "cudaq_pulse.kernel._emitter": 195_600,
-    "cudaq_pulse.kernel.bytecode_bridge": 4_700,
-    "cudaq_pulse.kernel.packed_ir_builder": 90_000,
+    "cudaq_pulse.kernel._emitter": 31_277,
+    "cudaq_pulse.kernel.bytecode_bridge": 526,
+    "cudaq_pulse.kernel.packed_ir_builder": 12_665,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
@@ -525,18 +530,11 @@ def test_a_first_compile_imports_only_the_tracer_and_the_packed_builder(tmp_path
     assert loaded - set(_FIRST_COMPILE) <= _FIRST_COMPILE_STDLIB
 
 
-@pytest.mark.skipif(
-    sys.version_info[:2] != (3, 12), reason="the ceilings are of CPython 3.12's compiled code"
-)
 @pytest.mark.parametrize("module", sorted(_FIRST_COMPILE))
 def test_a_module_the_first_compile_imports_stays_under_its_ceiling(module):
-    """Runs on CPython 3.12 only and is skipped on every other version:
-    compiled code differs in size from one version to the next, and 3.12 is
-    the one the perf gate measures."""
     source = Path(importlib.util.find_spec(module).origin).read_text()
-    code = compile(source, "<module>", "exec", dont_inherit=True, optimize=0)
-    size = len(marshal.dumps(code))
-    assert size <= _FIRST_COMPILE[module], (
-        f"{module} compiles to {size:,} bytes, over its ceiling of {_FIRST_COMPILE[module]:,}: "
+    nodes = sum(1 for _ in ast.walk(ast.parse(source)))
+    assert nodes <= _FIRST_COMPILE[module], (
+        f"{module} has {nodes:,} syntax nodes, over its ceiling of {_FIRST_COMPILE[module]:,}: "
         "move what a plain kernel does not run into a module imported on first use"
     )
