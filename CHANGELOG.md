@@ -856,6 +856,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Kernel cache invalidation for indirect helpers.** A cached kernel is
+  recompiled when a global read by a helper changes, including helpers called
+  through bound methods, class methods, `functools.partial`, callable objects,
+  or dict, list and tuple lookups.
 - **Idle replacement in a loop inside a loop.** `replace_idle` raised an
   `InternalError` for two kinds of kernel. A window between the rounds of
   an inner loop is written at the end of the inner body, so its fill also

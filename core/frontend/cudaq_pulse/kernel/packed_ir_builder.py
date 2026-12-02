@@ -455,12 +455,8 @@ class PackedIRBuilder:
         self._n_readouts = 0
         # Set by the emitter when the trace evaluated an impure host call.
         self.impure = False
-        # For the guard, kept by the emitter: the dict items the trace read,
-        # (id(dict), key) -> (dict, key, value), and the ids of the dicts it
-        # iterated or tested with `in`, whose every item matters. dict_items
-        # holds too the attributes the trace read off other objects,
-        # (id(obj), name) -> (obj, name, value).
-        self.dict_items: dict[tuple[int, Any], tuple[dict[Any, Any], Any, Any]] = {}
+        # Item and attribute reads and indirect helpers, plus the dicts used whole.
+        self.dict_items: dict[Any, Any] = {}
         self.dict_whole: set[int] = set()
         # The compilation's loop-unroll threshold; None for the default.
         self.unroll_threshold: int | None = None
