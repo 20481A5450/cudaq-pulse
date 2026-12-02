@@ -13,6 +13,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Glossary page.** A glossary page in the documentation lists words with a
+  specific meaning in CUDA-Q Pulse and links to the user guide pages that
+  explain them in full.
 - **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
@@ -970,6 +973,37 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   three ops of a loop of no iterations (`scf.for` with `ub` 0, `scf.yield`,
   `scf.for_end`) before such a loop. The program that is compiled is built
   from the packed records and is the same with or without them.
+- **A tone change made in one segment is not listed under a condition of a
+  later one.** A change of a tone's phase or frequency made before a branch
+  that only one arm takes is listed for the other arm, at that arm's start
+  and under its condition. When an answer waited for as long as it takes, or
+  a wait whose length is an answer, lies between the change and the branch,
+  the controller export listed that update at the change's cycle in the
+  arm's segment: before that segment starts, under a condition known only
+  in it. Such a change is now one `frame_update` event where it is made, in
+  its own segment and under no condition, in both export formats and with
+  the loop kept or written out; one a loop's last round leaves to such an
+  arm is one event after the loop, in the segment of its last round. The
+  arm that plays takes the change as before, and no cycle, phase or
+  frequency changes. The events before the branch are numbered one higher
+  where an update moved in front of them, and so are the readouts and
+  answers that conditions refer to. A change in the segment of its branch,
+  and every program without such a wait or answer, is listed as before.
+- **A loop kept rolled places a tone change after the conditional pulse
+  written before it.** In a round of `m = readout(...)`, `if m: drive(...)`,
+  `shift_phase(tone, 0.25)`, the change follows the drive. With the loop
+  written out it was placed where the drive ends; with the loop kept rolled
+  it was placed at the start of the round, so the controller export listed
+  the change before the drive, whose own phase did not have it: a backend
+  applying tone changes as listed played that pulse at the wrong phase.
+  For a change of frequency the place decides the phase the tone has
+  gained at every later drive, so the program itself was wrong: the kept
+  loop simulated to another state than the loop written out, and a drive
+  after the loop was stated with another phase. The arm that does not play hands on what the
+  round was given, which was free before the round began, so the change is
+  now placed where the arm that plays ends, as with the loop written out,
+  in both export formats and with or without passes.
+
 - **A tone change written after a point where timing can move is made no
   earlier than its segment starts.** A `shift_phase`, `set_phase`,
   `shift_frequency` or `set_frequency` written after an answer of a
@@ -1675,6 +1709,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `controller.check(scheduled, 3)` failed with an `AttributeError`. They now
   raise `pulse.InvalidTypeError`: the first two say they take a scheduled
   kernel, the third that the limits are a `pulse.Controller` or `None`.
+- **A `figsize` that is not two numbers greater than 0 is refused when a
+  schedule is plotted.** `viz.plot_schedule`, `viz.save_schedule` and
+  `timeline()` passed `figsize` to matplotlib unchecked, so
+  `timeline(figsize=(0, 0))` failed with a `LinAlgError` and
+  `timeline(figsize="big")` with an error about units. They now raise
+  `pulse.InvalidValueError` that says what `figsize` takes, before
+  matplotlib is imported. A valid `figsize` plots as before.
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with

@@ -121,6 +121,22 @@ def test_what_is_not_a_schedule_or_a_path_is_refused_before_matplotlib_loads(low
     assert str(raised.value) == "save_schedule(): path is a str or a path-like object, got int"
 
 
+@pytest.mark.parametrize("figsize", [(0, 0), (-1, 4), (float("nan"), 4), "big", (14,)])
+def test_a_figsize_that_is_not_two_positive_numbers_is_refused_before_matplotlib_loads(
+    lowered, tmp_path, monkeypatch, figsize
+):
+    monkeypatch.setitem(sys.modules, "matplotlib.pyplot", None)
+    message = f"figsize is (width, height) in inches, two numbers greater than 0; got {figsize!r}"
+    for plot in (
+        lambda: viz.plot_schedule(lowered, figsize=figsize),
+        lambda: viz.save_schedule(lowered, tmp_path / "schedule.png", figsize=figsize),
+        lambda: lowered.timeline(figsize=figsize),
+    ):
+        with pytest.raises(InvalidValueError) as raised:
+            plot()
+        assert str(raised.value) == message
+
+
 def test_timeline_takes_the_keywords_of_plot_schedule(lowered):
     fig = lowered.timeline(figsize=(6, 2), title="two lines")
     assert tuple(fig.get_size_inches()) == (6, 2)
