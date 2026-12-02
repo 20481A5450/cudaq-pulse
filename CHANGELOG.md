@@ -13,10 +13,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
-- **Readout efficiency and assignment error checks.** Building a quantum system
-  refuses a `DispersiveReadout` whose `efficiency`, `error_1to0` or `error_0to1`
-  is not a finite number in `[0, 1]`.
-
 - **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
@@ -1178,6 +1174,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `qudits[<index>].readout`, with the system's other problems in one
   `QuantumSystemDefinitionError`; `None` and every `Drive` and `Readout`
   are accepted as before.
+- **Readout efficiency and assignment error checks.** Building a quantum system
+  refuses a `DispersiveReadout` whose `efficiency`, `error_1to0` or `error_0to1`
+  is not a finite number in `[0, 1]`.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's

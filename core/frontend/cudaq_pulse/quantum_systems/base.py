@@ -17,7 +17,7 @@ import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import FrozenInstanceError
 from itertools import chain
-from operator import attrgetter, eq, is_, methodcaller
+from operator import attrgetter, eq, is_, itemgetter, methodcaller
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -2321,7 +2321,10 @@ _QUDIT_VALUES = attrgetter(
     "label",
 )
 _DRIVE = attrgetter("drive")
-_READOUT = attrgetter("readout")
+_COMPONENT_VALUES = attrgetter("_values")
+_READOUT_FRACTIONS = itemgetter(
+    *map(DispersiveReadout._fields.index, ("efficiency", "error_1to0", "error_0to1"))
+)
 
 
 # Whether every one of *values* is None or a *kind*, checked once per type.
@@ -2329,25 +2332,19 @@ def _none_or(kind: type, values: Any) -> bool:
     return all(t is _NONE or issubclass(t, kind) for t in set(map(type, values)))
 
 
+# Whether no readout of *readouts*, one per qudit, needs the complete checks:
+# each is None or a DispersiveReadout, and the efficiency and assignment
+# errors of those are floats in [0, 1].
 def _readouts_ok(readouts: Sequence[Any]) -> bool:
-    types = set(map(type, readouts))
-    if types == {_NONE}:
+    kinds = set(map(type, readouts))
+    if kinds == {_NONE}:
         return True
-    if types <= {_NONE, DispersiveReadout}:
-        for r in readouts:
-            if r is not None:
-                eff, e10, e01 = r._values[3:6]
-                if not (
-                    _finite(eff)
-                    and 0 <= eff <= 1
-                    and _finite(e10)
-                    and 0 <= e10 <= 1
-                    and _finite(e01)
-                    and 0 <= e01 <= 1
-                ):
-                    return False
-        return True
-    return False
+    if not kinds <= {_NONE, DispersiveReadout}:
+        return False
+    fractions = tuple(
+        chain.from_iterable(map(_READOUT_FRACTIONS, map(_COMPONENT_VALUES, filter(None, readouts))))
+    )
+    return _finite_floats(fractions) and min(fractions) >= 0.0 and max(fractions) <= 1.0
 
 
 # Every problem with the values of *qudits*, a system's qudits by index.
@@ -2380,7 +2377,6 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
             and set(map(type, qudit_labels)) == {str}
             and len(set(nonempty_labels)) == len(nonempty_labels)
             and _none_or(Drive, map(_DRIVE, values))
-            and _none_or(Readout, map(_READOUT, values))
         ):
             return []
     problems: list[Problem] = []
