@@ -1383,6 +1383,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   an `AttributeError`. They now raise `pulse.InvalidTypeError` that says what
   they take, before matplotlib is imported. Scheduled kernels, their events
   and a `str` or path-like path plot and save as before.
+- **`controller.check` and `controller.usage` check their arguments.**
+  `controller.check(3)`, `controller.usage(3)` and
+  `controller.check(scheduled, 3)` failed with an `AttributeError`. They now
+  raise `pulse.InvalidTypeError`: the first two say they take a scheduled
+  kernel, the third that the limits are a `pulse.Controller` or `None`.
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with

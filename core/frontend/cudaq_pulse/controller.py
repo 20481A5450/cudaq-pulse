@@ -3339,7 +3339,20 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
     made, so a limit never fails first at export. A shared line of *limits*
     is checked as compiling for it checks it (the tones it plays at once).
     """
-    machine = lowered.options.machine
+    try:
+        machine = lowered.options.machine
+    except AttributeError:
+        raise InvalidTypeError(
+            "check() takes a scheduled kernel, as kernel.lower(...) returns; "
+            f"got {type(lowered).__name__}"
+        ) from None
+    if limits is not None:
+        from ._system import Controller
+
+        if not isinstance(limits, Controller):
+            raise InvalidTypeError(
+                f"check()'s limits are a pulse.Controller or None, got {type(limits).__name__}"
+            )
     limits = limits if limits is not None else machine.controller
     # The drives and readouts at once its control system was given, when
     # checked for that system's controller (or controllers).

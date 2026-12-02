@@ -650,6 +650,24 @@ def test_limits_report_instruction_spacing_detectors_and_feedback():
     assert check(lowered, limits) == []
 
 
+def test_check_and_usage_refuse_what_is_not_a_scheduled_kernel():
+    for function in (check, controller_module.usage):
+        name = function.__name__
+        for value, kind in ((3, "int"), (close_drives, "Kernel")):
+            with pytest.raises(pulse.InvalidTypeError) as info:
+                function(value)
+            assert str(info.value) == (
+                f"{name}() takes a scheduled kernel, as kernel.lower(...) returns; got {kind}"
+            )
+    lowered = pulse.compile(close_drives).lower(Q[0], Q[1])
+    for limits, kind in ((3, "int"), (ControlSystem(), "ControlSystem")):
+        with pytest.raises(pulse.InvalidTypeError) as info:
+            check(lowered, limits)
+        assert str(info.value) == f"check()'s limits are a pulse.Controller or None, got {kind}"
+    assert check(lowered, None) == check(lowered) == []
+    assert check(lowered, Controller()) == []
+
+
 def _reset_each(n):
     @pulse.kernel
     def reset_each(qudits):
