@@ -2167,6 +2167,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   before), a rate or shape that is not positive, and an outcome the readout
   never reports. Shots between these give the same results to within
   rounding.
+- **`controller.sample_waveform`, `shape_key` and `shape_known` say what a
+  waveform node is.** A node that is not a mapping, or a mapping without a
+  `"shape"`, failed with a `TypeError` or a `KeyError` about indexing. It now
+  raises `pulse.InvalidTypeError` or `pulse.InvalidValueError` that says a
+  waveform node of an exported program is a mapping with a `"shape"` and
+  shows what was given. `sample_waveform` refuses a `samples_per_cycle` that
+  is NaN, infinite, zero or negative with `pulse.InvalidValueError`. `None`
+  is still taken by `shape_key` and `shape_known`.
 - **Examples 19, 20 and 21 on a controller of coarser timesteps.** On a
   controller that starts and times operations every 4 cycles
   (`Controller(cycles_per_timestep=4)`), the binary search of
