@@ -376,7 +376,8 @@ class _LaneGapError(Exception):
     """Under rcp or alap_rcp, the program with the fills failed a timing
     check (an operation of the kernel moved, a fill moved, or the program
     lengthened): the policy's drive lanes, not the fills, decide where
-    pulses go, so the windows tried are left alone (decision 280)."""
+    pulses go, so the windows tried are left alone and the program
+    compiles."""
 
 
 def _float_wait(kernel: Kernel[...], entry: _Entry) -> CompilationError | None:
@@ -517,6 +518,10 @@ def specialize(
                 planned, windows = plan(
                     found, rule, sites.log, threshold, chosen, forward, _PADS, nothing=nothing
                 )
+            except planned.uncompared:
+                # The comparison that was not made (the plan names its
+                # error: nothing here loads it for a program without one).
+                break
         if planned.tiles:
             # Under rcp or alap_rcp: each window's fill kept if, with those
             # kept before it, no operation of the kernel moves; the others
@@ -560,20 +565,132 @@ def specialize(
                     # and planned so from here on.
                     nothing |= empty.windows
                     continue
+                except planned.uncompared as unknown:
+                    # Whether its fill moves an operation is not known: it
+                    # is left alone and says so, and is not one of those
+                    # the plan without any fill calls moved (in its place:
+                    # what names no window).
+                    earlier[window] = unknown.args[1]
+                    ready[ready.index(window)] = (-1, -1)
+                    continue
                 kept.append(window)
-            planned, windows = plan(
-                found,
-                rule,
-                sites.log,
-                threshold,
-                chosen,
-                forward,
-                _PADS,
-                frozenset(kept),
-                frozenset(left),
-                earlier,
-                nothing,
-            )
+            if planned.passed:
+                # The plan of every window wrote stretches after the last
+                # rounds of inner loops as rounds of a window. Where that
+                # window is not kept they are windows of their own: each
+                # is planned with the kept windows, and compiled when the
+                # plan fills it, as those were. One that no plan fills
+                # (*free*) stays a window of the plans that follow. Such
+                # a plan is the plan of the kept windows when no stretch
+                # follows it.
+                from ._idle_windows import stretches
+
+                free: list[tuple[int, int]] = []
+                # Whether the last plan made is the plan of the kept
+                # windows, and its program when that is compiled.
+                current = False
+                entry = None
+                for stretch in stretches(planned.passed, kept)[:_TRIALS]:
+                    planned, windows = plan(
+                        found,
+                        rule,
+                        sites.log,
+                        threshold,
+                        chosen,
+                        forward,
+                        _PADS,
+                        frozenset((*kept, *free, *stretch)),
+                        frozenset(left),
+                        earlier,
+                        nothing,
+                    )
+                    current = True
+                    entry = None
+                    if planned.unwritten:
+                        # The stretch has no statement to be written at
+                        # and the gap after it is longer: what is left of
+                        # that gap is planned whatever the windows chosen
+                        # (``_after_unwritten``), so this is not the plan
+                        # of the kept windows. The stretch says why it is
+                        # left alone, and stays out of the plans to come.
+                        earlier.update(
+                            ((w.qudit, w.end), w.result)
+                            for w in windows
+                            if (w.qudit, w.end) in stretch
+                        )
+                        current = False
+                        continue
+                    if not planned.tiles:
+                        # No window is filled: nothing to compile.
+                        free += stretch
+                        continue
+                    listed = {(w.qudit, w.end): w for w in windows}
+                    fills = [key for key in stretch if key in listed and listed[key].filled]
+                    # What the plan leaves alone in the stretch says why,
+                    # in any plan.
+                    earlier.update(
+                        (key, listed[key].result)
+                        for key in stretch
+                        if key in listed and key not in fills
+                    )
+                    if not fills:
+                        # Nothing more to compile than without it.
+                        free += stretch
+                        continue
+                    try:
+                        entry = _filled(
+                            kernel,
+                            values,
+                            target,
+                            options,
+                            planned,
+                            windows,
+                            lines,
+                            items,
+                            sites,
+                            lowered,
+                        )
+                    except _LaneGapError:
+                        left += fills
+                    except _EmptyFillError as empty:
+                        nothing |= empty.windows
+                    except planned.uncompared as unknown:
+                        earlier.update(dict.fromkeys(fills, unknown.args[1]))
+                    else:
+                        kept += fills
+                        continue
+                    current = False
+                if entry is not None:
+                    # The last stretch was compiled with the kept windows.
+                    return entry
+                if not current:
+                    planned, windows = plan(
+                        found,
+                        rule,
+                        sites.log,
+                        threshold,
+                        chosen,
+                        forward,
+                        _PADS,
+                        frozenset((*kept, *free)),
+                        frozenset(left),
+                        earlier,
+                        nothing,
+                    )
+            else:
+                planned, windows = plan(
+                    found,
+                    rule,
+                    sites.log,
+                    threshold,
+                    chosen,
+                    forward,
+                    _PADS,
+                    frozenset(kept),
+                    frozenset(left),
+                    earlier,
+                    nothing,
+                )
             while planned.tiles:
                 try:
                     return _filled(
@@ -605,7 +722,8 @@ def specialize(
                     )
                     continue
                 except _LaneGapError:
-                    # The kept fills together still move an operation: none.
+                    # The kept fills together still move an operation: none
+                    # (of those tried: the first plan's and the kept ones).
                     planned, windows = plan(
                         found,
                         rule,
@@ -615,7 +733,24 @@ def specialize(
                         forward,
                         _PADS,
                         frozenset(),
-                        frozenset(ready[:_TRIALS]),
+                        frozenset((*ready[:_TRIALS], *kept)),
+                        earlier,
+                        nothing,
+                    )
+                except planned.uncompared as unknown:
+                    # The kept fills together were not compared: none, and
+                    # each says so.
+                    earlier.update(dict.fromkeys(kept, unknown.args[1]))
+                    planned, windows = plan(
+                        found,
+                        rule,
+                        sites.log,
+                        threshold,
+                        chosen,
+                        forward,
+                        _PADS,
+                        frozenset(),
+                        frozenset(left),
                         earlier,
                         nothing,
                     )
@@ -651,28 +786,31 @@ def _filled(
 
     rule = options.idle_replacement
     assert rule is not None and rule.fill is not None
-    from .controller import ControllerLimitError
-
     try:
         filling = Sites(planned, rule)
         entry = kernel._specialize(values, target, options.traced(filling, keeps_schedule=True))
         filling.finish()
         if filling.nothing:
             raise _EmptyFillError(frozenset(filling.nothing))
-    except ControllerLimitError as error:
-        # The program without the fills fits: the fills' pulses do not, as
-        # they count against the control system like any pulse. The error
-        # keeps its type and what it lists, and says so.
-        fix = (
-            "fill fewer qudits (qudits=), use a fill with fewer pulses, or raise the "
-            "control system's limit"
-        )
-        error.args = (
-            f"idle replacement: with the idle windows of {kernel.__name__}() filled by "
-            f"{rule.fill.__name__}(), {error.args[0]}; {fix}",
-            *error.args[1:],
-        )
-        error.fix = fix
+    except CompilationError as error:
+        # The controller's limit error, or one derived from it, is told
+        # by the violations it lists, which it sets itself: naming the
+        # class would load the controller module, here or where a rule
+        # is made, for programs that never see the error.
+        if "violations" in error.__dict__:
+            # The program without the fills fits: the fills' pulses do not,
+            # as they count against the control system like any pulse. The
+            # error keeps its type and what it lists, and says so.
+            fix = (
+                "fill fewer qudits (qudits=), use a fill with fewer pulses, or raise the "
+                "control system's limit"
+            )
+            error.args = (
+                f"idle replacement: with the idle windows of {kernel.__name__}() filled by "
+                f"{rule.fill.__name__}(), {error.args[0]}; {fix}",
+                *error.args[1:],
+            )
+            error.fix = fix
         raise
     if entry.guard.impure:
         raise UnsupportedError(
@@ -694,9 +832,27 @@ def _filled(
         )
     except CompilationError as error:
         if error.code == "timing" and options.schedule in ("rcp", "alap_rcp"):
-            # Not an error (decision 280): specialize() leaves the windows
-            # whose fills move another operation unfilled.
+            # Not an error under these policies: specialize() leaves the
+            # windows whose fills move another operation unfilled.
             raise _LaneGapError() from None
+        raise
+    except planned.uncompared as unknown:
+        if options.schedule in ("rcp", "alap_rcp"):
+            # Not an error either: specialize() leaves the windows tried
+            # unfilled, and they say that nothing was compared.
+            raise
+        raise CompilationError(unknown.args[0], code="timing") from None
+    except planned.fault:
+        # What is filled after a loop's unwritten last round plays
+        # earlier than planned, where the qudit may be read out: held in
+        # place by its wait it is not (``Plan.hold``).
+        if planned.waits and planned.hold():
+            try:
+                return _filled(
+                    kernel, values, target, options, planned, windows, lines, items, sites, plain
+                )
+            except Exception:
+                planned.release()
         raise
     if lowered.duration != plain.duration:
         if options.schedule in ("rcp", "alap_rcp"):
@@ -706,6 +862,21 @@ def _filled(
             f"program lasts {lowered.duration} instead of {plain.duration}",
             code="timing",
         )
+    if planned.unwritten:
+        # The cycles of a loop's last round that nothing is written in
+        # are windows of this program. What it fills after them plays
+        # earlier than planned: the program with the waits that hold it
+        # in place is the one kept if it compiles too.
+        from ._idle_windows import listed
+
+        if planned.waits and planned.hold():
+            try:
+                return _filled(
+                    kernel, values, target, options, planned, windows, lines, items, sites, plain
+                )
+            except Exception:
+                planned.release()
+        windows = listed(windows, planned.unwritten, planned.slid)
     module.strip_sites()
     lowered.options = options.without_rule()
     lowered.metrics.idle_windows = windows  # type: ignore[attr-defined]
