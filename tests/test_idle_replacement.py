@@ -83,7 +83,7 @@ def test_there_is_no_pass_member_or_keyword_for_it():
 def test_a_rule_holds_what_it_was_given():
     data = Q[0:2]
     rule = pulse.IdleReplacement(
-        echo, threshold=200, qudits=data, leading=True, trailing=1, align="end"
+        echo, threshold=200, qudits=data, leading=True, trailing=True, align="end"
     )
     assert rule.fill is echo
     assert rule.threshold == 200 and type(rule.threshold) is int
@@ -198,6 +198,16 @@ def test_align_and_qudits_are_checked():
     with pytest.raises(pulse.InvalidValueError, match="qudits is empty"):
         _rule(qudits=[])
     assert _rule(qudits=Q[3]).qudits == (Q[3],)
+
+
+@pytest.mark.parametrize("name", ["leading", "trailing"])
+@pytest.mark.parametrize("flag", ["no", 1, None])
+def test_leading_and_trailing_are_true_or_false(name, flag):
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        _rule(**{name: flag})
+    assert str(info.value) == f"IdleReplacement(): {name} is True or False, not {flag!r}"
+    assert getattr(_rule(**{name: True}), name) is True
+    assert getattr(_rule(**{name: False}), name) is False
 
 
 # -- The options of a kernel whose idle windows are replaced ------------------
