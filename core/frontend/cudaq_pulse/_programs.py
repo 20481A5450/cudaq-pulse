@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 from .compiler import (
     _VALUES_TYPES,
     ScheduledKernel,
+    Segment,
     _bind_checked,
     _bind_count_error,
     _values_type,
@@ -225,6 +226,28 @@ class _Placed(ScheduledKernel):
         call made: their type needs no check."""
         return _place(self, values, carriers, target)
 
+    # A call placed on given qudits has a schedule of its own where the
+    # control system lists one of their lines (a delayed line, or any line
+    # of several controllers): its segments are read from the placed
+    # module, which its events and its duration read too.
+    # ``ScheduledKernel._segments`` builds them the same way from the module
+    # a program without carriers has. Which segment each event lies in is
+    # the same in both modules (``_event_segments``).
+    def _segments(self) -> tuple[list[Segment], list[int | None]]:
+        if not self.carriers:
+            return super()._segments()
+        module = self._concrete()
+        with self._lock:
+            boundaries = module.segment_boundaries()
+        segments = [Segment(0, "start", -1, 0, 0, 0)]
+        after: list[int | None] = [None]
+        for k, (kind, line, start, lowest, highest, before) in enumerate(boundaries, start=1):
+            most = segments[before].max_shift_cycles
+            extra = None if most is None or highest < 0 else most + highest - lowest
+            segments.append(Segment(k, kind, line, start + lowest, 0, extra))
+            after.append(before)
+        return segments, after
+
 
 def _placement(view: ScheduledKernel) -> Any:
     """*view*'s module with its carriers bound and its float arguments kept,
@@ -237,7 +260,11 @@ def _placement(view: ScheduledKernel) -> Any:
         with view._lock:
             target = view.quantum_system
             _, frequencies, readouts = target._frequency_tables(max(view.carriers) + 1)
-            module = view._module.place_carriers(view.carriers, frequencies, readouts)
+            # A scheduled module is scheduled again where the control system
+            # lists a line of a carrier, as the call's own module is
+            # (``_concrete_general``).
+            args = _schedule_args(view.options, view.clocks) if view.scheduled else ()
+            module = view._module.place_carriers(view.carriers, frequencies, readouts, *args)
         if len(role.modules) >= _PLACED_MODULES:
             role.modules.clear()
         role.modules[key] = module

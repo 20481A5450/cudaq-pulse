@@ -651,14 +651,12 @@ def for_line(em: Any, fname: str, operands: tuple[Any, ...]) -> tuple[Any, ...]:
     if qudit < 0:
         qudit = _traced_back(b, operands[0])
     if qudit < 0:
-        raise CompilationError(
-            f"{fname}(): plays samples on a runtime qudit's line, and the control "
-            "system's controllers play different sample rates, so the rate they "
-            "need depends on the qudit a call binds; play them on a static qudit's "
-            "line, or give the controllers one sample rate",
-            code="control_system",
-        )
-    rate = b.sample_rate_of(fname, qudit)
+        # A runtime qudit's line: the rate of the qudit the call binds.
+        from .._placed_lines import slot_rate
+
+        rate = slot_rate(fname, qudit)
+    else:
+        rate = b.sample_rate_of(fname, qudit)
     again = _resampled(em, wave, rate)
     if again is None:
         program = getattr(b, "clock_ghz", 2.0)

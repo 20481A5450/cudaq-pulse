@@ -1686,6 +1686,12 @@ class ControlSystem:
         )
         if found is not None:
             found = dataclasses.replace(found, readout_latency_cycles=self._outcome_latency(found))
+            if len({c.grid for c in found.controllers}) > 1:
+                # Controllers that move in different timesteps: a trace
+                # that asks for a runtime qudit's line's gets the call's.
+                from ._placed_lines import mixed
+
+                found = mixed(found)
         self._plans[program_ghz] = found
         return found
 

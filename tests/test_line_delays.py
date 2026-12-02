@@ -7,10 +7,13 @@ fine delay, and a change of delays alone schedules again."""
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import pickle
+import types
 
 import cudaq_pulse as pulse
+import numpy as np
 import pytest
 from cudaq_pulse.controller import DriveLine, ReadoutLine
 
@@ -366,3 +369,256 @@ def test_a_call_with_new_values_keeps_the_delays():
     compiled = pulse.compile(rabi, schedule="asap", control_system=machine)
     assert [s for _, s in _starts(compiled.lower(Q[0], 0.2))][0] == 2
     assert [s for _, s in _starts(compiled.lower(Q[0], 0.4))][0] == 2
+
+
+# ── A kernel of any qudits, placed on delayed lines ──────────────────────────
+
+
+@pulse.kernel
+def one_readout(b):
+    rb = get_readout_line(b)
+    readout(rb, square(400 * pulse.ns, 0.05))
+
+
+@pulse.kernel
+def rounds(q, r):
+    d = get_drive_line(q)
+    e = get_drive_line(r)
+    ro = get_readout_line(r)
+    for _ in range(3):
+        drive(d, square(20, 0.1))
+        drive(e, square(30, 0.1))
+        sync(d, e)
+    sync(d, e, ro)
+    readout(ro, square(100, 0.05))
+
+
+@pulse.kernel
+def waited_on_two(q, r, tau: float):
+    d = get_drive_line(q)
+    ro = get_readout_line(r)
+    drive(d, square(8, 0.1))
+    wait(d, tau)
+    sync(d, ro)
+    readout(ro, square(40, 0.05))
+
+
+@pulse.kernel
+def two_pulses(q, r, amplitude: float):
+    d = get_drive_line(q)
+    e = get_drive_line(r)
+    drive(d, gaussian(32, amplitude, 8.0))
+    sync(d, e)
+    drive(e, gaussian(32, amplitude, 8.0))
+
+
+@pulse.kernel
+def rounded_drive(q, r):
+    d = get_drive_line(q)
+    e = get_drive_line(r)
+    drive(d, square(pulse.round_duration(d, 13), 0.1))
+    sync(d, e)
+    drive(e, square(pulse.round_duration(e, 13) + pulse.round_duration(d, 5), 0.1))
+
+
+def _ramp(t):
+    return 0.01 * t
+
+
+@pulse.kernel
+def sampled_drive(q, r):
+    d = get_drive_line(q)
+    e = get_drive_line(r)
+    drive(d, custom(16, _ramp))
+    sync(d, e)
+    drive(e, custom(8, _ramp))
+
+
+def _for_any_qudits(kernel):
+    """*kernel* with each qudit parameter annotated ``pulse.Qudit``: the same
+    function, compiled once for any qudits and placed by each call."""
+    fn = kernel.__pulse_kernel_fn__
+    made = types.FunctionType(
+        fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__
+    )
+    made.__annotations__ = {
+        name: fn.__annotations__.get(name, pulse.Qudit) for name in inspect.signature(fn).parameters
+    }
+    return pulse.kernel(schedule=kernel.schedule, unroll_threshold=kernel.unroll_threshold)(made)
+
+
+def _two_delayed(delays, latencies=(0, 0), **controller):
+    """Two controllers on one clock, playing the lines of qudits 0, 1 and 2,
+    3, each with its feedback latency of *latencies*."""
+    return pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(
+                drive_lines=[DriveLine(q, delay_ns=delays.get(("drive", q), 0.0)) for q in qudits],
+                readout_lines=[
+                    ReadoutLine(q, delay_ns=delays.get(("readout", q), 0.0)) for q in qudits
+                ],
+                feedback_latency_cycles=latency,
+                **controller,
+            )
+            for qudits, latency in zip(((0, 1), (2, 3)), latencies, strict=True)
+        ]
+    )
+
+
+# What names the placement in an export and not the program: the symbols a
+# kernel of any qudits gives its slots, and the native frequencies it leaves
+# to them.
+_OF_THE_PLACEMENT = ("symbols", "program_id", "native_frequency_hz", "native_frequencies_hz")
+
+
+def _program(exported):
+    if isinstance(exported, dict):
+        return {k: _program(v) for k, v in exported.items() if k not in _OF_THE_PLACEMENT}
+    if isinstance(exported, list):
+        return [_program(v) for v in exported]
+    return exported
+
+
+def _read(name, read):
+    try:
+        return read()
+    except (pulse.CompilationError, pulse.UnsupportedError, ValueError) as error:
+        return f"{name}: {type(error).__name__}: {error}"
+
+
+def _placed_outputs(compiled, args):
+    """What a call gives of its schedule: its events, segments, duration and
+    exports (each controller's part too), or the error each raises."""
+    try:
+        lowered = compiled.lower(*args)
+    except (pulse.CompilationError, ValueError) as error:
+        return {"lower": f"{type(error).__name__}: {error}"}
+    found = {
+        "schedule": _read("schedule", lambda: list(lowered.schedule)),
+        "segments": _read("segments", lowered.segments),
+        "duration": _read("duration", lambda: float(lowered.duration)),
+        "report": _read("report", lowered.classical_report),
+    }
+    for version in (1, 2):
+        for controller in (None, 0, 1):
+            found[f"export /{version}, controller {controller}"] = _read(
+                "export",
+                lambda v=version, c=controller: _program(
+                    lowered.export_to_controller(version=v, controller=c)
+                ),
+            )
+    return found
+
+
+def _two_clocks():
+    """Qudits 0 and 1 on a 1 GHz controller, 2 and 3 on one at 0.5 GHz, under
+    a 2 GHz program clock: their lines move in timesteps of 2 and 4 cycles."""
+    return pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(
+                drive_lines=list(qudits),
+                readout_lines=list(qudits),
+                clock_ghz=ghz,
+                alignment_tolerance_cycles=1,
+            )
+            for qudits, ghz in (((0, 1), 1.0), ((2, 3), 0.5))
+        ]
+    )
+
+
+PLACED_ON = {
+    "no control system": None,
+    "no delays": _delayed(),
+    "delays": _delayed({("readout", 1): 30.0, ("drive", 1): 6.0, ("drive", 2): 3.5}),
+    "fine delays": _delayed({("readout", 1): 30.3, ("drive", 2): 4.2}, max_fine_delay_ns=1.0),
+    "two controllers": _two_delayed({}, alignment_tolerance_cycles=1),
+    "two controllers, delays": _two_delayed({("drive", 1): 6.0, ("readout", 3): 2.5}),
+    "two latencies": _two_delayed({}, alignment_tolerance_cycles=4, latencies=(100, 300)),
+    "two clocks": _two_clocks(),
+}
+PLACEMENTS = ((0, 1), (1, 0), (2, 3), (3, 1), (1, 2))
+
+
+@pytest.mark.parametrize("system", PLACED_ON, ids=lambda name: name.replace(" ", "_"))
+@pytest.mark.parametrize(
+    "kernel, values",
+    [
+        (one_readout, ()),
+        (two_lines, ()),
+        (feedback, ()),
+        (rounds, ()),
+        (two_pulses, (0.3,)),
+        # On two clocks, whole timesteps of the first controller's lines only.
+        (waited_on_two, (30.0,)),
+        (rounded_drive, ()),
+        (sampled_drive, ()),
+    ],
+    ids=lambda case: getattr(case, "name", None),
+)
+def test_a_kernel_of_any_qudits_is_scheduled_as_one_written_for_its_qudits(kernel, values, system):
+    given, for_any = _fresh(kernel), _for_any_qudits(kernel)
+    count = len(inspect.signature(kernel.__pulse_kernel_fn__).parameters) - len(values)
+    options = {} if PLACED_ON[system] is None else {"control_system": PLACED_ON[system]}
+    compared = 0
+    for schedule in ("asap", "alap", "rcp", "alap_rcp"):
+        written = pulse.compile(given, schedule=schedule, **options)
+        placed = pulse.compile(for_any, schedule=schedule, **options)
+        for qudits in PLACEMENTS:
+            args = (*(Q[q] for q in qudits[:count]), *values)
+            expected = _placed_outputs(written, args)
+            assert _placed_outputs(placed, args) == expected, (schedule, qudits)
+            # On one controller every placement compiles, and gives events.
+            assert system.startswith("two ") or expected["schedule"]
+            compared += "schedule" in expected
+    assert compared >= 8
+
+
+def test_a_kernel_of_any_qudits_is_delayed_as_the_line_it_is_placed_on():
+    # 30 ns on qudit 1's readout line are 60 cycles of the 2 GHz clock.
+    machine = _delayed({("readout", 1): 30.0})
+    compiled = pulse.compile(_for_any_qudits(one_readout), control_system=machine)
+    on_1, on_0 = compiled.lower(Q[1]), compiled.lower(Q[0])
+    assert on_1.carriers == (1,) and on_1.arguments == ()
+    assert [(e.kind, e.qudit, e.start) for e in on_1.schedule] == [("readout", 1, 60)]
+    assert float(on_1.duration) == 430.0
+    (event,) = on_1.export_to_controller()["events"]
+    assert (event["start_cycles"], event["end_cycles"]) == (60, 860)
+    assert [(e.kind, e.qudit, e.start) for e in on_0.schedule] == [("readout", 0, 0)]
+    assert float(on_0.duration) == 400.0
+
+
+def test_a_placed_call_with_values_is_simulated_on_its_delayed_lines():
+    machine = _delayed({("drive", 1): 6.0, ("drive", 2): 3.5})
+    written = pulse.compile(_fresh(two_pulses), schedule="asap", control_system=machine)
+    placed = pulse.compile(_for_any_qudits(two_pulses), schedule="asap", control_system=machine)
+    for qudits in ((0, 1), (1, 2)):
+        args = (Q[qudits[0]], Q[qudits[1]], 0.2)
+        expected = pulse.simulate(written.lower(*args))
+        simulated = pulse.simulate(placed.lower(*args))
+        assert list(simulated.times_ns) == list(expected.times_ns)
+        assert np.array_equal(simulated.density_matrix, expected.density_matrix)
+    # The delay is in the simulated schedule: the first pulse starts 12 cycles in.
+    assert [e.start for e in placed.lower(Q[1], Q[2], 0.2).schedule][0] == 12
+
+
+def test_a_call_is_scheduled_again_only_for_lines_the_control_system_lists():
+    # On one controller the control system lists the delayed lines: a call
+    # that takes none of them shares the schedule made before its qudits
+    # were known, which is the written kernel's there.
+    def starts(lowered):
+        return [(e.kind, e.start) for e in lowered.schedule]
+
+    for_any = _for_any_qudits(feedback)
+    one = pulse.compile(for_any, control_system=_delayed({("drive", 1): 6.0}))
+    written = pulse.compile(_fresh(feedback), control_system=_delayed({("drive", 1): 6.0}))
+    assert starts(one.lower(Q[2], Q[3])) == starts(written.lower(Q[2], Q[3]))
+    assert starts(one.lower(Q[2], Q[3])) == starts(one.lower(Q[3], Q[0]))
+    assert starts(one.lower(Q[2], Q[1])) != starts(one.lower(Q[2], Q[3]))
+    # Qudit 1's drive line is the delayed one: its readout line is not.
+    assert starts(one.lower(Q[1], Q[3])) == starts(one.lower(Q[2], Q[3]))
+    # On several controllers every line is listed, with its controller: the
+    # branch waits for the feedback latency of the controller that reads.
+    machine = _two_delayed({}, alignment_tolerance_cycles=4, latencies=(100, 300))
+    two = pulse.compile(for_any, control_system=machine)
+    assert [e.start for e in two.lower(Q[0], Q[1]).schedule][1] == 100 + 100
+    assert [e.start for e in two.lower(Q[2], Q[3]).schedule][1] == 100 + 300

@@ -1,0 +1,224 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Kernels whose trace reads the timestep or the sample rate of a runtime
+qudit's line, on a control system whose controllers differ in them.
+
+A kernel with runtime qudits is traced once and placed by each call. On
+controllers with different timesteps or sample rates a trace may ask for
+what only the placement gives: ``round_duration`` on a runtime qudit's line,
+the timestep a ``float`` wait length on it is checked against, the rate
+``custom()`` is sampled at for it. The trace is made for a call, whose
+qudits are known: the answer is that of the line of the qudit the call
+binds (``_slot_line``, from the call ``_build_placed`` records), as the
+kernel written for that qudit gets it, and the kernel is traced once, with
+its own Python run once. A trace that has
+asked serves the calls whose runtime qudits' lines have the same timesteps
+and rates: from the first question on, the kernel's dispatchers keep one
+specialization per distinct tuple of them (``_ByLines``).
+
+A kernel whose trace never asks keeps its one specialization for every
+call, and its dispatcher. Nothing here is imported on a control system
+whose controllers move in one timestep at one rate.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from . import _clocks
+from ._clocks import ClockPlan
+from ._device import Qudit
+from ._errors import CompilationError
+from .compiler import _DEFAULT_MACHINE
+from .kernel._kernel import Kernel, _dispatchers
+from .kernel._placing import _Placing, _tracing
+
+if TYPE_CHECKING:
+    from ._device import QuantumSystem
+
+# What a line has of its controller: its timestep in program cycles and its
+# samples per program cycle, as ``_clocks.sample_rate`` gives them.
+_Line = tuple[int, "tuple[int, int] | None"]
+# By carrier, its drive line's and its readout line's; None for a line no
+# controller plays.
+_Table = dict[int, tuple["_Line | None", "_Line | None"]]
+
+
+@dataclass(frozen=True)
+class _MixedPlan(ClockPlan):
+    """The clock plan of controllers that move in different timesteps: the
+    timestep of a runtime qudit's line is that of the qudit a call binds."""
+
+    def grid_of(self, role: str, qudit: int) -> int:
+        # The owners are those of several controllers: never None here.
+        owner = self.owners.get((role, qudit))  # type: ignore[union-attr]
+        if owner is None:
+            return self._unowned(role, qudit)
+        return self.controllers[owner].grid
+
+    def _unowned(self, role: str, qudit: int) -> int:
+        if qudit < 0:
+            line = _slot_line(role, qudit)
+            if line is not None:
+                return line[0]
+        # A line no controller plays, or a trace that is not a call's:
+        # where every controller's timesteps meet.
+        return self.lcm
+
+
+def mixed(plan: ClockPlan) -> ClockPlan:
+    """*plan* of a control system of several controllers, as a ``_MixedPlan``
+    when their timesteps differ."""
+    if plan.owners is None or len({c.grid for c in plan.controllers}) < 2:
+        return plan
+    return _MixedPlan(
+        plan.program_ghz,
+        plan.controllers,
+        plan.reference_clock_ghz,
+        plan.owners,
+        plan.readout_latency_cycles,
+    )
+
+
+def _table(target: QuantumSystem, machine: Any) -> _Table | None:
+    """By carrier, the lines of *machine*'s control system at *target*'s
+    clock; ``None`` where its controllers move in one timestep at one rate,
+    and for a program checked as one controller."""
+    system = machine._system
+    if system is None or machine.controller is not None:
+        return None
+    # Kept with the system's clock plans, under a key no clock is.
+    key = ("lines", target.clock_ghz)
+    try:
+        found: _Table | None = system._plans[key]
+    except KeyError:
+        plan = system._clock_plan(target.clock_ghz)
+        rates = [_clocks.sample_rate(c, target.clock_ghz) for c in system.controllers]
+        steps = [1] * len(rates) if plan is None else [c.grid for c in plan.controllers]
+        found = None
+        if len(set(steps)) > 1 or len(set(rates)) > 1:
+            found = {}
+            for (role, carrier), owner in system._line_owners.items():
+                drive, readout = found.get(carrier, (None, None))
+                line = (steps[owner], rates[owner])
+                found[carrier] = (line, readout) if role == "drive" else (drive, line)
+        system._plans[key] = found
+    return found
+
+
+def _machine(target: QuantumSystem, options: Any) -> Any:
+    machine = options.machine
+    if machine is _DEFAULT_MACHINE and target.control_system is not None:
+        # Compiled for no control system: the one of the qudits.
+        return target.control_system._machine
+    return machine
+
+
+def _slot_line(role: str, qudit: int) -> _Line | None:
+    """The line of *role* of the runtime qudit a trace knows as *qudit*
+    (slot k traces as the qudit of index -1 - k), for the call the trace is
+    made for, which ``_build_placed`` records; ``None`` when the trace is
+    not a call's, or no controller plays that line. The kernel's
+    dispatchers keep one specialization per distinct lines of its runtime
+    qudits from here on.
+    """
+    record = _tracing.placed
+    slot = -1 - qudit
+    while record is not None:
+        kernel, values, target, options, outer = record
+        handles: list[Any] = []
+        for i in kernel._slotted:
+            value = values[i]
+            if value.__class__ is Qudit:
+                handles.append(value)
+            else:
+                handles.extend(value)
+        if slot >= len(handles):
+            return None
+        index = handles[slot].index
+        if index < 0:
+            # A kernel traced inside another's trace, on that one's runtime
+            # qudit: the call is the outer kernel's.
+            slot = -1 - index
+            record = outer
+            continue
+        table = _table(target, _machine(target, options))
+        if table is None:
+            return None
+        _by_lines(kernel)
+        lines = table.get(index)
+        return None if lines is None else lines[0 if role == "drive" else 1]
+    return None
+
+
+def slot_rate(fname: str, qudit: int) -> tuple[int, int] | None:
+    """The sample rate of the line a drive or readout (*fname*) of a runtime
+    qudit plays on, for the call the trace is made for."""
+    line = _slot_line(fname, qudit)
+    if line is None:
+        raise CompilationError(
+            f"{fname}(): plays samples on a runtime qudit's line, and the control "
+            "system's controllers play different sample rates, so the rate they "
+            "need depends on the qudit a call binds; play them on a static qudit's "
+            "line, or give the controllers one sample rate",
+            code="control_system",
+        )
+    return line[1]
+
+
+def _by_lines(kernel: Kernel[Any]) -> None:
+    """Make *kernel*'s dispatchers, and those made for it later, keep a
+    specialization per distinct lines of its runtime qudits."""
+    if kernel._dispatcher_type is _ByLines:
+        return
+    kernel._dispatcher_type = _ByLines
+    for dispatcher in list(_dispatchers):
+        held = dispatcher.kernel
+        if dispatcher.__class__ is _Placing and (
+            held is kernel or getattr(held, "_kernel", None) is kernel
+        ):
+            dispatcher.__class__ = _ByLines
+
+
+class _ByLines(_Placing):
+    """The dispatcher of a kernel with runtime qudits whose trace has asked
+    for the timestep or the rate of their lines: its key holds what the
+    lines of a call's runtime qudits have of them, so each distinct tuple
+    has its own specialization, traced once, and the calls with the same
+    tuple share it. On a control system whose controllers do not differ the
+    key is ``_Placing``'s."""
+
+    # By id of a quantum system, the system and what the lines of each
+    # carrier have on it (``_table``); made by the first key.
+    _tables: dict[int, tuple[Any, _Table | None]]
+
+    def _key(self, target: QuantumSystem, values: tuple[Any, ...]) -> Any:
+        key = _Placing._key(self, target, values)
+        try:
+            held, table = self._tables[id(target)]
+        except (AttributeError, KeyError):
+            held = None
+        if held is not target:
+            table = self._table(target)
+        if table is None:
+            return key
+        lines = []
+        for i in self.kernel._slotted:
+            value = values[i]
+            if value.__class__ is Qudit:
+                lines.append(table.get(value.index))
+            else:
+                lines.extend([table.get(q.index) for q in value])
+        return (*key, *lines)
+
+    def _table(self, target: QuantumSystem) -> _Table | None:
+        table = _table(target, _machine(target, self.options))
+        try:
+            tables = self._tables
+        except AttributeError:
+            tables = self._tables = {}
+        if len(tables) >= 64:
+            tables.clear()
+        tables[id(target)] = (target, table)
+        return table
