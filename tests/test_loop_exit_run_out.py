@@ -176,6 +176,65 @@ def test_a_round_that_did_not_run_reads_nothing():
     assert np.mean([row[:2] == [1, 0] for row in records.tolist()]) > 0.9
 
 
+@pulse.kernel(loop_exit="run_out")
+def reset_in_rounds(qudit, rounds: int, tries: int):
+    """A conditional reset inside the rounds: the reset loop is the last
+    statement of its round."""
+    d = get_drive_line(qudit)
+    r = get_readout_line(qudit)
+    flip = d.get_calibration(pulse.gates.X)
+    ro = r.get_calibration(pulse.gates.READOUT)
+    for _ in range(rounds):
+        drive(d, flip)
+        sync(d, r)
+        for _ in range(tries):
+            m = readout(r, ro)
+            sync(d, r)
+            if not m:
+                break
+            drive(d, flip)
+            sync(d, r)
+
+
+def _in_rounds(rounds: int, tries: int):
+    return pulse.compile(reset_in_rounds, control_system=CS).lower(Q0, rounds, tries)
+
+
+@pytest.mark.level0
+def test_a_reset_inside_rounds_compiles_to_two_loops_of_fixed_length():
+    text = _in_rounds(3, 4).mlir()
+    assert text.count("scf.for") == 2 and "pulse.leave_if" not in text
+    assert text.count("pulse.run_out") == 1
+    # One round more is one round's length more; one try more is one try's
+    # length more in every round.
+    base = length(_in_rounds(3, 4))
+    a_round = length(_in_rounds(4, 4)) - base
+    a_try = (length(_in_rounds(3, 5)) - base) // 3
+    assert a_round > 0 and a_try > 0
+    assert length(_in_rounds(6, 4)) - base == 3 * a_round
+    assert length(_in_rounds(3, 8)) - base == 3 * 4 * a_try
+    assert length(_in_rounds(100, 16)) == 100 * (a_round + 12 * a_try)
+
+
+@pytest.mark.level0
+def test_a_reset_inside_rounds_reads_until_zero_in_every_round():
+    rounds, tries = 3, 4
+    program = _in_rounds(rounds, tries)
+    result = pulse.simulate(program, levels=2, shots_count=400, seed=5)
+    records = np.asarray(result.records).reshape(400, rounds, tries)
+    usual = 0
+    for shot in records.tolist():
+        for row in shot:
+            # Each reset reads until its first 0 and nothing after.
+            ran = [level for level in row if level != -1]
+            assert row == ran + [-1] * (tries - len(ran))
+            assert ran and (ran[-1] == 0 or len(ran) == tries)
+            assert all(level == 1 for level in ran[:-1])
+        # Every round flips the qubit, reads 1, flips it back and reads 0.
+        usual += all(row[:2] == [1, 0] for row in shot)
+    assert usual > 0.75 * 400, usual
+
+
 @pulse.kernel
 def left_without_a_choice(qudit, tries: int):
     d = get_drive_line(qudit)
