@@ -1116,6 +1116,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line's next sync, the cycles the qudit idles through from where the
   fill's window now ends to that sync are listed as left alone where
   they are as long as the threshold.
+- **`round_duration` and `custom()` on a line that has had an operation,
+  where the controllers' timesteps or sample rates differ.** A kernel lost
+  track of the line's qudit after the line's first operation.
+  `round_duration(line, 13)` then rounded to the timestep every controller's
+  divide (16 cycles on a line that moves in timesteps of 2, where it gives
+  14 before the first operation), so the pulse was a different length; and
+  a drive of `custom()` samples on such a line, or in a loop, was refused
+  as if the line were a runtime qudit's. Both take the line's own
+  controller, wherever in the kernel they are asked.
+- **A centred idle fill starts on a timestep of its line.** The wait
+  `replace_idle` writes before a centred fill was half of what the fill
+  leaves over in its window, whatever the line's timestep: a fill of 14
+  cycles in a window of 392 on a line that moves in timesteps of 2 was to
+  start 189 cycles in, and the program was refused
+  (`ControllerLimitError: ... 189 cycles isn't a whole number of
+  timesteps`). The half is rounded down to the line's timestep: that fill
+  starts 188 cycles in and is followed by a wait of 190. A fill whose half
+  is whole timesteps, a fill at the start or the end of its window, and
+  every fill on a line whose timestep is one cycle are where they were.
 - **`segments()` of a call that binds a wait length.** A kernel with a
   `float` wait length is scheduled at its lowest lengths and again with each
   call's values. `segments()`, and the `segments` of the controller export,
@@ -1124,6 +1143,50 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   those of the call's own schedule, as its events and its duration are. A
   segment starts where its opener ends at its lowest length (the opener's
   start plus that length), as before.
+- **A kernel of any qudits is scheduled as the kernel written for the
+  qudits a call binds.** A kernel with `pulse.Qudit` parameters is scheduled
+  once, before its qudits are known, and a call that bound no `float` kept
+  that schedule: the delay (`delay_ns`) of a line it was placed on moved
+  nothing. A 400 ns readout placed on a readout line delayed 30 ns started
+  at cycle 0 of a 2 GHz clock and the program lasted 400 ns, where the same
+  kernel written for that qudit starts it at cycle 60 and lasts 430 ns. The
+  call's events, its `duration`, its exports and its simulation were all
+  without the delay; a call that bound a `float` had the delay in its
+  events, and not in its `segments()` unless the value set a wait length,
+  nor in its simulation on the CPU. On several controllers such a call was
+  also placed where every controller's timesteps meet and waited for the
+  longest feedback latency of any of them, where a call with a `float` was
+  not. A call is now scheduled again with its lines placed wherever the
+  control system lists one of them (a delayed line, or any line of several
+  controllers), under every schedule policy, and its events, `segments()`,
+  `duration`, exports and simulation all read that schedule: on two
+  controllers with feedback latencies of 100 and 300 cycles, a measured
+  branch on the first one's qudits follows its readout after 100 cycles, not
+  302. A call on lines the control system does not list shares the schedule
+  made before, which is the written kernel's there.
+- **What a trace takes of a runtime qudit's line is taken for the qudit a
+  call binds.** On controllers with different timesteps or sample rates, a
+  kernel with `pulse.Qudit` parameters was traced once with what fits every
+  controller: `round_duration(line, 13)` on a runtime qudit's line gave 16
+  cycles on a line that moves in timesteps of 2, where the kernel written
+  for that qudit gets 14; a `float` wait of 30 cycles on it was refused for
+  the controller that moves in timesteps of 4; and `custom()` on it was a
+  compile error. A trace now takes them of the line of the qudit its call
+  binds: the durations, the check and the samples of the kernel written for
+  that qudit. Such a kernel has one program for each distinct combination
+  of timestep and sample rate its runtime qudits' lines have, traced once
+  by the first call with that combination, as compiling the written kernel
+  for those qudits would trace it, and shared by the later ones. A kernel
+  whose trace takes none of these, and every kernel on a control system
+  whose controllers move in one timestep at one rate, is traced once as
+  before. Calls made from several threads before the kernel's first trace
+  is done wait for it, and each then takes the program of its lines if one
+  is there: a program is traced once, whichever threads ask for it first.
+- **`exposure` of a kernel of any qudits.** A call of a kernel with
+  `pulse.Qudit` parameters gave an empty table: its rows were read from the
+  module without the call's qudits, whose lines have none. They are read
+  from the call's placed module and are the rows of the same kernel written
+  for those qudits.
 - **A loop of calls on two controllers stays one loop when each controller
   repeats with a period of its own.** With `Link(per_controller=True)`, each
   controller's calls keep their own order on its instance of the link, but
