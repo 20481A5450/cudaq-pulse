@@ -856,6 +856,78 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A measurement carried into a loop kept rolled keeps the timelines of
+  its readout lines.** A measurement read on one readout line before a loop
+  and on another in it, with a classical call on it in the body, tied the
+  two lines into one timeline when the loop was kept rolled: the scheduler
+  joined what the loop starts the value from with what each round yields,
+  although only the first round reads the first and every later round the
+  second. A run-time wait that holds back one of the lines (a wait whose
+  length is an answer, a blocking call) then held back the other too. With
+  `unroll_threshold=0`, an 80-cycle readout on one qudit, a call on it for
+  the length of a wait on a second qudit's drive line, and five rounds of a
+  call on the carried measurement, that wait, a 16-cycle drive and an
+  80-cycle readout on the second qudit lasted 1045 cycles, the rounds'
+  readouts at 257, 434 and so on; the same program with its loop written
+  out lasts 402 cycles, its readouts back to back from cycle 0, under
+  `asap`, `alap`, `rcp` and `alap_rcp` alike. The round that reads the
+  value from before the loop is now executed ahead of the loop, one round
+  for each name the value is handed through (`m = n`), so each call is on
+  one timeline; that program then has the events, the classical report and
+  the duration of the written-out one, with one round ahead of its loop
+  whatever the trip count. Where the requests of the loop then wait for a
+  slot of their link (a link of two slots, three requests a round), they
+  repeat with no period, and the scheduler executes the loop's rounds one
+  by one as it does for any such loop: the program is scheduled as written
+  out, and its module grows with the trip count where it did not before.
+  The rounds ahead are kept where nothing that plays on a line reads the
+  carried value in the loop and where they set lines apart. Left as they
+  were, their lines on one timeline and their schedule as before: a loop
+  whose rounds exchange such values between names (`m, n = n, m`), and
+  every loop of a kernel that has one (beside an exchange, rounds ahead
+  set the lines apart in another way than written out and could end later
+  than before; an exchange of names that a loop in the body rebinds first
+  is not recognized, and such a kernel can still end later than before
+  without being scheduled as written out); a loop with a request that reads nothing of its
+  rounds where only the run-time waits of the joined timeline hold it to
+  them (apart, such requests go out in bursts of their share of the link's
+  slots, which no kept loop holds); and every loop of a program on several
+  controllers with a link that has an instance on each
+  (`Link(per_controller=True)`). Programs whose carried values stay on one
+  timeline are scheduled as before.
+- **A loop kept rolled holds requests of several timelines over one
+  link.** Where the lines of a loop wait independently and requests of two
+  of their timelines go over one link, each timeline's requests repeat
+  with the period of its own lines. The scheduler took the two periods on
+  one link for a first round that differs from the rest and executed the
+  loop's rounds ahead of it one by one, until the loop was written out:
+  with `unroll_threshold=0` and a link of 100,000 slots, 200 rounds of a
+  call on a measurement, a wait whose length is an answer, a drive, a call
+  on a measurement of a line that wait does not hold, the wait and the
+  drive again gave a module that grew with the rounds, 2000 rounds ten
+  times the operations of 200. The loop is now kept, one round ahead of
+  it, with the schedule it had.
+- **Values that a loop exchanges stay two after a round run behind it.**
+  A schedule may execute a loop's last round after the loop (under `alap`,
+  where the last round ends differently). For a loop that exchanges two
+  carried values between names (`m1, m0 = m0, m1`), that round and what
+  follows it then read one of the loop's two results for both: with five
+  rounds that read a measurement again where it is 1 and exchange it with
+  another, the call on one of them after the loop was given no
+  measurement, and `pulse.simulate` failed with `an argument of a
+  classical call is neither a measurement nor a number known on this
+  path`. Each now reads its own.
+- **`pulse.simulate` follows a measurement that a kept loop hands from one
+  name to another.** In a loop kept rolled, `mb = ma` followed by
+  `ma = readout(...)` hands each round's measurement on to the next. The
+  walk that runs a module round by round bound the loop's carried values
+  one after another, in the order of their names: where the name handed
+  to comes after the one it takes (`mb = ma`, not `ma = mb`), it got the
+  measurement of the same round instead of the one before, and read after
+  the loop it got the last round's whichever the order. A call on it then
+  saw another outcome than the program written out gives it, or, due
+  before that readout, failed with a `KeyError`. A round's values are now
+  carried together, and a loop's results are those of its last round.
 - **Kernel cache invalidation for indirect helpers.** A cached kernel is
   recompiled when a global read by a helper changes, including helpers called
   through bound methods, class methods, `functools.partial`, callable objects,
@@ -960,17 +1032,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   returns is looked at once for its ifs, or again for an `if` that the
   earlier ones do not lead to. Later compiles do the work they did, and so
   do importing the package and kernels without such an `if`.
-- **`pulse.simulate` follows a measurement that a kept loop hands from one
-  name to another.** In a loop kept rolled, `mb = ma` followed by
-  `ma = readout(...)` hands each round's measurement on to the next. The
-  walk that runs a module round by round bound the loop's carried values
-  one after another, in the order of their names: where the name handed
-  to comes after the one it takes (`mb = ma`, not `ma = mb`), it got the
-  measurement of the same round instead of the one before, and read after
-  the loop it got the last round's whichever the order. A call on it then
-  saw another outcome than the program written out gives it, or, due
-  before that readout, failed with a `KeyError`. A round's values are now
-  carried together, and a loop's results are those of its last round.
 - **A per-controller link keeps its instance for a call in a loop whose
   answer is branched on.** With `Link(per_controller=True)` on several
   controllers, a call runs on the instance of the controller that reads
