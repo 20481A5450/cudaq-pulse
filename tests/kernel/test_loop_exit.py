@@ -821,6 +821,202 @@ def test_a_run_time_if_around_a_python_if_that_holds_the_break_is_several_values
         python_ir(_kernel(body), Q0, 12)
 
 
+# ── A break is what it does, whatever jump the interpreter wrote ──────
+
+_RESET = """\
+for _ in range(tries):
+    m = readout(r, ro)
+    sync(d, r)
+    if not m:
+        break
+    drive(d, flip)
+    sync(d, r)"""
+
+
+def _indented(text: str) -> str:
+    return "".join(f"    {line}\n" for line in text.splitlines())
+
+
+# By shape: the body, and the loops and ops it traces to.
+SHAPES = {
+    # The break jumps back to the header of the loop around.
+    "the reset last in the round": (
+        "for _ in range(rounds):\n    drive(d, flip)\n    sync(d, r)\n" + _indented(_RESET),
+        (2, 1),
+    ),
+    "the reset before a statement of the round": (
+        "for _ in range(rounds):\n    drive(d, flip)\n    sync(d, r)\n"
+        + _indented(_RESET)
+        + "    wait(d, 8)",
+        (2, 1),
+    ),
+    "three loops, each last in the one around": (
+        "for _ in range(rounds):\n    for _ in range(rounds):\n" + _indented(_indented(_RESET)),
+        (3, 1),
+    ),
+    "two resets in a round, the second last": (
+        "for _ in range(rounds):\n" + _indented(_RESET) + _indented(_RESET),
+        (3, 2),
+    ),
+    "last in a loop over a list": ("for amp in [0.1, 0.2]:\n" + _indented(_RESET), (2, 2)),
+    "a continue and a break, last in the round": (
+        "for _ in range(rounds):\n    drive(d, flip)\n    sync(d, r)\n"
+        "    for _ in range(tries):\n        m = readout(r, ro)\n        sync(d, r)\n"
+        "        if m:\n            continue\n        break",
+        (2, 1),
+    ),
+    # The break is the end of the function.
+    "last in the kernel": (_RESET, (1, 1)),
+    "last in the kernel, a return after it": (_RESET + "\nreturn", (1, 1)),
+    # The break jumps across the end of an if around the loop.
+    "in a Python if, code after it": (
+        "if rounds > 1:\n" + _indented(_RESET) + "drive(d, flip)",
+        (1, 1),
+    ),
+    "in a Python if, nothing after it": ("if rounds > 1:\n" + _indented(_RESET), (1, 1)),
+    # The break is the else arm of its if.
+    "in the else arm of its if": (
+        "for _ in range(tries):\n    m = readout(r, ro)\n    sync(d, r)\n    if m:\n"
+        "        drive(d, flip)\n    else:\n        break\n    sync(d, r)",
+        (1, 1),
+    ),
+    "in the else arm of its if, code after the loop": (
+        "for _ in range(tries):\n    m = readout(r, ro)\n    sync(d, r)\n    if m:\n"
+        "        drive(d, flip)\n    else:\n        break\n    sync(d, r)\nwait(d, 8)",
+        (1, 1),
+    ),
+    # A loop over a list in the round.
+    "a loop over a list before the if": (
+        "for _ in range(tries):\n    for amp in [0.1, 0.2]:\n        drive(d, square(16, amp))\n"
+        "    m = readout(r, ro)\n    sync(d, r)\n    if not m:\n        break",
+        (1, 1),
+    ),
+    "a loop over a list after the if": (
+        "for _ in range(tries):\n    m = readout(r, ro)\n    sync(d, r)\n    if not m:\n"
+        "        break\n    for amp in [0.1, 0.2]:\n        drive(d, square(16, amp))",
+        (1, 1),
+    ),
+}
+_OLD_REFUSAL = "break, continue or return in only one branch is not supported"
+# By shape: the body, and what its refusal says.
+REFUSED_SHAPES = {
+    "the loop over a list is the one left": (
+        "for amp in [0.1, 0.2, 0.3]:\n    m = readout(r, ro)\n    sync(d, r)\n    if not m:\n"
+        "        break\n    drive(d, square(16, amp))\n    sync(d, r)",
+        "so it must stay one loop, and it cannot: it does not run over a range",
+    ),
+    "a break past the loop's else block": (
+        "for _ in range(tries):\n    m = readout(r, ro)\n    sync(d, r)\n    if not m:\n"
+        "        break\nelse:\n    drive(d, flip)\ndrive(d, flip)\nsync(d, r)",
+        r"`for ... else` on a loop that is left when the program runs is not supported",
+    ),
+    "statements before the break, last in the round": (
+        "for _ in range(rounds):\n    drive(d, flip)\n    sync(d, r)\n"
+        "    for _ in range(tries):\n        m = readout(r, ro)\n        sync(d, r)\n"
+        "        if not m:\n            drive(d, flip)\n            break\n        sync(d, r)",
+        "that leaves the loop also runs other statements",
+    ),
+    "in the else arm of another if on a result": (
+        "for _ in range(tries):\n    m = readout(r, ro)\n    sync(d, r)\n    a = readout(r, ro)\n"
+        "    sync(d, r)\n    if a:\n        drive(d, flip)\n    else:\n        if not m:\n"
+        "            break\n    sync(d, r)",
+        "on a condition of several values",
+    ),
+    "in the first arm of another if on a result": (
+        "for _ in range(tries):\n    m = readout(r, ro)\n    sync(d, r)\n    a = readout(r, ro)\n"
+        "    sync(d, r)\n    if a:\n        if not m:\n            break\n    sync(d, r)",
+        "on a condition of several values",
+    ),
+}
+
+
+def _shape(body: str):
+    source = (
+        "def k(qudit, rounds: int, tries: int):\n"
+        "    d = get_drive_line(qudit)\n"
+        "    r = get_readout_line(qudit)\n"
+        "    flip = square(16, 0.1)\n"
+        "    ro = square(64, 0.05)\n" + _indented(body)
+    )
+    scope = dict(vars(pulse))
+    exec(compile(source, "<shape>", "exec"), scope)
+    return pulse.kernel(scope["k"])
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("rounds", [100, 2])
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_break_leaves_its_loop_wherever_the_interpreter_sends_it(shape, rounds):
+    body, (loops, ops) = SHAPES[shape]
+    kernel = _shape(body)
+    names = kinds(python_ir(kernel, Q0, rounds, 16))
+    assert (names.count("scf.for"), names.count("pulse.leave_if")) == (loops, ops)
+    assert "scf.if" not in names
+    text = module_text(kernel, Q0, rounds, 16)
+    assert text.count("pulse.leave_if") == ops and "scf.if" not in text
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("shape", REFUSED_SHAPES)
+def test_a_break_that_is_not_taken_is_refused_for_what_it_is(shape):
+    body, message = REFUSED_SHAPES[shape]
+    with pytest.raises(CompilationError, match=message) as refused:
+        python_ir(_shape(body), Q0, 100, 16)
+    assert _OLD_REFUSAL not in str(refused.value)
+
+
+@pulse.kernel
+def break_past_an_else_that_ends_the_kernel(qudit, tries: int):
+    d = get_drive_line(qudit)
+    r = get_readout_line(qudit)
+    for _ in range(tries):
+        m = readout(r, square(64, 0.05))
+        sync(d, r)
+        if not m:
+            break
+    else:
+        drive(d, square(16, 0.1))
+
+
+@pulse.kernel
+def return_past_the_code_after_the_loop(qudit, tries: int):
+    d = get_drive_line(qudit)
+    r = get_readout_line(qudit)
+    for _ in range(tries):
+        m = readout(r, square(64, 0.05))
+        sync(d, r)
+        if not m:
+            return
+    drive(d, square(16, 0.1))
+
+
+@pytest.mark.level0
+def test_a_break_past_an_else_and_a_return_are_the_same_instructions_told_apart_by_the_source():
+    """With nothing after the else block, the break is a copy of the
+    function's last return, as a ``return`` in the loop is: the line says
+    which was written."""
+    with pytest.raises(CompilationError, match=r"`for ... else` on a loop that is left"):
+        python_ir(break_past_an_else_that_ends_the_kernel, Q0, 16)
+    with pytest.raises(CompilationError, match="this return skips the rest of the kernel"):
+        python_ir(return_past_the_code_after_the_loop, Q0, 16)
+
+
+def test_the_round_of_a_reset_last_in_its_round_is_the_reset_s():
+    """The loop around takes the reset loop's results, and its round ends
+    where the reset loop ends."""
+    kernel = _shape(SHAPES["the reset last in the round"][0])
+    ir = python_ir(kernel, Q0, 100, 16)
+    names = kinds(ir)
+    outer, inner = [i for i, name in enumerate(names) if name == "scf.for"]
+    ends = [i for i, name in enumerate(names) if name == "scf.for_end"]
+    assert outer < inner < ends[0] < ends[1]
+    leave = names.index("pulse.leave_if")
+    assert inner < leave < ends[0]
+    assert (ir.ops[outer].attrs["ub"], ir.ops[inner].attrs["ub"]) == (100, 16)
+    # Nothing of the round of the loop around follows the reset but its yield.
+    assert names[ends[0] + 1 : ends[1]] == ["scf.yield"]
+
+
 # ── What a kernel without such a loop runs ───────────────────────────
 
 

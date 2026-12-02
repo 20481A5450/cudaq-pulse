@@ -98,29 +98,88 @@ def _tail_copy(instrs: Any, start: int, exit_index: int) -> bool:
     return False
 
 
+def _lands(instrs: Any, index: int) -> int:
+    """Where control is once it reaches *index*: past the jumps that do
+    nothing but go on. The interpreter's compiler sends a ``break`` straight
+    there: to the header of the loop around, when the loop it leaves is the
+    last statement of that loop's round."""
+    count = len(instrs)
+    hops = 0
+    while index < count and instrs[index][0] is JUMP and hops < count:
+        index = instrs[index][1]
+        hops += 1
+    return index
+
+
+def _after_an_else(instrs: Any, start: int, exit_index: int) -> bool:
+    """Whether the instructions from *start* up to their return are the end
+    of those from *exit_index* up to theirs, and not all of them: a copy of
+    the code after the loop's ``else`` block."""
+    count = len(instrs)
+
+    def straight(index: int) -> list[Any] | None:
+        run = []
+        while index < count:
+            op = instrs[index][0]
+            run.append(instrs[index])
+            if op is RETURN:
+                return run
+            if op is JUMP or op in _BRANCHES:
+                return None
+            index += 1
+        return None
+
+    # A tail that is only the function's last return is also what a return
+    # in the loop is: not told apart here (see _writes_break).
+    tail, rest = straight(start), straight(exit_index)
+    if tail is None or rest is None or not 2 < len(tail) < len(rest):
+        return False
+    return rest[len(rest) - len(tail) :] == tail
+
+
+def _writes_break(prog: DecodedCode, index: int) -> bool:
+    """Whether the source line of the instruction at *index* is a
+    ``break``, where the source can be read."""
+    import linecache
+
+    line = prog.location(index)[1] if 0 <= index < len(prog.instrs) else None
+    if line is None:
+        return False
+    return linecache.getline(prog.code.co_filename, line).strip().startswith("break")
+
+
 # How the arm starting at *start* ends, for a loop whose code ends at
-# *exit_index*: "leaves" (it only drops the iterator and reaches the code
-# after the loop), "else" (the same, past the loop's else block), "works"
+# *exit_index*: "leaves" (it only drops the iterator and goes where the
+# loop's end goes), "else" (the same, past the loop's else block), "works"
 # (it leaves the loop after other statements), "returns" (it returns past
-# code that follows the loop), or None (anything else).
+# code that follows the loop), or None (anything else). What counts is where
+# the arm goes, not which jump the interpreter's compiler wrote for it.
 def _arm(instrs: Any, start: int, exit_index: int) -> str | None:
     count = len(instrs)
+    end = _lands(instrs, exit_index)
     i = start
     while i < count and instrs[i][0] is POP_TOP:
         i += 1
     only_leaves = i > start
     if only_leaves:
-        if i == exit_index:
+        if _lands(instrs, i) == end:
             return "leaves"
-        if i < count and instrs[i][0] is JUMP and instrs[i][1] >= exit_index:
-            return "leaves" if instrs[i][1] == exit_index else "else"
+        if i < count and instrs[i][0] is JUMP and instrs[i][1] > exit_index:
+            return "else"
         if _tail_copy(instrs, i, exit_index):
             return "leaves"
+        if _after_an_else(instrs, i, exit_index):
+            return "else"
     # Straight on to the arm's last instruction.
     while i < count:
         op, arg = instrs[i]
         if op is JUMP:
-            return "works" if arg >= exit_index else None
+            if arg >= exit_index:
+                return "works"
+            # Back to the header of a loop around, where the loop's end
+            # goes too, after dropping the iterator.
+            dropped = i > start and instrs[i - 1][0] is POP_TOP
+            return "works" if dropped and _lands(instrs, arg) == end != exit_index else None
         if op is RETURN:
             # After work, a copy of the code after the loop still leaves it.
             back = i
@@ -175,8 +234,21 @@ def left_or_refused(tracer: Any, view: DecodedCode, branch: int, start: int) -> 
     if loop is None or target.__class__ is not int:
         return error
     header, exit_index = loop
+    # Either arm may be the one that leaves: the one whose trace stopped
+    # (it left the round), or the other (this one went back to the header).
     other = branch + 1 if start == target else target
     how = _arm(instrs, other, exit_index)
+    if how is None:
+        other = start
+        how = _arm(instrs, other, exit_index)
+    if how is None:
+        # Neither arm leaves by itself: an if in one of them may.
+        for inner in _leaving_ifs(instrs, header, exit_index):
+            if inner > branch and _in_an_arm(instrs, inner, header):
+                return _several(prog, inner, header, exit_index)
+    if how == "returns" and _writes_break(prog, other):
+        # A break past the loop's else block, with nothing after the block.
+        how = "else"
     if how == "leaves":
         return _kept_or_refused(tracer, prog, branch, header, exit_index)
     if how == "else":
@@ -314,11 +386,17 @@ def _open_ifs(builder: Any) -> int:
 
 def _in_an_arm(instrs: Any, branch: int, header: int) -> bool:
     """Whether the if at *branch* is inside an arm of another if of the
-    round of the loop at *header*."""
-    return any(
-        instrs[index][0] in (JUMP_IF_FALSE, JUMP_IF_TRUE) and instrs[index][1] > branch
-        for index in range(header + 1, branch)
-    )
+    round of the loop at *header*: the arm that if falls into, or the arm
+    it jumps to, which the first arm's last jump goes past."""
+    for index in range(header + 1, branch):
+        op, target = instrs[index]
+        if op is not JUMP_IF_FALSE and op is not JUMP_IF_TRUE:
+            continue
+        if target > branch:
+            return True
+        if index < target and instrs[target - 1][0] is JUMP and instrs[target - 1][1] > branch:
+            return True
+    return False
 
 
 def _kept_or_refused(
