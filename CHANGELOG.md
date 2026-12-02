@@ -1501,6 +1501,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Readout efficiency and assignment error checks.** Building a quantum system
   refuses a `DispersiveReadout` whose `efficiency`, `error_1to0` or `error_0to1`
   is not a finite number in `[0, 1]`.
+- **Readout frequency, dispersive shift and linewidth checks.** Building a
+  quantum system refuses a `DispersiveReadout` whose `frequency_hz` is not a
+  positive finite number of Hz, whose `dispersive_shift_hz` is not finite, or
+  whose `linewidth_hz` is not a finite number of Hz, 0 or more.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
