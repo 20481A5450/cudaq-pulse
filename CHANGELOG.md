@@ -942,6 +942,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.simulate` rejects non-numeric `t_end` and `dt_ns`.** Passing a
+  string, list, or bool for `t_end` or `dt_ns` now raises
+  `InvalidTypeError` naming the option instead of failing later in comparison
+  or accepting `bool` as a number.
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
