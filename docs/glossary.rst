@@ -29,7 +29,7 @@ them in full.
       classical links beside them (``ControlSystem``). Compiling for a
       control system checks the program against its controllers'
       capabilities and limits, and schedules across its links and drive or
-      readout lanes. See :doc:`user_guide/controller_backends` and
+      readout lanes. See :doc:`user_guide/control_systems` and
       :doc:`user_guide/compilation`.
 
    controller
@@ -38,15 +38,7 @@ them in full.
       own clock cycles (its clock, timestep, sample rate, waveform memory,
       feedback latency and instruction limits), and a controller backend
       lowers a scheduled program to the controller's instructions. See
-      :doc:`user_guide/controller_backends`.
-
-   frame
-      The rotating reference frame in which a tone's phase is tracked from
-      the start of a shot. Advancing a tone's frame phase with
-      ``shift_phase(tone, phase)`` is bookkeeping on the control side that
-      rotates the axis of later pulses on that tone (a virtual Z rotation)
-      without playing a pulse. See :doc:`user_guide/conventions` and
-      :doc:`user_guide/operations`.
+      :doc:`user_guide/control_systems` and :doc:`user_guide/writing_backends`.
 
    kernel
       A Python function decorated with ``@pulse.kernel`` that expresses a
@@ -77,7 +69,7 @@ them in full.
 
    qudit
       A quantum information carrier of two or more levels in a quantum
-      system, described physically by ``PhysicalQudit`` (its frequencies,
+      system, described physically by ``PhysicalQudit`` (its frequency,
       anharmonicity, coherence times, drive and readout) and passed to
       kernels as a ``Qudit`` handle (``qs.qudits[i]``). See
       :doc:`user_guide/quantum_systems` and :doc:`user_guide/kernels`.
@@ -100,13 +92,23 @@ them in full.
       program cycles that are a whole number of the controller's steps
       (``cycles_per_timestep``) and of its samples.
       ``pulse.round_duration(line, duration)`` rounds a duration to whole
-      timesteps of a line. See :doc:`user_guide/controller_backends` and
+      timesteps of a line. See :doc:`user_guide/control_systems` and
       :doc:`user_guide/kernels`.
 
    tone
       A frequency and phase channel on a line that targets a qudit
-      transition: ``line.tone`` for the default 0-1 transition, or
+      transition: ``line.tone`` for the default transition (0-1 unless the
+      quantum system's model says otherwise), or
       ``line.tones[(lower, upper)]`` for another transition such as
       ``(1, 2)``. Phase and frequency operations (``shift_phase``,
       ``set_phase``, ``shift_frequency``, ``set_frequency``) act on a tone.
       See :doc:`user_guide/operations` and :doc:`user_guide/conventions`.
+
+   tone state
+      A tone's frequency and phase at a point in a program. Every shot starts
+      each tone at its own frequency with phase 0, and a tone change
+      (``shift_phase``, ``set_phase``, ``shift_frequency`` or
+      ``set_frequency``) takes no time and plays no pulse:
+      ``shift_phase(tone, phase)`` turns the axis of the later pulses on that
+      tone, which is a virtual Z rotation. See :doc:`user_guide/conventions`,
+      :doc:`user_guide/operations` and :doc:`user_guide/backend_program`.
