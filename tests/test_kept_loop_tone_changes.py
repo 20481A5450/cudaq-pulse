@@ -172,3 +172,36 @@ def test_generated_kept_loops_say_what_the_loops_written_out_say(passes):
 def test_generated_kept_loops_say_what_the_loops_written_out_say_for_four_hundred(passes):
     wrong = {seed: found for seed in range(40, 400) if (found := _differences(seed, passes))}
     assert not wrong
+
+
+# ── The same program, simulated ─────────────────────────────────────────────
+
+
+def retunes_after_a_conditional_drive(a, b, rounds: int):
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    for _ in range(rounds):
+        m = readout(rb, square(200, 0.05))
+        if m:
+            drive(db, square(40, 0.2))
+        shift_frequency(db.tone, 1e6)
+    drive(db, square(40, 0.2))
+
+
+@PASSES
+def test_a_kept_loop_that_retunes_after_a_conditional_drive_simulates_as_written_out(passes):
+    import numpy as np
+
+    kept = _lowered(retunes_after_a_conditional_drive, 0, passes, 3)
+    written_out = _lowered(retunes_after_a_conditional_drive, 1000, passes, 3)
+    assert "scf.for" in kept.mlir() and "scf.for" not in written_out.mlir()
+    # Where the tone is retuned decides the phase it has gained at every
+    # later drive: the state after the program, not only the listing.
+    assert _said(kept.export_to_controller(version=1)) == _said(
+        written_out.export_to_controller(version=1)
+    )
+    np.testing.assert_allclose(
+        pulse.simulate(kept).density_matrix,
+        pulse.simulate(written_out).density_matrix,
+        atol=1e-9,
+    )

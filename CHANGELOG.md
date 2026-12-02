@@ -888,7 +888,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   it was placed at the start of the round, so the controller export listed
   the change before the drive, whose own phase did not have it: a backend
   applying tone changes as listed played that pulse at the wrong phase.
-  (The simulation was right.) The arm that does not play hands on what the
+  For a change of frequency the place decides the phase the tone has
+  gained at every later drive, so the program itself was wrong: the kept
+  loop simulated to another state than the loop written out, and a drive
+  after the loop was stated with another phase. The arm that does not play hands on what the
   round was given, which was free before the round began, so the change is
   now placed where the arm that plays ends, as with the loop written out,
   in both export formats and with or without passes.
