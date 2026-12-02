@@ -43,12 +43,18 @@ Calibrate a device
 ------------------
 
 You tune up qubits: sweeps, coherence measurements, calibrations that
-follow a drifting device.
+follow a drifting device. Today "a device" is the simulated model: the
+tutorials calibrate the model of the built-in system, and on hardware the
+same kernels run through a backend.
 
 Read first: :doc:`tutorials/coherence`.
 
-- Tutorials: :doc:`tutorials/idle_replacement`,
-  :doc:`tutorials/adaptive_calibration`.
+- Tutorials: :doc:`tutorials/adaptive_calibration` (track a drifting T1
+  during the run); "Follow a recalibration" in
+  :doc:`tutorials/own_quantum_system`, the step that puts a measured value
+  back into the system description. Also in this group, though not a
+  calibration step: :doc:`tutorials/idle_replacement` (protect a qubit
+  during a neighbour's readout with echo pulses).
 - Guide: "Calibrating while the QPU runs" in
   :doc:`user_guide/classical_calls`, "Gate calibrations" in
   :doc:`user_guide/quantum_systems`, :doc:`user_guide/conventions`.

@@ -84,7 +84,9 @@ limit is in its own clock cycles.
        operation that depends on its outcome.
    * - ``max_pulses``
      - ``None``
-     - The drives and readouts of one program.
+     - The most drives and readouts one program holds; ``None`` is no
+       limit. A controller that supports ``"loop"`` holds the body of a
+       rolled loop once; for any other, every iteration counts.
    * - ``max_fine_delay_ns``
      - 0.0
      - The longest delay, below one grid step, each line can add to its
@@ -197,8 +199,10 @@ The controllers of one QPU and what connects them.
        once, and nothing else checks them.
    * - ``line_switch_penalty_cycles``
      - 0
-     - Applies to the ``rcp`` and ``alap_rcp`` schedules; see the API
-       reference.
+     - Under the ``rcp`` and ``alap_rcp`` schedules, a lane stays busy for
+       this many cycles after each drive or readout on it, so the next
+       one on that lane starts at least that much later. ``asap`` and
+       ``alap`` do not use it.
    * - ``reference_clock_ghz``
      - ``None``
      - A clock every controller locks to, if they share one: each
@@ -268,12 +272,15 @@ there is an undelayed line.
      - The most tones it plays at once; at most the qudits it reaches.
    * - ``broadcast``
      - ``False``
-     - ``DriveLine`` only: whether its one tone reaches all its qudits at
-       once.
+     - Whether its one tone reaches all its qudits at once: for a
+       ``DriveLine`` given a list of qudits. A ``ReadoutLine`` given a
+       list of qudits refuses ``broadcast=True`` with an
+       ``UnsupportedError``.
    * - ``frequency_hz``
      - ``None``
      - The frequency a broadcast line states for its tone; it may be left
-       out when the line's qudits share one frequency.
+       out when the line's qudits share one frequency. Only with
+       ``broadcast=True``.
 
 UpdateBus
 ~~~~~~~~~
@@ -746,8 +753,8 @@ the ``qudits`` it is for (see :ref:`The structured format <backend-program-struc
 keeps a line for each qudit, as the kernel has: each line on a shared line
 also has, after its ``qudit``, the shared line's ``qudits`` and
 ``max_concurrent_tones`` (lines with the same ``role`` and ``qudits`` are
-tones of one line), and each drive, readout, wait and frame update on it
-its ``tone_slot``, after its ``qudit``, the slot ``/2`` gives it; so do the
+tones of one line), and each drive, readout, wait and ``frame_update``
+event on it its ``tone_slot``, after its ``qudit``, the slot ``/2`` gives it; so do the
 ``runtime_tones`` and ``frame_state`` entries of a line that keeps one slot.
 ``/1`` lists every execution, so it gives slots to handles taking turns in
 a loop too. Format ``/1`` is the one for a shared line on a control system
@@ -795,7 +802,7 @@ where the control system has no broadcast line and the first qudit's line
 is not yet taken. A kernel that holds only
 one of the line's qudits still drives all of them, and the compiled
 program's ``qudits`` lists them all. Pulses on the line follow each other,
-as on a dedicated line, and the line has one frame: a phase or frequency
+as on a dedicated line, and the line has one tone state: a phase or frequency
 change of ``beam.tone`` applies to every later drive on it, for every
 qudit, so there is no virtual Z of one of its qudits alone. The line has no
 ``tones`` of other transitions and no calibrations.
@@ -823,7 +830,7 @@ the difference between the tone and its own frequency: the simulator
 drives every qudit of the line with the same envelope, the tone's
 frequency and phase, and that qudit's own amplitude scale.
 
-The scheduler, the frame bookkeeping and the limits of a ``Controller``
+The scheduler, the tone-state bookkeeping and the limits of a ``Controller``
 treat the line as a dedicated one: one pulse counts once toward
 ``max_pulses``, and ``max_amplitude``, the grid, the pulse lengths and
 ``max_frequencies_per_line`` apply to its one tone. A kernel with runtime
@@ -845,8 +852,8 @@ events, is the lowest of them:
      "native_frequency_hz": 5100000000.0}
 
 In format ``/2`` the line has ``native_frequency_hz`` in place of
-``native_frequencies_hz``, and each play and frame update on it has
-``qudits`` after its ``line``:
+``native_frequencies_hz``, and each play and ``frame_update`` event on it
+has ``qudits`` after its ``line``:
 
 .. code-block:: json
 
@@ -965,11 +972,12 @@ controller's clock one update holds the bus for::
 An update is what changes the tone a line plays, read from the program
 alone:
 
-- each frame update (a frame change no later drive or readout takes, see
+- each tone change that no later drive or readout takes (the export's
+  ``frame_update`` event, see
   :ref:`Exporting a program <backend-program-exporting>`);
 - each drive or readout whose ``frequency_hz`` differs from that of the
   drive or readout before it on its line, or whose ``phase_rad`` differs
-  other than as the tone runs on: a tone at its frame's frequency keeps
+  other than as the tone runs on: a tone at its line's own frequency keeps
   its phase, and one retuned from the line's own frequency gains phase at
   its detuning, so neither is an update by itself. A frequency or phase
   known only at run time is an update.

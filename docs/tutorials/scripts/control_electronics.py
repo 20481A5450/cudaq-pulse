@@ -168,6 +168,7 @@ class Program:
     channels: Mapping[int, str]
     links: Mapping[int, str]
     steps: Sequence[Step]
+    samples_per_cycle: float = 1.0  # of the converters, per clock cycle
 
 
 def read_program(exported: Mapping[str, Any]) -> Program:
@@ -229,7 +230,10 @@ def read_program(exported: Mapping[str, Any]) -> Program:
             )
         )
     steps.sort(key=lambda step: (step.start, step.index))
-    return Program(exported["clock_ghz"], channels, links, steps)
+    # The converters' rate is the controller's, else one sample per cycle.
+    rate = (exported.get("limits") or {}).get("sample_rate_ghz")
+    samples_per_cycle = rate / exported["clock_ghz"] if rate else 1.0
+    return Program(exported["clock_ghz"], channels, links, steps, samples_per_cycle)
 
 
 def _answers(expression: Any) -> set[int]:
@@ -317,7 +321,8 @@ def lower(program: Program, timestep: int = 1) -> Listing:
             if key not in table:
                 table[key] = len(listing.waveforms)
                 listing.waveforms.append(
-                    sample_waveform(step.waveform, step.length) / step.amplitude
+                    sample_waveform(step.waveform, step.length, program.samples_per_cycle)
+                    / step.amplitude
                 )
             wave = f"w{table[key]} gain={abs(step.amplitude):g} phase={step.phase_rad:g}"
             if step.kind == "drive":

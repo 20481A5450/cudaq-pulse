@@ -13,6 +13,10 @@ This page describes the program as plain data, which is how a backend reads
 it today; it will change when the scheduled program can be read through a
 typed walk.
 
+On this page a tone's state is its frequency and phase, and a *tone change*
+is a phase or frequency change of a tone: ``shift_phase``, ``set_phase``,
+``shift_frequency`` or ``set_frequency``.
+
 .. contents:: On this page
    :local:
    :depth: 1
@@ -40,7 +44,7 @@ checked against (``null`` without). Each line also has
 ``native_frequency_hz``, the frequency of its own tone (``line.tone``):
 its qudit's 0-1 frequency on a drive line, and its readout's
 ``frequency_hz`` (else the 0-1 frequency) on a readout line. Every shot
-starts that tone's frame at this frequency, and its ``phase_rad`` advances
+starts that tone at this frequency, and its ``phase_rad`` advances
 from it when the tone is retuned, so a backend that plays a line's other
 frequencies (another transition's tone, a shifted frequency) as offsets
 from one oscillator needs nothing from the quantum system. On a system
@@ -52,7 +56,8 @@ is 0 and its events' frequencies are offsets from its own qudit's carrier
 (see :doc:`quantum_systems`); the export's keys are the same. A kernel with
 qudit parameters gives it as the slot's symbols instead (``s0.f01``,
 ``s0.f_ro``; see below) and its lines leave it out. ``events`` lists every drive, readout,
-wait, sync, classical call and frame update in program order, once per loop
+wait, sync, classical call and ``frame_update`` event (a tone change that
+no later pulse takes) in program order, once per loop
 iteration and both arms of a branch. ``segments``, ``calls``, ``links`` and
 ``manifest`` are those of ``ScheduledKernel.export_to_emulator()`` (see
 :doc:`classical_calls`).
@@ -78,7 +83,7 @@ depends on that line's native frequency. Each event has:
     The line it plays on and that line's qudit; ``null`` for a sync. For a
     classical call, ``line`` is its link and ``qudit`` is -1.
 ``tone_slot``
-    Only on a drive, readout, wait or frame update on a shared line (see
+    Only on a drive, readout, wait or ``frame_update`` event on a shared line (see
     :ref:`Shared lines <control-systems-shared-lines>`): the line's tone it plays, as in ``/2``.
 ``start_cycles``, ``duration_cycles``, ``end_cycles``
     The final schedule as integers, in clock cycles. A backend places every
@@ -129,40 +134,40 @@ Drives and readouts also have:
     instrument that evaluates a shape at the middle of each sample plays
     these samples with the shape delayed by half a sample.
 ``frequency_hz``, ``phase_rad``
-    The tone's frequency and its frame phase as the event starts, with every
-    frame change and virtual Z before it applied and the phase a detuned
+    The tone's frequency and its phase as the event starts, with every
+    tone change and virtual Z before it applied and the phase a detuned
     tone gains over time, or ``null`` where the two arms of a branch leave
-    them different or a frame change is known only at run time.
+    them different or a tone change is known only at run time.
 ``tone``, ``frame_updates``, ``phase_offset_rad``
-    Only on a tone whose frame depends on run time: one with a frame change
+    Only on a tone whose state depends on run time: one with a tone change
     computed from a readout or an answer, or made in a branch. The tone's
     id (such tones are numbered in the order they are first played), and
-    the frame changes on that tone since its previous drive or readout, in
+    the tone changes on that tone since its previous drive or readout, in
     program order: each with ``id``, ``op`` (``"shift_phase"``,
     ``"set_phase"``, ``"shift_frequency"`` or ``"set_frequency"``),
     ``value`` (a number, or an expression), ``start_cycles``, where it is
-    made on the tone's timeline (see below), from which the frame gains
+    made on the tone's timeline (see below), from which the tone gains
     phase at its new frequency even where the value is known only later,
     and ``conditions``, the branch arms it is on the path of. One change
     pending before a branch whose arm
     plays on the tone is listed again, with the other arm's condition, at
     the next drive after the branch; the same ``id`` names it both times.
-    A controller tracks such a tone's frame itself, applying these instead
+    A controller tracks such a tone's state itself, applying these instead
     of reading ``frequency_hz`` and ``phase_rad``, each ``id`` once. A drive
-    whose own phase offset does not change the frame has ``phase_offset_rad``.
+    whose own phase offset does not change the tone state has ``phase_offset_rad``.
 
 A program with such tones has ``runtime_tones`` (after ``events`` and
 ``frame_state``): by each
 tone's id, as a string, its ``line`` (a line's own tone's line, else the line
-it first plays on) and the frame every shot starts it in,
+it first plays on) and the tone state every shot starts it in,
 ``reset_frequency_hz`` and ``reset_phase`` (in radians), to which a
 controller tracking the tone applies its ``frame_updates``. On the line of a
 runtime qudit, the entry's ``symbols`` name the symbol its reset frequency
 is, ``s0.f01`` on a drive line and ``s0.f_ro`` on a readout line. A
 program without such tones has no ``runtime_tones``.
 
-Every shot starts from the reset frame: each tone at its own frequency, with
-phase 0. A frame change (``shift_phase``, ``set_phase``, ``shift_frequency``,
+Every shot starts from the reset tone state: each tone at its own frequency, with
+phase 0. A tone change (``shift_phase``, ``set_phase``, ``shift_frequency``,
 ``set_frequency``) is a point on the timeline: in the scheduled IR it has
 ``start_cycles`` and a ``duration_cycles`` of 0. It is where the program
 makes it on its tone's line: after the waits, pulses and syncs before it
@@ -183,34 +188,35 @@ drive or readout takes a change on some path, the export gives that
 execution as a ``"frame_update"`` event of its own, decided from the
 program alone:
 
-- A change nothing takes is a frame update where it is made, in every
-  iteration of a loop around it; a loop kept rolled stays rolled, the frame
-  update in its body.
+- A change nothing takes is a ``frame_update`` event where it is made, in
+  every iteration of a loop around it; a loop kept rolled stays rolled, the
+  ``frame_update`` event in its body.
 - A change a loop carries out of its last iteration, which nothing after
-  the loop takes, is a frame update after the loop, at its place in the
-  last iteration.
-- A change made before a branch that only one arm takes is a frame update
-  at the start of the other arm (or of the missing ``else``), with that
-  arm's ``conditions``; the arm that takes it plays with it as before.
+  the loop takes, is a ``frame_update`` event after the loop, at its place
+  in the last iteration.
+- A change made before a branch that only one arm takes is a
+  ``frame_update`` event at the start of the other arm (or of the missing
+  ``else``), with that arm's ``conditions``; the arm that takes it plays
+  with it as before.
 - A change a loop carries through a branch, or out of a loop whose
-  iterations do not play its tone, is a frame update at every execution;
-  a drive or readout that takes it on another path has it in its frame as
-  well.
+  iterations do not play its tone, is a ``frame_update`` event at every
+  execution; a drive or readout that takes it on another path has it in
+  its tone state as well.
 
-A frame update has ``op`` and ``value``, as in ``frame_updates``, its
+A ``frame_update`` event has ``op`` and ``value``, as in ``frame_updates``, its
 ``start_cycles`` (its place) and a ``duration_cycles`` of 0, and the tone's
 ``frequency_hz`` and ``phase_rad`` with the change applied; on a tone whose
-frame depends on run time, ``tone`` and the ``frame_updates`` it applies,
-as a drive has. A controller tracking that frame applies the event's
+state depends on run time, ``tone`` and the ``frame_updates`` it applies,
+as a drive has. A controller tracking that tone state applies the event's
 ``frame_updates``, each ``id`` once, as it does a drive's; the last of them
 is the event's own change, which its ``op`` and ``value`` restate, so it is
 not applied again. Its ``line`` is its tone's, else the line the tone last
-played on, else ``null``. A controller whose frames persist from one shot to the next
+played on, else ``null``. A controller whose tone states persist from one shot to the next
 declares ``Controller(persistent_frames=True)``; such changes then
 have no event, and the program's ``frame_state`` (after ``events``) gives
-the frame each tone ends the shot in, by line: its ``line``, and its
+the state each tone ends the shot in, by line: its ``line``, and its
 ``frequency_hz`` and ``phase_rad`` at the end of the shot, or, for a tone
-whose frame depends on run time, its ``tone`` and the ``frame_updates`` not
+whose state depends on run time, its ``tone`` and the ``frame_updates`` not
 yet taken.
 
 A waveform parameter computed from a readout or an answer is ``null`` in
@@ -247,7 +253,7 @@ Run-time expressions
 --------------------
 
 What a program computes from its readouts and answers (a run-time waveform
-parameter, a wait's ``length``, a frame update's ``value``, a submit's
+parameter, a wait's ``length``, a ``frame_update`` event's ``value``, a submit's
 ``operands``, a branch's ``expression``) is an expression in a closed
 vocabulary of terms, whatever operations the compiler computes it with:
 ``y = x if x > 0.1`` (else ``0.1``) and ``y = x if 0.1 < x`` are both
@@ -379,8 +385,8 @@ length; for one on its own clock, or with line delays, export
     ``"call"`` (a ``/1`` submit), ``"answer"`` and ``"frame_update"``. An
     event in a branch keeps its kind and lists its ``conditions``, and phase
     and frequency changes are in the ``tones`` of the events that play
-    them; a change no event plays is a ``"frame_update"``, with its frame
-    in ``tones``. A backend refuses a kind it does not know.
+    them; a change no event plays is a ``"frame_update"``, with its tone
+    state in ``tones``. A backend refuses a kind it does not know.
 
     A tree. A loop whose iterations repeat (each event moves by one period,
     and every tone keeps its frequency) is one ``loop`` event: ``trips``
@@ -445,7 +451,7 @@ length; for one on its own clock, or with line delays, export
     ``native_frequencies_hz``: the native frequency of each of its
     ``qudits``, in the same order.
 Events on a shared line
-    A play, readout, wait or frame update on a shared line has, after its
+    A play, readout, wait or ``frame_update`` event on a shared line has, after its
     ``line``, its ``tone_slot`` (0 to the line's ``max_concurrent_tones``
     minus 1: the tone it plays, which a controller maps to one of the line's
     oscillators) and ``qudits``, the one qudit it is for. Tones that play at
@@ -465,12 +471,12 @@ Broadcast lines
     A broadcast drive line (see :ref:`Broadcast lines <control-systems-broadcast-lines>`) is listed once, with
     ``"broadcast": true``, every qudit it reaches, and one
     ``native_frequency_hz``, its tone's, in place of
-    ``native_frequencies_hz``. A play or frame update on it has, after its
+    ``native_frequencies_hz``. A play or ``frame_update`` event on it has, after its
     ``line``, the line's ``qudits``, all of which it reaches, and no
     ``tone_slot``; so do its ``runtime_tones`` and ``frame_state`` entries.
-Played events and frame updates
-    ``tones``, a list of the tones the event plays (a frame update's
-    frame), each with its ``frequency_hz``, its ``phase_rad`` in the loops'
+Played events and ``frame_update`` events
+    ``tones``, a list of the tones the event plays (a ``frame_update``
+    event's tone state), each with its ``frequency_hz``, its ``phase_rad`` in the loops'
     first iterations, and ``phase_step_rad``, the phase added per iteration
     of each loop around it, outermost first.
 Segments in a rolled loop
@@ -485,13 +491,13 @@ Values known at run time
     ``operands`` on a call; an expression's ``readout`` and ``answer`` are
     places, like other references, and resolve to the latest execution of
     that place before the event, so a rolled body refers to its own
-    events, and a frame change's ``start_cycles`` is given as an event's
+    events, and a tone change's ``start_cycles`` is given as an event's
     is. A waveform parameter known only at run time is its expression
     in the entry of the program's ``waveforms`` the event plays, where
     ``/1`` has ``null`` and the node's ``runtime``. The program's
-    ``runtime_tones`` and ``frame_state`` are as in ``/1``. A loop whose body changes or plays a tone whose frame
+    ``runtime_tones`` and ``frame_state`` are as in ``/1``. A loop whose body changes or plays a tone whose state
     is tracked at run time is exported once per iteration, so that each
-    frame change keeps its own ``id``; a loop whose run-time values repeat
+    tone change keeps its own ``id``; a loop whose run-time values repeat
     with its iterations stays one loop.
 Symbols
     A kernel with list or qudit parameters has ``program_id`` and

@@ -41,6 +41,7 @@ extensions = [
     "sphinx.ext.mathjax",
     "sphinx.ext.extlinks",
     "myst_parser",
+    "sphinx_design",
 ]
 
 extlinks = {
@@ -56,7 +57,7 @@ exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
 html_theme = "nvidia_sphinx_theme"
 html_static_path = ["_static"]
-html_css_files = ["tutorial-output.css", "header.css", "guide-cards.css"]
+html_css_files = ["tutorial-output.css", "header.css"]
 html_favicon = "_static/favicon.svg"
 # Sphinx opens this path as given, and the build runs from another directory.
 # The scorer is kept out of _static: Sphinx copies it into language_data.js,

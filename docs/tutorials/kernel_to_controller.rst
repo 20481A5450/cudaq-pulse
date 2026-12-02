@@ -329,8 +329,11 @@ What the text backend does with the corpus:
 
    Each program of the corpus, and what the text backend did with it.
 
-What to notice: there is no third mark. Every program either passes or is
+What to notice: no program fails. Every program either passes or is
 refused, and a program the backend can't read passes by being turned away.
+(A corpus program that the controller's own limits do not allow is
+skipped and marked ``SKIP``; this controller states no limit that skips
+one.)
 
 Refusing is a pass. What fails validation is a backend that emits a program
 it can't play faithfully, or reads a format it doesn't know.

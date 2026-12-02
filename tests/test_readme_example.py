@@ -3,8 +3,9 @@
 """The README's quick example and the getting-started Hello World run.
 
 Both run as a reader would run them, in a fresh namespace. The README's
-one-shot readout is a level of its transmon, 1 as often as its comment says,
-and the rest is the scheduled Pulse MLIR. The Hello World of Getting Started
+example is the Hello World kernel: it prints the schedule that the README
+and Getting Started both show, then the outcome of one simulated shot, a
+level of its transmon. The Hello World of Getting Started
 prints the schedule its output block shows, and the simulation page, which
 defines the same kernel, the P(1) and the shots count of its own.
 """
@@ -28,8 +29,7 @@ _GETTING_STARTED = _ROOT / "docs" / "getting_started.rst"
 _SIMULATION = _ROOT / "docs" / "simulation" / "index.rst"
 _BUILD_BIN = _ROOT / "build" / "dev" / "bin"
 _PYTHON_FENCE = re.compile(r"```python\n(.*?)\n```", re.S)
-# The README's comment on its one shot: how many shots of 100 read 1.
-_READS_ONE = re.compile(r"# the readout's outcome: 1 in about (\d+) shots of 100")
+_TEXT_FENCE = re.compile(r"```text\n(.*?)\n```", re.S)
 
 
 @pytest.fixture(autouse=True)
@@ -48,30 +48,40 @@ def _first_python_fence(text: str) -> str:
     return match.group(1)
 
 
-@pytest.mark.skipif(not _README.is_file(), reason="needs the source tree's README.md")
+@pytest.mark.skipif(
+    not (_README.is_file() and _GETTING_STARTED.is_file()),
+    reason="needs the source tree's README.md and docs/",
+)
 def test_the_readme_quick_example_runs(capsys):
-    code = _first_python_fence(_README.read_text())
+    readme = _README.read_text()
+    code = _first_python_fence(readme)
     namespace: dict = {"__name__": "readme_quick_example"}
     exec(compile(code, "README.md, quick example", "exec"), namespace)
     lines = capsys.readouterr().out.splitlines()
-    assert lines, "the quick example printed nothing"
-    # The example's one shot is not seeded, so its line is any outcome the
-    # simulated transmon can give: one of its three levels, the third one
-    # included (a few shots in a thousand end in it).
-    kernel = namespace["rabi_oscillation"]
-    arguments = (namespace["qubit"], 0.5, namespace["duration"], namespace["sigma"])
-    result = pulse.simulate(kernel, *arguments)
+    # The schedule comes first: the lines Getting Started shows for the same
+    # kernel, which are also the lines of the README's own output block.
+    outputs = [output for _, _, output in code_blocks(_GETTING_STARTED) if output is not None]
+    shown = outputs[0]
+    assert len(shown) == 3 and shown[0].startswith("length:")
+    assert lines[:-1] == shown, "the schedule is not the one Getting Started shows"
+    fence = _TEXT_FENCE.search(readme, readme.index(code) + len(code))
+    assert fence is not None, "no ```text block after the quick example"
+    assert fence.group(1).splitlines() == shown, "the README shows another schedule"
+    # Then the one simulated shot. It is not seeded, so its line is any
+    # outcome the simulated transmon can give: one of its three levels, the
+    # third one included (a few shots in a thousand end in it).
+    kernel = namespace["rabi"]
+    assert "rabi(qubit, 0.16)" in code and "rabi.lower(qubit, 0.16)" in code
+    result = pulse.simulate(kernel, namespace["qubit"], 0.16)
     probability = {branch.levels[0]: branch.probability for branch in result.branches}
     assert set(probability) == {0, 1, 2}
     assert all(p > 0 for p in probability.values())
-    assert lines[0] in {str(level) for level in probability}, (
-        f"first line {lines[0]!r} is not a readout outcome"
+    assert lines[-1] in {str(level) for level in probability}, (
+        f"last line {lines[-1]!r} is not a readout outcome"
     )
-    assert "pulse.drive" in "\n".join(lines[1:]), "the rest is not the scheduled Pulse MLIR"
-    # The outcome is 1 as often as the example's comment says.
-    stated = _READS_ONE.search(code)
-    assert stated is not None, "the quick example no longer says how often its shot reads 1"
-    assert abs(probability[1] - int(stated[1]) / 100) < 0.005
+    # The README says most shots read 1 and states no number.
+    assert "most shots read 1" in " ".join(readme.split())
+    assert probability[1] > 0.9
 
 
 @pytest.mark.skipif(not _GETTING_STARTED.is_file(), reason="needs the source tree's docs/")

@@ -6,8 +6,8 @@ MLIR Dialects
 =============
 
 CUDA-Q Pulse defines four MLIR dialects. A kernel compiles to the ``pulse``
-dialect, which is the program a control system is checked against and a
-controller backend reads. ``classical`` is a classical real-time dialect for
+dialect, which is the scheduled program a control system is checked
+against and a controller backend is handed. ``classical`` is a classical real-time dialect for
 co-processing at QPU runtime, used beside ``pulse``. The other two,
 ``qop`` and ``cudm``, are the simulation lowering: simulation lowers a
 ``pulse`` program through ``qop`` to ``cudm`` and then to LLVM calls into

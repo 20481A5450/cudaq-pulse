@@ -113,7 +113,15 @@ pulse's ``phase_rad`` and the export's ``phase_rad``.
 
 .. test: test_amplitude_times_duration_is_the_rotation_angle
 
-**Amplitudes.** On a qudit whose drive gives ``amplitude_scale_rad_per_ns``
+**Amplitudes.** A waveform's amplitude is a dimensionless number: it
+scales the sample values the line plays. It has no unit of voltage or
+power. A controller's ``max_amplitude`` bounds it: the largest magnitude of
+a sample the controller's lines play (``None``, the default, is no limit,
+and the compiler sets none of its own). How fast a given amplitude turns a
+qudit is stated by the quantum system's drive model, as its amplitude
+scale: the Rabi rate, in radians per nanosecond, of a pulse of amplitude 1.
+
+On a qudit whose drive gives ``amplitude_scale_rad_per_ns``
 (``MicrowaveDrive(amplitude_scale_rad_per_ns=s)``, or
 ``Drive(amplitude_scale_rad_per_ns=s)`` for a drive of another modality),
 amplitude ``a`` is a Rabi rate of ``a * s`` radians per nanosecond: a square

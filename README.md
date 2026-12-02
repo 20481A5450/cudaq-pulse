@@ -1,6 +1,6 @@
 <p align="center">
   <img src="https://raw.githubusercontent.com/NVIDIA/cudaq-pulse/main/docs/_static/cudaq-pulse-banner.svg"
-       alt="CUDA-Q Pulse: a Python pulse kernel beside a timeline of drive, readout and GPU lanes. A readout result goes to a GPU decoder over NVQLink within a latency budget, and the answer conditions the next drive pulse." width="100%">
+       alt="CUDA-Q Pulse: a Python pulse kernel beside a timeline of drive, readout and GPU lanes. As the kernel describes it, a readout result goes to a decoder on a GPU over NVQLink within a latency budget, and the answer conditions the next drive pulse. What Runs Today says which parts of this run." width="100%">
 </p>
 
 <p align="center">
@@ -18,11 +18,15 @@ processors at the pulse level: the drive and readout pulses, their timing,
 and the real-time classical decisions between them. It is for people who
 build and run QPUs and their control systems: hardware and control
 engineers, calibration and quantum error correction researchers, and
-controller vendors who want one open format to compile to. It belongs to the
-CUDA-Q family and shares its goal of one programming model across QPUs, but
-works at the level below CUDA-Q's gates and kernels and installs on its own,
-without CUDA-Q. The [documentation](https://nvidia.github.io/cudaq-pulse/)
-covers the tutorials, user guide and API reference.
+controller vendors who want one open format to compile to. It works below
+gates, at the level of pulses and their timing: for gates, circuits and
+algorithms, and for GPU simulation of circuits, see
+[CUDA-Q](https://nvidia.github.io/cuda-quantum/); for course material, see
+[CUDA-Q Academic](https://github.com/NVIDIA/cuda-q-academic). It belongs to
+the CUDA-Q family and shares its goal of one programming model across QPUs,
+and installs on its own, without CUDA-Q. The
+[documentation](https://nvidia.github.io/cudaq-pulse/) covers the tutorials,
+user guide and API reference.
 
 ## Highlights and Key Features
 
@@ -35,7 +39,9 @@ an open MLIR pulse dialect that any controller can target.
   each answer arrives before the pulse that depends on it, given the
   controller's latency.
 - **QEC at scale:** syndrome-extraction cycles compile in milliseconds; a
-  distance-31 surface code cycle compiles in 263 ms.
+  distance-31 surface code cycle compiles in 263 ms
+  ([Performance and Cost](https://nvidia.github.io/cudaq-pulse/performance.html)
+  says what was measured).
 - **Composable QPUs:** a QPU is described as data: its qudits, lines,
   controllers and the links between them. One program can span several
   controllers, and it is checked against that description when it compiles.
@@ -48,42 +54,31 @@ their compiler passes. `cudaq-pulse` does not depend on CUDA-Q. The wheel
 contains its own statically linked MLIR, so `pip` is the only installer you
 need.
 
-`cudaq-pulse` is an experimental, community-driven research project under
-active development. We're releasing it now because our partners want a
-stable, universal pulse dialect that separates Python DSLs from quantum
-control interfaces.
+We're releasing `cudaq-pulse` now, as a community-driven research project,
+because our partners want a stable, universal pulse dialect that separates
+Python DSLs from quantum control interfaces.
 
 Documentation: <https://nvidia.github.io/cudaq-pulse/>
 
 ## Project Status
 
 > [!NOTE]
-> The pulse layer is where much of the open work in quantum control happens,
-> and we want to build it in the open with the people who use it. Expect
-> bugs, incomplete features, and incompatible changes to the Python APIs,
-> MLIR dialects and file formats between releases. It is not a supported CUDA-Q product feature. We invite
-> you to try it with your own quantum systems and help shape its direction.
+> CUDA-Q Pulse is a research preview: expect bugs and incompatible changes
+> between releases. It is not a supported CUDA-Q product feature.
+> ["Stability" in What Runs Today](https://nvidia.github.io/cudaq-pulse/status.html#stability)
+> says what may change.
 
 ## Install
 
-Install from PyPI; `pip` picks the wheel for your platform:
+Install from PyPI; `pip` picks the wheel for your platform (Linux x86_64 and
+aarch64 with glibc 2.28+, macOS 11+ arm64; Python 3.12+):
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 
-# Compiler and CPU simulation: compile kernels, inspect the MLIR, simulate
-# with the NumPy reference, run cudaq-pulse-opt.
+# The compiler, with CPU simulation: compile kernels, inspect the schedule
+# and the MLIR, run cudaq-pulse-opt.
 pip install cudaq-pulse
-```
-
-For GPU simulation on Linux, also install one CUDA extra, never both:
-
-```bash
-# CUDA 12 libraries: NVIDIA driver 525.60.13 or newer.
-pip install "cudaq-pulse[cu12]"
-
-# CUDA 13 libraries instead: NVIDIA driver 580 or newer.
-# pip install "cudaq-pulse[cu13]"
 ```
 
 Then check what was installed and whether it works:
@@ -98,25 +93,12 @@ which `cudaq-pulse` requires at the same version. Each release on the
 [GitHub releases page](https://github.com/NVIDIA/cudaq-pulse/releases) also
 carries the wheels and the source distribution.
 
-`[gpu]` is an alias for `[cu12]`. The `cu12` and `cu13` extras install into
-the same directories, so install only one of them per environment.
-
-| Platform | Python | What you get |
-| --- | --- | --- |
-| Linux x86_64 and aarch64, glibc 2.28+ | 3.12+ | Compiler and CPU simulation; GPU simulation with `[cu12]` or `[cu13]` |
-| macOS 11+ arm64 | 3.12+ | Compiler and CPU simulation |
-
-GPU simulation needs an NVIDIA GPU (compute capability 7.0 or newer) and a
-driver for the CUDA major you installed:
-
-| Extra | Minimum Linux driver |
-| --- | --- |
-| `[cu12]` (or `[gpu]`) | 525.60.13 |
-| `[cu13]` | 580 |
-
-The driver is the only system requirement. The extras install cuDensityMat and
-the CUDA runtime libraries from PyPI, so no CUDA toolkit, cuQuantum SDK, or
+GPU simulation is an optional extra, on Linux with an NVIDIA GPU. The NVIDIA
+driver is its only system requirement: no CUDA toolkit, cuQuantum SDK, or
 container is required.
+[Install for GPU simulation](https://nvidia.github.io/cudaq-pulse/simulation/index.html#simulation-install)
+in the documentation has the extras, the drivers they need and the platform
+table.
 
 ## Quick example
 
@@ -125,43 +107,69 @@ import cudaq_pulse as pulse
 
 
 @pulse.kernel
-def rabi_oscillation(qubit, amplitude: float, duration, sigma):
-    drive_line = get_drive_line(qubit)
-    readout_line = get_readout_line(qubit)
-    drive(drive_line, gaussian(duration, amplitude, sigma))
+def rabi(qudit, amplitude: float):
+    drive_line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    flip = gaussian(
+        duration=32 * pulse.ns,
+        amplitude=amplitude,
+        sigma=8 * pulse.ns,
+    )
+
+    drive(drive_line, flip)
+    # Start the readout after the drive pulse ends.
     sync(drive_line, readout_line)
-    return readout(readout_line, readout_line.get_calibration(pulse.gates.READOUT))
+    return readout(readout_line, square(300 * pulse.ns, 0.05))
 
 
-qs = pulse.quantum_system("transmon_surface17")
-qubit = qs.qudits[0]
-duration = 32 * pulse.ns
-sigma = 8 * pulse.ns
+system = pulse.quantum_system("transmon_surface17")
+qubit = system.qudits[0]
 
-# A call compiles the kernel and simulates one shot on the CPU, no GPU needed.
-outcome = rabi_oscillation(qubit, 0.5, duration, sigma)
-print(outcome)  # the readout's outcome: 1 in about 96 shots of 100
-print(rabi_oscillation.lower(qubit, 0.5, duration, sigma).mlir())  # the scheduled Pulse MLIR
+# lower() compiles the call and schedules it; nothing runs.
+scheduled = rabi.lower(qubit, 0.16)
+print("length:", scheduled.duration)
+for event in scheduled.schedule:
+    print(f"{event.kind:8} line {event.line}  cycles {event.start} to {event.end}")
+
+# The same call, made directly, simulates one shot on the CPU.
+print(rabi(qubit, 0.16))  # the readout's outcome
 ```
 
-Calling the kernel compiles it for the quantum system of its qudit handles,
-with frequencies from the quantum system, simulates one shot and returns what
-the kernel returns: here the outcome of its readout. This pulse leaves the
-qubit almost fully excited, so most shots read 1. `kernel.lower(*args)`
-compiles the call without running it, and `pulse.compile(kernel)` compiles
-ahead of the call. The pulse's values are arguments of the kernel: the
-kernel is compiled for its duration and sigma, and a `float` parameter stays
-symbolic, so a sweep over the amplitude compiles once. The compiler
-traces the Python kernel, builds Pulse dialect IR, applies the selected
-transformations, and emits scheduled MLIR. The wheel also installs
-`cudaq-pulse-opt`, the MLIR driver for the pulse dialects:
+The schedule it prints is what a controller would run:
+
+```text
+length: 332 ns
+drive    line 0  cycles 0 to 64
+readout  line 1  cycles 64 to 664
+```
+
+`kernel.lower(*args)` compiles the call for the quantum system of its qudit
+handles, with frequencies from the quantum system, and schedules it without
+running anything. Every drive and readout has its line and its start and end
+in clock cycles (the 32 ns pulse is 64 cycles of this system's 2 GHz clock):
+this timed program is what a controller backend turns into the instructions
+of your sequencers. Calling the kernel compiles it the same way, simulates
+one shot on the CPU, no GPU needed, and returns what the kernel returns:
+here the outcome of its readout, the last line printed. This pulse leaves
+the qubit almost fully excited, so most shots read 1. `pulse.compile(kernel)`
+compiles ahead of the call. The amplitude is a `float` parameter, which
+stays symbolic, so a sweep over it compiles once. The compiler traces the
+Python kernel, builds Pulse dialect IR, applies the selected
+transformations, and emits scheduled MLIR, which `scheduled.mlir()` returns.
+This is the kernel of
+[Getting Started](https://nvidia.github.io/cudaq-pulse/getting_started.html)
+and of the tutorial
+[Your First Pulse Program](https://nvidia.github.io/cudaq-pulse/tutorials/first_pulse_program.html),
+which explains it line by line. The wheel also installs `cudaq-pulse-opt`,
+the MLIR driver for the pulse dialects:
 
 ```bash
 cudaq-pulse-opt --pulse-to-qop kernel.mlir
 ```
 
-The [user guide](https://nvidia.github.io/cudaq-pulse/) covers the kernel
-model, operations, compilation, custom passes, and GPU simulation.
+The [user guide](https://nvidia.github.io/cudaq-pulse/user_guide/index.html)
+covers the kernel model, operations, compilation, control systems,
+controller backends, custom passes, and GPU simulation.
 [`examples/`](https://github.com/NVIDIA/cudaq-pulse/tree/main/examples) has runnable programs, and
 [`examples/custom_passes/`](https://github.com/NVIDIA/cudaq-pulse/tree/main/examples/custom_passes) shows how to write
 passes in Python and as C++ plugins.
@@ -187,14 +195,6 @@ scheduled program to per-channel sequencer instructions.
 what runs on your machine, what a backend you write receives, and what is
 not available yet.
 
-## Looking for something else?
-
-`cudaq-pulse` works below gates, at the level of pulses and their timing.
-For gates, circuits and algorithms, and for GPU simulation of circuits, see
-[CUDA-Q](https://nvidia.github.io/cuda-quantum/). For course material, see
-[CUDA-Q Academic](https://github.com/NVIDIA/cuda-q-academic).
-
-
 ## Troubleshooting
 
 Run `python -m cudaq_pulse.doctor` first. It prints the version, the wheel
@@ -207,17 +207,9 @@ installed, or a library that does not load.
 
 Without a usable GPU, everything except GPU simulation still works, including
 CPU simulation, the default. GPU simulation (`backend="gpu"`) fails with a
-specific error rather than degrading:
-
-| Situation | Error raised by GPU simulation |
-| --- | --- |
-| Wheel without GPU support (macOS, or a compiler-only source build) | `GpuSupportNotBuiltError` |
-| GPU support built in, but no CUDA extra, both extras, or a library fails to load | `GpuRuntimeLoadError` |
-| Libraries load, but no device, or the driver is too old | `GpuDeviceUnavailableError` |
-
-All three derive from `cudaq_pulse.runtime.GpuRuntimeError`. The runtime
-for CUDA 12 or 13 is chosen from the installed extra; set
-`CUDAQ_PULSE_CUDA=12` or `CUDAQ_PULSE_CUDA=13` to choose it explicitly.
+specific error rather than degrading;
+[GPU Runtime Errors](https://nvidia.github.io/cudaq-pulse/user_guide/gpu_execution.html#gpu-errors)
+in the documentation lists the three errors and when each is raised.
 
 ## Run the test suite against your installation
 
