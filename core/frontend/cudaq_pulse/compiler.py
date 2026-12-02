@@ -1126,7 +1126,19 @@ class ScheduledKernel:
     # first): the one its barrier ends, on the lines the barrier holds
     # back. Its shift adds to that segment's.
     def _segments(self) -> tuple[list[Segment], list[int | None]]:
-        module = self._module if self.scheduled else self._concrete()
+        # A program that binds no float values is read from the module it
+        # was compiled as: that module is scheduled, or it waits for its
+        # float values and has no other schedule. A call that binds float
+        # values has a schedule of its own where it binds wait lengths or
+        # could not be scheduled without them, which its events and its
+        # duration read too. Neither this nor ``_event_segments`` looks at
+        # the carriers: a kernel of any qudits placed on given ones is read
+        # from the unplaced module, as placing it moves no operation today.
+        module = (
+            self._module
+            if not self.arguments
+            else (self._concrete() if self.rescheduled else self._module)
+        )
         with self._lock:
             boundaries = module.segment_boundaries()
         segments = [Segment(0, "start", -1, 0, 0, 0)]
