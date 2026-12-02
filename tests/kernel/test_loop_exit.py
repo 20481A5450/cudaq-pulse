@@ -939,6 +939,40 @@ SHAPES |= {
         (2, 1),
     ),
 }
+# A condition on results kept in a name: one value at the if.
+_KEEP = _READ + "c = not m\n"
+SHAPES |= {
+    "a condition kept in the round": (
+        "for _ in range(tries):\n    m = readout(r, ro)\n    sync(d, r)\n    stop = not m\n"
+        "    if stop:\n        break\n    drive(d, flip)\n    sync(d, r)",
+        (1, 1),
+    ),
+    "a condition kept before the loop": (
+        _KEEP + "for _ in range(tries):\n    if c:\n        break\n    drive(d, flip)\n"
+        "    sync(d, r)",
+        (1, 1),
+    ),
+    "a condition kept before the loop, its result bound again": (
+        _KEEP + "for _ in range(tries):\n    if c:\n        break\n    drive(d, flip)\n"
+        "    sync(d, r)\n    m = readout(r, ro)\n    sync(d, r)",
+        (1, 1),
+    ),
+}
+# A condition of two results, kept in a name in the round, is one value at
+# the if too. The in-memory builder does not hold such a condition (with or
+# without a loop): read on the module the packed program builds.
+MODULE_SHAPES = {
+    "a condition of two results, and": (
+        "for _ in range(tries):\n    m0 = readout(r, ro)\n    sync(d, r)\n"
+        "    m1 = readout(r, ro)\n    sync(d, r)\n    c = m1 and m0\n    if c:\n"
+        "        break\n    drive(d, flip)\n    sync(d, r)"
+    ),
+    "a condition of two results, or": (
+        "for _ in range(tries):\n    m0 = readout(r, ro)\n    sync(d, r)\n"
+        "    m1 = readout(r, ro)\n    sync(d, r)\n    c = m1 or m0\n    if not c:\n"
+        "        break\n    drive(d, flip)\n    sync(d, r)"
+    ),
+}
 _OLD_REFUSAL = "break, continue or return in only one branch is not supported"
 # By shape: the body, and what its refusal says.
 REFUSED_SHAPES = {
@@ -963,6 +997,12 @@ REFUSED_SHAPES = {
         "    sync(d, r)\n    if a:\n        drive(d, flip)\n    else:\n        if not m:\n"
         "            break\n    sync(d, r)",
         "on a condition of several values",
+    ),
+    # The tracer writes such a loop out round by round, left or not.
+    "a kept condition bound again in the round": (
+        _KEEP + "for _ in range(tries):\n    if c:\n        break\n    drive(d, flip)\n"
+        "    sync(d, r)\n    m = readout(r, ro)\n    sync(d, r)\n    c = not m",
+        r"binds again a name that holds a condition on results as the loop begins \(`c = not m`\)",
     ),
     "in the first arm of another if on a result": (
         "for _ in range(tries):\n    m = readout(r, ro)\n    sync(d, r)\n    a = readout(r, ro)\n"
@@ -997,6 +1037,13 @@ def test_a_break_leaves_its_loop_wherever_the_interpreter_sends_it(shape, rounds
     assert names.count("scf.if") == sum(ifs)
     text = module_text(kernel, Q0, rounds, 16)
     assert text.count("pulse.leave_if") == ops and text.count("scf.if") == sum(ifs)
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("shape", MODULE_SHAPES)
+def test_a_loop_is_left_on_a_condition_of_two_results_kept_in_a_name(shape):
+    text = module_text(_shape(MODULE_SHAPES[shape]), Q0, 100, 16)
+    assert text.count("pulse.leave_if") == 1 and text.count("scf.for") == 1
 
 
 @pytest.mark.level0
