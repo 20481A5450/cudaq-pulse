@@ -981,6 +981,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   where an update moved in front of them, and so are the readouts and
   answers that conditions refer to. A change in the segment of its branch,
   and every program without such a wait or answer, is listed as before.
+- **A loop kept rolled places a tone change after the conditional pulse
+  written before it.** In a round of `m = readout(...)`, `if m: drive(...)`,
+  `shift_phase(tone, 0.25)`, the change follows the drive. With the loop
+  written out it was placed where the drive ends; with the loop kept rolled
+  it was placed at the start of the round, so the controller export listed
+  the change before the drive, whose own phase did not have it: a backend
+  applying tone changes as listed played that pulse at the wrong phase.
+  For a change of frequency the place decides the phase the tone has
+  gained at every later drive, so the program itself was wrong: the kept
+  loop simulated to another state than the loop written out, and a drive
+  after the loop was stated with another phase. The arm that does not play hands on what the
+  round was given, which was free before the round began, so the change is
+  now placed where the arm that plays ends, as with the loop written out,
+  in both export formats and with or without passes.
 
 - **A tone change written after a point where timing can move is made no
   earlier than its segment starts.** A `shift_phase`, `set_phase`,
