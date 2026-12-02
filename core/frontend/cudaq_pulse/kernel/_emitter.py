@@ -459,7 +459,8 @@ _HASHED = frozenset({dict, set, frozenset, type({}.keys())})
 # ── Values a measurement-conditioned if chose ───────────────────────────
 
 # Choices compose: `amp * scale` of two choices on different measurements
-# has four values. Past this many, the ops given one would be too many ifs.
+# is kept for four combinations of outcomes. Past this many, the ops given
+# one would be too many ifs.
 _MAX_CHOICE_VALUES = 64
 
 _CHOICE_OPS = {
@@ -592,7 +593,13 @@ class _Choice(Selection):
 
             not_a_number(self, "int() or float()")
         convert = int if dtype == "i64" else float
-        return _choice_map(lambda v: v.cast(dtype) if is_symbolic(v) else convert(v), self)
+        try:
+            return _choice_map(lambda v: v.cast(dtype) if is_symbolic(v) else convert(v), self)
+        except ValueError as error:
+            # int() of a NaN for one outcome.
+            from ._chosen_numbers import outcome_error
+
+            raise outcome_error(convert, (self,), error) from None
 
     def _not_concrete(self, operation: str) -> NoReturn:
         raise CompilationError(
@@ -766,7 +773,21 @@ def _choice_map(fn: Callable[..., Any], *args: Any) -> Any:
     if not choices:
         return fn(*args)
     scope = max((c.scope for c in choices), key=len)
-    return _map_choices(fn, args, choices[0], scope)
+    try:
+        (first,) = choices
+    except ValueError:
+        first = None
+    if first is None or (first is not args[0] and first is not args[-1]):
+        # More choices than one, or one held inside an operand.
+        from ._chosen_numbers import map_many
+
+        return map_many(fn, args, choices, scope)
+    try:
+        return _map_choices(fn, args, first, scope)
+    except ArithmeticError as error:
+        from ._chosen_numbers import outcome_error
+
+        raise outcome_error(fn, args, error) from None
 
 
 def _map_choices(
@@ -782,41 +803,20 @@ def _map_choices(
 
 
 # What an if on *choice* branches on: a bool when every value it may
-# take has the same truth, else the condition that chose it.
-def _choice_condition(choice: _Choice) -> Any:
+# take has the same truth, else the condition that chose it: a measurement
+# result or ``not`` of one. Where one alone does not decide, what the arms
+# around the jump have settled is put in first (``_conditions.facts``);
+# then a condition kept in a value is tested as an i1
+# (``_conditions.kept_test``), and a number as one of its results, the arms
+# of that if testing the others (``_chosen_numbers.number_test``). Called
+# by the tracer's loop at the conditional jump.
+def _choice_condition(choice: _Choice, emitter: PulseIREmitter) -> Any:
+    # ``_conditions.choice_condition``, which takes this name's place at a
+    # process's first test of a choice.
+    global _choice_condition
+    from ._conditions import choice_condition as _choice_condition
 
-    def truth(value: Any) -> bool:
-        if isinstance(value, IRValue):
-            raise CompilationError(
-                f"{choice.origin} is a pulse {value.vtype}, not a condition",
-                code="runtime_value",
-            )
-        if contains_answer(value) or (
-            value.__class__ is _NotMeasurement and value.value.vtype == "i1"
-        ):
-            raise CompilationError(
-                f"an if on {choice.origin} would test both a measurement result and "
-                f"{value!r}, an answer known only when the program runs; branch on them "
-                "in nested ifs, or with `and` and `or` in the if condition",
-                code="runtime_value",
-            )
-        return bool(value)
-
-    decided = _choice_map(truth, choice)
-    if decided.__class__ is bool:
-        return decided
-    if decided.then.__class__ is bool and decided.other.__class__ is bool:
-        return decided.cond if decided.then else _NotMeasurement(decided.cond)
-    if choice.vtype == "condition":
-        # A condition on measurement results kept in a value.
-        from ._conditions import condition_bit
-
-        return condition_bit(choice)
-    raise CompilationError(
-        f"an if on {choice.origin} would depend on more than one measurement; "
-        "branch on the measurements instead",
-        code="runtime_value",
-    )
+    return _choice_condition(choice, emitter)
 
 
 # Make *builder* raise ``_ChosenOperandError`` for an op given a choice,
@@ -1292,12 +1292,14 @@ class _Lines:
     # from that log (copied, as they were when the arm began, only if code
     # changes them). ``plain``, set by the
     # first such if: id -> (list, length) for lists whose first `length`
-    # entries hold no line or tone. Both are read with getattr. ``journal``,
-    # set by the first such if, which makes these channels
-    # ``_branch_journal.JournalLines``: while an if is traced, each channel
-    # cell an op rebound since the if began, with its value then (results
-    # written back by an if or a rolled loop are to cells already in it),
-    # else None. ``slotlog``, set with ``journal``: while an if's arm is
+    # entries hold no line or tone. Both are read with getattr. ``journal``:
+    # False until the first such if, which makes these channels
+    # ``_branch_journal.JournalLines``; then, while an if is traced, each
+    # channel cell an op rebound since the if began, with its value then
+    # (results written back by an if or a rolled loop are to cells already in
+    # it), else None. ``entering``: None until a test is settled, then the check of the
+    # names entering a loop traced as one body (``_settled.
+    # watch_entering``). ``slotlog``: while an if's arm is
     # traced, each list slot written since the arm began, keyed by
     # (id(list), index), with (list, index, the value it held then), else
     # None; an if puts its arms' writes back from it instead of copying the
@@ -1324,26 +1326,29 @@ class _Lines:
         "between",
         "dirty",
         "unwatched",
+        "entering",
     )
 
     if TYPE_CHECKING:
+        journal: Any
         # Each arm's (changed containers, containers copied when they first
         # change, slot log, lists put back from it, their lengths); the
         # record between ifs is (that record, (), None, True, None).
         watched: tuple[tuple[Any, Any, Any, Any, Any], ...]
         plain: dict[int, tuple[list[Any], int]]
-        journal: dict[_Chan, IRValue] | None
         slotlog: dict[tuple[int, int], tuple[list[Any], int, IRValue]] | None
         canon: tuple[int, ...] | None
         places: dict[int, list[Any]]
         between: Any
         dirty: bool
         unwatched: bool
+        entering: Any
 
     def __init__(self) -> None:
         self.held: dict[tuple[Any, ...], _Held] = {}
         # Whether any channel was handed out more than once.
         self.shared = False
+        self.entering = None
         # Line acquisitions, in order: those a rolled loop body makes are
         # hoisted before the loop.
         self.log: list[tuple[str, IRValue]] = []
@@ -1749,7 +1754,6 @@ class PulseIREmitter:
         "locals",
         "_fn_globals",
         "_fn_closures",
-        "_builtins",
         "_can_roll",
         "_slots",
         "_durations",
@@ -1796,7 +1800,6 @@ class PulseIREmitter:
         self.locals: dict[str, StackVal] = {}
         self._fn_globals = {} if fn_globals is None else fn_globals
         self._fn_closures = {} if fn_closures is None else fn_closures
-        self._builtins = _BUILTINS
         if caller is not None:
             # An inlined call shares the trace's state with its caller.
             self._dict_items = caller._dict_items
@@ -2051,7 +2054,7 @@ class PulseIREmitter:
                     if cond.__class__ is not bool:
                         if cond.__class__ is _Choice:
                             self._check_choice(cond)
-                            cond = _choice_condition(cond)
+                            cond = _choice_condition(cond, self)
                         if _is_answer_condition(cond):
                             cond = _trace_condition(self.b, cond)
                         if isinstance(cond, (IRValue, _NotMeasurement)):
@@ -2453,7 +2456,7 @@ class PulseIREmitter:
     def _runtime_branch(
         self, prog: bc.DecodedCode, index: int, cond: Any, jump_if_true: bool
     ) -> int:
-        negated = isinstance(cond, _NotMeasurement)
+        negated = cond.__class__ is _NotMeasurement
         value = cond.value if negated else cond
         if value.vtype not in ("measurement", "i1"):
             raise CompilationError(_BRANCH_TYPE_MESSAGE.format(value.vtype), code="runtime_value")
@@ -2461,16 +2464,50 @@ class PulseIREmitter:
             raise CompilationError(_PACKED_BRANCH_MESSAGE)
 
         target = prog.instrs[index][1]
-        then_start, else_start = (target, index + 1) if jump_if_true else (index + 1, target)
-        if negated:
-            then_start, else_start = else_start, then_start
+        # The arm of a true condition starts where a jump on true goes, or
+        # after a jump on false; a negated condition's the other way.
+        if jump_if_true is not negated:
+            then_start = target
+            else_start = index + 1
+        else:
+            then_start = index + 1
+            else_start = target
+        # JournalLines from the first such if on (_branch_journal).
+        lines: Any = self._lines
+        held = lines.held
+        # Each channel the arms change is noted with its value entering the
+        # if: an if costs what its arms do, not the number of channels. One
+        # acquired in an arm has a seq of at least held_count. The trace's
+        # first such if makes its channels ones that note what an op rebinds
+        # while a journal is open (_branch_journal.JournalLines), and numbers
+        # them, as each one acquired from then on: before it nothing is noted.
+        if lines.__class__ is _Lines:
+            for seq, h in enumerate(held.values()):
+                h.seq = seq
+            lines.__class__ = _journal_lines or _load_journal_lines()
+            lines.journal = outer = None
+        else:
+            # The journal of the if whose arm this one is in: None outside
+            # every arm.
+            outer = lines.journal
+            if value.name and outer is not None:
+                # Inside an arm, and an if on this value is being traced, or
+                # the if on a kept condition that tests it (the mark on its
+                # name, IRValue.name). Where an arm around this test is of
+                # such an if, the test is the jump Python takes there, not
+                # another if: an arm no outcome reaches is not traced.
+                from ._settled import test_in_arm
+
+                return test_in_arm(self, value, prog, index, cond, jump_if_true, lines)
+        value.name = True
         join = bc.join_point(prog, index)
         returns = join >= len(prog.instrs)
 
         builder = self.b
         stack = self.stack
         saved_stack = list(stack)
-        saved_locals = dict(self.locals)
+        local_vars = self.locals
+        saved_locals = dict(local_vars)
         # A container is copied when an arm first changes it
         # (_note_mutation), with its length: a growing list of outcomes is
         # not copied at every branch. A list holding lines or tones, whose
@@ -2547,21 +2584,7 @@ class PulseIREmitter:
                 journal_class: Any = _journal_lines or _load_journal_lines()
                 lazy = journal_class.logged(self, containers, lazy, backed, repeats)
 
-        # JournalLines from the first such if on (_branch_journal).
-        lines: Any = self._lines
-        held = lines.held
         held_count = len(held)
-        # Each channel the arms change, with its value entering the if: an if
-        # costs what its arms do, not the number of channels. One acquired in
-        # an arm has a seq of at least held_count. The trace's first such if
-        # makes its channels ones that note what an op rebinds while a
-        # journal is open (_branch_journal.JournalLines), and numbers them,
-        # as each one acquired from then on: before it nothing is noted.
-        if lines.__class__ is _Lines:
-            for seq, h in enumerate(held.values()):
-                h.seq = seq
-            lines.__class__ = _journal_lines or _load_journal_lines()
-            lines.journal = None
         # The arms stop at join: written into the function's instructions
         # until the finally below.
         if returns:
@@ -2572,7 +2595,6 @@ class PulseIREmitter:
             except AttributeError:
                 owned = self._owned = {}
             view = bc.region(prog, join, owned)
-        outer = lines.journal
         journal: dict[Any, IRValue] = {}
         lines.journal = journal
         try:
@@ -2583,8 +2605,8 @@ class PulseIREmitter:
             )
             then_stack = list(stack)
             stack[:] = saved_stack
-            self.locals.clear()
-            self.locals.update(saved_locals)
+            local_vars.clear()
+            local_vars.update(saved_locals)
             if len(held) != held_count:
                 # The channels an arm acquired (_restore_channels, inline).
                 for key in list(held)[held_count:]:
@@ -2676,7 +2698,7 @@ class PulseIREmitter:
                     # An else arm that runs nothing but a jump to where the
                     # arms join (an if without else) changes nothing: each
                     # container holds the copy it was put back to just before.
-                    else_locals, else_slots, else_copies = dict(self.locals), [], []
+                    else_locals, else_slots, else_copies = dict(local_vars), [], []
                     else_log: Any = {}
                     else_made: dict[int, list[Any]] = {}
                 else:
@@ -2704,9 +2726,14 @@ class PulseIREmitter:
             chosen: list[tuple[str | int, Any, Any]] = []
             # Python joins the arms at one stack depth.
             if stack and not returns and any(map(_IS_NOT, stack, then_stack)):
-                from ._conditions import stack_choices
+                try:
+                    conditions = lines.conditions
+                except AttributeError:
+                    # A process's first if whose arms leave values (_conditions.loaded).
+                    from ._conditions import loaded
 
-                stack_choices(
+                    conditions = loaded()
+                conditions.stack_choices(
                     self, value, then_stack, saved_stack, jump_if_true, prog, index, first, chosen
                 )
 
@@ -2716,7 +2743,7 @@ class PulseIREmitter:
             # and each other name that holds the same pair, with that name.
             named: dict[_Chan, str] = {}
             twins: list[tuple[str, str]] = []
-            for name in sorted(then_locals.keys() | else_locals.keys()):
+            for name in sorted({*then_locals, *else_locals}):
                 a = then_locals.get(name, _MISSING)
                 b = else_locals.get(name, _MISSING)
                 if a is b:
@@ -2760,10 +2787,28 @@ class PulseIREmitter:
                 elif type(a) is type(b) and isinstance(a, _SCALARS) and a == b:
                     merged[name] = a
                 else:
-                    from ._conditions import bits_chosen
+                    try:
+                        conditions = lines.conditions
+                    except AttributeError:
+                        # A process's first if whose arms leave values (_conditions.loaded).
+                        from ._conditions import loaded
 
-                    if not bits_chosen(value, a, b):
-                        self._check_choosable(name, a, b, prog, index, first, value)
+                        conditions = loaded()
+                    if not conditions.bits_chosen(value, a, b):
+                        try:
+                            self._check_choosable(name, a, b, prog, index, first, value)
+                        except CompilationError:
+                            if lines.entering is None:
+                                raise
+                            # An arm of this trace was left untraced.
+                            from ._settled import left_by_both
+
+                            a = left_by_both(
+                                self, name, a, b, (prog, index, a, b, first, value), saved_locals
+                            )
+                            if a is not _MISSING:
+                                merged[name] = a
+                            continue
                     chosen.append((name, a, b))
             slot_results: list[tuple[Any, int, IRValue, IRValue]] = []
             # Channels either arm advanced become results, unless a name
@@ -2834,7 +2879,7 @@ class PulseIREmitter:
                 pairs = {name: (a, b) for name, a, b in results}
                 order = self._carry_order(
                     [name for name, _, _ in results],
-                    {n: ab[1] for n, ab in pairs.items()},
+                    {name: b for name, _, b in results},
                     slot_results,
                 )
                 labels = []
@@ -2863,7 +2908,7 @@ class PulseIREmitter:
             outs = builder.emit(
                 "scf.if_end",
                 (),
-                tuple(v.vtype for v in then_vals),
+                tuple([v.vtype for v in then_vals]),
                 {"result_names": labels},
             )
             carried: dict[tuple[int, int], IRValue] = {}
@@ -2898,15 +2943,21 @@ class PulseIREmitter:
                 obj[i] = out
                 self._slots[id(out)] = (obj, i, out)
             if chosen:
-                from ._conditions import chosen_value
+                try:
+                    conditions = lines.conditions
+                except AttributeError:
+                    # A process's first if whose arms leave values (_conditions.loaded).
+                    from ._conditions import loaded
 
+                    conditions = loaded()
+                chosen_value = conditions.chosen_value
                 line = prog.location(index)[1]
                 scope = getattr(builder, "scope", ())
                 for chose, a, b in chosen:
                     if isinstance(chose, int):
-                        stack[chose] = chosen_value(self, value, a, b, "", line, scope)
+                        stack[chose] = chosen_value(self, value, a, b, "", line, scope, first)
                     else:
-                        merged[chose] = chosen_value(self, value, a, b, chose, line, scope)
+                        merged[chose] = chosen_value(self, value, a, b, chose, line, scope, first)
             for cell, alias in aliases:
                 out = merged[alias]
                 cell.value = out
@@ -2915,6 +2966,7 @@ class PulseIREmitter:
             if len(held) != held_count:
                 _restore_channels(held, held_count, ())
         finally:
+            value.name = ""
             lines.journal = outer
             if view is not prog:
                 bc.end_region(view)
@@ -2923,8 +2975,8 @@ class PulseIREmitter:
             for cell in journal:
                 if cell.held.seq < held_count and cell not in outer:
                     outer[cell] = journal[cell]
-        self.locals.clear()
-        self.locals.update(merged)
+        local_vars.clear()
+        local_vars.update(merged)
         if returns:
             stack[:] = saved_stack
             # Both arms returned: continue at the trailing ``return None``.
@@ -2946,49 +2998,12 @@ class PulseIREmitter:
         first: int,
         cond: IRValue,
     ) -> None:
-        line = prog.location(index)[1]
-        measurement = cond.vtype == "measurement"
-        on = "a measurement result" if measurement else "a runtime condition"
-        if name:
-            subject = f"{name!r}"
-            where = (
-                f"the {'measurement' if measurement else 'runtime'}-conditioned if at line {line}"
-            )
-            inside, outside = f"use {name!r} inside that arm", "use it inside each arm"
-        else:
-            subject = "the value of the conditional expression, `and` or `or`"
-            where = f"that expression at line {line}"
-            inside = outside = "use an if statement with the op in each arm"
-        from ._conditions import is_condition, truth_choice
+        # ``_conditions.check_choosable``, which takes this method's place
+        # at a process's first use.
+        from ._conditions import check_choosable
 
-        if truth_choice(cond, a, b):
-            # A condition on measurement results, chosen as one.
-            return
-        if measurement and (is_condition(a) or is_condition(b)):
-            raise CompilationError(
-                f"{subject} would depend on both a measurement result and a condition on "
-                f"answers at line {line}, which one test cannot combine; branch on them in "
-                "nested ifs, or with `and` and `or` in the if condition",
-                code="runtime_value",
-            )
-        kind = _choice_kind(a)
-        if kind is not None and kind == _choice_kind(b):
-            scope = getattr(self.b, "scope", ())[:-1]  # around the if: this is its else arm
-            if not (_made_in_if(a, first, scope) or _made_in_if(b, first, scope)):
-                return
-            raise CompilationError(
-                f"{subject} would depend on {on} through a value made inside an arm of "
-                f"{where}, which does not exist after it; {inside}, or make the value "
-                "before it",
-                code="runtime_value",
-            )
-        raise CompilationError(
-            f"{subject} would depend on {on}: the arms of {where} leave {_describe(a)} and "
-            f"{_describe(b)} on it, and an if chooses only between two numbers or two "
-            "waveforms, two lines or tones of one kind, or two conditions on answers; "
-            f"compute it before the if, or {outside}",
-            code="runtime_value",
-        )
+        PulseIREmitter._check_choosable = check_choosable  # type: ignore[method-assign]
+        check_choosable(self, name, a, b, prog, index, first, cond)
 
     # The error for reading *name*, which is not bound.
     def _undefined(self, name: str) -> _UndefinedLocalError:
@@ -3201,10 +3216,14 @@ class PulseIREmitter:
         self._mutated = mutated
         acquired = self._acquired[0]
         hoist = False
-        stale: list[tuple[str, _Chan]] = []
+        # ``stale`` and ``fixed`` are bound where the loop is kept, as
+        # ``delta`` is.
         crossing: list[str] = []
-        fixed: list[str] = []
         try:
+            if lines.entering is not None:
+                # A test was settled before: the names entering the loop
+                # are checked (_settled.entering_names).
+                lines.entering(saved_locals, unbound, prog, for_idx, exit_idx)
             self._loop(prog, for_idx + 1, for_idx, exit_idx, for_idx)
             slot_changes = _slot_changes(containers)
             rebound = self._rebound(saved_locals, var)
@@ -3542,13 +3561,13 @@ class PulseIREmitter:
                     code="unassigned_name",
                 )
             return value
-        if name in self._builtins:
-            return self._builtins[name]
+        if name in _BUILTINS:
+            return _BUILTINS[name]
         return (_UNRESOLVED, name)
 
     # The error for calling *name*, which nothing in scope defines.
     def _unknown_name(self, name: str) -> CompilationError:
-        known = [*OP_TABLE, *self.locals, *self._fn_globals, *self._fn_closures, *self._builtins]
+        known = [*OP_TABLE, *self.locals, *self._fn_globals, *self._fn_closures, *_BUILTINS]
         from ._emit_errors import unknown
 
         return unknown(f"unknown pulse op: {name}", "unknown_name", name, known, call=True)
@@ -3860,14 +3879,24 @@ class PulseIREmitter:
             self._inline_helper(method, [fn.__self__, *call_args], kwargs)
             return True
         if isinstance(fn, type):
-            if fn not in (int, float, bool, complex):
+            if fn not in (int, float, bool, complex, str):
+                from ._chosen_numbers import refused_call
+
+                refused_call(fn, call_args)
                 return False
         else:
             owner = getattr(fn, "__self__", None)
             if owner is not None and not isinstance(owner, types.ModuleType):
                 return False
             if not _is_pure_host_call(fn):
-                return False
+                from ._chosen_numbers import number_method
+
+                if not number_method(fn):
+                    return False
+            elif fn is pow:
+                from ._chosen_numbers import power
+
+                fn = power
         keys = list(kwargs or {})
         positional_count = len(call_args)
 
@@ -3894,6 +3923,12 @@ class PulseIREmitter:
             note_builder(self.b)
         scope = choice.scope
         if scope and getattr(self.b, "scope", ())[: len(scope)] != scope:
+            if scope[0] < 0:
+                # A value an arm of the if left that was made inside the arm
+                # (``_conditions.chosen_value``).
+                from ._kept import made_inside_error
+
+                raise made_inside_error(choice)
             raise CompilationError(
                 f"{choice.origin} is used outside the loop or branch that if is in; use it there",
                 code="runtime_value",

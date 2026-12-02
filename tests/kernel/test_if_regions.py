@@ -57,9 +57,10 @@ def k(a, b):
     da = get_drive_line(a)
     db = get_drive_line(b)
     m = readout(get_readout_line(b), square(40, 0.05))
+    n = readout(get_readout_line(b), square(40, 0.05))
     if m:
         drive(da, square(16, 0.1))
-        if m:
+        if n:
             drive(db, square({width}, 0.1))
         else:
             wait(db, 8)
@@ -82,10 +83,10 @@ def test_nested_ifs_take_their_ends_out_in_turn(traced):
 
 
 _HELPER = """\
-def h(d, m, n):
-    if m:
+def h(d, ms, n):
+    if ms[n]:
         if n > 0:
-            h(d, m, n - 1)
+            h(d, ms, n - 1)
         drive(d, square(8, 0.1))
     else:
         wait(d, 8)
@@ -94,8 +95,9 @@ def h(d, m, n):
 
 def k(a, b):
     da = get_drive_line(a)
-    m = readout(get_readout_line(b), square(40, 0.05))
-    h(da, m, 2)
+    r = get_readout_line(b)
+    ms = [readout(r, square(40, 0.05)) for _ in range(3)]
+    h(da, ms, 2)
     drive(da, square(16, 0.3))
 """
 
@@ -160,8 +162,9 @@ def k(a, b):
     x = da
     for i in range(6):
         m = readout(r, square(40, 0.05))
+        n = readout(r, square(40, 0.05))
         if m:
-            if m:
+            if n:
                 drive(x, square(8, 0.1))
             wait(da, 8)
         {stmt}
@@ -189,9 +192,10 @@ _UNROLLED_IN_AN_ARM = """\
 def k(a, b):
     da = get_drive_line(a)
     m = readout(get_readout_line(b), square(40, 0.05))
+    n = readout(get_readout_line(b), square(40, 0.05))
     if m:
         for w in [8] * 10**5:
-            if m:
+            if n:
                 drive(da, square(w, 0.1))
             else:
                 wait(da, 8)

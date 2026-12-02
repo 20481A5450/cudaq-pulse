@@ -1641,7 +1641,15 @@ def build(
         )
     cpp_passes = [_PASS_MAP[p] for p in options.passes]
     if cpp_passes:
-        module.run_passes(cpp_passes)
+        try:
+            module.run_passes(cpp_passes)
+        except RuntimeError as e:
+            # A value of one round of a loop kept as a loop, read after it.
+            if "does not dominate this use" not in str(e):
+                raise
+            from ._schedule_errors import declared_limit_error
+
+            raise declared_limit_error(str(e), name, fn, (), builder, 1.0) from None  # type: ignore[misc]
     metrics.passes_ms = (time.perf_counter() - t0) * 1000
 
     # Waveform durations never depend on a float parameter (a float that

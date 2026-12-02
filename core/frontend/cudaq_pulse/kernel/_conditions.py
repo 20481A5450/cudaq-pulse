@@ -10,16 +10,20 @@ from __future__ import annotations
 
 import numbers
 import operator
+import sys
 import threading
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from ._bytecode_normalize import FOR_ITER, LOAD_CONST, POP_TOP
 from ._emitter import (
+    _CHOICE_OPS,
     _REJOIN_MESSAGE,
     _TYPE_WORDS,
     _Choice,
+    _choice_kind,
     _choice_map,
     _describe,
+    _made_in_if,
     _NotMeasurement,
     _watch_choices,
 )
@@ -29,6 +33,7 @@ from .ir_builder import (
     CompilationError,
     IRValue,
     ParameterExpression,
+    Selection,
     SymbolicValueError,
     UndecidableComparison,
     arithmetic_text,
@@ -44,6 +49,8 @@ from .ir_builder import (
 if TYPE_CHECKING:
     from ._bytecode_normalize import DecodedCode
     from ._emitter import PulseIREmitter
+
+    _BOOL_OR_CHOICE: frozenset[Any]
 
 
 def negated(value: _NotMeasurement) -> Any:
@@ -114,6 +121,7 @@ def is_condition(value: Any) -> bool:
 # measurement or answer does not decide tests its i1, a select of true and
 # false per condition, which lowering turns into the ifs on the measurements.
 
+
 _held = threading.local()
 
 
@@ -130,7 +138,15 @@ def truth_value(value: Any, scope: tuple[int, ...], builder: Any = None) -> Any:
     if cls is bool:
         return value
     if cls is _Choice:
-        return value if value.vtype == "condition" else None
+        if value.vtype == "condition":
+            return value
+        # A choice of True and False alone (a comparison of a number that
+        # results chose) is the condition its results make it.
+        if value.vtype is None:
+            from ._kept import condition_of_bools
+
+            return condition_of_bools(value)
+        return None
     held = True
     if cls is _NotMeasurement and not answer_bit(value.value):
         value, held, cls = value.value, False, value.value.__class__
@@ -155,15 +171,189 @@ def _truth_arm(value: Any) -> bool:
     return is_condition(value) or truth_value(value, ()) is not None
 
 
+# Reject the values *a* and *b* the arms of the if on *cond* at
+# ``prog.instrs[index]`` leave on *name* (on the stack, for ``""``: the
+# value of a conditional expression, ``and`` or ``or``), unless the if
+# can choose between them: two numbers or two waveforms that exist after
+# it. The tracer's ``_check_choosable``, whose place it takes at a
+# process's first use; *self* is the tracer.
+def check_choosable(
+    self: Any,
+    name: str,
+    a: Any,
+    b: Any,
+    prog: DecodedCode,
+    index: int,
+    first: int,
+    cond: IRValue,
+) -> None:
+    if truth_choice(cond, a, b):
+        # A condition on measurement results, chosen as one. One on a
+        # result made inside an arm is kept, and refused where it is
+        # tested (``chosen_value``, the tracer's ``_check_choice``).
+        return
+    if not (cond.vtype == "measurement" and (is_condition(a) or is_condition(b))):
+        kind = _choice_kind(a)
+        if kind is not None and kind == _choice_kind(b):
+            # One made inside an arm, which does not exist after the if, is
+            # kept and refused where it is used, like such a condition.
+            return
+    from ._kept import not_choosable
+
+    raise not_choosable(name, a, b, prog, index, cond)
+
+
+# What an if on *choice* branches on: a bool when every value it may
+# take has the same truth, else the condition that chose it: a measurement
+# result or ``not`` of one. Where one alone does not decide, what the arms
+# around the jump have settled is put in first; then a condition kept in a
+# value is tested as an i1 (``_kept.kept_test``), and a number as one of
+# its results, the arms of that if testing the others
+# (``_chosen_numbers.number_test``). Called by the tracer's loop at the
+# conditional jump, under the name ``_emitter._choice_condition``.
+def choice_condition(choice: _Choice, emitter: PulseIREmitter) -> Any:
+
+    def truth(value: Any) -> Any:
+        cls = value.__class__
+        if cls is bool or cls is int or cls is float:
+            return bool(value)
+        # A pulse value, an answer, or any other value Python has a truth of.
+        from ._kept import truth_of
+
+        return truth_of(choice, value)
+
+    decided = _choice_map(truth, choice)
+    if decided.__class__ is bool:
+        return decided
+    if (
+        decided.then.__class__ is bool
+        and decided.other.__class__ is bool
+        and emitter._mutated is None
+    ):
+        # One result decides it, outside every arm and every loop traced as
+        # one body: the if tests that result.
+        return decided.cond if decided.then else _NotMeasurement(decided.cond)
+    from ._kept import tested
+
+    return tested(choice, decided, emitter)
+
+
+# ``PackedIRBuilder.select``: the id of *value*, a selection, as a *dtype*
+# ("i64", "f64" or "waveform") in *builder*: one select between its two
+# values, each made once where it is first needed.
+def select(builder: Any, value: Any, dtype: str, specializes: bool) -> int:
+    # By identity: a selection has no hash that says what it selects.
+    made = builder._numeric_vids
+    key = (id(value), dtype)
+    vid: int | None = made.get(key)
+    if vid is not None:
+        return vid
+    then = _selected(builder, value.then, dtype, specializes)
+    other = _selected(builder, value.other, dtype, specializes)
+    vid = _put_select(builder, value.cond.vid, then, other)
+    made[key] = vid
+    # Not False from the first select on; and it holds each selection, so
+    # that no other takes its id while the key is there.
+    builder.selects = (value, builder.selects)
+    return vid
+
+
+def _selected(builder: Any, value: Any, dtype: str, specializes: bool) -> int:
+    if isinstance(value, Selection):
+        return select(builder, value, dtype, specializes)
+    if dtype == "waveform":
+        return int(value.vid)
+    return int(builder._get_numeric_vid(value, dtype, specializes))
+
+
+_STAND_INS = (
+    "__and__",
+    "__rand__",
+    "__or__",
+    "__ror__",
+    "__xor__",
+    "__rxor__",
+    "__lshift__",
+    "__rlshift__",
+    "__rshift__",
+    "__rrshift__",
+    "__invert__",
+    "__getattr__",
+    "__getitem__",
+    "__hash__",
+    "__str__",
+    "__format__",
+    "__repr__",
+)
+
+
+# This module, for the tracer's if whose arms leave values, which
+# reads what it asks of it off the class of its lines from then on
+# (``JournalLines.conditions``): an import statement at each such if
+# would cost more. Called at a process's first such if, before its first
+# value that results choose is made: choices get their stand-ins.
+def loaded() -> Any:
+    from ._branch_journal import JournalLines
+
+    stand_ins()
+    module = sys.modules[__name__]
+    JournalLines.conditions = module  # type: ignore[attr-defined]
+    return module
+
+
+# Give choices, before a process's first is made, a stand-in for each
+# thing ``_chosen_numbers.add_operators`` gives them: their hash, text and
+# format (a set, a dict and ``str()`` would take those of the tracer's
+# value for a number's), their bitwise operators, shifts and ``~``, their
+# attributes and items, and ``**`` with its bound. A stand-in loads that
+# module, which puts what it stands for in its place, and calls it: a
+# kernel compiles to the same program whether it is the process's first
+# or not, and a process whose kernels only choose between values does not
+# import the module.
+def stand_ins() -> None:
+    cls: Any = _Choice
+    if "__invert__" in cls.__dict__:
+        return
+
+    def late(name: str) -> Any:
+        def method(self: Any, *args: Any) -> Any:
+            from ._chosen_numbers import add_operators
+
+            add_operators()
+            return getattr(_Choice, name)(self, *args)
+
+        return method
+
+    for name in _STAND_INS:
+        setattr(cls, name, late(name))
+
+    def power(base: Any, exponent: Any) -> Any:
+        from ._chosen_numbers import add_operators
+
+        add_operators()
+        return _CHOICE_OPS["pow"](base, exponent)
+
+    _CHOICE_OPS["pow"] = power
+
+
+_BOOL_OR_CHOICE = frozenset({bool, _Choice})
+
+
 def truth_choice(cond: IRValue, a: Any, b: Any) -> bool:
     """Whether an if on *cond*, a measurement result or a condition, whose
     arms leave *a* and *b* chooses a condition kept in a value: each a bool,
-    a measurement result, ``not`` of one or a condition, and the choice
+    a measurement result, ``not`` of one, a condition or a choice of True
+    and False alone, one of them a result or a condition, and the choice
     depending on a measurement result."""
     if cond.vtype != "measurement" and cond.vtype != "i1":
         return False
-    if not (_truth_arm(a) and _truth_arm(b)) or (a.__class__ is bool and b.__class__ is bool):
+    if not (_truth_arm(a) and _truth_arm(b)):
         return False
+    # Two bools, or bools that results chose as numbers are chosen (the
+    # truth of a comparison of such a number), stay what they are.
+    if a.__class__ in _BOOL_OR_CHOICE and b.__class__ in _BOOL_OR_CHOICE:
+        if (a.__class__ is bool or a.vtype is None) and (b.__class__ is bool or b.vtype is None):
+            return False
     if cond.vtype == "measurement":
         return True
     return any(v.__class__ is not bool and not is_condition(v) for v in (a, b))
@@ -183,35 +373,28 @@ def chosen_condition(
     return chosen
 
 
-def condition_bit(choice: _Choice) -> IRValue:
-    """The i1 an if tests where *choice*, a condition kept in a value, is
-    its condition: a select of true and false per measurement or answer."""
-    builder = _held.builder
-
-    def bit(value: Any) -> int:
-        if value.__class__ is bool:
-            return int(builder.bit_constant(value))
-        return _bit_select(builder, value.cond.vid, bit(value.then), bit(value.other))
-
-    return IRValue(bit(choice), "i1")
-
-
 def _bit_select(builder: Any, cond: int, then: int, other: int) -> int:
     """The id of an i1 that is *then* where *cond* (a measurement, whether
     it is set, or an i1) holds and *other* where not: a select the packed
     builder records once in each region."""
-    from .packed_ir_builder import _SELECT, _header
-
     key = ((cond, then, other), "bit")
     vid = builder._numeric_vids.get(key)
     if vid is not None:
         return int(vid)
-    vid = builder._next_id
-    builder._next_id += 1
-    builder._put((_header(_SELECT, 4), vid, cond, then, other))
+    vid = _put_select(builder, cond, then, other)
     builder._numeric_vids[key] = vid
     builder.selects = True
-    return int(vid)
+    return vid
+
+
+def _put_select(builder: Any, cond: int, then: int, other: int) -> int:
+    """Write one select record; the id it defines."""
+    from .packed_ir_builder import _SELECT, _header
+
+    vid: int = builder._next_id
+    builder._next_id += 1
+    builder._put((_header(_SELECT, 4), vid, cond, then, other))
+    return vid
 
 
 def not_a_number(choice: _Choice, operation: str) -> NoReturn:
@@ -308,9 +491,13 @@ def operator_error(
                     f"cannot trace ({quoted(lhs)} {symbol} {quoted(rhs)}): {reason}",
                     code="runtime_value",
                 )
-        return None
+        from ._chosen_numbers import operand_error
+
+        return operand_error(error, symbol, operands)
     if "'IRValue'" not in str(error) and "'_NotMeasurement'" not in str(error):
-        return None
+        from ._chosen_numbers import operand_error
+
+        return operand_error(error, symbol, None)
     return CompilationError(
         f"cannot trace `{symbol}` of a pulse value",
         code="runtime_value",
@@ -535,7 +722,13 @@ def contains(left: Any, right: Any, error: CompilationError) -> Any:
         or measured(left)
     ):
         raise error
-    if cls is range and left.__class__ is AnswerValue and left.dtype == "i64":
+    if left.__class__ is not AnswerValue:
+        # A value measurement results chose, a number tested against items
+        # that may hold one, or a condition.
+        from ._chosen_numbers import member
+
+        return member(left, right, error)
+    if cls is range and left.dtype == "i64":
         start, stop, step = right.start, right.stop, right.step
         if not right:
             return False
@@ -560,11 +753,7 @@ def contains(left: Any, right: Any, error: CompilationError) -> Any:
     for item in right:
         if item is left:
             return True
-        if (
-            left.__class__ is AnswerValue
-            and not isinstance(item, numbers.Real)
-            and constant_bool(item) is None
-        ):
+        if not isinstance(item, numbers.Real) and constant_bool(item) is None:
             continue  # an answer is a number, equal to no other kind of value
         term = left == item
         if term.__class__ is bool:
@@ -656,16 +845,19 @@ def stack_choices(
     value, else value), each checked to be a pair the if can choose.
 
     An arm that left a slot as it was before the if is the short cut of
-    an ``and`` (a jump if false) or an ``or``: the slot holds the value
-    the jump tested, which is false, or true, in that arm."""
+    an ``and`` (a jump if false) or an ``or``, or kept there what a chained
+    comparison had put aside. Where the slot holds a measurement result,
+    ``not`` of one or a condition, the arm's value is the truth the jump
+    found, false or true. Any other value, a number that measurement
+    results chose, a plain number or an answer, stays itself (``_kept``)."""
     for slot, (a, b) in enumerate(zip(then_stack, emitter.stack, strict=False)):
         if a is not b:
             if slot < len(saved_stack):
-                kept = saved_stack[slot]
-                if a is kept:
-                    a = jump_if_true
-                elif b is kept:
-                    b = jump_if_true
+                # A slot that held a value before the if: what `and`, `or`
+                # or a chained comparison kept there.
+                from ._kept import kept_slot
+
+                a, b = kept_slot(emitter, cond, saved_stack[slot], a, b, jump_if_true)
             if not bits_chosen(cond, a, b):
                 emitter._check_choosable("", a, b, prog, index, first, cond)
             chosen.append((slot, a, b))
@@ -679,15 +871,31 @@ def chosen_value(
     name: str,
     line: int | None,
     scope: tuple[int, ...],
+    first: int,
 ) -> Any:
     """What an if on *cond* leaves where its arms left *a* and *b*: for
     bools on answers, the condition ``cond and a or not cond and b``;
-    else the choice between them."""
+    else the choice between them. *first* is the first id made inside the
+    if."""
     if bits_chosen(cond, a, b):
         return bit_select(AnswerValue(cond.vid, "i1", scope), a, b)
+    if a.__class__ is _Choice or b.__class__ is _Choice:
+        from ._kept import _chosen_of_choices
+
+        return _chosen_of_choices(emitter, cond, a, b, name, line, scope, first)
     if truth_choice(cond, a, b):
-        return chosen_condition(emitter.b, cond, a, b, name, line, scope)
+        chosen = chosen_condition(emitter.b, cond, a, b, name, line, scope)
+        if emitter.b._next_id != first:
+            # The arms made values: a result among them may be tested.
+            from ._kept import after_the_if
+
+            return after_the_if(chosen, a, b, first, emitter)
+        return chosen
     _watch_choices(emitter.b)
+    if _made_in_if(a, first, scope) or _made_in_if(b, first, scope):
+        from ._kept import _left_inside
+
+        return _left_inside(emitter, cond, a, b, name, line)
     return _Choice(cond, a, b, name, line, scope)
 
 
@@ -707,11 +915,15 @@ def identity(left: Any, right: Any) -> Any:
     """``left is right``, which ``_identity_unknown`` holds depends on the
     program's run: ``left == right`` where both are bools, a condition on
     answers and True or False or another such condition, as Python has one
-    True and one False; anything else raises."""
+    True and one False; of a value measurement results chose, ``is`` of
+    each value it takes; anything else raises."""
     if not (measured(left) or measured(right)) and _bool(left) and _bool(right):
         if left.__class__ is _NotMeasurement:
             left = negated(left)
         return UndecidableComparison(left, "==", right)
+    if left.__class__ is _Choice or right.__class__ is _Choice:
+        # A value measurement results chose: Python's `is` of each value.
+        return _choice_map(operator.is_, left, right)
     raise identity_error(left, right)
 
 

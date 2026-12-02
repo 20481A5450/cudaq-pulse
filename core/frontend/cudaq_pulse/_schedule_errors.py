@@ -153,7 +153,11 @@ def declared_limit_error(
     """The error for *text*, what scheduling *kernel* failed with, when every
     message of it is a limit the program declares and cannot hold: a
     ``TimingError`` for timings, a ``CompilationError`` for the size of a
-    link's slots. ``None`` for any other failure, which stays as it is."""
+    link's slots; a ``CompilationError`` too for a value of one round of a
+    loop that the program reads after it. ``None`` for any other failure,
+    which stays as it is."""
+    if "does not dominate this use" in text:
+        return _value_of_a_loop_round_error(kernel)
     messages = _diagnostics(text)
     if not messages:
         return None
@@ -229,3 +233,18 @@ def declared_limit_error(
         "cannot hold the limits it declares" if timings else "does not fit the slots of its links"
     )
     return CompilationError(f"kernel '{kernel}' {what}", problems=problems, code="control_system")
+
+
+def _value_of_a_loop_round_error(kernel: str) -> CompilationError:
+    """The error for a schedule that failed because an op reads a value
+    made where the op cannot see it: the program the tracer built reads,
+    after a loop it kept as a loop, a value of a measurement result made in
+    one round of the loop's body, which ``not result`` kept in a name is."""
+    return CompilationError(
+        f"{kernel}(): the kernel tests, after a for loop that is compiled as one loop, a "
+        "value made from a measurement result of the loop's body (such as `c = not m`, kept "
+        "in a name), which this compiler cannot carry out of the loop yet; make the value "
+        "after the loop from the result itself (`if not m:`), or compile with an "
+        "unroll_threshold above the loop's count, which writes the loop out round by round",
+        code="unsupported_construct",
+    )

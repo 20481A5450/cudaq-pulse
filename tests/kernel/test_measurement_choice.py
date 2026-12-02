@@ -314,6 +314,345 @@ def test_a_choice_as_a_condition_branches_on_its_measurement():
     assert kinds[-1] == "pulse.wait"
 
 
+# ── Values kept on the stack across the if that tests them ───────────
+#
+# `and`, `or` and a chained comparison keep a value on Python's stack across
+# the if that tests it. Each case below is a kernel body after two readouts
+# (results s0 and s1) that drives or waits on the line f; what it does is
+# checked for every outcome of the two results against the same body run as
+# plain Python: in the events of the controller export, and by simulating it
+# beside a kernel written from Python's values with plain ifs on the results.
+
+
+@pulse.classical(max_latency_ns=0)
+def _pick(bits: pulse.Bits) -> int:
+    return 5 if bits[0] else 0
+
+
+@pulse.classical(max_latency_ns=0)
+def _pick_float(bits: pulse.Bits) -> float:
+    return 0.5 if bits[0] else 0.0
+
+
+@pulse.classical(max_latency_ns=0)
+def _pick_bit(bits: pulse.Bits) -> bool:
+    return bool(bits[0])
+
+
+_KEPT_HEAD = (
+    "def k(q, p, t):\n"
+    "    f, rf = get_drive_line(t), get_readout_line(t)\n"
+    "    s0 = readout(get_readout_line(q), square(100, 0.05))\n"
+    "    s1 = readout(get_readout_line(p), square(100, 0.05))\n"
+)
+_KEPT_TAIL = "    sync(f, rf)\n    readout(rf, square(100, 0.05))\n"
+
+
+def _kept_kernel(body, **options):
+    scope = {"pick": _pick, "pickf": _pick_float, "pickb": _pick_bit}
+    exec(compile(_KEPT_HEAD + body + _KEPT_TAIL, "<kept>", "exec"), scope)  # noqa: S102
+    return pulse.compile(pulse.kernel(scope["k"]), **options).lower(Q[0], Q[1], Q[2])
+
+
+class _Answer:
+    def __init__(self, value):
+        self.value = value
+
+    def result(self):
+        return self.value
+
+
+class _Call:
+    def __init__(self, function):
+        self.function = function
+
+    def submit(self, bits):
+        return _Answer(self.function(bits))
+
+
+def _python_ops(body, s0, s1):
+    """What *body* does on f, run as plain Python where the results are
+    *s0* and *s1*: ("drive", cycles, amplitude) and ("wait", cycles)."""
+    ops = []
+    scope = {
+        "s0": s0,
+        "s1": s1,
+        "f": "f",
+        "square": lambda duration, amplitude: (duration, amplitude),
+        "drive": lambda line, wave: ops.append(("drive", int(wave[0]), round(float(wave[1]), 6))),
+        "wait": lambda line, cycles: ops.append(("wait", int(cycles))),
+        "pick": _Call(lambda bits: 5 if bits[0] else 0),
+        "pickf": _Call(lambda bits: 0.5 if bits[0] else 0.0),
+        "pickb": _Call(lambda bits: bool(bits[0])),
+    }
+    exec(compile("if True:\n" + body, "<python>", "exec"), scope)  # noqa: S102
+    return ops
+
+
+def _exported_ops(low, s0, s1):
+    """The drives of f in the controller export of *low* whose conditions
+    hold where the results are *s0* and *s1*, as ``_python_ops`` gives them;
+    None if a condition is not a test of one of the two results."""
+    events = low.export_to_controller()["events"]
+    readouts = [e["index"] for e in events if e["kind"] == "readout"]
+    results = {readouts[0]: s0, readouts[1]: s1}
+    ops = []
+    for event in events:
+        if event["kind"] != "drive" or event["qudit"] != 2:
+            continue
+        for condition in event["conditions"]:
+            tested = condition["readouts"]
+            if condition["test"] != "is_set" or len(tested) != 1 or tested[0] not in results:
+                return None
+        if all(results[c["readouts"][0]] == c["arm"] for c in event["conditions"]):
+            ops.append(("drive", event["duration_cycles"], round(event["amplitude"]["re"], 6)))
+    return ops
+
+
+def _simulated(low):
+    plus = np.array([1, 1]) / np.sqrt(2)
+    state = np.kron(np.array([1, 0]), np.kron(plus, plus))  # q and p in |+>, the flag in |0>
+    result = pulse.simulate(low, initial_state=state, levels=2)
+    readouts = [e for e in low.schedule if e.kind == "readout"]
+    order = [e.qudit for _, _, e in sorted((e.start_cycles, k, e) for k, e in enumerate(readouts))]
+    seen = {}
+    for branch in result.branches:
+        levels = dict(zip(order, branch.levels, strict=True))
+        key = tuple(levels[q] for q in (0, 1, 2))
+        seen[key] = seen.get(key, 0.0) + branch.probability
+    return seen
+
+
+def _close_to(probabilities):
+    """*probabilities* of the outcomes of the three readouts, to what the
+    two kernels' schedules may differ by: an amplitude or a test that is
+    not Python's moves them by a hundred times as much."""
+    return pytest.approx(probabilities, abs=2e-3)
+
+
+def _written_out(body):
+    """The kernel body that does, in each arm of plain ifs on the two
+    results, what *body* does there as plain Python."""
+
+    def arm(s0, s1):
+        ops = _python_ops(body, s0, s1)
+        lines = [
+            f"drive(f, square({op[1]}, {op[2]!r}))" if op[0] == "drive" else f"wait(f, {op[1]})"
+            for op in ops
+        ]
+        return "".join(f"            {line}\n" for line in lines or ["wait(f, 0)"])
+
+    return (
+        "    if s0:\n        if s1:\n"
+        + arm(True, True)
+        + "        else:\n"
+        + arm(True, False)
+        + "    else:\n        if s1:\n"
+        + arm(False, True)
+        + "        else:\n"
+        + arm(False, False)
+    )
+
+
+_PI_PULSE = "drive(f, square(40, 0.15707963))\n"
+_A = "    a = 0.5 if s0 else 0\n"
+_B = "    b = 0.75 if s0 else 0.125\n"
+_LO = "    lo = 1 if s0 else 0\n"
+_N = "    n = pick.submit([s0]).result()\n"
+_V = "    v = pickf.submit([s0]).result()\n"
+
+
+def _amplitude(expression, before=""):
+    return f"{before}    drive(f, square(40, {expression}))\n"
+
+
+def _test(expression, before=""):
+    return f"{before}    if {expression}:\n        {_PI_PULSE}"
+
+
+# Wrong before: the arm that kept the value held True or False in its place.
+_KEPT_WRONG = {
+    # A number a result chose, kept by `or` and by a chained comparison.
+    "or": _amplitude("a or 0.25", _A),
+    "or-of-the-else-value": _amplitude("x", "    a = 0 if s0 else 0.5\n    x = a or 0.25\n"),
+    "or-then-compared": _test("(lo * 4 or 7) == 4", _LO),
+    "chained-then-the-number": _test("(lo if 0 < lo <= 1 else 7) == 1", _LO),
+    "chained-kept-in-a-name": _test("x == 1", _LO + "    x = lo if 0 < lo <= 1 else 7\n"),
+    "chained-in-a-name-then-more": _amplitude(
+        "x + y", _A + "    x = a if 0 < a < 1 else 0.25\n    y = 0.125 if s1 else 0\n"
+    ),
+    "chained-amplitude-at-the-tail": _amplitude("a if 0 < a < 1 else 0.25", _A),
+    # One an arm of an earlier if left in the name, and one kept inside an if.
+    "or-of-a-number-chosen-in-an-arm": (
+        "    if s0:\n        a = 0.5 if s1 else 0.375\n    else:\n        a = 0\n"
+        + _amplitude("a or 0.25")
+    ),
+    "or-of-a-choice-of-a-choice": _amplitude(
+        "a or 0.25", "    a = (0.5 if s1 else 0.375) if s0 else 0\n"
+    ),
+    "or-inside-an-if": (
+        _A + "    if s1:\n        x = a or 0.25\n    else:\n        x = 0.125\n" + _amplitude("x")
+    ),
+    # A number `or` a result, compared: Python has the number where it is true.
+    "number-or-result-compared-with-true": _test("(a or s1) == True", _A),
+    "number-or-result-or-not-result-compared": _test(
+        "y == True", _A + "    x = a or s1\n    y = x or not s0\n"
+    ),
+    "integer-or-result-greater": _test("(l or not s1) > 1", "    l = 2 if s1 else 0\n"),
+    "or-of-two-numbers-inside-an-arm": _amplitude(
+        "0.125 * (3 if hi == 5 else (hi if lo or hi else lo))", _LO + "    hi = 2 if s1 else 0\n"
+    ),
+    "kept-duration": "    d = (40 if s0 else 0) or 80\n    drive(f, square(d, 0.1))\n",
+    "kept-wait": "    w = (8 if s0 else 0) or 24\n    wait(f, w)\n    " + _PI_PULSE,
+    # A plain number a chained comparison keeps, the same object as an arm's value.
+    "plain-kept-is-the-else-value": _amplitude("0.75 if b < 0.5 < 1 else 0.5", _B),
+    "plain-kept-is-the-then-value": _amplitude("0.5 if b < 0.5 < 1 else 0.25", _B),
+    "plain-kept-by-not-equal": _amplitude("0.5 if lo != 1 != 0.25 else 1", _LO),
+    "plain-kept-in-a-name": _amplitude("0.75 if b < m < 1 else m", _B + "    m = 0.5\n"),
+    "plain-kept-then-compared": _test("(7 if lo != 1 != 5 else 1) == 1", _LO),
+}
+
+# Wrong before, and its export tests an answer: checked by simulation.
+_KEPT_ANSWER_WRONG = {
+    "answer-or-then-compared": _test("(n or 7) == 5", _N),
+    "answer-or-in-a-name": _test("x == 5", _N + "    x = n or 7\n"),
+    "answer-or-amplitude": _amplitude("v or 0.25", _V),
+}
+
+# An answer, where the old value happened to be right: by simulation too.
+_KEPT_ANSWER_RIGHT = {
+    "answer-or-compared-with-the-default": _test("(n or 7) == 7", _N),
+    "answer-and-compared": _test("(n and 7) == 7", _N),
+    "answer-or-greater": _test("x > 6", _N + "    x = n or 7\n"),
+    "condition-on-an-answer-or-result": _test("x", _N + "    c = n == 5\n    x = c or s1\n"),
+    "condition-on-an-answer-or-number": _amplitude(
+        "x * 0.5", _N + "    c = n == 5\n    x = c or 0.25\n"
+    ),
+    # An answer that is a bool is its own truth, as a condition on answers is.
+    "answer-bit-or-number": _amplitude(
+        "x * 0.5", "    b = pickb.submit([s0]).result()\n    x = b or 0.25\n"
+    ),
+    "answer-bit-and-number": _amplitude(
+        "x + 0.1", "    b = pickb.submit([s0]).result()\n    x = b and 0.25\n"
+    ),
+}
+
+# Right before and still: the kept value is a result, `not` of one or a
+# condition, or what the other arm leaves is one, so the value is a truth.
+_KEPT_RIGHT = {
+    "and": _amplitude("x + 0.1", _A + "    x = a and 0.25\n"),
+    "and-then-compared": _test("(lo and 7) == 0", _LO),
+    "result-or-false": _test("x", "    x = s0 or False\n"),
+    "not-result-and-true": _test("x", "    c = not s0\n    x = c and True\n"),
+    "condition-and-not-condition": _test("x", "    x = (s0 or s1) and not (s0 and s1)\n"),
+    "condition-or-not-result": _test("y", "    x = s0 and s1\n    y = x or not s0\n"),
+    "condition-or-number": _amplitude("x * 0.5", "    c = s0 and s1\n    x = c or 0.25\n"),
+    "condition-and-number": _amplitude("x + 0.1", "    c = s0 or s1\n    x = c and 0.25\n"),
+    # A number `and` or `or` a result or a condition: a truth.
+    "number-or-result": _test("x", _A + "    x = a or s1\n"),
+    "number-and-result": _test("x", _A + "    x = a and s1\n"),
+    "integer-or-result": _test("lo or s1", _LO),
+    "integer-and-result": _test("lo and s1", _LO),
+    "integer-or-not-result": _test("lo or not s1", _LO),
+    "integer-or-and-of-results": _test("lo or (s1 and s0)", _LO),
+    "integer-or-condition": _test("lo or c", _LO + "    c = s0 and s1\n"),
+    "integer-and-condition": _test("lo and c", _LO + "    c = s0 or s1\n"),
+    "integer-or-its-own-result": _test("lo or s0", _LO),
+    "one-or-result-compared-with-true": _test("x == True", _LO + "    x = lo or s1\n"),
+    "not-of-number-or-result": _test("not (a or s1)", _A),
+    "bool-of-number-or-result": _test("bool(a or s1)", _A),
+    "number-or-result-chooses": _amplitude("0.3 if w else 0.1", _A + "    w = a or s1\n"),
+    "number-or-result-is-not-false": _test("x != False", _A + "    x = a or s1\n"),
+    "number-or-result-then-or": _test("y", _A + "    x = a or s1\n    y = x and not s0\n"),
+    "inverted-kept-integer": _test("~(lo or 7) == -2", _LO),
+    "shifted-kept-integer": _test("(lo or 7) << 2 == 4", _LO),
+    "integer-or-not-result-in-a-chain": _test("3 != (l or not s1) < 3", "    l = 2 if s1 else 0\n"),
+    "two-numbers-in-a-chain": _test(
+        "(hi and hi) != (lo or lo + 1) == 7", _LO + "    hi = 2 if s1 else 0\n"
+    ),
+}
+
+
+def _cases(table, first=None):
+    return [
+        pytest.param(body, marks=pytest.mark.level0, id=name)
+        if name == first
+        else pytest.param(body, id=name)
+        for name, body in table.items()
+    ]
+
+
+@pytest.mark.parametrize(
+    "body", _cases(_KEPT_WRONG, "or") + _cases(_KEPT_RIGHT, "number-or-result")
+)
+def test_a_value_kept_on_the_stack_across_its_if_is_python_s(body):
+    low = _kept_kernel(body)
+    for s0 in (True, False):
+        for s1 in (True, False):
+            assert _exported_ops(low, s0, s1) == [
+                op for op in _python_ops(body, s0, s1) if op[0] == "drive"
+            ], (s0, s1)
+    assert _simulated(low) == _close_to(_simulated(_kept_kernel(_written_out(body))))
+
+
+@pytest.mark.parametrize("body", _cases(_KEPT_ANSWER_WRONG) + _cases(_KEPT_ANSWER_RIGHT))
+def test_an_answer_kept_on_the_stack_across_its_if_is_python_s(body):
+    assert _simulated(_kept_kernel(body)) == _close_to(_simulated(_kept_kernel(_written_out(body))))
+
+
+def test_a_kept_number_is_right_in_a_rolled_loop_too():
+    body = (
+        "    for _ in range(3):\n"
+        "        m = readout(get_readout_line(q), square(100, 0.05))\n"
+        "        a = 0.5 if m else 0\n"
+        "        drive(f, square(40, a or 0.25))\n"
+    )
+    rolled, written_out = (_kept_kernel(body, unroll_threshold=n) for n in (0, 100))
+    assert "scf.for" in rolled.mlir() and "scf.for" not in written_out.mlir()
+    for low in (rolled, written_out):
+        drives = [e for e in low.export_to_controller()["events"] if e["kind"] == "drive"]
+        assert sorted(
+            {(c["arm"], round(e["amplitude"]["re"], 6)) for e in drives for c in e["conditions"]}
+        ) == [(False, 0.25), (True, 0.5)]
+
+
+def test_an_if_on_a_number_that_two_results_chose_tests_both():
+    body = _LO + "    hi = 2 if s1 else 0\n" + _test("lo + hi == 3")
+    low = _kept_kernel(body)
+    for s0 in (True, False):
+        for s1 in (True, False):
+            assert len(_exported_ops(low, s0, s1)) == (s0 and s1), (s0, s1)
+    assert _simulated(low) == _close_to(_simulated(_kept_kernel(_written_out(body))))
+
+
+def test_python_s_type_error_on_a_kept_number_is_a_compilation_error():
+    """`a or s1` is 0.5 where a is, and Python has no `&` for it."""
+    body = _A + "    x = a or s1\n    c = s0 and s1\n    if x & c:\n        " + _PI_PULSE
+    with pytest.raises(CompilationError, match="cannot trace 0.5 & True.*takes ints and bools"):
+        _kept_kernel(body)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            "    a = 0.5 if s0 else 0\n    x = ~(a or 0.25)\n",
+            "cannot trace ~0.5, a value of a number",
+        ),
+        ("    lo = 1 if s0 else 0\n    x = (lo or 7) << -lo\n", "a shift count is not negative"),
+        ("    lo = 1 if s0 else 0\n    x = 1 / (lo and 0)\n", "division by zero in a number that"),
+        ("    lo = 1 if s0 else 0\n    x = 8 % lo\n", "modulo by zero in a number that"),
+        ("    lo = 1 if s0 else 0\n    x = 10.0 ** (lo * 400)\n", "in a number that measurement"),
+        ("    lo = 1 if s0 else 0\n    x = 0 ** (lo - 1)\n", "in a number that measurement"),
+    ],
+)
+def test_python_s_errors_on_a_chosen_number_are_compilation_errors(body, message):
+    with pytest.raises(CompilationError, match=message) as info:
+        _kept_kernel(body)
+    assert "_Choice" not in str(info.value)
+    assert 'File "<kept>", line 6, in k' in "\n".join(info.value.__notes__)
+
+
 def test_waveforms_made_from_a_choice_are_chosen_too():
     @pulse.kernel
     def k(q):
