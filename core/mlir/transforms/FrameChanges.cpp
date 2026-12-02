@@ -156,16 +156,20 @@ bool notBefore(const Time &a, const Time &b) {
 /// it takes, before the change on the timeline of its tone.
 class LinesAtChanges {
 public:
-  LinesAtChanges(mlir::func::FuncOp function, bool segments)
-      : segments(segments) {
+  LinesAtChanges(mlir::func::FuncOp function, bool segments) {
     if (segments) {
       mlir::MLIRContext *context = function->getContext();
       timeline = mlir::StringAttr::get(context, classical::kTimelineAttr);
       variable = mlir::StringAttr::get(context, "classical.variable");
       blocking = mlir::StringAttr::get(context, "classical.blocking");
     }
+    // Decided once for the module: a walk that looks for segments, or one
+    // that does not ask at any op.
     for (mlir::Block &block : function.getBody())
-      walk(block);
+      if (segments)
+        walk<true>(block);
+      else
+        walk<false>(block);
   }
 
   mlir::Value at(mlir::Operation *change) const { return lines.lookup(change); }
@@ -175,6 +179,15 @@ public:
     return openers.lookup(change);
   }
 
+  /// Whether `change` is in another segment than `site` lists it in: the
+  /// start of the arms of a branch, or the end of a loop.
+  bool crosses(mlir::Operation *change, mlir::Operation *site) {
+    auto found = listed.find(site);
+    if (found == listed.end())
+      return false;
+    return found->second.lookup(timelineOf(change)) != openers.lookup(change);
+  }
+
 private:
   pulse::AllocationTracer trace;
   /// The current version of each line, by its acquisition, and the earlier
@@ -182,12 +195,16 @@ private:
   llvm::DenseMap<mlir::Operation *, mlir::Value> current;
   llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>> replaced;
   llvm::DenseMap<mlir::Operation *, mlir::Value> lines;
-  bool segments;
   mlir::StringAttr timeline, variable, blocking;
   /// The latest op that opened a segment on each timeline, in program
   /// order, and the one before each change.
   llvm::SmallDenseMap<int64_t, mlir::Operation *, 2> opened;
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> openers;
+  /// What `opened` held where a branch starts and where a loop ends, once
+  /// a segment was opened.
+  llvm::DenseMap<mlir::Operation *,
+                 llvm::SmallDenseMap<int64_t, mlir::Operation *, 2>>
+      listed;
 
   /// Whether `op` opens a segment: a scheduled wait whose length is an
   /// answer of a classical call, or answer waited for as long as it takes.
@@ -222,6 +239,7 @@ private:
     }
   }
 
+  template <bool Segments>
   void walk(mlir::Block &block) {
     for (mlir::BlockArgument argument : block.getArguments())
       note(argument);
@@ -230,22 +248,32 @@ private:
         if (mlir::Operation *line = lineOfTone(&op))
           if (mlir::Value version = current.lookup(line))
             lines[&op] = version;
-        if (!opened.empty())
-          if (mlir::Operation *opener = opened.lookup(timelineOf(&op)))
-            openers[&op] = opener;
+        if constexpr (Segments) {
+          if (!opened.empty())
+            if (mlir::Operation *opener = opened.lookup(timelineOf(&op)))
+              openers[&op] = opener;
+        }
         continue;
       }
-      if (segments && opens(&op))
-        opened[timelineOf(&op)] = &op;
+      if constexpr (Segments) {
+        if (opens(&op))
+          opened[timelineOf(&op)] = &op;
+        else if (!opened.empty() && mlir::isa<mlir::scf::IfOp>(op))
+          listed[&op] = opened;
+      }
       for (mlir::Region &region : op.getRegions())
         for (mlir::Block &inner : region) {
           size_t mark = replaced.size();
-          walk(inner);
+          walk<Segments>(inner);
           while (replaced.size() > mark) {
             auto [line, version] = replaced.pop_back_val();
             current[line] = version;
           }
         }
+      if constexpr (Segments) {
+        if (!opened.empty() && mlir::isa<mlir::scf::ForOp>(op))
+          listed[&op] = opened;
+      }
       for (mlir::Value result : op.getResults())
         note(result);
     }
@@ -777,8 +805,9 @@ bool follows(mlir::Operation *before, mlir::Operation *user) {
 class PendingChanges {
 public:
   PendingChanges(mlir::func::FuncOp function, const Names &names,
-                 int64_t &nextId)
-      : live(liveTones(function)), names(names), nextId(nextId) {}
+                 int64_t &nextId, LinesAtChanges *segments)
+      : live(liveTones(function)), names(names), nextId(nextId),
+        segments(segments) {}
 
   llvm::DenseSet<mlir::Value> live;
   /// The changes that are frame updates where they are made.
@@ -828,6 +857,8 @@ public:
 private:
   const Names &names;
   int64_t &nextId;
+  /// The segments of the function, when its module can have any.
+  LinesAtChanges *segments;
 
   /// Whether `user` of `tone` plays with it, or passes it on to what does.
   bool plays(mlir::Operation *user, mlir::Value tone) const {
@@ -960,6 +991,17 @@ private:
     }
     if (changes.empty())
       return;
+    // A change made in one segment is not listed in another: the update
+    // would be at a cycle before the segment it is listed in starts, under
+    // a condition known only there. It is made where it is written,
+    // whichever way the program goes after it, as a change on a path this
+    // does not follow is.
+    if (segments && llvm::any_of(changes, [&](mlir::Operation *change) {
+          return segments->crosses(change, site);
+        })) {
+      fallback(tone);
+      return;
+    }
     llvm::SmallVector<int64_t> &into = lists[{site, name}];
     for (mlir::Operation *change : changes) {
       auto [it, inserted] = ids.try_emplace(change, nextId);
@@ -1016,7 +1058,14 @@ bool placeAndMark(mlir::ModuleOp module) {
     // Without a frame change, none is pending anywhere.
     if (persistent || !changes)
       continue;
-    PendingChanges pending(function, names, nextId);
+    // Placing found the segments; marking alone finds them here.
+    if constexpr (!Place) {
+      segments = classical::declaresClassicalCalls(module);
+      if (*segments)
+        lines.emplace(function, true);
+    }
+    PendingChanges pending(function, names, nextId,
+                           lines && *segments ? &*lines : nullptr);
     function.walk([&](mlir::Operation *op) {
       if (isFrameChange(op))
         pending.unconsumed(op);
