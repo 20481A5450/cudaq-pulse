@@ -44,11 +44,34 @@ compares them with a stored baseline.
 QEC-Scale Compilation
 ---------------------
 
-``benchmarks/simulation/qec_scaling.py`` builds a synthetic syndrome
-extraction cycle of a rotated surface code of distance *d* on
-:math:`2d^2 - 1` qudits, then traces, builds, verifies and schedules it (no
-optimization passes). Each repeat compiles from scratch; the script prints
-each stage's median over the repeats:
+``benchmarks/simulation/qec_scaling.py`` compiles one syndrome-extraction
+cycle of a rotated surface code of odd distance *d*, on :math:`2d^2 - 1`
+qudits, with the default passes and the default schedule. Each repeat
+compiles from scratch, and the script prints each stage's median over the
+repeats: tracing the kernel, building the module, the passes and the
+schedule.
+
+The cycle is the standard one (Fowler et al., Phys. Rev. A 86, 032324
+(2012), with the step order of Tomita and Svore, Phys. Rev. A 90, 062320
+(2014)):
+
+- :math:`d^2` data qudits and :math:`d^2 - 1` ancillas, one per stabilizer:
+  weight 4 in the bulk, weight 2 on the boundary;
+- a Hadamard on every X-check ancilla;
+- four steps of CNOTs, every stabilizer in parallel: an X check's ancilla
+  controls its data qudits in the order NW, NE, SW, SE, and a Z check's
+  data qudits control its ancilla in the order NW, SW, NE, SE;
+- the second Hadamard on every X-check ancilla, and a readout of every
+  ancilla.
+
+A CNOT is an echoed cross-resonance sequence: two cross-resonance pulses on
+the control's drive line at the target's tone, around an X pulse, and two
+SX pulses on the target. A Hadamard is an SX pulse between two phase shifts
+of the tone. The cycle has no reset and no feedback, and its pulse
+amplitudes are fixed, uncalibrated values: the benchmark measures
+compilation and simulates nothing. ``tests/test_qec_scaling.py`` checks
+that the stabilizers are those of the code and that no qudit is in two
+CNOTs of one step.
 
 .. code-block:: bash
 
@@ -56,35 +79,46 @@ each stage's median over the repeats:
 
 .. list-table::
    :header-rows: 1
-   :widths: 16 16 16 26 26
+   :widths: 10 10 12 10 12 14 16 16
 
    * - Distance
      - Qudits
+     - Stabilizers
+     - CNOTs
      - Operations
+     - Length of the cycle
      - Compile time, median of 5
      - Peak memory of the process
    * - 31
      - 1,921
-     - 20,401
-     - 263 ms
-     - about 53 MB
+     - 960
+     - 3,720
+     - 30,011
+     - 1,480 ns
+     - 289 ms
+     - about 67 MB
 
-Of the 263 ms, tracing the kernel takes 224 ms, building the module 17 ms,
-verifying it 4.2 ms and scheduling 18 ms. The peak memory is the maximum
+Of the 289 ms, tracing the kernel takes 220 ms, building the module 13 ms,
+the passes 24 ms and scheduling 31 ms. The peak memory is the maximum
 resident set size of the whole Python process, imports included, as
 ``getrusage`` reports it.
 
-Host: an x86-64 Linux workstation, idle apart from the benchmark, running it
-in the ``quay.io/pypa/manylinux_2_28_x86_64`` image that the wheels are built
-in: Python 3.12, NumPy 2.5, and cudaq-pulse built from source there (a
-development build of 0.1.0, compiler and CPU simulation). In six runs of the
-command above the median compile time was 256 to 265 ms, and the fastest
-single compile 256 ms. The table gives the middle run.
+Host: a 32-core x86-64 Linux workstation (Ubuntu 22.04), idle apart from
+the benchmark, with Python 3.12 and NumPy 2.5 in a virtual environment that
+holds the wheel built from source at commit ``d62f3ff72`` (a development
+build of 0.1.1, compiler and CPU simulation), running this script as it is
+in the repository. Each run of the command above is a new process; in six
+runs the median compile time was 286 to 295 ms and the peak memory 67 to
+68 MB. The table gives a middle run. The host's 1-minute load average was
+0.00 before the runs and 0.15 after them.
 
-``--code gross`` builds the same kind of cycle for the [[144,12,12]]
-bivariate bicycle ("gross") code instead: 144 data and 144 check qudits,
-each check interacting with its six data qudits in turn, with any two
-qudits allowed to couple. It is measured the same way:
+``--code gross`` compiles a cycle of the [[144,12,12]] bivariate bicycle
+("gross") code instead (Bravyi et al., Nature 627, 778 (2024)): 144 data
+qudits, 72 X checks and 72 Z checks of weight 6, with any two qudits
+allowed to couple. Its CNOTs run in twelve steps, the six terms of the Z
+checks and then the six of the X checks, each step one CNOT per check in
+parallel. That order measures every stabilizer; it is not the paper's
+interleaved order of depth 7.
 
 .. code-block:: bash
 
@@ -92,26 +126,29 @@ qudits allowed to couple. It is measured the same way:
 
 .. list-table::
    :header-rows: 1
-   :widths: 16 16 16 26 26
+   :widths: 14 10 10 10 12 14 16 14
 
    * - Code
      - Qudits
+     - Checks
+     - CNOTs
      - Operations
+     - Length of the cycle
      - Compile time, median of 5
      - Peak memory of the process
    * - [[144,12,12]]
      - 288
-     - 4,320
-     - 54 ms
-     - about 41 MB
+     - 144
+     - 864
+     - 6,354
+     - 3,560 ns
+     - 62 ms
+     - about 43 MB
 
-Of the 54 ms, tracing the kernel takes 45 ms, building the module 3.6 ms,
-verifying it 0.9 ms and scheduling 4.2 ms. These come from the host and
-image above, lightly loaded, with the cudaq-pulse 0.1.0 wheels and this
-script. In five runs of the command
-the median compile time was 53 to 54 ms and the peak memory 40 to 41 MB;
-the table gives the middle run. In the same session, the distance-31
-command gave 265 ms (264 to 269 ms in five runs) and 53 MB.
+Of the 62 ms, tracing the kernel takes 48 ms, building the module 2.8 ms,
+the passes 5.0 ms and scheduling 6.7 ms. These come from the same host,
+build and session as the distance-31 row; in six runs of the command the
+median compile time was 61 to 63 ms and the peak memory 43 to 44 MB.
 
 Calling again with new values
 -----------------------------

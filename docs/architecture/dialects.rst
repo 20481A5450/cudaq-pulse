@@ -112,6 +112,13 @@ one's grid.
   ``pulse.sub``, ``pulse.mul``, ``pulse.scale`` and ``pulse.neg``.
 - Measurements: ``pulse.is_set`` and ``pulse.outcome``, which feedback
   branches on with ``scf.if``.
+- Leaving a loop: ``pulse.leave_if``, the place in a round of an
+  ``scf.for`` where the loop is left when a flag is set while the program
+  runs. It takes the flag and one value per value the loop carries, and
+  gives each back for the rest of the round; the loop's bounds stay the
+  most rounds it runs. The schedule passes, ``pulse-simplify-control-flow``,
+  ``pulse-verify``, the lowering to the simulator and ``load()`` refuse it
+  by name until they take it.
 
 Frames
 ~~~~~~

@@ -313,12 +313,18 @@ private:
     return true;
   }
 
+  /// Each of `to` holds the measurement its value of `from` holds. All are
+  /// read before one is written: a loop that hands a value from one carried
+  /// name to another yields the one name for the other.
   void carry(mlir::ValueRange from, mlir::ValueRange to) {
+    llvm::SmallVector<std::pair<mlir::Value, MeasurementKey>, 4> held;
     for (auto [source, target] : llvm::zip(from, to)) {
       auto it = measurementOf.find(source);
       if (it != measurementOf.end())
-        measurementOf[target] = it->second;
+        held.push_back({target, it->second});
     }
+    for (auto &[target, key] : held)
+      measurementOf[target] = std::move(key);
   }
 
   bool forLoop(mlir::scf::ForOp loop) {
@@ -332,7 +338,10 @@ private:
       iteration.back() = k;
       if (!block(*loop.getBody()))
         return false;
-      carry(yield, loop.getRegionIterArgs());
+      // The last round's values are the loop's results: a carried name it
+      // yields is still what that round read.
+      if (k + 1 < *trips)
+        carry(yield, loop.getRegionIterArgs());
     }
     iteration.pop_back();
     carry(*trips ? yield : loop.getInitArgs(), loop.getResults());

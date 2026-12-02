@@ -38,8 +38,10 @@ an open MLIR pulse dialect that any controller can target.
   services (such as decoders) are part of the program. The compiler checks
   each answer arrives before the pulse that depends on it, given the
   controller's latency.
-- **QEC at scale:** syndrome-extraction cycles compile in milliseconds; a
-  distance-31 surface code cycle compiles in 263 ms
+- **QEC at scale:** syndrome-extraction cycles compile in milliseconds; one
+  cycle of a distance-31 rotated surface code (1,921 qudits, 3,720 CNOTs as
+  cross-resonance pulses, 960 readouts) compiles in 289 ms with the default
+  passes
   ([Performance and Cost](https://nvidia.github.io/cudaq-pulse/performance.html)
   says what was measured).
 - **Composable QPUs:** a QPU is described as data: its qudits, lines,

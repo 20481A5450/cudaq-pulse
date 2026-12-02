@@ -304,7 +304,9 @@ same way:
 
 - A request is submitted once its arguments are ready (eager, the default)
   or as late as the budget allows (lazy). It holds its link for
-  ``fixed_ns + bytes / bytes_per_ns``, and a link holds ``slots``
+  ``fixed_ns + bytes / bytes_per_ns``, and for at least one clock cycle
+  (0.5 ns on a 2 GHz clock, for a link that declares neither), and a link
+  holds ``slots``
   requests at once: one more waits until a slot is free, so a program never
   fails for having too many requests in flight.
 - Its answer is due after the budget: the maximum latency (or the timeout),
