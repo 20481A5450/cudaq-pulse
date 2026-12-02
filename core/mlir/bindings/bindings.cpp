@@ -7099,6 +7099,9 @@ public:
     bool loops = false;
     int64_t serialCycles = 0;
     std::vector<int64_t> waitRepeats;
+    // The waits whose length is an answer of a classical call, counted as
+    // the kernel writes them.
+    int64_t answerWaits = 0;
     // The loops and ifs around those waits, from the first: wait k is
     // [0, k], a loop [1, trips] ... [3], an if [2, then cycles, else
     // cycles] ... [4] ... [3] (its arms at their waits' lowest lengths).
@@ -7959,6 +7962,10 @@ public:
       case kOpVariableWait: {
         // [line, result line, cycles id, lowest, highest (-1: none),
         //  1 if the length is an answer of a classical call]
+        // What follows a wait whose length is an answer moves with its
+        // length. Such waits are numbered in the order the kernel writes
+        // them, kept on the op as pulse.break_site: what is said of one
+        // later finds its kernel line by that number.
         requirePayload(6);
         auto dur =
             pulse::DurationFromIntOp::create(*builder_, loc, durTy, look(p[2]));
@@ -7966,13 +7973,25 @@ public:
         auto waitOp = pulse::WaitOp::create(
             *builder_, loc, line.getType(), line, dur.getResult(),
             /*start_cycles=*/{}, /*duration_cycles=*/{}, /*period_cycles=*/{});
-        waitOp->setAttr("pulse.variable_wait", builder_->getUnitAttr());
-        waitOp->setAttr("pulse.min_cycles", builder_->getI64IntegerAttr(p[3]));
+        // Its marks, as one dictionary in the order of their names: each
+        // set alone would build the op's dictionary again, and a list in
+        // another order would be sorted first.
+        llvm::SmallVector<mlir::NamedAttribute, 5> marks;
+        if (p[5]) {
+          marks.push_back(builder_->getNamedAttr("classical.variable",
+                                                 builder_->getUnitAttr()));
+          marks.push_back(builder_->getNamedAttr(
+              "pulse.break_site", builder_->getI64IntegerAttr(answerWaits++)));
+        }
         if (p[4] >= 0)
-          waitOp->setAttr("pulse.max_cycles",
-                          builder_->getI64IntegerAttr(p[4]));
-        if (p[5])
-          waitOp->setAttr("classical.variable", builder_->getUnitAttr());
+          marks.push_back(builder_->getNamedAttr(
+              "pulse.max_cycles", builder_->getI64IntegerAttr(p[4])));
+        marks.push_back(builder_->getNamedAttr(
+            "pulse.min_cycles", builder_->getI64IntegerAttr(p[3])));
+        marks.push_back(builder_->getNamedAttr("pulse.variable_wait",
+                                               builder_->getUnitAttr()));
+        waitOp->setDiscardableAttrs(
+            mlir::DictionaryAttr::getWithSorted(builder_->getContext(), marks));
         bind(p[1], waitOp.getResult());
         // A length from floats is checked again with each call's values; one
         // that waits for an answer is clamped to its highest length.

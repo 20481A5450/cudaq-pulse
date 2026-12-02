@@ -414,6 +414,42 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Errors about a point where timing can move name the kernel line.** A wait
+  whose length is the answer of a classical call inside one arm of a branch
+  on a measurement, or inside a kernel called with its own `schedule=`, was
+  a plain `RuntimeError` that showed the operation as MLIR. It is now a
+  `CompilationError` (`code` `"runtime_value"` or `"schedule_block"`) that
+  gives the file and line of the wait and what to write instead; the same
+  for an answer of a `latency_mode="blocking"` function waited for in those
+  places, which names the function, and for the schedule's own refusal of
+  either inside a kernel with its own `schedule=` when a compile runs no
+  pass (`passes=()`). Such a wait without a highest length
+  under `Controller(max_program_duration=...)` or `max_duration_cycles`
+  names its line too. A `CompilationError` is a `RuntimeError`, so code that
+  catches the old error still does. The wait's op carries its number among
+  the kernel's such waits as a `pulse.break_site` attribute, and the line is
+  found when an error names the wait, by tracing the kernel again. That is
+  done only for a kernel whose code, read whole with every function it
+  names, has nothing but what a short list allows: kernel operations,
+  other such kernels and functions, classical calls, `math`, a few
+  builtins that only compute, numbers, strings and plain tuples, lists
+  and dicts of its module (read, not changed), and lists and dicts it
+  builds itself. Of any other kernel (one that calls a method of an
+  object, uses NumPy, holds a nested function or a lambda, takes from an
+  iterator, or changes a list of its module) the error has its text
+  without the line. Tracing a kernel does no more work
+  than before, and programs without such a wait are unchanged.
+- **The `"wait"` capability is documented as what it checks.** A controller
+  whose `supports` leaves out `"wait"` refuses every wait, of a fixed length
+  as of one computed while the QPU runs; the documentation said only the
+  latter. A capability a controller lacks is now reported once per answer
+  (an answer a branch tests was listed twice), with the function's name as
+  the kernel calls it.
+- **A new guide page, "Where Timing Is Exact and Where It Can Move"**, puts
+  the waits and answers of a program side by side: which leave its schedule
+  exact, which let it move, which lines move together, and how to read that
+  from `segments()` and the controller export.
+
 - **The first compile in a process loads less of the tracer.** The error
   for a program past its controller's `max_instructions` and the note of
   kernel source lines an error carries are loaded with the tracer's other
