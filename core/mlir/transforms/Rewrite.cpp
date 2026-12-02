@@ -13,6 +13,7 @@
 #include "mlir/Transforms/LoopInvariantCodeMotionUtils.h"
 
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 
 #include <string>
@@ -57,6 +58,8 @@ struct PulseRewritePass
     for (const pulse::RewriteStage *stage : stages) {
       foldConstants |= stage->foldConstants;
       removeUnused |= stage->removeUnused;
+      rewritesLoops |=
+          stage->populate == pulse::populateSimplifyControlFlowPatterns;
       if (stage->unscheduledOnly && !unscheduledOnly)
         unscheduledOnly = stage;
     }
@@ -84,6 +87,14 @@ struct PulseRewritePass
   }
 
   void runOnOperation() override {
+    // The loop patterns take a loop apart that runs once, and drop a value
+    // a loop carries unchanged: neither knows a loop that is left at run
+    // time, whose pulse.leave_if names every value its loop carries.
+    if (rewritesLoops && pulse::leaveIfVerified() &&
+        mlir::failed(pulse::refuseLeaveIf(getOperation(),
+                                          "pulse-simplify-control-flow")))
+        [[unlikely]]
+      return signalPassFailure();
     if (unscheduledOnly) {
       pulse::ScheduleState state = pulse::scheduleStateOf(getOperation());
       if (state != pulse::ScheduleState::Unscheduled) {
@@ -108,6 +119,8 @@ struct PulseRewritePass
   llvm::SmallVector<const pulse::RewriteStage *, 4> stages;
   bool foldConstants = false;
   bool removeUnused = false;
+  /// One of `stages` rewrites loops (pulse-simplify-control-flow).
+  bool rewritesLoops = false;
   /// The first of `stages` that takes only an unscheduled function.
   const pulse::RewriteStage *unscheduledOnly = nullptr;
   std::string argument;

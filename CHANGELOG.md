@@ -45,6 +45,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   calls out. The schedule passes do not place calls yet and refuse them with
   a message naming the callee; kernels with their own `schedule=` compile as
   before.
+- **`pulse.leave_if`, the place where a loop is left at run time.** In MLIR,
+  `pulse.leave_if %flag, %values... : types` stands directly in the body of
+  an `scf.for`, anywhere in the round. When the `i1` flag is set the loop
+  ends there and its results are the op's operands, one per value the loop
+  carries, in their order; when it is not, the op gives the same values
+  back and the rest of the round runs. The loop's constant bounds stay the
+  most rounds it runs, and a loop holds at most one. The op round-trips in
+  the custom and generic forms and in bytecode, and its verifier names what
+  is wrong with one that is not directly in a loop, does not match the
+  values its loop carries, is the second of its loop or takes time. Nothing
+  schedules or runs it yet: the schedule passes,
+  `pulse-unroll-classical-loops`, `pulse-simplify-control-flow`,
+  `pulse-verify`, the lowering to the simulator and `pulse.load` each refuse
+  a function that holds one, by name. No kernel emits it, and a program
+  without it compiles as before.
 - **`python -m cudaq_pulse --version`.** Prints `cudaq-pulse <version>`
   using `cudaq_pulse.__version__` and exits with status 0 without requiring
   `--quantum-system`, and lists `--version` in `--help`.

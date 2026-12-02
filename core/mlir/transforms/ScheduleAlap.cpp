@@ -82,6 +82,7 @@
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Analysis/Untimed.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 
 #include <map>
 
@@ -7255,6 +7256,11 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
   // Nor do the passes place a pulse.call yet.
   if (mlir::failed(pulse::refuseCalls(function))) [[unlikely]]
     return mlir::failure();
+  // Nor a loop that is left at run time.
+  if (pulse::leaveIfVerified() &&
+      mlir::failed(pulse::refuseLeaveIf(function, "the schedule passes")))
+      [[unlikely]]
+    return mlir::failure();
   // The passes time the ops of one block, in their order.
   if (!function.getBody().hasOneBlock())
     return function.emitError(
@@ -7531,6 +7537,13 @@ struct PulseUnrollClassicalLoopsPass
     return "Fully unroll loops that hold classical calls";
   }
   void runOnOperation() override {
+    // A loop that is left at run time is one loop: its rounds are not
+    // written out.
+    if (pulse::leaveIfVerified() &&
+        mlir::failed(pulse::refuseLeaveIf(getOperation(),
+                                          "pulse-unroll-classical-loops")))
+        [[unlikely]]
+      return signalPassFailure();
     while (true) {
       llvm::SmallVector<mlir::scf::ForOp> loops;
       getOperation().walk<mlir::WalkOrder::PreOrder>(
