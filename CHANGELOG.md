@@ -439,6 +439,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **The guide says what a line's `native_frequency_hz` is on a system with
+  couplings.** The backend program page called it the qudit's 0-1 frequency.
+  It is the frequency the qudit's 0-1 drive tone plays at, the qudit's
+  `dressed_frequency_hz`: with couplings that differs from `frequency_hz`,
+  and a readout line whose readout states no frequency starts there too.
+  The page now says so, with the export of two coupled qudits beside both
+  values and what `frames="bare"` changes; the conventions and operations
+  pages and two docstrings say the same, and the page on writing backends
+  says to set a line's carrier from `native_frequency_hz`, not from the
+  bare `frequency_hz`. No behaviour changes.
+
 - **Errors about a point where timing can move name the kernel line.** A wait
   whose length is the answer of a classical call inside one arm of a branch
   on a measurement, or inside a kernel called with its own `schedule=`, was
