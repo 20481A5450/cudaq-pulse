@@ -437,10 +437,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   compiles. For example, on two controllers that state none:
 
   ```python
-  m = readout(ra, square(40, 0.1))               # first controller
+  m = readout(ra, square(40, 0.1))  # first controller
   wait(da, 100.0 * length.submit([m]).result(), bounds=(0, 100))
   sync(da, db)
-  drive(db, square(8, 0.1))                      # second controller
+  drive(db, square(8, 0.1))  # second controller
   ```
 
   fails with a `CompilationError` (`code` `control_system`):
