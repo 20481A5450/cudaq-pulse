@@ -21,6 +21,7 @@ from cudaq_pulse.quantum_systems import (
     Coupling,
     DispersiveReadout,
     FluxCZ,
+    MicrowaveDrive,
     PhysicalQudit,
     ResidualZZ,
     SimulationModel,
@@ -497,6 +498,55 @@ def test_qudit_labels_are_strings_and_distinct_when_not_empty():
         name="unlabelled",
         qudits={index: qudit.replace(label="") for index, qudit in _qudits().items()},
     )
+
+
+_NOT_A_DRIVE = (
+    "is not a Drive; give how the qudit is driven as a Drive, such as MicrowaveDrive(...), "
+    "or None if it is not given"
+)
+_NOT_A_READOUT = (
+    "is not a Readout; give how the qudit is read out as a Readout, such as "
+    "DispersiveReadout(...), or None if it is not given"
+)
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"drive": 1}, f"qudits[0].drive: 1 {_NOT_A_DRIVE}"),
+        ({"drive": "microwave"}, f"qudits[0].drive: 'microwave' {_NOT_A_DRIVE}"),
+        ({"readout": 1}, f"qudits[0].readout: 1 {_NOT_A_READOUT}"),
+        (
+            {"readout": MicrowaveDrive(amplitude_scale_rad_per_ns=1.0)},
+            f"qudits[0].readout: MicrowaveDrive(amplitude_scale_rad_per_ns=1.0) {_NOT_A_READOUT}",
+        ),
+    ],
+)
+def test_a_qudit_drive_or_readout_of_the_wrong_type_is_a_problem(changes, problem):
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, **changes)}
+    assert _qudit_problems(qudits) == [problem]
+
+
+def test_a_wrong_drive_and_readout_are_reported_with_the_other_problems():
+    qudits = _qudits()
+    qudits[1] = PhysicalQudit(1, 5.1e9, -50.0, 40.0, drive=1, readout="dispersive")
+    with pytest.raises(QuantumSystemDefinitionError) as raised:
+        pulse.quantum_system(name="checked", qudits=qudits)
+    assert [p.path for p in raised.value.problems] == [
+        "qudits[1].t1_us",
+        "qudits[1].drive",
+        "qudits[1].readout",
+    ]
+
+
+def test_a_drive_and_readout_or_none_are_allowed():
+    drive = MicrowaveDrive(amplitude_scale_rad_per_ns=1.0)
+    readout = DispersiveReadout(frequency_hz=7e9, dispersive_shift_hz=1e6, linewidth_hz=2e6)
+    qudits = {
+        0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, drive=drive, readout=readout),
+        1: PhysicalQudit(1, 5.1e9, 50.0, 40.0),
+    }
+    assert pulse.quantum_system(name="checked", qudits=qudits).physical_qudits == qudits
 
 
 @pytest.mark.parametrize("thermal_population", [1.0, -0.01, math.nan, True])

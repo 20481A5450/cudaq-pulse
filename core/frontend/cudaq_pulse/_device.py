@@ -1407,6 +1407,16 @@ def quantum_system(
                 "pulse.quantum_system(qudits=...) builds a quantum system and needs its name=, "
                 f"got {type(name).__name__}"
             )
+        if not name:
+            raise InvalidValueError(
+                "pulse.quantum_system(qudits=...) builds a quantum system and needs a name that "
+                "is not empty"
+            )
+        if not isinstance(attribution, str):
+            raise InvalidTypeError(
+                "pulse.quantum_system's attribution must be a str, "
+                f"got {type(attribution).__name__}"
+            )
         if not isinstance(qudits, Mapping):
             raise InvalidTypeError(
                 "qudits= maps each index to a PhysicalQudit, as in {0: PhysicalQudit(0, ...)}; "

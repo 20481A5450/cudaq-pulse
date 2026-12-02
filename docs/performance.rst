@@ -2,13 +2,44 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Performance Notes
-=================
+.. _performance-notes:
 
-Measured numbers that the documentation and announcements quote, with the
-command that measures each one again. They come from one machine and one
+Performance and Cost
+====================
+
+What CUDA-Q Pulse costs, for people who size a control stack or a workflow
+around it: how long a compile takes and what it grows with, what a second
+call costs, and what checking and exporting a program for a controller
+cost. Each part gives the command that measures it on your machine.
+
+Measured numbers that the documentation and announcements quote come with
+the command that measures each one again. They come from one machine and one
 build, not a guarantee; times in particular move with the machine and its
-load.
+load. Where this page states how a cost grows but gives no number, none has
+been published yet, and the script named there measures it.
+
+.. contents:: On this page
+   :local:
+   :depth: 1
+
+What a compile grows with
+-------------------------
+
+A compile traces the kernel, builds the module, runs the passes and
+schedules. It grows with the operations the kernel *holds*, not with the
+operations a run *executes*:
+
+- a loop the compiler keeps rolled holds its body once, whatever its trip
+  count; a loop unrolled while tracing holds its body once per iteration
+  (``Controller.max_instructions`` in :doc:`api/quantum_systems` describes
+  the two);
+- ``scheduled.metrics`` gives each stage's time for any program
+  (``trace_ms``, ``ffi_ms``, ``passes_ms``, ``schedule_ms``, ``total_ms``;
+  see "Inspecting a compilation" in :doc:`user_guide/compilation`).
+
+The next section measures one large program, stage by stage.
+``benchmarks/compiler/compile_time.py`` compiles six smaller workloads and
+compares them with a stored baseline.
 
 QEC-Scale Compilation
 ---------------------
@@ -81,6 +112,62 @@ script. In five runs of the command
 the median compile time was 53 to 54 ms and the peak memory 40 to 41 MB;
 the table gives the middle run. In the same session, the distance-31
 command gave 265 ms (264 to 269 ms in five runs) and 53 MB.
+
+Calling again with new values
+-----------------------------
+
+A kernel compiles on its first call with new arguments; later calls reuse
+the compilation. ``float`` parameters stay arguments of the scheduled
+module, so a call with a new value binds it and compiles nothing, and a
+sweep over an amplitude compiles once ("Arguments" in
+:doc:`user_guide/compilation`).
+
+No number is published for this yet. To measure it,
+``benchmarks/compiler/specialize_bench.py`` prints the median time of a new
+float value on a compiled kernel against a fresh compile, for kernels of
+growing size.
+
+.. code-block:: bash
+
+   python benchmarks/compiler/specialize_bench.py
+
+Checking and exporting for a controller
+---------------------------------------
+
+Compiling for a control system checks the scheduled program against every
+controller, and a backend then reads the program. What the guide states
+about their cost ("Cost" in :doc:`user_guide/writing_backends`):
+
+- a control system without controllers adds nothing to compilation;
+- the export and the limit checks are native code;
+- the default export takes time and memory linear in a program's
+  executions; the structured one, and the checks, cost as much for a loop
+  whose iterations repeat as its first two iterations and its last,
+  whatever its trip count.
+
+No number is published for this yet. To measure it,
+``benchmarks/compiler/controller_export.py`` compiles, checks and exports
+three large programs (many rounds unrolled, the same rounds in a rolled
+loop, and nested rolled loops) and prints each one's compile time, export
+time, export size and peak memory.
+
+.. code-block:: bash
+
+   python benchmarks/compiler/controller_export.py --small
+
+What is checked on every change
+-------------------------------
+
+The ``perf-gate`` job of the continuous integration counts the work of the
+cases in ``benchmarks/perf_gate/cases.py`` (compiles of small and large
+kernels, binding new values, the controller export, the setup of a
+simulation) and blocks a change that makes one slower; ``CONTRIBUTING.md`` at the repository root describes it.
+
+Simulation
+----------
+
+Simulation has a section of its own, :doc:`simulation/index`. The number
+below is a statistic of a simulated experiment, not a timing.
 
 Adaptive T1 Estimation
 ----------------------

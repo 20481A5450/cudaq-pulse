@@ -2,7 +2,9 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Calling and Compiling Kernels
+.. _calling-and-compiling-kernels:
+
+Compile and Inspect a Program
 =============================
 
 A ``@pulse.kernel`` is called like a Python function. The first call with
@@ -566,7 +568,7 @@ a simulation writes on its own copy of a program) are dropped, so that a
 loaded program takes every answer while it runs. A phase
 or frequency change keeps the start the module gives it; which changes no
 later drive or readout takes, and so are frame updates in the export
-(:doc:`controller_backends`), ``load`` finds from the function's operations
+(:doc:`backend_program`), ``load`` finds from the function's operations
 as ``compile`` does, and a module does not say. The
 function plays on the qudits it takes and allocates none. Each line, tone
 and link is one from where it starts (a line and its tone at

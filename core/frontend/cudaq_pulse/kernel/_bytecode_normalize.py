@@ -60,7 +60,8 @@ if TYPE_CHECKING:
     _INTRINSIC_1_NAMES: list[str]
     _OP_INFO: list[_OpInfo | None]
     _JOINS: dict[tuple[int, int], tuple[DecodedCode, int]]
-    _POSTDOMS: dict[int, tuple[DecodedCode, list[int]]]
+    # (decoded, post-dominators), then what the function returns (join_point).
+    _POSTDOMS: dict[int, tuple[Any, ...]]
     _CACHE: dict[int, DecodedCode]
 
 # ── Canonical opcodes ────────────────────────────────────────────────
@@ -1047,10 +1048,13 @@ def _successors(instrs: tuple[Instr, ...], i: int, exit_node: int) -> tuple[int,
 
 
 def join_point(decoded: DecodedCode, branch: int) -> int:
-    """Immediate post-dominator of the conditional jump at *branch*.
+    """Where both arms of the ``if`` at the conditional jump *branch* meet
+    again: its immediate post-dominator.
 
-    This is where both arms of an ``if`` meet again. ``len(instrs)`` stands
-    for the function exit, reached when both arms return.
+    ``len(instrs)`` stands for the function exit, reached when both arms
+    return. Arms that all end with one return statement meet where its
+    last copy starts, which is no post-dominator: such a join is a
+    ``_return_join.ReturnJoin``, an int that says so by its type.
     """
     key = (id(decoded), branch)
     hit = _JOINS.get(key)
@@ -1071,6 +1075,28 @@ def join_point(decoded: DecodedCode, branch: int) -> int:
     join = ipdom[branch]
     if join < 0:
         join = _join_point_reference(decoded, branch)
+    elif join == ipdom[-1]:
+        # Both arms end the function (the last entry is the exit). They may
+        # meet at the one return statement they end with. What the function
+        # returns is kept with its post-dominators once an if asks for it:
+        # None when it returns no value anywhere, which two counts made
+        # without a pass in Python tell; else what _return_join, loaded for
+        # the first such function, finds. A join it answers says what it is
+        # by its type, and is kept as any join.
+        kept = _POSTDOMS.get(id(decoded))
+        if kept is None or len(kept) == 2:
+            instrs = decoded.instrs
+            ends = (RETURN, None)
+            pairs = list(zip(instrs, instrs[1:], strict=False))
+            if instrs.count(ends) == pairs.count(((LOAD_CONST, None), ends)):
+                kept = (decoded, ipdom, None)
+            else:
+                from ._return_join import returns_of
+
+                kept = (decoded, ipdom, returns_of(decoded))
+            _POSTDOMS[id(decoded)] = kept
+        if kept[2] is not None:
+            join = kept[2].join(branch, join)
     _JOINS[key] = (decoded, join)
     return join
 

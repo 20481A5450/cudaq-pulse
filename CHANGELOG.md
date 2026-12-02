@@ -860,6 +860,184 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Idle replacement in a loop inside a loop.** `replace_idle` raised an
+  `InternalError` for two kinds of kernel. A window between the rounds of
+  an inner loop is written at the end of the inner body, so its fill also
+  runs after the inner loop's last round in every round of the outer loop;
+  only the stretch after the last round of all loops was counted and
+  checked for room ("runs 4 times where the windows it fills report 3").
+  Such a window is now filled in each of those stretches and reports their
+  rounds, or is left alone and says so when one of them has less room.
+  (When such a window is left alone under `rcp` or `alap_rcp` because its
+  fill would move another operation, the stretches after the inner
+  loop's last round that run on into the next round of an outer loop are
+  windows of their own, tried as the others are, together with the
+  windows kept. A stretch that is filled is listed as a filled window; one
+  that cannot be filled is counted as one more round of the window left
+  alone, where a stretch as long as that window was listed as a window
+  of its own before.) And
+  a filled program whose schedule lists a loop's rounds in loops of
+  another shape than the plain program's (a round apart from the others)
+  was taken for a kernel that "traced differently the second time". Where
+  the two programs first differ at a `sync` or in the number of their
+  operations, the operations are now compared execution by execution, for
+  up to 65,536 executions: the program is kept when none moved, and an
+  operation that moved is reported as any other is (a `CompilationError`
+  under `asap` and `alap`, the window left alone under `rcp` and
+  `alap_rcp`). With more executions the comparison is not made: under
+  `asap` and `alap` the error says that it was not, and under `rcp` and
+  `alap_rcp` the window is left alone and says that whether an operation
+  moved was not checked. A difference first seen at a drive, readout or
+  wait is reported at once, as before.
+- **The idle stretch after a loop's unwritten last round is a window of
+  its own, and what follows it is filled where it is planned.** When a
+  window between a loop's rounds has no statement to be written at,
+  nothing is written in the last round's cycles after the loop either.
+  When the qudit idles longer there than between the rounds, those
+  cycles were counted as one more round of the window between the rounds
+  if the program compiled at once, and listed as a window if its windows
+  were tried one at a time under `rcp` and `alap_rcp`; they are now
+  listed on their own in both cases, left alone for the same reason,
+  with their real start and length, and the window between the rounds
+  counts its own rounds. (A stretch exactly as long as that window is
+  one more round of it whenever the program compiles at once, as before;
+  a program that compiles at once only now had it listed as a window,
+  after its windows were tried one at a time.) Under `asap` and `rcp`
+  the fill of the window that follows played from where the line is
+  free, that much earlier than its window says, so a window could be
+  listed as filled with its pulse before it, and the fill could cross
+  the qudit's own readout (an `InternalError` when its pulse met the
+  readout). A wait now holds what
+  is written there where it is planned, in every program that compiles
+  with it; in one that does not (the held pulse can take the drive lane
+  of another fill under `rcp`), the fill plays earlier as before, its
+  window is listed where it plays, and, when that window ran up to the
+  line's next sync, the cycles the qudit idles through from where the
+  fill's window now ends to that sync are listed as left alone where
+  they are as long as the threshold.
+- **`segments()` of a call that binds a wait length.** A kernel with a
+  `float` wait length is scheduled at its lowest lengths and again with each
+  call's values. `segments()`, and the `segments` of the controller export,
+  gave the starts of the first of the two, so a segment opened after such a
+  wait started too early and did not move with the call's value. They are
+  those of the call's own schedule, as its events and its duration are. A
+  segment starts where its opener ends at its lowest length (the opener's
+  start plus that length), as before.
+- **A loop of calls on two controllers stays one loop when each controller
+  repeats with a period of its own.** With `Link(per_controller=True)`, each
+  controller's calls keep their own order on its instance of the link, but
+  the check that a rolled loop repeats as one pattern read the link as one
+  line for all of them. A loop whose controllers repeat with different
+  periods (a call per controller in a round, the lines of each controller
+  synced apart) was therefore written out, one iteration per scheduling
+  round: 1,000 rounds held 2,000 drives and 2,000 submissions in the
+  module, against 2 and 2 with one `sync` of all lines, and the number of
+  scheduling rounds grew with the rounds. The submissions of each
+  controller's instance are now a line of their own in that check, so the
+  loop is kept. Every pulse and every call keeps its time; a call's
+  `iteration`, in the classical report and in the exports, numbers its
+  round as in any kept loop, where the copies written out had none. In the
+  controller exports of such a loop the events carry their `iteration` as
+  the calls do, and a phase or frequency shift made by an answer is listed
+  in `frame_updates` at the start of the pulse it applies to, as in any
+  kept loop; the copies written out listed it where the line stood before
+  it waited for the answer.
+- **A `return` after a measurement-conditioned `if`/`else` traces.** Python
+  compiles a short `return` that follows an `if`/`else` into each arm, so
+  `if m: ... else: ...` followed by `return m` was refused with `a
+  measurement-conditioned branch cannot return a value`, as was the same
+  `return` written in an arm and after the `if` (`return m, m2` in both
+  places). When every return the arms can reach is one statement that reads
+  names and constants and builds tuples and lists of them, the arms now
+  meet at that statement: the `if` is traced as any `if` with a join, the
+  statement once after it, and the program is the one of the kernel
+  without the `return`. Arms that end with different returns, of which
+  only one returns a value, whose return does more than read (a call, a
+  subscript, `not`, a comparison, a conditional expression) or that return
+  inside a `for` loop are refused with the reason; arms that reach the
+  return by a `break` are refused as before. The join is found the first
+  time an `if` on a result is traced in a process, and what a function
+  returns is looked at once for its ifs, or again for an `if` that the
+  earlier ones do not lead to. Later compiles do the work they did, and so
+  do importing the package and kernels without such an `if`.
+- **A per-controller link keeps its instance for a call in a loop whose
+  answer is branched on.** With `Link(per_controller=True)` on several
+  controllers, a call runs on the instance of the controller that reads
+  its measurements and uses its answer. Finding that controller stopped at
+  a value a loop carries: after `if f.submit([m]).result()[0]:` in a
+  loop, the line the branch leaves on goes round the loop, so the call's
+  controller counted as unknown and the link's calls shared one set of
+  slots (`ClassicalCall.controller` was `None`; two controllers' calls on a
+  one-slot link ran one after the other). The same held for an answer that
+  shifts the phase or frequency of a tone that goes round the loop (a tone
+  driven in the round before the shift, or a readout tone), and for a
+  branch before a loop that plays on its line. A carried value is now
+  followed as in the loop written out: into the loop, to the next
+  iteration while the loop has one, and out of it.
+
+  What counts as using an answer over such a link is now what the answer
+  decides: a pulse in a branch on it, a pulse whose amplitude, waveform or
+  length it sets, and the pulses of a tone whose phase or frequency it
+  shifts. What a branch on it hands on carries it further: a tone an arm
+  shifts, an outcome an arm reads out, a number an arm sets. A `sync`
+  inside an arm holds its lines only when the arm is taken, so the
+  controllers of all its lines use the answer. A line that only waited for
+  an answer due at a cycle known when
+  compiling is no use of it, so a `sync` of that line with another
+  controller's lines no longer makes the call one of two controllers: such
+  a program was refused when its loop was written out and ran its calls
+  one after the other, with no controller, when the loop was kept. Now
+  both forms compile alike, each call on the controller it decides a pulse
+  on, and the calls of two controllers in one round go out together. A
+  call whose answer decides a pulse of another controller than the one
+  that reads its measurements, directly or through what a branch on it
+  hands on, or whose branch syncs another controller's line in an arm, is
+  refused in both forms, as is one taken
+  when it comes (`latency_mode="blocking"` or `"timeout"`, or
+  `result(timeout=...)`) whose line is then synced with another
+  controller's. The answer's budget counts no second controller's start
+  uncertainty. Programs on one controller, calls over a shared link, and
+  loops whose answers set an amplitude only, compile as before.
+- **A long rolled loop with a run-time wait is counted against
+  `max_concurrent_drives` as the loop written out.** For a loop kept rolled
+  whose trips each wait a length computed at run time, the controller check
+  counts the trips it does not walk together, as the most that trips in a
+  row play at once. It held that count from the first of those trips to
+  the end of the last, where only that trip's last pulses still play, so
+  the pulses of the loop's last trip, which the check lists, were counted
+  on top of pulses that had ended. A loop of 100 trips on two drive lines
+  that wait together, with `max_concurrent_drives=2`, failed with
+  `ControllerLimitError: ... 3 drives can play at once` under `alap_rcp`
+  (and, with five drives in a row on one of the lines, under `rcp` too),
+  although only two lines play in it and the same program compiled with
+  `unroll_threshold=10**6`. A count past the limit is now taken again with
+  those trips counted as they are scheduled where only the first of them
+  play, and where only the last do; a count within the limit stands as it
+  is. The same count serves `max_concurrent_readouts` and a shared line's
+  `max_concurrent_tones`. A count past a limit that some run reaches is
+  reported as before. Under `asap` and `alap` a program the check refuses
+  is placed again as `rcp` and `alap_rcp` place it, so such a loop, refused
+  wrongly, compiled with that placement instead of its own: these programs
+  now keep their `asap` or `alap` schedule, which is the written-out
+  program's (100 trips of two lines synced after each wait, under `alap`
+  with `max_concurrent_drives=2`: 9.9585 us before, 9.1665 us now and
+  written out).
+- **Under `alap_rcp` with limited drive lanes, two calls on one link keep
+  their order.** An eager call keeps its time under `alap_rcp`, and a
+  `submit="lazy"` call after it on the same link is placed from the pulse
+  its answer feeds. With `max_concurrent_drives`, lanes handed out from the
+  end of the program can place that pulse earlier than they do from its
+  start, and the lazy request with it, before the eager request has ended:
+  an eager and a lazy call on one readout's outcome, then drives on three
+  lines with `max_concurrent_drives=2`, failed with `RuntimeError: pulse
+  scheduling failed ... submission on link 0 starts at 13, before the one
+  before it in program order ends at 14`. The scheduler now sees that, and
+  the program is placed from its start, as under `rcp`, like any other
+  whose placement from the end does not fit. With `schedule="alap"` on the
+  same control system the same kernels failed with `ControllerLimitError:
+  ... 3 drives play at once ... compile with schedule="rcp" or "alap_rcp"`:
+  `alap` places a program past a limit again as `alap_rcp` does, which
+  failed. They compile now too, placed as under `rcp`.
 - **Errors about a kernel's own Python name a pulse value by what it
   is.** A message that quoted a measurement result, a line, a tone or a
   waveform printed its name in the IR: `int(not s0)` on a result gave
@@ -992,6 +1170,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulation. Building a system now reports a NaN, infinite or non-numeric
   `anharmonicity_hz` at `qudits[<index>].anharmonicity_hz`; `None`, zero,
   negative and positive values are accepted as before.
+- **A qudit's drive or readout of the wrong type is reported.** A
+  `PhysicalQudit` given a `drive` that is not a `Drive`, or a `readout`
+  that is not a `Readout`, failed when its quantum system was built with
+  `AttributeError: 'int' object has no attribute '_values'`. Building a
+  system now reports each at `qudits[<index>].drive` or
+  `qudits[<index>].readout`, with the system's other problems in one
+  `QuantumSystemDefinitionError`; `None` and every `Drive` and `Readout`
+  are accepted as before.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
@@ -1174,6 +1360,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   failed with an `AttributeError`. Both now raise `pulse.InvalidTypeError`:
   the first says what `qudits=` takes, the second names the key and the type
   of the value. A mapping of `PhysicalQudit` builds the same system as before.
+- **`pulse.quantum_system` checks its name and attribution.** With
+  `qudits=`, an empty `name=""` and an `attribution` that is not a string,
+  such as `attribution=3`, built a system. The first now raises
+  `pulse.InvalidValueError` and the second `pulse.InvalidTypeError` that
+  names the type given.
 - `divmod()` of two times now agrees with `//` and `%`: it gives the same
   quotient and remainder, with a time (not a bare float) as the remainder.
 - **`pulse.load` keeps a phase folded into a drive.** The compiler folds a
@@ -1204,6 +1395,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   an `AttributeError`. They now raise `pulse.InvalidTypeError` that says what
   they take, before matplotlib is imported. Scheduled kernels, their events
   and a `str` or path-like path plot and save as before.
+- **`controller.check` and `controller.usage` check their arguments.**
+  `controller.check(3)`, `controller.usage(3)` and
+  `controller.check(scheduled, 3)` failed with an `AttributeError`. They now
+  raise `pulse.InvalidTypeError`: the first two say they take a scheduled
+  kernel, the third that the limits are a `pulse.Controller` or `None`.
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with
@@ -1236,6 +1432,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `result.postselect(None)` or `result.postselect(3)` failed with a built-in
   `TypeError` about an object that is not callable. It now raises
   `pulse.InvalidTypeError` that says what `postselect()` takes.
+- **`ScheduledKernel.bind` refuses a mapping, a str and a bytes.**
+  `generic.bind({"amp": 0.5})` and `generic.bind("5")` took the keys or the
+  characters as the values and named the wrong problem, and `generic.bind(b"5")`
+  bound 53.0. Each now raises `pulse.InvalidTypeError` saying that `bind()`
+  takes a list or tuple of values, as a float does.
 - **CPU simulation of drives apart from each other takes time in proportion
   to the drives.** The CPU integrator steps each stretch of time in which
   some drive plays, and asked every drive of the interval at every stretch
@@ -1298,6 +1499,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - `pulse.simulate()` checks `seed` before lowering the program. A seed other
   than `None` or a non-negative Python or NumPy integer raises
   `InvalidTypeError`.
+- **`classical.dispatch_key` and `classical.random_index` check the name.**
+  `dispatch_key(3)` and `random_index(2, name=3)` failed with an
+  `AttributeError`, and `dispatch_key("")` returned a key no function can
+  have. A name that is not a `str` now raises `pulse.InvalidTypeError`, and
+  `dispatch_key` raises `pulse.InvalidValueError` for a name that is not an
+  identifier. Every valid name keeps its key.
 - **The classical check reports a call whose times run past what it
   counts in, and no longer writes a long loop of calls out one entry per
   iteration in two cases.** The check counts and orders the calls of a
@@ -1321,6 +1528,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - `pulse.Time()` refuses a string or a bool with an `InvalidTypeError`, as
   `n * pulse.ns` does: `pulse.Time("3")` and `pulse.Time(True)` made 3 ns
   and 1 ns.
+- **`Calibration` says what is wrong with its data.** `Calibration(3,
+  name="x")` failed with an `AttributeError`, and data with no measurement
+  runs said the run `None` was missing from an empty list. Data that is not
+  a mapping now raises `pulse.InvalidTypeError`, and data with no
+  measurement runs `pulse.InvalidValueError` saying it has none. A run asked
+  for by name that the data lacks is reported as before.
 - **`pulse.load` holds a module's calls and loops to the bounds it states.**
   Several of the bounds the guide gives for a loaded module could be passed.
   Calls nest at most 256 deep, but a function already counted for an
@@ -1506,6 +1719,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   against every other, in `compile` and again in `check`. Eight times the
   drives at once took about 60 times as long to count; they now take about
   11 times. What is counted, and each message, is the same.
+- **`IdleReplacement` checks `leading` and `trailing`.** Both were converted
+  with `bool()`, so `leading="no"` turned leading windows on. A value other
+  than `True` or `False` now raises `pulse.InvalidTypeError`.
 - **A controller description written again is the one loaded.**
   `pulse.controller(path)` kept a file's parsed description by the file's
   modification time alone, so a file written twice within one tick of the
@@ -1968,6 +2184,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   before), a rate or shape that is not positive, and an outcome the readout
   never reports. Shots between these give the same results to within
   rounding.
+- **`controller.sample_waveform`, `shape_key` and `shape_known` say what a
+  waveform node is.** A node that is not a mapping, or a mapping without a
+  `"shape"`, failed with a `TypeError` or a `KeyError` about indexing. It now
+  raises `pulse.InvalidTypeError` or `pulse.InvalidValueError` that says a
+  waveform node of an exported program is a mapping with a `"shape"` and
+  shows what was given. `sample_waveform` refuses a `samples_per_cycle` that
+  is NaN, infinite, zero or negative with `pulse.InvalidValueError`. `None`
+  is still taken by `shape_key` and `shape_known`.
 - **Examples 19, 20 and 21 on a controller of coarser timesteps.** On a
   controller that starts and times operations every 4 cycles
   (`Controller(cycles_per_timestep=4)`), the binary search of

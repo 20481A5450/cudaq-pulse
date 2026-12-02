@@ -67,9 +67,13 @@ def _controllers(processors=False):
     ]
 
 
-def _device(per_controller, processors=False, slots=1):
+def _device(per_controller, processors=False, slots=1, reference_clock_ghz=None):
     link = Link(fixed_ns=10, slots=slots, per_controller=per_controller)
-    system = pulse.ControlSystem(controllers=_controllers(processors), links={"decoder": link})
+    system = pulse.ControlSystem(
+        controllers=_controllers(processors),
+        links={"decoder": link},
+        reference_clock_ghz=reference_clock_ghz,
+    )
     return ladder_target(4, control_system=system)
 
 
@@ -198,6 +202,346 @@ def test_a_call_whose_controller_is_not_known_keeps_the_link_shared():
     assert all(a.due_cycles <= b.due_cycles for a, b in zip(report, shared, strict=True))
     calls = _lower(with_unread_call, _device(True)).export_to_controller(controller=1)["calls"]
     assert [c["function"] for c in calls] == ["_decode", "_decode"]
+
+
+@pulse.classical(max_latency_ns=200, link="decoder")
+def flagged(m: pulse.Length[pulse.Bits, 1]) -> pulse.Length[pulse.Bits, 1]:
+    return [m[0]]
+
+
+def _rounds(form: str, unroll_threshold: int):
+    """Two rounds of a readout and a call on each controller, the answer used
+    as *form* says, in a loop kept (threshold 0) or written out."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def rounds(a, b):
+        ra = get_readout_line(a)
+        da = get_drive_line(a)
+        rb = get_readout_line(b)
+        db = get_drive_line(b)
+        if form == "before":
+            ma = readout(ra, square(40, 0.1))
+            mb = readout(rb, square(40, 0.1))
+            if flagged.submit([ma]).result()[0]:
+                drive(da, square(8, 0.1))
+            if flagged.submit([mb]).result()[0]:
+                drive(db, square(8, 0.1))
+        for _ in range(2):
+            if form == "before":
+                drive(da, gaussian(8, 0.1, 2.0))
+                drive(db, gaussian(8, 0.1, 2.0))
+            else:
+                if form.endswith("of a tone driven before"):
+                    # The tone the answer shifts comes from the round before.
+                    drive(da, square(8, 0.1))
+                    drive(db, square(8, 0.1))
+                ma = readout(ra, square(40, 0.1))
+                mb = readout(rb, square(40, 0.1))
+                if form == "branch":
+                    if flagged.submit([ma]).result()[0]:
+                        drive(da, square(8, 0.1))
+                    if flagged.submit([mb]).result()[0]:
+                        drive(db, square(8, 0.1))
+                elif form == "phase":
+                    shift_phase(da.tone, decode.submit([ma]).result())
+                    drive(da, square(8, 0.1))
+                    shift_phase(db.tone, decode.submit([mb]).result())
+                    drive(db, square(8, 0.1))
+                elif form == "phase of a tone driven before":
+                    shift_phase(da.tone, decode.submit([ma]).result())
+                    shift_phase(db.tone, decode.submit([mb]).result())
+                elif form == "frequency of a tone driven before":
+                    shift_frequency(da.tone, 1.0e6 * decode.submit([ma]).result())
+                    shift_frequency(db.tone, 1.0e6 * decode.submit([mb]).result())
+                elif form == "phase of the readout tone":
+                    shift_phase(ra.tone, decode.submit([ma]).result())
+                    shift_phase(rb.tone, decode.submit([mb]).result())
+                else:
+                    drive(da, square(8, decode.submit([ma]).result()))
+                    drive(db, square(8, decode.submit([mb]).result()))
+
+    return rounds
+
+
+def _calls(lowered):
+    return [(c.controller, c.submit_cycles, c.due_cycles) for c in lowered.classical_report()]
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
+@pytest.mark.parametrize(
+    "form",
+    [
+        "branch",
+        "phase",
+        "phase of a tone driven before",
+        "frequency of a tone driven before",
+        "phase of the readout tone",
+        "amplitude",
+        "before",
+    ],
+)
+def test_a_loop_keeps_each_controller_s_instance_however_the_answer_is_used(form, schedule):
+    # A branch on an answer, or a frame change by one, leaves the loop's
+    # round through the line it carries: the call still runs on the
+    # controller of that line.
+    kept = _lower(_rounds(form, 0), _device(True), schedule)
+    written_out = _lower(_rounds(form, 10**6), _device(True), schedule)
+    assert ("scf.for" in kept.mlir(), "scf.for" in written_out.mlir()) == (True, False)
+    calls = _calls(kept)
+    assert calls == _calls(written_out)
+    assert kept.schedule == written_out.schedule
+    assert [controller for controller, _, _ in calls] == (
+        [0, 1] if form == "before" else [0, 1] * 2
+    )
+    # Each controller's own slot: the two calls of a round go out together.
+    assert calls[0][1:] == calls[1][1:]
+    shared = _calls(_lower(_rounds(form, 0), _device(False), schedule))
+    assert [controller for controller, _, _ in shared] == [None] * len(calls)
+    assert shared[1][1] >= shared[0][2]
+    assert float(kept.duration) < float(_lower(_rounds(form, 0), _device(False), schedule).duration)
+
+
+_REFUSED = (
+    "{}(): the call of '{}' over link 'decoder', which has one instance per controller, uses "
+    "controllers[0] and controllers[1]"
+)
+
+
+def _both_forms(make, qpu):
+    """What the kernel *make* gives compiles to with its loops kept and
+    written out: per form the calls and the schedule, or the error's text."""
+    outcomes = []
+    for threshold in (0, 10**6):
+        try:
+            lowered = _lower(make(threshold), qpu)
+        except pulse.CompilationError as refused:
+            outcomes.append(str(refused))
+        else:
+            # A loop of one round with a value carried into it may be written
+            # out all the same.
+            assert threshold == 0 or "scf.for" not in lowered.mlir()
+            outcomes.append((_calls(lowered), lowered.schedule))
+    return outcomes
+
+
+@pulse.classical(max_latency_ns=200, link="decoder", latency_mode="blocking")
+def flagged_when_it_comes(m: pulse.Length[pulse.Bits, 1]) -> pulse.Length[pulse.Bits, 1]:
+    return [m[0]]
+
+
+def _synced_rounds(form: str, unroll_threshold: int):
+    """Two rounds in which lines that waited for an answer on one controller
+    are synced with the other controller's lines, which are then driven."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def synced(a, b):
+        ra = get_readout_line(a)
+        da = get_drive_line(a)
+        rb = get_readout_line(b)
+        db = get_drive_line(b)
+        if form == "a branch before the rounds":
+            if flagged.submit([readout(ra, square(40, 0.1))]).result()[0]:
+                drive(da, square(8, 0.1))
+        for _ in range(2):
+            if form == "a branch per controller":
+                ma = readout(ra, square(40, 0.1))
+                mb = readout(rb, square(40, 0.1))
+                if flagged.submit([ma]).result()[0]:
+                    drive(da, square(8, 0.1))
+                if flagged.submit([mb]).result()[0]:
+                    drive(db, square(8, 0.1))
+                sync(ra, da, rb, db)
+                continue
+            if form == "a branch on one controller":
+                if flagged.submit([readout(ra, square(40, 0.1))]).result()[0]:
+                    drive(da, square(8, 0.1))
+            elif form == "an answer taken when it comes":
+                if flagged_when_it_comes.submit([readout(ra, square(40, 0.1))]).result()[0]:
+                    drive(da, square(8, 0.1))
+            sync(da, db)
+            drive(db, square(8, 0.1))
+
+    return synced
+
+
+@pytest.mark.parametrize(
+    ("form", "controllers"),
+    [
+        ("a branch per controller", [0, 1, 0, 1]),
+        ("a branch on one controller", [0, 0]),
+        ("a branch before the rounds", [0]),
+    ],
+)
+def test_a_sync_with_a_line_that_waited_for_an_answer_is_no_use_of_the_answer(form, controllers):
+    # The answer is due at a cycle known when compiling, so the line that
+    # waited for it starts at a known cycle: the other controller's lines
+    # are synced with a time, and take nothing of the call.
+    qpu = _device(True, reference_clock_ghz=0.25)
+    kept, written_out = _both_forms(lambda threshold: _synced_rounds(form, threshold), qpu)
+    assert "scf.for" in _lower(_synced_rounds(form, 0), qpu).mlir()
+    assert kept == written_out
+    calls, _ = kept
+    assert [controller for controller, _, _ in calls] == controllers
+    if form == "a branch per controller":
+        # Each controller's own slot: the two calls of a round go out together.
+        assert calls[0][1:] == calls[1][1:] and calls[2][1:] == calls[3][1:]
+
+
+def test_a_sync_after_an_answer_taken_when_it_comes_counts_the_synced_controller():
+    # How long the line waits is known in a run only, and the lines synced
+    # with it wait as long: their controller takes the answer's time.
+    qpu = _device(True, reference_clock_ghz=0.25)
+    for outcome in _both_forms(
+        lambda threshold: _synced_rounds("an answer taken when it comes", threshold), qpu
+    ):
+        assert str(outcome).startswith(_REFUSED.format("synced", "flagged_when_it_comes"))
+
+
+def _decided_across(form: str, unroll_threshold: int):
+    """Two rounds in which one controller's answer decides a pulse of the
+    other controller."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def decided(a, b):
+        ra = get_readout_line(a)
+        db = get_drive_line(b)
+        for _ in range(2):
+            m = readout(ra, square(40, 0.1))
+            if form == "branch":
+                if flagged.submit([m]).result()[0]:
+                    drive(db, square(8, 0.1))
+            elif form == "amplitude":
+                drive(db, square(8, decode.submit([m]).result()))
+            elif form == "phase":
+                shift_phase(db.tone, decode.submit([m]).result())
+                drive(db, square(8, 0.1))
+            else:
+                shift_frequency(db.tone, 1.0e6 * decode.submit([m]).result())
+                drive(db, square(8, 0.1))
+
+    return decided
+
+
+@pytest.mark.parametrize("form", ["branch", "amplitude", "phase", "frequency"])
+def test_a_pulse_an_answer_decides_on_another_controller_is_refused_in_both_forms(form):
+    qpu = _device(True, reference_clock_ghz=0.25)
+    function = "flagged" if form == "branch" else "_decode"
+    for outcome in _both_forms(lambda threshold: _decided_across(form, threshold), qpu):
+        assert str(outcome).startswith(_REFUSED.format("decided", function))
+
+
+def _decided_through_a_branch(form: str, unroll_threshold: int):
+    """Two rounds in which a branch on one controller's answer hands on
+    something that decides a pulse of the other controller."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def handed_on(a, b):
+        ra = get_readout_line(a)
+        da = get_drive_line(a)
+        db = get_drive_line(b)
+        for _ in range(2):
+            m = readout(ra, square(40, 0.1))
+            if form == "its tone":
+                if flagged.submit([m]).result()[0]:
+                    shift_phase(db.tone, 0.5)
+                drive(db, square(8, 0.1))
+            elif form == "a tone its line plays at":
+                if flagged.submit([m]).result()[0]:
+                    shift_phase(da.tone, 0.5)
+                drive(db, square(8, 0.1), tone=da.tone)
+            elif form == "an outcome":
+                if flagged.submit([m]).result()[0]:
+                    m = readout(ra, square(40, 0.1))
+                if m:
+                    drive(db, square(8, 0.1))
+            elif form == "an amplitude":
+                level = 0.1
+                if flagged.submit([m]).result()[0]:
+                    level = 0.2
+                drive(db, square(8, level))
+            else:
+                if flagged.submit([m]).result()[0]:
+                    drive(da, square(8, 0.1))
+                    sync(da, db)
+                drive(db, square(8, 0.1))
+
+    return handed_on
+
+
+@pytest.mark.parametrize(
+    "form",
+    ["its tone", "a tone its line plays at", "an outcome", "an amplitude", "a sync in the arm"],
+)
+def test_what_a_branch_on_an_answer_hands_to_another_controller_is_refused(form):
+    # A tone an arm shifts, an outcome an arm takes and a number an arm sets
+    # carry the answer on; a sync in an arm holds the other controller's
+    # line only when the arm is taken.
+    qpu = _device(True, reference_clock_ghz=0.25)
+    for outcome in _both_forms(lambda threshold: _decided_through_a_branch(form, threshold), qpu):
+        assert str(outcome).startswith(_REFUSED.format("handed_on", "flagged"))
+
+
+def _late_crossing(trips: int, unroll_threshold: int):
+    """Rounds in which an answer of one controller shifts a tone that the
+    other controller's line plays at in the next round only."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def late(a, b):
+        ra = get_readout_line(a)
+        da = get_drive_line(a)
+        db = get_drive_line(b)
+        for _ in range(trips):
+            drive(db, square(8, 0.1), tone=da.tone)
+            shift_phase(da.tone, decode.submit([readout(ra, square(40, 0.1))]).result())
+
+    return late
+
+
+def test_a_kept_loop_is_refused_only_when_the_loop_written_out_is():
+    # An answer goes round a loop once less than the loop runs: the tone it
+    # shifts reaches the other controller's pulse only in a loop of two
+    # rounds or more.
+    qpu = _device(True, reference_clock_ghz=0.25)
+    kept = _lower(_late_crossing(1, 0), qpu)
+    assert "scf.for" in kept.mlir()
+    assert _both_forms(lambda threshold: _late_crossing(1, threshold), qpu)[0] == (
+        _calls(kept),
+        kept.schedule,
+    )
+    for trips in (1, 2, 3):
+        kept, written_out = _both_forms(
+            lambda threshold, trips=trips: _late_crossing(trips, threshold), qpu
+        )
+        assert kept == written_out, trips
+        if trips == 1:
+            assert [controller for controller, _, _ in kept[0]] == [0]
+        else:
+            assert kept.startswith(_REFUSED.format("late", "_decode"))
+
+
+def test_a_kept_loop_of_no_rounds_takes_an_answer_nowhere():
+    def before(unroll_threshold: int):
+        @pulse.kernel(unroll_threshold=unroll_threshold)
+        def unused(a, b):
+            ra = get_readout_line(a)
+            da = get_drive_line(a)
+            db = get_drive_line(b)
+            flag = flagged.submit([readout(ra, square(40, 0.1))]).result()[0]
+            if flag:
+                drive(da, square(8, 0.1))
+            for _ in range(0):
+                # Would be the other controller's use of the answer.
+                if flag:
+                    drive(db, square(8, 0.1))
+
+        return unused
+
+    qpu = _device(True, reference_clock_ghz=0.25)
+    kept, written_out = (_lower(before(threshold), qpu) for threshold in (0, 10**6))
+    assert ("scf.for" in kept.mlir(), "scf.for" in written_out.mlir()) == (True, False)
+    assert [controller for controller, _, _ in _calls(kept)] == [0]
+    assert _calls(kept) == _calls(written_out)
+    assert kept.schedule == written_out.schedule
 
 
 def test_one_controller_schedules_a_per_controller_link_as_a_shared_one():
@@ -352,3 +696,66 @@ def test_a_program_of_calls_only_is_exported_by_the_controller_making_them():
     assert [c["function"] for c in program["calls"]] == ["gain"]
     assert [e["kind"] for e in program["events"]] == ["submit", "answer"]
     assert lowered.export_to_controller(controller=1)["calls"] == []
+
+
+# ── Loops ─────────────────────────────────────────────────────────────────────
+
+
+def _paired_rounds(unroll_threshold: int = 0):
+    """Rounds of a readout, a call and a drive on each controller, the second
+    controller's drive the longer, the lines of each controller synced
+    apart."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def rounds(a, b, n: int):
+        ra = get_readout_line(a)
+        da = get_drive_line(a)
+        rb = get_readout_line(b)
+        db = get_drive_line(b)
+        for _ in range(n):
+            ma = readout(ra, square(40, 0.1))
+            mb = readout(rb, square(40, 0.1))
+            drive(da, square(8, decode.submit([ma]).result()))
+            drive(db, square(24, decode.submit([mb]).result()))
+            sync(ra, da)
+            sync(rb, db)
+
+    return rounds
+
+
+def _timed_ops(lowered):
+    import re
+
+    return len(re.findall(r"= (?:pulse\.(?:drive|readout)|classical\.submit) ", lowered.mlir()))
+
+
+def _submissions(lowered):
+    return [(c.controller, c.submit_cycles, c.due_cycles) for c in lowered.classical_report()]
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+def test_a_loop_whose_controllers_repeat_with_periods_of_their_own_stays_rolled(schedule):
+    # Each controller's instance of the link keeps its own order, so the two
+    # controllers' rounds are as two lines: each repeats with its own period.
+    qpu = _device(True)
+
+    def lowered(kernel, n):
+        return pulse.compile(kernel, quantum_system=qpu, schedule=schedule).lower(
+            qpu.qudits[0], qpu.qudits[2], n
+        )
+
+    kept = lowered(_paired_rounds(), 40)
+    assert "scf.for" in kept.mlir()
+    # The round, and backward the last round apart.
+    assert _timed_ops(kept) == (6 if schedule in ("asap", "rcp") else 12)
+    written_out = lowered(_paired_rounds(10**6), 40)
+    assert "scf.for" not in written_out.mlir() and _timed_ops(written_out) == 240
+    assert kept.schedule == written_out.schedule
+    assert _submissions(kept) == _submissions(written_out)
+    periods = {
+        (call.controller, later.submit_cycles - call.submit_cycles)
+        for call, later in zip(kept.classical_report(), kept.classical_report()[2:], strict=False)
+    }
+    assert len(periods) == 2 and {controller for controller, _ in periods} == {0, 1}
+    # The module does not grow with the rounds.
+    assert _timed_ops(lowered(_paired_rounds(), 4000)) == _timed_ops(lowered(_paired_rounds(), 400))

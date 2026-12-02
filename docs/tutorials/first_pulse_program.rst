@@ -9,6 +9,9 @@ This tutorial goes from installing CUDA-Q Pulse to a simulated Rabi
 oscillation on one transmon qubit. Everything runs on a laptop CPU, with no
 GPU or quantum hardware.
 
+:doc:`../getting_started` installs CUDA-Q Pulse and compiles this page's
+kernel; this page explains it line by line and simulates it.
+
 What you'll learn:
 
 - how to pick a quantum system and one of its qubits;

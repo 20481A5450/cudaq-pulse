@@ -4,8 +4,8 @@
 
 .. _conventions:
 
-Conventions
-===========
+Units, Time and Sign Conventions
+================================
 
 This page states the units, time bases and signs a program depends on and
 its code does not show: what a bare number means, which way a frame phase

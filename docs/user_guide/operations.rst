@@ -2,8 +2,10 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Pulse Operations
-================
+.. _pulse-operations:
+
+Operations and Waveforms
+========================
 
 All operations listed here are used as bare names inside ``@pulse.kernel``
 functions. They are intercepted during bytecode tracing and lowered

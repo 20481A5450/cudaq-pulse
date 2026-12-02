@@ -17,12 +17,23 @@ it), and the peak resident memory of the whole run.
 
     PYTHONPATH=build/dev/python python benchmarks/compiler/controller_export.py
     ... --small     # a quick run at small sizes (CI)
+
+With ``--rounds``, a sweep instead: for each number of rounds, the round in a
+kept loop (``rolled``) and written out (``unrolled``), on ``--lines`` lines,
+each measured ``--repeats`` times in fresh processes. The check a compile
+makes is timed again on its own (``cudaq_pulse.controller.check`` of the
+compiled program), apart from the compile and from the export, and a table
+gives the median of each time with its lowest and highest, the events, and
+the size of what a backend receives in both export forms.
+
+    ... --rounds 100 1000 10000 --lines 32 --repeats 5
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import subprocess
 import sys
 
@@ -33,6 +44,7 @@ from cudaq_pulse import Controller, ControlSystem
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
 name, lines, rounds, trips = sys.argv[1], *map(int, sys.argv[2:5])
+times_check = len(sys.argv) > 5
 dev = pulse.quantum_system(
     name="export-bench",
     clock_ghz=1.0,
@@ -103,6 +115,12 @@ out = {
     "program": name, "events": events, "compile_s": compile_s,
     "export_s": export_s, "export_bytes": default_bytes,
 }
+if times_check:
+    from cudaq_pulse import controller
+    t0 = time.perf_counter()
+    violations = controller.check(lowered)
+    out["check_s"] = time.perf_counter() - t0
+    out["violations"] = len(violations)
 if "version" in inspect.signature(lowered.export_to_controller).parameters:
     t0 = time.perf_counter()
     rolled = lowered.export_to_controller(version=2)
@@ -114,9 +132,18 @@ print(json.dumps(out))
 """
 
 
-def run(name: str, lines: int, rounds: int, trips: int) -> dict:
+def run(name: str, lines: int, rounds: int, trips: int, check: bool = False) -> dict:
     out = subprocess.run(
-        [sys.executable, "-c", _CHILD, name, str(lines), str(rounds), str(trips)],
+        [
+            sys.executable,
+            "-c",
+            _CHILD,
+            name,
+            str(lines),
+            str(rounds),
+            str(trips),
+            *["check"] * check,
+        ],
         capture_output=True,
         text=True,
     )
@@ -126,11 +153,48 @@ def run(name: str, lines: int, rounds: int, trips: int) -> dict:
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
+_TIMES = (("compile", "compile_s"), ("check", "check_s"), ("export", "export_s"))
+
+
+def _spread(values: list[float]) -> str:
+    """The median of *values* in ms, with the lowest and the highest."""
+    low, high = min(values) * 1e3, max(values) * 1e3
+    return f"{statistics.median(values) * 1e3:9.1f} ({low:.1f}-{high:.1f})"
+
+
+def sweep(lines: int, rounds: list[int], repeats: int) -> None:
+    """One row per number of rounds and form of the loop."""
+    print(f"  {lines} lines, {repeats} repeats; times in ms: median (lowest-highest)")
+    print(
+        f"  {'rounds':>8s} {'loop':>9s} {'events':>10s}"
+        + "".join(f" {label:>26s}" for label, _ in _TIMES)
+        + f" {'export bytes':>14s} {'kept-loop bytes':>16s}"
+    )
+    for count in rounds:
+        for name, loop in (("rolled", "kept"), ("unrolled", "written")):
+            runs = [run(name, lines, count, 0, check=True) for _ in range(repeats)]
+            first = runs[0]
+            assert all(r["events"] == first["events"] for r in runs)
+            kept = first.get("rolled_export_bytes", 0)
+            print(
+                f"  {count:>8d} {loop:>9s} {first['events']:>10d}"
+                + "".join(f" {_spread([r[key] for r in runs]):>26s}" for _, key in _TIMES)
+                + f" {first['export_bytes']:>14d} {kept:>16d}",
+                flush=True,
+            )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--small", action="store_true", help="small sizes, for CI")
     parser.add_argument("--programs", default="unrolled,rolled,nest")
+    parser.add_argument("--rounds", type=int, nargs="+", help="sweep these numbers of rounds")
+    parser.add_argument("--lines", type=int, default=32, help="lines of the sweep's round")
+    parser.add_argument("--repeats", type=int, default=5, help="fresh processes per row")
     args = parser.parse_args()
+    if args.rounds:
+        sweep(args.lines, args.rounds, args.repeats)
+        return
     lines, rounds, trips = (8, 40, 4) if args.small else (32, 6400, 16)
     for name in args.programs.split(","):
         print(json.dumps(run(name, lines, rounds, trips)), flush=True)

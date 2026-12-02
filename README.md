@@ -106,7 +106,7 @@ the same directories, so install only one of them per environment.
 | Linux x86_64 and aarch64, glibc 2.28+ | 3.12+ | Compiler and CPU simulation; GPU simulation with `[cu12]` or `[cu13]` |
 | macOS 11+ arm64 | 3.12+ | Compiler and CPU simulation |
 
-GPU execution needs an NVIDIA GPU (compute capability 7.0 or newer) and a
+GPU simulation needs an NVIDIA GPU (compute capability 7.0 or newer) and a
 driver for the CUDA major you installed:
 
 | Extra | Minimum Linux driver |
@@ -117,30 +117,6 @@ driver for the CUDA major you installed:
 The driver is the only system requirement. The extras install cuDensityMat and
 the CUDA runtime libraries from PyPI, so no CUDA toolkit, cuQuantum SDK, or
 container is required.
-
-### Troubleshooting
-
-Run `python -m cudaq_pulse.doctor` first. It prints the version, the wheel
-platform, whether CPU simulation works, which CUDA extra is installed, each
-GPU library with its path or load error, and the driver version and device
-count. Without a CUDA extra it passes on CPU simulation alone and says how
-to enable GPU simulation. With one installed, it exits non-zero if GPU
-simulation does not work: a driver too old for the extra, both extras
-installed, or a library that does not load.
-
-Without a usable GPU, everything except GPU simulation still works, including
-CPU simulation, the default. GPU simulation (`backend="gpu"`) fails with a
-specific error rather than degrading:
-
-| Situation | Error raised by GPU simulation |
-| --- | --- |
-| Wheel without GPU support (macOS, or a compiler-only source build) | `GpuSupportNotBuiltError` |
-| GPU support built in, but no CUDA extra, both extras, or a library fails to load | `GpuRuntimeLoadError` |
-| Libraries load, but no device, or the driver is too old | `GpuDeviceUnavailableError` |
-
-All three derive from `cudaq_pulse.runtime.GpuRuntimeError`. The runtime
-for CUDA 12 or 13 is chosen from the installed extra; set
-`CUDAQ_PULSE_CUDA=12` or `CUDAQ_PULSE_CUDA=13` to choose it explicitly.
 
 ## Quick example
 
@@ -185,7 +161,7 @@ cudaq-pulse-opt --pulse-to-qop kernel.mlir
 ```
 
 The [user guide](https://nvidia.github.io/cudaq-pulse/) covers the kernel
-model, operations, compilation, custom passes, and GPU execution.
+model, operations, compilation, custom passes, and GPU simulation.
 [`examples/`](https://github.com/NVIDIA/cudaq-pulse/tree/main/examples) has runnable programs, and
 [`examples/custom_passes/`](https://github.com/NVIDIA/cudaq-pulse/tree/main/examples/custom_passes) shows how to write
 passes in Python and as C++ plugins.
@@ -199,8 +175,49 @@ calibration updates whose answers the same shot uses, scheduled with their
 latency budget and simulated or emulated in virtual time. A compiled kernel
 exports to an out-of-tree controller backend with
 `ScheduledKernel.export_to_controller()`, and `cudaq_pulse.backends` finds the backends
-installed beside cudaq-pulse; see the "Classical Calls at QPU Runtime" and
-"Writing a Controller Backend" guides.
+installed beside cudaq-pulse; see the guides
+[Call Classical Code During a Shot](https://nvidia.github.io/cudaq-pulse/user_guide/classical_calls.html) and
+[Write and Validate a Backend](https://nvidia.github.io/cudaq-pulse/user_guide/writing_backends.html).
+
+If you own the control electronics, start with the tutorial
+[From a Kernel to Your Control Electronics](https://nvidia.github.io/cudaq-pulse/tutorials/control_electronics.html):
+it describes a control system, compiles a kernel for it and lowers the
+scheduled program to per-channel sequencer instructions.
+[What Runs Today](https://nvidia.github.io/cudaq-pulse/status.html) says
+what runs on your machine, what a backend you write receives, and what is
+not available yet.
+
+## Looking for something else?
+
+`cudaq-pulse` works below gates, at the level of pulses and their timing.
+For gates, circuits and algorithms, and for GPU simulation of circuits, see
+[CUDA-Q](https://nvidia.github.io/cuda-quantum/). For course material, see
+[CUDA-Q Academic](https://github.com/NVIDIA/cuda-q-academic).
+
+
+## Troubleshooting
+
+Run `python -m cudaq_pulse.doctor` first. It prints the version, the wheel
+platform, whether CPU simulation works, which CUDA extra is installed, each
+GPU library with its path or load error, and the driver version and device
+count. Without a CUDA extra it passes on CPU simulation alone and says how
+to enable GPU simulation. With one installed, it exits non-zero if GPU
+simulation does not work: a driver too old for the extra, both extras
+installed, or a library that does not load.
+
+Without a usable GPU, everything except GPU simulation still works, including
+CPU simulation, the default. GPU simulation (`backend="gpu"`) fails with a
+specific error rather than degrading:
+
+| Situation | Error raised by GPU simulation |
+| --- | --- |
+| Wheel without GPU support (macOS, or a compiler-only source build) | `GpuSupportNotBuiltError` |
+| GPU support built in, but no CUDA extra, both extras, or a library fails to load | `GpuRuntimeLoadError` |
+| Libraries load, but no device, or the driver is too old | `GpuDeviceUnavailableError` |
+
+All three derive from `cudaq_pulse.runtime.GpuRuntimeError`. The runtime
+for CUDA 12 or 13 is chosen from the installed extra; set
+`CUDAQ_PULSE_CUDA=12` or `CUDAQ_PULSE_CUDA=13` to choose it explicitly.
 
 ## Run the test suite against your installation
 

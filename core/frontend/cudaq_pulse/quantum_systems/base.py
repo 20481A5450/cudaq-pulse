@@ -2320,6 +2320,13 @@ _QUDIT_VALUES = attrgetter(
     "readout",
     "label",
 )
+_DRIVE = attrgetter("drive")
+_READOUT = attrgetter("readout")
+
+
+# Whether every one of *values* is None or a *kind*, checked once per type.
+def _none_or(kind: type, values: Any) -> bool:
+    return all(t is _NONE or issubclass(t, kind) for t in set(map(type, values)))
 
 
 def _readouts_ok(readouts: Sequence[Any]) -> bool:
@@ -2372,6 +2379,8 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
             and _readouts_ok(readouts)
             and set(map(type, qudit_labels)) == {str}
             and len(set(nonempty_labels)) == len(nonempty_labels)
+            and _none_or(Drive, map(_DRIVE, values))
+            and _none_or(Readout, map(_READOUT, values))
         ):
             return []
     problems: list[Problem] = []
@@ -2606,7 +2615,22 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
         "is not a finite number in [0, 1)",
         "give the excited-state population as a fraction, 0 or more and less than 1",
     )
+    drive = qudit.drive
+    check(
+        "drive",
+        drive is None or isinstance(drive, Drive),
+        "is not a Drive",
+        "give how the qudit is driven as a Drive, such as MicrowaveDrive(...), or None if "
+        "it is not given",
+    )
     readout = qudit.readout
+    check(
+        "readout",
+        readout is None or isinstance(readout, Readout),
+        "is not a Readout",
+        "give how the qudit is read out as a Readout, such as DispersiveReadout(...), or "
+        "None if it is not given",
+    )
     if isinstance(readout, DispersiveReadout):
         for field, fix in (
             ("efficiency", "give the measurement efficiency as a fraction from 0 to 1"),
