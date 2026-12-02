@@ -488,6 +488,11 @@ class _SiteTracer:
                 sites.lengths[qudit, window] = length
             spare = window - length
             lead = spare if rule.align == "end" else spare // 2
+            grid_of = getattr(builder, "line_grid", None)
+            if grid_of is not None and qudit is not None and rule.align != "end":
+                # Centred, the fill starts on a timestep of its line: half
+                # of what it leaves over, rounded down to one.
+                lead -= lead % grid_of("drive", qudit)
             if lead:
                 self._emit_pulse_call("wait", [line.value, lead])
         else:

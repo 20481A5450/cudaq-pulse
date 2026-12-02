@@ -1955,3 +1955,46 @@ def test_the_call_a_trace_is_made_for_is_recorded_only_while_it_is_traced():
     assert _tracing.placed is None
     assert _drives(_fresh(rounded_anywhere).lower(qpu.qudits[2])) == [(2, 0, 16)]
 
+
+# ── A centred idle fill starts on a timestep of its line ─────────────────────
+
+
+def _fill_of(cycles):
+    @pulse.kernel
+    def fill(qudit, window):
+        line = get_drive_line(qudit)
+        drive(line, square(cycles, 0.1))
+
+    return fill
+
+
+def _filled(qpu, qudits, cycles, **rule):
+    program = pulse.compile(_fresh(idles), schedule="asap", quantum_system=qpu)
+    idled = program.replace_idle(pulse.IdleReplacement(_fill_of(cycles), threshold=100, **rule))
+    lowered = idled.lower(*(qpu.qudits[q] for q in qudits))
+    events = [e for e in lowered.schedule if e.qudit == qudits[0]]
+    return [(e.kind, e.start, e.duration_cycles) for e in events[1:-1]]
+
+
+def test_a_centred_fill_starts_on_a_timestep_of_its_line():
+    qpu = _mixed()
+    # A window of 392 cycles from cycle 8. On qudit 0's line (timesteps of
+    # 2) a fill of 14 leaves 378 over: half is 189, and the fill starts 188
+    # into the window.
+    assert _filled(qpu, (0, 1), 14) == [("wait", 8, 188), ("drive", 196, 14), ("wait", 210, 190)]
+    # On qudit 2's line (timesteps of 4) a fill of 12 leaves 380 over: half
+    # is 190, and the fill starts 188 in.
+    assert _filled(qpu, (2, 3), 12) == [("wait", 8, 188), ("drive", 196, 12), ("wait", 208, 192)]
+    # A fill whose half is whole timesteps is where it was.
+    assert _filled(qpu, (0, 1), 16) == [("wait", 8, 188), ("drive", 196, 16), ("wait", 212, 188)]
+    assert _filled(qpu, (2, 3), 8) == [("wait", 8, 192), ("drive", 200, 8), ("wait", 208, 192)]
+    # At the start and at the end nothing is halved.
+    assert _filled(qpu, (0, 1), 14, align="start") == [("drive", 8, 14), ("wait", 22, 378)]
+    assert _filled(qpu, (0, 1), 14, align="end") == [("wait", 8, 378), ("drive", 386, 14)]
+
+
+def test_a_centred_fill_on_a_line_of_one_cycle_timesteps_is_halved_as_before():
+    # Every cycle is a timestep: an odd rest is split 189 and 190.
+    one = ladder_target(4)
+    assert _filled(one, (0, 1), 13) == [("wait", 8, 189), ("drive", 197, 13), ("wait", 210, 190)]
+    assert _filled(one, (0, 1), 14) == [("wait", 8, 189), ("drive", 197, 14), ("wait", 211, 189)]

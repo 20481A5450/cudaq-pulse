@@ -1026,6 +1026,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a drive of `custom()` samples on such a line, or in a loop, was refused
   as if the line were a runtime qudit's. Both take the line's own
   controller, wherever in the kernel they are asked.
+- **A centred idle fill starts on a timestep of its line.** The wait
+  `replace_idle` writes before a centred fill was half of what the fill
+  leaves over in its window, whatever the line's timestep: a fill of 14
+  cycles in a window of 392 on a line that moves in timesteps of 2 was to
+  start 189 cycles in, and the program was refused
+  (`ControllerLimitError: ... 189 cycles isn't a whole number of
+  timesteps`). The half is rounded down to the line's timestep: that fill
+  starts 188 cycles in and is followed by a wait of 190. A fill whose half
+  is whole timesteps, a fill at the start or the end of its window, and
+  every fill on a line whose timestep is one cycle are where they were.
 - **`segments()` of a call that binds a wait length.** A kernel with a
   `float` wait length is scheduled at its lowest lengths and again with each
   call's values. `segments()`, and the `segments` of the controller export,
