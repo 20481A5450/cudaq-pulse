@@ -5,21 +5,22 @@
 MLIR Dialects
 =============
 
-CUDA-Q Pulse defines four MLIR dialects. Three form a layered IR stack. A kernel
-compiles to the ``pulse`` dialect; simulation lowers it through ``qop`` to
-``cudm`` and then to LLVM calls into the cuDensityMat runtime. The fourth, ``classical``, is a
-classical real-time dialect for co-processing at QPU runtime, used beside
-``pulse``. Every op of
+CUDA-Q Pulse defines four MLIR dialects. A kernel compiles to the ``pulse``
+dialect, which is the program a control system is checked against and a
+controller backend reads. ``classical`` is a classical real-time dialect for
+co-processing at QPU runtime, used beside ``pulse``. The other two,
+``qop`` and ``cudm``, are the simulation lowering: simulation lowers a
+``pulse`` program through ``qop`` to ``cudm`` and then to LLVM calls into
+the cuDensityMat runtime. Every op of
 each dialect is listed in its reference page, generated from the ODS
 definitions in ``core/mlir/include/cudaq-pulse/Dialect/``.
 
 .. toctree::
-   :maxdepth: 1
+   :maxdepth: 2
 
    dialects/pulse
    dialects/classical
-   dialects/qop
-   dialects/cudm
+   simulation_dialects
 
 Pulse
 -----

@@ -2,12 +2,14 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-GPU Execution
-=============
+.. _gpu-execution:
+
+GPU Simulation
+==============
 
 .. warning::
 
-   GPU execution is a **research preview**. It is not production software and
+   GPU simulation is a **research preview**. It is not production software and
    carries no API, numerical, compatibility, or stability guarantee.
 
 CUDA-Q Pulse contains an experimental lowering and runtime path intended to
@@ -18,7 +20,7 @@ Installation
 ------------
 
 Install cudaq-pulse from PyPI with one CUDA extra, never both, as in
-:doc:`../getting_started`:
+:ref:`simulation-install`:
 
 .. code-block:: bash
 
@@ -183,7 +185,7 @@ The lowering passes through three dialect conversions:
 GPU Simulation
 --------------
 
-To execute on a GPU (requires cuDensityMat runtime):
+To simulate on a GPU (requires cuDensityMat runtime):
 
 .. code-block:: python
 
@@ -269,7 +271,7 @@ each mode: ``result.qudits[i]`` has ``result.dims[i]`` levels and is digit
 ``i`` of the state index, least significant first. An ``initial_state``
 uses the same layout, and measurements report quantum system qudits.
 
-The native execution lowering is a transmon model in one rotating frame per
+The native simulation lowering is a transmon model in one rotating frame per
 qudit, with the levels the quantum system's simulation model declares for it (three
 for a ``TransmonModel``) unless ``levels`` sets them. Drive envelopes are converted to X/Y Hamiltonian
 coefficients in radians per nanosecond; tone frequency and phase determine the
@@ -307,7 +309,7 @@ metadata only.
 Unsupported Execution Features
 ------------------------------
 
-The execution lowering fails explicitly for observables, systems with
+The simulation lowering fails explicitly for observables, systems with
 no simulation model, products of two float arguments, arbitrary Python waveform
 callbacks, and waveform-algebra nodes. Built-in waveforms and
 ``custom_samples`` are supported. The callback runtime holds 1024

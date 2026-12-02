@@ -43,7 +43,7 @@ the doctor:
 ``cu12`` needs NVIDIA driver 525.60.13 or newer. ``cudaq-pulse[cu13]``
 installs the CUDA 13 libraries instead and needs driver 580 or newer. Never
 install both. The doctor reports the GPU runtime it loaded, the driver
-version and the number of GPUs. It exits with an error when GPU execution
+version and the number of GPUs. It exits with an error when GPU simulation
 doesn't work.
 
 The same check from Python raises an error that says what is missing:
@@ -214,6 +214,8 @@ Where to go next
   the GPU and prints its final state.
 - :example:`transmon/transmon_surface17_full_pipeline.py` prints each stage
   of the lowering: the Pulse MLIR, the QOp form and the LLVM IR.
+- :doc:`realtime_decoding` uses a GPU in another place: a decoder that a
+  program calls during a shot.
 
 For the details:
 

@@ -1,0 +1,143 @@
+..
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+Everything by Use Case
+======================
+
+This is the complete list for each of the six use cases on
+:doc:`the landing page <index>`: tutorials, guide pages, reference pages
+and examples, in reading order.
+
+.. contents:: On this page
+   :local:
+   :depth: 1
+
+Bring up control electronics
+----------------------------
+
+You own an FPGA or AWG stack and want pulse programs to run on it: describe
+the electronics, compile a kernel for them, and produce what each sequencer
+executes.
+
+Read first: :doc:`tutorials/control_electronics`.
+
+- Tutorials: :doc:`tutorials/control_systems` (how latency, several
+  controllers and limits change a schedule),
+  :doc:`tutorials/kernel_to_controller` (the backend interface and its
+  validation), :doc:`tutorials/isa_lowering` and
+  :doc:`tutorials/isa_limits` (a lowering to an instruction set, limit by
+  limit).
+- Guide: :doc:`user_guide/control_systems` (every field of a controller
+  description), :doc:`user_guide/backend_program` (every field of the
+  program a backend receives), :doc:`user_guide/writing_backends` (a
+  backend and its validation),
+  :doc:`user_guide/quantum_systems` (system files).
+- Reference: :doc:`api/controller`, :doc:`api/quantum_systems`.
+- Examples: :example:`controller_backend/sequencer_backend.py`,
+  :example:`controller_backend/text_backend.py`,
+  :example:`isa_lowering/toy_isa.py`, :example:`23_define_a_qpu.py`,
+  :example:`30_control_systems_compared.py`.
+
+Calibrate a device
+------------------
+
+You tune up qubits: sweeps, coherence measurements, calibrations that
+follow a drifting device.
+
+Read first: :doc:`tutorials/coherence`.
+
+- Tutorials: :doc:`tutorials/idle_replacement`,
+  :doc:`tutorials/adaptive_calibration`.
+- Guide: "Calibrating while the QPU runs" in
+  :doc:`user_guide/classical_calls`, "Gate calibrations" in
+  :doc:`user_guide/quantum_systems`, :doc:`user_guide/conventions`.
+- Examples: :example:`01_single_qubit_rabi.py`,
+  :example:`03_t1_t2_dissipator.py`, :example:`13_dynamical_decoupling.py`,
+  :example:`14_randomized_benchmarking.py`,
+  :example:`20_adaptive_calibration.py`,
+  :example:`21_calibration_protocol.py`,
+  :example:`24_pipelined_calibration.py`, :example:`26_drift_following.py`.
+
+Run feedback and error correction
+---------------------------------
+
+Your programs decide during a shot: a branch on a readout, a decoder that
+must answer before a deadline, the timing of a round of error correction.
+These pages work at the level of pulses and their timing; for
+circuit-level error correction, see `CUDA-Q QEC
+<https://github.com/NVIDIA/cudaqx>`_.
+
+Read first: :doc:`tutorials/measure_and_react`.
+
+- Tutorials: :doc:`tutorials/classical_calls`,
+  :doc:`tutorials/realtime_decoding`, :doc:`tutorials/t_state_injection`,
+  :doc:`tutorials/control_systems` (what feedback latency and a limit on
+  drives at once do to a round), "A decoder with a deadline" in
+  :doc:`tutorials/isa_limits`.
+- Guide: :doc:`user_guide/classical_calls`, "Control Flow" in
+  :doc:`user_guide/kernels`, :doc:`user_guide/transmon_surface17` (the
+  built-in chip, what its model simulates and what it does not).
+- Reference: :doc:`api/classical`.
+- Examples: :example:`08_readout_and_branching.py`,
+  :example:`19_classical_calls.py`, :example:`27_realtime_decoding.py`,
+  :example:`28_t_state_injection.py`,
+  :example:`18_per_kernel_schedules.py`,
+  :example:`30_control_systems_compared.py`,
+  :example:`transmon/transmon_surface17_surface_code_cycle.py`.
+
+Describe a QPU
+--------------
+
+You have a device of your own: its qudits, couplings, calibrated pulses
+and the lines that reach them.
+
+Read first: :doc:`tutorials/own_quantum_system`.
+
+- Guide: :doc:`user_guide/quantum_systems`,
+  :doc:`user_guide/transmon_surface17` (the built-in system, as a worked
+  description).
+- Reference: :doc:`api/quantum_systems`,
+  :doc:`api/quantum_system_components`.
+- Examples: :example:`22_runtime_qudits.py`,
+  :example:`23_define_a_qpu.py`.
+
+Simulation
+----------
+
+You want to run a compiled program without control electronics: on a CPU,
+on an NVIDIA GPU, or in virtual time against its classical services.
+
+Read first: :doc:`tutorials/first_pulse_program`, the CPU simulation
+tutorial.
+
+- Tutorials: :doc:`tutorials/gpu_simulation`.
+- Guide: :doc:`simulation/index` (the section's own page),
+  :doc:`user_guide/gpu_execution`.
+- Reference: :doc:`api/simulation`.
+- Examples: :example:`transmon/transmon_surface17_rabi.py`,
+  :example:`transmon/transmon_surface17_evolve_gpu.py`.
+
+Extend the compiler
+-------------------
+
+You want to read or change what the compiler does: the MLIR it writes, its
+passes, passes of your own.
+
+Read first: :doc:`architecture/pipeline`.
+
+- Guide: :doc:`user_guide/compilation`, :doc:`user_guide/custom_passes`.
+- Reference: :doc:`architecture/dialects`, :doc:`architecture/mlir_passes`,
+  :doc:`api/compile`.
+- Examples: :example:`09_compilation_pipeline.py`,
+  :example:`custom_passes/python_pass.py`,
+  :example:`12_error_detection.py`.
+
+The kernel language
+-------------------
+
+This is not a seventh use case: whatever you are doing, the kernel language
+is the same.
+:doc:`tutorials/first_pulse_program` and :doc:`tutorials/several_qubits`
+teach it, :doc:`user_guide/kernels` and :doc:`user_guide/operations` are
+its guide, and :doc:`examples` lists every example.

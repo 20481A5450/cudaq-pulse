@@ -723,5 +723,5 @@ Where to go next
   fallback table.
 - :example:`23_define_a_qpu.py` loads controllers from an installed
   description and saves a QPU as one file.
-- :doc:`../user_guide/controller_backends` documents each limit a
+- :doc:`../user_guide/control_systems` documents each limit a
   controller states.
