@@ -33,7 +33,7 @@ from sys import getrefcount
 from types import CodeType
 
 from . import _bytecode_normalize as bc
-from ._emitter import PulseIREmitter, _Loop
+from ._emitter import PulseIREmitter, _Loop, _NotRollableError
 from .ir_builder import IRValue
 from .packed_ir_builder import _FOR_END, _STAND_IN, PackedIRBuilder
 
@@ -160,6 +160,15 @@ def roll(
     gives it another.
     """
     local_vars = emitter.locals
+    entering = emitter._lines.entering
+    if entering is not None:
+        # A test was settled before in this trace: the names entering the
+        # loop are checked (``_settled.entering_names``), and a loop that
+        # fails is written out.
+        try:
+            entering(local_vars, None, prog, for_idx, exit_idx)
+        except _NotRollableError:
+            return False
     found = _BODIES.get((prog.code, for_idx))
     if found is None:
         found = _body(prog, for_idx, exit_idx)
