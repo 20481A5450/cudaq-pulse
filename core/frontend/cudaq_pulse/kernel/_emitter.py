@@ -492,8 +492,11 @@ class _Choice(Selection):
     it in errors.
     """
 
-    __slots__ = ("name", "line", "scope", "vtype", "size")
+    __slots__ = ("name", "line", "scope", "vtype", "size", "program_cycles")
     __hash__ = object.__hash__
+    # ``program_cycles``: the choice of a time in program cycles, for each
+    # clock, as ``{(clock_ghz, whole): choice}``. Set when an op first reads
+    # it (``_durations.chosen_cycles``), not when the choice is made.
     chan = None
     vid = UNDEFINED_VID
 
@@ -1106,6 +1109,10 @@ def _describe(value: Any) -> str:
         return str(value.origin)
     if value.__class__ is _NotMeasurement:
         return f"`not` of {_describe(value.value)}"
+    if value.__class__ is UndecidableComparison:
+        from ._conditions import quoted
+
+        return f"the comparison {quoted(value)}"
     return f"{type(value).__name__} {value!r}"
 
 
@@ -2480,6 +2487,23 @@ class PulseIREmitter:
                 if error is not None:
                     _note_source(error, prog, pc - 1)
                     raise error from e
+            elif op is _binary or op is _compare or op is _unary:
+                # Python refused an operator the trace evaluated on values
+                # it knows (1 / 0).
+                from ._emit_errors import refused_operation
+
+                error = refused_operation(e, arg, None if op is _unary else (left, right))
+                if error is not None:
+                    _note_source(error, prog, pc - 1)
+                    raise error from e
+            elif op is _subscr or op is bc.STORE_SUBSCR or op is bc.DELETE_SUBSCR:
+                # A subscript by a pulse value: the error names it by what it is.
+                from ._emit_errors import named_subscript
+
+                error = named_subscript(e, obj, index)
+                if error is not None:
+                    _note_source(error, prog, pc - 1)
+                    raise error from e.__cause__
             _note_source(e, prog, pc - 1)
             raise
 
@@ -3112,14 +3136,19 @@ class PulseIREmitter:
             outcome = _REGION_DONE
         if returns:
             if outcome is not None:
-                raise CompilationError(
-                    "a measurement-conditioned branch cannot return a value",
-                    code="runtime_value",
-                )
-        elif outcome is not _REGION_DONE:
-            from ._conditions import rejoin_error
+                # One arm returned a value where the arms do not meet at one
+                # return statement: _return_join says why.
+                from ._return_join import returns_apart
 
-            raise rejoin_error(view, branch)
+                raise returns_apart(view, branch)
+        elif outcome is not _REGION_DONE:
+            # An arm that returns where the arms meet at the return statement
+            # they all end with (a join that is no plain int: _return_join)
+            # ended at its own copy of the statement, which only reads.
+            if join.__class__ is int:
+                from ._conditions import rejoin_error
+
+                raise rejoin_error(view, branch)
         copies: list[tuple[Any, Any]] = []
         slots: list[tuple[list[Any], int, IRValue]] | None
         if lazy:
@@ -3829,13 +3858,9 @@ class PulseIREmitter:
             try:
                 result = callable_val(*call_args, **(kwargs or {}))
             except _EVALUATION_ERRORS as e:
-                if any(a.__class__ is IRValue and a.vtype == "measurement" for a in call_args):
-                    from ._conditions import measurement_operand_error
+                from ._emit_errors import call_error
 
-                    raise measurement_operand_error(f"{fname}()") from e
-                raise CompilationError(
-                    f"failed to evaluate {fname}({call_args!r}): {e}", code="python_error"
-                ) from e
+                raise call_error(callable_val, fname, call_args, kwargs, e) from e
             except NameError as e:
                 if e.name not in _PULSE_OP_NAMES:
                     raise
@@ -3867,8 +3892,12 @@ class PulseIREmitter:
                 self._track_slots(owner, len(owner) - 1 if fname == "append" else 0)
             return
 
+        if callable_val.__class__ is IRValue or callable_val.__class__ is _NotMeasurement:
+            called = _describe(callable_val)
+        else:
+            called = f"an object of type {type(callable_val).__name__!r}"
         raise CompilationError(
-            f"cannot call an object of type {type(callable_val).__name__!r} in a kernel; "
+            f"cannot call {called} in a kernel; "
             "a kernel calls pulse ops, other kernels, Python functions and methods, "
             "and classical functions' .submit()",
             code="unsupported_construct",
@@ -3916,9 +3945,9 @@ class PulseIREmitter:
         try:
             result = _choice_map(call, *call_args, *(kwargs or {}).values())
         except _EVALUATION_ERRORS as e:
-            raise CompilationError(
-                f"failed to evaluate {fname}({call_args!r}): {e}", code="python_error"
-            ) from e
+            from ._emit_errors import call_error
+
+            raise call_error(fn, fname, call_args, kwargs, e) from e
         self.stack.append(result)
         return True
 
@@ -3964,6 +3993,10 @@ class PulseIREmitter:
         select = getattr(b, "select", None)
         if select is None or not _selectable(fname, operands, attrs):
             return self._emit_per_arm(fname, op_name, operands, out_types, attrs)
+        if fname in _WAVEFORMS or fname == "wait":
+            from ._durations import chosen_cycles
+
+            chosen_cycles(fname, attrs, b.clock_ghz)
         operands = tuple(
             self._select_waveform(v) if v.__class__ is _Choice else v for v in operands
         )

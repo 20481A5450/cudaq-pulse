@@ -266,9 +266,11 @@ class UndecidableComparison(_UndecidableComparisons):
         if measured(self):
             raise measurement_error(self.lhs, self.op, self.rhs)
         if self.lhs.__class__ is IRValue or self.rhs.__class__ is IRValue:
+            from ._conditions import quoted
+
             raise CompilationError(
-                f"cannot compare a runtime IR value at trace time ({self.lhs!r} {self.op} "
-                f"{self.rhs!r}); branch on a measurement result directly with "
+                f"cannot compare a pulse value at trace time ({quoted(self.lhs)} {self.op} "
+                f"{quoted(self.rhs)}); branch on a measurement result directly with "
                 "`if result:` or `if not result:`",
                 code="runtime_value",
             )
@@ -683,7 +685,7 @@ class IRValue(_UndecidableComparisons):
         self.chan: Any = None
 
     def __bool__(self) -> bool:
-        what = "a measurement result" if self.vtype == "measurement" else repr(self)
+        what = "a measurement result" if self.vtype == "measurement" else _described(self)
         raise CompilationError(
             f"cannot decide {what} at trace time: it is known only when the program runs; "
             "branch on it directly with `if result:` or `if not result:`",
@@ -692,6 +694,13 @@ class IRValue(_UndecidableComparisons):
 
     def __repr__(self) -> str:
         return f"{self.name or f'%v{self.vid}'}:{self.vtype}"
+
+
+# A pulse value as an error names it: what it is.
+def _described(value: IRValue) -> str:
+    from ._conditions import got
+
+    return got(value)
 
 
 LINEAR_TYPES = frozenset({"drive_line", "readout_line", "tone"})

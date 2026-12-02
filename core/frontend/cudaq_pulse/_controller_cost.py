@@ -1091,7 +1091,13 @@ def usage(lowered: ScheduledKernel) -> UsageReport:
 def _usage(lowered: ScheduledKernel, links: bool = False) -> UsageReport:
     """``usage``, with the links' use only when *links*: the processors'
     limits are what compiling checks."""
-    machine = lowered.options.machine
+    try:
+        machine = lowered.options.machine
+    except AttributeError:
+        raise InvalidTypeError(
+            "usage() takes a scheduled kernel, as kernel.lower(...) returns; "
+            f"got {type(lowered).__name__}"
+        ) from None
     system = machine._system
     placement = system._placement if system is not None else {}
     if system is None or not placement:

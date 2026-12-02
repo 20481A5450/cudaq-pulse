@@ -13,12 +13,15 @@ idles through, and ``report`` lists the windows.
 
 from __future__ import annotations
 
+from copy import copy as _copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ._errors import CompilationError, InternalError, UnsupportedError
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from .kernel._emitter import PulseIREmitter
 
 __all__ = ["IdleWindow", "IdleWindows"]
@@ -1407,6 +1410,97 @@ class IdleWindows(tuple[IdleWindow, ...]):
         )
 
 
+def listed(
+    windows: Iterable[IdleWindow], unwritten: list[tuple[Any, ...]], slid: bool = False
+) -> IdleWindows:
+    """*windows*, a plan's, as the program compiled from the plan shows
+    them: with the cycles of each loop's last round that nothing is
+    written in (*unwritten*, ``Plan.unwritten``) as windows of their own,
+    left alone for the reason the window between the rounds is.
+
+    They are the idle parts of the gap after the loop before what is left
+    of it. The part that runs on into what is left is one window with the
+    first one there when that is left alone for what the qudit does
+    there, with its reason; when that one is filled, or the fill plays no
+    pulse in it, the part ends where it begins.
+
+    In a program compiled without the wait that holds what follows such
+    cycles (*slid*, ``Plan.hold``), the windows filled there are where
+    their content plays, that many cycles earlier than planned, from
+    where the line is free. The cycles nothing is written in are then
+    those before that, and those the qudit idles through between the last
+    such window and the line's next sync, when the window ran up to it."""
+    rows = list(windows)
+    # From the last on: each is noted by its place among the plan's.
+    for place, whole, edge, first, joins, threshold, log, early, moved, _ in reversed(unwritten):
+        if slid and moved:
+            for k in moved:
+                row = rows[place + k]
+                rows[place + k] = IdleWindow(
+                    row.qudit,
+                    row.start - early,
+                    row.end - early,
+                    row.rounds,
+                    row.before,
+                    row.filled,
+                    row.result,
+                )
+            # The cycles nothing is written in: those the qudit idles
+            # through after the last window that plays earlier, when it
+            # ran up to the line's next sync (or the gap's end); and
+            # those before where the line is free.
+            at = place + moved[-1]
+            last = rows[at]
+            sync = min(
+                (a for _, a, _, what in whole.inner if what == "sync" and a > edge),
+                default=whole.end,
+            )
+            if last.end + early == sync:
+                for start, end in whole.idle():
+                    start = max(start, last.end)
+                    if min(end, sync) - start >= threshold:
+                        at += 1
+                        rows.insert(
+                            at,
+                            IdleWindow(
+                                whole.qudit,
+                                start,
+                                min(end, sync),
+                                whole.rounds,
+                                _before(whole, (start, min(end, sync)), log),
+                                False,
+                                _NO_POINT,
+                            ),
+                        )
+            edge -= early
+        own = []
+        for part in whole.idle():
+            if part[0] >= edge:
+                break
+            end = part[1]
+            reason = _NO_POINT
+            if end > edge and first:
+                # It runs on into the first window of what is left.
+                if joins:
+                    reason = rows.pop(place).result
+                else:
+                    end = edge
+            if end - part[0] >= threshold:
+                own.append(
+                    IdleWindow(
+                        whole.qudit,
+                        part[0],
+                        end,
+                        whole.rounds,
+                        _before(whole, part, log),
+                        False,
+                        reason,
+                    )
+                )
+        rows[place:place] = own
+    return IdleWindows(rows)
+
+
 def _in_body(gap: Gap) -> bool:
     """Whether *gap* starts and ends in the body of one loop."""
     lo, hi = gap.lo, gap.hi
@@ -1497,10 +1591,39 @@ class Tile:
         self.number = number
 
 
+class _UncomparedError(Exception):
+    """The schedule lists the rounds of the filled program's loops in
+    loops of another shape than the plain program's, and their executions
+    are too many to compare one by one: whether an operation moved is not
+    known. ``args`` are the message of the ``CompilationError`` this is
+    under asap and alap, and the reason a window is left alone for under
+    rcp and alap_rcp, where the program compiles without the fills
+    tried."""
+
+
 class Plan:
     """The tiles to write right before an op of the kernel and right after
     one, by the op's number. With *pads*, each fill is written as a wait
     of its window's length."""
+
+    # What ``prove`` raises for a comparison it did not make: whoever
+    # compiles a plan catches it by the plan.
+    uncompared = _UncomparedError
+    # And what it raises for a program that is not the kernel's, filled.
+    fault = InternalError
+    # The gaps after a loop's unwritten last round, for ``listed``; set
+    # only by a plan that has one (``_after_unwritten``).
+    unwritten: list[tuple[Any, ...]] | None = None
+    # Whether ``hold`` may have waits to write, whether they are written,
+    # and whether the program is the one compiled without them.
+    waits = False
+    held = False
+    slid = False
+    # The gaps after the last rounds of inner loops that the plan writes
+    # as rounds of a window (``_in_outer_loops``): the gaps of a line,
+    # their places among them, the window's gap, and the same of the
+    # windows before, or None. For ``stretches``.
+    passed: tuple[Any, ...] | None = None
 
     def __init__(self, pads: bool = False) -> None:
         self.before: dict[int, list[Tile]] = {}
@@ -1512,6 +1635,34 @@ class Plan:
         # By tile number, for each tile that holds a fill: how many times
         # the windows it fills run, as the windows report them.
         self.runs: dict[int, int] = {}
+
+    def hold(self) -> bool:
+        """Write, into the plan, the waits that hold what is filled after
+        a loop's unwritten last round where it is planned
+        (``_after_unwritten``): each from where the line is free, at the
+        start of the tile written there. The plan is first compiled
+        without them, as it is made: what it fills then plays earlier,
+        and a program that fails then is no costlier for them. Returns
+        whether there was one to write."""
+        if self.held or not self.unwritten:
+            return False
+        for noted in self.unwritten:
+            early, moved, tiles = noted[7:]
+            if moved:
+                items = tiles[0][2]
+                if items[0][0] == "wait":
+                    items[0] = ("wait", items[0][1] + early)
+                else:
+                    items.insert(0, ("wait", early))
+                self.held = True
+        self.waits = False
+        return self.held
+
+    def release(self) -> None:
+        """The program with the waits of ``hold`` did not compile: the
+        one compiled without them is the plan's, whose windows ``listed``
+        then shows where their content plays."""
+        self.slid = True
 
     def add(
         self,
@@ -1639,9 +1790,7 @@ _NO_POINT = "left alone: the program has no statement to write it before or afte
 def _shortened(gap: Gap, cycles: int) -> Gap:
     """*gap* without its first *cycles* cycles, which something written
     before it takes."""
-    import copy
-
-    rest = copy.copy(gap)
+    rest = _copy(gap)
     rest.start = gap.start + cycles
     rest.first = False
     rest.inner = [
@@ -1652,34 +1801,280 @@ def _shortened(gap: Gap, cycles: int) -> Gap:
     return rest
 
 
-def _last_round(listed: list[Gap], index: int, log: list[Site]) -> int | str:
-    """For the gap *listed[index]*, which runs across the end of a loop
-    iteration and is written at the end of the loop's body: the gap after
-    the loop's last iteration, where what is written runs once more, by
-    its place in *listed*; or why the gap cannot be written."""
-    gap = listed[index]
-    assert gap.lo is not None
-    length = gap.end - gap.start
-    for place in range(index + 1, len(listed)):
-        after = listed[place]
-        if after.lo is not None and after.lo.site == gap.lo.site and not after.wraps():
-            break
+def _last_round(
+    listed: list[Gap],
+    index: int,
+    log: list[Site],
+    taken: dict[int, Any],
+    planned: Plan | None,
+    gap: Gap,
+    fills: set[tuple[int, int]],
+    reasons: dict[tuple[int, int], str | None],
+    forward: bool,
+    passed: bool = False,
+) -> int | str:
+    """Write *gap* with its *fills*, which is what is left to write of
+    *listed[index]*, a gap that runs across the end of a loop iteration:
+    at the end of the loop's body, so what is written runs once more in
+    the gap after the loop's last iteration. Returns how many times the
+    window runs, or why the gap cannot be written.
+
+    The gap after the last iteration is given in *taken*, by its place in
+    *listed*, the cycles it loses, or what is left of it without them.
+    When the gap has no point to be written at, nothing is written after
+    the last iteration either. A gap there that is as long as the window
+    is one more round of it, left alone: its fills get that reason in
+    *reasons*. Of a longer one the first cycles, the iteration's, are
+    listed on their own, and *taken* holds what is left of the gap
+    with where the line is free before it and where its next sync meets
+    (``_after_unwritten``; under a schedule that places as soon as
+    possible, *forward*, what is written into the rest up to that sync
+    starts where the line is free unless a wait holds it).
+
+    In a loop inside a loop, the gap after the inner loop's last iteration
+    runs across the end of an outer iteration itself, to an op the outer
+    body writes before the inner loop: it is passed over, for the gap
+    after the last iteration of every loop, and what is written is planned
+    by ``_in_outer_loops``. Without *planned*, nothing is written and the
+    first gap after the last iteration is the one checked, passed over or
+    not; its place is returned."""
+    whole = listed[index]
+    site = whole.lo.site  # type: ignore[union-attr]
+    # Only a line's first gap starts after no op, and these come later.
+    for after in listed[index + 1 :]:
+        if after.lo.site == site:  # type: ignore[union-attr]
+            if not after.wraps() or planned is None:
+                break
+            passed = True
     else:
         return _NO_POINT
-    if after.varies or after.branched() or after.end - after.start < length:
+    length = whole.end - whole.start
+    if after.varies or after.branched() or (room := after.end - after.start) < length:
         return "left alone: there is less room for it after the loop's last round"
     # What plays on the qudit there must be what plays in every round.
-    rounds = {(event.site, a - gap.start, b - gap.start) for event, a, b, _ in gap.inner}
+    rounds = {(event.site, a - whole.start, b - whole.start) for event, a, b, _ in whole.inner}
     for event, a, b, _ in after.inner:
         if a < after.start + length:
             if (event.site, a - after.start, b - after.start) not in rounds:
                 return "left alone: the qudit is not idle as long after the loop's last round"
     # The rest of that gap is written too, so that the last round's part
     # has no slack: it must have a place.
-    rest = _shortened(after, length)
-    if rest.end > rest.start and _tiles(rest, set(), log) is None:
+    rest: Any = length
+    if room > length:
+        rest = _shortened(after, length)
+        if _tiles(rest, set(), log) is None:
+            return _NO_POINT
+    place = listed.index(after, index + 1)
+    if passed:
+        if planned is None:
+            taken[place] = length
+            return place
+        tiles = _tiles(gap, fills, log)
+        if tiles is not None:
+            return _in_outer_loops(listed, index, log, taken, planned, gap, tiles)
+    else:
+        tiles = _tiles(gap, fills, log)
+    if tiles is None:
+        if room == length:
+            # Nothing is written after the last round either, and that
+            # gap is as long as the window: one more round of it, left
+            # alone like the others.
+            reasons.update(dict.fromkeys(fills, _NO_POINT))
+            taken[place] = length
+            return gap.rounds + after.rounds
+        # The gap is longer: its first cycles, the round's, are listed on
+        # their own, and what is left of it after them is planned as it
+        # would be after a written round.
+        free = at = rest.start
+        edge = after.end
+        if forward:
+            # Where the line is free before the rest: the gap's start, or
+            # its last sync up to there; and its next sync, which holds
+            # what is written after it.
+            free = after.start
+            for _, a, _, what in after.inner:
+                if what == "sync":
+                    if free < a <= at:
+                        free = a
+                    elif at < a < edge:
+                        edge = a
+        taken[place] = (rest, free, edge)
         return _NO_POINT
-    return place
+    runs = gap.rounds + after.rounds
+    qudit = gap.qudit
+    for where, at, items, region in tiles:
+        planned.add(where, at, qudit, items, region, runs)  # type: ignore[union-attr]
+    taken[place] = rest
+    return runs
+
+
+def _after_unwritten(
+    planned: Plan,
+    rows: list[IdleWindow],
+    whole: Gap,
+    rest: Gap,
+    free: int,
+    sync: int,
+    rule: Any,
+    log: list[Site],
+    threshold: int,
+    forward: bool,
+    name: str,
+    nothing: frozenset[tuple[int, int]],
+) -> None:
+    """Plan *whole*, the gap after the last round of a loop whose window
+    between the rounds has no statement to be written at, so that nothing
+    is written in that round's cycles after the loop either
+    (``_last_round``). *rest* is what is left of the gap after them: it is
+    planned as ``plan`` plans a gap that lost cycles, its tiles go to
+    *planned* and its windows to *rows*. The other arguments are
+    ``plan``'s, and *name* its name for the fill.
+
+    Under a schedule that places as soon as possible the line is free
+    from *free* on, before *rest*, so what is written into *rest* up to
+    the line's next sync (*sync*) plays that much earlier than planned,
+    unless a wait from there holds it. The plan is made without the wait,
+    and notes it with the windows filled there (``Plan.hold``).
+
+    The unwritten cycles are windows of their own, left alone, which the
+    plan notes (``Plan.unwritten``) for ``listed`` to add when its
+    windows become a program's: a plan that is only tried pays nothing
+    for them.
+
+    Such a gap does not run across the end of a loop iteration and its
+    executions do not differ (``_last_round`` took it)."""
+    qudit = whole.qudit
+    parts = [part for part in rest.idle() if part[1] - part[0] >= threshold]
+    reasons = {part: kept(rest, part, rule, log, forward) for part in parts}
+    empty: set[tuple[int, int]] = set()
+    if nothing:
+        for part in parts:
+            if reasons[part] is None and (qudit, part[1] - part[0]) in nothing:
+                reasons[part] = (
+                    f"left alone: {rule.fill.__name__}() plays no pulse in a window "
+                    f"of {part[1] - part[0]} cycles"
+                )
+                empty.add(part)
+    # No window is held back here for a plan of chosen windows: such a plan
+    # fills between a loop's rounds only what the plan of every window
+    # filled, which had a point, so _last_round() hands it no such gap.
+    # (But for a stretch planned as a window of its own, whose plan is
+    # then not the one compiled: see specialize().)
+    fills = {part for part in parts if reasons[part] is None}
+    # Written with or without a fill: _last_round() found its place.
+    tiles = _tiles(rest, fills, log)
+    if tiles is None:
+        reasons.update(dict.fromkeys(fills, _NO_POINT))
+    else:
+        for where, site, items, region in tiles:
+            planned.add(where, site, qudit, items, region, rest.rounds)
+    # The unwritten cycles are listed when the plan's windows are the
+    # program's (``listed``): before the windows of the rest, the first
+    # of which they run on into unless it is filled or the fill was
+    # tried in it.
+    first = parts[0] if parts and parts[0][0] == rest.start else None
+    joins = first is not None and reasons[first] is not None and first not in empty
+    # The windows filled before the line's next sync, by their place
+    # among the rest's; the wait that holds them starts the first tile.
+    early = rest.start - free
+    moved: list[int]
+    if early and fills:
+        # (None when the rest has no place to be written at: no part
+        # of it is filled then.)
+        moved = [
+            place for place, part in enumerate(parts) if part[0] < sync and reasons[part] is None
+        ]
+        planned.waits = True
+    else:
+        moved = []
+    noted = (
+        len(rows),
+        whole,
+        rest.start,
+        first is not None,
+        joins,
+        threshold,
+        log,
+        early,
+        moved,
+        tiles,
+    )
+    if planned.unwritten is None:
+        planned.unwritten = []
+    planned.unwritten.append(noted)
+    for part in parts:
+        cause = reasons[part]
+        rows.append(
+            IdleWindow(
+                qudit,
+                part[0],
+                part[1],
+                rest.rounds,
+                _before(rest, part, log),
+                cause is None,
+                cause or f"filled by {name}",
+            )
+        )
+
+
+def _in_outer_loops(
+    listed: list[Gap],
+    index: int,
+    log: list[Site],
+    taken: dict[int, Any],
+    planned: Plan,
+    gap: Gap,
+    tiles: list[tuple[str, int, list[tuple[str, int]], tuple[int, ...]]],
+) -> int | str:
+    """Write *tiles*, those of *gap* (``_last_round``), at the end of the
+    body of a loop inside other loops. What is written runs after the
+    inner loop's last iteration in every iteration of the loop around it,
+    in a gap that runs across the end of an outer iteration; what is left
+    of that gap is written at the end of the outer body in its turn, so
+    all of it runs after the outer loop's last iteration, and so on
+    outwards. Each of those gaps is checked as ``_last_round`` checks one
+    and given in *taken* the cycles it loses. Returns how many times the
+    window runs, or why the gap cannot be written."""
+    places: dict[int, int] = {}
+    more = 0
+    while True:
+        place = _last_round(listed, index, log, places, None, gap, set(), {}, False, True)
+        if isinstance(place, str):
+            return place
+        more += listed[place].rounds
+        if not listed[place].wraps():
+            break
+        index = place
+    taken.update(places)
+    planned.passed = (listed, places, gap, planned.passed)
+    runs = gap.rounds + more
+    for where, at, items, region in tiles:
+        planned.add(where, at, gap.qudit, items, region, runs)
+    return runs
+
+
+def stretches(
+    passed: tuple[Any, ...] | None, kept: Iterable[tuple[int, int]]
+) -> list[list[tuple[int, int]]]:
+    """The gaps after an inner loop's last round that run across the end
+    of an outer iteration and that a plan of every window wrote as rounds
+    of a window between the inner rounds (*passed*, that plan's
+    ``Plan.passed``), for each such window of which no part is in *kept*:
+    a plan that leaves that window alone lists them as windows of their
+    own, which the plan of every window did not. Each is given by the
+    (qudit, end) of its idle parts, in the order the plan noted them."""
+    held = set(kept)
+    found: list[list[tuple[int, int]]] = []
+    while passed:
+        listed, places, gap, passed = passed
+        if any((gap.qudit, end) in held for _, end in gap.idle()):
+            continue
+        found[:0] = [
+            [(after.qudit, end) for _, end in after.idle()]
+            for after in map(listed.__getitem__, places)
+            if after.wraps()
+        ]
+    return found
 
 
 # Why a window is left unfilled under rcp or alap_rcp: those policies give
@@ -1720,17 +2115,41 @@ def plan(
     alone and says so."""
     planned = Plan(pads)
     name = "a wait" if pads else f"{rule.fill.__name__}()"
-    rows = []
+    rows: list[IdleWindow] = []
     for qudit in sorted(found):
         if chosen is not None and qudit not in chosen:
             continue
         listed = found[qudit]
         # By place in listed: the cycles a gap loses to the last round of
-        # a loop's gap written before it.
-        taken: dict[int, int] = {}
+        # a loop's gap written before it, or what is left of it.
+        taken: dict[int, Any] = {}
         for index, gap in enumerate(listed):
             if index in taken:
-                gap = _shortened(gap, taken[index])
+                # What is left of it: as _last_round() left it, or after
+                # the cycles it loses.
+                left = taken[index]
+                if left.__class__ is Gap:
+                    gap = left
+                elif left.__class__ is int:
+                    gap = _shortened(gap, left)
+                else:
+                    # After a loop's unwritten last round: those cycles
+                    # are listed on their own.
+                    _after_unwritten(
+                        planned,
+                        rows,
+                        gap,
+                        left[0],
+                        left[1],
+                        left[2],
+                        rule,
+                        log,
+                        threshold,
+                        forward,
+                        name,
+                        nothing,
+                    )
+                    continue
             parts = [part for part in gap.idle() if part[1] - part[0] >= threshold]
             reasons = {part: kept(gap, part, rule, log, forward) for part in parts}
             if nothing:
@@ -1753,13 +2172,27 @@ def plan(
                 fills = set()
             rounds = gap.rounds
             if fills and gap.wraps():
-                last = _last_round(listed, index, log)
+                last = _last_round(listed, index, log, taken, planned, gap, fills, reasons, forward)
                 if last.__class__ is str:
                     reasons.update(dict.fromkeys(fills, last))
                     fills = set()
                 else:
-                    taken[last] = gap.end - gap.start  # type: ignore[index]
-                    rounds += listed[last].rounds  # type: ignore[index]
+                    # Written, or left alone for want of a point: done.
+                    rounds = last  # type: ignore[assignment]
+                    for part in parts:
+                        reason = reasons[part]
+                        rows.append(
+                            IdleWindow(
+                                qudit,
+                                part[0],
+                                part[1],
+                                rounds,
+                                _before(gap, part, log),
+                                reason is None,
+                                reason or f"filled by {name}",
+                            )
+                        )
+                    continue
             if gap.varies and not fills and index not in taken and not held:
                 rows += _apart(gap, rule, log, threshold, forward)
                 continue
@@ -1865,16 +2298,111 @@ def prove(
             code="timing",
         )
     else:
-        if len(base) == len(own):
-            _back_to_back(final, name, forward)
-            _clear_of_the_qudit(lines, final, name)
-            if runs:
-                _runs_as_reported(final, runs, loops, name)
-            return
-    raise InternalError(
-        f"idle replacement: {name}() traced differently the second time, so its filled "
-        "program is not the program with its windows filled"
+        if len(base) != len(own):
+            _in_other_loops(base, own, log, name)
+        _back_to_back(final, name, forward)
+        _clear_of_the_qudit(lines, final, name)
+        if runs:
+            _runs_as_reported(final, runs, loops, name)
+        return
+    _in_other_loops(base, own, log, name)
+    _back_to_back(final, name, forward)
+    _clear_of_the_qudit(lines, final, name)
+    if runs:
+        _runs_as_reported(final, runs, loops, name)
+
+
+# The most executions of a program's ops that are listed one by one.
+_LISTED = 1 << 16
+
+
+def _executions(
+    items: list[Any],
+) -> tuple[dict[tuple[Any, ...], int], dict[tuple[Any, ...], int] | None]:
+    """How many times each numbered op of *items* runs, by (site, kind),
+    and how many times at each place, by (site, kind, line, tone, start,
+    end): an op listed in a loop's second copy runs in every iteration
+    after the first. The places are None when there are more than
+    ``_LISTED`` to list; a sync has no place of its own."""
+    runs: dict[tuple[Any, ...], int] = {}
+    timed = []
+    total = 0
+    for item in items:
+        if item.__class__ is tuple:
+            continue
+        count = 1
+        for _, copy, trips in item.path:
+            if copy:
+                count *= trips - 1
+        key = (item.site, item.kind)
+        runs[key] = runs.get(key, 0) + count
+        if item.kind != "sync":
+            timed.append(item)
+            total += count
+    if total > _LISTED:
+        return runs, None
+    places: dict[tuple[Any, ...], int] = {}
+    for item in timed:
+        starts = [item.start]
+        for (_, copy, trips), shift in zip(item.path, item.shifts, strict=True):
+            if copy and trips > 2:
+                starts = [start + k * shift for start in starts for k in range(trips - 1)]
+        length = item.end - item.start
+        for start in starts:
+            place = (item.site, item.kind, item.line, item.tone, start, start + length)
+            places[place] = places.get(place, 0) + 1
+    return runs, places
+
+
+def _in_other_loops(base: list[Any], own: list[Any], log: list[Site], name: str) -> None:
+    """*own*, the kernel's ops in the filled program, are not those of
+    *base* item for item, at a sync or in their number. The schedule lists
+    a loop round that differs from the others apart from them, so the two
+    programs can hold the same executions in loops of another shape:
+    return if every op of the kernel runs at the same places in both. A
+    ``CompilationError`` names an op that does not; executions too many to
+    list are not compared, which an ``_UncomparedError`` says;
+    ops that do not run the same number of times are not one kernel's, an
+    ``InternalError``."""
+    ran, places = _executions(base)
+    runs, filled = _executions(own)
+    if ran != runs:
+        raise InternalError(
+            f"idle replacement: {name}() traced differently the second time, so its filled "
+            "program is not the program with its windows filled"
+        )
+    if places is None or filled is None:
+        limit = f"run more than {_LISTED} times, the most that are compared one by one"
+        raise _UncomparedError(
+            f"idle replacement: with the idle windows of {name}() filled, the schedule lists "
+            "the rounds of its loops in loops of another shape, and whether an operation "
+            f"moved was not checked: its operations {limit}",
+            "left alone: with it filled the schedule lists the rounds of the kernel's loops "
+            "in loops of another shape, and whether an operation moved was not checked: the "
+            f"kernel's operations {limit}",
+        )
+    gone = sorted(
+        (place for place, count in places.items() if filled.get(place, 0) != count),
+        key=lambda place: (place[4], place[0] is None, place[0] or 0, *place[1:4], place[5]),
     )
+    if not gone:
+        return
+    site = _site_of(gone[0][0], log)
+    at = [
+        place[4]
+        for place, count in filled.items()
+        if place[:2] == gone[0][:2] and places.get(place, 0) != count
+    ]
+    moved = f"starts at cycle {min(at)} instead of {gone[0][4]}" if at else "moved"
+    what = "an operation" if site is None else site.describe()
+    raise CompilationError(
+        f"idle replacement: with the idle windows of {name}() filled, {what} {moved}",
+        code="timing",
+    )
+
+
+def _site_of(number: int | None, log: list[Site]) -> Site | None:
+    return None if number is None or not 0 <= number < len(log) else log[number]
 
 
 def _runs_as_reported(final: list[Any], runs: dict[int, int], loops: set[int], name: str) -> None:

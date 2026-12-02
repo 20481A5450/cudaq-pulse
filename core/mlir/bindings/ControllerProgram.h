@@ -1882,8 +1882,9 @@ struct ControllerWaveforms {
     mlir::Operation *shape = op->getOperand(1).getDefiningOp();
     if (shape && shape->getNumRegions() != 0)
       shape = nullptr;
+    ShapeKey shapeKey{shape, shape ? SameShape::hash(shape) : 0};
     if (shape) {
-      auto same = byShape.find(shape);
+      auto same = byShape.find(shapeKey);
       if (same != byShape.end()) {
         of[op] = same->second;
         return;
@@ -1912,30 +1913,50 @@ struct ControllerWaveforms {
       distinct.push_back(std::move(nodes));
     of[op] = it->second;
     if (shape)
-      byShape.try_emplace(shape, it->second);
+      byShape.try_emplace(shapeKey, it->second);
   }
 
 private:
+  /// An op without regions and its hash, worked out once. Two keys that
+  /// meet in a bucket of the table with different hashes are told apart by
+  /// the hashes, without comparing the ops: the hash is of addresses, so
+  /// which keys meet changes from one run to another, and the comparisons
+  /// made must not.
+  struct ShapeKey {
+    mlir::Operation *op;
+    unsigned hash;
+  };
+
   /// Ops without regions alike as CSE compares them: name, attributes,
   /// properties, result types and the very same operands.
-  struct SameShape : llvm::DenseMapInfo<mlir::Operation *> {
-    static unsigned getHashValue(const mlir::Operation *op) {
-      auto *mutableOp = const_cast<mlir::Operation *>(op);
-      llvm::hash_code hash = llvm::hash_combine(
-          mutableOp->getName().getAsOpaquePointer(),
-          mutableOp->getRawDictionaryAttrs().getAsOpaquePointer());
-      for (mlir::Value operand : mutableOp->getOperands())
+  struct SameShape {
+    using Pointers = llvm::DenseMapInfo<mlir::Operation *>;
+    static ShapeKey getEmptyKey() { return {Pointers::getEmptyKey(), 0}; }
+    static ShapeKey getTombstoneKey() {
+      return {Pointers::getTombstoneKey(), 0};
+    }
+    static unsigned hash(mlir::Operation *op) {
+      llvm::hash_code hash =
+          llvm::hash_combine(op->getName().getAsOpaquePointer(),
+                             op->getRawDictionaryAttrs().getAsOpaquePointer());
+      for (mlir::Value operand : op->getOperands())
         hash = llvm::hash_combine(hash, operand.getAsOpaquePointer());
       return static_cast<unsigned>(hash);
     }
-    static bool isEqual(const mlir::Operation *a, const mlir::Operation *b) {
-      if (a == b)
-        return true;
-      if (a == getEmptyKey() || a == getTombstoneKey() || b == getEmptyKey() ||
-          b == getTombstoneKey())
+    static unsigned getHashValue(const ShapeKey &key) { return key.hash; }
+    /// Two comparisons in every probe of the table; the ops are compared
+    /// (`alike`, out of line) only for two keys of one hash.
+    LLVM_ATTRIBUTE_ALWAYS_INLINE static bool isEqual(const ShapeKey &a,
+                                                     const ShapeKey &b) {
+      return a.op == b.op || (a.hash == b.hash && alike(a.op, b.op));
+    }
+    /// Two different keys of one hash, either of which may be the empty or
+    /// the tombstone key.
+    LLVM_ATTRIBUTE_NOINLINE static bool alike(mlir::Operation *x,
+                                              mlir::Operation *y) {
+      if (x == Pointers::getEmptyKey() || x == Pointers::getTombstoneKey() ||
+          y == Pointers::getEmptyKey() || y == Pointers::getTombstoneKey())
         return false;
-      auto *x = const_cast<mlir::Operation *>(a);
-      auto *y = const_cast<mlir::Operation *>(b);
       return x->getName() == y->getName() &&
              x->getRawDictionaryAttrs() == y->getRawDictionaryAttrs() &&
              x->getOperands() == y->getOperands() &&
@@ -1946,7 +1967,7 @@ private:
   };
 
   std::unordered_map<std::string, int64_t> index;
-  llvm::DenseMap<mlir::Operation *, int64_t, SameShape> byShape;
+  llvm::DenseMap<ShapeKey, int64_t, SameShape> byShape;
 };
 
 // ── Controller clocks ─────────────────────────────────────────────────────
@@ -2129,6 +2150,52 @@ rootShape(const std::vector<ControllerWalk::WaveformNode> &nodes) {
   return "";
 }
 
+/// The readouts of `timed` among `records` that start while an earlier one
+/// holds their detector, appended to `found` (DetectorLeases.h, which is
+/// given what it reads of them).
+[[gnu::noinline]] inline void
+heldDetectors(const std::vector<ControllerRecord> &records,
+              const std::vector<size_t> &timed,
+              const ControllerLimitSpec &limits,
+              std::vector<std::string> &found) {
+  std::vector<cudaq_pulse::DetectorReadout> readouts;
+  std::vector<std::pair<int64_t, int64_t>> arms;
+  readouts.reserve(timed.size());
+  bool anySampled = false;
+  for (size_t i : timed) {
+    const ControllerRecord &r = records[i];
+    auto detector = limits.detectors.find(r.qudit);
+    if (!isKind(r.kind, "readout") || detector == limits.detectors.end())
+      continue;
+    anySampled |= !r.samples.empty();
+    cudaq_pulse::DetectorReadout &seen = readouts.emplace_back();
+    seen.index = i;
+    seen.qudit = r.qudit;
+    seen.detector = detector->second;
+    seen.start = *r.start;
+    seen.stop = *r.stop();
+    seen.weight = r.weight;
+    seen.depth = static_cast<uint32_t>(r.iteration.size());
+    seen.arms = static_cast<uint32_t>(arms.size());
+    for (const auto &c : r.conditions)
+      arms.emplace_back(std::get<0>(c), std::get<1>(c));
+    seen.armsEnd = static_cast<uint32_t>(arms.size());
+    seen.samples = &r.samples;
+  }
+  auto record = [&](size_t i) {
+    const ControllerRecord &r = records[i];
+    cudaq_pulse::DetectorRecord seen;
+    seen.op = r.op;
+    seen.timed = r.start.has_value();
+    seen.start = r.start.value_or(0);
+    seen.weight = r.weight;
+    seen.samples = &r.samples;
+    return seen;
+  };
+  cudaq_pulse::heldDetectors(readouts, arms, anySampled, records.size(), record,
+                             limits.detectorRecovery, found);
+}
+
 /// The limits `records` exceed. With `unresolved`, a tone or waveform whose
 /// value is not known counts only where the limit is exceeded whatever its
 /// value; `*unresolved` is set when only some values would exceed one.
@@ -2172,8 +2239,9 @@ checkControllerLimits(const std::vector<ControllerRecord> &records,
             return true;
     return false;
   };
-  // Each record with the latest earlier one it can follow on one path.
-  auto pairs = [&](std::vector<size_t> items) {
+  // Each record with the latest earlier one it can follow on one path. A
+  // function of its own, with what it calls per candidate pair in it.
+  auto pairs = [&](std::vector<size_t> items) __attribute__((noinline)) {
     std::stable_sort(items.begin(), items.end(), [&](size_t x, size_t y) {
       return *records[x].start < *records[y].start;
     });
@@ -2293,28 +2361,8 @@ checkControllerLimits(const std::vector<ControllerRecord> &records,
         *unresolved = true;
     }
   }
-  if (!limits.detectors.empty()) {
-    std::map<int64_t, std::vector<size_t>> byDetector;
-    for (size_t i : timed) {
-      const ControllerRecord &r = records[i];
-      auto detector = limits.detectors.find(r.qudit);
-      if (isKind(r.kind, "readout") && detector != limits.detectors.end())
-        byDetector[detector->second].push_back(i);
-    }
-    for (auto &[detector, items] : byDetector)
-      for (auto [p, q] : pairs(items)) {
-        const ControllerRecord &previous = records[p], &event = records[q];
-        int64_t free = *previous.stop() + limits.detectorRecovery;
-        if (*event.start < free)
-          found.push_back(
-              "detector " + std::to_string(detector) +
-              ": the readout of qudit " + std::to_string(event.qudit) + " at " +
-              std::to_string(*event.start) +
-              " starts before the detector is free at " + std::to_string(free) +
-              " (the readout of qudit " + std::to_string(previous.qudit) +
-              " at " + std::to_string(*previous.start) + ")" + times(event));
-      }
-  }
+  if (!limits.detectors.empty())
+    heldDetectors(records, timed, limits, found);
   if (limits.feedbackLatency)
     for (size_t i : timed) {
       const ControllerRecord &event = records[i];

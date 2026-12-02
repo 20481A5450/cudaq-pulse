@@ -408,3 +408,81 @@ def test_a_loop_that_hands_each_answer_to_the_next_call_compiles():
     for policy in POLICIES:
         text = _mlir(adaptive, Q[0], 10.0, schedule=policy)
         assert text.count("classical.variable") == 60
+
+
+@pulse.classical(max_latency_ns=200)
+def gap_after(bits: pulse.Bits) -> float:
+    return 40.0 if bits[0] else 80.0
+
+
+@pulse.kernel
+def answer_wait_after_a_bound_wait(a, b, tau: float):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    wait(da, tau * pulse.ns)
+    sync(da, db, rb)
+    m = readout(rb, square(400 * pulse.ns, 0.05))
+    t = gap_after.submit([m]).result()
+    wait(db, t * pulse.ns, bounds=(20 * pulse.ns, 100 * pulse.ns))
+    sync(da, db)
+    drive(da, square(20 * pulse.ns, 0.2))
+
+
+@pytest.mark.parametrize("tau", [100.0, 2500.0])
+def test_the_segments_of_a_call_are_those_of_its_own_schedule(tau):
+    # A call that binds a wait length has its own schedule: the segment its
+    # variable wait opens starts where that schedule has the wait, not where
+    # the schedule at the lowest lengths does.
+    lowered = pulse.compile(answer_wait_after_a_bound_wait).lower(Q[0], Q[1], tau)
+    (opener,) = [e for e in lowered.schedule if e.kind == "wait" and e.line == 1]
+    assert opener.start >= round(2 * tau)
+    segment = lowered.segments()[1]
+    assert (segment.opened_by, segment.line) == ("wait", 1)
+    assert segment.start_cycles == opener.start + opener.duration_cycles
+    exported = lowered.export_to_controller()["segments"]
+    assert exported[1]["start_cycles"] == segment.start_cycles
+
+
+@pulse.kernel
+def answer_wait_on_any_qudits(a: pulse.Qudit, b: pulse.Qudit):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    drive(da, square(100 * pulse.ns, 0.2))
+    sync(da, db, rb)
+    m = readout(rb, square(400 * pulse.ns, 0.05))
+    t = gap_after.submit([m]).result()
+    wait(db, t * pulse.ns, bounds=(20 * pulse.ns, 100 * pulse.ns))
+    sync(da, db)
+    drive(da, square(20 * pulse.ns, 0.2))
+
+
+def test_the_segments_of_a_kernel_of_any_qudits_are_the_same_on_each_pair():
+    # A segment holds a line's number and cycles, not its qudit: the calls
+    # of one compiled kernel on different qudits have the same segments.
+    compiled = pulse.compile(answer_wait_on_any_qudits)
+    seen = []
+    for a, b in ((3, 5), (7, 2)):
+        lowered = compiled.lower(Q[a], Q[b])
+        assert lowered.carriers
+        (opener,) = [e for e in lowered.schedule if e.kind == "wait"]
+        assert (opener.qudit, opener.line) == (b, 1)
+        segment = lowered.segments()[1]
+        assert (segment.opened_by, segment.line) == ("wait", 1)
+        assert segment.start_cycles == opener.start + opener.duration_cycles
+        assert lowered.export_to_controller()["segments"][1]["start_cycles"] == segment.start_cycles
+        seen.append(lowered.segments())
+    assert seen[0] == seen[1]
+
+
+def test_a_program_that_binds_no_values_is_read_as_compiled():
+    # What segments() relies on for such a program. One of given qudits is
+    # scheduled when compiled; the module a call of a float kernel shares
+    # has no schedule but its own, at the lowest lengths.
+    placed = pulse.compile(answer_wait_on_any_qudits).lower(Q[3], Q[5])
+    assert placed.arguments == () and placed.scheduled
+    call = pulse.compile(answer_wait_after_a_bound_wait).lower(Q[0], Q[1], 2500.0)
+    generic = call.generic
+    assert generic.arguments == () and generic._concrete() is generic._module
+    assert generic.segments()[1].start_cycles < call.segments()[1].start_cycles

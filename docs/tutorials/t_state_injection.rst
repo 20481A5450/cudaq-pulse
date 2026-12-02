@@ -541,5 +541,5 @@ For the details:
 - :ref:`virtual-z` gives the phase gates' sign convention;
 - :doc:`../user_guide/classical_calls` covers classical functions, links
   and their timing reports;
-- :doc:`../user_guide/gpu_execution` covers how simulations follow
+- :doc:`../simulation/index` covers how simulations follow
   measurement branches and post-select on them.

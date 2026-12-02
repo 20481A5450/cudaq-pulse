@@ -1,0 +1,31 @@
+..
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+Describe a QPU
+==============
+
+For people with a device of their own. Read first:
+:doc:`../own_quantum_system`.
+
+.. grid:: 1
+   :gutter: 3
+
+   .. grid-item-card:: Describe Your Own Quantum System
+      :link: ../own_quantum_system
+      :link-type: doc
+      :link-alt: Describe Your Own Quantum System
+      :columns: 12 12 8 8
+
+      Describe qudits, a coupling and calibrated pulses from measured numbers, and save them to a file
+
+      .. card-footer::
+
+         :bdg-primary:`Read first` Core · A CPU
+
+All the groups are on :doc:`../index`.
+
+.. toctree::
+   :hidden:
+
+   ../own_quantum_system

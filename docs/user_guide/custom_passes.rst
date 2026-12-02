@@ -2,7 +2,9 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Writing Custom Passes
+.. _writing-custom-passes:
+
+Write Your Own Passes
 =====================
 
 Compiling a kernel runs the built-in pipeline (the passes of ``passes=`` and

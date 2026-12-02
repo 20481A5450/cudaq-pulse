@@ -75,6 +75,19 @@ def test_measurement_runs_and_provenance(cal):
         Calibration.load("missing")
 
 
+def test_calibration_data_that_is_not_a_mapping_or_has_no_runs_is_refused():
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        Calibration(3, name="x")  # type: ignore[arg-type]
+    assert str(info.value) == "calibration 'x': the data must be a mapping, got int"
+    for data, run in (({}, None), ({"measurement_runs": {}}, "a")):
+        with pytest.raises(pulse.InvalidValueError) as info:
+            Calibration(data, name="x", measurement_run=run)
+        assert str(info.value) == "calibration 'x' has no measurement runs"
+    with pytest.raises(pulse.InvalidValueError) as info:
+        Calibration({"measurement_runs": {"b": "", "a": ""}}, name="x", measurement_run="c")
+    assert str(info.value) == "calibration 'x' has no measurement run 'c'; it has a, b"
+
+
 def test_a_loaded_calibration_keeps_the_values_it_parsed():
     # Calibration.load keeps the dict it parsed without copying it, and the
     # shipped one is shared by every quantum system: no use of it may change it.

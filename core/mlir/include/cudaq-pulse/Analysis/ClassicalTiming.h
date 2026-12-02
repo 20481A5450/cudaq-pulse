@@ -40,8 +40,10 @@
 #pragma once
 
 #include "cudaq-pulse/Analysis/Controllers.h"
+#include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Dialect/Classical/Schema.h"
 
+#include "llvm/ADT/SmallBitVector.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -52,6 +54,7 @@
 #include <map>
 #include <optional>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace classical {
@@ -208,6 +211,10 @@ struct Takers {
   bool known = true;
   /// Being followed: its uses are not all done.
   bool open = false;
+  /// For a value in a counted loop (see `TakersByValue`): the places the
+  /// loop's body yields it at, or of the loop's results it reaches; the
+  /// `controllers` are then those it reaches inside the loop.
+  llvm::SmallBitVector exits;
 
   void add(int64_t controller) {
     if (!llvm::is_contained(controllers, controller))
@@ -217,10 +224,163 @@ struct Takers {
 
 /// The takers of the values followed so far in a function that does not
 /// change meanwhile.
-using TakersByValue = llvm::DenseMap<mlir::Value, Takers>;
+///
+/// A value a loop carries can go round it once less than the loop runs. A
+/// value needs at most as many rounds as the loop carries values to reach
+/// all it ever reaches, so only a loop that runs no more times than that
+/// is `counted`; in any other a value goes round without a count.
+///
+/// A value in a counted loop is kept with what it reaches in one round of
+/// that loop: the controllers, and the places it is yielded at (`exits`).
+/// What it reaches in the rounds the loop has left follows from that of
+/// the loop's arguments at those places, round by round until no new place
+/// comes up; and what it reaches after the loop from the loop's results at
+/// the places reached. So the body of a loop is walked once whatever its
+/// trip count and that of the loops around it.
+struct TakersByValue {
+  /// Whether a line that waited for a value is followed to its next pulse:
+  /// the lines a branch on the value hands on, through every sync after
+  /// it. Without it the takers are the pulses the value decides alone, and
+  /// the lines a sync in an arm of a branch on it holds.
+  bool waits = true;
+  llvm::DenseMap<mlir::Value, Takers> of;
+  /// For a value in a counted loop: what it reaches in all the rounds left
+  /// to it, its own being the first.
+  llvm::DenseMap<mlir::Value, Takers> whole;
+  /// What the argument of a counted loop at a place reaches in all the
+  /// rounds of the loop from its first on (by twice the place), or from
+  /// its second on (one more).
+  llvm::DenseMap<std::pair<mlir::Operation *, unsigned>, Takers> entered;
+  /// Per loop looked at: its trip count if it is counted, else -1.
+  llvm::DenseMap<mlir::Operation *, int64_t> loops;
+  /// Per block looked at: the counted loop next around it, if any, and
+  /// whether a counted loop around it never runs.
+  struct Level {
+    mlir::Operation *loop = nullptr;
+    bool dead = false;
+  };
+  llvm::DenseMap<mlir::Block *, Level> levels;
 
-/// Adds to `found` the controllers of the pulses that use `value`, or of
-/// the branches on it, each once; false if one of them is unknown, or
+  int64_t counted(mlir::scf::ForOp loop) {
+    auto [known, isNew] = loops.try_emplace(loop.getOperation(), -1);
+    if (isNew)
+      if (auto trips = pulse::constantTripCount(loop);
+          trips && *trips <= static_cast<int64_t>(loop->getNumResults()))
+        known->second = *trips;
+    return known->second;
+  }
+
+  Level levelOf(mlir::Block *block) {
+    if (auto known = levels.find(block); known != levels.end())
+      return known->second;
+    Level level;
+    for (mlir::Operation *op = block->getParentOp(); op; op = op->getParentOp())
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
+        if (int64_t trips = counted(loop); trips >= 0) {
+          if (!level.loop)
+            level.loop = op;
+          level.dead |= trips == 0;
+        }
+    return levels[block] = level;
+  }
+
+  /// The counted loop next around the place `value` is defined at.
+  mlir::Operation *levelOf(mlir::Value value) {
+    return levelOf(value.getParentBlock()).loop;
+  }
+};
+
+inline bool takersInRound(mlir::Value value,
+                          const pulse::Controllers &controllers,
+                          pulse::AllocationTracer &trace, TakersByValue &kept);
+
+/// Sets `reached` to what the arguments of the counted loop `loop` at the
+/// places `from` reach in `rounds` rounds of it, theirs being the first:
+/// the controllers, and as `exits` the places of the results of the loop.
+/// False if a use cannot be followed.
+inline bool takersInRounds(mlir::scf::ForOp loop,
+                           const llvm::SmallBitVector &from, int64_t rounds,
+                           const pulse::Controllers &controllers,
+                           pulse::AllocationTracer &trace, TakersByValue &kept,
+                           Takers &reached) {
+  // A place is taken in the earliest round it comes up in, where the most
+  // rounds are left to it.
+  llvm::SmallBitVector seen = from;
+  llvm::SmallVector<unsigned, 8> now(from.set_bits_begin(),
+                                     from.set_bits_end()),
+      next;
+  for (int64_t round = 0; round < rounds && !now.empty(); ++round) {
+    next.clear();
+    for (unsigned place : now) {
+      mlir::Value argument = loop.getRegionIterArg(place);
+      if (!takersInRound(argument, controllers, trace, kept))
+        return false;
+      const Takers &taken = kept.of.find(argument)->second;
+      for (int64_t controller : taken.controllers)
+        reached.add(controller);
+      reached.exits |= taken.exits;
+      for (unsigned exit : taken.exits.set_bits())
+        if (seen.size() <= exit || !seen.test(exit)) {
+          if (seen.size() <= exit)
+            seen.resize(loop->getNumResults());
+          seen.set(exit);
+          next.push_back(exit);
+        }
+    }
+    std::swap(now, next);
+  }
+  return true;
+}
+
+/// As takersInRounds from the one place `place`, kept: for all the rounds
+/// of the loop (`fromFirst`), or all but its first.
+inline bool takersEntered(mlir::scf::ForOp loop, unsigned place, bool fromFirst,
+                          const pulse::Controllers &controllers,
+                          pulse::AllocationTracer &trace, TakersByValue &kept,
+                          Takers &reached) {
+  std::pair<mlir::Operation *, unsigned> key{loop.getOperation(),
+                                             2 * place + !fromFirst};
+  if (auto known = kept.entered.find(key); known != kept.entered.end()) {
+    reached = known->second;
+    return reached.known;
+  }
+  llvm::SmallBitVector from(loop->getNumResults());
+  from.set(place);
+  reached = {};
+  reached.known = takersInRounds(loop, from, kept.counted(loop) - !fromFirst,
+                                 controllers, trace, kept, reached);
+  kept.entered[key] = reached;
+  return reached.known;
+}
+
+/// Sets `reached` to what `value`, which is in a counted loop, reaches in
+/// the rounds of that loop left to it, its own being the first.
+inline bool takersInLoop(mlir::Value value,
+                         const pulse::Controllers &controllers,
+                         pulse::AllocationTracer &trace, TakersByValue &kept,
+                         Takers &reached) {
+  if (auto known = kept.whole.find(value); known != kept.whole.end()) {
+    reached = known->second;
+    return reached.known;
+  }
+  auto loop = mlir::cast<mlir::scf::ForOp>(kept.levelOf(value));
+  reached = {};
+  reached.known = takersInRound(value, controllers, trace, kept);
+  if (reached.known) {
+    const Takers &taken = kept.of.find(value)->second;
+    reached.controllers = taken.controllers;
+    llvm::SmallBitVector yielded = taken.exits;
+    reached.exits = yielded;
+    if (yielded.any())
+      reached.known = takersInRounds(loop, yielded, kept.counted(loop) - 1,
+                                     controllers, trace, kept, reached);
+  }
+  kept.whole[value] = reached;
+  return reached.known;
+}
+
+/// Follows `value` to the controllers of the pulses that use it, or of the
+/// branches on it, in `kept.of`; false if one of them is unknown, or
 /// `value` leaves what can be followed.
 ///
 /// A value is followed through the results of the ops that use it: a
@@ -229,61 +389,165 @@ using TakersByValue = llvm::DenseMap<mlir::Value, Takers>;
 /// program, so the walk keeps its own stack: per value its uses, and for
 /// the use at hand the results still to follow, in the order a recursion
 /// would visit them. And the calls of a program share most of it, so each
-/// value's takers are kept in `takers` and followed once for all calls.
-inline bool takers(mlir::Value value, const pulse::Controllers &controllers,
-                   pulse::AllocationTracer &trace,
-                   llvm::SmallVectorImpl<int64_t> &found,
-                   TakersByValue &takers) {
+/// value's takers are kept and followed once for all calls.
+///
+/// A value a loop carries goes on as the loop written out would take it:
+/// one given to an `scf.for` is its body's argument, and one its body
+/// yields is the loop's result and, while an iteration follows, the
+/// argument of the next one. For a counted loop (see `TakersByValue`) the
+/// walk of a value in it ends at the yield, in its round; a value outside
+/// takes what goes into the loop with all its rounds, and goes on from the
+/// results reached. In any other loop the next iteration may lead back to
+/// a value still being followed: the two then reach each other, so they
+/// have the same takers. A value that reaches one still being followed
+/// (its `root`, the lowest on the stack) is done when its root is, with
+/// its root's takers.
+inline bool takersInRound(mlir::Value value,
+                          const pulse::Controllers &controllers,
+                          pulse::AllocationTracer &trace, TakersByValue &kept) {
+  llvm::DenseMap<mlir::Value, Takers> &takers = kept.of;
+  if (auto old = takers.find(value); old != takers.end())
+    return !old->second.open && old->second.known;
   struct Frame {
     mlir::Value value;
     mlir::Value::use_iterator use, end;
     llvm::SmallVector<mlir::Value, 2> results;
     unsigned next = 0;
     Takers taken;
+    /// The lowest frame this one reaches: itself, unless a loop leads back.
+    size_t root = 0;
+    /// Whether a value is, or was, waiting for this frame as its root.
+    bool awaited = false;
+    /// Where the values done above this frame start in `waiting`.
+    size_t waitingFrom = 0;
   };
   llvm::SmallVector<Frame, 8> frames;
-  // What `next` reaches goes to the value above it: at once if it was
-  // followed before, else when its own uses are done.
-  auto follow = [&](mlir::Value next, Takers &into) {
+  // The values whose uses are done and that reach a frame still open, with
+  // that frame: in the order they were done.
+  llvm::SmallVector<std::pair<mlir::Value, size_t>, 0> waiting;
+  llvm::DenseMap<mlir::Value, size_t> rootOf;
+  // Whether a value was followed from a loop's yield to its next
+  // iteration with no count of the rounds: only then can the walk come
+  // back to a value it is following.
+  bool around = false;
+  // The counted loop every value followed here is in, if any: a value in
+  // one inside it is taken with all its rounds.
+  mlir::Operation *level = kept.levelOf(value);
+  auto reach = [](const Takers &reached, Takers &into) {
+    for (int64_t controller : reached.controllers)
+      into.add(controller);
+    into.exits |= reached.exits;
+  };
+  // What `next` reaches goes to the value above it (`from`, if any): at
+  // once if it was followed before, else when its own uses are done.
+  auto follow = [&](mlir::Value next, Frame *from) {
     auto old = takers.find(next);
     if (old == takers.end()) {
       takers[next].open = true;
-      frames.push_back({next, next.use_begin(), next.use_end(), {}, 0, {}});
+      frames.push_back({next,
+                        next.use_begin(),
+                        next.use_end(),
+                        {},
+                        0,
+                        {},
+                        frames.size(),
+                        false,
+                        waiting.size()});
       return true;
     }
-    // A value that uses itself, which a block nothing reaches may hold:
-    // not followed.
-    if (old->second.open)
-      return false;
-    for (int64_t controller : old->second.controllers)
-      into.add(controller);
+    if (old->second.open) {
+      // A value that uses itself, which a block nothing reaches may hold:
+      // not followed. Else a loop's body led back to it.
+      if (!from || !around)
+        return false;
+      size_t at = frames.size();
+      while (frames[--at].value != next)
+        ;
+      frames[at].awaited = true;
+      from->root = std::min(from->root, at);
+      return true;
+    }
+    reach(old->second, from->taken);
+    if (!rootOf.empty())
+      if (auto root = rootOf.find(next); root != rootOf.end()) {
+        frames[root->second].awaited = true;
+        from->root = std::min(from->root, root->second);
+      }
     return old->second.known;
   };
-  // Every value on the stack reaches the use that cannot be followed.
+  // Every value on the stack, and every one waiting for one of them,
+  // reaches the use that cannot be followed.
   auto unknown = [&] {
     for (Frame &frame : frames)
-      takers[frame.value] = {{}, false, false};
+      takers[frame.value] = {{}, false, false, {}};
+    for (auto &[waited, root] : waiting)
+      takers[waited] = {{}, false, false, {}};
     return false;
   };
-  Takers all;
-  if (!follow(value, all))
+  if (!follow(value, nullptr))
     return false;
   while (!frames.empty()) {
     Frame &frame = frames.back();
+    // What goes into the counted loop `loop`, `reached` there with all its
+    // rounds, goes on from the results of the loop it reaches.
+    auto leaves = [&](mlir::Operation *loop, const Takers &reached) {
+      for (int64_t controller : reached.controllers)
+        frame.taken.add(controller);
+      for (unsigned place : reached.exits.set_bits())
+        frame.results.push_back(loop->getResult(place));
+    };
     if (frame.next < frame.results.size()) {
       // Not `frame` after this: following a value may move the frames.
       mlir::Value result = frame.results[frame.next++];
-      if (!follow(result, frame.taken))
+      TakersByValue::Level in = kept.levelOf(result.getParentBlock());
+      if (in.dead)
+        continue;
+      if (in.loop != level) {
+        Takers reached;
+        if (!takersInLoop(result, controllers, trace, kept, reached))
+          return unknown();
+        leaves(in.loop, reached);
+        continue;
+      }
+      if (!follow(result, &frame))
         return unknown();
       continue;
     }
     if (frame.use == frame.end) {
       Takers taken = std::move(frame.taken);
       mlir::Value done = frame.value;
+      size_t at = frames.size() - 1, root = frame.root,
+             from = frame.waitingFrom;
+      bool awaited = frame.awaited;
       frames.pop_back();
-      Takers &above = frames.empty() ? all : frames.back().taken;
-      for (int64_t controller : taken.controllers)
-        above.add(controller);
+      if (!frames.empty())
+        reach(taken, frames.back().taken);
+      if (root < at) {
+        // Done with its root: so are the values that waited for it.
+        frames.back().root = std::min(frames.back().root, root);
+        frames[root].awaited = true;
+        if (awaited)
+          for (size_t k = from; k < waiting.size(); ++k)
+            if (waiting[k].second == at)
+              rootOf[waiting[k].first] = waiting[k].second = root;
+        waiting.emplace_back(done, root);
+        rootOf[done] = root;
+        takers[done] = std::move(taken);
+        continue;
+      }
+      if (awaited) {
+        // All above it that waited for it have what it has.
+        size_t left = from;
+        for (size_t k = from; k < waiting.size(); ++k) {
+          if (waiting[k].second != at) {
+            waiting[left++] = waiting[k];
+            continue;
+          }
+          takers[waiting[k].first] = taken;
+          rootOf.erase(waiting[k].first);
+        }
+        waiting.truncate(left);
+      }
       takers[done] = std::move(taken);
       continue;
     }
@@ -291,74 +555,236 @@ inline bool takers(mlir::Value value, const pulse::Controllers &controllers,
     frame.results.clear();
     frame.next = 0;
     mlir::Operation *user = use.getOwner();
+    // A use in a loop that never runs is none.
+    if (kept.levelOf(user->getBlock()).dead)
+      continue;
     auto pulse = [&](mlir::Operation *op) {
       int64_t taker = controllers.of(op->getOperand(0), trace);
       frame.taken.add(taker);
       return taker >= 0;
     };
+    auto goesOn = [&](mlir::Value result) { frame.results.push_back(result); };
     if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(user)) {
       if (!pulse(user))
         return unknown();
     } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(user)) {
       bool known = true;
       branch->walk([&](mlir::Operation *inner) {
-        if (known &&
-            mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(inner))
+        if (!known)
+          return;
+        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(inner)) {
           known = pulse(inner);
+        } else if (auto sync = mlir::dyn_cast<pulse::SyncOp>(inner);
+                   sync && !kept.waits) {
+          // A sync in an arm holds its lines only when the arm is taken:
+          // when each of them goes on is decided by the value.
+          for (mlir::Value line : sync.getLines()) {
+            int64_t taker = controllers.of(line, trace);
+            frame.taken.add(taker);
+            known &= taker >= 0;
+          }
+        }
       });
       if (!known)
         return unknown();
-      frame.results.append(branch.getResults().begin(),
-                           branch.getResults().end());
+      // What the branch hands on is decided by the value: a tone an arm
+      // shifts, a measurement an arm takes, a number an arm sets. Not so
+      // the lines: they waited for the value, their next pulses start by
+      // it, at a cycle that does not depend on the arm taken.
+      for (mlir::Value result : branch.getResults())
+        if (kept.waits ||
+            !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(
+                result.getType()))
+          goesOn(result);
     } else if (mlir::isa<mlir::scf::YieldOp>(user)) {
-      auto branch = mlir::dyn_cast<mlir::scf::IfOp>(user->getParentOp());
-      if (!branch)
+      mlir::Operation *parent = user->getParentOp();
+      unsigned place = use.getOperandNumber();
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(parent)) {
+        goesOn(branch->getResult(place));
+      } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(parent)) {
+        int64_t trips = kept.counted(loop);
+        if (trips < 0) {
+          goesOn(loop->getResult(place));
+          goesOn(loop.getRegionIterArg(place));
+          around = true;
+        } else if (level == parent) {
+          // The end of its round: what follows is taken from the place.
+          if (frame.taken.exits.size() <= place)
+            frame.taken.exits.resize(loop->getNumResults());
+          frame.taken.exits.set(place);
+        } else {
+          // A value from outside the loop, yielded in every round of it:
+          // the loop's result, and its argument from the second round on.
+          goesOn(loop->getResult(place));
+          Takers reached;
+          if (!takersEntered(loop, place, false, controllers, trace, kept,
+                             reached))
+            return unknown();
+          leaves(parent, reached);
+        }
+      } else {
         return unknown();
-      frame.results.push_back(branch->getResult(use.getOperandNumber()));
+      }
+    } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
+      // Its bounds and step are no value of the program's.
+      unsigned first = loop.getNumControlOperands();
+      if (use.getOperandNumber() < first)
+        return unknown();
+      unsigned place = use.getOperandNumber() - first;
+      int64_t trips = kept.counted(loop);
+      if (trips < 0) {
+        goesOn(loop.getRegionIterArg(place));
+      } else if (trips == 0) {
+        // A loop that does not run hands it on as it is.
+        goesOn(loop->getResult(place));
+      } else {
+        Takers reached;
+        if (!takersEntered(loop, place, true, controllers, trace, kept,
+                           reached))
+          return unknown();
+        leaves(user, reached);
+      }
     } else if (user->getNumRegions() || user->getNumResults() == 0 ||
                mlir::isa<SubmitOp>(user)) {
       return unknown();
     } else {
-      frame.results.append(user->getResults().begin(),
-                           user->getResults().end());
+      llvm::for_each(user->getResults(), goesOn);
     }
   }
-  for (int64_t controller : all.controllers)
-    if (!llvm::is_contained(found, controller))
-      found.push_back(controller);
   return true;
+}
+
+/// Adds to `found` the controllers of the pulses that use `value`, or of
+/// the branches on it, each once; false if one of them is unknown, or
+/// `value` leaves what can be followed. A value in loops is in the first
+/// round of each, where it reaches the most.
+inline bool takers(mlir::Value value, const pulse::Controllers &controllers,
+                   pulse::AllocationTracer &trace,
+                   llvm::SmallVectorImpl<int64_t> &found, TakersByValue &kept) {
+  auto add = [&](const Takers &reached) {
+    for (int64_t controller : reached.controllers)
+      if (!llvm::is_contained(found, controller))
+        found.push_back(controller);
+  };
+  // The value, and the results of the counted loops around it that it
+  // reaches.
+  llvm::SmallVector<mlir::Value, 4> todo{value};
+  while (!todo.empty()) {
+    mlir::Value next = todo.pop_back_val();
+    TakersByValue::Level in = kept.levelOf(next.getParentBlock());
+    if (in.dead)
+      continue;
+    if (!in.loop) {
+      if (!takersInRound(next, controllers, trace, kept))
+        return false;
+      add(kept.of.find(next)->second);
+      continue;
+    }
+    Takers reached;
+    if (!takersInLoop(next, controllers, trace, kept, reached))
+      return false;
+    add(reached);
+    for (unsigned place : reached.exits.set_bits())
+      todo.push_back(in.loop->getResult(place));
+  }
+  return true;
+}
+
+/// The takers of the answers of a function's calls, while it does not
+/// change: by the pulses an answer decides and the lines that waited for
+/// it, and by the pulses it decides alone.
+///
+/// A call over a link shared by the controllers is budgeted with every
+/// controller that waits for its answer. A call over a link with an
+/// instance per controller runs on the controller that uses its answer:
+/// the one that plays what the answer decides. A line that only waited for
+/// an answer due at a cycle known when compiling starts at a known cycle
+/// too, so a sync of it with another controller's lines hands that
+/// controller nothing of the call.
+struct CallTakers {
+  TakersByValue waiting;
+  TakersByValue deciding;
+  /// Whether the module has a link with an instance per controller: only
+  /// then is a call looked at for one.
+  std::optional<bool> perController;
+
+  CallTakers() { deciding.waits = false; }
+};
+
+/// The timeout of the wait that takes the answer of `submit`, if it has one.
+inline std::optional<double> waitTimeoutNs(SubmitOp submit) {
+  for (WaitOp wait : waitsOf(submit))
+    if (auto timeout = wait.getTimeoutNs())
+      return timeout->convertToDouble();
+  return std::nullopt;
+}
+
+/// Whether the answer of `submit`, a call of `callable` over `link`, is
+/// used where it decides a pulse only: over a link with an instance per
+/// controller, when it is due at a cycle known when compiling. A wait for
+/// an answer that ends when the answer comes holds its lines for a time
+/// only a run tells, so the lines synced with them count as its users.
+inline bool usedWhereItDecides(SubmitOp submit, CallableOp callable,
+                               const LinkModel &link) {
+  return link.perController && callable.getMode() == "bounded" &&
+         !waitTimeoutNs(submit);
+}
+
+/// The same from the module alone: it looks the callable and its link up,
+/// unless the module has no link with an instance per controller.
+inline bool usedWhereItDecides(SubmitOp submit, mlir::ModuleOp module,
+                               CallTakers &takers) {
+  if (!takers.perController) {
+    auto links = module->getAttrOfType<mlir::DictionaryAttr>("classical.links");
+    takers.perController =
+        links && llvm::any_of(links, [](mlir::NamedAttribute entry) {
+          auto link = mlir::dyn_cast<mlir::DictionaryAttr>(entry.getValue());
+          return link && link.get("per_controller");
+        });
+  }
+  if (!*takers.perController)
+    return false;
+  auto callable = mlir::dyn_cast_or_null<CallableOp>(
+      mlir::SymbolTable::lookupSymbolIn(module, submit.getCalleeAttr()));
+  return callable &&
+         usedWhereItDecides(submit, callable,
+                            linkModel(module, callable.getDevice()));
 }
 
 /// The controllers that send the request of `submit` (`senders`) and take
 /// its answer (`users`); false if one of them is not known. `takers`: one
-/// for all the calls of a function, while it does not change.
+/// for all the calls of a function, while it does not change; `deciding`:
+/// whether the users are those of the pulses the answer decides alone (see
+/// `CallTakers`).
 inline bool callEnds(SubmitOp submit, const pulse::Controllers &controllers,
                      pulse::AllocationTracer &trace,
                      llvm::SmallVectorImpl<int64_t> &senders,
-                     llvm::SmallVectorImpl<int64_t> &users,
-                     TakersByValue &takers) {
+                     llvm::SmallVectorImpl<int64_t> &users, CallTakers &takers,
+                     bool deciding) {
   llvm::DenseSet<mlir::Value> seen;
   for (mlir::Value operand : submit->getOperands())
     if (!readers(operand, controllers, trace, senders, seen))
       return false;
+  TakersByValue &kept = deciding ? takers.deciding : takers.waiting;
   for (WaitOp wait : waitsOf(submit))
     for (mlir::Value value : wait.getValues())
-      if (!classical::takers(value, controllers, trace, users, takers))
+      if (!classical::takers(value, controllers, trace, users, kept))
         return false;
   return true;
 }
 
 /// On several controllers, the start uncertainty between the controllers
 /// that send the request of `submit` and take its answer, in ns: none when
-/// one controller does both. Empty when they are not known. `takers`: as
-/// for callEnds.
+/// one controller does both. Empty when they are not known. `takers` and
+/// `deciding`: as for callEnds.
 inline std::optional<double>
 callUncertaintyNs(SubmitOp submit, const pulse::Controllers &controllers,
-                  pulse::AllocationTracer &trace, TakersByValue &takers) {
+                  pulse::AllocationTracer &trace, CallTakers &takers,
+                  bool deciding) {
   if (!controllers.enabled())
     return std::nullopt;
   llvm::SmallVector<int64_t, 2> senders, users;
-  if (!callEnds(submit, controllers, trace, senders, users, takers) ||
+  if (!callEnds(submit, controllers, trace, senders, users, takers, deciding) ||
       senders.empty() || users.empty())
     return std::nullopt;
   double most = 0.0;
@@ -368,14 +794,6 @@ callUncertaintyNs(SubmitOp submit, const pulse::Controllers &controllers,
         most = std::max(most, controllers.uncertainty(sender) +
                                   controllers.uncertainty(user));
   return most;
-}
-
-/// The timeout of the wait that takes the answer of `submit`, if it has one.
-inline std::optional<double> waitTimeoutNs(SubmitOp submit) {
-  for (WaitOp wait : waitsOf(submit))
-    if (auto timeout = wait.getTimeoutNs())
-      return timeout->convertToDouble();
-  return std::nullopt;
 }
 
 inline double moduleClockGHz(mlir::ModuleOp module) {
@@ -403,7 +821,7 @@ inline constexpr const char *kInstanceAttr = "classical.instance";
 inline mlir::LogicalResult
 callInstances(mlir::func::FuncOp function, mlir::ModuleOp module,
               mlir::SymbolTable &symbols, const pulse::Controllers &controllers,
-              pulse::AllocationTracer &trace, TakersByValue &takers,
+              pulse::AllocationTracer &trace, CallTakers &takers,
               llvm::DenseMap<mlir::Operation *, int64_t> &found) {
   auto links = module->getAttrOfType<mlir::DictionaryAttr>("classical.links");
   if (!controllers.enabled() || !links ||
@@ -425,7 +843,8 @@ callInstances(mlir::func::FuncOp function, mlir::ModuleOp module,
     if (!link.perController)
       return;
     llvm::SmallVector<int64_t, 2> ends, users;
-    bool known = callEnds(submit, controllers, trace, ends, users, takers);
+    bool known = callEnds(submit, controllers, trace, ends, users, takers,
+                          usedWhereItDecides(submit, callable, link));
     ends.append(users.begin(), users.end());
     llvm::sort(ends);
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
@@ -474,7 +893,7 @@ annotateClassicalCalls(mlir::func::FuncOp function) {
   pulse::AllocationTracer trace;
   llvm::DenseMap<mlir::Operation *, int64_t> instances;
   // Setting attributes below changes no use, so one table serves all calls.
-  TakersByValue takers;
+  CallTakers takers;
   if (mlir::failed(callInstances(function, module, symbols, controllers, trace,
                                  takers, instances)))
     return mlir::failure();
@@ -527,10 +946,11 @@ annotateClassicalCalls(mlir::func::FuncOp function) {
                   instance == instances.end() ? -1 : instance->second};
       mlir::NamedAttrList attrs(op->getDiscardableAttrDictionary());
       setInt(attrs, submitName, submitCycles(callable, link, clock));
-      setInt(
-          attrs, budgetName,
-          budgetCycles(callable, link, clock, waitTimeoutNs(submit),
-                       callUncertaintyNs(submit, controllers, trace, takers)));
+      setInt(attrs, budgetName,
+             budgetCycles(callable, link, clock, waitTimeoutNs(submit),
+                          callUncertaintyNs(
+                              submit, controllers, trace, takers,
+                              usedWhereItDecides(submit, callable, link))));
       setInt(attrs, deviceName, callable.getDevice());
       setInt(attrs, inFlightName, link.slots);
       if (callable.getSubmit() == "eager")

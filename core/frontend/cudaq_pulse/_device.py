@@ -44,6 +44,7 @@ from .quantum_systems.base import (
     _DESCRIPTION_FIELDS,
     _DRIVE_FRAMES,
     _TRANSMON,
+    PhysicalQudit,
     _Description,
     _DressedTones,
     dressed_frequencies,
@@ -65,7 +66,6 @@ if TYPE_CHECKING:
     from .quantum_systems.base import (
         Coupling,
         DragPulse,
-        PhysicalQudit,
         ReadoutCrosstalk,
         ReadoutPulse,
         ResidualZZ,
@@ -288,7 +288,13 @@ class Register(Sequence[Qudit]):
     __slots__ = ("_qudits",)
 
     def __init__(self, qudits: Sequence[Qudit]) -> None:
-        self._qudits = tuple(qudits)
+        qudits = tuple(qudits)
+        for position, qudit in enumerate(qudits):
+            if not isinstance(qudit, Qudit):
+                raise InvalidTypeError(
+                    f"a Register holds Qudit handles; item {position} is {type(qudit).__name__}"
+                )
+        self._qudits = qudits
 
     def __len__(self) -> int:
         return len(self._qudits)
@@ -305,12 +311,16 @@ class Register(Sequence[Qudit]):
                 qudit = self._qudits[index]
                 return qudit
             if isinstance(index, slice):
-                return Register(self._qudits[index])
+                return _register(self._qudits[index])
             if isinstance(index, Sequence) and not isinstance(index, str):
-                return Register([self._qudits[i] for i in index])
+                return _register([self._qudits[i] for i in index])
             qudit = self._qudits[index]
         except IndexError:
             raise _out_of_range(index, len(self._qudits), self._owner()) from None
+        except TypeError:
+            if isinstance(index, slice):
+                raise
+            raise _not_an_index(index) from None
         return qudit
 
     def _owner(self) -> str:
@@ -330,6 +340,13 @@ class Register(Sequence[Qudit]):
 
     def __repr__(self) -> str:
         return f"Register({[q.logical for q in self._qudits]})"
+
+
+# A register of *qudits*, handles of a register already, so not checked again.
+def _register(qudits: Sequence[Qudit]) -> Register:
+    register = object.__new__(Register)
+    register._qudits = tuple(qudits)
+    return register
 
 
 class _Handles:
@@ -364,6 +381,10 @@ class _DeviceRegister(Register):
 
     __slots__ = ()
 
+    # The handles a quantum system makes, which need no check.
+    def __init__(self, qudits: tuple[Qudit, ...]) -> None:
+        self._qudits = qudits
+
     def _owner(self) -> str:
         return (
             f"quantum system {self._qudits[0].quantum_system.name!r}"
@@ -382,6 +403,16 @@ def _out_of_range(index: Any, n: int, owner: str) -> IndexOutOfRangeError:
     return IndexOutOfRangeError(
         f"qudit index {wrong!r} is out of range: {owner} has {_count(n, 'qudit')}, "
         f"indexed 0 to {n - 1} (or -{n} to -1)"
+    )
+
+
+# The error for *index*, which is not an int, a slice or a sequence of ints.
+def _not_an_index(index: Any) -> InvalidTypeError:
+    wrong = index
+    if isinstance(index, Sequence) and not isinstance(index, str):
+        wrong = next((i for i in index if not hasattr(i, "__index__")), index)
+    return InvalidTypeError(
+        f"a register is indexed by an int, a slice or a list of ints, got {type(wrong).__name__}"
     )
 
 
@@ -1376,6 +1407,26 @@ def quantum_system(
                 "pulse.quantum_system(qudits=...) builds a quantum system and needs its name=, "
                 f"got {type(name).__name__}"
             )
+        if not name:
+            raise InvalidValueError(
+                "pulse.quantum_system(qudits=...) builds a quantum system and needs a name that "
+                "is not empty"
+            )
+        if not isinstance(attribution, str):
+            raise InvalidTypeError(
+                "pulse.quantum_system's attribution must be a str, "
+                f"got {type(attribution).__name__}"
+            )
+        if not isinstance(qudits, Mapping):
+            raise InvalidTypeError(
+                "qudits= maps each index to a PhysicalQudit, as in {0: PhysicalQudit(0, ...)}; "
+                f"got {type(qudits).__name__}"
+            )
+        for key, qudit in qudits.items():
+            if not isinstance(qudit, PhysicalQudit):
+                raise InvalidTypeError(
+                    f"qudits[{key!r}] must be a PhysicalQudit, got {type(qudit).__name__}"
+                )
         described: _Description = _Description(
             name=name,
             qudits=qudits,

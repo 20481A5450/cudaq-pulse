@@ -57,8 +57,8 @@ class ErrorCode(StrEnum):
     #: An ``assert`` that failed, or a ``raise``, in the kernel.
     KERNEL_RAISED = "kernel_raised"
     #: Python code of the kernel that failed as it would outside one: a
-    #: subscript, an unpacking or a helper call that raised; the message
-    #: holds Python's error.
+    #: subscript, an unpacking, an operator or a helper call that raised;
+    #: the message holds Python's error.
     PYTHON_ERROR = "python_error"
     #: A program the control system cannot play as written: a link it does
     #: not have, a qudit the quantum system does not define, a call across

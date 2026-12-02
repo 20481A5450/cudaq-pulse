@@ -17,7 +17,7 @@ import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import FrozenInstanceError
 from itertools import chain
-from operator import attrgetter, eq, is_, methodcaller
+from operator import attrgetter, eq, is_, itemgetter, methodcaller
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -2310,8 +2310,41 @@ def _description_class(frame: str, bare: bool, crosstalk: bool) -> type[_Descrip
 
 # What the checks read of every qudit at once.
 _QUDIT_VALUES = attrgetter(
-    "frequency_hz", "t1_us", "t2_star_us", "t2_echo_us", "thermal_population"
+    "index",
+    "frequency_hz",
+    "t1_us",
+    "t2_star_us",
+    "t2_echo_us",
+    "anharmonicity_hz",
+    "thermal_population",
+    "readout",
+    "label",
 )
+_DRIVE = attrgetter("drive")
+_COMPONENT_VALUES = attrgetter("_values")
+_READOUT_FRACTIONS = itemgetter(
+    *map(DispersiveReadout._fields.index, ("efficiency", "error_1to0", "error_0to1"))
+)
+
+
+# Whether every one of *values* is None or a *kind*, checked once per type.
+def _none_or(kind: type, values: Any) -> bool:
+    return all(t is _NONE or issubclass(t, kind) for t in set(map(type, values)))
+
+
+# Whether no readout of *readouts*, one per qudit, needs the complete checks:
+# each is None or a DispersiveReadout, and the efficiency and assignment
+# errors of those are floats in [0, 1].
+def _readouts_ok(readouts: Sequence[Any]) -> bool:
+    kinds = set(map(type, readouts))
+    if kinds == {_NONE}:
+        return True
+    if not kinds <= {_NONE, DispersiveReadout}:
+        return False
+    fractions = tuple(
+        chain.from_iterable(map(_READOUT_FRACTIONS, map(_COMPONENT_VALUES, filter(None, readouts))))
+    )
+    return _finite_floats(fractions) and min(fractions) >= 0.0 and max(fractions) <= 1.0
 
 
 # Every problem with the values of *qudits*, a system's qudits by index.
@@ -2322,25 +2355,76 @@ def _qudits_problems(qudits: Mapping[int, Any]) -> list[Problem]:
         return []
     values = list(qudits.values())
     if set(map(type, values)) == {PhysicalQudit}:
-        frequencies, t1s, t2_stars, t2_echoes, thermals = zip(
-            *map(_QUDIT_VALUES, values), strict=True
+        indices, frequencies, t1s, t2_stars, t2_echoes, alphas, thermals, readouts, qudit_labels = (
+            zip(*map(_QUDIT_VALUES, values), strict=True)
         )
+        nonempty_labels = tuple(filter(None, qudit_labels))
         if (
-            _finite_floats(frequencies)
+            indices == tuple(qudits)
+            and set(map(type, indices)) == {int}
+            and min(indices) >= 0
+            and _finite_floats(frequencies)
             and min(frequencies) > 0.0
             and _finite_floats(t1s + t2_stars)
             and min(t1s + t2_stars) >= 0.0
             and _finite_floats(t2_echoes, optional=True)
             and min(filter(None, t2_echoes), default=0.0) >= 0.0
+            and _finite_floats(alphas, optional=True)
             and _finite_floats(thermals)
             and min(thermals) >= 0.0
             and max(thermals) < 1.0
+            and _readouts_ok(readouts)
+            and set(map(type, qudit_labels)) == {str}
+            and len(set(nonempty_labels)) == len(nonempty_labels)
+            and _none_or(Drive, map(_DRIVE, values))
         ):
             return []
     problems: list[Problem] = []
+    label_indices: dict[str, int] = {}
     for index, qudit in qudits.items():
         if isinstance(qudit, PhysicalQudit):
+            given = qudit.index
+            if isinstance(given, bool) or not isinstance(given, int) or given < 0:
+                problems.append(
+                    Problem(
+                        f"{given!r} is not a qudit index, an int 0 or more",
+                        path=f"qudits[{index}].index",
+                        value=given,
+                        fix="give each qudit its index as an int, 0 or more",
+                    )
+                )
+            elif given != index:
+                problems.append(
+                    Problem(
+                        f"{given!r} does not match the qudit's key, {index!r}",
+                        path=f"qudits[{index}].index",
+                        value=given,
+                        fix="key each qudit by its own index",
+                    )
+                )
             problems += _qudit_value_problems(qudit, f"qudits[{index}]")
+            label = qudit.label
+            if not isinstance(label, str):
+                problems.append(
+                    Problem(
+                        f"must be a string, got {type(label).__name__}",
+                        path=f"qudits[{index}].label",
+                        value=label,
+                        fix="give the qudit a string label, or the empty string for no label",
+                    )
+                )
+            elif label:
+                if label in label_indices:
+                    problems.append(
+                        Problem(
+                            f"duplicates the label of qudit {label_indices[label]}",
+                            path=f"qudits[{index}].label",
+                            value=label,
+                            fix="give each labelled qudit a distinct label",
+                        )
+                    )
+                else:
+                    label_indices[label] = index
     return problems
 
 
@@ -2497,6 +2581,13 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
         "it, Offset(hz) from a reference its qudits share, or None (null in a file) for "
         "each qudit's own carrier",
     )
+    alpha = qudit.anharmonicity_hz
+    check(
+        "anharmonicity_hz",
+        alpha is None or _finite(alpha),
+        "is not a finite number of Hz",
+        "give the anharmonicity in Hz, or None (null in a file) if it is not known",
+    )
     for field, name in (("t1_us", "T1"), ("t2_star_us", "T2*")):
         value = getattr(qudit, field)
         check(
@@ -2520,6 +2611,38 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
         "is not a finite number in [0, 1)",
         "give the excited-state population as a fraction, 0 or more and less than 1",
     )
+    drive = qudit.drive
+    check(
+        "drive",
+        drive is None or isinstance(drive, Drive),
+        "is not a Drive",
+        "give how the qudit is driven as a Drive, such as MicrowaveDrive(...), or None if "
+        "it is not given",
+    )
+    readout = qudit.readout
+    check(
+        "readout",
+        readout is None or isinstance(readout, Readout),
+        "is not a Readout",
+        "give how the qudit is read out as a Readout, such as DispersiveReadout(...), or "
+        "None if it is not given",
+    )
+    if isinstance(readout, DispersiveReadout):
+        for field, fix in (
+            ("efficiency", "give the measurement efficiency as a fraction from 0 to 1"),
+            ("error_1to0", "give the assignment error as a fraction from 0 to 1"),
+            ("error_0to1", "give the assignment error as a fraction from 0 to 1"),
+        ):
+            value = getattr(readout, field)
+            if not (_finite(value) and 0 <= value <= 1):
+                problems.append(
+                    Problem(
+                        f"{value!r} is not a finite number in [0, 1]",
+                        path=f"{where}.readout.{field}",
+                        value=value,
+                        fix=fix,
+                    )
+                )
     return problems
 
 

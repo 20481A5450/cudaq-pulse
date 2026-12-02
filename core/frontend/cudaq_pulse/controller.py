@@ -341,6 +341,15 @@ def _amplitude(node: Mapping[str, Any] | None) -> complex | None:
     return complex(real, imag)
 
 
+def _not_a_node(node: Any) -> InvalidTypeError | InvalidValueError:
+    """The error for *node* where a waveform node goes: not a mapping, or a
+    mapping without a ``"shape"``."""
+    what = 'a waveform node of an exported program is a mapping with a "shape"'
+    if isinstance(node, Mapping):
+        return InvalidValueError(f"{what}, got {node!r}")
+    return InvalidTypeError(f"{what}, got {type(node).__name__} {node!r}")
+
+
 def shape_key(node: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
     """A key equal for waveforms that differ only in overall amplitude.
 
@@ -351,7 +360,10 @@ def shape_key(node: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
     """
     if node is None:
         return None
-    shape = node["shape"]
+    try:
+        shape = node["shape"]
+    except (TypeError, LookupError):
+        raise _not_a_node(node) from None
     if shape in ("scale", "neg"):
         return shape_key(node["of"][0])
     if shape == "custom_samples":
@@ -389,7 +401,10 @@ def shape_known(node: Mapping[str, Any] | None) -> bool:
     """
     if node is None:
         return False
-    shape = node["shape"]
+    try:
+        shape = node["shape"]
+    except (TypeError, LookupError):
+        raise _not_a_node(node) from None
     if shape in ("scale", "neg"):
         return shape_known(node["of"][0])
     if shape == "custom_samples":
@@ -658,11 +673,35 @@ def sample_waveform(
 
     import numpy as np
 
+    rate = float(samples_per_cycle)
+    if not 0 < rate < math.inf:
+        raise InvalidValueError(
+            f"samples_per_cycle must be a positive finite number, got {samples_per_cycle!r}"
+        )
     # The rate as the decimal it is written as, so that rates such as 2.4
     # samples per cycle divide exactly.
-    return _sample(  # type: ignore[no-any-return]
-        node, duration_cycles, Fraction(repr(float(samples_per_cycle))), np.empty
-    )
+    try:
+        return _sample(  # type: ignore[no-any-return]
+            node, duration_cycles, Fraction(repr(rate)), np.empty
+        )
+    except (TypeError, LookupError):
+        error = _first_not_a_node(node)
+        if error is None:
+            raise
+        raise error from None
+
+
+def _first_not_a_node(node: Any) -> InvalidTypeError | InvalidValueError | None:
+    """The error for the first node of the tree *node* that is not a
+    waveform node, if one is not."""
+    if not isinstance(node, Mapping) or "shape" not in node:
+        return _not_a_node(node)
+    of = node.get("of", ())
+    for child in of if isinstance(of, (list, tuple)) else ():
+        error = _first_not_a_node(child)
+        if error is not None:
+            return error
+    return None
 
 
 # The kinds of the simulator's waveform callbacks (WaveformCallback.h) that
@@ -1610,7 +1649,7 @@ def unroll(program: Mapping[str, Any]) -> dict[str, Any]:
                     )
             if kind == "frame_update":
                 event["op"] = item["op"]
-                event["value"] = item["value"]
+                event["value"] = resolve(item["value"])
                 event["frequency_hz"] = tone["frequency_hz"]
                 event["phase_rad"] = phase
             elif kind in _PLAYED:
@@ -2607,6 +2646,53 @@ def _pairs(
     return pairs
 
 
+def _busy(
+    events: Sequence[Mapping[str, Any]], hold: int
+) -> list[tuple[Mapping[str, Any], Mapping[str, Any], int]]:
+    """Each readout of *events*, those of one detector, that starts while
+    an earlier one holds the detector on a path they share, with that one
+    and when it frees the detector: its end plus *hold*. Readouts of
+    different lines overlap in time, so a readout is held against every
+    earlier one that is not in another arm of a branch it is in, and is
+    listed with the one that frees the detector last (of several, the
+    first started)."""
+    from bisect import bisect_left, insort
+
+    found = []
+    # The readout without conditions that frees the detector last: it is on
+    # every path, so what it outlasts is never looked at again.
+    last: Mapping[str, Any] | None = None
+    free = -1
+    # The readouts with conditions that free the detector later than it, the
+    # longest held first: (minus when, its place in start order, readout).
+    later: list[tuple[int, int, Mapping[str, Any]]] = []
+    for order, event in enumerate(sorted(events, key=_STARTED)):
+        start = event["start_cycles"]
+        conditional = event["conditions"]
+        if later:
+            for held, _, previous in later:
+                if -held <= start:
+                    break
+                if not conditional or not _exclusive(previous, event):
+                    found.append((previous, event, -held))
+                    break
+            else:
+                if free > start and last is not None:
+                    found.append((last, event, free))
+        elif free > start and last is not None:
+            found.append((last, event, free))
+        end = event["end_cycles"] + hold
+        if end <= free:
+            continue
+        if conditional:
+            insort(later, (-end, order, event))
+        else:
+            last, free = event, end
+            if later:
+                del later[bisect_left(later, (-end, order)) :]
+    return found
+
+
 def _violations(
     lowered: ScheduledKernel,
     events: Sequence[dict[str, Any]],
@@ -2746,14 +2832,12 @@ def _violations(
             if event["kind"] == "readout" and event["qudit"] in limits.detectors:
                 by_acquirer.setdefault(limits.detectors[event["qudit"]], []).append(event)
         for detector, items in sorted(by_acquirer.items()):
-            for previous, event in _pairs(items):
-                free = previous["end_cycles"] + limits.detector_recovery_cycles
-                if event["start_cycles"] < free:
-                    found.append(
-                        f"detector {detector}: the readout of qudit {event['qudit']} at "
-                        f"{event['start_cycles']} starts before the detector is free at {free} "
-                        f"(the readout of qudit {previous['qudit']} at {previous['start_cycles']})"
-                    )
+            for previous, event, free in _busy(items, limits.detector_recovery_cycles):
+                found.append(
+                    f"detector {detector}: the readout of qudit {event['qudit']} at "
+                    f"{event['start_cycles']} starts before the detector is free at {free} "
+                    f"(the readout of qudit {previous['qudit']} at {previous['start_cycles']})"
+                )
     if limits.update_buses:
         on_lines = events if updates is None else updates
         found.extend(_bus_violations(lowered, on_lines, limits, lines, clocks, unresolved))
@@ -3294,7 +3378,20 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
     made, so a limit never fails first at export. A shared line of *limits*
     is checked as compiling for it checks it (the tones it plays at once).
     """
-    machine = lowered.options.machine
+    try:
+        machine = lowered.options.machine
+    except AttributeError:
+        raise InvalidTypeError(
+            "check() takes a scheduled kernel, as kernel.lower(...) returns; "
+            f"got {type(lowered).__name__}"
+        ) from None
+    if limits is not None:
+        from ._system import Controller
+
+        if not isinstance(limits, Controller):
+            raise InvalidTypeError(
+                f"check()'s limits are a pulse.Controller or None, got {type(limits).__name__}"
+            )
     limits = limits if limits is not None else machine.controller
     # The drives and readouts at once its control system was given, when
     # checked for that system's controller (or controllers).

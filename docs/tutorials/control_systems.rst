@@ -555,5 +555,5 @@ Where to go next
   instruction memory and decoder calls.
 
 For the details, :doc:`../user_guide/transmon_surface17` describes this
-QPU, and :doc:`../user_guide/controller_backends` every field of a
+QPU, and :doc:`../user_guide/control_systems` every field of a
 ``Controller`` and a ``ControlSystem``.

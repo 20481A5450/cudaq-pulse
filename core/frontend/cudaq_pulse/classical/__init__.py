@@ -266,6 +266,10 @@ def dispatch_key(name: str) -> int:
     """The dispatch key of a function compiled as *name*, unless its
     controller fixes one: 32-bit FNV-1a, the hash CUDA-Q Realtime registers
     handlers by."""
+    if not isinstance(name, str):
+        raise InvalidTypeError(f"a classical function name is a str, got {type(name).__name__}")
+    if not name or not name.replace("_", "a").isalnum() or name[0].isdigit():
+        raise InvalidValueError(f"a classical function name must be an identifier, got {name!r}")
     value = 2166136261
     for byte in name.encode("utf-8"):
         value = ((value ^ byte) * 16777619) & 0xFFFFFFFF
@@ -1434,6 +1438,8 @@ def random_index(
     """
     if isinstance(n, bool) or not isinstance(n, int) or n < 2:
         raise InvalidValueError(f"random_index needs at least 2 values, got {n!r}")
+    if not isinstance(name, str):
+        raise InvalidTypeError(f"a classical function name is a str, got {type(name).__name__}")
     import random
 
     def draw() -> int:

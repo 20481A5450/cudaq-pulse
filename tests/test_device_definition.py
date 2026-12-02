@@ -174,6 +174,33 @@ def test_a_registered_name_takes_no_keywords_that_build_a_system():
         pulse.quantum_system(qudits={})
 
 
+def test_qudits_that_are_not_a_mapping_of_physical_qudits_are_refused():
+    qudit = PhysicalQudit(0, 5.0e9, 50.0, 30.0)
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        pulse.quantum_system(name="x", qudits=[qudit])
+    assert str(info.value) == (
+        "qudits= maps each index to a PhysicalQudit, as in {0: PhysicalQudit(0, ...)}; got list"
+    )
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        pulse.quantum_system(name="x", qudits={0: qudit, 1: 5.0e9})
+    assert str(info.value) == "qudits[1] must be a PhysicalQudit, got float"
+    assert pulse.quantum_system(name="x", qudits={0: qudit}).physical_qudits == {0: qudit}
+
+
+def test_an_empty_name_and_an_attribution_that_is_not_a_string_are_refused():
+    qudit = PhysicalQudit(0, 5.0e9, 50.0, 30.0)
+    with pytest.raises(pulse.InvalidValueError) as info:
+        pulse.quantum_system(name="", qudits={0: qudit})
+    assert str(info.value) == (
+        "pulse.quantum_system(qudits=...) builds a quantum system and needs a name that "
+        "is not empty"
+    )
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        pulse.quantum_system(name="x", qudits={0: qudit}, attribution=3)
+    assert str(info.value) == "pulse.quantum_system's attribution must be a str, got int"
+    assert pulse.quantum_system(name="x", qudits={0: qudit}, attribution="lab").attribution == "lab"
+
+
 def test_the_device_constructor_checks_its_layout():
     target = _pair()._description
     with pytest.raises(
@@ -409,3 +436,47 @@ def test_a_problem_reads_as_where_what_and_fix():
 def test_an_error_built_from_problems_alone_has_a_header():
     error = pulse.QuantumSystemDefinitionError(problems=[pulse.Problem("is wrong", path="x")])
     assert str(error) == "1 problem in the quantum system definition:\n  x: is wrong"
+
+
+@pytest.mark.parametrize(
+    ("name", "factory", "message"),
+    [
+        (3, lambda arg: None, r"^a quantum system name is a str, got int$"),
+        (b"mine", lambda arg: None, r"^a quantum system name is a str, got bytes$"),
+        (
+            "register-check-test",
+            3,
+            r"^the factory of quantum system 'register-check-test' must be callable, got int$",
+        ),
+        (
+            "register-check-test",
+            "transmon_surface17",
+            r"^the factory of quantum system 'register-check-test' must be callable, got str$",
+        ),
+    ],
+    ids=["int-name", "bytes-name", "int-factory", "str-factory"],
+)
+def test_register_quantum_system_refuses_a_name_that_is_not_a_str_or_a_factory_that_is_not_callable(
+    monkeypatch, name, factory, message
+):
+    from cudaq_pulse.quantum_systems import _registry, available_quantum_systems
+
+    monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
+    monkeypatch.setattr(_registry, "_resolved", {})
+    before = available_quantum_systems()
+    with pytest.raises(pulse.InvalidTypeError, match=message):
+        _registry.register_quantum_system(name, factory)
+    assert available_quantum_systems() == before
+    assert "register-check-test" not in available_quantum_systems()
+
+
+def test_register_quantum_system_still_takes_a_valid_name_and_refuses_an_invalid_one(monkeypatch):
+    from cudaq_pulse.quantum_systems import _registry, available_quantum_systems
+
+    monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
+    monkeypatch.setattr(_registry, "_resolved", {})
+    for bad in ("", "a:b", " padded"):
+        with pytest.raises(pulse.InvalidValueError, match="invalid quantum system name"):
+            _registry.register_quantum_system(bad, lambda arg: None)
+    _registry.register_quantum_system("register-check-test", lambda arg: None)
+    assert "register-check-test" in available_quantum_systems()

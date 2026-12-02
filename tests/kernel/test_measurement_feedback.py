@@ -122,6 +122,463 @@ def test_one_armed_return_is_rejected():
         k(Q[0])
 
 
+# ── Arms that end the function with one return statement ─────────────
+
+
+def _measured(body, scope=None, head=""):
+    scope = {} if scope is None else scope
+    source = (
+        f"{head}def k(q):\n    d = get_drive_line(q)\n    r = get_readout_line(q)\n"
+        "    m = readout(r, square(300, 0.05))\n    m2 = readout(r, square(300, 0.05))\n"
+        f"{body.strip(chr(10))}\n"
+    )
+    exec(compile(source, "<k>", "exec"), scope)
+    return pulse.kernel(scope["k"])
+
+
+def _returned(kernel):
+    """What a call of *kernel* returns, as the compile recorded it: each
+    readout by its ordinal, containers by their type, anything else as it is."""
+    from cudaq_pulse.kernel._kernel import _Measured, _Sequence
+
+    def plain(spec):
+        if isinstance(spec, _Measured):
+            return ("readout", spec.readout)
+        if isinstance(spec, _Sequence):
+            return (spec.kind.__name__, *map(plain, spec.items))
+        return spec
+
+    return plain(kernel._dispatch.lookup(kernel._bind(Q[0])).returns)
+
+
+_ARMS = "    if m:\n        drive(d, square(8, 0.1))\n    else:\n        drive(d, square(8, 0.2))\n"
+# The same program with the return kept out of the arms: Python copies a
+# return into the arms of an if/else only when little follows the if.
+_PAD = "    z = 1\n    z = 2\n    z = 3\n    z = 4\n"
+
+
+@pytest.mark.parametrize(
+    ("returned", "spec"),
+    [
+        ("m", ("readout", 0)),
+        ("m2", ("readout", 1)),
+        ("7", 7),
+        # These three pass before this change as well (Python does not copy
+        # them into the arms): they guard that they still do.
+        ("m, m2, 1", ("tuple", ("readout", 0), ("readout", 1), 1)),
+        ("[m2, m]", ("list", ("readout", 1), ("readout", 0))),
+        ("(m, (m2, 'a'))", ("tuple", ("readout", 0), ("tuple", ("readout", 1), "a"))),
+    ],
+)
+def test_a_return_after_a_measured_if_else_is_the_statement_after_the_if(returned, spec):
+    """Python compiles `return m` after an if/else into each arm, so both
+    arms end the function. Arms that end with one return statement of names
+    and constants meet at it: the if is traced as any if with a join, the
+    program is the one of the kernel padded to keep the return out of the
+    arms, and a call returns what that one returns."""
+    kernel = _measured(_ARMS + f"    return {returned}\n")
+    padded = _measured(_ARMS + _PAD + f"    return {returned}\n")
+    assert _compile(kernel).mlir() == _compile(padded).mlir()
+    assert _compile(kernel).mlir().count("scf.if") == 1
+    assert _returned(kernel) == _returned(padded) == spec
+    # The Python builder traces it too.
+    assert [op.kind for op in python_ir(kernel, Q[0]).ops].count("scf.if") == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "twin"),
+    [
+        # The same return written in an arm and after the if.
+        (
+            "    if m:\n        drive(d, square(8, 0.1))\n        return m, m2\n"
+            "    drive(d, square(8, 0.2))\n    return m, m2\n",
+            _ARMS + _PAD + "    return m, m2\n",
+        ),
+        # In each arm.
+        (
+            "    if m:\n        drive(d, square(8, 0.1))\n        return m\n"
+            "    else:\n        drive(d, square(8, 0.2))\n        return m\n",
+            _ARMS + _PAD + "    return m\n",
+        ),
+        # Inner arms that return, inside an arm of an if whose other arm returns.
+        (
+            "    if m:\n        if m2:\n            drive(d, square(8, 0.1))\n"
+            "            return m\n"
+            "        else:\n            drive(d, square(8, 0.3))\n            return m\n"
+            "    else:\n        drive(d, square(8, 0.2))\n    return m\n",
+            "    if m:\n        if m2:\n            drive(d, square(8, 0.1))\n"
+            "        else:\n            drive(d, square(8, 0.3))\n"
+            "    else:\n        drive(d, square(8, 0.2))\n" + _PAD + "    return m\n",
+        ),
+        # A number the arms set differently, used before a second if.
+        (
+            "    if m:\n        a = 0.1\n    else:\n        a = 0.2\n"
+            "    drive(d, square(8, a))\n    if m2:\n        wait(d, 8)\n    else:\n"
+            "        wait(d, 16)\n    return m\n",
+            "    if m:\n        a = 0.1\n    else:\n        a = 0.2\n"
+            "    drive(d, square(8, a))\n    if m2:\n        wait(d, 8)\n    else:\n"
+            "        wait(d, 16)\n" + _PAD + "    return m\n",
+        ),
+        # An inner arm returns early with the statement the kernel ends with:
+        # both ifs meet at that last statement, and what follows the outer if
+        # is traced in each arm that reaches it.
+        (
+            "    if m:\n        if m2:\n            drive(d, square(8, 0.1))\n"
+            "            return m\n        drive(d, square(8, 0.3))\n"
+            "    drive(d, square(8, 0.2))\n    return m\n",
+            "    if m:\n        if m2:\n            drive(d, square(8, 0.1))\n"
+            "        else:\n            drive(d, square(8, 0.3))\n"
+            "            drive(d, square(8, 0.2))\n"
+            "    else:\n        drive(d, square(8, 0.2))\n" + _PAD + "    return m\n",
+        ),
+    ],
+)
+def test_arms_that_end_with_one_return_statement_trace_as_the_padded_kernel(body, twin):
+    kernel, padded = _measured(body), _measured(twin)
+    assert _compile(kernel).mlir() == _compile(padded).mlir()
+    assert _returned(kernel) == _returned(padded)
+
+
+def test_a_helpers_arms_that_return_give_the_helpers_value_not_the_kernels():
+    head = (
+        "def pick(d, m, a):\n    if m:\n        drive(d, square(8, 0.1))\n    else:\n"
+        "        drive(d, square(8, 0.2))\n    return a\n"
+    )
+    kernel = _measured("    x = pick(d, m, 24)\n    wait(d, x)\n    return m2\n", head=head)
+    twin = _measured(_ARMS + "    wait(d, 24)\n    return m2\n")
+    assert _compile(kernel).mlir() == _compile(twin).mlir()
+    assert _returned(kernel) == ("readout", 1)
+    # A helper that returns in an arm of the kernel's if returns to that arm.
+    head = "def length(d, n):\n    wait(d, n)\n    return n + 8\n"
+    kernel = _measured(
+        "    if m:\n        wait(d, length(d, 8))\n    else:\n        wait(d, length(d, 16))\n"
+        "    return m\n",
+        head=head,
+    )
+    twin = _measured(
+        "    if m:\n        wait(d, 8)\n        wait(d, 16)\n    else:\n        wait(d, 16)\n"
+        "        wait(d, 24)\n" + _PAD + "    return m\n"
+    )
+    assert _compile(kernel).mlir() == _compile(twin).mlir()
+
+
+def test_a_kernel_whose_arms_return_is_traced_once():
+    """What the kernel's own Python does while it traces happens once, in the
+    arms too, as for the padded kernel."""
+    arms = (
+        "    if m:\n        drive(d, square(8, next(AMPS)))\n"
+        "    else:\n        drive(d, square(8, next(AMPS)))\n"
+    )
+    programs = []
+    for pad in ("", _PAD):
+        scope: dict = {"AMPS": iter([0.11, 0.22, 0.33, 0.44]), "LOG": []}
+        kernel = _measured("    LOG.append(1)\n" + arms + pad + "    return m\n", scope)
+        programs.append(_compile(kernel).mlir())
+        assert scope["LOG"] == [1]
+        assert next(scope["AMPS"]) == 0.33
+    assert programs[0] == programs[1]
+
+
+_ENDS_THE_FUNCTION = "the arms of a measurement-conditioned if end the function, and "
+_DIFFER = ("the return at line 8 is not the return at line 11", "write one return after the if")
+_NONE = ("one path returns a value where another returns none", "return a value on every path")
+_MORE = "does more than read names and constants and build tuples and lists of them"
+
+
+@pytest.mark.parametrize(
+    ("arms", "reason", "fix"),
+    [
+        (("return 0", "return 1"), *_DIFFER),
+        (("return 0.0", "return -0.0"), *_DIFFER),
+        (("return 1", "return 1.0"), *_DIFFER),
+        (("return True", "return 1"), *_DIFFER),
+        (("return m, 0.0", "return m, -0.0"), *_DIFFER),
+        (("return m", "return m2"), *_DIFFER),
+        (("return m, 1", "return m, 1, 1"), *_DIFFER),
+        (("return [m]", "return (m,)"), *_DIFFER),
+        (("return m", "return"), *_NONE),
+        (("return", "return m"), *_NONE),
+        (("return m", "pass"), *_NONE),
+        (("return not m", "return not m"), f"the return at line 8 {_MORE}", "bind the value"),
+        (("return m == 1", "return m == 1"), f"the return at line 8 {_MORE}", "bind the value"),
+        (("return (w := m)", "return (w := m)"), f"the return at line 8 {_MORE}", "bind the"),
+        (("return [m][0]", "return [m][0]"), f"the return at line 8 {_MORE}", "bind the value"),
+        (
+            ("return (m if m2 else 0)", "return (m if m2 else 0)"),
+            f"the return at line 8 {_MORE}",
+            "bind the value",
+        ),
+        (
+            ("return readout(r, square(300, 0.05))", "return readout(r, square(300, 0.05))"),
+            f"the return at line 8 {_MORE}",
+            "bind the value to a name before the if and return the name",
+        ),
+    ],
+)
+def test_arms_that_do_not_end_with_one_plain_return_are_refused_with_the_reason(arms, reason, fix):
+    kernel = _measured(
+        f"    if m:\n        drive(d, square(8, 0.1))\n        {arms[0]}\n"
+        f"    else:\n        drive(d, square(8, 0.2))\n        {arms[1]}\n"
+    )
+    with pytest.raises(CompilationError) as e:
+        _compile(kernel)
+    assert reason in str(e.value)
+    assert e.value.code == "runtime_value"
+    if fix:
+        assert str(e.value).startswith(_ENDS_THE_FUNCTION)
+        assert e.value.fix.startswith(fix)
+        assert "cannot return a value" not in str(e.value)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        # In a loop in each arm.
+        (
+            "    for i in range(2):\n        if m:\n            drive(d, square(8, 0.1))\n"
+            "            return m\n        else:\n            drive(d, square(8, 0.2))\n"
+            "            return m\n",
+            "the return at line 9 is inside a for loop",
+        ),
+        # In a loop in one arm, and the same statement after the loop.
+        (
+            "    if m:\n        for i in range(2):\n            drive(d, square(8, 0.1))\n"
+            "            return m\n    else:\n        drive(d, square(8, 0.2))\n    return m\n",
+            "the return at line 9 is inside a for loop",
+        ),
+        # A constant returned in a loop, and again after it: Python drops the
+        # loop's iterator before it loads the constant.
+        (
+            "    for i in range(3):\n        if m2:\n            drive(d, square(8, 0.1))\n"
+            "            return 7\n    return 7\n",
+            "the return at line 9 is inside a for loop",
+        ),
+        # The same in each arm, inside two loops.
+        (
+            "    for i in range(2):\n        for j in range(2):\n            if m2:\n"
+            "                return -0.0\n            else:\n                return -0.0\n",
+            "the return at line 9 is inside a for loop",
+        ),
+        # One arm leaves a loop for the kernel's last return, the other goes
+        # round again, to a return earlier in the loop.
+        (
+            "    for i in range(2):\n        if i:\n            return m\n"
+            "        if m2:\n            break\n        else:\n"
+            "            drive(d, square(8, 0.1))\n    return m\n",
+            "the return at line 8 is inside a for loop",
+        ),
+        # An inner if whose arms return what the outer else does not.
+        (
+            "    if m:\n        if m2:\n            return m\n        else:\n            return m\n"
+            "    else:\n        return m2\n",
+            "the return at line 8 is not the return at line 12",
+        ),
+        # A loop's exit returns what the arm's own return does not.
+        (
+            "    if m:\n        return m\n    else:\n        for i in range(2):\n"
+            "            drive(d, square(8, 0.1))\n        return m2\n",
+            "the return at line 7 is not the return at line 11",
+        ),
+    ],
+)
+def test_returns_in_loops_and_inner_ifs_are_found(body, reason):
+    with pytest.raises(CompilationError) as e:
+        _compile(_measured(body))
+    assert str(e.value).startswith(_ENDS_THE_FUNCTION + reason)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Python copies the return after a loop onto the path of a `break`,
+        # after the loop's clean-up. An early return of the same statement,
+        # then a loop left by a break on a number.
+        "    if m2:\n        drive(d, square(8, 0.1))\n        return m\n"
+        "    for i in range(3):\n        drive(d, square(8, 0.2))\n        if i == 1:\n"
+        "            break\n    return m\n",
+        # Both arms leave the loop with break.
+        "    for i in range(3):\n        if m2:\n            drive(d, square(8, 0.1))\n"
+        "            break\n        else:\n            drive(d, square(8, 0.2))\n"
+        "            break\n    return m\n",
+        # A result read in the loop decides the break.
+        "    for i in range(3):\n        mi = readout(r, square(300, 0.05))\n        if mi:\n"
+        "            drive(d, square(8, 0.1))\n            break\n"
+        "        drive(d, square(8, 0.2))\n    return m\n",
+        # A constant after the loop.
+        "    for i in range(3):\n        if m2:\n            drive(d, square(8, 0.1))\n"
+        "            break\n        else:\n            drive(d, square(8, 0.2))\n"
+        "            break\n    return 7\n",
+    ],
+)
+def test_a_return_reached_by_a_break_is_refused_without_a_reason_that_is_not_true(body):
+    with pytest.raises(CompilationError) as e:
+        _compile(_measured(body))
+    assert str(e.value) == "a measurement-conditioned branch cannot return a value"
+    assert e.value.code == "runtime_value"
+
+
+def test_arms_that_end_a_kernel_without_a_value_trace_as_before():
+    for arms in (("return", "return"), ("return None", "return None"), ("pass", "pass")):
+        kernel = _measured(
+            f"    if m:\n        drive(d, square(8, 0.1))\n        {arms[0]}\n"
+            f"    else:\n        drive(d, square(8, 0.2))\n        {arms[1]}\n"
+        )
+        assert _compile(kernel).mlir() == _compile(_measured(_ARMS)).mlir()
+        assert kernel(Q[0]) is None
+
+
+def _branches(fn):
+    from cudaq_pulse.kernel import _bytecode_normalize as bc
+
+    decoded = bc.decode(fn.__code__)
+    return decoded, [i for i, (op, _) in enumerate(decoded.instrs) if op == bc.JUMP_IF_FALSE]
+
+
+def test_the_arms_of_an_if_meet_where_their_last_return_statement_starts():
+    from cudaq_pulse.kernel import _bytecode_normalize as bc
+    from cudaq_pulse.kernel import _return_join
+
+    def after(flag, a, b):
+        x = a
+        if flag:
+            x = b
+        else:
+            b = a
+        return b, x
+
+    def differ(flag, a, b):
+        if flag:
+            return a, 1
+        return a, True
+
+    decoded, (branch,) = _branches(after)
+    returns = [i for i, (op, _) in enumerate(decoded.instrs) if op == bc.RETURN]
+    join = bc.join_point(decoded, branch)
+    # LOAD b, LOAD x, BUILD_TUPLE, RETURN: the statement, not the assignment
+    # before it, of the last copy. The join says by its type what it is.
+    assert join == returns[1] - 3 and type(join) is _return_join.ReturnJoin
+    assert decoded.instrs[join] == (bc.LOAD_FAST, "b")
+    assert _return_join._statement(decoded.instrs, decoded.positions, returns[0]) == 4
+    # It is the cached answer, and lasts as long as that does: what is
+    # kept with the function to find it can go.
+    assert bc.join_point(decoded, branch) is join
+    bc._POSTDOMS.pop(id(decoded))
+    assert bc.join_point(decoded, branch) is join
+
+    decoded, (branch,) = _branches(differ)
+    assert bc.join_point(decoded, branch) == len(decoded.instrs)
+    assert type(bc.join_point(decoded, branch)) is int
+    assert "the return at line" in str(_return_join.returns_apart(decoded, branch))
+
+
+def test_a_function_that_returns_no_value_is_looked_at_once():
+    from cudaq_pulse.kernel import _bytecode_normalize as bc
+
+    def nothing(flag, a):
+        if flag:
+            a(1)
+        elif a:
+            a(2)
+        else:
+            a(3)
+
+    def nothing_after_a_value(flag, a):
+        if a is None:
+            return a
+        if flag:
+            a(1)
+        else:
+            a(2)
+
+    decoded, branches = _branches(nothing)
+    for branch in branches:
+        assert type(bc.join_point(decoded, branch)) is int
+        assert bc.join_point(decoded, branch) == len(decoded.instrs)
+    assert bc._POSTDOMS[id(decoded)][2] is None
+    # An if whose arms return nothing, in a function that returns a value
+    # elsewhere, keeps the exit as its join.
+    decoded, branches = _branches(nothing_after_a_value)
+    assert bc.join_point(decoded, branches[-1]) == len(decoded.instrs)
+    assert type(bc.join_point(decoded, branches[-1])) is int
+
+
+def test_the_join_outlives_what_was_kept_to_find_it():
+    """What is kept per function to answer for its ifs can be dropped: a
+    kernel compiled before still compiles after, in one thread or several."""
+    import threading
+
+    from cudaq_pulse.kernel import _bytecode_normalize as bc
+
+    first = _measured(_ARMS + "    return m\n")
+    want = _compile(first).mlir()
+    for i in range(6):
+        _compile(_measured(_ARMS + f"    return m{'2' * (i % 2)}\n"))
+        bc._POSTDOMS.clear()
+    assert _compile(pulse.kernel(first.__wrapped__)).mlir() == want
+
+    results: list = []
+
+    def work():
+        for _ in range(5):
+            kernel = _measured(_ARMS + "    return m\n")
+            results.append(_compile(kernel).mlir())
+            bc._POSTDOMS.clear()
+
+    threads = [threading.Thread(target=work) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == [want] * 10
+
+
+def test_an_if_is_answered_when_nothing_is_kept_for_its_function(monkeypatch):
+    """Another thread may empty the table between a function's post-dominators
+    being kept and an if asking what the function returns."""
+    from cudaq_pulse.kernel import _bytecode_normalize as bc
+
+    class Forgetful(dict):
+        def __setitem__(self, key, value):
+            pass
+
+    monkeypatch.setattr(bc, "_POSTDOMS", Forgetful())
+    kernel = _measured(_ARMS + "    return m2\n")
+    program = _compile(kernel).mlir()
+    monkeypatch.undo()
+    assert program == _compile(_measured(_ARMS + _PAD + "    return m2\n")).mlir()
+    nothing = _measured(_ARMS)
+    monkeypatch.setattr(bc, "_POSTDOMS", Forgetful())
+    assert _compile(nothing).mlir().count("scf.if") == 1
+
+
+def test_the_module_for_returning_arms_is_loaded_when_first_needed():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, cudaq_pulse as pulse\n"
+        "name = 'cudaq_pulse.kernel._return_join'\n"
+        "assert name not in sys.modules\n"
+        "q = pulse.quantum_system('transmon_surface17').qudits[0]\n"
+        "def k(q):\n"
+        "    d = get_drive_line(q); r = get_readout_line(q)\n"
+        "    m = readout(r, square(300, 0.05))\n"
+        "    if m:\n        drive(d, square(8, 0.1))\n"
+        "    wait(d, 8)\n    wait(d, 8)\n    wait(d, 8)\n    return m\n"
+        "pulse.compile(pulse.kernel(k)).lower(q)\n"
+        "assert name not in sys.modules, 'loaded for an if with a join'\n"
+        "def t(q):\n"
+        "    d = get_drive_line(q); r = get_readout_line(q)\n"
+        "    m = readout(r, square(300, 0.05))\n"
+        "    if m:\n        drive(d, square(8, 0.1))\n"
+        "    else:\n        drive(d, square(8, 0.2))\n    return m\n"
+        "pulse.compile(pulse.kernel(t)).lower(q)\n"
+        "assert name in sys.modules\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-600:]
+
+
 def test_break_out_of_an_arm_is_rejected():
 
     @pulse.kernel

@@ -179,6 +179,13 @@ def checked_call(
     if (
         may_change_state(fn, owner, fname, kwargs) or advances_an_iterator(mutated, args, kwargs)
     ) and in_rolled_body():
+        if fn.__class__ is types.FunctionType:
+            # A Python helper whose code is known to change nothing keeps
+            # the loop rolled. Read only here, where the loop would unroll.
+            from ._host_helpers import changes_nothing
+
+            if changes_nothing(fn, args, kwargs):
+                return fn
         raise ChangesStateError
     if fn is iter or (fn.__class__ is type and fn in _ITERATORS):
 

@@ -5,21 +5,22 @@
 MLIR Dialects
 =============
 
-CUDA-Q Pulse defines four MLIR dialects. Three form a layered IR stack. A kernel
-compiles to the ``pulse`` dialect; simulation lowers it through ``qop`` to
-``cudm`` and then to LLVM calls into the cuDensityMat runtime. The fourth, ``classical``, is a
-classical real-time dialect for co-processing at QPU runtime, used beside
-``pulse``. Every op of
+CUDA-Q Pulse defines four MLIR dialects. A kernel compiles to the ``pulse``
+dialect, which is the scheduled program a control system is checked
+against and a controller backend is handed. ``classical`` is a classical real-time dialect for
+co-processing at QPU runtime, used beside ``pulse``. The other two,
+``qop`` and ``cudm``, are the simulation lowering: simulation lowers a
+``pulse`` program through ``qop`` to ``cudm`` and then to LLVM calls into
+the cuDensityMat runtime. Every op of
 each dialect is listed in its reference page, generated from the ODS
 definitions in ``core/mlir/include/cudaq-pulse/Dialect/``.
 
 .. toctree::
-   :maxdepth: 1
+   :maxdepth: 2
 
    dialects/pulse
    dialects/classical
-   dialects/qop
-   dialects/cudm
+   simulation_dialects
 
 Pulse
 -----
@@ -139,7 +140,8 @@ to op like a line.
   raw IQ point instead. Both return their line and tone, so a frame change
   before either applies to it. Only ``pulse.readout`` is scheduled: the
   scheduler gives ``pulse.iq_acquire`` no start or duration, and the
-  controller export has no event for it.
+  controller export has no event for it; ``pulse.load`` refuses a function
+  that holds one.
 
 ``test/Conversion/pulse-to-qop-frames.mlir`` and
 ``test/Dialect/Pulse/readout_iq_acquire.mlir`` show each rule.

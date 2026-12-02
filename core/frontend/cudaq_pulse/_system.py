@@ -808,8 +808,17 @@ class Controller:
     a drive or readout whose envelope peaks above this one is a violation
     naming its line. Exports list it among the limits only when it is set.
     ``detectors`` and ``detector_recovery_cycles``: the detector reading
-    each qudit; readouts on one detector are serialized, each holding it
-    for its duration plus ``detector_recovery_cycles``.
+    each qudit. A readout holds its detector for its duration plus
+    ``detector_recovery_cycles``, and the check refuses a readout that
+    starts while an earlier one on the same detector holds it on a path of
+    the program they share (readouts in the two arms of one measured ``if``
+    share none). In rolled loops the readouts are held against every
+    iteration, from the loops' periods; only when pairing the iterations
+    of two readouts takes more than 32,768 trials (several long loops of
+    different periods around each) are the first two iterations and the
+    last of those loops compared alone. The scheduler does not place readouts
+    around a shared detector; ``ControlSystem(max_concurrent_readouts=...)``
+    limits the readouts it places at once.
     ``feedback_latency_cycles``: the least time from the end of a readout to
     the start of any operation that depends on its outcome (in a branch on
     it, on a tone whose frame a branch on it changed, computed from it, or a

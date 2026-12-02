@@ -350,6 +350,51 @@ def test_each_qudit_has_its_model_s_levels_unless_simulate_sets_them():
     assert pulse.simulate(lowered, levels={0: 2}).dims == (2, 4)
 
 
+@pytest.mark.parametrize(
+    ("levels", "message"),
+    [
+        (2.0, "got 2.0"),
+        (2.9, "got 2.9"),
+        (True, "got True"),
+        ("3", "got '3'"),
+        ([2, 3], r"got \[2, 3\]"),
+        ({0: 2.0}, "got 2.0 for qudit 0"),
+        ({0: 2, 1: False}, "got False for qudit 1"),
+        ({1: "3"}, "got '3' for qudit 1"),
+    ],
+    ids=["float", "fractional", "bool", "str", "list", "dict-float", "dict-bool", "dict-str"],
+)
+def test_levels_that_are_not_ints_are_refused(levels, message):
+    lowered = on(_target(2), conditional_flip, Q[0], Q[1])
+    with pytest.raises(
+        pulse.InvalidTypeError,
+        match=f"^levels must be an int or a dict of ints by qudit index, {message}$",
+    ):
+        pulse.simulate(lowered, levels=levels)
+
+
+@pytest.mark.parametrize(
+    ("levels", "dims"),
+    [
+        (2, (2, 2)),
+        (np.int64(3), (3, 3)),
+        ({0: 2, 1: 3}, (2, 3)),
+        ({0: np.int32(3)}, (3, 3)),
+    ],
+    ids=["int", "numpy-int", "dict-int", "dict-numpy-int"],
+)
+def test_levels_that_are_ints_are_accepted(levels, dims):
+    lowered = on(_target(2), conditional_flip, Q[0], Q[1])
+    assert pulse.simulate(lowered, levels=levels).dims == dims
+
+
+def test_levels_below_two_are_still_refused_as_values():
+    with pytest.raises(
+        pulse.InvalidValueError, match="^qudit 0 has 1 level; every qudit needs at least two$"
+    ):
+        _run(_rabi(_HALF_PI), levels=1)
+
+
 def test_level_populations_are_the_diagonal_of_a_qudit_s_reduced_state():
     one = _run(_rabi(_HALF_PI), levels=3)
     rho = one.density_matrix

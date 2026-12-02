@@ -266,6 +266,35 @@ def _has_time(value: Any) -> bool:
     return False
 
 
+def chosen_cycles(fname: str, attrs: dict[str, Any], clock_ghz: float) -> None:
+    """Replace each time in *attrs*, the attributes of a *fname* call, that
+    an if on a measurement chose (``t`` set to ``50 * pulse.ns`` in one arm
+    and ``150 * pulse.ns`` in the other) by the choice of its cycles of the
+    *clock_ghz* program clock."""
+    from ._emitter import _Choice, _choice_leaves
+
+    for name, whole, call in TIMES[fname]:
+        value = attrs.get(name)
+        if value.__class__ is _Choice and any(map(_has_time, _choice_leaves(value))):
+            attrs[name] = _chosen(fname, name, value, whole, call, clock_ghz)
+
+
+# *value*, a choice that holds a time, in program cycles: each value it may
+# take converted as the op would convert it. The builder makes one select
+# of each choice, so a choice converts once for each clock, and the ops
+# that read it read one select.
+def _chosen(fname: str, what: str, value: Any, whole: bool, call: str, clock_ghz: float) -> Any:
+    from ._emitter import _choice_map
+
+    made = getattr(value, "program_cycles", None)
+    if made is None:
+        made = value.program_cycles = {}
+    key = (clock_ghz, whole)
+    if key not in made:
+        made[key] = _choice_map(lambda v: cycles(fname, what, v, whole, call, clock_ghz), value)
+    return made[key]
+
+
 def unit(value: Any, fname: str, what: str) -> int:
     """1 if *value* is a time, 0 if a number; raises for arithmetic that
     mixes them."""
@@ -374,14 +403,27 @@ def traced_round_duration(builder: Any, args: list[Any], kwargs: dict[str, Any] 
     """``round_duration(line, duration, direction)`` while tracing: a number,
     from the grid of the line's controller."""
     from .. import _clocks
+    from ._conditions import got, pulse_value
     from ._emitter import _bound, _parameter_names
     from .ir_builder import IRValue, SymbolicValueError
 
     line, n, direction = _bound(_clocks.round_duration, args, kwargs or {}).args
     if not isinstance(line, IRValue) or line.vtype not in ("drive_line", "readout_line"):
         raise CompilationError(
-            f"round_duration() takes a line from get_drive_line or get_readout_line, got {line!r}",
+            "round_duration() takes a line from get_drive_line or get_readout_line, "
+            f"got {got(line)}",
             code="wrong_argument",
+        )
+    if pulse_value((n,)) is not None:
+        raise CompilationError(
+            f"round_duration() takes a finite, non-negative number of cycles, got {got(n)}",
+            code="invalid_duration",
+        )
+    if pulse_value((direction,)) is not None:
+        raise CompilationError(
+            "round_duration() direction must be one of "
+            f"{', '.join(m.value for m in _clocks.RoundDirection)}, got {got(direction)}",
+            code="invalid_duration",
         )
     if is_symbolic(n):
         names = tuple(dict.fromkeys(_parameter_names(n)))
