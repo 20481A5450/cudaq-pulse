@@ -7,10 +7,9 @@ Getting Started
 
 .. warning::
 
-   CUDA-Q Pulse is **research-preview software**, not production software or a
-   product-supported CUDA-Q feature. APIs, IR, runtime behavior, build options,
-   and numerical behavior may change incompatibly or be removed without
-   notice. No stability or production-readiness guarantee is provided.
+   CUDA-Q Pulse is a research preview: expect bugs and incompatible changes
+   between releases. It is not a supported CUDA-Q product feature.
+   "Stability" in :doc:`status` says what may change.
 
 Installation
 ------------

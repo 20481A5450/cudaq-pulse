@@ -6,7 +6,7 @@ CUDA-Q Pulse
 ============
 
 .. image:: _static/cudaq-pulse-banner.svg
-   :alt: CUDA-Q Pulse: a Python pulse kernel beside a timeline of drive, readout and GPU lanes. A readout result goes to a GPU decoder over NVQLink within a latency budget, and the answer conditions the next drive pulse.
+   :alt: CUDA-Q Pulse: a Python pulse kernel beside a timeline of drive, readout and GPU lanes. As the kernel describes it, a readout result goes to a decoder on a GPU over NVQLink within a latency budget, and the answer conditions the next drive pulse. What Runs Today says which parts of this run.
    :width: 100%
    :class: mb-4
 
@@ -137,13 +137,9 @@ Project status
 
 .. note::
 
-   CUDA-Q Pulse is an early-stage research project. We are releasing it now
-   because the pulse layer is where much of the open work in quantum control
-   happens, and we want to build it in the open with the people who use it.
-   It is under active development: expect bugs, incomplete features, and
-   incompatible changes to the Python APIs, MLIR dialects and file formats
-   between releases. It is not a supported CUDA-Q product feature. We invite
-   you to try it with your own quantum systems and help shape its direction.
+   CUDA-Q Pulse is a research preview: expect bugs and incompatible changes
+   between releases. It is not a supported CUDA-Q product feature.
+   "Stability" in :doc:`status` says what may change.
 
 .. toctree::
    :hidden:
