@@ -34,12 +34,14 @@ extensions = [
     "related_pages",
     "search_aliases",
     "dialect_pages",
+    "redirects",
     "sphinx.ext.autodoc",
     "sphinx.ext.napoleon",
     "sphinx.ext.viewcode",
     "sphinx.ext.mathjax",
     "sphinx.ext.extlinks",
     "myst_parser",
+    "sphinx_design",
 ]
 
 extlinks = {

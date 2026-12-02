@@ -191,7 +191,8 @@ def _relocate(
         if view is not None:
             return view
     # A module with list or qudit parameters is a _Placed or _CheckedPlaced.
-    place: Callable[..., ScheduledKernel] = lowered.bind
+    # numbers is a list: _bind_call is bind() without the check of its type.
+    place: Callable[..., ScheduledKernel] = lowered._bind_call  # type: ignore[attr-defined]
     view = place(numbers, placement, quantum_system)
     if views is not None and quantum_system is not None and len(views) < _PLACEMENTS:
         views[(placement, quantum_system)] = view

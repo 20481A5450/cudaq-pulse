@@ -124,7 +124,7 @@ starts between ``min_shift_cycles`` and ``max_shift_cycles`` later
 (``None``: no limit). The export for a controller gives each event its
 ``segment``, the wait its ``min_cycles`` and ``max_cycles``, and an answer
 its ``wait``: ``"bounded"``, ``"timeout"`` or ``"blocking"`` (see
-:doc:`controller_backends`).
+:doc:`backend_program`).
 
 Where such a point cannot be
 ----------------------------
@@ -149,5 +149,5 @@ function. The check of a branch's arms is the ``verify`` pass's, so a
 compile with ``passes=()`` does not make it.
 
 A controller that cannot time a wait at all states so in its ``supports``
-(see :doc:`controller_backends`); the ``"wait"`` capability covers every
+(see :doc:`control_systems`); the ``"wait"`` capability covers every
 wait, of a fixed length or not.

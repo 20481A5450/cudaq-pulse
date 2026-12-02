@@ -36,6 +36,9 @@ if TYPE_CHECKING:
     from typing import Any
 
     _Read = tuple[str, str, tuple[str, ...], bool]
+    _TraceReads = dict[
+        tuple[int, Any] | types.FunctionType, tuple[Any, Any, Any] | types.FunctionType
+    ]
     # Bound by _load (below).
     _generated: Callable[[tuple[tuple[Any, ...], ...]], Callable[[], bool]]
     _CODE: dict[str, Callable[..., Callable[[], bool]]]
@@ -605,18 +608,17 @@ def build_guard(
     fn: types.FunctionType,
     *,
     impure: bool = False,
-    dict_items: Mapping[tuple[int, Any], tuple[dict[Any, Any], Any, Any]] | None = None,
+    dict_items: _TraceReads | None = None,
     dict_whole: Collection[int] = (),
 ) -> Guard:
     """The guard for *fn*, from the values its reads have right now.
 
     *impure* marks a trace that evaluated a host call whose result may change
     between calls (``random.random()``); its guard never holds. *dict_items*
-    are the dict items the trace read, ``(id(dict), key) -> (dict, key,
-    value)``, and *dict_whole* the ids of the dicts it iterated or tested
-    with ``in``; without *dict_items* every dict is compared whole.
-    *dict_items* holds too the attributes the trace read off other objects,
-    ``(id(obj), name) -> (obj, name, value)``.
+    records item and attribute reads as ``(id(obj), key) -> (obj, key, value)``
+    and indirect helpers as ``function -> function``. *dict_whole* holds the
+    ids of dicts iterated or tested with ``in``; without *dict_items* every
+    dict is compared whole.
     """
     if impure:
         return Guard(_always_false, 0, True, (), 0)
@@ -632,10 +634,29 @@ def build_guard(
     # Registers a later step reads an attribute or item of.
     parents: set[int] = set()
 
+    # *indexed* is false, or (visited, follow) for a value read by an
+    # immediate subscript: what walking the functions of a list or tuple
+    # takes. Given by the call, so that a guard with no such read makes no
+    # closure, and runs no bytecode, that it did not before. Not (visited,
+    # walk): walk would then hold itself, one more cell for every guard.
     def bind(
-        value: Any, source: int, a: Any, b: Any, key: tuple[Any, ...], indexed: bool = False
+        value: Any, source: int, a: Any, b: Any, key: tuple[Any, ...], indexed: Any = False
     ) -> int:
-        if not indexed:
+        if indexed:
+            if type(value) in (list, tuple) and key not in slots:
+                # Walk a sequence once per read path; resolve specific
+                # items if guarding large helper tables becomes costly.
+                seen, follow_helper = indexed
+                for item in value:
+                    # Closures sharing a code object can hold different cells.
+                    if isinstance(item, types.FunctionType) and id(item) not in seen:
+                        seen.add(id(item))
+                        seen.discard(id(item.__code__))
+                        # walk(item, 0), whatever the module of *item*: follow
+                        # walks the function a kernel holds at its depth + 1,
+                        # and skips a function of the package given as itself.
+                        follow_helper(types.SimpleNamespace(__pulse_kernel_fn__=item), -1)
+        else:
             escaped.add(id(value))
         register = slots.get(key)
         if register is not None:
@@ -667,7 +688,14 @@ def build_guard(
                     lines.append([None, fn_globals, name])
                     continue
                 key: tuple[Any, ...] = ("g", id(fn_globals), name)
-                register = bind(value, source, fn_globals, name, key, indexed and not chain)
+                register = bind(
+                    value,
+                    source,
+                    fn_globals,
+                    name,
+                    key,
+                    indexed and not chain and (visited, follow),
+                )
             else:
                 if name not in freevars:
                     continue
@@ -677,7 +705,9 @@ def build_guard(
                 except ValueError:
                     continue
                 key = ("c", id(cell))
-                register = bind(value, _CELL, cell, None, key, indexed and not chain)
+                register = bind(
+                    value, _CELL, cell, None, key, indexed and not chain and (visited, follow)
+                )
             follow(value, depth)
             for n, attr in enumerate(chain, start=1):
                 try:
@@ -685,7 +715,14 @@ def build_guard(
                 except Exception:
                     break
                 key = (*key, attr)
-                register = bind(value, _ATTR, register, attr, key, indexed and n == len(chain))
+                register = bind(
+                    value,
+                    _ATTR,
+                    register,
+                    attr,
+                    key,
+                    indexed and n == len(chain) and (visited, follow),
+                )
                 follow(value, depth)
 
     def follow(value: Any, depth: int) -> None:
@@ -700,8 +737,22 @@ def build_guard(
     walk(fn, 0)
     items: dict[int, list[tuple[Any, Any]]] = {}
     if dict_items:
-        for container, index, value in dict_items.values():
-            items.setdefault(id(container), []).append((index, value))
+
+        def walk_indirect(helper: types.FunctionType) -> None:
+            # Closures sharing a code object can hold different cells.
+            if id(helper) not in visited:
+                visited.add(id(helper))
+                visited.discard(id(helper.__code__))
+                walk(helper, 0)
+
+        for record in dict_items.values():
+            if isinstance(record, types.FunctionType):
+                walk_indirect(record)
+            else:
+                container, index, value = record
+                items.setdefault(id(container), []).append((index, value))
+                if isinstance(value, types.FunctionType) and type(container) is dict:
+                    walk_indirect(value)
         _attribute_lines(lines, items, parents, escaped, len(slots))
     plan: list[tuple[Any, ...]] = []
     # The globals of the step that tests unbound names, while it is the last.

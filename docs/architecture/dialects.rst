@@ -5,21 +5,22 @@
 MLIR Dialects
 =============
 
-CUDA-Q Pulse defines four MLIR dialects. Three form a layered IR stack. A kernel
-compiles to the ``pulse`` dialect; simulation lowers it through ``qop`` to
-``cudm`` and then to LLVM calls into the cuDensityMat runtime. The fourth, ``classical``, is a
-classical real-time dialect for co-processing at QPU runtime, used beside
-``pulse``. Every op of
+CUDA-Q Pulse defines four MLIR dialects. A kernel compiles to the ``pulse``
+dialect, which is the scheduled program a control system is checked
+against and a controller backend is handed. ``classical`` is a classical real-time dialect for
+co-processing at QPU runtime, used beside ``pulse``. The other two,
+``qop`` and ``cudm``, are the simulation lowering: simulation lowers a
+``pulse`` program through ``qop`` to ``cudm`` and then to LLVM calls into
+the cuDensityMat runtime. Every op of
 each dialect is listed in its reference page, generated from the ODS
 definitions in ``core/mlir/include/cudaq-pulse/Dialect/``.
 
 .. toctree::
-   :maxdepth: 1
+   :maxdepth: 2
 
    dialects/pulse
    dialects/classical
-   dialects/qop
-   dialects/cudm
+   simulation_dialects
 
 Pulse
 -----
@@ -111,6 +112,13 @@ one's grid.
   ``pulse.sub``, ``pulse.mul``, ``pulse.scale`` and ``pulse.neg``.
 - Measurements: ``pulse.is_set`` and ``pulse.outcome``, which feedback
   branches on with ``scf.if``.
+- Leaving a loop: ``pulse.leave_if``, the place in a round of an
+  ``scf.for`` where the loop is left when a flag is set while the program
+  runs. It takes the flag and one value per value the loop carries, and
+  gives each back for the rest of the round; the loop's bounds stay the
+  most rounds it runs. The schedule passes, ``pulse-simplify-control-flow``,
+  ``pulse-verify``, the lowering to the simulator and ``load()`` refuse it
+  by name until they take it.
 
 Frames
 ~~~~~~

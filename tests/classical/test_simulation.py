@@ -387,6 +387,187 @@ def test_calls_in_a_rolled_loop_are_bound_per_iteration():
     assert result.density_matrix[1, 1].real == pytest.approx(1.0, abs=1e-6)
 
 
+@pulse.kernel
+def _handed_on(q0, q1, rounds: int):
+    p = get_readout_line(q0)
+    s = get_readout_line(q1)
+    ma = readout(p, square(64, 0.05))
+    mb = readout(s, square(24, 0.05))
+    for _ in range(rounds):
+        decoder.submit([mb]).result()
+        mb = ma
+        ma = readout(s, square(28, 0.05))
+    decoder.submit([mb]).result()
+
+
+@pulse.kernel
+def _handed_back(q0, q1, rounds: int):
+    p = get_readout_line(q0)
+    s = get_readout_line(q1)
+    mb = readout(p, square(64, 0.05))
+    ma = readout(s, square(24, 0.05))
+    for _ in range(rounds):
+        decoder.submit([ma]).result()
+        ma = mb
+        mb = readout(s, square(28, 0.05))
+    decoder.submit([ma]).result()
+
+
+@pytest.mark.parametrize("trips", (1, 2, 3, 4))
+@pytest.mark.parametrize("kernel", (_handed_on, _handed_back), ids=("on", "back"))
+@pytest.mark.parametrize("schedule", ("asap", "alap"))
+def test_a_value_a_loop_hands_from_name_to_name_is_its_rounds(schedule, kernel, trips):
+    # Each round the name the call reads takes the other's measurement, and
+    # the other is read again; a kept loop carries its names in their
+    # order, whichever of the two comes first. With q0 in |1> and q1 in
+    # |0>, Python's calls read 0, then 1 (the one of q0), then 0 each
+    # round, and after the loop the last of them once more.
+    seen, held, other = [], 0, 1
+    for _ in range(trips):
+        seen.append(held)
+        held, other = other, 0
+    seen.append(held)
+    dev = _device(n=2)
+    state = np.zeros(4)
+    state[0b01] = 1.0
+    for unroll in (0, 10**6):
+        low = pulse.compile(
+            kernel, quantum_system=dev, schedule=schedule, unroll_threshold=unroll
+        ).lower(dev.qudits[0], dev.qudits[1], trips)
+        result = pulse.simulate(low, levels=2, shots_count=1, seed=1, initial_state=state)
+        (branch,) = [b for b in result.branches if b.probability > 0.99]
+        given = [int(c.inputs[0][0]) for c in branch.calls if c.function == "decoder"]
+        assert sorted(given) == sorted(seen)
+
+
+@pulse.classical(max_latency_ns=150)
+def _held(bits: pulse.Bits) -> pulse.Bits:
+    return [bits[0]]
+
+
+@pulse.kernel
+def _handed_read_after(q0, q1, q2, rounds: int):
+    c = get_drive_line(q2)
+    p = get_readout_line(q0)
+    s = get_readout_line(q1)
+    m0 = readout(p, square(64, 0.05))
+    m1 = readout(s, square(21, 0.05))
+    for _ in range(rounds):
+        drive(c, square(197, 0.00001))
+        m1 = m0
+        m0 = readout(s, square(27, 0.05))
+    _held.submit([m1]).result()
+
+
+@pytest.mark.parametrize("trips", (1, 2, 3, 4))
+@pytest.mark.parametrize("schedule", ("asap", "alap"))
+def test_a_handed_value_read_after_its_loop_is_the_last_rounds(schedule, trips):
+    # Nothing in the loop reads the handed name: what the call after it gets
+    # is what the last round handed on, the measurement of q0 (in |1>) after
+    # one round and one of q1 (in |0>) after more. The loop is scheduled
+    # once and kept, so the walk over the module binds the loop's result.
+    dev = _device(n=3)
+    state = np.zeros(8)
+    state[0b001] = 1.0
+    for unroll in (0, 10**6):
+        low = pulse.compile(
+            _handed_read_after,
+            quantum_system=dev,
+            schedule=schedule,
+            unroll_threshold=unroll,
+            passes=(),
+        ).lower(dev.qudits[0], dev.qudits[1], dev.qudits[2], trips)
+        result = pulse.simulate(low, levels=2, shots_count=1, seed=1, initial_state=state)
+        (branch,) = [b for b in result.branches if b.probability > 0.99]
+        given = [int(c.inputs[0][0]) for c in branch.calls if c.function == "_held"]
+        assert given == [1 if trips == 1 else 0]
+
+
+@pulse.classical(max_latency_ns=80, submit="lazy")
+def _fraction(bits: pulse.Bits) -> float:
+    return 0.1 * bits[0]
+
+
+@pulse.kernel
+def _exchanged(q0, q1, q2, rounds: int):
+    a = get_drive_line(q0)
+    s = get_readout_line(q1)
+    w = get_readout_line(q2)
+    m0 = readout(s, square(80, 0.05))
+    m1 = readout(w, square(70, 0.05))
+    t0 = _fraction.submit([m0]).result()
+    for _ in range(rounds):
+        decoder.submit([m0]).result()
+        wait(a, (t0 * 400.0 + 20.0) * pulse.ns, bounds=(8 * pulse.ns, 400 * pulse.ns))
+        drive(a, square(16, 0.00001))
+        m0, m1 = m1, m0
+    decoder.submit([m0]).result()
+    decoder.submit([m1]).result()
+
+
+@pytest.mark.parametrize("trips", (2, 5, 7))
+@pytest.mark.parametrize("schedule", ("asap", "alap"))
+def test_measurements_a_loop_exchanges_are_two_after_it(schedule, trips):
+    # A schedule may run the loop's last round after it: what follows the
+    # loop then reads that round's values, the two names exchanged, not one
+    # of them twice. With q1 in |1> and q2 in |0> the calls of the rounds
+    # read 1, 0, 1, ... and the two after the loop one of each.
+    dev = _device(n=3)
+    state = np.zeros(8)
+    state[0b010] = 1.0
+    seen = sorted([(k + 1) % 2 for k in range(trips)] + [0, 1])
+    for unroll in (0, 10**6):
+        low = pulse.compile(
+            _exchanged, quantum_system=dev, schedule=schedule, unroll_threshold=unroll
+        ).lower(dev.qudits[0], dev.qudits[1], dev.qudits[2], trips)
+        result = pulse.simulate(low, levels=2, shots_count=1, seed=1, initial_state=state)
+        (branch,) = [b for b in result.branches if b.probability > 0.99]
+        given = [int(c.inputs[0][0]) for c in branch.calls if c.function == "decoder"]
+        assert sorted(given) == seen
+
+
+@pulse.classical(max_latency_ns=40, submit="lazy")
+def _last(bits: pulse.Bits) -> pulse.Bits:
+    return [bits[0]]
+
+
+@pulse.kernel
+def _exchanged_and_read_again(q0, q1, rounds: int):
+    c = get_drive_line(q1)
+    p = get_readout_line(q0)
+    w = get_readout_line(q1)
+    m0 = readout(w, square(83, 0.05))
+    m1 = readout(p, square(58, 0.05))
+    _fraction.submit([m1]).result()
+    for _ in range(rounds):
+        if m0:
+            drive(c, square(2, 0.00001))
+            m0 = readout(w, square(52, 0.05))
+        m1, m0 = m0, m1
+    _last.submit([m0]).result()
+
+
+@pytest.mark.parametrize("trips", (2, 3, 5))
+def test_a_round_run_behind_its_loop_hands_on_what_the_loop_exchanged(trips):
+    # Under alap the last round is executed after the loop and reads the
+    # loop's results in place of its carried names. The round exchanges the
+    # two, so each result is read where the other was: the call after the
+    # loop gets a measurement, the one Python gives it. With q0 in |0> and
+    # q1 in |1>, a round reads q1 again where the name holds 1.
+    m0, m1 = 1, 0
+    for _ in range(trips):
+        m1, m0 = m0, m1
+    dev = _device(n=2)
+    state = np.zeros(4)
+    state[0b10] = 1.0
+    low = pulse.compile(
+        _exchanged_and_read_again, quantum_system=dev, schedule="alap", unroll_threshold=0
+    ).lower(dev.qudits[0], dev.qudits[1], trips)
+    result = pulse.simulate(low, levels=2, shots_count=1, seed=1, initial_state=state)
+    (branch,) = [b for b in result.branches if b.probability > 0.99]
+    assert [int(c.inputs[0][0]) for c in branch.calls if c.function == "_last"] == [m0]
+
+
 def test_nan_in_classical_data_passes_through_as_it_is():
     @pulse.classical(max_latency_ns=0)
     def shift(

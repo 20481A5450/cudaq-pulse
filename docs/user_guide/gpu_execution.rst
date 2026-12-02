@@ -2,23 +2,35 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-GPU Execution
-=============
+.. _gpu-execution:
+
+.. _gpu-simulation:
+
+GPU Simulation Reference
+========================
+
+This is the reference page for GPU simulation: installation, errors, the
+lowering and what is unsupported. :doc:`../tutorials/gpu_simulation` is the
+tutorial, which runs one program on the CPU and then on a GPU.
 
 .. warning::
 
-   GPU execution is a **research preview**. It is not production software and
+   GPU simulation is a **research preview**. It is not production software and
    carries no API, numerical, compatibility, or stability guarantee.
 
 CUDA-Q Pulse contains an experimental lowering and runtime path intended to
 connect compiled kernels to NVIDIA cuDensityMat. This path remains active
 research and should not be treated as a production simulator.
 
+The physical model that CPU and GPU simulation share, and how a program
+that measures is simulated (:ref:`measurement-simulation`), are in "What is
+modeled" in :doc:`../simulation/index`.
+
 Installation
 ------------
 
 Install cudaq-pulse from PyPI with one CUDA extra, never both, as in
-:doc:`../getting_started`:
+:ref:`simulation-install`:
 
 .. code-block:: bash
 
@@ -183,7 +195,7 @@ The lowering passes through three dialect conversions:
 GPU Simulation
 --------------
 
-To execute on a GPU (requires cuDensityMat runtime):
+To simulate on a GPU (requires cuDensityMat runtime):
 
 .. code-block:: python
 
@@ -255,59 +267,10 @@ them, where the idle Lindbladian is constant. This applies to registers of up
 to 40 levels with decay, and to any register without it; larger ones are
 stepped throughout.
 
-Physical Model
---------------
-
-The simulated space holds only the qudits the program uses: those it gets a
-drive or readout line on, one mode each in increasing order of quantum system index.
-A pair at qudits 13 and 3 of the 17-qudit ``transmon_surface17`` quantum system is a 3 x 3 problem
-with three levels, not a 3^14 one. Couplings and residual ZZ between those
-qudits keep their quantum system values; the other qudits are left out, with their
-couplings, as classical spectators in their ground state. To simulate an
-idle qudit, get a line on it. ``result.qudits`` lists the quantum system qudit of
-each mode: ``result.qudits[i]`` has ``result.dims[i]`` levels and is digit
-``i`` of the state index, least significant first. An ``initial_state``
-uses the same layout, and measurements report quantum system qudits.
-
-The native execution lowering is a transmon model in one rotating frame per
-qudit, with the levels the quantum system's simulation model declares for it (three
-for a ``TransmonModel``) unless ``levels`` sets them. Drive envelopes are converted to X/Y Hamiltonian
-coefficients in radians per nanosecond; tone frequency and phase determine the
-rotating-frame detuning and quadrature. Drive terms are in the rotating-wave
-approximation: the counter-rotating terms, which turn at about twice the
-qudit frequency, are dropped. Against an exact lab-frame evolution of a
-three-level transmon, that costs about 2e-5 in population for a 40 ns pi
-pulse and about 3e-4 for a 10 ns one; the integrator's own error is far
-smaller. A quantum system may supply
-``amplitude_scale_rad_per_ns`` explicitly, or pulse infers a scale from the
-amplitude of the qudit's ``X`` calibration when it publishes one.
-
-The quantum system's relaxation and dephasing data produce Lindblad collapse operators.
-A qudit whose ``thermal_population`` p is nonzero starts in its thermal
-mixture (the excited level holds p, and higher levels follow the same
-Boltzmann ratio p / (1 - p) per level) unless ``initial_state`` is given,
-and relaxes towards it: down at (1 - p) / T1 and up at p / T1, so
-populations relax at the measured 1 / T1. Qudits dephase at their Ramsey
-T2*, or at their Hahn-echo T2 with ``simulate(..., dephasing="t2_echo")``.
-A coupling's operator comes from the system's ``model``: for a
-``TransmonModel`` it is the exchange g (a^dagger b + a b^dagger), with
-``strength_hz`` = g / 2 pi, in the rotating-wave approximation (the
-counter-rotating terms a b and a^dagger b^dagger are dropped). In the
-qudits' own frames it turns at their detuning, so detuned qudits exchange
-little and coupled transmons with three or more levels acquire the
-dispersive ZZ shift. A coupling whose ``strength_hz`` is ``None``, not
-measured yet, is refused by name when the program's qudits include both of
-its qudits. A ``residual_zz`` entry of rate zeta (E11 - E10 - E01 + E00 = zeta) adds zeta n_a n_b. With
-three or more levels, a qudit's drive acts through
-its ladder operator (X = a + a^dagger, Y = i(a^dagger - a)) and
-``anharmonicity_hz`` adds (alpha / 2) n (n - 1), so leakage out of the qubit
-subspace is modeled; with two levels the anharmonicity is calibration
-metadata only.
-
 Unsupported Execution Features
 ------------------------------
 
-The execution lowering fails explicitly for observables, systems with
+The simulation lowering fails explicitly for observables, systems with
 no simulation model, products of two float arguments, arbitrary Python waveform
 callbacks, and waveform-algebra nodes. Built-in waveforms and
 ``custom_samples`` are supported. The callback runtime holds 1024
@@ -332,63 +295,3 @@ not establish production numerical accuracy.
 
 The returned state representation is experimental and may change with the
 lowering and runtime implementation.
-
-.. _measurement-simulation:
-
-Measurement and Feedback
-------------------------
-
-``pulse.simulate()`` evolves a program that measures, and branches on the
-results, in intervals between measurements. A readout measures its qudit in
-the computational basis when it completes: every level ``k`` is a separate
-outcome, and each continues along its own path, on which a branch on that
-measurement takes the arm the outcome selects. The unnormalized states of
-all paths sum to the ensemble
-
-.. math::
-
-   \rho' = \sum_m U_m P_m \rho P_m^\dagger U_m^\dagger
-
-with no sampling error. Requesting ``shots_count`` also samples per-shot records
-of the outcomes from the same branch probabilities.
-
-.. code-block:: python
-
-   @pulse.kernel
-   def active_reset(qubit):
-       drive_line = get_drive_line(qubit)
-       readout_line = get_readout_line(qubit)
-       readout_time = 500 * pulse.ns
-       pi_time = 20 * pulse.ns
-       result = readout(readout_line, square(readout_time, 0.05))
-       sync(drive_line, readout_line)
-       if result:
-           drive(drive_line, square(pi_time, math.pi / 20.0))
-
-   scheduled = active_reset.lower(qs.qudits[0])
-   result = pulse.simulate(scheduled, shots_count=1000, backend="cpu")
-   result.density_matrix   # ensemble state at the end
-   result.level_population(1)   # P(1) of the one qudit; level_population(1, qudit=q) for one of several
-   result.level_populations()   # [P(0), P(1), P(2)] for a three-level qudit
-   result.branches         # [Branch(levels=(0,), probability=0.5, calls=()), ...]
-   result.records          # one row of outcomes per shot
-
-``result.postselect(keep)`` is the result over the branches the test
-``keep`` accepts, a function of a ``Branch``: its state is their state,
-normalized, ``acceptance`` is the probability of the kept branches, and
-``records`` holds the shots that took them. A herald or a check is
-post-selected on its outcome or on a classical call's answer:
-
-.. code-block:: python
-
-   kept = result.postselect(lambda b: b.levels[0] == 0)   # the shots that read 0
-   kept.acceptance            # their probability, 0 to 1
-   kept.density_matrix        # their state, of trace 1
-   kept.level_populations()
-
-``backend="cpu"`` integrates the same lowered operator with a NumPy RK4
-reference; ``backend="gpu"`` evolves each interval with cuDensityMat, starting
-from the projected state. By default each qudit has the levels its quantum system's
-model declares (three for a transmon); ``levels=2`` simulates qubits, an int
-sets every qudit's levels and a dict by quantum system qudit index sets those it
-names. With three or more levels a transmon includes its anharmonicity.

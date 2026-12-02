@@ -26,7 +26,7 @@ from collections.abc import Mapping
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidValueError, NotFoundError
+from .._errors import InvalidTypeError, InvalidValueError, NotFoundError
 
 if TYPE_CHECKING:
     from .transmon_model import ChargeCoupledPair, TransmonCircuit
@@ -63,12 +63,18 @@ class Calibration:
         self._data = copy.deepcopy(dict(data))
 
     def _name(self, data: Mapping[str, Any], name: str, measurement_run: str | None) -> None:
+        if not isinstance(data, Mapping):
+            raise InvalidTypeError(
+                f"calibration {name!r}: the data must be a mapping, got {type(data).__name__}"
+            )
         schema = data.get("_schema", {})
         measurement_run = (
             schema.get("default_measurement_run") if measurement_run is None else measurement_run
         )
         measurement_runs = data.get("measurement_runs", {})
         if measurement_run not in measurement_runs:
+            if not measurement_runs:
+                raise InvalidValueError(f"calibration {name!r} has no measurement runs")
             raise InvalidValueError(
                 f"calibration {name!r} has no measurement run {measurement_run!r}; "
                 f"it has {', '.join(sorted(measurement_runs))}"

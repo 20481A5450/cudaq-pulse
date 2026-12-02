@@ -596,6 +596,32 @@ def test_shape_known_does_not_read_float_samples_one_by_one():
     assert _counted(lambda: shape_key(many) is not None)[2] > 2 * 4096
 
 
+@pytest.mark.parametrize(
+    ("node", "error", "got"),
+    [
+        (3, pulse.InvalidTypeError, "int 3"),
+        ([], pulse.InvalidTypeError, "list []"),
+        ({}, pulse.InvalidValueError, "{}"),
+        ({"shape": "neg", "of": [{"duration": 4}]}, pulse.InvalidValueError, "{'duration': 4}"),
+    ],
+)
+def test_what_is_not_a_waveform_node_is_refused(node, error, got):
+    message = f'a waveform node of an exported program is a mapping with a "shape", got {got}'
+    for call in (shape_key, shape_known, lambda node: sample_waveform(node, 4)):
+        with pytest.raises(error) as info:
+            call(node)
+        assert str(info.value) == message
+    assert shape_key(None) is None and shape_known(None) is False
+
+
+@pytest.mark.parametrize("rate", [math.nan, math.inf, -math.inf, 0, -2.0])
+def test_sample_waveform_refuses_a_rate_that_is_not_a_positive_finite_number(rate):
+    node = {"shape": "gaussian", "params": {"duration": 16.0, "sigma": 4.0, "amplitude": 0.5}}
+    with pytest.raises(pulse.InvalidValueError, match="^samples_per_cycle must be a positive"):
+        sample_waveform(node, 16, rate)
+    assert len(sample_waveform(node, 16, 2)) == 32
+
+
 @pulse.kernel
 def two_amplitudes(q, a: float, b: float):
     d = get_drive_line(q)
@@ -648,6 +674,24 @@ def test_limits_report_instruction_spacing_detectors_and_feedback():
         Q[0], Q[1]
     )
     assert check(lowered, limits) == []
+
+
+def test_check_and_usage_refuse_what_is_not_a_scheduled_kernel():
+    for function in (check, controller_module.usage):
+        name = function.__name__
+        for value, kind in ((3, "int"), (close_drives, "Kernel")):
+            with pytest.raises(pulse.InvalidTypeError) as info:
+                function(value)
+            assert str(info.value) == (
+                f"{name}() takes a scheduled kernel, as kernel.lower(...) returns; got {kind}"
+            )
+    lowered = pulse.compile(close_drives).lower(Q[0], Q[1])
+    for limits, kind in ((3, "int"), (ControlSystem(), "ControlSystem")):
+        with pytest.raises(pulse.InvalidTypeError) as info:
+            check(lowered, limits)
+        assert str(info.value) == f"check()'s limits are a pulse.Controller or None, got {kind}"
+    assert check(lowered, None) == check(lowered) == []
+    assert check(lowered, Controller()) == []
 
 
 def _reset_each(n):

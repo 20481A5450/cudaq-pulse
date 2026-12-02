@@ -6,94 +6,173 @@ CUDA-Q Pulse
 ============
 
 .. image:: _static/cudaq-pulse-banner.svg
-   :alt: CUDA-Q Pulse: a Python pulse kernel beside a timeline of drive, readout and GPU lanes. A readout result goes to a GPU decoder over NVQLink within a latency budget, and the answer conditions the next drive pulse.
+   :alt: CUDA-Q Pulse: a Python pulse kernel beside a timeline of drive, readout and GPU lanes. As the kernel describes it, a readout result goes to a decoder on a GPU over NVQLink within a latency budget, and the answer conditions the next drive pulse. What Runs Today says which parts of this run.
    :width: 100%
    :class: mb-4
 
-**CUDA-Q Pulse** puts the pulses, the measurements and the classical calls
-between them in one Python program, compiled to open MLIR, then simulated,
-emulated, or exported to your controller:
+**CUDA-Q Pulse** compiles pulse programs for quantum control electronics.
+It is for people who build and run QPUs and their control systems: hardware
+and control engineers, calibration and quantum error correction
+researchers, and controller vendors who want one open format to compile to.
+You write the pulses, the measurements and the classical decisions between
+them as one Python kernel, and you describe your control system as data. The
+compiler schedules the program, checks it against that control system, and
+hands a controller backend a timed program to turn into what your
+sequencers execute. The same compiled program can also be simulated and
+emulated.
 
-1. Write a pulse kernel with the ``@pulse.kernel`` DSL, calling classical
-   functions (``@pulse.classical``) where it needs their answers.
-2. Compile it with ``pulse.compile()`` and schedule it with ``lower()``;
-   inspect the schedule and the MLIR, or extend the pipeline with custom
-   passes.
-3. Send the one compiled program to any of three destinations: simulate it
-   (``pulse.simulate``, with the NumPy reference on any machine or on an
-   NVIDIA GPU), emulate it in virtual time against its classical services
-   (``classical.emulation.emulate``), or export it to a controller backend
-   (``export_to_controller()``).
+Start here
+----------
 
-New to CUDA-Q Pulse? Start with :doc:`tutorials/first_pulse_program`, which
-goes from installing it to a simulated Rabi oscillation.
+.. grid:: 1
+   :gutter: 3
+
+   .. grid-item-card:: Getting Started
+      :link: getting_started
+      :link-type: doc
+      :link-alt: Getting Started
+
+      New here? Start with this page. It installs CUDA-Q Pulse, compiles one kernel and prints the timed program a controller would run.
+
+      .. card-footer::
+
+         :bdg-primary:`Start here`
+
+Then read :doc:`tutorials/first_pulse_program`: the tutorial explains that
+kernel line by line and simulates it.
+
+Then pick what you are doing
+----------------------------
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: Bring up control electronics
+      :link: tutorials/control_electronics
+      :link-type: doc
+      :link-alt: Bring up control electronics
+
+      Describe your controllers, check programs against their limits and write the backend that feeds your sequencers.
+
+      .. card-footer::
+
+         Read first: From a Kernel to Your Control Electronics
+
+   .. grid-item-card:: Calibrate a device
+      :link: tutorials/coherence
+      :link-type: doc
+      :link-alt: Calibrate a device
+
+      Sweep pulses, measure coherence and track a drifting qubit.
+
+      .. card-footer::
+
+         Read first: Coherence: T1, Ramsey and Echo
+
+   .. grid-item-card:: Run feedback and error correction
+      :link: tutorials/measure_and_react
+      :link-type: doc
+      :link-alt: Run feedback and error correction
+
+      Branch on readouts and call decoders with a deadline during a shot.
+
+      .. card-footer::
+
+         Read first: Measure and React
+
+   .. grid-item-card:: Describe a QPU
+      :link: tutorials/own_quantum_system
+      :link-type: doc
+      :link-alt: Describe a QPU
+
+      Give your own qudits, couplings and calibrations, in Python or a system file.
+
+      .. card-footer::
+
+         Read first: Describe Your Own Quantum System
+
+   .. grid-item-card:: Simulation
+      :link: simulation/index
+      :link-type: doc
+      :link-alt: Simulation
+
+      Run a compiled program on a CPU or an NVIDIA GPU, or in virtual time against its classical services. Its CPU tutorial is "Your First Pulse Program". Flux lines are not modeled, so a simulated program has no entangling gate from a CZ.
+
+      .. card-footer::
+
+         Read first: Simulation
+
+   .. grid-item-card:: Extend the compiler
+      :link: architecture/pipeline
+      :link-type: doc
+      :link-alt: Extend the compiler
+
+      Read the MLIR dialects and add passes of your own.
+
+      .. card-footer::
+
+         Read first: Compilation Pipeline
+
+:doc:`use_cases` is the full list: every tutorial, guide page, reference
+page and example under these six, in reading order.
+
+Teaching with CUDA-Q Pulse? The tutorials form a sequence that runs on a
+laptop CPU, and the challenges at the end of :doc:`examples` are exercises
+that score themselves.
+
+:doc:`status` says what runs on your machine today, what a backend you
+write receives, and what is not available yet. The project gives no access
+to a QPU.
+
+Looking for something else?
+---------------------------
+
+CUDA-Q Pulse works below gates, at the level of pulses and their timing.
+For gates, circuits and algorithms, and for GPU simulation of circuits, see
+`CUDA-Q <https://nvidia.github.io/cuda-quantum/>`_. For course material,
+see `CUDA-Q Academic <https://github.com/NVIDIA/cuda-q-academic>`_.
 
 Project status
 --------------
 
 .. note::
 
-   CUDA-Q Pulse is an early-stage research project. We are releasing it now
-   because the pulse layer is where much of the open work in quantum control
-   happens, and we want to build it in the open with the people who use it.
-   It is under active development: expect bugs, incomplete features, and
-   incompatible changes to the Python APIs, MLIR dialects and file formats
-   between releases. It is not a supported CUDA-Q product feature. We invite
-   you to try it with your own quantum systems and help shape its direction.
+   CUDA-Q Pulse is a research preview: expect bugs and incompatible changes
+   between releases. It is not a supported CUDA-Q product feature.
+   "Stability" in :doc:`status` says what may change.
 
 .. toctree::
-   :maxdepth: 2
-   :caption: Getting Started
+   :hidden:
+   :caption: Start here
 
    getting_started
+   status
 
 .. toctree::
-   :maxdepth: 1
-   :caption: Tutorials
+   :hidden:
+   :caption: Control electronics
+
+   user_guide/control_systems
+   user_guide/backend_program
+   user_guide/writing_backends
+
+.. toctree::
+   :hidden:
+   :caption: Learn
 
    tutorials/index
+   user_guide/index
+   simulation/index
 
 .. toctree::
-   :maxdepth: 2
-   :caption: User Guide
+   :hidden:
+   :caption: Reference
 
-   user_guide/kernels
-   user_guide/operations
-   user_guide/conventions
-   user_guide/compilation
-   user_guide/quantum_systems
-   user_guide/custom_passes
-   user_guide/editors
-   user_guide/classical_calls
-   user_guide/timing
-   user_guide/controller_backends
-
-.. toctree::
-   :maxdepth: 2
-   :caption: API Reference
-
+   use_cases
    api/index
-
-.. toctree::
-   :maxdepth: 2
-   :caption: Architecture
-
-   architecture/pipeline
-   architecture/dialects
-   architecture/mlir_passes
-
-.. toctree::
-   :maxdepth: 1
-   :caption: Resources
-
+   architecture/index
    examples
-   performance
-
-.. toctree::
-   :maxdepth: 1
-   :caption: Preview / Experimental
-
-   user_guide/gpu_execution
+   Performance <performance>
 
 
 Indices and tables

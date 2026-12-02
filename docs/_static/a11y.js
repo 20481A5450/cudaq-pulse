@@ -59,8 +59,9 @@
     status.setAttribute("role", "status");
     results.parentNode.insertBefore(status, results);
 
-    // Titles that look alike sit together in the list ("Classical Calls API",
-    // "Classical Calls at QPU Runtime"), so each result says where it is from.
+    // Titles that look alike sit together in the list ("Call Classical Code
+    // During a Shot", "Calling Classical Code During Quantum Runtime"), so
+    // each result says where it is from.
     function label(link) {
       var base = root.dataset.content_root || "";
       var path = link.getAttribute("href") || "";
