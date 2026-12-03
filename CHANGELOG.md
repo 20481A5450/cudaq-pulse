@@ -1349,7 +1349,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   40-cycle readout, with a 4-cycle drive on the first line after them,
   started the first line at cycles 40, 45 and 50 rolled and 45, 50 and 55
   unrolled). A loop that holds another loop starts its arm as before, where
-  its earliest pulse does for every controller.
+  its earliest pulse does for every controller. A few such loops that
+  compiled rolled only because their `alap` schedule gave way to the asap
+  one are now refused, as their unrolled form already was: a `sync` in them
+  lines up pulses of controllers that share no `reference_clock_ghz`, which
+  then land within 1 cycle of where they are meant to, more than an
+  `alignment_tolerance_cycles` of 0 allows; the message names the remedy (a
+  shared reference clock, or a tolerance of 1).
 
 - **A kernel of any qudits is scheduled as the kernel written for the
   qudits a call binds.** A kernel with `pulse.Qudit` parameters is scheduled

@@ -839,6 +839,90 @@ def test_a_rolled_loop_in_an_arm_with_a_sync_on_two_controllers_is_scheduled_as_
         assert synced >= read + 700
 
 
+def _four_on(name, *controllers, reference_clock_ghz=None):
+    """Four qudits; each controller drives and reads out the qudits it is
+    given with, with its own keyword arguments."""
+    qudits = {
+        i: PhysicalQudit(i, 4.6e9 + 7.0e7 * i, 40.0, 20.0, anharmonicity_hz=-2.1e8)
+        for i in range(4)
+    }
+    system = ControlSystem(
+        controllers=[
+            Controller(drive_lines=q, readout_lines=q, max_amplitude=1.0, **extra)
+            for q, extra in controllers
+        ],
+        **({"reference_clock_ghz": reference_clock_ghz} if reference_clock_ghz else {}),
+    )
+    return pulse.quantum_system(name=name, qudits=qudits, clock_ghz=2.0, control_system=system)
+
+
+@pulse.kernel
+def a_sync_before_a_loop_with_readouts(qs):
+    c = get_drive_line(qs[2])
+    d = get_drive_line(qs[3])
+    s = get_readout_line(qs[2])
+    if readout(get_readout_line(qs[0]), square(40, 0.05)):
+        if readout(s, square(24, 0.05)):
+            for _ in range(3):
+                sync(d, c)
+                for _ in range(3):
+                    drive(c, square(20, 0.1))
+                    readout(s, square(16, 0.05))
+
+
+@pulse.kernel
+def a_sync_in_a_measured_if_in_a_loop(qs):
+    b = get_drive_line(qs[1])
+    d = get_drive_line(qs[3])
+    s = get_readout_line(qs[2])
+    if readout(get_readout_line(qs[0]), square(16, 0.05)):
+        drive(b, square(8, 0.1))
+    else:
+        for _ in range(6):
+            drive(b, square(12, 0.15))
+            if readout(s, square(16, 0.05)):
+                sync(b, s)
+                drive(d, square(12, 0.2))
+
+
+def _two_plain():
+    return _four_on("two_plain", ([0, 1], {}), ([2, 3], {}))
+
+
+def _three():
+    return _four_on(
+        "three",
+        ([0], {"feedback_latency_cycles": 8, "peer_latency_cycles": {1: 20, 2: 60}}),
+        (
+            [1, 2],
+            {"cycles_per_timestep": 2, "feedback_latency_cycles": 0, "peer_latency_cycles": 36},
+        ),
+        ([3], {"cycles_per_timestep": 4, "feedback_latency_cycles": 24}),
+        reference_clock_ghz=2.0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("kernel", "system"),
+    [(a_sync_before_a_loop_with_readouts, _two_plain), (a_sync_in_a_measured_if_in_a_loop, _three)],
+    ids=["sync_before_a_loop", "sync_in_a_measured_if"],
+)
+def test_a_rolled_loop_in_an_arm_with_a_sync_is_scheduled_alap_as_unrolled(kernel, system):
+    # A sync starts its controller in the arm but is no op of its lines'
+    # group, and a controller starts in a group where the earliest of its
+    # ops and syncs there does: were either not so, these two would be
+    # scheduled otherwise rolled than unrolled.
+    qpu = system()
+    rolled, unrolled = (
+        pulse.compile(
+            kernel, quantum_system=qpu, schedule="alap", unroll_threshold=threshold, passes=()
+        ).lower(qpu.qudits[0:4])
+        for threshold in (0, 10**7)
+    )
+    assert _events(rolled) == _events(unrolled)
+    assert rolled.duration == unrolled.duration
+
+
 @pulse.kernel(unroll_threshold=0)
 def readout_synced_in_a_loop(qs):
     d0 = get_drive_line(qs[0])
