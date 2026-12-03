@@ -281,7 +281,8 @@ readouts and answers exports none of these keys.
 
 A sync has ``lines``, the lines it joins, and lasts 0 cycles: no event on
 those lines before it ends after its start, and none after it starts
-before.
+before. Its start is never before the start of its segment: a sync after an
+answer its lines waited for is listed where that answer's segment starts.
 
 A classical call is a ``submit``, while the request holds its link, and an
 ``answer``, when the answer is taken. Both have ``link`` and ``function``;
