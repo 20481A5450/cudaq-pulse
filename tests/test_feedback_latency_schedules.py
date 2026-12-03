@@ -885,8 +885,66 @@ def a_sync_in_a_measured_if_in_a_loop(qs):
                 drive(d, square(12, 0.2))
 
 
+@pulse.kernel
+def a_sync_on_a_line_out_of_a_sync(qs):
+    a = get_drive_line(qs[0])
+    b = get_drive_line(qs[1])
+    c = get_drive_line(qs[2])
+    d = get_drive_line(qs[3])
+    if readout(get_readout_line(qs[0]), square(16, 0.05)):
+        for _ in range(5):
+            sync(a, b)
+            sync(b, c)
+            drive(a, square(8, 0.15))
+            drive(d, square(4, 0.1))
+    drive(a, square(4, 0.1))
+
+
+@pulse.kernel
+def a_sync_on_a_line_out_of_an_inner_loop(qs):
+    a = get_drive_line(qs[0])
+    c = get_drive_line(qs[2])
+    d = get_drive_line(qs[3])
+    s = get_readout_line(qs[2])
+    if readout(get_readout_line(qs[0]), square(16, 0.05)):
+        for _ in range(5):
+            drive(a, square(12, 0.1))
+            for _ in range(2):
+                sync(c, s)
+            sync(c, d)
+            drive(c, square(6, 0.1))
+        drive(c, square(60, 0.1))
+    drive(a, square(4, 0.1))
+
+
+@pulse.kernel
+def a_sync_on_a_line_an_inner_loop_carries(qs):
+    a = get_drive_line(qs[0])
+    b = get_drive_line(qs[1])
+    c = get_drive_line(qs[2])
+    s = get_readout_line(qs[2])
+    if readout(get_readout_line(qs[0]), square(16, 0.05)):
+        for _ in range(5):
+            drive(a, square(8, 0.1))
+            for _ in range(2):
+                sync(c, s)
+            sync(c, b)
+            drive(c, square(6, 0.1))
+        drive(c, square(60, 0.1))
+    drive(a, square(4, 0.1))
+
+
 def _two_plain():
     return _four_on("two_plain", ([0, 1], {}), ([2, 3], {}))
+
+
+def _two_lat():
+    return _four_on(
+        "two_lat",
+        ([0, 1], {"feedback_latency_cycles": 10, "peer_latency_cycles": 50}),
+        ([2, 3], {"feedback_latency_cycles": 30, "peer_latency_cycles": 8}),
+        reference_clock_ghz=2.0,
+    )
 
 
 def _three():
@@ -904,14 +962,28 @@ def _three():
 
 @pytest.mark.parametrize(
     ("kernel", "system"),
-    [(a_sync_before_a_loop_with_readouts, _two_plain), (a_sync_in_a_measured_if_in_a_loop, _three)],
-    ids=["sync_before_a_loop", "sync_in_a_measured_if"],
+    [
+        (a_sync_before_a_loop_with_readouts, _two_plain),
+        (a_sync_in_a_measured_if_in_a_loop, _three),
+        (a_sync_on_a_line_out_of_a_sync, _two_lat),
+        (a_sync_on_a_line_out_of_an_inner_loop, _three),
+        (a_sync_on_a_line_an_inner_loop_carries, _two_plain),
+    ],
+    ids=[
+        "sync_before_a_loop",
+        "sync_in_a_measured_if",
+        "line_out_of_a_sync",
+        "line_out_of_an_inner_loop",
+        "line_an_inner_loop_carries",
+    ],
 )
 def test_a_rolled_loop_in_an_arm_with_a_sync_is_scheduled_alap_as_unrolled(kernel, system):
     # A sync starts its controller in the arm but is no op of its lines'
     # group, and a controller starts in a group where the earliest of its
-    # ops and syncs there does: were either not so, these two would be
-    # scheduled otherwise rolled than unrolled.
+    # ops and syncs there does: were either not so, the first two would be
+    # scheduled otherwise rolled than unrolled. A sync's group is the one
+    # its first line comes from, also through another sync, out of an inner
+    # loop, or as a line an inner loop carries (not the rolled loop's own).
     qpu = system()
     rolled, unrolled = (
         pulse.compile(
