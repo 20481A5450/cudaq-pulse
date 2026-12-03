@@ -1011,15 +1011,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **A sum's operands keep their amplitudes in `shape_key`.** An operand's
-  amplitude was dropped as an overall factor is, so
-  `wf_add(gaussian(40, 0.1, 10), square(40, 0.05))` and the same sum with a
-  Gaussian of amplitude 0.4 had one key, though their samples are not
-  proportional: the format `/2` export gave them one `shape_id`, and the
-  waveform memory check counted them once. The operands of `wf_add` and
-  `wf_sub` now keep every number, and a `float` parameter that sets an
-  amplitude inside a sum reaches `"shape"` in `parameters`. The factors of
-  `wf_mul` still drop theirs.
 - **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
   rounds of a branch in a loop inside a loop.** The bound the check takes
   first treated the arms of a measured `if` in an inner rolled loop as the
@@ -1385,6 +1376,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module without the call's qudits, whose lines have none. They are read
   from the call's placed module and are the rows of the same kernel written
   for those qudits.
+- **A sum's operands keep their amplitudes in `shape_key`.** An operand's
+  amplitude was dropped as an overall factor is, so
+  `wf_add(gaussian(40, 0.1, 10), square(40, 0.05))` and the same sum with a
+  Gaussian of amplitude 0.4 had one key, though their samples are not
+  proportional: the format `/2` export gave them one `shape_id`, and the
+  waveform memory check counted them once. The operands of `wf_add` and
+  `wf_sub` now keep every number, and a `float` parameter that sets an
+  amplitude inside a sum reaches `"shape"` in `parameters`. The factors of
+  `wf_mul` still drop theirs.
+
 - **An `if` / `elif` chain on measurement results tests each result
   once.** Inside an arm of an `if` on a result the result is known, but a
   test of it there (the next arm of a chain, the other side of an `or`,
@@ -2718,6 +2719,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same rules as Python's on either side of a time, and a NumPy array times
   a unit is a `TypeError` that says to multiply its elements, rather than
   an array that lost its unit.
+- **`QuantumSystem.as_dict()` writes a calibration that is not shipped.**
+  It told a shipped calibration by loading one of the same name, and that
+  load raised `NotFoundError` ("no calibration 'lab'") for a calibration
+  read from a file, held inline in a system file or made with
+  `Calibration(data, name=...)`, so no such system could be saved, and a
+  system file with its calibration inline could not be loaded and saved
+  again. A shipped calibration is now written by its name and any other by
+  its data, with no file read.
 - **`calibration.sparse_phase` no longer fails on counts whose phase error
   is zero.** It raised `ValueError: math domain error` for counts such as
   20, 50 and 50 ones of 50 shots (7 of the 132,651 count triples of 50
