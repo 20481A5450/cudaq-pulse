@@ -576,7 +576,16 @@ class _AtOnce:
             shared = mine if shared is None else shared & mine
             if not shared:
                 return {}
-        conditions = [{"branch": b, "arm": a} for b, a in sorted(shared or (), key=repr)]
+        # A branch in a loop of the node runs once a copy of that loop: one
+        # arm of it holds the pulses of one copy, not of every copy. Every
+        # pulse in an arm of such a branch is in the node's own loop, in the
+        # node or in a loop inside it.
+        own = id(node.orig)
+        conditions = [
+            {"branch": b, "arm": a}
+            for b, a in sorted(shared or (), key=repr)
+            if own not in self.enclosing.get(b, ())
+        ]
         return self._arms(conditions, path)
 
 

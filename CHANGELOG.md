@@ -1011,6 +1011,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
+  rounds of a branch in a loop inside a loop.** The bound the check takes
+  first treated the arms of a measured `if` in an inner rolled loop as the
+  arms of one round, so it took the larger arm where a then-arm of one
+  round and an else-arm of a later round play together. A measured `if` in
+  65 rounds inside a loop of 65 played 4 drives at once under `alap` and
+  compiled for `max_concurrent_drives=3`; it is now placed as `alap_rcp`
+  places it, as a program past the limit is.
 - **`exposed_cycles` counts the waits on a line.** `classical_report()`
   looked only at drives and readouts to find when the first use of an
   answer could start. A variable wait whose length is the answer, with a
