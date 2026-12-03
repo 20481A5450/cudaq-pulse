@@ -110,6 +110,10 @@ class TransmonCircuit:
         return (f(flux + step) - 2.0 * f(flux) + f(flux - step)) / step**2
 
     def _invert(self, frequency: Callable[[float], float], target_hz: float, tol: float) -> float:
+        if not (math.isfinite(tol) and tol > 0.0):
+            raise InvalidValueError(
+                f"tol must be a positive, finite number of flux quanta, got {tol}"
+            )
         lo, hi = 0.0, 0.5
         f_lo, f_hi = frequency(lo), frequency(hi)
         # A sweet spot's own frequency, up to rounding, is in range.
@@ -123,6 +127,8 @@ class TransmonCircuit:
             )
         while hi - lo > tol:
             mid = 0.5 * (lo + hi)
+            if mid == lo or mid == hi:
+                break
             if (frequency(mid) - target_hz) * (f_lo - target_hz) > 0:
                 lo = mid
             else:

@@ -1205,6 +1205,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   drive again gave a module that grew with the rounds, 2000 rounds ten
   times the operations of 200. The loop is now kept, one round ahead of
   it, with the schedule it had.
+- **`TransmonCircuit.flux_for_f01` and `flux_for_f12` validate `tol` and stop when bisection stalls.**
+  A `tol` that is zero, negative, NaN, or infinite now raises `InvalidValueError`, and bisection
+  stops if the midpoint equals either endpoint (e.g. `tol=1e-17` below float spacing).
+
 - **Values that a loop exchanges stay two after a round run behind it.**
   A schedule may execute a loop's last round after the loop (under `alap`,
   where the last round ends differently). For a loop that exchanges two
