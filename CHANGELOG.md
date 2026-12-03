@@ -1131,6 +1131,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   refused because `max_latency_ns` was not. Each call is now checked from
   its scheduled send and budget, and the error names the wait's timeout
   when that sets the budget.
+- **`pulse.simulate` rejects non-numeric `t_end` and `dt_ns`.** Passing a
+  string, list, or bool for `t_end` or `dt_ns` now raises
+  `InvalidTypeError` naming the option instead of failing later in comparison
+  or accepting `bool` as a number.
+
 - **A tone change written after a point where timing can move is made no
   earlier than its segment starts.** A `shift_phase`, `set_phase`,
   `shift_frequency` or `set_frequency` written after an answer of a
