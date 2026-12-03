@@ -1675,6 +1675,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   attributes and iteration of `not result` or of a comparison, `[*d]`,
   calling a comparison and `type(d)(1)` read as before. Messages about
   plain values read as before.
+- **`QuantumSystem.qudit("")` no longer returns a qudit without a label.** An
+  empty label matched the first qudit that had none, so a label read from a
+  file or a table that turned out to be empty picked a qudit without an error.
+  It now raises the `NotFoundError` an unknown label raises, which names the
+  system's labels or, on a system whose qudits have no labels, says they have
+  none. Every non-empty label finds its qudit or is refused as before.
+
 - **A computation Python refuses while a kernel traces is a
   `CompilationError`.** An operator on values known while tracing that
   raised an `ArithmeticError` or a `ValueError`, or a subclass of one

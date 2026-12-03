@@ -7,6 +7,7 @@ from __future__ import annotations
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse.compiler import IRLevel
+from cudaq_pulse.quantum_systems import PhysicalQudit
 
 TRANSMON_SURFACE17 = "transmon_surface17"
 
@@ -25,6 +26,30 @@ def test_a_qudit_by_its_label():
     assert generic.qudit("Q1") is generic.qudits[1]
     with pytest.raises(pulse.NotFoundError, match="its labels are Q0, Q1$"):
         generic.qudit("D1")
+
+
+def test_an_empty_label_matches_no_qudit():
+    mine = pulse.quantum_system(
+        name="mine",
+        qudits={
+            0: PhysicalQudit(0, 5.0e9, 50.0, 30.0),
+            1: PhysicalQudit(1, 5.1e9, 50.0, 30.0, label="B"),
+        },
+    )
+    assert mine.qudit("B") is mine.qudits[1]
+    with pytest.raises(pulse.NotFoundError, match="has no qudit labelled ''; its labels are B$"):
+        mine.qudit("")
+    plain = pulse.quantum_system(
+        name="plain",
+        qudits={
+            0: PhysicalQudit(0, 5.0e9, 50.0, 30.0),
+            1: PhysicalQudit(1, 5.1e9, 50.0, 30.0),
+        },
+    )
+    with pytest.raises(
+        pulse.NotFoundError, match="has no qudit labelled ''; its qudits have no labels$"
+    ):
+        plain.qudit("")
 
 
 def test_the_close_name_suggested_is_the_one_difflib_picks():
