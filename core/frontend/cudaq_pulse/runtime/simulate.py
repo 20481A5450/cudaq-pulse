@@ -1060,7 +1060,7 @@ def _simulate_compiled(
         state = _thermal_state(target, qudits, dims, state)
     engine: _Backend
     if backend == "cpu":
-        engine = _CpuBackend(module, dims, dt_ns, base, lock, arguments)
+        engine = _CpuBackend(module, dims, dt_ns, base, lock, arguments, compiled)
     else:
         # A program with classical calls lowers only with their answers
         # bound: the backend lowers its placeholders, as each interval does.
@@ -1878,18 +1878,36 @@ class _CpuBackend(_Backend):
         base: str,
         lock: Any,
         arguments: list[float],
+        compiled: Any,
     ) -> None:
         super().__init__(module, dims, dt_ns, base, lock)
         self.arguments = arguments
+        self.compiled = compiled
 
     def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
         return self.density(state)
 
+    def bind(self) -> None:
+        """Lower from the call's module with its float values in it, as the
+        GPU path does."""
+        module = self.compiled._concrete()
+        if self.compiled.runtime_selects:
+            module = module.resolve_selects()
+        self.module, self.arguments = module, []
+
     def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
         steps = self.steps(t0, t1)
-        with self.lock:
-            self.module.set_attributes(self.base, _interval_attributes(entries, t0, t1, steps))
-            _, hamiltonian, collapse, *_ = self.module.operator_program(self.arguments)
+        try:
+            with self.lock:
+                self.module.set_attributes(self.base, _interval_attributes(entries, t0, t1, steps))
+                _, hamiltonian, collapse, *_ = self.module.operator_program(self.arguments)
+        except RuntimeError:
+            # A drive that is not affine in the float arguments lowers only
+            # with their values bound.
+            if not self.arguments:
+                raise
+            self.bind()
+            return self.evolve(state, entries, t0, t1)
         static = np.zeros((self.dim, self.dim), dtype=np.complex128)
         driven = []
         for re, im, kind, params, factors in hamiltonian:
