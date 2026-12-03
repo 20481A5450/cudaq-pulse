@@ -1245,6 +1245,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the segment the answer opens, so its time from its segment's start was
   negative. It is listed at its segment's start. Only that cycle changes:
   the pulses, the segments and the keys of the export are as before.
+- **Finding the line of a rejected value stops nothing in other threads.**
+  To name the kernel line of a value the compiler rejects (a zero `sigma`,
+  a NaN amplitude), the compile traces the kernel again with Python's
+  `sys.monitoring` events on, which reach every thread. Another thread that
+  started a function of its own meanwhile had the tracer's internal `_Stop`
+  raised in it, which `except Exception` does not catch, so a worker or the
+  main program died while the compiling thread got its `CompilationError`.
+  The events now act in the compiling thread alone.
+
 - **A call bound again on other qudits without its values.**
   `call.bind([], carriers, target)` on a call of a kernel of any qudits with
   float parameters raised a bare `IndexError`. It is the `InvalidTypeError`
@@ -1582,14 +1591,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   ... 3 drives play at once ... compile with schedule="rcp" or "alap_rcp"`:
   `alap` places a program past a limit again as `alap_rcp` does, which
   failed. They compile now too, placed as under `rcp`.
-- **Finding the line of a rejected value stops nothing in other threads.**
-  To name the kernel line of a value the compiler rejects (a zero `sigma`,
-  a NaN amplitude), the compile traces the kernel again with Python's
-  `sys.monitoring` events on, which reach every thread. Another thread that
-  started a function of its own meanwhile had the tracer's internal `_Stop`
-  raised in it, which `except Exception` does not catch, so a worker or the
-  main program died while the compiling thread got its `CompilationError`.
-  The events now act in the compiling thread alone.
 - **Errors about a kernel's own Python name a pulse value by what it
   is.** A message that quoted a measurement result, a line, a tone or a
   waveform printed its name in the IR: `int(not s0)` on a result gave
@@ -2717,6 +2718,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same rules as Python's on either side of a time, and a NumPy array times
   a unit is a `TypeError` that says to multiply its elements, rather than
   an array that lost its unit.
+- **`QuantumSystem.as_dict()` writes a calibration that is not shipped.**
+  It told a shipped calibration by loading one of the same name, and that
+  load raised `NotFoundError` ("no calibration 'lab'") for a calibration
+  read from a file, held inline in a system file or made with
+  `Calibration(data, name=...)`, so no such system could be saved, and a
+  system file with its calibration inline could not be loaded and saved
+  again. A shipped calibration is now written by its name and any other by
+  its data, with no file read.
 - **`calibration.sparse_phase` no longer fails on counts whose phase error
   is zero.** It raised `ValueError: math domain error` for counts such as
   20, 50 and 50 ones of 50 shots (7 of the 132,651 count triples of 50

@@ -621,7 +621,7 @@ GPU support is off by default and, when requested, mandatory: configuration
 fails rather than silently producing a compiler-only build.
 
 ```bash
-uv pip install -r pyproject.toml --extra cu12
+CUDAQ_PULSE_UNPINNED_TOOLS=1 uv pip install -r pyproject.toml --extra cu12
 SITE="$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 
 cmake --preset gpu -DCUDAQ_PULSE_CUDA12_ROOT="/usr/local/cuda-12.9;$SITE"
@@ -632,6 +632,9 @@ cmake --build build/gpu --target check-pulse-gpu
 The first command installs the `[cu12]` extra's dependencies (not the package
 itself) into `.venv`: the same libraries `pip install "cudaq-pulse[cu12]"`
 gives users, including the cuDensityMat headers the build compiles against.
+`CUDAQ_PULSE_UNPINNED_TOOLS=1` leaves out the package's pin on
+`cudaq-pulse-tools` at the tree's own version, which no index has between
+releases; the CMake build makes `cudaq-pulse-opt` itself.
 `check-pulse-gpu` runs the cuDensityMat linkage smoke test and the numerical
 GPU suite, and fails if no device is usable.
 

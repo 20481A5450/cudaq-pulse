@@ -3198,7 +3198,6 @@ def _device_data(quantum_system: QuantumSystem) -> dict[str, Any]:
     import json
 
     from . import __version__
-    from .quantum_systems.calibration import Calibration
 
     data: dict[str, Any] = {"format": SYSTEM_FORMAT, "written_by": f"cudaq-pulse {__version__}"}
     spec = quantum_system._spec
@@ -3232,16 +3231,10 @@ def _device_data(quantum_system: QuantumSystem) -> dict[str, Any]:
         data["clock_ghz"] = quantum_system.clock_ghz
     calibration = quantum_system.calibration
     if calibration is not None:
-        shipped = None
-        try:
-            shipped = Calibration.load(
-                calibration.name, measurement_run=calibration.measurement_run
-            )
-        except (OSError, ValueError):
-            pass
+        # A shipped calibration is written by its name, any other by its data.
         data["calibration"] = (
             calibration.name
-            if shipped == calibration
+            if calibration._shipped is not None
             else json.loads(json.dumps(calibration._data))
         )
         data["measurement_run"] = calibration.measurement_run
