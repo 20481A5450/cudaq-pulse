@@ -709,6 +709,44 @@ def test_a_rolled_loop_in_an_arm_on_two_controllers_plays_as_unrolled(trips, sys
     assert rolled.duration == unrolled.duration
 
 
+def _nested_rounds_in_an_arm(trips, inner):
+    @pulse.kernel
+    def rounds(qs):
+        d0 = get_drive_line(qs[0])
+        d1 = get_drive_line(qs[1])
+        if readout(get_readout_line(qs[0]), square(20, 0.01)):
+            for _ in range(trips):
+                drive(d1, square(40, 0.2))
+                for _ in range(inner):
+                    drive(d0, square(40, 0.1))
+                drive(d1, square(40, 0.2))
+
+    return rounds
+
+
+@pytest.mark.parametrize(("trips", "inner"), [(120, 3), (50, 6)])
+def test_a_rolled_loop_holding_a_loop_in_an_arm_on_two_controllers_fits_its_latency(trips, inner):
+    # The inner loop skips iterations of its own, whose starts no group of
+    # lines has: the arm starts for every controller where its earliest op
+    # does, and the outcome reaches each controller before its first pulse.
+    qpu = _two()
+    lowered = pulse.compile(
+        _nested_rounds_in_an_arm(trips, inner),
+        quantum_system=qpu,
+        schedule="alap",
+        unroll_threshold=0,
+        passes=(),
+    ).lower(qpu.qudits[0:2])
+    events = list(lowered.schedule)
+    read = max(e.start_cycles + e.duration_cycles for e in events if e.kind == "readout")
+    first = [
+        min(e.start_cycles for e in events if e.kind == "drive" and e.line == line)
+        for line in (0, 1)
+    ]
+    assert first[0] >= read + 100
+    assert first[1] >= read + 1100
+
+
 @pulse.kernel(unroll_threshold=0)
 def readout_synced_in_a_loop(qs):
     d0 = get_drive_line(qs[0])

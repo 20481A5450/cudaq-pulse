@@ -5149,6 +5149,15 @@ private:
               lowerArmStart(start, earliest, distance);
               noteArmStart(owner, start);
             }
+          // A loop inside this one skips iterations of its own, and their
+          // starts are in no group's: the arm then starts where the
+          // earliest op of any group does, for every controller.
+          bool nested = false;
+          loop->walk([&](mlir::scf::ForOp inner) { nested |= inner != loop; });
+          if (nested)
+            for (auto [earliest, distance] :
+                 llvm::zip(track.earliest, *distances))
+              lowerArmStart(armStart, earliest, distance);
           extrapolations.push_back(
               {loop, 0, opPeriods(*groups, *lastGroups, -1)});
           if (first) {

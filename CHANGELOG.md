@@ -1680,7 +1680,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   One controller's line then played at its asap times: with two controllers
   and no reference clock, 50 rounds on a second controller's line started at
   cycle 62 rolled and 1660 unrolled. Each controller's start in the arm now
-  moves with its own lines, as in a loop whose lines all move alike.
+  moves with its own lines, as in a loop whose lines all move alike. A loop
+  that holds another loop starts its arm as before, where its earliest
+  pulse does for every controller.
 - **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
   before it by its first use.** A classical call made before a loop, with
   its answer used in the loop as an amplitude, a phase or a condition, had
