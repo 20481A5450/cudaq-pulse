@@ -152,8 +152,10 @@ class Calibration:
     # Why *path*, which entry could not walk, is not in the calibration.
     def _missing(self, path: tuple[str, ...]) -> str:
         node: Any = self._data
+        # A key that is not a string is named as well.
+        names = [str(key) for key in path]
         for depth, key in enumerate(path):
-            above = "/".join(path[:depth])
+            above = "/".join(names[:depth])
             if not isinstance(node, Mapping):
                 why = f"{above} is a value, not a group"
                 break
@@ -163,7 +165,7 @@ class Calibration:
             node = node[key]
         else:  # pragma: no cover - entry only asks when the walk failed
             why = "it could not be read"
-        return f"calibration {self.name!r} has no {'/'.join(path)}: {why}"
+        return f"calibration {self.name!r} has no {'/'.join(names)}: {why}"
 
     def __repr__(self) -> str:
         return f"<Calibration {self.name} ({self.measurement_run})>"

@@ -95,6 +95,16 @@ def test_a_path_the_calibration_does_not_have_names_its_missing_part(cal, read, 
     assert isinstance(info.value, KeyError)
 
 
+def test_a_missing_key_that_is_not_a_string_is_named_and_is_still_a_key_error(cal):
+    with pytest.raises(KeyError) as info:
+        cal.value("qudits", 4, "ec")  # type: ignore[arg-type]
+    assert str(info.value) == (
+        "calibration 'transmon_surface17' has no qudits/4/ec: there is no 4 under qudits"
+    )
+    with pytest.raises(pulse.NotFoundError, match="qudits/D4/ec/value is a value, not a group$"):
+        cal.entry("qudits", "D4", "ec", "value", 0)  # type: ignore[arg-type]
+
+
 def test_a_path_that_stops_above_a_value_is_reported_as_before(cal):
     with pytest.raises(pulse.NotFoundError) as info:
         cal.entry("qudits", "D4")
