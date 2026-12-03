@@ -1011,6 +1011,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The drift models refuse a parameter that is not a finite number.**
+  `OrnsteinUhlenbeck` took an infinite or bool `sigma`, and an infinite one gave
+  a qudit a frequency that is not finite; a string failed with a `TypeError` from
+  the comparison. A `sigma` or a `TelegraphT1` `low_fraction` that is not a real
+  number, or is a bool, now raises `InvalidTypeError`, and an infinite or NaN
+  `sigma` raises `InvalidValueError`.
 - **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
   rounds of a branch in a loop inside a loop.** The bound the check takes
   first treated the arms of a measured `if` in an inner rolled loop as the
