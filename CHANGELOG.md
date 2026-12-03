@@ -1261,6 +1261,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   saw another outcome than the program written out gives it, or, due
   before that readout, failed with a `KeyError`. A round's values are now
   carried together, and a loop's results are those of its last round.
+- **`QuantumSystem.replace` validates `name` and `attribution`.** Passing an empty `name` now
+  raises `InvalidValueError`, and passing a non-string `name` or `attribution` raises
+  `InvalidTypeError`.
+
 - **Kernel cache invalidation for indirect helpers.** A cached kernel is
   recompiled when a global read by a helper changes, including helpers called
   through bound methods, class methods, `functools.partial`, callable objects,
