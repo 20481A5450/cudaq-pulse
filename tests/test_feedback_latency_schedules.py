@@ -747,6 +747,53 @@ def test_a_rolled_loop_holding_a_loop_in_an_arm_on_two_controllers_fits_its_late
     assert first[1] >= read + 1100
 
 
+def _rounds_synced_with_another_controller(trips):
+    @pulse.kernel
+    def rounds(qs):
+        d0 = get_drive_line(qs[0])
+        d1 = get_drive_line(qs[1])
+        d2 = get_drive_line(qs[2])
+        if readout(get_readout_line(qs[0]), square(20, 0.01)):
+            for _ in range(trips):
+                drive(d0, square(40, 0.1))
+                drive(d1, square(8, 0.2))
+                sync(d0, d2)
+
+    return rounds
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("trips", [3, 4, 50])
+def test_a_rolled_loop_in_an_arm_syncs_with_another_controller_as_unrolled(trips, policy):
+    # The loop drives lines of controllers[0] only and each iteration ends
+    # in a sync with a line of controllers[1]. The backward pass has the
+    # outcome reach that controller (400 + 300 cycles after the readout) by
+    # the first sync, also where it extrapolates the first iterations.
+    qpu = _two_with_lanes()
+    rolled, unrolled = (
+        pulse.compile(
+            _rounds_synced_with_another_controller(trips),
+            quantum_system=qpu,
+            schedule=policy,
+            unroll_threshold=threshold,
+            passes=(),
+        ).lower(qpu.qudits[0:4])
+        for threshold in (0, 10**7)
+    )
+    assert _events(rolled) == _events(unrolled)
+    assert rolled.duration == unrolled.duration
+    if policy == "alap":
+        read = max(
+            e.start_cycles + e.duration_cycles for e in rolled.schedule if e.kind == "readout"
+        )
+        synced = min(
+            e.start_cycles + e.duration_cycles
+            for e in rolled.schedule
+            if e.kind == "drive" and e.line == 0
+        )
+        assert synced >= read + 700
+
+
 @pulse.kernel(unroll_threshold=0)
 def readout_synced_in_a_loop(qs):
     d0 = get_drive_line(qs[0])

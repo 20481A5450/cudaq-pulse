@@ -1340,9 +1340,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   One controller's line then played at its asap times: with two controllers
   and no reference clock, 50 rounds on a second controller's line started at
   cycle 62 rolled and 1660 unrolled. Each controller's start in the arm now
-  moves with its own lines, as in a loop whose lines all move alike. A loop
-  that holds another loop starts its arm as before, where its earliest
-  pulse does for every controller.
+  moves with its own lines, as in a loop whose lines all move alike, and so
+  does the start of a controller whose line the loop only syncs with one of
+  its own. A loop whose lines are all on the readout's controller was
+  scheduled wrongly too: the readout was to end the other controller's
+  latency before the arm, and where it had no room for that the asap
+  schedule stood (three rounds of a 5-cycle and an 8-cycle drive after a
+  40-cycle readout, with a 4-cycle drive on the first line after them,
+  started the first line at cycles 40, 45 and 50 rolled and 45, 50 and 55
+  unrolled). A loop that holds another loop starts its arm as before, where
+  its earliest pulse does for every controller.
 
 - **A kernel of any qudits is scheduled as the kernel written for the
   qudits a call binds.** A kernel with `pulse.Qudit` parameters is scheduled

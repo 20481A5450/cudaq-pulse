@@ -492,6 +492,9 @@ struct LoopGroups {
   llvm::SmallVector<unsigned> ofArg, ofArgBackward;
   llvm::DenseMap<mlir::Operation *, unsigned> ofOp;
   llvm::DenseMap<mlir::Operation *, unsigned> ofWaitBackward;
+  /// The group of each sync in the body, that of the lines it joins, where
+  /// the lines are on several controllers (see Track::noteSync).
+  llvm::DenseMap<mlir::Operation *, unsigned> ofSync;
   bool mixedWaits = false;
   /// The groups of the drives, and of the readouts, in the body, which take
   /// lanes under resources.
@@ -633,8 +636,9 @@ static bool readsAnswerFromBefore(mlir::scf::ForOp loop) {
 /// block or another region op; a timed op that reads no carried value; or a
 /// line value that does not reach the loop's yield through timed ops and
 /// syncs. In a body with a loop of its own, a branch joins the groups it
-/// relates.
-static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
+/// relates. With `syncs`, each sync's group too (LoopGroups::ofSync).
+static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop,
+                                                    bool syncs) {
   unsigned n = loop.getNumRegionIterArgs();
   for (mlir::Value arg : loop.getRegionIterArgs()) {
     mlir::Type type = arg.getType();
@@ -890,6 +894,9 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   for (auto &[op, bits] : related)
     if (isTimedOp(op))
       groups->ofOp[op] =
+          index.lookup(find(static_cast<unsigned>(bits.find_first())));
+    else if (syncs)
+      groups->ofSync[op] =
           index.lookup(find(static_cast<unsigned>(bits.find_first())));
   // A branch holds each group its condition reads to each group it decides.
   // The lines of a condition, and of what is decided, lie in few groups
@@ -1376,6 +1383,19 @@ private:
     void note(mlir::Operation *op, int64_t start, int64_t owner) {
       unsigned group = groups->groupOf(op, /*backward=*/true);
       earliest[group] = std::min(earliest[group], start);
+      own(group, start, owner);
+    }
+
+    /// `sync` joins a line of controller `owner` at `time`: that controller
+    /// starts in the arm then, with the lines of the sync's group. A sync is
+    /// no op of its group (`earliest`).
+    void noteSync(mlir::Operation *sync, int64_t time, int64_t owner) {
+      if (auto found = groups->ofSync.find(sync); found != groups->ofSync.end())
+        own(found->second, time, owner);
+    }
+
+  private:
+    void own(unsigned group, int64_t start, int64_t owner) {
       for (auto &[c, at] : owned[group])
         if (c == owner) {
           at = std::min(at, start);
@@ -2338,6 +2358,18 @@ private:
         track->note(op, start, owner);
   }
 
+  /// `sync` joins a line of controller `owner` at `time`, in the backward
+  /// pass on several controllers: the loops around it that extrapolate
+  /// group by group lower that controller's start in the arm for the
+  /// iterations they skip, as for an op (record).
+  void recordSync(mlir::Operation *sync, int64_t time, int64_t owner) {
+    for (Track *track : tracks)
+      if (!track->groups)
+        track->starts.push_back({sync, time, owner});
+      else
+        track->noteSync(sync, time, owner);
+  }
+
   /// Lower the earliest start `arm` of a branch's arm to `simulated`, a
   /// start in the iteration last simulated, moved by `distance` to where it
   /// is in an iteration the backward pass extrapolated.
@@ -3152,7 +3184,7 @@ private:
   const LoopGroups *groupsOf(mlir::scf::ForOp loop) {
     auto [it, inserted] = groupCache.try_emplace(loop, nullptr);
     if (inserted)
-      it->second = loopGroups(loop);
+      it->second = loopGroups(loop, several());
     return it->second.get();
   }
 
@@ -4869,8 +4901,11 @@ private:
       if (!several() || sync.getLines().empty())
         armStart = std::min(armStart, time);
       else
-        for (mlir::Value line : sync.getLines())
-          noteArmStart(controllerOfLine(line), time);
+        for (mlir::Value line : sync.getLines()) {
+          int64_t owner = controllerOfLine(line);
+          noteArmStart(owner, time);
+          recordSync(op, time, owner);
+        }
       return mlir::success();
     }
     if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
@@ -5069,6 +5104,8 @@ private:
             for (auto [op, start, owner] : track.starts)
               if (groups->ofOp.contains(op))
                 track.note(op, start, owner);
+              else if (several())
+                track.noteSync(op, start, owner);
           }
           track.starts.clear();
           unshifted.reset();
