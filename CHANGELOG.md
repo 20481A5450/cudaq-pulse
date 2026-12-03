@@ -673,7 +673,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   when it comes that decides a pulse no longer counts the start
   uncertainty of a controller that only waited for it, so on controllers
   with clock skew the `due_cycles` of such a call is earlier by that
-  uncertainty; an answer that decides no pulse is budgeted as before.
+  uncertainty; an answer that decides no pulse is budgeted as before,
+  and over a link with an instance per controller its call runs where it
+  ran, on the controller whose lines waited for it.
 
 - **A readout resonator without a stated frequency sits at the tone its
   line starts at.** The IQ points of a readout whose `DispersiveReadout`

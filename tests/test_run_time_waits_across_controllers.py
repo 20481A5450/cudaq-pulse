@@ -436,6 +436,23 @@ def test_a_sync_in_an_arm_has_no_condition_where_the_answer_does_not_reach(per_c
         assert other["test"] == "answer"
 
 
+def test_a_call_that_decides_no_pulse_runs_where_its_lines_waited():
+    # Over a link with an instance per controller: a call taken when it
+    # comes that sends no measurement, in a branch that only syncs. The
+    # lines that waited for it go on on the first controller alone, so the
+    # call runs on that controller's instance of the link.
+    @pulse.kernel
+    def waited(a, b):
+        da, db = get_drive_line(a), get_drive_line(b)
+        if go.submit(0.5).result()[0]:
+            sync(da, db)
+        drive(da, square(8, 0.1))
+
+    lowered = _lower(waited, _device(True))
+    assert [c.controller for c in lowered.classical_report()] == [0]
+    assert [c["controller"] for c in lowered.export_to_controller(controller=0)["calls"]] == [0]
+
+
 def test_an_arm_that_plays_on_the_other_controller_is_refused():
     qpu = _device(True, peer_latency_cycles=0)
     for threshold in (0, 10**6):

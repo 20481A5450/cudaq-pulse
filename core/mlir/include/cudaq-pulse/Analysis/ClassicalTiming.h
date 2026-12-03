@@ -801,10 +801,12 @@ inline constexpr const char *kInstanceAttr = "classical.instance";
 
 /// On several controllers, the controller whose instance of a per-controller
 /// link runs each call of `function` over one: the controller that sends its
-/// measurements and takes its answer. A link with a call whose controllers
-/// are not known, or that has neither, keeps one set of slots for all its
-/// calls (they get no entry). Fails, with an error on the call, when a call
-/// uses several controllers.
+/// measurements and takes its answer. A call that is not due at a known
+/// cycle and has neither (it sends no measurement and decides no pulse)
+/// runs on the controller whose lines waited for it, when they are of one.
+/// A link with a call whose controllers are not known, or that has none,
+/// keeps one set of slots for all its calls (they get no entry). Fails,
+/// with an error on the call, when a call uses several controllers.
 inline mlir::LogicalResult
 callInstances(mlir::func::FuncOp function, mlir::ModuleOp module,
               mlir::SymbolTable &symbols, const pulse::Controllers &controllers,
@@ -836,6 +838,19 @@ callInstances(mlir::func::FuncOp function, mlir::ModuleOp module,
     ends.append(users.begin(), users.end());
     llvm::sort(ends);
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
+    if (known && ends.empty() &&
+        (callable.getMode() != "bounded" || waitTimeoutNs(submit))) {
+      // It sends no measurement and decides no pulse: it runs on the
+      // controller whose lines waited for it, if they are of one.
+      llvm::SmallVector<int64_t, 2> none, waited;
+      if (callEnds(submit, controllers, trace, none, waited, takers,
+                   /*deciding=*/false)) {
+        llvm::sort(waited);
+        waited.erase(std::unique(waited.begin(), waited.end()), waited.end());
+        if (none.empty() && waited.size() == 1)
+          ends.push_back(waited.front());
+      }
+    }
     bool &pool = pooled[device];
     if (!known || ends.empty()) {
       pool = true;
