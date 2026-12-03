@@ -634,7 +634,9 @@ itself) into `.venv`: the same libraries `pip install "cudaq-pulse[cu12]"`
 gives users, including the cuDensityMat headers the build compiles against.
 `CUDAQ_PULSE_UNPINNED_TOOLS=1` leaves out the package's pin on
 `cudaq-pulse-tools` at the tree's own version, which no index has between
-releases; the CMake build makes `cudaq-pulse-opt` itself.
+releases; the CMake build makes `cudaq-pulse-opt` itself. uv keeps the
+dependencies it reads from a tree: where the command ran before without the
+variable, and failed with "No solution found", add `--refresh` once.
 `check-pulse-gpu` runs the cuDensityMat linkage smoke test and the numerical
 GPU suite, and fails if no device is usable.
 
