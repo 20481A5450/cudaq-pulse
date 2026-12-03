@@ -1009,6 +1009,22 @@ def test_a_qpu_round_trips_through_its_system_file():
     assert system["controllers"][1]["supports"] == ["play", "readout", "sync"]
 
 
+def test_a_calibration_that_is_not_shipped_is_written_with_its_data(tmp_path):
+    from cudaq_pulse.quantum_systems import Calibration
+    from cudaq_pulse.quantum_systems.calibration import _shipped_file
+
+    lab = tmp_path / "lab.json"
+    with open(_shipped_file(TRANSMON_SURFACE17)) as shipped:
+        lab.write_text(shipped.read())
+    values = json.loads(lab.read_text())
+    for qpu in (
+        pulse.quantum_system(TRANSMON_SURFACE17, calibration=str(lab)),
+        pulse.quantum_system(TRANSMON_SURFACE17, calibration=Calibration(values, name="lab")),
+        pulse.QuantumSystem.from_dict({"name": TRANSMON_SURFACE17, "calibration": values}),
+    ):
+        assert _round_trip(qpu)["calibration"] == values
+
+
 def test_a_qudit_s_drive_and_readout_round_trip_through_the_system_file():
     readout = DispersiveReadout(frequency_hz=7.1e9, linewidth_hz=1e6, error_1to0=0.02)
     qudits = {
