@@ -136,8 +136,27 @@ class Calibration:
     def entry(self, *path: str) -> Mapping[str, Any]:
         """The leaf at *path* with its provenance, e.g. ``entry("qudits", "D4", "ec")``."""
         node: Any = self._data
-        for key in path:
-            node = node[key]
+        try:
+            for key in path:
+                node = node[key]
+        except (KeyError, TypeError):
+            # Walk again to say where the path leaves the calibration. A key
+            # that is not a string is named as well.
+            names = [str(key) for key in path]
+            node, why = self._data, "it could not be read"
+            for depth, key in enumerate(path):
+                above = "/".join(names[:depth])
+                if not isinstance(node, Mapping):
+                    why = f"{above} is a value, not a group"
+                    break
+                if key not in node:
+                    where = f"under {above}" if above else "at its top level"
+                    why = f"there is no {key!r} {where}"
+                    break
+                node = node[key]
+            raise NotFoundError(
+                f"calibration {self.name!r} has no {'/'.join(names)}: {why}"
+            ) from None
         if not (isinstance(node, Mapping) and "value" in node):
             raise NotFoundError(f"{'/'.join(path)} is not a calibrated value")
         return copy.deepcopy(dict(node))

@@ -84,6 +84,15 @@
 "tests/test_units.py::test_times_compile_to_the_module_of_their_cycles" = "a time compiles to its number of cycles"
 "tests/test_units.py::test_one_kernel_compiles_for_devices_with_different_clocks" = "one kernel's times convert to each device's clock"
 
+# The right physics: a call that is not affine in its float arguments
+# simulates as the same kernel with the values written in, in one simulation.
+"tests/runtime/test_waveform_arithmetic.py::test_a_product_with_float_arguments_simulates_as_with_their_values" = "a product of two float arguments and a sampled product that reads one"
+"tests/runtime/test_simulate_float_arguments.py::test_a_drive_or_a_tone_change_simulates_as_with_the_values[p_shift_phase]" = "a phase that is a product of two float arguments"
+"tests/runtime/test_simulate_float_arguments.py::test_a_measured_kernel_simulates_as_with_the_values[m_late-ideal]" = "a product only in the arm of an if on a measurement: nothing before it is evolved twice"
+"tests/runtime/test_simulate_float_arguments.py::test_a_measured_kernel_simulates_as_with_the_values[m_phase_in_arm-model]" = "a phase product in an arm, with a readout model"
+"tests/runtime/test_simulate_float_arguments.py::test_a_readout_with_crosstalk_simulates_as_with_the_values[amplitude_product-ideal]" = "a readout amplitude with readout crosstalk"
+"tests/runtime/test_simulate_float_arguments.py::test_a_handler_that_fails_runs_once_for_a_call_with_float_arguments" = "a classical handler is never run a second time"
+
 [level1.tests]
 "tests/runtime/test_simulate.py::test_simulate_*" = "how simulate takes its arguments"
 "tests/runtime/test_simulate.py::test_a_step_*" = "step-size warnings and errors"
@@ -91,6 +100,8 @@
 "tests/runtime/test_simulate.py::test_the_check_follows_the_model_s_levels_not_a_transmon_s" = "which levels the step check reads"
 "tests/runtime/test_simulate.py::test_each_qudit_has_its_model_s_levels_unless_simulate_sets_them" = "an option of simulate"
 "tests/runtime/test_simulate.py::test_level_population_names_the_qudits_and_levels_it_has" = "what an error names"
+"tests/runtime/test_simulate.py::test_level_populations_take_numpy_integers_for_the_qudit_and_the_level" = "which integers an argument takes"
+"tests/runtime/test_simulate.py::test_bools_floats_and_out_of_range_numpy_levels_are_still_refused" = "what an error names"
 "tests/test_transmon_model.py::test_flux_for_f01_refuses_non_positive_or_non_finite_tol" = "an error of one option"
 "tests/test_transmon_model.py::test_flux_for_f12_refuses_zero_tol" = "an error of one option"
 "tests/test_transmon_model.py::test_flux_for_f01_returns_when_tol_is_below_float_spacing" = "one option"

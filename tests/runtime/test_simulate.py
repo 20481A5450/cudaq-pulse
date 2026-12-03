@@ -432,6 +432,31 @@ def test_level_populations_are_the_diagonal_of_a_qudit_s_reduced_state():
     assert sum(two.level_populations(1)) == pytest.approx(1.0)
 
 
+def test_level_populations_take_numpy_integers_for_the_qudit_and_the_level():
+    result = _run(conditional_flip, 2, levels={0: 2, 1: 3})
+    assert result.level_populations(np.int64(1)) == result.level_populations(1)
+    assert result.level_population(np.int64(2), qudit=1) == result.level_population(2, qudit=1)
+    assert result.level_population(1, qudit=np.int32(0)) == result.level_population(1, qudit=0)
+    assert result.level_population(np.int64(1), np.int64(0)) == result.level_population(1, 0)
+    one = _run(_rabi(_HALF_PI), levels=3)
+    assert [one.level_population(k) for k in np.arange(3)] == one.level_populations()
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (lambda r: r.level_populations(True), r"^qudit True is not in the result; it models "),
+        (lambda r: r.level_population(1.0, qudit=1), r"; got level 1\.0$"),
+        (lambda r: r.level_population(np.int64(3), qudit=1), r"; got level np\.int64\(3\)$"),
+    ],
+    ids=["bool-qudit", "float-level", "numpy-level-out-of-range"],
+)
+def test_bools_floats_and_out_of_range_numpy_levels_are_still_refused(call, message):
+    result = _run(conditional_flip, 2, levels={0: 2, 1: 3})
+    with pytest.raises(pulse.InvalidValueError, match=message):
+        call(result)
+
+
 @pytest.mark.parametrize(
     ("call", "message"),
     [

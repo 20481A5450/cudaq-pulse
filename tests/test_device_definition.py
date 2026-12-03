@@ -303,6 +303,21 @@ def test_replace_makes_a_variant_of_a_quantum_system():
         qs.replace(calibration=None)
 
 
+def test_replace_refuses_empty_or_non_string_name_and_non_string_attribution():
+    qs = pulse.quantum_system(TRANSMON_SURFACE17)
+    assert qs.replace(name="mine").name == "mine"
+    with pytest.raises(pulse.InvalidValueError, match=r"^QuantumSystem\.replace\(\): .*name"):
+        qs.replace(name="")
+    for bad_name in (3, None):
+        with pytest.raises(pulse.InvalidTypeError, match=r"^QuantumSystem\.replace\(\): .*name"):
+            qs.replace(name=bad_name)
+    with pytest.raises(
+        pulse.InvalidTypeError,
+        match=r"^QuantumSystem\.replace\(\): attribution must be a str, got int$",
+    ):
+        qs.replace(attribution=3)
+
+
 def test_a_variant_is_the_quantum_system_its_keywords_build():
     qs = pulse.quantum_system(TRANSMON_SURFACE17)
     q4 = qs.physical_qudits[4].replace(frequency_hz=5.0e9)

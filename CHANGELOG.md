@@ -1019,6 +1019,39 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   65 rounds inside a loop of 65 played 4 drives at once under `alap` and
   compiled for `max_concurrent_drives=3`; it is now placed as `alap_rcp`
   places it, as a program past the limit is.
+- **Compiled kernels made while a kernel is first asked for a line keep
+  one program per line, as the others do.** A kernel whose trace asks for
+  the timestep or the sample rate of a runtime qudit's line
+  (`pulse.round_duration` on it, a `float` wait length, `custom()`), on
+  controllers that differ in them, keeps one program per distinct lines
+  from its first question on. A compiled kernel that another thread was
+  making at that moment (`pulse.compile`, or unpickling one) kept a single
+  program for every qudit instead. On free-threaded CPython, threads that
+  compiled such a kernel at once and lowered it on a qudit whose lines move
+  in timesteps of 2 cycles and on one whose lines move in timesteps of 4
+  could get a drive of 16 cycles where 14 is right, with no error, or a
+  `ControllerLimitError` for a program that fits. With the GIL it takes a
+  thread switch between two statements and was not seen. Such a compiled
+  kernel is now found when it first looks a call up, before it compiles
+  anything. A kernel with a `loop_exit=` also no longer looks through every
+  compiled kernel of the process at each such question. Such a kernel, and
+  one of a subclass of `pulse.Kernel`, takes at its first question a
+  subclass of its class, made once per class without running the class's
+  `__init_subclass__` or metaclass, and kept on the class as
+  `_pulse_asking` (so `vars()` of the class shows it). From then on
+  `type(kernel) is` the class no longer holds, and `isinstance` does;
+  `type(kernel)` has the class's names, docstring and source, calling it
+  makes a kernel of the class, and it cannot be subclassed. A kernel that
+  has asked and is handed back to a second construction (by a class whose
+  `__new__` keeps one kernel per function, or whose metaclass keeps one
+  per class) is not initialized again: its function and options stay
+  those of its first construction, where an `__init__` ran again and
+  replaced them before. Calling `kernel.__init__(...)` again on a kernel
+  that has asked does nothing either. Made of an abstract base class,
+  `type(kernel)` has the caches and the registry of its own that a subclass
+  has, so a class registered with the class is not one of `type(kernel)`,
+  and a `__subclasshook__` that tests `cls is` the class does not answer
+  for `type(kernel)`.
 - **`exposed_cycles` counts the waits on a line.** `classical_report()`
   looked only at drives and readouts to find when the first use of an
   answer could start. A variable wait whose length is the answer, with a
@@ -1034,6 +1067,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   function over its `max_latency_ns` or refused one within it. A negative
   bound and a step now count as Python counts them, in a loop and in
   `len(...)`.
+- **`backends.validate` checks the type of `shots_count` and `tolerance`.**
+  A string failed in a comparison with a bare `TypeError`, and a float or
+  bool count and an infinite tolerance passed the checks, so the error was
+  about the backend instead. A count that is not an int and a tolerance
+  that is not a number now raise `InvalidTypeError`, and an infinite
+  tolerance `InvalidValueError`, before the backend is looked up (#476).
+
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
@@ -1105,6 +1145,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   where an update moved in front of them, and so are the readouts and
   answers that conditions refer to. A change in the segment of its branch,
   and every program without such a wait or answer, is listed as before.
+- **A backend whose `formats` is a string, or holds something that is not a
+  string, is reported as such.** A single format given as a plain string was
+  read letter by letter, so the backend was refused as reading
+  `c, u, d, a, q, ...` for a missing comma; `formats = 1` raised a bare
+  `TypeError`. Both, and a non-string item, now raise
+  `IncompatibleBackendError` naming the backend and the value (#486).
+
 - **A loop kept rolled places a tone change after the conditional pulse
   written before it.** In a round of `m = readout(...)`, `if m: drive(...)`,
   `shift_phase(tone, 0.25)`, the change follows the drive. With the loop
@@ -1135,6 +1182,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   string, list, or bool for `t_end` or `dt_ns` now raises
   `InvalidTypeError` naming the option instead of failing later in comparison
   or accepting `bool` as a number.
+
+- **`ParameterStore.set` refuses a name that is not a str, and names the
+  parameter when a value is not a number.** A name such as `3` was stored,
+  and from then on every lookup of a missing name failed with
+  `TypeError: '<' not supported between instances of 'int' and 'str'` while
+  building its own message. It now raises `InvalidTypeError` and stores
+  nothing, through the constructor and `update` too. A value `float()`
+  cannot convert raises `InvalidTypeError` such as `amplitude must be a
+  number, got 'half'` (#483).
 
 - **A tone change written after a point where timing can move is made no
   earlier than its segment starts.** A `shift_phase`, `set_phase`,
@@ -1205,6 +1261,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   drive again gave a module that grew with the rounds, 2000 rounds ten
   times the operations of 200. The loop is now kept, one round ahead of
   it, with the schedule it had.
+- **`ParameterStore.reader` checks its `bounds` when the reader is made.**
+  Bounds that were not a pair of numbers failed only when the program asked
+  for the value, and bounds in the wrong order answered with a value outside
+  any interval. They now raise `InvalidTypeError` (`read_wait: bounds is a
+  pair (low, high) of numbers, got (50.0,)`) or `InvalidValueError` (`read_wait:
+  bounds must be (low, high) with low <= high, got (100.0, 0.0)`), as the
+  reader's other options are checked (#478).
+
 - **`TransmonCircuit.flux_for_f01` and `flux_for_f12` validate `tol` and stop when bisection stalls.**
   A `tol` that is zero, negative, NaN, or infinite now raises `InvalidValueError`, and bisection
   stops if the midpoint equals either endpoint (e.g. `tol=1e-17` below float spacing).
@@ -1230,6 +1294,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   saw another outcome than the program written out gives it, or, due
   before that readout, failed with a `KeyError`. A round's values are now
   carried together, and a loop's results are those of its last round.
+- **`QuantumSystem.replace` validates `name` and `attribution`.** Passing an empty `name` now
+  raises `InvalidValueError`, and passing a non-string `name` or `attribution` raises
+  `InvalidTypeError`.
+
 - **Kernel cache invalidation for indirect helpers.** A cached kernel is
   recompiled when a global read by a helper changes, including helpers called
   through bound methods, class methods, `functools.partial`, callable objects,
@@ -1245,6 +1313,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the segment the answer opens, so its time from its segment's start was
   negative. It is listed at its segment's start. Only that cycle changes:
   the pulses, the segments and the keys of the export are as before.
+- **Finding the line of a rejected value stops nothing in other threads.**
+  To name the kernel line of a value the compiler rejects (a zero `sigma`,
+  a NaN amplitude), the compile traces the kernel again with Python's
+  `sys.monitoring` events on, which reach every thread. Another thread that
+  started a function of its own meanwhile had the tracer's internal `_Stop`
+  raised in it, which `except Exception` does not catch, so a worker or the
+  main program died while the compiling thread got its `CompilationError`.
+  The events now act in the compiling thread alone.
+
 - **A call bound again on other qudits without its values.**
   `call.bind([], carriers, target)` on a call of a kernel of any qudits with
   float parameters raised a bare `IndexError`. It is the `InvalidTypeError`
@@ -1305,6 +1382,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line's next sync, the cycles the qudit idles through from where the
   fill's window now ends to that sync are listed as left alone where
   they are as long as the threshold.
+- **`emulate()` does not count the replay of a shot's decoder calls as the
+  decoder's time.** In process, a CUDA-Q QEC `get_corrections` or
+  `get_logical_measurements` resets the decoder and replays the shot's
+  earlier calls of it, and the default `service_time="measured"` timed that
+  replay with the read: the answer's latency grew with the shot's rounds,
+  so a decoder that answers in time was reported late once a shot had
+  enough of them, and the shot took the timeout arm. Only the read is timed
+  now, as over `serve_udp`, where the decoder keeps its state and replays
+  nothing.
+
 - **`round_duration` and `custom()` on a line that has had an operation,
   where the controllers' timesteps or sample rates differ.** A kernel lost
   track of the line's qudit after the line's first operation.
@@ -1401,6 +1488,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module without the call's qudits, whose lines have none. They are read
   from the call's placed module and are the rows of the same kernel written
   for those qudits.
+- **A sum's operands keep their amplitudes in `shape_key`.** An operand's
+  amplitude was dropped as an overall factor is, so
+  `wf_add(gaussian(40, 0.1, 10), square(40, 0.05))` and the same sum with a
+  Gaussian of amplitude 0.4 had one key, though their samples are not
+  proportional: the format `/2` export gave them one `shape_id`, and the
+  waveform memory check counted them once. The operands of `wf_add` and
+  `wf_sub` now keep every number, and a `float` parameter that sets an
+  amplitude inside a sum reaches `"shape"` in `parameters`. The factors of
+  `wf_mul` still drop theirs.
+
 - **An `if` / `elif` chain on measurement results tests each result
   once.** Inside an arm of an `if` on a result the result is known, but a
   test of it there (the next arm of a chain, the other side of an `or`,
@@ -1492,6 +1589,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   set. Still refused: an `if` on such a value where an answer of a
   classical call and a measurement result both take part. Programs
   without such an expression compile as before.
+- **`SimulationResult.level_populations` and `level_population` take a
+  NumPy integer for the qudit and the level.** A value from `np.arange` or
+  `np.argmax` was refused as a qudit or level the result does not have,
+  while the rest of the library takes a NumPy integer where it takes an int.
+  A bool and a float are still refused, with the same messages (#482).
+
 - **A loop of calls on two controllers stays one loop when each controller
   repeats with a period of its own.** With `Link(per_controller=True)`, each
   controller's calls keep their own order on its instance of the link, but
@@ -1634,6 +1737,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   attributes and iteration of `not result` or of a comparison, `[*d]`,
   calling a comparison and `type(d)(1)` read as before. Messages about
   plain values read as before.
+- **`QuantumSystem.qudit("")` no longer returns a qudit without a label.** An
+  empty label matched the first qudit that had none, so a label read from a
+  file or a table that turned out to be empty picked a qudit without an error.
+  It now raises the `NotFoundError` an unknown label raises, which names the
+  system's labels or, on a system whose qudits have no labels, says they have
+  none. Every non-empty label finds its qudit or is refused as before.
+
 - **A computation Python refuses while a kernel traces is a
   `CompilationError`.** An operator on values known while tracing that
   raised an `ArithmeticError` or a `ValueError`, or a subclass of one
@@ -1697,6 +1807,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   call found before it is named in the message as one that may not be the
   only one. Both are `RuntimeError`s, as before. A schedule that fails for
   another reason raises what it did.
+- **`Calibration.entry` and `value` name the missing part of a path.** A
+  path the calibration does not have raised a bare `KeyError` naming one
+  key, or a `TypeError` when it went on below a value. Both now raise
+  `pulse.NotFoundError` naming the calibration, the whole path and where it
+  fails, such as `calibration 'transmon_surface17' has no qudits/D44/ec:
+  there is no 'D44' under qudits` or `... qudits/D4/ec/value is a value, not
+  a group`. A path that stops above a value is reported as before.
+
 - **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
   before it by its first use.** A classical call made before a loop, with
   its answer used in the loop as an amplitude, a phase or a condition, had
@@ -1734,6 +1852,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   integers and NumPy integers build the same systems as before.
 - A quantum system now refuses a qudit label that is not a string or duplicates another
   non-empty label, so looking up a qudit by label is unambiguous. Empty labels remain shared.
+- **The drift models refuse a parameter that is not a finite number.**
+  `OrnsteinUhlenbeck` took an infinite or bool `sigma`, and an infinite one gave
+  a qudit a frequency that is not finite; a string failed with a `TypeError` from
+  the comparison. A `sigma` or a `TelegraphT1` `low_fraction` that is not a real
+  number, or is a bool, now raises `InvalidTypeError`, and an infinite or NaN
+  `sigma` raises `InvalidValueError`.
+
 - **A NaN or infinite anharmonicity is reported.** A `PhysicalQudit` with
   `anharmonicity_hz=float("nan")` built a quantum system and reached the
   simulation. Building a system now reports a NaN, infinite or non-numeric
@@ -1783,6 +1908,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   contents, with no error. The cache now keeps a copy of such an argument's
   contents, or of the attributes the kernel reads off it, and compares it on
   every call, as it does for the globals a kernel reads.
+- **`python -m cudaq_pulse -m` reports a package without `__main__` and a
+  relative module name in one line.** Both printed a traceback after the
+  quantum system line. They now stop before it, with exit status 2:
+  `python -m cudaq_pulse: error: 'email' is a package and cannot be directly
+  executed` and `python -m cudaq_pulse: error: relative module names are not
+  supported: .tool` (#484).
+
 - **`register_quantum_system` checks its name and its factory.** A name
   that is not a `str` failed with a built-in `TypeError` (`argument of type
   'int' is not iterable`), and a factory that is not callable was
@@ -1811,6 +1943,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is not an int or a dict of ints by qudit index, and a dict value that is
   not an int, now raise `pulse.InvalidTypeError` with the value (and, for a
   dict, its qudit); ints and NumPy integers work as before.
+- **`simulate` on the CPU takes a drive that is not affine in its `float`
+  arguments.** The CPU backend lowers a call with its `float` arguments
+  left as parameters, and the lowering refuses a product of two of them
+  (`gaussian(80, amp * scale, 20)`) or a sampled product that reads one
+  (`wf_mul(square(80, 0.5), gaussian(80, amp, 20))`): `simulate` failed with
+  a bare `RuntimeError: pulse-to-qop failed`, where the GPU backend
+  simulated the same call. The CPU backend now binds the call's values, as
+  the GPU backend does, when its lowering refuses them. The same holds for
+  a phase or frequency change of a tone that is such a product, which
+  failed with a `RuntimeError` saying that the change is neither a constant
+  nor affine in the kernel's float arguments, and, on a system with readout
+  crosstalk, for a readout whose tone or amplitude depends on an argument.
+  The call is simulated once: only an interval whose lowering refuses the
+  arguments is lowered with the call's values in their place, also in the
+  arm of an `if` on a measurement.
 - **`pulse.load` no longer takes answers, or a length that is not an
   answer's, from a module's attributes.** `load` kept two attributes the
   compiler uses for its own programs wherever a module wrote them.
@@ -2799,7 +2946,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   ns in examples 19 and 20), where it was the nearest cycle. The Uhrig
   sequence of `examples/13_dynamical_decoupling.py` places its pulses with
   `pulse.round_duration`, which changes nothing on such a line.
-
 ## [0.1.0] - 2026-11-13
 
 The first public release, a research preview: APIs, dialects and numerical
