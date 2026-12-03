@@ -100,7 +100,8 @@ These operations modify the rotating frame of a tone channel.
    Set the absolute frequency (Hz) of the tone. The phase carries over
    continuously.
 
-In the qudit's frame, which rotates at its 0-1 frequency, a tone at
+In the qudit's frame, which rotates at the frequency its 0-1 drive tone
+plays at (its ``dressed_frequency_hz``), a tone at
 ``w_tone`` drives with ``H = (A/2)(E a^dagger + E^* a)`` and
 ``E(t) = envelope(t) exp(-i theta(t))``, where the frame phase
 ``theta(t) = theta_0 + (w_tone - w_q) t``: a tone above the qudit runs ahead of

@@ -85,6 +85,29 @@ def test_a_loop_multiplies_its_body_by_its_trip_count():
 
 
 @pulse.classical(max_latency_ns=100)
+def _sliced(bits: pulse.Length[pulse.Bits, 8]) -> float:
+    total = 0.0
+    for b in bits[:-1]:
+        total += b
+    for b in bits[-2:]:
+        total += b
+    for b in bits[::2]:
+        total += b
+    for _ in range(len(bits[5::-2])):
+        total += 1.0
+    return total
+
+
+def test_a_loop_over_a_slice_takes_its_length_as_python_does():
+    cost = _ALONE.usage(_sliced).cost
+    # bits[:-1], bits[-2:] and bits[::2] load 7, 2 and 4 bits; bits[5::-2]
+    # is 3 long. Each trip adds once and counts once.
+    assert cost.ops["load"] == 7 + 2 + 4
+    assert cost.ops["branch"] == 7 + 2 + 4 + 3
+    assert cost.ops["add"] == 2 * (7 + 2 + 4 + 3)
+
+
+@pulse.classical(max_latency_ns=100)
 def _chosen_in_a_branch(x: float) -> float:
     k = 8
     if x > 0:

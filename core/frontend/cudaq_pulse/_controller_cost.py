@@ -337,10 +337,14 @@ class _Walker:
             return len(node.elts)
         if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Slice):
             whole = self.length(node.value)
-            lo = self.constant(node.slice.lower) if node.slice.lower is not None else 0
-            hi = self.constant(node.slice.upper) if node.slice.upper is not None else whole
-            if whole is not None and isinstance(lo, int) and isinstance(hi, int):
-                return max(0, min(hi, whole) - max(lo, 0))
+            bounds = []
+            for part in (node.slice.lower, node.slice.upper, node.slice.step):
+                value = None if part is None else self.constant(part)
+                if part is not None and not isinstance(value, int):
+                    return None
+                bounds.append(value)
+            if whole is not None and bounds[2] != 0:
+                return len(range(whole)[slice(*bounds)])
         return None
 
     # ── Statements ───────────────────────────────────────────────────────
