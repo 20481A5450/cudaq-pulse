@@ -117,6 +117,18 @@ private:
 /// starts, as [frequency Hz, frame frequency Hz, phase, time ns].
 inline constexpr llvm::StringLiteral kToneStateAttr = "pulse.tone_state";
 
+/// On a module whose lowering was refused at something that is a number
+/// once the program's float arguments have their values: the lowering marks
+/// the copy it works on, and whoever lowers reads the mark.
+inline constexpr llvm::StringLiteral kNeedsValuesAttr = "pulse.needs_values";
+
+/// Mark the module that holds `op` with kNeedsValuesAttr.
+inline void markNeedsValues(mlir::Operation *op) {
+  while (mlir::Operation *parent = op->getParentOp())
+    op = parent;
+  op->setAttr(kNeedsValuesAttr, mlir::UnitAttr::get(op->getContext()));
+}
+
 class ExecutionWalker {
 public:
   ExecutionWalker(double clockGHz, const Path &path)
@@ -137,6 +149,10 @@ public:
   std::function<bool(const Occurrence &)> onSubmit;
   /// An op of the function's body the walk ends at, before running it.
   mlir::Operation *stopBefore = nullptr;
+  /// Whether the walk is asked for tone states. One that is not passes over
+  /// a phase or frequency change it cannot evaluate, which moves no op in
+  /// time; one that is fails at it.
+  bool toneValues = true;
 
   /// The readout whose measurement `value` is, if the walk has seen it.
   std::optional<MeasurementKey> measurementKeyOf(mlir::Value value) const {
@@ -167,6 +183,9 @@ public:
   std::vector<MeasurementKey> undecided;
   mlir::Operation *errorOp = nullptr;
   std::string error;
+  /// Whether the walk failed at a value that is a number once the program's
+  /// float arguments have theirs.
+  bool needsValues = false;
 
 private:
   bool fail(mlir::Operation *op, const std::string &message) {
@@ -276,8 +295,9 @@ private:
       auto value = affineNumber(op->getOperand(1));
       if (!value) {
         // An answer not bound yet: the change happens after it is due.
-        if (pendingAnswer(op->getOperand(1)))
+        if (pendingAnswer(op->getOperand(1)) || !toneValues)
           return true;
+        needsValues = true;
         return fail(op, "frame change is neither a constant nor affine in the "
                         "kernel's float arguments");
       }
