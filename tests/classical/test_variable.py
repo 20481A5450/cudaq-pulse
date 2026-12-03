@@ -608,3 +608,152 @@ def test_the_segments_of_a_placed_call_are_those_of_its_delayed_lines(
         starts[b] = segment.start_cycles
     # The segment after the readout on the delayed line starts 60 cycles later.
     assert starts[1] == starts[3] + 60
+
+
+FEEDBACK = pulse.ControlSystem(links={"fb": pulse.Link(fixed_ns=4, feedback_ns=8)})
+
+
+@pulse.classical(link="fb", max_latency_ns=200)
+def length_after(bits: pulse.Bits) -> float:
+    return 40.0 if bits[0] else 80.0
+
+
+@pulse.classical(link="fb", max_latency_ns=200, latency_mode="blocking")
+def waited_for(bits: pulse.Bits) -> bool:
+    return bool(bits[0])
+
+
+@pulse.kernel
+def sync_after_an_answer(a, b):
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    m = readout(rb, square(400 * pulse.ns, 0.05))
+    f = waited_for.submit([m]).result()
+    sync(db, rb)
+    if f:
+        drive(db, square(40 * pulse.ns, 0.2))
+
+
+@pulse.kernel
+def syncs_after_three_openers(a, b):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    wait(rb, 10 * pulse.ns)
+    m = readout(rb, square(400 * pulse.ns, 0.05))
+    t = length_after.submit([m]).result()
+    wait(db, t * pulse.ns, bounds=(20 * pulse.ns, 100 * pulse.ns))
+    sync(db, rb)
+    wait(db, 10 * pulse.ns)
+    sync(db, rb)
+    m2 = readout(rb, square(400 * pulse.ns, 0.05))
+    f = waited_for.submit([m2]).result()
+    u = length_after.submit([m2]).result()
+    sync(db, rb)
+    if f:
+        drive(db, square(40 * pulse.ns, 0.2))
+    wait(db, u * pulse.ns, bounds=(20 * pulse.ns, 300 * pulse.ns))
+    sync(da, db)
+    drive(da, square(20 * pulse.ns, 0.2))
+
+
+@pulse.kernel
+def sync_after_an_answer_in_rounds(a, b, trips: int):
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    for _ in range(trips):
+        m = readout(rb, square(400 * pulse.ns, 0.05))
+        f = waited_for.submit([m]).result()
+        sync(db, rb)
+        if f:
+            drive(db, square(40 * pulse.ns, 0.2))
+
+
+def _listed(events):
+    """The events of a controller export as (kind, cycle, segment), a loop
+    kept rolled written out round by round."""
+    for event in events:
+        if event["kind"] != "loop":
+            yield event["kind"], event["start_cycles"], event.get("segment", 0)
+            continue
+        for k in range(event["trips"]):
+            for kind, start, segment in _listed(event["body"]):
+                yield kind, start + k * event["period_cycles"], segment + k
+    return
+
+
+def _syncs(lowered, version):
+    """Each sync of the controller export as (cycle, segment), after
+    checking that no event is listed before its segment starts."""
+    starts = [segment.start_cycles for segment in lowered.segments()]
+    listed = list(_listed(lowered.export_to_controller(version=version)["events"]))
+    for kind, start, segment in listed:
+        assert start >= starts[segment], (kind, start, segment)
+    return [(start, segment) for kind, start, segment in listed if kind == "sync"]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_sync_after_an_answer_waited_for_is_listed_where_its_segment_starts(version):
+    # The answer holds the lines through its link: where they stood before
+    # the sync (the readout's end, cycle 800) is before the answer lets them
+    # go on, at cycle 1224.
+    lowered = pulse.compile(sync_after_an_answer, control_system=FEEDBACK).lower(Q[0], Q[1])
+    assert [s.start_cycles for s in lowered.segments()] == [0, 1224]
+    assert _syncs(lowered, version) == [(1224, 1)]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_syncs_after_several_openers_are_listed_in_their_segments(version):
+    lowered = pulse.compile(syncs_after_three_openers, control_system=FEEDBACK).lower(Q[0], Q[1])
+    assert [s.start_cycles for s in lowered.segments()] == [0, 1284, 2528, 2992]
+    # The third sync follows the answer waited for, which opens segment 2;
+    # the others were at or after their segment's start already.
+    assert _syncs(lowered, version) == [(1284, 1), (1304, 1), (2528, 2), (2992, 3)]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("threshold", [0, 1000], ids=["rolled", "written out"])
+def test_a_sync_after_an_answer_in_each_round_is_listed_where_its_segment_starts(
+    threshold, version
+):
+    lowered = pulse.compile(
+        sync_after_an_answer_in_rounds, control_system=FEEDBACK, unroll_threshold=threshold
+    ).lower(Q[0], Q[1], 4)
+    assert _syncs(lowered, version) == [(1224, 1), (2448, 2), (3672, 3), (4896, 4)]
+    if version == 2 and threshold == 0:
+        # With the first round's sync where every later round's is, the
+        # rounds repeat and the loop is listed as one.
+        kinds = [e["kind"] for e in lowered.export_to_controller(version=2)["events"]]
+        assert kinds[0] == "loop"
+
+
+@pulse.kernel
+def sync_after_a_loop_of_answer_waits(a, b):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    ra = get_readout_line(a)
+    rb = get_readout_line(b)
+    sync(db, rb, ra)
+    for _ in range(4):
+        m = readout(rb, square(400, 0.05))
+        t = length_after.submit([m]).result()
+        wait(db, t * pulse.ns, bounds=(20 * pulse.ns, 100 * pulse.ns))
+        shift_phase(db.tone, 1.0)
+    sync(da, ra)
+
+
+def test_a_sync_after_a_loop_kept_rolled_is_listed_alike_in_both_formats():
+    # The export that keeps loops rolled walks two rounds of the loop and
+    # counts the others: the sync after it is still where its segment, which
+    # the last round opens, starts.
+    from cudaq_pulse import controller
+
+    lowered = pulse.compile(
+        sync_after_a_loop_of_answer_waits, control_system=FEEDBACK, unroll_threshold=0
+    ).lower(Q[0], Q[1])
+    assert [s.start_cycles for s in lowered.segments()] == [0, 864, 1728, 2592, 3456]
+    flat = lowered.export_to_controller(version=1)
+    rolled = lowered.export_to_controller(version=2)
+    assert any(event["kind"] == "loop" for event in rolled["events"])
+    assert _syncs(lowered, 1)[-1] == (3456, 4)
+    assert controller.unroll(rolled) == flat

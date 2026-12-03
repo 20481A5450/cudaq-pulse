@@ -1207,6 +1207,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   recompiled when a global read by a helper changes, including helpers called
   through bound methods, class methods, `functools.partial`, callable objects,
   or dict, list and tuple lookups.
+- **A sync after an answer waited for, in the controller export.** A
+  `sync` after the answer of a `latency_mode="blocking"` function was listed
+  at the cycle its lines stood at before it, which lies before the start of
+  the segment the answer opens, so its time from its segment's start was
+  negative. It is listed at its segment's start. Only that cycle changes:
+  the pulses, the segments and the keys of the export are as before.
 - **A call bound again on other qudits without its values.**
   `call.bind([], carriers, target)` on a call of a kernel of any qudits with
   float parameters raised a bare `IndexError`. It is the `InvalidTypeError`

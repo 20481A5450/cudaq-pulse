@@ -1157,6 +1157,24 @@ struct SegmentWalk {
   pulse::AllocationTracer trace;
   std::map<int64_t, int64_t> current;
   std::vector<Boundary> boundaries;
+  /// Called where a boundary opens a segment, with its timeline and the
+  /// segment's start (where the boundary ends at its lowest length): a walk
+  /// that follows what each line has reached moves the timeline's lines on.
+  std::function<void(int64_t, int64_t)> release;
+  /// The line allocations of each timeline, found at the first boundary.
+  std::map<int64_t, std::vector<mlir::Operation *>> heldLines;
+  bool heldFound = false;
+
+  /// The lines a boundary of `timeline` holds back.
+  const std::vector<mlir::Operation *> &held(int64_t timeline) {
+    if (!heldFound) {
+      for (const auto &[allocation, index] : lineIndex)
+        heldLines[classical::intAttr(allocation, names.timeline)].push_back(
+            allocation);
+      heldFound = true;
+    }
+    return heldLines[timeline];
+  }
   /// The boundaries of the loop iterations a summarizing walk does not
   /// visit, which number the segments after them as if it did.
   int64_t skipped = 0;
@@ -1238,7 +1256,8 @@ struct SegmentWalk {
   /// next. A variable wait runs in the segment it ends, a blocking wait's
   /// answer is taken in the one it opens.
   int64_t visit(mlir::Operation *op, llvm::ArrayRef<int64_t> iteration) {
-    int64_t &segment = current[timelineOf(op)];
+    int64_t timeline = timelineOf(op);
+    int64_t &segment = current[timeline];
     if (!AttrNames::has(op, names.variable) &&
         !AttrNames::has(op, names.blocking))
       return segment;
@@ -1257,6 +1276,8 @@ struct SegmentWalk {
                               *start, 0, -1, after);
     }
     segment = count();
+    if (release)
+      release(timeline, *start + std::get<3>(boundaries.back()));
     return mlir::isa<pulse::WaitOp>(op) ? after : segment;
   }
 
@@ -1512,6 +1533,24 @@ struct ControllerEventWalk : ControllerExpressions {
   void setReached(mlir::Operation *allocation, std::optional<int64_t> time) {
     auto [it, inserted] = reached.try_emplace(allocation, time);
     reachedTo(it, inserted, time);
+  }
+
+  /// Where the walk meets the opener of a segment, the lines it holds back
+  /// have reached the segment's start: an answer waited for holds them
+  /// through its link, which no operation on them shows. A sync after it,
+  /// which is listed where its lines have reached, is then listed no
+  /// earlier than its segment starts.
+  void followSegments() {
+    segmentWalk->release = [this](int64_t timeline, int64_t from) {
+      for (mlir::Operation *allocation : segmentWalk->held(timeline)) {
+        mlir::Operation *line = trace(allocation->getResult(0));
+        auto found = reached.find(line);
+        if (found != reached.end() &&
+            (!found->second || *found->second >= from))
+          continue;
+        setReached(line, from);
+      }
+    };
   }
 
   /// Sets the time the line at `it` has reached, which `inserted` says was
@@ -2065,9 +2104,12 @@ struct ControllerEventWalk : ControllerExpressions {
 
   void sync(pulse::SyncOp op) {
     std::vector<int64_t> lines;
+    // Each line's allocation, traced once for both passes over the lines.
+    llvm::SmallVector<mlir::Operation *, 4> allocations;
     std::optional<int64_t> time = 0;
     for (mlir::Value value : op.getLines()) {
       mlir::Operation *allocation = trace(value);
+      allocations.push_back(allocation);
       lines.push_back(lineOf(allocation));
       auto found = reached.find(allocation);
       if (found == reached.end())
@@ -2077,14 +2119,14 @@ struct ControllerEventWalk : ControllerExpressions {
       else
         time = std::max(*time, *found->second);
     }
+    segmentOf(op);
     if (time)
-      for (mlir::Value value : op.getLines())
-        setReached(trace(value), time);
+      for (mlir::Operation *allocation : allocations)
+        setReached(allocation, time);
     if (track) {
       dependencies.emplace_back();
       natives.push_back(-1);
     }
-    segmentOf(op);
     result.emplace_back(
         "sync", -1, -1, time,
         time ? std::optional<int64_t>(0) : std::optional<int64_t>(),
@@ -4156,8 +4198,10 @@ public:
     walk->summarize = summarize;
     walk->unsynced = unsynced;
     walk->trackFrames = trackFrames;
-    if (classical::declaresClassicalCalls(*module_))
+    if (classical::declaresClassicalCalls(*module_)) {
       walk->segmentWalk.emplace(*module_);
+      walk->followSegments();
+    }
     if (runTime_)
       controllerEvents<true>(*walk, lines, slots);
     else
@@ -4341,8 +4385,10 @@ public:
                                         : ControllerWalk::Walk::Every);
     walk.runTime = runTime_;
     walk.persistent = pulse::persistentFrames(*module_);
-    if (segments)
+    if (segments) {
       walk.segments.emplace(*module_);
+      walk.followSegments();
+    }
     std::vector<ControllerLine> lines;
     ControllerWaveforms waveforms;
     std::vector<OffGridEvent> offGrid;
