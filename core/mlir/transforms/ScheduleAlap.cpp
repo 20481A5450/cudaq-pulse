@@ -492,9 +492,6 @@ struct LoopGroups {
   llvm::SmallVector<unsigned> ofArg, ofArgBackward;
   llvm::DenseMap<mlir::Operation *, unsigned> ofOp;
   llvm::DenseMap<mlir::Operation *, unsigned> ofWaitBackward;
-  /// The group of each sync in the body, that of the lines it joins, where
-  /// the lines are on several controllers (see Track::noteSync).
-  llvm::DenseMap<mlir::Operation *, unsigned> ofSync;
   bool mixedWaits = false;
   /// The groups of the drives, and of the readouts, in the body, which take
   /// lanes under resources.
@@ -636,9 +633,8 @@ static bool readsAnswerFromBefore(mlir::scf::ForOp loop) {
 /// block or another region op; a timed op that reads no carried value; or a
 /// line value that does not reach the loop's yield through timed ops and
 /// syncs. In a body with a loop of its own, a branch joins the groups it
-/// relates. With `syncs`, each sync's group too (LoopGroups::ofSync).
-static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop,
-                                                    bool syncs) {
+/// relates.
+static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   unsigned n = loop.getNumRegionIterArgs();
   for (mlir::Value arg : loop.getRegionIterArgs()) {
     mlir::Type type = arg.getType();
@@ -891,11 +887,6 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop,
       ++groups->count;
     groups->ofArg.push_back(it->second);
   }
-  if (syncs)
-    for (auto &[op, bits] : related)
-      if (!isTimedOp(op))
-        groups->ofSync[op] =
-            index.lookup(find(static_cast<unsigned>(bits.find_first())));
   for (auto &[op, bits] : related)
     if (isTimedOp(op))
       groups->ofOp[op] =
@@ -1361,29 +1352,81 @@ public:
   std::optional<Regroup> headPeel;
 
 private:
+  /// What a Track keeps by controller on several controllers, where a
+  /// controller starts in an arm by the ops and syncs it has there.
+  struct Owned {
+    /// The loop the track is of.
+    mlir::Operation *loop = nullptr;
+    /// Each group's earliest start by the controller of its ops and syncs
+    /// (below 0: of no one controller), as (controller, start) pairs.
+    llvm::SmallVector<llvm::SmallVector<std::pair<int64_t, int64_t>, 2>, 4>
+        byGroup;
+    /// Without groups yet, every start recorded with its controller, for
+    /// them once built (in place of Track::starts).
+    llvm::SmallVector<std::tuple<mlir::Operation *, int64_t, int64_t>, 8>
+        starts;
+  };
+  /// Without line tracing, a Track keeps nothing by controller.
+  struct NoOwned {};
+
   /// The earliest start of each group's ops in the iteration being
   /// simulated, for a loop whose groups move by periods of their own.
   struct Track {
     const LoopGroups *groups = nullptr;
     llvm::SmallVector<int64_t, 4> earliest;
-    /// Each group's earliest start by the controller of its ops (below 0:
-    /// of no one controller), as (controller, start) pairs.
-    llvm::SmallVector<llvm::SmallVector<std::pair<int64_t, int64_t>, 2>, 4>
-        owned;
-    /// Without groups yet, every start recorded and the controller of its
-    /// op, for them once built.
-    llvm::SmallVector<std::tuple<mlir::Operation *, int64_t, int64_t>, 8>
-        starts;
+    /// Without groups yet, every start recorded, for them once built.
+    llvm::SmallVector<std::pair<mlir::Operation *, int64_t>, 8> starts;
+    /// What it keeps by controller, on several controllers.
+    [[no_unique_address]] std::conditional_t<Gridded, Owned, NoOwned> owned;
 
-    /// No group has a start yet.
-    void reset() {
-      earliest.assign(groups->count, kNever);
-      owned.assign(groups->count, {});
+    // On several controllers only. Out of line, so that what the pass does
+    // for lines on one controller compiles as it does without them.
+
+    /// `op` starts at `start` on controller `owner` (Scheduler::record).
+    LLVM_ATTRIBUTE_NOINLINE void noteOwned(mlir::Operation *op, int64_t start,
+                                           int64_t owner) {
+      if (!groups)
+        owned.starts.push_back({op, start, owner});
+      else if (std::optional<unsigned> group = groupOf(op))
+        note(*group, start, owner);
     }
 
-    /// `op`, of a group, starts at `start` on controller `owner`.
-    void note(mlir::Operation *op, int64_t start, int64_t owner) {
-      unsigned group = groups->groupOf(op, /*backward=*/true);
+    /// `sync` joins a line of controller `owner` at `time`.
+    LLVM_ATTRIBUTE_NOINLINE void noteOwnedSync(pulse::SyncOp sync, int64_t time,
+                                               int64_t owner) {
+      if (!groups)
+        owned.starts.push_back({sync.getOperation(), time, owner});
+      else
+        noteSync(sync, time, owner);
+    }
+
+    /// The groups of `loop` are built: the starts recorded before them.
+    LLVM_ATTRIBUTE_NOINLINE void ownStarts(mlir::Operation *loop) {
+      owned.loop = loop;
+      owned.byGroup.assign(groups->count, {});
+      for (auto [op, start, owner] : owned.starts)
+        if (std::optional<unsigned> group = groupOf(op))
+          note(*group, start, owner);
+        else if (auto sync = mlir::dyn_cast<pulse::SyncOp>(op))
+          noteSync(sync, start, owner);
+    }
+
+  private:
+    /// LoopGroups::groupOf backward, for an op of a group. Looked up by a
+    /// const key (`find_as`): lookups of their own, so that the pass's
+    /// other lookups in these maps compile as without them.
+    std::optional<unsigned> groupOf(const mlir::Operation *op) const {
+      auto in = groups->ofOp.find_as(op);
+      if (in == groups->ofOp.end())
+        return std::nullopt;
+      if (auto it = groups->ofWaitBackward.find_as(op);
+          it != groups->ofWaitBackward.end())
+        return it->second;
+      return in->second;
+    }
+
+    /// An op of `group` starts at `start` on controller `owner`.
+    void note(unsigned group, int64_t start, int64_t owner) {
       earliest[group] = std::min(earliest[group], start);
       own(group, start, owner);
     }
@@ -1391,19 +1434,50 @@ private:
     /// `sync` joins a line of controller `owner` at `time`: that controller
     /// starts in the arm then, with the lines of the sync's group. A sync is
     /// no op of its group (`earliest`).
-    void noteSync(mlir::Operation *sync, int64_t time, int64_t owner) {
-      if (auto found = groups->ofSync.find(sync); found != groups->ofSync.end())
-        own(found->second, time, owner);
+    void noteSync(pulse::SyncOp sync, int64_t time, int64_t owner) {
+      if (std::optional<unsigned> group = groupOfLine(sync.getLines()[0]))
+        own(*group, time, owner);
     }
 
-  private:
+    /// The group of `line`, a line in the body of the loop: that of the op
+    /// or carried value it comes from. A sync joins the groups of its lines
+    /// (loopGroups), so this is its group for any of them.
+    std::optional<unsigned> groupOfLine(mlir::Value line) const {
+      while (true) {
+        if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(line)) {
+          auto loop =
+              mlir::dyn_cast<mlir::scf::ForOp>(arg.getOwner()->getParentOp());
+          if (!loop || arg.getArgNumber() == 0)
+            return std::nullopt;
+          if (loop.getOperation() == owned.loop)
+            return groups->ofArg[arg.getArgNumber() - 1];
+          line = loop.getInitArgs()[arg.getArgNumber() - 1];
+          continue;
+        }
+        mlir::Operation *from = line.getDefiningOp();
+        if (auto it = groups->ofOp.find_as(
+                static_cast<const mlir::Operation *>(from));
+            it != groups->ofOp.end())
+          return it->second;
+        unsigned index = mlir::cast<mlir::OpResult>(line).getResultNumber();
+        if (auto sync = mlir::dyn_cast<pulse::SyncOp>(from))
+          line = sync.getLines()[index];
+        else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(from))
+          line = loop.getInitArgs()[index];
+        else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(from))
+          line = branch.thenYield().getOperand(index);
+        else
+          return std::nullopt;
+      }
+    }
+
     void own(unsigned group, int64_t start, int64_t owner) {
-      for (auto &[c, at] : owned[group])
+      for (auto &[c, at] : owned.byGroup[group])
         if (c == owner) {
           at = std::min(at, start);
           return;
         }
-      owned[group].push_back({owner, start});
+      owned.byGroup[group].push_back({owner, start});
     }
   };
 
@@ -2350,26 +2424,73 @@ private:
     return isolated() || submit->hasAttr(classical::kInstanceAttr);
   }
 
-  void record(mlir::Operation *op, int64_t start, int64_t owner = kAnyOwner) {
+  void record(mlir::Operation *op, int64_t start)
+    requires(!Gridded)
+  {
     samples[op].push_back({iteration, start});
     // Only the backward pass tracks the earliest starts.
     for (Track *track : tracks)
       if (!track->groups)
-        track->starts.push_back({op, start, owner});
-      else if (track->groups->ofOp.contains(op))
-        track->note(op, start, owner);
+        track->starts.push_back({op, start});
+      else if (track->groups->ofOp.contains(op)) {
+        int64_t &earliest =
+            track->earliest[track->groups->groupOf(op, /*backward=*/true)];
+        earliest = std::min(earliest, start);
+      }
+  }
+
+  /// With line tracing: on several controllers `op` is on controller
+  /// `owner` (-1: of no one controller), and the loops around it that
+  /// extrapolate group by group lower that controller's start in the arm
+  /// for the iterations they skip.
+  void record(mlir::Operation *op, int64_t start, int64_t owner = kAnyOwner)
+    requires Gridded
+  {
+    samples[op].push_back({iteration, start});
+    for (Track *track : tracks)
+      if (several())
+        track->noteOwned(op, start, owner);
+      else if (!track->groups)
+        track->starts.push_back({op, start});
+      else if (track->groups->ofOp.contains(op)) {
+        int64_t &earliest =
+            track->earliest[track->groups->groupOf(op, /*backward=*/true)];
+        earliest = std::min(earliest, start);
+      }
   }
 
   /// `sync` joins a line of controller `owner` at `time`, in the backward
-  /// pass on several controllers: the loops around it that extrapolate
-  /// group by group lower that controller's start in the arm for the
-  /// iterations they skip, as for an op (record).
-  void recordSync(mlir::Operation *sync, int64_t time, int64_t owner) {
+  /// pass on several controllers: as for an op (record).
+  void recordSync(pulse::SyncOp sync, int64_t time, int64_t owner) {
     for (Track *track : tracks)
-      if (!track->groups)
-        track->starts.push_back({sync, time, owner});
-      else
-        track->noteSync(sync, time, owner);
+      track->noteOwnedSync(sync, time, owner);
+  }
+
+  /// The starts in the arm that the iterations of `loop` the backward pass
+  /// extrapolates lower, each group's by its distance `distances`, with
+  /// line tracing: on several controllers, the start of each controller
+  /// that has ops or syncs in the group. A loop inside this one skips
+  /// iterations of its own, whose starts are in no group's: the arm then
+  /// starts where the earliest op of any group does, for every controller,
+  /// as on one controller.
+  void lowerArmStarts(const Track &track, mlir::scf::ForOp loop,
+                      llvm::ArrayRef<int64_t> distances)
+    requires Gridded
+  {
+    bool lowered = false;
+    if (several()) {
+      for (auto [byOwner, distance] : llvm::zip(track.owned.byGroup, distances))
+        for (auto [owner, earliest] : byOwner) {
+          int64_t start = kNever;
+          lowerArmStart(start, earliest, distance);
+          noteArmStart(owner, start);
+        }
+      lowered = true;
+      loop->walk([&](mlir::scf::ForOp inner) { lowered &= inner == loop; });
+    }
+    if (!lowered)
+      for (auto [earliest, distance] : llvm::zip(track.earliest, distances))
+        lowerArmStart(armStart, earliest, distance);
   }
 
   /// Lower the earliest start `arm` of a branch's arm to `simulated`, a
@@ -3186,7 +3307,7 @@ private:
   const LoopGroups *groupsOf(mlir::scf::ForOp loop) {
     auto [it, inserted] = groupCache.try_emplace(loop, nullptr);
     if (inserted)
-      it->second = loopGroups(loop, several());
+      it->second = loopGroups(loop);
     return it->second.get();
   }
 
@@ -4873,7 +4994,10 @@ private:
       int64_t start = end - duration;
       if (step > 1)
         start = pulse::LineGrid::roundDown(start, step);
-      record(op, start, owner);
+      if constexpr (Gridded)
+        record(op, start, owner);
+      else
+        record(op, start);
       noteArmStart(owner, start);
       bound(op->getOperand(0), start - holdOf(op));
       if (mlir::Value tone = toneOperand(op))
@@ -4906,7 +5030,8 @@ private:
         for (mlir::Value line : sync.getLines()) {
           int64_t owner = controllerOfLine(line);
           noteArmStart(owner, time);
-          recordSync(op, time, owner);
+          if constexpr (Gridded)
+            recordSync(sync, time, owner);
         }
       return mlir::success();
     }
@@ -5037,10 +5162,15 @@ private:
       if (resources.enabled && groupsApply())
         groupLanes = laneState();
       if (groups) {
-        track.reset();
+        track.earliest.assign(groups->count, kNever);
+        if constexpr (Gridded)
+          if (several())
+            track.owned.byGroup.assign(groups->count, {});
         tracks.push_back(&track);
       } else if (unshifted) {
         track.starts.clear();
+        if constexpr (Gridded)
+          track.owned.starts.clear();
         tracks.push_back(&track);
       }
       bool tracked = groups || unshifted;
@@ -5102,14 +5232,20 @@ private:
           if (groups) {
             lastGroups = groupShifts(*groups, unshifted->before,
                                      unshifted->after, kinds, true);
-            track.reset();
-            for (auto [op, start, owner] : track.starts)
-              if (groups->ofOp.contains(op))
-                track.note(op, start, owner);
-              else if (several())
-                track.noteSync(op, start, owner);
+            track.earliest.assign(groups->count, kNever);
+            for (auto [op, start] : track.starts)
+              if (groups->ofOp.contains(op)) {
+                int64_t &earliest =
+                    track.earliest[groups->groupOf(op, /*backward=*/true)];
+                earliest = std::min(earliest, start);
+              }
+            if constexpr (Gridded)
+              if (several())
+                track.ownStarts(loop);
           }
           track.starts.clear();
+          if constexpr (Gridded)
+            track.owned.starts.clear();
           unshifted.reset();
         }
         if (groups)
@@ -5180,20 +5316,10 @@ private:
                    copies;
           });
           // The iterations not simulated start their ops earlier, by
-          // their group's distance in the first, and so the arm it is in,
-          // on each controller.
-          for (auto [byOwner, distance] : llvm::zip(track.owned, *distances))
-            for (auto [owner, earliest] : byOwner) {
-              int64_t start = kNever;
-              lowerArmStart(start, earliest, distance);
-              noteArmStart(owner, start);
-            }
-          // A loop inside this one skips iterations of its own, and their
-          // starts are in no group's: the arm then starts where the
-          // earliest op of any group does, for every controller.
-          bool nested = false;
-          loop->walk([&](mlir::scf::ForOp inner) { nested |= inner != loop; });
-          if (nested)
+          // their group's distance in the first, and so the arm it is in.
+          if constexpr (Gridded)
+            lowerArmStarts(track, loop, *distances);
+          else
             for (auto [earliest, distance] :
                  llvm::zip(track.earliest, *distances))
               lowerArmStart(armStart, earliest, distance);
