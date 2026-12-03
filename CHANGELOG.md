@@ -1749,6 +1749,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   call found before it is named in the message as one that may not be the
   only one. Both are `RuntimeError`s, as before. A schedule that fails for
   another reason raises what it did.
+- **`Calibration.entry` and `value` name the missing part of a path.** A
+  path the calibration does not have raised a bare `KeyError` naming one
+  key, or a `TypeError` when it went on below a value. Both now raise
+  `pulse.NotFoundError` naming the calibration, the whole path and where it
+  fails, such as `calibration 'transmon_surface17' has no qudits/D44/ec:
+  there is no 'D44' under qudits` or `... qudits/D4/ec/value is a value, not
+  a group`. A path that stops above a value is reported as before.
+
 - **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
   before it by its first use.** A classical call made before a loop, with
   its answer used in the loop as an amplitude, a phase or a condition, had
