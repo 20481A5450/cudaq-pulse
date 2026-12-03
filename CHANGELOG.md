@@ -1046,9 +1046,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `__new__` keeps one kernel per function, or whose metaclass keeps one
   per class) is not initialized again: its function and options stay
   those of its first construction, where an `__init__` ran again and
-  replaced them before. Made of an abstract base class, `type(kernel)` has
-  the caches and the registry of its own that a subclass has, so a class
-  registered with the class is not one of `type(kernel)`.
+  replaced them before. Calling `kernel.__init__(...)` again on a kernel
+  that has asked does nothing either. Made of an abstract base class,
+  `type(kernel)` has the caches and the registry of its own that a subclass
+  has, so a class registered with the class is not one of `type(kernel)`,
+  and a `__subclasshook__` that tests `cls is` the class does not answer
+  for `type(kernel)`.
 - **`exposed_cycles` counts the waits on a line.** `classical_report()`
   looked only at drives and readouts to find when the first use of an
   answer could start. A variable wait whose length is the answer, with a
