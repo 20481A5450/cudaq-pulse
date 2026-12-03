@@ -2709,6 +2709,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same rules as Python's on either side of a time, and a NumPy array times
   a unit is a `TypeError` that says to multiply its elements, rather than
   an array that lost its unit.
+- **`QuantumSystem.as_dict()` writes a calibration that is not shipped.**
+  It told a shipped calibration by loading one of the same name, and that
+  load raised `NotFoundError` ("no calibration 'lab'") for a calibration
+  read from a file, held inline in a system file or made with
+  `Calibration(data, name=...)`, so no such system could be saved, and a
+  system file with its calibration inline could not be loaded and saved
+  again. A shipped calibration is now written by its name and any other by
+  its data, with no file read.
 - **`calibration.sparse_phase` no longer fails on counts whose phase error
   is zero.** It raised `ValueError: math domain error` for counts such as
   20, 50 and 50 ones of 50 shots (7 of the 132,651 count triples of 50
