@@ -1019,6 +1019,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   65 rounds inside a loop of 65 played 4 drives at once under `alap` and
   compiled for `max_concurrent_drives=3`; it is now placed as `alap_rcp`
   places it, as a program past the limit is.
+- **`exposed_cycles` counts the waits on a line.** `classical_report()`
+  looked only at drives and readouts to find when the first use of an
+  answer could start. A variable wait whose length is the answer, with a
+  lowest length above 0, got `exposed_cycles=None`, and a fixed wait that
+  held the line past the due time counted as no hold: a 600 ns wait before
+  the use gave 1200 exposed cycles against a budget of 601. A wait now holds
+  its line as a pulse does, and the calls of `export_to_emulator()` carry
+  the same numbers.
 - **The controller cost model takes a slice's length as Python does.** A
   loop over `d[:-1]` in a classical function counted 0 passes, and one over
   `d[-2:]` or `d[::2]` of 8 bits counted 8, so `Processor.usage`,

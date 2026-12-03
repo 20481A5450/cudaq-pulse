@@ -166,6 +166,55 @@ def test_latency_within_the_depletion_time_is_hidden(depletion_ns):
         assert call.exposed_cycles == 0
 
 
+@pytest.mark.parametrize("lowest_ns", [0, 10, 100])
+def test_a_wait_the_answer_sets_waits_its_whole_budget(lowest_ns):
+    dev = _device(depletion_ns=0.0)
+
+    @pulse.classical(max_latency_ns=300)
+    def next_wait(bits: pulse.Bits) -> float:
+        return 50.0 + 50.0 * bits[0]
+
+    @pulse.kernel
+    def adaptive(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m = readout(r, square(200, 0.05))
+        length = next_wait.submit([m]).result()
+        wait(d, length * pulse.ns, bounds=(lowest_ns * pulse.ns, 200 * pulse.ns))
+        drive(d, square(40, 0.1))
+
+    (call,) = pulse.compile(adaptive, quantum_system=dev).lower(dev.qudits[0]).classical_report()
+    assert call.exposed_cycles == call.due_cycles - call.submit_cycles
+    assert call.hidden_cycles == 0
+
+
+@pytest.mark.parametrize("hold", ["wait", "drive"])
+def test_latency_within_a_wait_before_the_use_is_hidden(hold):
+    dev = _device(depletion_ns=0.0)
+
+    @pulse.classical(max_latency_ns=300)
+    def decide(bits: pulse.Bits) -> pulse.Bits:
+        return [bits[0]]
+
+    @pulse.kernel
+    def feedback(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m = readout(r, square(200, 0.05))
+        sync(d, r)
+        if hold == "wait":
+            wait(d, 600 * pulse.ns)
+        else:
+            drive(d, square(600 * pulse.ns, 0.0))
+        if decide.submit([m]).result()[0]:
+            drive(d, square(40, 0.1))
+
+    (call,) = pulse.compile(feedback, quantum_system=dev).lower(dev.qudits[0]).classical_report()
+    assert call.slack_cycles > 0
+    assert call.exposed_cycles == 0
+    assert call.hidden_cycles == call.due_cycles - call.submit_cycles
+
+
 def test_depletion_defaults_from_kappa():
     qudit = PhysicalQudit(
         index=0,
