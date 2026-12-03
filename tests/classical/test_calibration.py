@@ -200,6 +200,21 @@ def test_golden_section_start_refuses_invalid_interval_or_tolerance(lo, hi, tole
         cal.GoldenSection.start(lo, hi, tolerance)
 
 
+def test_golden_section_searches_an_interval_of_times():
+    state = cal.GoldenSection.start(0 * ns, 40 * ns, tolerance=0.5 * ns)
+    plain = cal.GoldenSection.start(0.0, 40.0, tolerance=0.5)
+    assert [float(v) for v in state.as_floats()[:4]] == plain.as_floats()[:4]
+    x, done = state.next_point(), False
+    while not done:
+        state, x, done = cal.golden_section_step(state, (float(x) - 12.5) ** 2)
+        plain, y, _ = cal.golden_section_step(plain, (plain.next_point() - 12.5) ** 2)
+        assert float(x) == pytest.approx(y)
+    assert x.__class__ is pulse.Time
+    assert float(x) == pytest.approx(12.5, abs=0.5)
+    with pytest.raises(pulse.InvalidValueError, match="tolerance must be a positive, finite"):
+        cal.GoldenSection.start(0 * ns, 40 * ns, tolerance=0 * ns)
+
+
 def test_nelder_mead_minimizes_a_quadratic_and_its_state_packs():
     def cost(p):
         x, y = p

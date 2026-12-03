@@ -274,9 +274,11 @@ class GoldenSection:
         """
         if not (math.isfinite(lo) and math.isfinite(hi)) or lo > hi:
             raise InvalidValueError(
-                f"GoldenSection.start: the interval must be finite with lo <= hi, got lo={lo}, hi={hi}"
+                "GoldenSection.start: the interval must be finite with lo <= hi, "
+                f"got lo={lo}, hi={hi}"
             )
-        if not math.isfinite(tolerance) or tolerance <= 0:
+        # A tolerance given as a time is compared as its number of ns.
+        if not math.isfinite(tolerance) or as_nanoseconds(tolerance) <= 0:
             raise InvalidValueError(
                 f"GoldenSection.start: tolerance must be a positive, finite number, got {tolerance}"
             )
