@@ -188,7 +188,8 @@ Frames and signs
 ----------------
 
 A tone drives its qudit with ``H = (A/2)(E a^dagger + E^* a)`` in the
-qudit's frame, which rotates at the qudit's 0-1 frequency, with
+qudit's frame, which rotates at the frequency the qudit's 0-1 drive tone
+plays at (its ``dressed_frequency_hz``; see :doc:`backend_program`), with
 ``E(t) = amplitude envelope(t) exp(-i theta(t))`` and ``theta`` the tone's
 frame phase (see :doc:`operations`). Each rule below follows from it.
 

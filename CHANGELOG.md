@@ -486,8 +486,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   only at run time, never costs more than its key in bytecodes, Python
   calls or calls of built-in functions. The answer, and the error for a
   waveform that is not well formed, are the key's.
+- **CUDA-Q QEC 0.9 decoder calls.** `pulse.classical` and `pulse.load` take
+  `cudaq_qec.qec.enqueue_syndromes_mapped` and `get_logical_measurements`,
+  which cudaq-qec 0.9.0 released, so a kernel can end a shot with a FINAL
+  syndrome mapping row and read a task-graph decoder's logical
+  measurements. Simulation and emulation answer them through the 0.9
+  simulation library. With an older one the other three calls work as
+  before, and a logical read, or a mapped enqueue with a mapping id other
+  than 0, says it needs cudaq-qec 0.9.0.
 
 ### Changed
+
+- **The guide says what a line's `native_frequency_hz` is on a system with
+  couplings.** The backend program page called it the qudit's 0-1 frequency.
+  It is the frequency the qudit's 0-1 drive tone plays at, the qudit's
+  `dressed_frequency_hz`: with couplings that differs from `frequency_hz`,
+  and a readout line whose readout states no frequency starts there too.
+  The page now says so, with the export of two coupled qudits beside both
+  values and what `frames="bare"` changes; the conventions and operations
+  pages and two docstrings say the same, and the page on writing backends
+  says to set a line's carrier from `native_frequency_hz`, not from the
+  bare `frequency_hz`. No behaviour changes.
 
 - **Errors about a point where timing can move name the kernel line.** A wait
   whose length is the answer of a classical call inside one arm of a branch

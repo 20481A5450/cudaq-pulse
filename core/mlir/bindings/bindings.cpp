@@ -9281,7 +9281,7 @@ NB_MODULE(_cudaq_pulse_native, m) {
         "catch a bug of the compiler itself");
 
   // CUDA-Q QEC's simulation decoder functions (those a CUDA-Q kernel on a
-  // simulator calls, in cudaq-qec 0.6.0 to 0.8.1) throw C++ exceptions for an
+  // simulator calls, from cudaq-qec 0.6.0) throw C++ exceptions for an
   // unconfigured decoder or a wrong size, which must not unwind through
   // ctypes: they are called here, by address, and raised as RuntimeError.
   m.def(
@@ -9325,6 +9325,40 @@ NB_MODULE(_cudaq_pulse_native, m) {
       nb::arg("reset"),
       "Call simulation_get_corrections at address; the corrections, one byte "
       "per bit");
+  // The two cudaq-qec 0.9.0 added.
+  m.def(
+      "decoder_enqueue_mapped",
+      [](std::uintptr_t address, std::uint64_t decoder_id,
+         const nb::bytes &syndromes, std::uint64_t tag, std::uint64_t mapping) {
+        auto fn = reinterpret_cast<void (*)(
+            std::uint64_t, DecoderBits, std::uint64_t, std::uint64_t)>(address);
+        std::vector<std::uint8_t> bits(
+            reinterpret_cast<const std::uint8_t *>(syndromes.c_str()),
+            reinterpret_cast<const std::uint8_t *>(syndromes.c_str()) +
+                syndromes.size());
+        guardedDecoderCall(
+            [&] { fn(decoder_id, {bits.data(), bits.size()}, tag, mapping); });
+      },
+      nb::arg("address"), nb::arg("decoder_id"), nb::arg("syndromes"),
+      nb::arg("tag"), nb::arg("mapping"),
+      "Call simulation_enqueue_syndromes_mapped at address, one byte per "
+      "syndrome bit");
+  m.def(
+      "decoder_get_logical",
+      [](std::uintptr_t address, std::uint64_t decoder_id, std::uint64_t first,
+         std::uint64_t count, bool reset) {
+        auto fn = reinterpret_cast<void (*)(std::uint64_t, std::uint64_t,
+                                            DecoderBits, bool)>(address);
+        std::vector<std::uint8_t> bits(count, 0);
+        guardedDecoderCall(
+            [&] { fn(decoder_id, first, {bits.data(), bits.size()}, reset); });
+        return nb::bytes(reinterpret_cast<const char *>(bits.data()),
+                         bits.size());
+      },
+      nb::arg("address"), nb::arg("decoder_id"), nb::arg("first"),
+      nb::arg("count"), nb::arg("reset"),
+      "Call simulation_get_logical_measurements at address; the logical "
+      "measurements, one byte per bit");
 
   cudaq_pulse::loadLengthInference();
   m.def(
