@@ -14,8 +14,8 @@ Pipeline:
 Auxiliary X1 and data qubit D2 are coupled, about 2.1 GHz apart: X1 gets a
 pi/2 pulse and D2 a pi pulse, then both idle for a CZ slot (flux pulses are
 not modeled yet) under the coupling and the T1/T2 of Tab. I. Only X1 and
-D2 are simulated, a 4-dimensional space; the other 15 qudits are classical
-spectators.
+D2 are simulated, a 9-dimensional space of three levels each; the other
+15 qudits are classical spectators.
 """
 
 import cudaq_pulse as pulse
@@ -26,7 +26,6 @@ require_gpu_runtime()
 
 qs = pulse.quantum_system("transmon_surface17")
 qudit_aux, qudit_data = qs.qudit("X1"), qs.qudit("D2")
-auxiliary, data = qudit_aux.index, qudit_data.index
 # The CZ's slot, from the coupling's calibration; the pulses are the
 # qudits' X90 and X calibrations (the published 40 ns, sigma = 10 ns DRAG,
 # amplitudes rates in rad/ns).
@@ -52,9 +51,5 @@ result = pulse.simulate(scheduled, backend="gpu", dt_ns=0.02, integrator="rk4")
 state = result.density_matrix
 print(f"=== Final state: qudits {result.qudits}, shape {state.shape} ===")
 print(f"Density-matrix trace: {np.trace(state).real:.8f}")
-populations = np.real(np.diag(state))
-for label, qudit in (("X1", auxiliary), ("D2", data)):
-    # result.qudits[i] is digit i of the state index.
-    mode = result.qudits.index(qudit)
-    excited = sum(p for i, p in enumerate(populations) if (i >> mode) & 1)
-    print(f"  P({label} excited) = {excited:.4f}")
+for label, qudit in (("X1", qudit_aux), ("D2", qudit_data)):
+    print(f"  P({label} excited) = {result.level_populations(qudit)[1]:.4f}")

@@ -501,11 +501,18 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 # alone, 477 bytes apart. A node is about six bytes of compiled code, and
 # comments and the text of a docstring are none. Each ceiling is the
 # module's count when it was set, so a statement more is seen.
+#
+# _emitter, 4 nodes: where an arm of an if on a value known only when the
+# program runs goes back to a loop's header and the other does not, the arm
+# handler asks kernel._loop_exit (loaded there) for the refusal, in place
+# of the one sentence it raised: the call takes two arguments more, the
+# tracer and the arm's start (2 nodes each).
 _FIRST_COMPILE = {
     # The test of a value that results chose and the check of what an if
     # can choose are not counted here: they are in _conditions, each behind
     # a name here that gives way to it at its first use.
-    "cudaq_pulse.kernel._emitter": 31_166,
+    # And 4 nodes (31,166 -> 31,170): the call of kernel._loop_exit below.
+    "cudaq_pulse.kernel._emitter": 31_170,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
