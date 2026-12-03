@@ -66,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         module, *module_args = ns.module
         if ns.script is not None:
             module_args += [ns.script, *ns.args]
+        if module.startswith("."):
+            parser.error(f"relative module names are not supported: {module}")
         try:
             spec = importlib.util.find_spec(module)
         except ModuleNotFoundError as e:
@@ -75,6 +77,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise
         if spec is None:
             parser.error(f"no module named {module}")
+        # A package runs its __main__ module; without one runpy can only raise.
+        if spec.submodule_search_locations is not None and (
+            importlib.util.find_spec(f"{module}.__main__") is None
+        ):
+            parser.error(f"{module!r} is a package and cannot be directly executed")
         argv_target = [module, *module_args]
     else:
         script = ns.script
