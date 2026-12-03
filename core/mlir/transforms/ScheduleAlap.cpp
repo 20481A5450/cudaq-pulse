@@ -891,12 +891,14 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop,
       ++groups->count;
     groups->ofArg.push_back(it->second);
   }
+  if (syncs)
+    for (auto &[op, bits] : related)
+      if (!isTimedOp(op))
+        groups->ofSync[op] =
+            index.lookup(find(static_cast<unsigned>(bits.find_first())));
   for (auto &[op, bits] : related)
     if (isTimedOp(op))
       groups->ofOp[op] =
-          index.lookup(find(static_cast<unsigned>(bits.find_first())));
-    else if (syncs)
-      groups->ofSync[op] =
           index.lookup(find(static_cast<unsigned>(bits.find_first())));
   // A branch holds each group its condition reads to each group it decides.
   // The lines of a condition, and of what is decided, lie in few groups
