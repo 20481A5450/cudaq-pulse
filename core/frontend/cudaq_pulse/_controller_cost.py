@@ -390,7 +390,23 @@ class _Walker:
         if isinstance(node, ast.If):
             test = self.expression(node.test)
             test.add("branch")
-            then, other = self.body(node.body), self.body(node.orelse)
+            if self.constants:
+                before = dict(self.constants)
+                then = self.body(node.body)
+            else:
+                then = self.body(node.body)
+                if not self.constants:
+                    # No name is a constant before the if or after its first
+                    # arm: one the other arm alone makes is none past the if.
+                    other = self.body(node.orelse)
+                    if self.constants:
+                        self.constants = {}
+                    return _branch(test, then, other)
+                before = {}
+            after, self.constants = self.constants, before
+            other = self.body(node.orelse)
+            # Past the if, a name is a constant only if both arms leave it one.
+            self.constants = {k: v for k, v in self.constants.items() if after.get(k) == v}
             return _branch(test, then, other)
         if isinstance(node, ast.For):
             return self.loop(node)
@@ -463,6 +479,12 @@ class _Walker:
             self.flag(node, "a for-else")
         self.loop_count += 1
         self.bind(node.target, None)
+        # What the body assigns changes from one trip to the next.
+        if self.constants:
+            for statement in node.body:
+                for name in ast.walk(statement):
+                    if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
+                        self.constants.pop(name.id, None)
         body = self.body(node.body)
         # The counter and the jump back.
         body.placed["add"] += 1

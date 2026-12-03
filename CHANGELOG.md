@@ -1079,6 +1079,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   three ops of a loop of no iterations (`scf.for` with `ub` 0, `scf.yield`,
   `scf.for_end`) before such a loop. The program that is compiled is built
   from the packed records and is the same with or without them.
+- **The controller cost model does not take a loop bound one path rebinds
+  as fixed.** It kept the last integer a name was assigned, whatever the
+  control flow: after `k = 8` and `if bits[0]: k = 2`, `range(k)` counted 2
+  trips, and after `k = 2` and a loop of 3 trips of `k = k + 2`, 4 trips.
+  Both functions ran on a `fixed_cost_only` processor and were costed below
+  the 8-trip path. A name now keeps its value past an `if` only when both
+  arms leave it the same, and a name a loop body assigns has no value in
+  the loop, so such a bound is a trip count not known when the program
+  compiles.
+
 - **A tone change made in one segment is not listed under a condition of a
   later one.** A change of a tone's phase or frequency made before a branch
   that only one arm takes is listed for the other arm, at that arm's start
