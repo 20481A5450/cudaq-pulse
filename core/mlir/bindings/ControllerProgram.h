@@ -613,6 +613,8 @@ struct ControllerWalk : ControllerExpressions {
   llvm::DenseMap<mlir::Operation *, int64_t> toneIds;
   std::map<mlir::Operation *, std::vector<FrameUpdate>> pending;
   uint64_t nextUpdate = 0;
+  // How many phases the walk has set (`pulse.set_phase`).
+  uint64_t phaseSets = 0;
 
   /// Whether the controller's frames persist from one shot to the next
   /// (`persistent_frames` in the control system): then the walk keeps the
@@ -1383,14 +1385,16 @@ struct ControllerWalk : ControllerExpressions {
       if (runTime && !tracked.empty())
         frameChange(op, name.drop_front(6));
       frame.advanceTo(pulse::scheduledStart(op, iteration), clockGHz);
-      if (name == "pulse.shift_phase")
+      if (name == "pulse.shift_phase") {
         frame.phase += value;
-      else if (name == "pulse.set_phase")
+      } else if (name == "pulse.set_phase") {
         frame.phase = value;
-      else if (name == "pulse.shift_frequency")
+        ++phaseSets;
+      } else if (name == "pulse.shift_frequency") {
         frame.frequencyHz += value;
-      else
+      } else {
         frame.frequencyHz = value;
+      }
       if (op->hasAttr("pulse.unconsumed") || op->hasAttr("pulse.carried"))
         pendingChange(op);
       return;
@@ -1723,7 +1727,11 @@ struct ControllerWalk : ControllerExpressions {
     iteration.push_back(0);
     auto frames0 = frames;
     size_t a0 = result.size();
+    uint64_t setsBefore = phaseSets;
     block(*loop.getBody());
+    // A phase the body sets starts every iteration but the first alike, so
+    // only the iterations after the first move it by the same amount.
+    bool setsPhase = phaseSets != setsBefore;
     // The segments at the start of each iteration walked, and after the last.
     std::array<SegmentWalk::Mark, 4> marks;
     if (segments) {
@@ -1742,7 +1750,7 @@ struct ControllerWalk : ControllerExpressions {
       marks[2] = segments->mark();
     int64_t first = 0;
     size_t a = a0, b = a1, e = a2;
-    if (!sameFrequencies(framesFirst, framesNext)) {
+    if (!sameFrequencies(framesFirst, framesNext) || setsPhase) {
       first = 1;
       bool repeats = trips >= 3 && sameFrequencies(framesNext, frames);
       if (repeats) {

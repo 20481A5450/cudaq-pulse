@@ -2224,6 +2224,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   by 2π × 3 MHz × 20 ns = 0.377 rad against `export_to_controller()`. The frame is now moved on from the loop's last
   two iterations. The flat export (`version=1`) and `export_to_emulator()`
   are unchanged.
+- **The compact controller export plays a loop that sets a tone's phase
+  at the phases it has.** In `export_to_controller(version=2)`, a loop kept
+  as a loop took each pulse's `phase_step_rad` from its first two
+  iterations. A body that plays on a tone and then sets its phase
+  (`drive(d, x)`, `set_phase(d.tone, 0.3)`) plays the first iteration at
+  the phase from before the loop and every later one at 0.3, so the export
+  stepped by 0.3 an iteration: in 100 rounds, 98 pulses were off, the last
+  by 29.4 rad. The first iteration of such a body is now exported before
+  the loop, as one that sets a frequency is.
 - **A function declaration no longer crashes the schedule passes.** A module
   with a function that has no body, `func.func private @f(i64) -> i64`,
   crashed `pulse-schedule-asap`, `-alap` and `-rcp`. A declaration is now
