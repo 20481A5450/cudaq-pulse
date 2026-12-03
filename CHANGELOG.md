@@ -1119,6 +1119,42 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   three ops of a loop of no iterations (`scf.for` with `ub` 0, `scf.yield`,
   `scf.for_end`) before such a loop. The program that is compiled is built
   from the packed records and is the same with or without them.
+- **A loop kept rolled leaves a second holder of a condition's bit the
+  value it had before the loop.** The truth of a condition on the answer of
+  a classical call is a value a name can hold: `nx = not (n == 5)` and
+  `x = not nx` (on Python 3.12 also `x = not not (n == 5)`). After `y = x`,
+  a loop whose body binds `x` to a new such bit and tests `y` tested, from
+  its second iteration on, the bit of the iteration before, also with the
+  default options: where the answers are 5, then 7, 7 and 7, Python drives
+  in each of three iterations and the program drove once. The same happened
+  where the second holder was `not x`, `x and x`, a list, a tuple or a dict
+  that the body reads, a third name, or the argument of a helper; where the
+  bit is the truth of a bool answer and the other holder is the answer
+  itself, its negation or a second bit made from it; where the loop was
+  inside another loop, inside an arm of an `if`, or in a helper; and with a
+  readout before the bit. A body that rebound two names of one bit to
+  different bits did not compile (`ValueError: packed: one loop value
+  carried to two different values`). Where the body leaves a name of such a
+  bit on another value, the name now enters the loop on a value of its own,
+  as a name of a measurement result with a second holder does, so the other
+  holder keeps the bit it had and the loop stays a loop. In a kernel that
+  has settled a test, or tested a number that results chose, a loop whose
+  body reads another holder of such a bit may be written out instead, as
+  one that a result enters that way is; its program drives the same. A
+  loop whose body leaves every name of the bit on the bit (it binds none
+  of them, or only moves the bit between them) is compiled as it was. In a
+  kernel that has read nothing out, the loops are looked at from the first
+  such bit on; a kernel without one is traced as before. A loop whose body
+  assigns to a slot of a list is not covered, as for a result: none of its
+  names is given a value of its own.
+- **A value made in one iteration of a loop kept rolled, read after the
+  loop, is refused in every case.** A kernel that keeps `c = not m` of a
+  result of the loop's body, or `not` of a condition on an answer taken
+  there, and tests `c` after the loop is refused with a message that says
+  so. Where the schedule wrote the loop out (one that holds a classical
+  call, for one), the process could end with a segmentation fault instead:
+  the loop was erased with the value still read. The read is now left for
+  the refusal.
 - **The controller cost model does not take a loop bound one path rebinds
   as fixed.** It kept the last integer a name was assigned, whatever the
   control flow: after `k = 8` and `if bits[0]: k = 2`, `range(k)` counted 2
