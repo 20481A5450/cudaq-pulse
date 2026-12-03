@@ -501,10 +501,30 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
 # alone, 477 bytes apart. A node is about six bytes of compiled code, and
 # comments and the text of a docstring are none. Each ceiling is the
 # module's count when it was set, so a statement more is seen.
+#
+# _emitter, 4 nodes: where an arm of an if on a value known only when the
+# program runs goes back to a loop's header and the other does not, the arm
+# handler asks kernel._loop_exit (loaded there) for the refusal, in place
+# of the one sentence it raised: the call takes two arguments more, the
+# tracer and the arm's start (2 nodes each).
 _FIRST_COMPILE = {
-    "cudaq_pulse.kernel._emitter": 31_277,
+    # The test of a value that results chose and the check of what an if
+    # can choose are not counted here: they are in _conditions, each behind
+    # a name here that gives way to it at its first use.
+    # And 4 nodes (31,166 -> 31,170): the call of kernel._loop_exit below.
+    "cudaq_pulse.kernel._emitter": 31_170,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
-    "cudaq_pulse.kernel.packed_ir_builder": 12_665,
+    # The select of a value that results chose is not counted here: it is in
+    # _conditions, loaded at the first such value. The record of what an if
+    # tests is ("if": operands in the region record, 3 nodes): every if on
+    # a measurement result writes it. And the four nodes of one opcode,
+    # _STAND_IN: the opcodes of the packed records are read from this module
+    # (tools/check-packed-schema.py); the code that writes the record is in
+    # kernel/_loop_entries.py.
+    # And 19 nodes where a wait whose length is an answer hands its record
+    # to kernel/_break_sites.py, which notes its kernel line: the import,
+    # the call with the record's five values, and the return.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_522,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
@@ -538,3 +558,38 @@ def test_a_module_the_first_compile_imports_stays_under_its_ceiling(module):
         f"{module} has {nodes:,} syntax nodes, over its ceiling of {_FIRST_COMPILE[module]:,}: "
         "move what a plain kernel does not run into a module imported on first use"
     )
+
+
+_TIMING_BREAKS = (
+    "cudaq_pulse.kernel._break_sites",
+    "cudaq_pulse._break_errors",
+    "cudaq_pulse._timing",
+)
+
+_ANSWER_WAIT = """
+@p.classical(max_latency_ns=200, link="gpu")
+def gap(s: p.Bits) -> float:
+    return 40.0 if s[0] else 80.0
+
+@p.kernel
+def waits(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(500, 0.05))
+    t = gap.submit([m]).result()
+    wait(d, t * p.ns, bounds=(20 * p.ns, 100 * p.ns))
+
+waited = p.compile(waits, control_system=system).lower(dev.qudits[0])
+assert "pulse.break_line = 0" in waited.mlir()
+"""
+
+
+def test_only_a_wait_whose_length_is_an_answer_loads_what_notes_its_kernel_line(tmp_path):
+    # A program with classical calls, compiled and exported, loads nothing
+    # of the kernel lines of such waits; the first such wait loads the
+    # module that notes them, and neither the errors' nor the report's.
+    plain = _PROGRAM + "low.export_to_controller(); low.segments()\n"
+    assert _loaded(plain, tmp_path, _TIMING_BREAKS) == []
+    assert _loaded(_PROGRAM + _ANSWER_WAIT, tmp_path, _TIMING_BREAKS) == [
+        "cudaq_pulse.kernel._break_sites"
+    ]

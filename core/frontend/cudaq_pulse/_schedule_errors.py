@@ -9,6 +9,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from ._break_errors import WaitLines, refusals
 from ._errors import CompilationError, Problem, TimingError
 from .kernel._emitter import tracing_frames
 from .kernel.packed_ir_builder import _RecordFinder
@@ -153,7 +154,11 @@ def declared_limit_error(
     """The error for *text*, what scheduling *kernel* failed with, when every
     message of it is a limit the program declares and cannot hold: a
     ``TimingError`` for timings, a ``CompilationError`` for the size of a
-    link's slots. ``None`` for any other failure, which stays as it is."""
+    link's slots; a ``CompilationError`` too for a value of one round of a
+    loop that the program reads after it. ``None`` for any other failure,
+    which stays as it is."""
+    if "does not dominate this use" in text:
+        return _value_of_a_loop_round_error(kernel)
     messages = _diagnostics(text)
     if not messages:
         return None
@@ -173,6 +178,9 @@ def declared_limit_error(
                 key = (called_as(found["symbol"]), allowed)
                 latest[key] = max(latest.get(key, 0), int(found[3]))
     parsed: list[tuple[str | None, str, str, bool]] = []
+    operations: dict[str, str] | None = None
+    waits = WaitLines(fn, trace_args, builder)
+    places: dict[int, tuple[str, int]] = {}
     for message in messages:
         timing = True
         if found := _REACTION.match(message):
@@ -188,6 +196,12 @@ def declared_limit_error(
         elif found := _UNBOUNDED_REACTION.match(message):
             what, fix = found["what"], found["fix"]
         elif found := _DURATION.match(message):
+            # A wait that nothing bounds names its kernel line.
+            if operations is None:
+                operations = dict(refusals(text) or ())
+            place = waits.of(operations.get(message, ""))
+            if place is not None:
+                places[len(parsed)] = place
             parsed.append((None, found["what"], found["fix"], True))
             continue
         elif found := _SLOT_BYTES.match(message):
@@ -198,10 +212,15 @@ def declared_limit_error(
     sites, whole = _call_sites({symbol for symbol, *_ in parsed if symbol}, fn, trace_args, builder)
     problems: list[Problem] = []
     timings = 0
-    for symbol, what, fix, timing in parsed:
+    for at, (symbol, what, fix, timing) in enumerate(parsed):
         timings += timing
         if symbol is None:
-            problems.append(Problem(what, fix=fix))
+            if at in places:
+                file, line = places[at]
+                source = linecache.getline(file, line).strip()
+                problems.append(Problem(what, fix=fix, file=file, line=line, source=source))
+            else:
+                problems.append(Problem(what, fix=fix))
             continue
         called = names.get(symbol, symbol)
         if timing:
@@ -229,3 +248,18 @@ def declared_limit_error(
         "cannot hold the limits it declares" if timings else "does not fit the slots of its links"
     )
     return CompilationError(f"kernel '{kernel}' {what}", problems=problems, code="control_system")
+
+
+def _value_of_a_loop_round_error(kernel: str) -> CompilationError:
+    """The error for a schedule that failed because an op reads a value
+    made where the op cannot see it: the program the tracer built reads,
+    after a loop it kept as a loop, a value of a measurement result made in
+    one round of the loop's body, which ``not result`` kept in a name is."""
+    return CompilationError(
+        f"{kernel}(): the kernel tests, after a for loop that is compiled as one loop, a "
+        "value made from a measurement result of the loop's body (such as `c = not m`, kept "
+        "in a name), which this compiler cannot carry out of the loop yet; make the value "
+        "after the loop from the result itself (`if not m:`), or compile with an "
+        "unroll_threshold above the loop's count, which writes the loop out round by round",
+        code="unsupported_construct",
+    )

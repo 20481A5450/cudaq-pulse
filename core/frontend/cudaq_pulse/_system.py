@@ -1686,6 +1686,12 @@ class ControlSystem:
         )
         if found is not None:
             found = dataclasses.replace(found, readout_latency_cycles=self._outcome_latency(found))
+            if len({c.grid for c in found.controllers}) > 1:
+                # Controllers that move in different timesteps: a trace
+                # that asks for a runtime qudit's line's gets the call's.
+                from ._placed_lines import mixed
+
+                found = mixed(found)
         self._plans[program_ghz] = found
         return found
 
@@ -2481,6 +2487,7 @@ class ControlSystem:
         if not (checks_capabilities or checks_reach):
             return []
         found: list[str] = []
+        lacked: set[str] = set()
         used = _known(owners)
         users = (
             scanned[2]
@@ -2497,7 +2504,19 @@ class ControlSystem:
             if event["kind"] in _NEEDS:
                 text += f" on line {event['line']} (qudit {event['qudit']})"
             elif event["kind"] in ("submit", "answer"):
-                text += f" of {event['function']}"
+                # As the kernel calls the function, not the version of it
+                # the module holds.
+                symbol = event["function"]
+                called = lowered.classical or ()
+                name = next(
+                    (
+                        getattr(f, "base_name", symbol)
+                        for f in called
+                        if getattr(f, "name", None) == symbol
+                    ),
+                    symbol,
+                )
+                text += f" of {name}"
             start = event["start_cycles"]
             return text if start is None else f"{text} at cycle {start}"
 
@@ -2506,7 +2525,7 @@ class ControlSystem:
             if controller.supports is None or capability in controller.supports:
                 return
             needs = f"{_label(index, controller)}: {where(event)} needs {capability!r}"
-            found.append(
+            lacks = (
                 f"{needs}, which the one Controller compile() was given does not support; "
                 f"write that part of the program without {capability!r}, or {_DESCRIBE}"
                 if getattr(self._machine, "_bare", False)
@@ -2514,6 +2533,10 @@ class ControlSystem:
                 "program on a controller that supports it, or write it without "
                 f"{capability!r}"
             )
+            # An answer is met as itself and as what a branch tests: once.
+            if lacks not in lacked:
+                lacked.add(lacks)
+                found.append(lacks)
 
         for event in events:
             kind = event["kind"]

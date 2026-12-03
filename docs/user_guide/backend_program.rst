@@ -42,12 +42,39 @@ see below; on a shared line, the line's ``qudits`` and
 ``max_concurrent_tones``; see :ref:`Shared lines <control-systems-shared-lines>`), and ``limits`` the controller limits it was
 checked against (``null`` without). Each line also has
 ``native_frequency_hz``, the frequency of its own tone (``line.tone``):
-its qudit's 0-1 frequency on a drive line, and its readout's
-``frequency_hz`` (else the 0-1 frequency) on a readout line. Every shot
+on a drive line the frequency the qudit's 0-1 drive tone plays at, and on
+a readout line its readout's ``frequency_hz``, or that same drive
+frequency when the readout states none. Every shot
 starts that tone at this frequency, and its ``phase_rad`` advances
 from it when the tone is retuned, so a backend that plays a line's other
 frequencies (another transition's tone, a shifted frequency) as offsets
-from one oscillator needs nothing from the quantum system. On a system
+from one oscillator needs nothing from the quantum system.
+
+The frequency a drive tone plays at is the qudit's
+``dressed_frequency_hz``: its 0-1 frequency with the system's couplings
+included. On a system without couplings that is the qudit's
+``frequency_hz``. On a system with couplings it is not: the couplings
+shift each qudit's 0-1 transition, the tones play at the shifted
+frequency, and ``frequency_hz`` stays the bare value the Hamiltonian
+uses. Two qudits at 5.0 GHz and 5.15 GHz coupled with 3 MHz::
+
+    # qudit 0: frequency_hz 5000000000.0, dressed_frequency_hz 4999940023.980819
+    # qudit 1: frequency_hz 5150000000.0, dressed_frequency_hz 5150059976.019181
+    "lines": [
+      {"line": 0, "role": "drive",   "qudit": 0, "native_frequency_hz": 4999940023.980819},
+      {"line": 1, "role": "readout", "qudit": 0, "native_frequency_hz": 4999940023.980819},
+      {"line": 2, "role": "drive",   "qudit": 1, "native_frequency_hz": 5150059976.019181}
+    ]
+
+A drive on line 0 has ``frequency_hz`` 4999940023.980819, and the readout
+line, whose readout states no frequency, starts there too. A system made
+with ``frames="bare"`` plays its drive tones at ``frequency_hz`` instead:
+the same export then gives 5000000000.0 and 5150000000.0, and
+``dressed_frequency_hz`` gives those values as well, since it is the
+frequency the tone plays at. A backend should take a line's frequency
+from ``native_frequency_hz`` and never from the qudit's ``frequency_hz``.
+
+On a system
 that does not state its frequencies they are offsets:
 ``quantum_system.frequency_frame`` is ``"shared_reference"`` when every
 ``frequency_hz`` and ``native_frequency_hz`` is an offset from one reference
@@ -68,8 +95,9 @@ call of that compile, and ``symbols`` lists the call's values, each with
 its ``symbol``, ``kind`` and ``value``: a float parameter or element
 (``"float"``), a runtime qudit's slot (``"slot"``, ``s0``, the carrier
 bound), and the native frequencies of the slot's lines (``"frequency"``):
-``s0.f01``, its 0-1 frequency, for a drive line, and ``s0.f_ro``, the
-``frequency_hz`` of its readout (else the 0-1 frequency), for a readout
+``s0.f01``, the frequency its 0-1 drive tone plays at (its
+``dressed_frequency_hz``, as above), for a drive line, and ``s0.f_ro``, the
+``frequency_hz`` of its readout (else that drive frequency), for a readout
 line. Each event names in its ``symbols`` the slot of its line
 (``qudit``) and, by field (``frequency_hz``, ``phase_rad``,
 ``waveform``), the symbols its value depends on; a tone on a slot's line
@@ -201,10 +229,27 @@ program alone:
 - A change a loop carries out of its last iteration, which nothing after
   the loop takes, is a ``frame_update`` event after the loop, at its place
   in the last iteration.
-- A change made before a branch that only one arm takes is a
-  ``frame_update`` event at the start of the other arm (or of the missing
-  ``else``), with that arm's ``conditions``; the arm that takes it plays
-  with it as before.
+- A change made before a branch that only one arm takes, in the segment
+  the branch is in, is a ``frame_update`` event at the start of the other
+  arm (or of the missing ``else``), with that arm's ``conditions``; the arm
+  that takes it plays with it as before.
+- When a segment starts between such a change and the branch (an answer
+  waited for as long as it takes, or a wait whose length is an answer, lies
+  between them), the change is a ``frame_update`` event where it is made,
+  in its own segment and with no ``conditions``: it happens whichever arm
+  runs, and the arm's condition is known only in the later segment. A
+  change of a tone's phase before the answer and a drive in one arm after
+  it are listed as::
+
+      {"index": 0, "kind": "frame_update", "start_cycles": 0, "segment": 0,
+       "conditions": [], "phase_rad": 0.5, ...}
+      {"index": 5, "kind": "drive", "start_cycles": 824, "segment": 1,
+       "conditions": [{"branch": 0, "arm": true, "answers": [3], ...}],
+       "phase_rad": 0.5, ...}
+
+  A change a loop's last iteration leaves to such an arm is one
+  ``frame_update`` event after the loop, at its place and in its segment in
+  the last iteration, the loop kept rolled or written out.
 - A change a loop carries through a branch, or out of a loop whose
   iterations do not play its tone, is a ``frame_update`` event at every
   execution; a drive or readout that takes it on another path has it in

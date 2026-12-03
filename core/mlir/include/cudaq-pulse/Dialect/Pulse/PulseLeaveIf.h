@@ -31,4 +31,14 @@ inline bool leaveIfVerified() {
 /// names `who` (the pass or function that does not take it).
 mlir::LogicalResult refuseLeaveIf(mlir::Operation *scope, llvm::StringRef who);
 
+/// On an scf.for that pulse-run-out-loops made of a loop that is left at
+/// run time: it runs its whole budget, and the last value it carries is the
+/// bit that says it has been left.
+inline constexpr llvm::StringLiteral kRunOutAttr = "pulse.run_out";
+
+/// `leave`, a pulse.leave_if, and its loop as a loop that runs its whole
+/// budget (RunOutLoops.cpp): the op is gone, and the loop that takes its
+/// loop's place carries the bit.
+void runOutLeaveIf(mlir::Operation *leave);
+
 } // namespace pulse
