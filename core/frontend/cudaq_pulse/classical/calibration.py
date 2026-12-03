@@ -272,6 +272,16 @@ class GoldenSection:
         search has converged once the interval is no wider than
         *tolerance*, which is in the units of *lo* and *hi*.
         """
+        if not (math.isfinite(lo) and math.isfinite(hi)) or lo > hi:
+            raise InvalidValueError(
+                "GoldenSection.start: the interval must be finite with lo <= hi, "
+                f"got lo={lo}, hi={hi}"
+            )
+        # A tolerance given as a time is compared as its number of ns.
+        if not math.isfinite(tolerance) or as_nanoseconds(tolerance) <= 0:
+            raise InvalidValueError(
+                f"GoldenSection.start: tolerance must be a positive, finite number, got {tolerance}"
+            )
         c = hi - _INVPHI * (hi - lo)
         d = lo + _INVPHI * (hi - lo)
         return cls(lo, hi, c, d, math.nan, math.nan, tolerance)

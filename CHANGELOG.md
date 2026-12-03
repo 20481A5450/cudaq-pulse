@@ -1234,6 +1234,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   recompiled when a global read by a helper changes, including helpers called
   through bound methods, class methods, `functools.partial`, callable objects,
   or dict, list and tuple lookups.
+- **`GoldenSection.start` validates its interval and tolerance.** A reversed
+  or non-finite interval, or a non-positive or non-finite `tolerance`, now
+  raises `InvalidValueError` instead of converging immediately on step one
+  or looping without converging.
+
 - **A sync after an answer waited for, in the controller export.** A
   `sync` after the answer of a `latency_mode="blocking"` function was listed
   at the cycle its lines stood at before it, which lies before the start of
