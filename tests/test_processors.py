@@ -179,7 +179,7 @@ def test_a_controller_computes_on_its_processors():
 
 def test_a_processor_states_its_dispatch_keys(tmp_path):
     cores = pulse.Processor(links=("cores",), max_ops_per_function=40, dispatch_keys={"_parity": 7})
-    box = pulse.Controller(processors=[cores], peer_latency_cycles=0)
+    box = pulse.Controller(processors=[cores])
     assert box.processors[0].dispatch_keys == {"_parity": 7}
     assert pulse.Controller(**json.loads(json.dumps(box.as_dict()))) == box
     with pytest.raises(pulse.InvalidValueError, match="gives 7 to both '_a' and '_b'"):

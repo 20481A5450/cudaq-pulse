@@ -1177,7 +1177,7 @@ def _export(
         "calls": base["calls"],
         "links": base["links"],
         "manifest": base["manifest"],
-        "limits": None if limits is None else limits.as_dict(),
+        "limits": None if limits is None else limits._as_limits(),
     }
     if role is not None:
         if plan is None or len(plan[1]) != len(events):
@@ -1391,7 +1391,7 @@ def _on_timesteps(
 def _structured_controller(limits: Controller) -> dict[str, Any]:
     """The controller's fields as format /2 writes them, its ``processors``
     always listed."""
-    data = limits.as_dict()
+    data = limits._as_limits()
     data.setdefault("processors", [])
     return data
 
@@ -2292,7 +2292,7 @@ def _export_part(
         "calls": base["calls"],
         "links": base["links"],
         "manifest": base["manifest"],
-        "limits": system.controllers[index].as_dict(),
+        "limits": system.controllers[index]._as_limits(),
     }
     if role is not None:
         assert plan is not None

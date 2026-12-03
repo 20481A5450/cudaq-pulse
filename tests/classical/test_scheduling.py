@@ -1042,7 +1042,7 @@ def test_a_call_in_a_kernel_with_its_own_schedule_does_not_compile():
 
 
 def test_blocking_on_calls_is_exported_and_kept_in_system_files():
-    blocking = pulse.Controller(blocks_on_calls=True, peer_latency_cycles=0)
+    blocking = pulse.Controller(blocks_on_calls=True)
     assert blocking.as_dict()["blocks_on_calls"] is True
     assert "blocks_on_calls" not in pulse.Controller().as_dict()
     assert pulse.Controller(**blocking.as_dict()) == blocking

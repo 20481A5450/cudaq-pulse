@@ -623,14 +623,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   An empty mapping states nothing: `Controller(peer_latency_cycles={})`
   has `peer_latency_cycles` `None`.
 
-  The `limits` of a controller export are listed as before: they, and
-  `Controller.as_dict()`, list `"peer_latency_cycles": 0` for a
-  controller that states none, the latency an outcome counts. A
-  program's export is the same on a system that states none and on one
-  that states 0, and `Controller(**data)` of that data is a controller
-  that states 0. A system file
-  (and `ControlSystem.as_dict()`) holds `peer_latency_cycles` only when
-  it is stated, 0 included, so a system reads back as it was built; it
+  The `limits` of a controller export are listed as before: they list
+  `"peer_latency_cycles": 0` for a controller that states none, the
+  latency an outcome counts, so a program's export is the same on a
+  system that states none and on one that states 0.
+  `Controller.as_dict()` and system files hold `peer_latency_cycles`
+  only when it is stated, 0 included, so a controller and a system read
+  back as they were built, and a controller read back from its data
+  still refuses a program that needs the latency; they
   held `0` for a controller that stated none. The module attribute prints
   the latency only when it is stated
   (`#pulse.controller<peer_latency_cycles = 0>` for a stated 0,
