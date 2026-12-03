@@ -99,6 +99,51 @@ def test_parameter_store_reader_is_named_live_and_clamped():
         store.reader("missing")
 
 
+@pytest.mark.parametrize(
+    ("bounds", "error", "message"),
+    [
+        (
+            (50.0,),
+            pulse.InvalidTypeError,
+            "read_wait: bounds is a pair (low, high) of numbers, got (50.0,)",
+        ),
+        (
+            100.0,
+            pulse.InvalidTypeError,
+            "read_wait: bounds is a pair (low, high) of numbers, got 100.0",
+        ),
+        (
+            ("0", "100"),
+            pulse.InvalidTypeError,
+            "read_wait: bounds is a pair (low, high) of numbers, got ('0', '100')",
+        ),
+        (
+            (100.0, 0.0),
+            pulse.InvalidValueError,
+            "read_wait: bounds must be (low, high) with low <= high, got (100.0, 0.0)",
+        ),
+        (
+            (math.nan, 1.0),
+            pulse.InvalidValueError,
+            "read_wait: bounds must be (low, high) with low <= high, got (nan, 1.0)",
+        ),
+    ],
+    ids=["one-item", "not-a-pair", "strings", "reversed", "nan"],
+)
+def test_parameter_store_reader_checks_its_bounds_when_made(bounds, error, message):
+    store = ParameterStore(wait=40.0)
+    with pytest.raises(error) as caught:
+        store.reader("wait", bounds=bounds)
+    assert str(caught.value) == message
+
+
+@pytest.mark.parametrize("bounds", [None, (0.0, 100.0), [0, 30], (40.0, 40.0)])
+def test_parameter_store_reader_takes_bounds_in_order_as_before(bounds):
+    store = ParameterStore(wait=40.0)
+    expected = 40.0 if bounds is None else min(max(40.0, bounds[0]), bounds[1])
+    assert store.reader("wait", bounds=bounds)() == expected
+
+
 def test_parameter_store_snapshot_is_an_independent_copy():
     store = ParameterStore(amplitude=0.1)
     snapshot = store.snapshot()

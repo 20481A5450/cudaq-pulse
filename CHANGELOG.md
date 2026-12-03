@@ -1228,6 +1228,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   drive again gave a module that grew with the rounds, 2000 rounds ten
   times the operations of 200. The loop is now kept, one round ahead of
   it, with the schedule it had.
+- **`ParameterStore.reader` checks its `bounds` when the reader is made.**
+  Bounds that were not a pair of numbers failed only when the program asked
+  for the value, and bounds in the wrong order answered with a value outside
+  any interval. They now raise `InvalidTypeError` (`read_wait: bounds is a
+  pair (low, high) of numbers, got (50.0,)`) or `InvalidValueError` (`read_wait:
+  bounds must be (low, high) with low <= high, got (100.0, 0.0)`), as the
+  reader's other options are checked (#478).
+
 - **`TransmonCircuit.flux_for_f01` and `flux_for_f12` validate `tol` and stop when bisection stalls.**
   A `tol` that is zero, negative, NaN, or infinite now raises `InvalidValueError`, and bisection
   stops if the midpoint equals either endpoint (e.g. `tol=1e-17` below float spacing).
