@@ -1019,6 +1019,39 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   65 rounds inside a loop of 65 played 4 drives at once under `alap` and
   compiled for `max_concurrent_drives=3`; it is now placed as `alap_rcp`
   places it, as a program past the limit is.
+- **Compiled kernels made while a kernel is first asked for a line keep
+  one program per line, as the others do.** A kernel whose trace asks for
+  the timestep or the sample rate of a runtime qudit's line
+  (`pulse.round_duration` on it, a `float` wait length, `custom()`), on
+  controllers that differ in them, keeps one program per distinct lines
+  from its first question on. A compiled kernel that another thread was
+  making at that moment (`pulse.compile`, or unpickling one) kept a single
+  program for every qudit instead. On free-threaded CPython, threads that
+  compiled such a kernel at once and lowered it on a qudit whose lines move
+  in timesteps of 2 cycles and on one whose lines move in timesteps of 4
+  could get a drive of 16 cycles where 14 is right, with no error, or a
+  `ControllerLimitError` for a program that fits. With the GIL it takes a
+  thread switch between two statements and was not seen. Such a compiled
+  kernel is now found when it first looks a call up, before it compiles
+  anything. A kernel with a `loop_exit=` also no longer looks through every
+  compiled kernel of the process at each such question. Such a kernel, and
+  one of a subclass of `pulse.Kernel`, takes at its first question a
+  subclass of its class, made once per class without running the class's
+  `__init_subclass__` or metaclass, and kept on the class as
+  `_pulse_asking` (so `vars()` of the class shows it). From then on
+  `type(kernel) is` the class no longer holds, and `isinstance` does;
+  `type(kernel)` has the class's names, docstring and source, calling it
+  makes a kernel of the class, and it cannot be subclassed. A kernel that
+  has asked and is handed back to a second construction (by a class whose
+  `__new__` keeps one kernel per function, or whose metaclass keeps one
+  per class) is not initialized again: its function and options stay
+  those of its first construction, where an `__init__` ran again and
+  replaced them before. Calling `kernel.__init__(...)` again on a kernel
+  that has asked does nothing either. Made of an abstract base class,
+  `type(kernel)` has the caches and the registry of its own that a subclass
+  has, so a class registered with the class is not one of `type(kernel)`,
+  and a `__subclasshook__` that tests `cls is` the class does not answer
+  for `type(kernel)`.
 - **`exposed_cycles` counts the waits on a line.** `classical_report()`
   looked only at drives and readouts to find when the first use of an
   answer could start. A variable wait whose length is the answer, with a
