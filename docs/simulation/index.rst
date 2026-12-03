@@ -213,8 +213,8 @@ What is not modeled
 - Emulation runs timing and classical calls without physics.
 
 The simulation lowering fails explicitly for observables, systems with no
-simulation model, products of two float arguments, arbitrary Python waveform
-callbacks, and waveform-algebra nodes. "Unsupported Execution Features" in
+simulation model, arbitrary Python waveform callbacks, and waveform-algebra
+nodes. "Unsupported Execution Features" in
 :doc:`../user_guide/gpu_execution` has the whole list, and "Calibrated
 gates" in :doc:`../user_guide/transmon_surface17` says what the built-in
 system's simulation includes.

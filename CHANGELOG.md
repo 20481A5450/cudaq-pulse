@@ -1793,7 +1793,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (`wf_mul(square(80, 0.5), gaussian(80, amp, 20))`): `simulate` failed with
   a bare `RuntimeError: pulse-to-qop failed`, where the GPU backend
   simulated the same call. The CPU backend now binds the call's values, as
-  the GPU backend does, when its lowering refuses them.
+  the GPU backend does, when its lowering refuses them. The same holds for
+  a phase or frequency change of a tone that is such a product, which
+  failed with a `RuntimeError` saying that the change is neither a constant
+  nor affine in the kernel's float arguments, and, on a system with readout
+  crosstalk, for a readout whose tone or amplitude depends on an argument.
+  The call is simulated once: only an interval whose lowering refuses the
+  arguments is lowered with the call's values in their place, also in the
+  arm of an `if` on a measurement.
 - **`pulse.load` no longer takes answers, or a length that is not an
   answer's, from a module's attributes.** `load` kept two attributes the
   compiler uses for its own programs wherever a module wrote them.
