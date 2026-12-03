@@ -524,7 +524,9 @@ _FIRST_COMPILE = {
     # And 19 nodes where a wait whose length is an answer hands its record
     # to kernel/_break_sites.py, which notes its kernel line: the import,
     # the call with the record's five values, and the return.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_522,
+    # Less 317 nodes (12,522 -> 12,205): the watch on a kernel traced again
+    # for a rejected value's line is in kernel/_retrace.py, loaded there.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_205,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}

@@ -49,6 +49,40 @@ def test_the_store_versions_every_change_and_the_log_round_trips():
         log.tracking_error("amplitude")
 
 
+@pytest.mark.parametrize(
+    "store_it",
+    [
+        lambda store: store.set(3, 1.0),
+        lambda store: store.update({3: 1.0}),
+        lambda store: ParameterStore({3: 1.0}),
+    ],
+    ids=["set", "update", "constructor"],
+)
+def test_parameter_store_refuses_a_name_that_is_not_a_str(store_it):
+    store = ParameterStore(amplitude=0.5)
+    with pytest.raises(pulse.InvalidTypeError, match=r"^a parameter name is a str, got 3$"):
+        store_it(store)
+    assert store.snapshot() == {"amplitude": 0.5}
+    assert store.version == 1 and len(store.history) == 1
+    with pytest.raises(
+        pulse.NotFoundError, match=r"no parameter 'sigma' \(the store has amplitude\)"
+    ):
+        store["sigma"]
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [("half", "'half'"), (None, "None")],
+)
+def test_parameter_store_names_the_parameter_of_a_value_that_is_not_a_number(value, shown):
+    store = ParameterStore(amplitude=0.5)
+    with pytest.raises(pulse.InvalidTypeError, match=rf"^amplitude must be a number, got {shown}$"):
+        store.set("amplitude", value)
+    assert store["amplitude"] == 0.5 and store.version == 1
+    store.set("amplitude", "0.25")  # float() still converts what it did
+    assert store["amplitude"] == 0.25
+
+
 def test_parameter_store_reader_is_named_live_and_clamped():
     store = ParameterStore(x=2.0)
     reader = store.reader("x", bounds=(0.0, 3.0))
@@ -63,6 +97,51 @@ def test_parameter_store_reader_is_named_live_and_clamped():
 
     with pytest.raises(KeyError, match="no parameter 'missing'"):
         store.reader("missing")
+
+
+@pytest.mark.parametrize(
+    ("bounds", "error", "message"),
+    [
+        (
+            (50.0,),
+            pulse.InvalidTypeError,
+            "read_wait: bounds is a pair (low, high) of numbers, got (50.0,)",
+        ),
+        (
+            100.0,
+            pulse.InvalidTypeError,
+            "read_wait: bounds is a pair (low, high) of numbers, got 100.0",
+        ),
+        (
+            ("0", "100"),
+            pulse.InvalidTypeError,
+            "read_wait: bounds is a pair (low, high) of numbers, got ('0', '100')",
+        ),
+        (
+            (100.0, 0.0),
+            pulse.InvalidValueError,
+            "read_wait: bounds must be (low, high) with low <= high, got (100.0, 0.0)",
+        ),
+        (
+            (math.nan, 1.0),
+            pulse.InvalidValueError,
+            "read_wait: bounds must be (low, high) with low <= high, got (nan, 1.0)",
+        ),
+    ],
+    ids=["one-item", "not-a-pair", "strings", "reversed", "nan"],
+)
+def test_parameter_store_reader_checks_its_bounds_when_made(bounds, error, message):
+    store = ParameterStore(wait=40.0)
+    with pytest.raises(error) as caught:
+        store.reader("wait", bounds=bounds)
+    assert str(caught.value) == message
+
+
+@pytest.mark.parametrize("bounds", [None, (0.0, 100.0), [0, 30], (40.0, 40.0)])
+def test_parameter_store_reader_takes_bounds_in_order_as_before(bounds):
+    store = ParameterStore(wait=40.0)
+    expected = 40.0 if bounds is None else min(max(40.0, bounds[0]), bounds[1])
+    assert store.reader("wait", bounds=bounds)() == expected
 
 
 def test_parameter_store_snapshot_is_an_independent_copy():

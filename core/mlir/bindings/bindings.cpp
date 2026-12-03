@@ -4624,6 +4624,26 @@ public:
         {"pulse.cosine", {1}},          {"pulse.tanh_ramp", {1}},
         {"pulse.scale", {0}},
     };
+    // Whether waveform `value` is an operand of a sum, whose operands'
+    // amplitudes are no overall factor of what plays.
+    // A waveform that only pulses take, as most are, is answered from its
+    // users alone: the ones seen are kept only for what is built from it.
+    auto summed = [](mlir::Value value) {
+      llvm::SmallVector<mlir::Value, 4> work{value};
+      llvm::SmallDenseSet<mlir::Value, 4> seen;
+      while (!work.empty()) {
+        mlir::Value waveform = work.pop_back_val();
+        for (mlir::Operation *user : waveform.getUsers()) {
+          if (mlir::isa<pulse::PulseAddOp, pulse::PulseSubOp>(user))
+            return true;
+          if (user->getNumResults() == 1 &&
+              mlir::isa<pulse::WaveformType>(user->getResult(0).getType()) &&
+              seen.insert(user->getResult(0)).second)
+            work.push_back(user->getResult(0));
+        }
+      }
+      return false;
+    };
     for (mlir::BlockArgument arg : func.getBody().front().getArguments()) {
       if (!mlir::isa<mlir::FloatType>(arg.getType()))
         continue;
@@ -4647,7 +4667,7 @@ public:
                 ++index;
             auto found = amplitudes.find(name);
             if (found != amplitudes.end() && found->second.count(index))
-              roles.insert("amplitude");
+              roles.insert(summed(user->getResult(0)) ? "shape" : "amplitude");
             else
               roles.insert(index == 0 ? "timing" : "shape");
           } else if (name == "pulse.shift_phase" || name == "pulse.set_phase") {
@@ -4981,6 +5001,7 @@ public:
     double clockGHz = clock();
     std::optional<PendingCall> next;
     pulse::ExecutionWalker walker(clockGHz, chosen);
+    walker.toneValues = false;
     walker.onSubmit = [&](const pulse::Occurrence &occurrence) {
       mlir::Operation *op = occurrence.op;
       if (op->hasAttr("classical.bound"))
@@ -5157,6 +5178,7 @@ public:
     double clockGHz = clock();
     std::optional<Measurement> next;
     pulse::ExecutionWalker walker(clockGHz, chosen);
+    walker.toneValues = false;
     pulse::AllocationTracer trace;
     walker.onReadout = [&](const pulse::Occurrence &occurrence,
                            const pulse::MeasurementKey &key) {
@@ -5331,39 +5353,81 @@ public:
   /// (mode, dimension, column-major interleaved complex matrix). Callback
   /// parameters that depend on the program's float arguments are evaluated
   /// at `arguments`. The lowering is kept per set of module attributes, so
-  /// evaluating it again at other arguments does not lower again.
+  /// evaluating it again at other arguments does not lower again. A module
+  /// whose drives are not affine in its float arguments lowers only with
+  /// their values in it: its lowering is kept per values.
   OperatorProgram operator_program(const std::vector<double> &arguments) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     const void *key =
         module_->getOperation()->getAttrDictionary().getAsOpaquePointer();
-    auto found = programs_.find(key);
-    if (found == programs_.end()) {
-      if (programs_.size() >= kMaxPrograms)
+    auto found = programs_.templates.find(key);
+    if (found == programs_.templates.end()) {
+      if (!arguments.empty() && programs_.refused.count(key))
+        return programWithValues(key, arguments);
+      if (programs_.templates.size() >= kMaxPrograms)
         programs_.clear();
-      found = programs_.emplace(key, lowerOperatorProgram()).first;
-    }
-    const ProgramTemplate &program = found->second;
-    if (program.arguments > arguments.size())
-      throw std::invalid_argument("operator_program: the drives depend on " +
-                                  std::to_string(program.arguments) +
-                                  " float arguments, got " +
-                                  std::to_string(arguments.size()));
-    auto bind = [&](const std::vector<TermTemplate> &terms) {
-      std::vector<Term> bound;
-      bound.reserve(terms.size());
-      for (const TermTemplate &term : terms) {
-        bound.push_back(term.term);
-        auto &parameters = std::get<3>(bound.back());
-        for (const SymbolicParameter &symbolic : term.symbolic)
-          parameters[symbolic.slot] +=
-              symbolic.coefficient * arguments[symbolic.argument];
+      try {
+        found = programs_.templates.emplace(key, lowerOperatorProgram(*module_))
+                    .first;
+      } catch (const NeedsValues &) {
+        // Refused with the float arguments left as parameters; a module
+        // without any has nothing to put in.
+        if (arguments.empty())
+          throw;
+        if (programs_.refused.size() >= kMaxPrograms)
+          programs_.clear();
+        programs_.refused.insert(key);
+        return programWithValues(key, arguments);
       }
-      return bound;
-    };
-    return {program.extents,        bind(program.hamiltonian),
-            bind(program.collapse), program.tStart,
-            program.tEnd,           program.steps,
-            program.integrator};
+    }
+    return programAt(found->second, arguments);
+  }
+
+  /// The program of the module with `arguments` in place of its float
+  /// arguments, lowered once per values.
+  OperatorProgram programWithValues(const void *key,
+                                    const std::vector<double> &arguments) {
+    // By their bits: 0.0 and -0.0 are two sets of values, and a NaN has
+    // its place in the order.
+    std::vector<uint64_t> bits(arguments.size());
+    for (size_t i = 0; i < arguments.size(); ++i)
+      bits[i] = llvm::bit_cast<uint64_t>(arguments[i]);
+    auto at = std::make_pair(key, std::move(bits));
+    auto found = programs_.bound.find(at);
+    if (found == programs_.bound.end()) {
+      if (programs_.bound.size() >= kMaxPrograms)
+        programs_.bound.clear();
+      auto bound = withFloatArguments(arguments);
+      found = programs_.bound.emplace(at, lowerOperatorProgram(*bound)).first;
+    }
+    return programAt(found->second, {});
+  }
+
+  /// A copy of the module with the float arguments of `main` replaced by
+  /// `values`; its schedule stands. The lowering reads a number through
+  /// the arithmetic on constants, so nothing is folded.
+  mlir::OwningOpRef<mlir::ModuleOp>
+  withFloatArguments(const std::vector<double> &values) {
+    auto bound = mlir::OwningOpRef<mlir::ModuleOp>(module_->clone());
+    auto funcOp = bound->lookupSymbol<mlir::func::FuncOp>("main");
+    if (!funcOp)
+      throw std::runtime_error("operator_program: no 'main' func in module");
+    auto &entryBlock = funcOp.getBody().front();
+    mlir::OpBuilder builder(ctx_.get());
+    builder.setInsertionPointToStart(&entryBlock);
+    size_t next = 0;
+    for (mlir::BlockArgument argument : entryBlock.getArguments()) {
+      if (!mlir::isa<mlir::FloatType>(argument.getType()))
+        continue;
+      if (next >= values.size())
+        throw std::invalid_argument(
+            "operator_program: not enough float arguments");
+      mlir::Value constant = mlir::arith::ConstantFloatOp::create(
+          builder, funcOp.getLoc(), builder.getF64Type(),
+          llvm::APFloat(values[next++]));
+      argument.replaceAllUsesWith(constant);
+    }
+    return bound;
   }
 
   /// Merge a dictionary attribute, written in MLIR syntax, into the module
@@ -5857,11 +5921,64 @@ private:
   };
   static constexpr size_t kMaxPrograms = 64;
 
-  ProgramTemplate lowerOperatorProgram() {
-    auto lowered = mlir::OwningOpRef<mlir::ModuleOp>(module_->clone());
+  /// The lowering was refused at something that is a number once the float
+  /// arguments have their values (pulse::kNeedsValuesAttr).
+  struct NeedsValues : std::runtime_error {
+    using std::runtime_error::runtime_error;
+  };
+
+  /// The lowerings kept per set of module attributes: with the float
+  /// arguments left as parameters; and, for the sets whose lowering refused
+  /// that, per values of them.
+  struct Programs {
+    std::map<const void *, ProgramTemplate> templates;
+    std::set<const void *> refused;
+    std::map<std::pair<const void *, std::vector<uint64_t>>, ProgramTemplate>
+        bound;
+    void clear() {
+      templates.clear();
+      refused.clear();
+      bound.clear();
+    }
+  };
+
+  /// `program` evaluated at `arguments`.
+  OperatorProgram programAt(const ProgramTemplate &program,
+                            const std::vector<double> &arguments) {
+    if (program.arguments > arguments.size())
+      throw std::invalid_argument("operator_program: the drives depend on " +
+                                  std::to_string(program.arguments) +
+                                  " float arguments, got " +
+                                  std::to_string(arguments.size()));
+    auto bind = [&](const std::vector<TermTemplate> &terms) {
+      std::vector<Term> bound;
+      bound.reserve(terms.size());
+      for (const TermTemplate &term : terms) {
+        bound.push_back(term.term);
+        auto &parameters = std::get<3>(bound.back());
+        for (const SymbolicParameter &symbolic : term.symbolic)
+          parameters[symbolic.slot] +=
+              symbolic.coefficient * arguments[symbolic.argument];
+      }
+      return bound;
+    };
+    return {program.extents,        bind(program.hamiltonian),
+            bind(program.collapse), program.tStart,
+            program.tEnd,           program.steps,
+            program.integrator};
+  }
+
+  ProgramTemplate lowerOperatorProgram(mlir::ModuleOp module) {
+    auto lowered = mlir::OwningOpRef<mlir::ModuleOp>(module.clone());
     mlir::PassManager pm(ctx_.get());
     pm.addPass(pulse::createPulseToQOpPass());
-    runPipeline(pm, *lowered, "pulse-to-qop failed");
+    try {
+      runPipeline(pm, *lowered, "pulse-to-qop failed");
+    } catch (const std::runtime_error &error) {
+      if (lowered->getOperation()->hasAttr(pulse::kNeedsValuesAttr))
+        throw NeedsValues(error.what());
+      throw;
+    }
 
     size_t arguments = 0;
     auto constantI64 = [](mlir::Value value) -> int64_t {
@@ -6689,7 +6806,7 @@ private:
   std::shared_ptr<const mlir::FrozenRewritePatternSet> canonicalPatterns_[2];
   std::shared_ptr<const mlir::FrozenRewritePatternSet> rewritePatterns_;
   // Lowered operator programs by module attribute dictionary.
-  std::map<const void *, ProgramTemplate> programs_;
+  Programs programs_;
   Version version_;
   // What classical_calls() last found in a module that declares calls, for
   // call_events(): the version_ it was found at, how many calls it listed,

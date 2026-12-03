@@ -15,7 +15,7 @@ import re
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
-from cudaq_pulse._errors import InvalidValueError
+from cudaq_pulse._errors import InvalidTypeError, InvalidValueError
 from cudaq_pulse.classical import calibration as cal
 from cudaq_pulse.quantum_systems import PhysicalQudit
 from cudaq_pulse.quantum_systems.drift import (
@@ -99,6 +99,75 @@ def test_a_zero_drift_time_error_names_the_value(make, name):
     message = re.escape(f"{name} must be positive, got {zero!r}") + "$"
     with pytest.raises(InvalidValueError, match=message):
         make(zero)
+
+
+@pytest.mark.parametrize(
+    ("make", "value", "error", "message"),
+    [
+        (
+            lambda v: OrnsteinUhlenbeck(v, 3600 * pulse.s),
+            "20e3",
+            InvalidTypeError,
+            "OrnsteinUhlenbeck sigma is a number, got '20e3'",
+        ),
+        (
+            lambda v: OrnsteinUhlenbeck(v, 3600 * pulse.s),
+            None,
+            InvalidTypeError,
+            "OrnsteinUhlenbeck sigma is a number, got None",
+        ),
+        (
+            lambda v: OrnsteinUhlenbeck(v, 3600 * pulse.s),
+            True,
+            InvalidTypeError,
+            "OrnsteinUhlenbeck sigma is a number, got True",
+        ),
+        (
+            lambda v: OrnsteinUhlenbeck(v, 3600 * pulse.s),
+            math.inf,
+            InvalidValueError,
+            "OrnsteinUhlenbeck sigma must be a finite number, 0 or more, got inf",
+        ),
+        (
+            lambda v: OrnsteinUhlenbeck(v, 3600 * pulse.s),
+            math.nan,
+            InvalidValueError,
+            "OrnsteinUhlenbeck sigma must be a finite number, 0 or more, got nan",
+        ),
+        (
+            lambda v: TelegraphT1(v, 600 * pulse.s),
+            "0.5",
+            InvalidTypeError,
+            "TelegraphT1 low_fraction is a number, got '0.5'",
+        ),
+        (
+            lambda v: TelegraphT1(v, 600 * pulse.s),
+            True,
+            InvalidTypeError,
+            "TelegraphT1 low_fraction is a number, got True",
+        ),
+    ],
+)
+def test_a_drift_model_refuses_a_parameter_that_is_not_a_finite_number(make, value, error, message):
+    with pytest.raises(error, match=re.escape(message) + "$"):
+        make(value)
+
+
+@pytest.mark.parametrize("sigma", [20_000, 20e3, np.float64(20e3), 0])
+def test_ornstein_uhlenbeck_takes_an_int_a_float_or_a_numpy_float(sigma):
+    assert OrnsteinUhlenbeck(sigma, 3600 * pulse.s).sigma == sigma
+
+
+@pytest.mark.parametrize("low_fraction", [1, 0.5, np.float64(0.25)])
+def test_telegraph_t1_takes_an_int_a_float_or_a_numpy_float(low_fraction):
+    assert TelegraphT1(low_fraction, 600 * pulse.s).low_fraction == low_fraction
+
+
+def test_a_negative_sigma_and_a_low_fraction_out_of_range_keep_their_messages():
+    with pytest.raises(InvalidValueError, match=re.escape("must not be negative, got -1.0")):
+        OrnsteinUhlenbeck(-1.0, 3600 * pulse.s)
+    with pytest.raises(InvalidValueError, match=re.escape("low_fraction is in (0, 1], got 1.5")):
+        TelegraphT1(1.5, 600 * pulse.s)
 
 
 def test_telegraph_t1_switches_at_its_rate_and_spends_half_its_time_low():

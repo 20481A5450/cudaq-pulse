@@ -490,7 +490,9 @@ a logical measurement the library has not released yet raises
 ``ExecutionError`` with the library's message, where the server answers
 NOT_READY. Each path in simulation, and each shot in emulation, starts from
 a reset decoder and replays its own earlier calls of it; ``serve_udp`` and a
-call outside a kernel use the library's one state. A handler given for a
+call outside a kernel use the library's one state.
+Emulation leaves the replay out of the service's measured time.
+A handler given for a
 call (``handlers={"get_corrections": fn}``) answers instead, taking the
 message's fields: ``(decoder_id, tag, syndrome_mapping_id, count,
 syndromes)``, ``(decoder_id, return_size, reset)``, ``(decoder_id, first,

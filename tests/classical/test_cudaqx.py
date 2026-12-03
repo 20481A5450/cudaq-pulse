@@ -15,6 +15,7 @@ import pickle
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -383,6 +384,35 @@ def test_emulation_decodes_what_each_shot_enqueued():
     # Each answer replays its shot's rounds, with their tags, after a reset.
     assert [c[0] for c in decoders.calls[:4]] == ["reset", "reset", "enqueue", "enqueue"]
     assert [c[3] for c in decoders.calls[2:4]] == [0, 1]
+
+
+def test_emulation_times_a_get_without_the_replay_of_its_shot(monkeypatch):
+    @pulse.kernel
+    def k(q):
+        r = get_readout_line(q)
+        reset_decoder.submit(0)
+        for i in range(8):
+            enqueue_syndromes.submit(0, [readout(r, square(100, 0.05))], i)
+        get_corrections.submit(0, 1, False).result()
+
+    dev = _device()
+    low = pulse.compile(k, quantum_system=dev).lower(dev.qudits[0])
+    now = [0]
+
+    def decode(bits):
+        now[0] += 1_000_000  # a round takes the decoder 1 ms of the clock
+        return [bits[0]]
+
+    def latencies(run):
+        return [[c.latency_ns for c in shot] for shot in run.calls]
+
+    monkeypatch.setattr(time, "perf_counter_ns", lambda: now[0])
+    with answering(Decoders(d0=decode)):
+        measured = emulation.emulate(low, shots_count=3, seed=1)
+        untimed = emulation.emulate(low, shots_count=3, seed=1, service_time="none")
+    # Each get replays its shot's 8 rounds, and none of it is service time.
+    assert now[0] == 2 * 3 * 8 * 1_000_000
+    assert latencies(measured) == latencies(untimed)
 
 
 def _server(decoders):

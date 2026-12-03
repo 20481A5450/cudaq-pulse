@@ -614,6 +614,8 @@ appendReadoutCrosstalk(ModuleOp module, func::FuncOp mainFunc,
     return false;
   };
   if (!walker.run(mainFunc)) {
+    if (walker.needsValues)
+      pulse::markNeedsValues(walker.errorOp);
     walker.errorOp->emitError(walker.error);
     return failure();
   }
@@ -642,6 +644,7 @@ appendReadoutCrosstalk(ModuleOp module, func::FuncOp mainFunc,
         continue;
     }
     if (!occurrence.tone.frequencyHz.isConstant()) {
+      pulse::markNeedsValues(readout);
       readout->emitError("readout crosstalk needs this readout's tone "
                          "frequency as a number where it plays; it depends "
                          "on the program's float arguments");
@@ -656,6 +659,7 @@ appendReadoutCrosstalk(ModuleOp module, func::FuncOp mainFunc,
       auto value = envelopeAt(readout.getPulse(), (k + 0.5) * stepNs,
                               durationNs, clockGHz);
       if (!value) {
+        pulse::markNeedsValues(readout);
         readout->emitError("readout crosstalk needs this readout's envelope; "
                            "use built-in or custom_samples waveforms with "
                            "constant parameters");
@@ -669,6 +673,7 @@ appendReadoutCrosstalk(ModuleOp module, func::FuncOp mainFunc,
     // started the program at, so that a later frequency change detunes it.
     if (resonator.atTone) {
       if (!occurrence.tone.frameFrequencyHz.isConstant()) {
+        pulse::markNeedsValues(readout);
         readout->emitError(
             "readout crosstalk needs the frequency this readout's line starts "
             "the program at, where a resonator without a stated frequency_hz "
@@ -1037,6 +1042,8 @@ struct PulseToQOpPass
       return false;
     };
     if (!walker.run(mainFunc)) {
+      if (walker.needsValues)
+        pulse::markNeedsValues(walker.errorOp);
       walker.errorOp->emitError(walker.error);
       return signalPassFailure();
     }
@@ -1256,6 +1263,7 @@ struct PulseToQOpPass
         };
         auto first = lower(occurrences.front());
         if (!first) {
+          pulse::markNeedsValues(op);
           op->emitError(
               "waveform cannot be lowered to a cuDensityMat callback; "
               "schedule the program, use built-in or custom_samples "

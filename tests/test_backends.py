@@ -174,3 +174,83 @@ def test_importing_cudaq_pulse_looks_for_no_backend():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.split() == ["False", "False", "False"]
+
+
+def _backend_with_formats(formats):
+    class Text:
+        name = "text"
+
+        def control_system(self):
+            return pulse.ControlSystem()
+
+        def emit(self, program):
+            return program
+
+        def run(self, artifact, *, shots_count=1):
+            return None
+
+    Text.formats = formats
+    return Text
+
+
+_EXAMPLE = '("cudaq-pulse.controller/1",)'
+
+
+@pytest.mark.parametrize(
+    ("formats", "message"),
+    [
+        (
+            "cudaq-pulse.controller/1",
+            "backend 'text' gives formats as the string 'cudaq-pulse.controller/1'; "
+            f"formats is a list or tuple of format names, as {_EXAMPLE}",
+        ),
+        (
+            1,
+            f"backend 'text' gives formats 1; formats is a list or tuple of format names, "
+            f"as {_EXAMPLE}",
+        ),
+        (
+            [1, 2],
+            f"backend 'text' gives formats [1, 2]; formats is a list or tuple of format names, "
+            f"as {_EXAMPLE}",
+        ),
+    ],
+    ids=["str", "not-iterable", "not-str-items"],
+)
+def test_a_backend_whose_formats_are_not_format_names_is_reported(formats, message):
+    backends.register("text", _backend_with_formats(formats))
+    try:
+        with pytest.raises(backends.IncompatibleBackendError) as error:
+            backends.get("text")
+        assert str(error.value) == message
+    finally:
+        backends.unregister("text")
+
+
+@pytest.mark.parametrize(
+    "formats",
+    [
+        ["cudaq-pulse.controller/1"],
+        ("cudaq-pulse.controller/2",),
+        {"cudaq-pulse.controller/1", "cudaq-pulse.controller/2"},
+        None,
+    ],
+    ids=["list", "tuple", "set", "absent"],
+)
+def test_format_names_in_a_list_tuple_or_set_are_read_as_before(formats):
+    backends.register("text", _backend_with_formats(formats))
+    try:
+        assert backends.get("text").name == "text"
+    finally:
+        backends.unregister("text")
+
+
+def test_an_empty_formats_still_reads_no_format():
+    backends.register("text", _backend_with_formats(()))
+    try:
+        with pytest.raises(
+            backends.IncompatibleBackendError, match="^backend 'text' reads no format; "
+        ):
+            backends.get("text")
+    finally:
+        backends.unregister("text")

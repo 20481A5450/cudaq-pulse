@@ -38,6 +38,8 @@ neither imports this module nor looks for backends.
 
 from __future__ import annotations
 
+import math
+import numbers
 import threading
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -169,9 +171,24 @@ def _instance(name: str, loaded: Any) -> Backend:
     if formats is not None:
         from .controller import _FORMATS
 
-        if not set(_FORMATS) & set(formats):
+        example = '("cudaq-pulse.controller/1",)'
+        if isinstance(formats, str):
             raise IncompatibleBackendError(
-                f"backend {name!r} reads {', '.join(map(str, formats)) or 'no format'}; "
+                f"backend {name!r} gives formats as the string {formats!r}; formats is "
+                f"a list or tuple of format names, as {example}"
+            )
+        try:
+            names = tuple(formats)
+        except TypeError:
+            names = None
+        if names is None or not all(isinstance(f, str) for f in names):
+            raise IncompatibleBackendError(
+                f"backend {name!r} gives formats {formats!r}; formats is a list or tuple "
+                f"of format names, as {example}"
+            )
+        if not set(_FORMATS) & set(names):
+            raise IncompatibleBackendError(
+                f"backend {name!r} reads {', '.join(names) or 'no format'}; "
                 f"this cudaq-pulse exports {' and '.join(_FORMATS)}"
             )
     return backend
@@ -282,10 +299,17 @@ def validate(
     per program, such as ``FAIL unsupported_event: emit() accepted
     'forward_outcome'; it should raise IncompatibleBackendError``.
     """
+    # A bool is an Integral and a Real too, but neither a count nor a fraction.
+    if isinstance(shots_count, bool) or not isinstance(shots_count, numbers.Integral):
+        raise InvalidTypeError(f"shots_count must be an int, got {shots_count!r}")
+    if isinstance(tolerance, bool) or not isinstance(tolerance, numbers.Real):
+        raise InvalidTypeError(f"tolerance must be a number, got {tolerance!r}")
     if shots_count < 1:
         raise InvalidValueError(f"shots_count must be positive, got {shots_count}")
     if not tolerance >= 0:
         raise InvalidValueError(f"tolerance must be at least 0, got {tolerance}")
+    if math.isinf(tolerance):
+        raise InvalidValueError(f"tolerance must be a finite number, at least 0, got {tolerance}")
     found = get(backend) if isinstance(backend, str) else backend
     if not isinstance(found, Backend):
         raise IncompatibleBackendError(

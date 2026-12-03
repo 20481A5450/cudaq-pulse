@@ -414,6 +414,32 @@ def test_shape_key_ignores_an_amplitude_not_known_while_compiling():
     assert shape_key(sigma) is None
 
 
+def test_shape_key_keeps_the_amplitudes_inside_a_sum():
+    def gaussian(amplitude):
+        return {
+            "shape": "gaussian",
+            "params": {"duration": 40.0, "amplitude": amplitude, "sigma": 10.0},
+        }
+
+    def scaled(node, factor):
+        return {"shape": "scale", "params": {"factor": factor}, "of": [node]}
+
+    square = {
+        "shape": "square",
+        "params": {"duration": 40.0, "amplitude": 0.05, "amplitude_imag": 0.0},
+    }
+    for op in ("add", "sub"):
+        a, b = ({"shape": op, "of": [gaussian(amp), square]} for amp in (0.1, 0.4))
+        assert shape_key(a) != shape_key(b)
+        assert shape_key(scaled(a, -2.0)) == shape_key(a)
+        c, d = ({"shape": op, "of": [scaled(gaussian(0.1), f), square]} for f in (2.0, 3.0))
+        assert shape_key(c) != shape_key(d)
+        unknown = {"shape": op, "of": [gaussian(None), square]}
+        assert shape_key(unknown) is None and shape_known(unknown) is False
+    a, b = ({"shape": "mul", "of": [gaussian(amp), square]} for amp in (0.1, None))
+    assert shape_key(a) == shape_key(b)
+
+
 def _waveforms():
     """Makers of waveform trees, well formed and not: each call gives a new
     tree, so that one whose samples can be read only once is new each time."""

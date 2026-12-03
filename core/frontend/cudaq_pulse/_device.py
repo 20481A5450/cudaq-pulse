@@ -670,11 +670,15 @@ class QuantumSystem:
         """The handle of the qudit labelled *label* (``PhysicalQudit.label``), as in
         ``qs.qudit("D1")``; a ``NotFoundError`` names the labels there are."""
         qudits = self._description.qudits
-        for handle in self.qudits:
-            if qudits[handle.index].label == label:
-                return handle
+        # The empty label is that of a qudit made without one: it names none.
+        if label:
+            for handle in self.qudits:
+                if qudits[handle.index].label == label:
+                    return handle
+            carrier = next((q.index for q in qudits.values() if q.label == label), None)
+        else:
+            carrier = None
         labels = [qudits[p].label for p in self.layout if qudits[p].label]
-        carrier = next((q.index for q in qudits.values() if q.label == label), None)
         if carrier is not None:
             raise NotFoundError(
                 f"qudit {label!r} is carrier {carrier} of {self._description.name}, which the "
@@ -875,6 +879,19 @@ class QuantumSystem:
                 f"QuantumSystem.replace() got an unexpected keyword argument {unknown[0]!r}; "
                 f"it takes {', '.join(_DESCRIPTION_FIELDS[:-1])}, frames, readout_crosstalk, "
                 "layout, control_system, clock_ghz, parameter_drift and parameter_drift_seed"
+            )
+        if "name" in changes:
+            new_name = changes["name"]
+            if not isinstance(new_name, str):
+                raise InvalidTypeError(
+                    f"QuantumSystem.replace(): name must be a str, got {type(new_name).__name__}"
+                )
+            if not new_name:
+                raise InvalidValueError("QuantumSystem.replace(): name must not be empty")
+        if "attribution" in changes and not isinstance(changes["attribution"], str):
+            raise InvalidTypeError(
+                "QuantumSystem.replace(): attribution must be a str, "
+                f"got {type(changes['attribution']).__name__}"
             )
         return QuantumSystem(
             described.replace(**changes),
