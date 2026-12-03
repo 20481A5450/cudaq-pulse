@@ -6,6 +6,7 @@ over one bus, one at a time, each holding it for ``cycles_per_update``."""
 from __future__ import annotations
 
 import pickle
+from dataclasses import replace
 from typing import Any
 
 import cudaq_pulse as pulse
@@ -350,8 +351,12 @@ def test_exports_list_the_buses_and_descriptions_read_them_back():
     listed: list[Any] = [{"drive_lines": [0, 1], "readout_lines": [], "cycles_per_update": 8}]
     assert lowered.export_to_controller()["limits"]["update_buses"] == listed
     assert lowered.export_to_controller(version=2)["controller"]["update_buses"] == listed
+    # The data lists a peer latency of 0 where none is stated, and reads
+    # back as the controller that states it.
+    stated = replace(BUS, peer_latency_cycles=0)
     again = Controller(**BUS.as_dict())
-    assert again == BUS and hash(again) == hash(BUS)
+    assert again == stated and hash(again) == hash(stated)
+    assert BUS.as_dict() == stated.as_dict()
     assert Controller(update_buses=listed) == BUS
     assert pickle.loads(pickle.dumps(BUS)) == BUS
     loaded = pulse.controller(
@@ -410,7 +415,7 @@ def _starts(lowered, kind="drive"):
 def test_spacing_is_asked_for_and_holds_the_later_update_back():
     assert SPACED.as_dict()["space_updates"] is True
     assert "space_updates" not in Controller().as_dict()
-    assert Controller(**SPACED.as_dict()) == SPACED
+    assert Controller(**SPACED.as_dict()) == replace(SPACED, peer_latency_cycles=0)
     with pytest.raises(pulse.InvalidValueError, match="space_updates must be a bool"):
         Controller(space_updates=1)  # type: ignore[arg-type]
     with pytest.raises(ControllerLimitError, match="update bus 0"):

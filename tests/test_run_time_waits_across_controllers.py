@@ -193,7 +193,7 @@ def test_a_mapping_states_the_latency_to_the_controllers_it_names(peers, stated)
     if not peers:
         # A mapping that names no receiver states nothing, and shows nothing.
         assert waiter.peer_latency_cycles is None
-        assert "peer_latency_cycles" not in waiter.as_dict()
+        assert waiter.as_dict()["peer_latency_cycles"] == 0
         assert "peer_latency_cycles" not in qpu.as_dict()["control_system"]["controllers"][0]
     else:
         assert waiter.as_dict()["peer_latency_cycles"] == {str(k): v for k, v in peers.items()}
@@ -284,13 +284,44 @@ def test_what_follows_a_long_kept_loop_starts_after_its_last_wait_is_known(kind,
     assert other - last == 11
 
 
-def test_a_stated_latency_is_listed_and_an_unstated_one_is_not():
+def test_an_export_lists_a_latency_that_is_not_stated_as_the_0_an_outcome_counts():
+    # A controller's data and the limits of its export hold 0 for a latency
+    # that is not stated, as for a stated 0: an outcome that crosses to the
+    # other controller counts it as 0, and the exports of the two systems
+    # are the same, byte for byte.
+    assert pulse.Controller().peer_latency_cycles is None
+    assert pulse.Controller().as_dict()["peer_latency_cycles"] == 0
+    assert pulse.Controller().as_dict() == pulse.Controller(peer_latency_cycles=0).as_dict()
+
+    @pulse.kernel
+    def crossing(a, b):
+        m = readout(get_readout_line(a), square(40, 0.1))
+        if m:
+            drive(get_drive_line(b), square(8, 0.1))
+
+    exports = []
+    for qpu in (_device(False), _device(False, peer_latency_cycles=0)):
+        lowered = _lower(crossing, qpu)
+        rate = 2 * qpu.clock_ghz
+        exports.append(
+            [
+                json.dumps(lowered.export_to_controller(*sampled, controller=index))
+                for index in (0, 1)
+                for sampled in ((), (rate,))
+            ]
+        )
+    assert exports[0] == exports[1]
+    assert all('"peer_latency_cycles": 0' in text for text in exports[0])
+
+
+def test_a_stated_latency_is_printed_and_an_unstated_one_is_not():
     stated = pulse.Controller(drive_lines=[0], readout_lines=[0], peer_latency_cycles=0)
     unstated = pulse.Controller(drive_lines=[1], readout_lines=[1])
     assert unstated.peer_latency_cycles is None
-    assert stated.as_dict()["peer_latency_cycles"] == 0
-    assert "peer_latency_cycles" not in unstated.as_dict()
     system = pulse.ControlSystem(controllers=[stated, unstated], reference_clock_ghz=0.25)
+    # A system's data holds the latency only where it is stated.
+    first, second = system.as_dict()["controllers"]
+    assert first["peer_latency_cycles"] == 0 and "peer_latency_cycles" not in second
     qpu = ladder_target(2, control_system=system)
 
     @pulse.kernel
@@ -726,6 +757,9 @@ def test_a_file_written_now_holds_the_latency_only_when_stated(peers):
     back = pulse.QuantumSystem.from_dict(data)
     assert back == qpu and back.as_dict() == qpu.as_dict()
     assert back.control_system.controllers[0].peer_latency_cycles == peers
+    # A controller's own data lists the 0 an outcome counts where none is stated.
+    listed = system.controllers[0].as_dict()["peer_latency_cycles"]
+    assert listed == (0 if peers is None else first["peer_latency_cycles"])
 
 
 def _rebinding(same_name: bool, unroll_threshold: int):

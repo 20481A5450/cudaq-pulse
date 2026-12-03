@@ -902,9 +902,10 @@ class Controller:
     (an empty mapping is ``None``): an outcome then counts the latency as
     0, and a program in which that receiver plays after such a wait does
     not compile, with an error that names the receiver. State ``0`` where
-    the other controller learns of it at once. ``as_dict()``, a system file
-    and the limits of an export hold the latency only when it is stated,
-    ``0`` included.
+    the other controller learns of it at once. ``as_dict()`` and the limits
+    of an export list ``0`` for a controller that states none, the latency
+    an outcome counts; a system file holds the latency only when it is
+    stated, ``0`` included.
     ``clock_skew_cycles`` bounds how far its clock is from the system's.
     ``supports`` lists its capabilities (``None``: everything); a program
     that needs one it lacks fails to compile. ``backend`` is the controller
@@ -1134,7 +1135,9 @@ class Controller:
 
     def as_dict(self) -> dict[str, Any]:
         """The controller as JSON-serializable data, which ``Controller(**data)``
-        reads back after ``_controller_fields``."""
+        reads back after ``_controller_fields``. A peer latency that is not
+        stated is listed as 0, the latency an outcome counts, and reads
+        back as a stated 0."""
         # Every field in order: the class has none that fields() would leave out.
         data = {name: getattr(self, name) for name in self.__dataclass_fields__}
         data["detectors"] = {str(k): v for k, v in sorted(self.detectors.items())}
@@ -1170,8 +1173,8 @@ class Controller:
         if not self.space_updates:
             del data["space_updates"]
         if self.peer_latency_cycles is None:
-            # Not stated: listed only when it is, 0 included.
-            del data["peer_latency_cycles"]
+            # Not stated: the 0 an outcome counts, as a stated 0 is listed.
+            data["peer_latency_cycles"] = 0
         elif not isinstance(peers := self.peer_latency_cycles, int):
             data["peer_latency_cycles"] = {str(k): v for k, v in sorted(peers.items())}
         if self.supports is not None:
@@ -1652,7 +1655,8 @@ class ControlSystem:
 
     def as_dict(self) -> dict[str, Any]:
         """The control system as JSON-serializable data; links name the
-        controllers they reach by index."""
+        controllers they reach by index. A controller that states no peer
+        latency lists none here, so the system reads back as it is."""
         data: dict[str, Any] = {
             "controllers": [c.as_dict() for c in self.controllers],
             "links": {
@@ -1672,6 +1676,10 @@ class ControlSystem:
         }
         if self.reference_clock_ghz is not None:
             data["reference_clock_ghz"] = self.reference_clock_ghz
+        # Controller.as_dict() lists 0 for a latency that is not stated.
+        for controller, listed in zip(self.controllers, data["controllers"], strict=True):
+            if controller.peer_latency_cycles is None:
+                del listed["peer_latency_cycles"]
         return data
 
     @property

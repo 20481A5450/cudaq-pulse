@@ -623,12 +623,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   An empty mapping states nothing: `Controller(peer_latency_cycles={})`
   has `peer_latency_cycles` `None`.
 
-  `Controller.as_dict()`, system files and the `limits` of a controller
-  export hold `peer_latency_cycles` only when it is stated, 0 included;
-  they held `0` for a controller that stated none. An export of a system
-  that states none therefore differs from an earlier one by that line of
-  each controller's `limits`, and its `program_id` changes with it. The
-  module attribute prints the latency the same way
+  Exports do not change: `Controller.as_dict()` and the `limits` of a
+  controller export list `"peer_latency_cycles": 0` for a controller that
+  states none, as before, the latency an outcome counts (so
+  `Controller(**data)` of that data states 0). A system file
+  (and `ControlSystem.as_dict()`) holds `peer_latency_cycles` only when
+  it is stated, 0 included, so a system reads back as it was built; it
+  held `0` for a controller that stated none. The module attribute prints
+  the latency only when it is stated
   (`#pulse.controller<peer_latency_cycles = 0>` for a stated 0,
   `#pulse.controller<>` for none).
   A module in assembly records nothing about its writer, so in one
