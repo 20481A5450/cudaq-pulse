@@ -7145,6 +7145,11 @@ public:
     // links of classical calls as they were there.
     std::vector<std::pair<mlir::Operation *, std::map<int64_t, mlir::Value>>>
         leaves;
+    // Of those, the ones whose loop runs out its budget instead (the op is
+    // marked while it waits for its values), and the ops to make such loops
+    // of once every record is read.
+    llvm::SmallPtrSet<mlir::Operation *, 2> runsOut;
+    llvm::SmallVector<mlir::Operation *, 2> runOut;
     // A record that fails leaves regions open, whose blocks use values of
     // the blocks around them, and a vector frees its elements in no set
     // order: every open block drops its uses before any is freed.
@@ -8386,11 +8391,12 @@ public:
       }
 
       case kOpLeavePoint: {
-        // [condition, 1 if the loop is left when it does not hold]: the
-        // place in a round where the loop around it is left at run time.
-        // The pulse.leave_if is made here, with the flag; the values the
-        // loop carries are known when the loop closes (kOpLeaveValues).
-        requirePayload(2);
+        // [condition, 1 if the loop is left when it does not hold, 1 if the
+        // loop runs out its budget instead]: the place in a round where the
+        // loop around it is left at run time. The pulse.leave_if is made
+        // here, with the flag; the values the loop carries are known when
+        // the loop closes (kOpLeaveValues).
+        requirePayload(3);
         if (regions.empty() || !regions.back().isLoop)
           throw std::invalid_argument(
               "packed: a loop is left outside the body of a loop");
@@ -8409,6 +8415,8 @@ public:
         auto leave = pulse::LeaveIfOp::create(*builder_, loc, mlir::TypeRange(),
                                               flag, mlir::ValueRange());
         leaves.emplace_back(leave.getOperation(), links);
+        if (p[2])
+          runsOut.insert(leave.getOperation());
         // The module is not parsed, so nothing verifies the op before a
         // pass sees it: the passes that do not take one look for it from
         // here on.
@@ -8475,6 +8483,8 @@ public:
         auto leave = pulse::LeaveIfOp::create(*builder_, placed->getLoc(),
                                               loop.getResultTypes(),
                                               placed->getOperand(0), there);
+        if (runsOut.erase(placed))
+          runOut.push_back(leave.getOperation());
         placed->erase();
         // What follows it in the round goes on with what it gives back.
         mlir::Block *round = loop.getBody();
@@ -8519,6 +8529,10 @@ public:
     if (!leaves.empty())
       throw std::invalid_argument(
           "packed: a loop is left without the values it carries");
+    // Now that no record names a value of theirs: the loops that run out
+    // their budget, the innermost first as they closed.
+    for (mlir::Operation *leave : runOut)
+      pulse::runOutLeaveIf(leave);
 
     mlir::func::ReturnOp::create(*builder_, loc);
     // The kernel's numbers of its readouts, before any pass can copy one:

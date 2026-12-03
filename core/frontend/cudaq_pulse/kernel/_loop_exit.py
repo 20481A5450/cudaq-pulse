@@ -1,10 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """A loop that is left while the program runs: ``break`` in one arm of an
-``if`` on a value known only then, directly in a ``for ... in range(...)``.
+``if`` on a value known only then, directly in a ``for ... in range(...)``,
+and what ``loop_exit=`` says to do with one on a control system that cannot
+leave a counted loop early.
 
-Loaded only when a trace comes to such an ``if``, so a kernel without one
-decodes and traces as before, and a kernel is traced once.
+Loaded only when a trace comes to such an ``if``, or for a ``loop_exit=``,
+so a kernel without one decodes and traces as before, and a kernel is
+traced once.
 
 The tracer traces a loop's round as one loop when the loop is over the
 unroll threshold. Where that round comes to an ``if`` on a value known only
@@ -31,9 +34,13 @@ too, and one that skips code after the loop does not.
 
 from __future__ import annotations
 
+import contextvars
+import dataclasses
 import sys
 from typing import Any
 
+from .._errors import InvalidValueError
+from ..compiler import _PASS_MAP, CompileOptions
 from ._bytecode_normalize import (
     FOR_ITER,
     JUMP,
@@ -56,15 +63,17 @@ from ._emitter import (
     _NotRollableError,
     _UndefinedLocalError,
 )
+from ._kernel import Kernel
 from .ir_builder import LINEAR_TYPES, CompilationError, IRValue, Op, PythonIRBuilder
 
 _BRANCHES = (JUMP_IF_FALSE, JUMP_IF_TRUE, JUMP_IF_NONE, JUMP_IF_NOT_NONE, FOR_ITER)
 
 # The records of the packed program for such a loop, written from here so
 # that the packed builder holds nothing of them: [condition, 1 if the loop is
-# left when the condition does not hold] where the round is left, and, after
-# the loop's end, [n, each of the n values the loop carries as it was there
-# (-1: none yet), the loop's n results].
+# left when the condition does not hold, 1 if the loop runs out its budget
+# instead] where the round is left, and, after the loop's end, [n, each of
+# the n values the loop carries as it was there (-1: none yet), the loop's n
+# results].
 # OpCodes
 _LEAVE_POINT = 47
 _LEAVE_VALUES = 48
@@ -279,6 +288,224 @@ def left_or_refused(tracer: Any, view: DecodedCode, branch: int, start: int) -> 
     return error
 
 
+# ── What a compilation does with one ─────────────────────────────────
+
+#: ``loop_exit=``: what a loop that is left at run time compiles to on a
+#: control system that cannot leave a counted loop early.
+LOOP_EXITS = ("run_out", "host")
+
+
+class _LoopExit:
+    """A compilation's ``loop_exit=``, first among its passes: the options
+    are then equal only to others with the same one, and whatever copies
+    them (a control system put in, unit warnings, idle replacement) keeps
+    it. As a pass it is ``pulse-run-out-loops``, which finds nothing to do:
+    the module built from the kernel has run its loops out already."""
+
+    __slots__ = ("loop_exit",)
+
+    def __init__(self, loop_exit: str) -> None:
+        self.loop_exit = loop_exit
+
+    def __repr__(self) -> str:
+        return f"loop_exit={self.loop_exit!r}"
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (_exit_named, (self.loop_exit,))
+
+
+def _exit_named(loop_exit: str) -> _LoopExit:
+    return _EXITS[loop_exit]
+
+
+_EXITS = {name: _LoopExit(name) for name in LOOP_EXITS}
+for _exit in _EXITS.values():
+    _PASS_MAP[_exit] = "pulse-run-out-loops"  # type: ignore[index]
+
+# The loop_exit= of the compilation that is tracing now, in this thread:
+# set by the kernel that compiles (_LoopExitKernel._specialize) for as long
+# as it does, and read where a trace comes to an if that leaves a loop.
+_COMPILING: contextvars.ContextVar[str | None] = contextvars.ContextVar("loop_exit", default=None)
+
+
+def _given(options: CompileOptions) -> str | None:
+    """The ``loop_exit=`` of *options*, if they have one."""
+    first: Any = options.passes[:1]
+    if first and first[0].__class__ is _LoopExit:
+        return str(first[0].loop_exit)
+    return None
+
+
+def _checked(loop_exit: Any, unroll_threshold: Any) -> None:
+    if loop_exit not in LOOP_EXITS:
+        raise InvalidValueError(
+            f"loop_exit must be one of {', '.join(map(repr, LOOP_EXITS))}, got {loop_exit!r}"
+        )
+    if unroll_threshold is not None and unroll_threshold != 0:
+        raise InvalidValueError(
+            "loop_exit= keeps every loop of the compilation one loop, which is "
+            f"unroll_threshold=0; got unroll_threshold={unroll_threshold!r}"
+        )
+
+
+def with_loop_exit(options: CompileOptions, loop_exit: str) -> CompileOptions:
+    """*options*, for a compilation with ``loop_exit=`` *loop_exit*: it is
+    the first of their passes, and they keep every loop one loop (an unroll
+    threshold of 0), a short one that is left when the program runs too."""
+    passes = options.passes[1:] if _given(options) is not None else options.passes
+    return dataclasses.replace(
+        options,
+        passes=(_EXITS[loop_exit], *passes),  # type: ignore[arg-type]
+        unroll_threshold=0,
+    )
+
+
+def _chosen(options: CompileOptions, loop_exit: str) -> CompileOptions:
+    """*options* with a kernel's own ``loop_exit=``, unless the compilation
+    gave one."""
+    return options if _given(options) is not None else with_loop_exit(options, loop_exit)
+
+
+def _choice(builder: Any) -> str | None:
+    """The ``loop_exit=`` of the compilation tracing into *builder*; a
+    builder that is not a compilation's may say its own."""
+    said: str | None = vars(builder).get("loop_exit")
+    return _COMPILING.get() if said is None else said
+
+
+class _LoopExitKernel(Kernel[Any]):
+    """A kernel with a ``loop_exit=``: every compilation of it has the
+    kernel's choice, unless it gives its own, and says so while it traces."""
+
+    loop_exit: str
+    # The kernel this one is a twin of (compile's keyword on a kernel that
+    # says nothing, or something else), else None.
+    _twin_of: Any = None
+
+    # What Kernel sets is kept as it is set; what it reads makes the options
+    # the kernel's.
+    @property
+    def _dispatcher_type(self) -> Any:
+        base = vars(self)["_dispatcher_type"]
+        loop_exit = self.loop_exit
+
+        def dispatcher(kernel: Any, options: CompileOptions, capacity: Any) -> Any:
+            return base(kernel, _chosen(options, loop_exit), capacity)
+
+        return dispatcher
+
+    @_dispatcher_type.setter
+    def _dispatcher_type(self, base: Any) -> None:
+        vars(self)["_dispatcher_type"] = base
+
+    # Every compilation of the kernel comes through here, with the options
+    # it builds with (idle replacement's too).
+    def _specialize(self, values: tuple[Any, ...], target: Any, options: CompileOptions) -> Any:
+        said = _COMPILING.set(_given(options) or self.loop_exit)
+        try:
+            return super()._specialize(values, target, options)
+        finally:
+            _COMPILING.reset(said)
+
+    def __reduce__(self) -> Any:
+        plain = self._twin_of
+        if plain is None:
+            return super().__reduce__()
+        return (_twin, (plain, self.loop_exit))
+
+
+def choosing(wrap: Any, fn: Any, loop_exit: Any) -> Any:
+    """For ``@kernel(loop_exit=...)``: *wrap*, the decorator, whose kernel
+    also has the choice; applied to *fn* if it is given."""
+    _checked(loop_exit, None)
+
+    def chosen(f: Any, /) -> Any:
+        kernel = wrap(f)
+        _checked(loop_exit, kernel.unroll_threshold)
+        kernel.loop_exit = loop_exit
+        kernel.__class__ = _LoopExitKernel
+        # The kernel's own compilations, those of its calls.
+        own = kernel._dispatch
+        own.options = _chosen(own.options, loop_exit)
+        return kernel
+
+    return chosen if fn is None else chosen(fn)
+
+
+def _twin(kernel: Any, loop_exit: str) -> Any:
+    """*kernel* as a kernel with ``loop_exit=`` *loop_exit*: itself if that
+    is its own, else a twin of it (the same function, parameters and traced
+    programs) that says so while it compiles, made once."""
+    if getattr(kernel, "loop_exit", None) == loop_exit:
+        return kernel
+    twins = vars(kernel).get("_loop_exit_twins")
+    if twins is None:
+        twins = kernel._loop_exit_twins = {}
+        # kernel.cache_clear() clears its twins' specializations too (the
+        # traced programs are one dictionary).
+        own_calls = kernel._dispatch
+        clear = own_calls.clear
+
+        def cleared() -> None:
+            clear()
+            for made in twins.values():
+                made._dispatch.clear()
+
+        own_calls.clear = cleared
+    twin = twins.get(loop_exit)
+    if twin is None:
+        twin = object.__new__(_LoopExitKernel)
+        held = vars(twin)
+        held.update(vars(kernel))
+        for own_only in ("_pickle_token", "_pickled_fn", "_loop_exit_twins"):
+            held.pop(own_only, None)
+        twin.loop_exit = loop_exit
+        twin._twin_of = kernel
+        own = kernel._dispatch
+        twin._dispatch = twin._dispatcher_type(twin, own.options, own._capacity)
+        twins[loop_exit] = twin
+    return twin
+
+
+def compiling(
+    kernel: Any, options: CompileOptions, loop_exit: Any, unroll_threshold: Any
+) -> tuple[Any, CompileOptions]:
+    """For ``compile(kernel, loop_exit=...)``: the kernel to compile and
+    its options. *unroll_threshold* is what ``compile`` was given."""
+    _checked(loop_exit, kernel.unroll_threshold if unroll_threshold is None else unroll_threshold)
+    return _twin(kernel, loop_exit), with_loop_exit(options, loop_exit)
+
+
+def _refused(prog: DecodedCode, index: int, loop_exit: Any) -> CompilationError:
+    """The refusal of a loop that is left at run time: no control system
+    leaves a counted loop early yet, and nothing else is done unless the
+    compilation says so."""
+    line = _line(prog, index)
+    if loop_exit == "host":
+        return CompilationError(
+            f'loop_exit="host" is not available yet: the loop left at line {line} cannot be '
+            "left by the host stopping and restarting the program",
+            code="control_system",
+            fix='compile with loop_exit="run_out" to run the rest of its budget as waits',
+        )
+    return CompilationError(
+        f"this loop is left when the program runs (line {line}), and the control system "
+        'cannot leave a counted loop early (it does not support "loop_exit")',
+        code="control_system",
+        fix="say what to do instead with loop_exit=..., on pulse.compile or on the "
+        "@pulse.kernel that is compiled (the choice is the compilation's: a kernel called "
+        'from another is compiled with its caller, not with its own): "run_out" runs the '
+        "rounds that remain as waits, so the program always lasts its whole budget; "
+        '"host", where the host stops and restarts the program, is not available yet',
+    )
+
+
+def _keeps(builder: Any) -> bool:
+    """Whether *builder* is not a compilation's and keeps the op: the
+    in-memory one, and one that says so."""
+    return isinstance(builder, PythonIRBuilder) or bool(vars(builder).get("keeps_left_loops"))
+
+
 # ── The loop, kept ───────────────────────────────────────────────────
 
 _LOOP = PulseIREmitter._loop.__code__
@@ -426,7 +653,12 @@ def _kept_or_refused(
     if ifs_open > 1 and _in_an_arm(prog.instrs, branch, header):
         return _several(prog, branch, header, exit_index)
     # Written out: for one of the reasons a loop cannot stay one loop, or
-    # because it is short.
+    # because it is short. A compilation that does not say what to do with
+    # the loop is told that first.
+    if not _keeps(builder):
+        loop_exit = _choice(builder)
+        if loop_exit != "run_out":
+            return _refused(prog, branch, loop_exit)
     if (
         loop is not None
         and not prog.instrs[header][1][1]
@@ -731,7 +963,6 @@ class _Left:
             raise CompilationError(_PACKED_BRANCH_MESSAGE)
         own = _own(prog)
         instrs = own.instrs
-        line = _line(own, index)
         header = frame.header
         exit_index = instrs[header][1][0]
         builder = self.b
@@ -742,22 +973,31 @@ class _Left:
             # that left. One that leaves the loop too, at another place, is
             # a second break; anything else tests another value.
             raise _several(own, index, header, exit_index)
-        if not (isinstance(builder, PythonIRBuilder) or vars(builder).get("keeps_left_loops")):
-            raise CompilationError(
-                f"this loop is left when the program runs (line {line}), and no schedule places "
-                "such a loop yet",
-                code="unsupported_construct",
-            )
+        # What the compilation says to do with the loop.
+        loop_exit = _choice(builder)
+        run_out = loop_exit == "run_out"
+        if not (run_out or _keeps(builder)):
+            raise _refused(own, index, loop_exit)
         go_on = index + 1 if leaves_on_jump else target
         # The loop is left when the condition holds, or when it does not.
         when_true = (leaves_on_jump == jump_if_true) != negated
         mark = builder.mark()
         if isinstance(builder, PythonIRBuilder):
-            builder.emit("pulse.leave_if", (value,), (), {"negated": not when_true})
+            attrs = {"negated": not when_true}
+            if run_out:
+                attrs["run_out"] = True
+            builder.emit("pulse.leave_if", (value,), (), attrs)
         else:
             from .packed_ir_builder import _header
 
             builder._op_count += 1
-            builder._put((_header(_LEAVE_POINT, 2), value.vid, 0 if when_true else 1))
+            builder._put(
+                (
+                    _header(_LEAVE_POINT, 3),
+                    value.vid,
+                    0 if when_true else 1,
+                    1 if run_out else 0,
+                )
+            )
         frame.leave(self, mark, index)
         return go_on

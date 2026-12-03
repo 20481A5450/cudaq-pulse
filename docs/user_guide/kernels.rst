@@ -242,6 +242,66 @@ on its value; ``while`` loops are rejected.
    the schedule it stands for, which is also the unrolled kernel's, with a
    dotted line where each trip starts.
 
+**Leaving a loop when the program runs.** ``if flag: break`` directly in a
+``for _ in range(budget)`` loop, on a measurement result or a boolean answer
+of a classical call, with or without ``not``, leaves the loop when the
+program runs: the rest of that round and the rounds after it do not run, and
+every name holds after the loop what it held at the ``break``. The budget is
+the most rounds the loop runs.
+
+.. code-block:: python
+
+   @pulse.kernel(loop_exit="run_out")
+   def reset_until_zero(qubit, tries: int):
+       d = get_drive_line(qubit)
+       r = get_readout_line(qubit)
+       flip = d.get_calibration(pulse.gates.X)
+       ro = r.get_calibration(pulse.gates.READOUT)
+       for _ in range(tries):
+           m = readout(r, ro)
+           sync(d, r)
+           if not m:
+               break
+           drive(d, flip)
+           sync(d, r)
+
+The ``break`` may be anywhere directly in the round. The loop stays one
+loop, at any budget: a compilation with ``loop_exit=`` keeps every loop of
+the kernel one loop, as ``unroll_threshold=0`` does (any other
+``unroll_threshold=`` with it is refused). A short loop elsewhere in the
+kernel, which would otherwise be written out round by round, is then a loop
+too. The program does the same either way: it lasts as long and simulates
+the same. Its listings differ in form: the schedule and the controller
+export list a kept loop once with its count, where rounds written out one
+after the other are listed each, with pulses that follow each other on a
+line fused. A control system has to be able to leave a counted
+loop early for the program to end sooner; none can yet, so the compilation
+says what to do instead, and is refused without it: ``loop_exit=`` on the
+kernel, as above, or on ``pulse.compile(kernel, loop_exit="run_out")``, which
+is taken before the kernel's. The choice is the compilation's: a kernel
+called from another kernel is compiled with its caller, so the caller's
+choice (or ``pulse.compile``'s) counts and the called kernel's own does not.
+``pulse.compile(kernel, loop_exit=...)`` leaves ``kernel`` as it is and
+compiles a twin of it that has the choice: the compiled kernel's ``kernel``
+is that twin, not the object given. A kernel keeps one twin for each choice
+it was compiled with (the kernel's attributes and its own cache of
+specializations; the function and the traced programs are the kernel's),
+and ``kernel.cache_clear()`` clears them with it. With
+``loop_exit="run_out"`` the loop runs its whole budget: once it is left, the
+rounds that remain do nothing and take the time they would have taken. The
+program then always lasts as long (the qubits idle for the rest of the
+budget), what follows the loop starts at one time, and a readout of a round
+that did not run has no outcome: its level is -1 in the simulation's
+records, as for a readout in an arm of an ``if`` the program did not take.
+
+Not supported, each with an error that names it: an arm that does more than
+``break``; a ``return`` that skips code after the loop (one that nothing
+follows is the same as ``break``); ``for ... else``; a condition of several
+values (``and``, ``or``, an ``if`` inside an ``if``); a second ``break``; a
+loop that reads its variable or changes a Python value from round to round;
+reading the loop variable after the loop (how many rounds ran is known only
+when the program runs), or a name first assigned after the ``break``.
+
 **A Python helper in the body.** A function the body calls that plays
 nothing runs as plain Python while the kernel is traced. A rolled body is
 traced once, so a call that may change Python state, or return another

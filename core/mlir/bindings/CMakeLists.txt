@@ -66,6 +66,7 @@ nanobind_add_module(
   TimingBreaks.cpp
   # The pulse-broadcast-lines pass, which registers itself (transforms/).
   $<TARGET_OBJECTS:CudaqPulseBroadcastLines>
+  $<TARGET_OBJECTS:CudaqPulseRunOutLoops>
 )
 
 # The bytecode the extension writes states the dialect source.
