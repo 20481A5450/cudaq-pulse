@@ -233,7 +233,8 @@ What one link to a classical service costs, for scheduling.
        a time or a number of ns; added to every latency.
    * - ``slots``
      - 64
-     - How many requests the link holds at once.
+     - How many requests the link holds at once, each from its submission
+       until its answer is due.
    * - ``slot_bytes``
      - 1024
      - The largest request or answer, its 24-byte header included.

@@ -1011,6 +1011,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`controller_usage` counts a link's slot until the answer is due.** The
+  link rows of `ScheduledKernel.controller_usage` counted a request in its
+  slot until the kernel took the answer. The schedule and its check hold a
+  slot from the submission until the answer is due, so where an answer was
+  taken after it was due (under `alap` and `alap_rcp`, which take an answer
+  as late as its first use allows, and under `asap` and `rcp` when its
+  first use has to wait, for example behind a blocking wait), the report
+  said `over limits` (`link 'service' holds 2 requests at once; it has 1
+  slots`) for a program whose link never held more than one request.
+  `LinkUsage.peak_slots_used` is now the most requests between their
+  submission and the cycle their answer is due, under every schedule. Rows
+  of programs that take each answer when it is due are unchanged. A
+  control system with a processor of a link checks the rows of every link
+  when a kernel is compiled or called, unless it is one controller that
+  drives and reads every line (none listed), supports everything
+  (`supports=None`) and has no link with `controllers` or `per_controller`
+  set. On a system that checks them, a program whose old count exceeded a
+  link's slots was refused (`does not fit the control system`), or, where
+  the control system limits the drives or readouts at once, placed as
+  `alap_rcp` when asked for `alap`, or refused when that limit refused its
+  `alap` placement and the old count its `alap_rcp` placement. It now
+  compiles as asked, or in the last case as `alap_rcp`, unless another
+  limit refuses it.
 - **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
   rounds of a branch in a loop inside a loop.** The bound the check takes
   first treated the arms of a measured `if` in an inner rolled loop as the
