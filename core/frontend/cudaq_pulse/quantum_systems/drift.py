@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import numbers
 import threading
 from collections.abc import Mapping
 from types import MappingProxyType
@@ -111,6 +112,13 @@ class OrnsteinUhlenbeck:
     correlation_time: Time
 
     def __post_init__(self) -> None:
+        # A float is a number; anything else is looked at.
+        if self.sigma.__class__ is not float and not _is_number(self.sigma):
+            raise InvalidTypeError(f"OrnsteinUhlenbeck sigma is a number, got {self.sigma!r}")
+        if not math.isfinite(self.sigma):
+            raise InvalidValueError(
+                f"OrnsteinUhlenbeck sigma must be a finite number, 0 or more, got {self.sigma!r}"
+            )
         if not self.sigma >= 0:
             raise InvalidValueError(
                 f"OrnsteinUhlenbeck sigma must not be negative, got {self.sigma!r}"
@@ -137,6 +145,10 @@ class TelegraphT1:
     dwell_time: Time
 
     def __post_init__(self) -> None:
+        if self.low_fraction.__class__ is not float and not _is_number(self.low_fraction):
+            raise InvalidTypeError(
+                f"TelegraphT1 low_fraction is a number, got {self.low_fraction!r}"
+            )
         if not 0 < self.low_fraction <= 1:
             raise InvalidValueError(
                 f"TelegraphT1 low_fraction is in (0, 1], got {self.low_fraction!r}"
@@ -145,6 +157,11 @@ class TelegraphT1:
             raise InvalidValueError(
                 f"TelegraphT1 dwell_time must be positive, got {self.dwell_time!r}"
             )
+
+
+# A bool is a numbers.Real, but not a drift parameter.
+def _is_number(value: object) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
 
 
 def _hour() -> Time:

@@ -1775,6 +1775,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   integers and NumPy integers build the same systems as before.
 - A quantum system now refuses a qudit label that is not a string or duplicates another
   non-empty label, so looking up a qudit by label is unambiguous. Empty labels remain shared.
+- **The drift models refuse a parameter that is not a finite number.**
+  `OrnsteinUhlenbeck` took an infinite or bool `sigma`, and an infinite one gave
+  a qudit a frequency that is not finite; a string failed with a `TypeError` from
+  the comparison. A `sigma` or a `TelegraphT1` `low_fraction` that is not a real
+  number, or is a bool, now raises `InvalidTypeError`, and an infinite or NaN
+  `sigma` raises `InvalidValueError`.
+
 - **A NaN or infinite anharmonicity is reported.** A `PhysicalQudit` with
   `anharmonicity_hz=float("nan")` built a quantum system and reached the
   simulation. Building a system now reports a NaN, infinite or non-numeric
