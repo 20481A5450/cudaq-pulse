@@ -639,6 +639,21 @@ def test_simulate_names_the_bad_dt_ns_value():
         pulse.simulate(_pulse_then_idle, Q[0], dt_ns=-1)
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"t_end": "20"}, "t_end must be a time or a number of ns, got '20'"),
+        ({"t_end": [20]}, r"t_end must be a time or a number of ns, got \[20\]"),
+        ({"dt_ns": "0.05"}, "dt_ns must be a time or a number of ns, got '0.05'"),
+        ({"t_end": True}, "t_end must be a time or a number of ns, got True"),
+        ({"dt_ns": True}, "dt_ns must be a time or a number of ns, got True"),
+    ],
+)
+def test_simulate_rejects_non_numeric_t_end_and_dt_ns(kwargs, message):
+    with pytest.raises(pulse.InvalidTypeError, match=message):
+        pulse.simulate(_pulse_then_idle, Q[0], **kwargs)
+
+
 def test_a_classical_function_takes_its_latencies_as_times():
     @pulse.classical(
         max_latency_ns=0.4 * us, min_latency_ns=100 * ns, deadline_ns=2 * us, link="controller"

@@ -391,6 +391,24 @@ struct ControllerWalk : ControllerExpressions {
     reachedTo(it, inserted, time);
   }
 
+  /// Where the walk meets the opener of a segment, the lines it holds back
+  /// have reached the segment's start: an answer waited for holds them
+  /// through its link, which no operation on them shows. A sync after it,
+  /// which is listed where its lines have reached, is then listed no
+  /// earlier than its segment starts.
+  void followSegments() {
+    segments->release = [this](int64_t timeline, int64_t from) {
+      for (mlir::Operation *allocation : segments->held(timeline)) {
+        mlir::Operation *line = trace(allocation->getResult(0));
+        auto found = reached.find(line);
+        if (found != reached.end() &&
+            (!found->second || *found->second >= from))
+          continue;
+        setReached(line, from);
+      }
+    };
+  }
+
   /// Sets the time the line at `it` has reached, which `inserted` says was
   /// added just now, noting what it was within an scf.if arm.
   void reachedTo(
@@ -1281,9 +1299,12 @@ struct ControllerWalk : ControllerExpressions {
 
   void sync(pulse::SyncOp op) {
     std::vector<int64_t> lines;
+    // Each line's allocation, traced once for both passes over the lines.
+    llvm::SmallVector<mlir::Operation *, 4> allocations;
     std::optional<int64_t> time = 0;
     for (mlir::Value value : op.getLines()) {
       mlir::Operation *allocation = trace(value);
+      allocations.push_back(allocation);
       lines.push_back(lineOf(allocation));
       auto found = reached.find(allocation);
       if (found == reached.end())
@@ -1293,10 +1314,10 @@ struct ControllerWalk : ControllerExpressions {
       else
         time = std::max(*time, *found->second);
     }
-    if (time)
-      for (mlir::Value value : op.getLines())
-        setReached(trace(value), time);
     ControllerRecord &r = record("sync", op);
+    if (time)
+      for (mlir::Operation *allocation : allocations)
+        setReached(allocation, time);
     r.start = time;
     r.duration = time ? std::optional<int64_t>(0) : std::optional<int64_t>();
     r.joined = std::move(lines);

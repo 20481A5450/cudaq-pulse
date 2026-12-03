@@ -183,6 +183,38 @@ def test_golden_section_finds_a_minimum_in_logarithmic_steps():
     assert evaluations <= 23
 
 
+@pytest.mark.parametrize(
+    ("lo", "hi", "tolerance", "message"),
+    [
+        (1.0, 0.0, 0.01, "the interval must be finite with lo <= hi"),
+        (0.0, float("inf"), 0.01, "the interval must be finite with lo <= hi"),
+        (float("nan"), 1.0, 0.01, "the interval must be finite with lo <= hi"),
+        (0.0, 1.0, 0.0, "tolerance must be a positive, finite number"),
+        (0.0, 1.0, -0.01, "tolerance must be a positive, finite number"),
+        (0.0, 1.0, float("inf"), "tolerance must be a positive, finite number"),
+        (0.0, 1.0, float("nan"), "tolerance must be a positive, finite number"),
+    ],
+)
+def test_golden_section_start_refuses_invalid_interval_or_tolerance(lo, hi, tolerance, message):
+    with pytest.raises(pulse.InvalidValueError, match=message):
+        cal.GoldenSection.start(lo, hi, tolerance)
+
+
+def test_golden_section_searches_an_interval_of_times():
+    state = cal.GoldenSection.start(0 * ns, 40 * ns, tolerance=0.5 * ns)
+    plain = cal.GoldenSection.start(0.0, 40.0, tolerance=0.5)
+    assert [float(v) for v in state.as_floats()[:4]] == plain.as_floats()[:4]
+    x, done = state.next_point(), False
+    while not done:
+        state, x, done = cal.golden_section_step(state, (float(x) - 12.5) ** 2)
+        plain, y, _ = cal.golden_section_step(plain, (plain.next_point() - 12.5) ** 2)
+        assert float(x) == pytest.approx(y)
+    assert x.__class__ is pulse.Time
+    assert float(x) == pytest.approx(12.5, abs=0.5)
+    with pytest.raises(pulse.InvalidValueError, match="tolerance must be a positive, finite"):
+        cal.GoldenSection.start(0 * ns, 40 * ns, tolerance=0 * ns)
+
+
 def test_nelder_mead_minimizes_a_quadratic_and_its_state_packs():
     def cost(p):
         x, y = p

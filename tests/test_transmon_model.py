@@ -192,3 +192,23 @@ def test_ej_hz_end_values_and_symmetry():
 
     sym = TransmonCircuit(ec_hz=165e6, ej_max_hz=26e9, asymmetry=0.0)
     assert sym.ej_hz(0.5) == pytest.approx(0.0, abs=1e-3)
+
+
+@pytest.mark.parametrize("bad_tol", [0, -1e-9, float("nan"), float("inf")])
+def test_flux_for_f01_refuses_non_positive_or_non_finite_tol(bad_tol):
+    circuit = CIRCUITS["D4"]
+    with pytest.raises(ValueError, match="tol must be a positive, finite number of flux quanta"):
+        circuit.flux_for_f01(3.9e9, tol=bad_tol)
+
+
+def test_flux_for_f12_refuses_zero_tol():
+    circuit = CIRCUITS["D4"]
+    with pytest.raises(ValueError, match="tol must be a positive, finite number of flux quanta"):
+        circuit.flux_for_f12(3.7e9, tol=0)
+
+
+def test_flux_for_f01_returns_when_tol_is_below_float_spacing():
+    circuit = CIRCUITS["D4"]
+    default = circuit.flux_for_f01(3.9e9)
+    tight = circuit.flux_for_f01(3.9e9, tol=1e-17)
+    assert tight == pytest.approx(default, abs=1e-9)

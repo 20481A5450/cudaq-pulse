@@ -20,6 +20,7 @@ by the cuDensityMat runtime (``backend="gpu"``), from the projected state.
 from __future__ import annotations
 
 import math
+import numbers
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -531,6 +532,11 @@ def _simulate_lowered(
         )
     if t_end is not None:
         t_end = as_nanoseconds(t_end)
+        # A float is the common case and needs no look at its class's bases.
+        if t_end.__class__ is not float and (
+            t_end.__class__ is bool or not issubclass(t_end.__class__, numbers.Real)
+        ):
+            raise InvalidTypeError(f"t_end must be a time or a number of ns, got {t_end!r}")
         # A NaN passes every comparison below and ends the simulation at
         # time NaN; an infinite end cannot be reached.
         if not math.isfinite(t_end):
@@ -612,6 +618,10 @@ def _step(
     step: float
     if given is None:
         step = _default_step(lowered, target, levels)
+    elif given.__class__ is not float and (
+        given.__class__ is bool or not issubclass(given.__class__, numbers.Real)
+    ):
+        raise InvalidTypeError(f"dt_ns must be a time or a number of ns, got {given!r}")
     elif not given > 0:
         # `not given > 0` also refuses a NaN, which `given <= 0` lets through.
         raise InvalidValueError(f"dt_ns must be positive, got {given}")

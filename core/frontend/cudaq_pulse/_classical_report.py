@@ -106,7 +106,12 @@ class _Exposure:
         readouts: list[tuple[int, int]] = []
         holds: dict[int, int] = {}
         for kind, line, qudit, start, duration in events:
-            if (kind != "drive" and kind != "readout") or start is None or duration is None:
+            if kind != "drive" and kind != "readout":
+                # A wait holds its line as a pulse does, unless it is placed
+                # at its lowest length, 0: then it holds nothing.
+                if kind != "wait" or not duration:
+                    continue
+            if start is None or duration is None:
                 continue
             end = start + duration
             ends.setdefault(line, []).append(end)
@@ -144,7 +149,7 @@ class _Exposure:
 
 class _LoopExposure:
     """``_Exposure`` from ``PulseModule.event_tree()``, for programs whose
-    loops play far more events than they make calls: each drive and readout
+    loops play far more events than they make calls: each drive, readout and wait
     once, with its start's shift per iteration of each loop around it. A
     run of a loop's iterations whose ops all lie on one side of the times a
     call asks about counts from the bounds of those ops; only iterations
@@ -175,7 +180,10 @@ class _LoopExposure:
                         under += ops
                     continue
                 kind, line, qudit, start, duration, shifts = item
-                if (kind != "drive" and kind != "readout") or start is None or duration is None:
+                if kind != "drive" and kind != "readout":
+                    if kind != "wait" or not duration:
+                        continue
+                if start is None or duration is None:
                     continue
                 if any(s is None for s in shifts):
                     raise _UnshiftedError
@@ -218,7 +226,7 @@ class _UnshiftedError(Exception):
 
 
 class _Found:
-    """What ``_Exposure`` finds for one call: the lines a drive or readout
+    """What ``_Exposure`` finds for one call: the lines a drive, readout or wait
     starts on at the use, each line's latest end by the use, and the latest
     readout end by the submit with its end plus depletion."""
 
