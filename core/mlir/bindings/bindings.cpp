@@ -4626,18 +4626,19 @@ public:
     };
     // Whether waveform `value` is an operand of a sum, whose operands'
     // amplitudes are no overall factor of what plays.
+    // A waveform that only pulses take, as most are, is answered from its
+    // users alone: the ones seen are kept only for what is built from it.
     auto summed = [](mlir::Value value) {
-      llvm::SmallVector<mlir::Value> work{value};
-      llvm::DenseSet<mlir::Value> seen;
+      llvm::SmallVector<mlir::Value, 4> work{value};
+      llvm::SmallDenseSet<mlir::Value, 4> seen;
       while (!work.empty()) {
         mlir::Value waveform = work.pop_back_val();
-        if (!seen.insert(waveform).second)
-          continue;
         for (mlir::Operation *user : waveform.getUsers()) {
           if (mlir::isa<pulse::PulseAddOp, pulse::PulseSubOp>(user))
             return true;
           if (user->getNumResults() == 1 &&
-              mlir::isa<pulse::WaveformType>(user->getResult(0).getType()))
+              mlir::isa<pulse::WaveformType>(user->getResult(0).getType()) &&
+              seen.insert(user->getResult(0)).second)
             work.push_back(user->getResult(0));
         }
       }
