@@ -4624,6 +4624,25 @@ public:
         {"pulse.cosine", {1}},          {"pulse.tanh_ramp", {1}},
         {"pulse.scale", {0}},
     };
+    // Whether waveform `value` is an operand of a sum, whose operands'
+    // amplitudes are no overall factor of what plays.
+    auto summed = [](mlir::Value value) {
+      llvm::SmallVector<mlir::Value> work{value};
+      llvm::DenseSet<mlir::Value> seen;
+      while (!work.empty()) {
+        mlir::Value waveform = work.pop_back_val();
+        if (!seen.insert(waveform).second)
+          continue;
+        for (mlir::Operation *user : waveform.getUsers()) {
+          if (mlir::isa<pulse::PulseAddOp, pulse::PulseSubOp>(user))
+            return true;
+          if (user->getNumResults() == 1 &&
+              mlir::isa<pulse::WaveformType>(user->getResult(0).getType()))
+            work.push_back(user->getResult(0));
+        }
+      }
+      return false;
+    };
     for (mlir::BlockArgument arg : func.getBody().front().getArguments()) {
       if (!mlir::isa<mlir::FloatType>(arg.getType()))
         continue;
@@ -4647,7 +4666,7 @@ public:
                 ++index;
             auto found = amplitudes.find(name);
             if (found != amplitudes.end() && found->second.count(index))
-              roles.insert("amplitude");
+              roles.insert(summed(user->getResult(0)) ? "shape" : "amplitude");
             else
               roles.insert(index == 0 ? "timing" : "shape");
           } else if (name == "pulse.shift_phase" || name == "pulse.set_phase") {

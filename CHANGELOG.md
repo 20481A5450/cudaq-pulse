@@ -1011,6 +1011,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A sum's operands keep their amplitudes in `shape_key`.** An operand's
+  amplitude was dropped as an overall factor is, so
+  `wf_add(gaussian(40, 0.1, 10), square(40, 0.05))` and the same sum with a
+  Gaussian of amplitude 0.4 had one key, though their samples are not
+  proportional: the format `/2` export gave them one `shape_id`, and the
+  waveform memory check counted them once. The operands of `wf_add` and
+  `wf_sub` now keep every number, and a `float` parameter that sets an
+  amplitude inside a sum reaches `"shape"` in `parameters`. The factors of
+  `wf_mul` still drop theirs.
 - **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
   rounds of a branch in a loop inside a loop.** The bound the check takes
   first treated the arms of a measured `if` in an inner rolled loop as the

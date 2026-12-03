@@ -2148,7 +2148,8 @@ shapeKey(const std::vector<ControllerWalk::WaveformNode> &nodes, int64_t index,
       key += (std::isnan(v) ? "None" : text(v)) + ",";
     key += ")[";
     for (int64_t child : children) {
-      auto inner = shapeKey(nodes, child);
+      // An operand's amplitude is an overall factor of a product only.
+      auto inner = shapeKey(nodes, child, shape == "mul");
       if (!inner)
         return std::nullopt;
       key += *inner + ";";
