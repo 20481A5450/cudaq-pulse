@@ -700,16 +700,12 @@ inline bool takers(mlir::Value value, const pulse::Controllers &controllers,
 struct CallTakers {
   TakersByValue waiting;
   TakersByValue deciding;
-  /// Whether the module has a link with an instance per controller or a
-  /// function whose answer is taken when it comes: only then is a call
-  /// looked at for where its answer decides.
-  std::optional<bool> mayDecide;
 
   CallTakers() { deciding.waits = false; }
 };
 
 /// The timeout of the wait that takes the answer of `submit`, if it has one.
-/// Kept out of line: inlined into its one caller it costs more.
+/// Kept out of line: inlined where the budgets are set it costs more.
 LLVM_ATTRIBUTE_NOINLINE inline std::optional<double>
 waitTimeoutNs(SubmitOp submit) {
   for (WaitOp wait : waitsOf(submit))
@@ -726,37 +722,6 @@ inline bool usedWhereItDecides(CallableOp callable, const LinkModel &link,
                                const pulse::Controllers &controllers) {
   return link.perController ||
          (controllers.count() > 1 && callable.getMode() == "blocking");
-}
-
-/// The same from the module alone, on several controllers: it looks the
-/// callable and its link up, unless the module has neither a link with an
-/// instance per controller nor a function whose answer is taken when it
-/// comes.
-inline bool usedWhereItDecides(SubmitOp submit, mlir::ModuleOp module,
-                               const pulse::Controllers &controllers,
-                               CallTakers &takers) {
-  if (!takers.mayDecide) {
-    auto links = module->getAttrOfType<mlir::DictionaryAttr>("classical.links");
-    takers.mayDecide =
-        links && llvm::any_of(links, [](mlir::NamedAttribute entry) {
-          auto link = mlir::dyn_cast<mlir::DictionaryAttr>(entry.getValue());
-          return link && link.get("per_controller");
-        });
-    if (!*takers.mayDecide && controllers.count() > 1)
-      for (mlir::Operation &op : *module.getBody())
-        if (auto callable = mlir::dyn_cast<CallableOp>(op);
-            callable && callable.getMode() == "blocking") {
-          takers.mayDecide = true;
-          break;
-        }
-  }
-  if (!*takers.mayDecide)
-    return false;
-  auto callable = mlir::dyn_cast_or_null<CallableOp>(
-      mlir::SymbolTable::lookupSymbolIn(module, submit.getCalleeAttr()));
-  return callable &&
-         usedWhereItDecides(callable, linkModel(module, callable.getDevice()),
-                            controllers);
 }
 
 /// The controllers that send the request of `submit` (`senders`) and take

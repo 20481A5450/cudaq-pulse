@@ -602,10 +602,11 @@ def test_a_wait_set_by_an_answer_is_in_no_arm_of_an_if():
             drive(d, square(2000, 0.1))
 
     for cycles in (None, 100_000):
-        with pytest.raises(RuntimeError, match="a variable wait cannot be inside one arm") as said:
+        with pytest.raises(CompilationError, match="cannot be inside one arm of a branch") as said:
             pulse.compile(in_an_arm, control_system=_answering(cycles)).lower(Q[0])
         # The error of the pass itself, as without a limit.
-        assert type(said.value) is RuntimeError
+        assert said.value.code == "runtime_value"
+        assert said.value.problems[0].source == "wait(d, n, bounds=(4, 900))"
 
     # Without that pass (passes=()) the wait is scheduled, the arms one
     # after the other, and counts as if its arm always ran: more than the
@@ -945,7 +946,8 @@ def test_a_second_limit_keeps_the_module_under_the_lowest(monkeypatch, other, or
 
 NO_HIGHEST = (
     r"kernel 'unbounded' runs under controllers\[0\]'s max_program_duration of 50000 ns, but "
-    r"this wait in it has no highest length; bound it with wait\(\.\.\., bounds=\(lowest, "
+    r"the wait at \S+test_program_length\.py:\d+ has no highest length; bound it with "
+    r"wait\(\.\.\., bounds=\(lowest, "
     r"highest\)\), or drop max_program_duration"
 )
 

@@ -45,6 +45,9 @@ if TYPE_CHECKING:
     from ._idle_windows import IdleWindows as IdleWindows
     from ._programs import _Role
     from ._system import Controller, ControlSystem
+    from ._timing import ReservedAnswer as ReservedAnswer
+    from ._timing import Timing as Timing
+    from ._timing import TimingBreak as TimingBreak
     from ._waits import _WaitLengths
     from .classical import Link
     from .controller import UsageReport, _Parts
@@ -101,6 +104,25 @@ class _Module(ModuleType):
         from ._exposure import QuditExposure
 
         return QuditExposure
+
+    # The types of ScheduledKernel.timing, loaded with the first one read.
+    @property
+    def Timing(self) -> type[Timing]:  # noqa: N802
+        from ._timing import Timing
+
+        return Timing
+
+    @property
+    def TimingBreak(self) -> type[TimingBreak]:  # noqa: N802
+        from ._timing import TimingBreak
+
+        return TimingBreak
+
+    @property
+    def ReservedAnswer(self) -> type[ReservedAnswer]:  # noqa: N802
+        from ._timing import ReservedAnswer
+
+        return ReservedAnswer
 
 
 sys.modules[__name__].__class__ = _Module
@@ -1152,9 +1174,9 @@ class ScheduledKernel:
         # float values and has no other schedule. A call that binds float
         # values has a schedule of its own where it binds wait lengths or
         # could not be scheduled without them, which its events and its
-        # duration read too. Neither this nor ``_event_segments`` looks at
-        # the carriers: a kernel of any qudits placed on given ones is read
-        # from the unplaced module, as placing it moves no operation today.
+        # duration read too. A kernel of any qudits placed on given ones
+        # has a schedule of its own as well, where the control system lists
+        # a line of theirs: its class reads that one (``_Placed``).
         module = (
             self._module
             if not self.arguments
@@ -1214,6 +1236,25 @@ class ScheduledKernel:
         it costs the same for 2 rounds as for a million. ``UnsupportedError``
         for a program whose schedule depends on its arguments' values."""
         from ._exposure import report
+
+        return report(self)
+
+    @property
+    def timing(self) -> Timing:
+        """Where the program's timing is exact and where it can move while it
+        runs, built when read (``cudaq_pulse.compiler.Timing``); ``print`` it.
+        Its ``breaks`` are the points that can move it, a wait whose length
+        is an answer of a classical call or an answer waited for as long as
+        it takes: one ``TimingBreak`` per kernel line, with the lines that
+        move together after it, the lines that keep their time, how far it
+        moves them and how often it runs. An answer waited for as long as it
+        takes has no recorded kernel line: the answers of one function that
+        hold the same lines are one ``TimingBreak``, which counts them all.
+        A loop is read once, so it costs
+        the same for 2 rounds as for a million. ``reserved`` is the time the
+        schedule keeps for each classical function's answers, and
+        ``latest_end_cycles`` the latest the program can end."""
+        from ._timing import report
 
         return report(self)
 
@@ -1640,21 +1681,36 @@ def build(
             [kind for kind in _RUNTIME_KINDS if _can_select_at_runtime(target, kind)]
         )
     cpp_passes = [_PASS_MAP[p] for p in options.passes]
-    if cpp_passes:
-        module.run_passes(cpp_passes)
-    metrics.passes_ms = (time.perf_counter() - t0) * 1000
-
-    # Waveform durations never depend on a float parameter (a float that
-    # reaches one is specialized on); a wait whose length does is scheduled at
-    # its lowest length, and again with each call's values.
-    t0 = time.perf_counter()
-    scheduled = True
     if clocks is None or clocks.readout_latency_cycles is None:
         schedule_args = options.schedule_args()
     else:
         from ._programs import _schedule_args
 
         schedule_args = _schedule_args(options, clocks)
+    if cpp_passes:
+        try:
+            module.run_passes(cpp_passes)
+        except RuntimeError as e:
+            # A pass refused the program: where it is a wait whose length is
+            # an answer, or an answer waited for as long as it takes, the
+            # error names the kernel line. Any other failure stays as it is.
+            from ._break_errors import refused_error
+
+            refused = refused_error(str(e), name, fn, trace_args, builder)
+            if refused is None:
+                # A value of one round of a loop kept as a loop, read after it.
+                if "does not dominate this use" not in str(e):
+                    raise
+                from ._schedule_errors import declared_limit_error
+
+                raise declared_limit_error(str(e), name, fn, (), builder, 1.0) from None  # type: ignore[misc]
+            raise refused from None
+    metrics.passes_ms = (time.perf_counter() - t0) * 1000
+
+    # Waveform durations never depend on a float parameter (a float that
+    # reaches one is specialized on); a wait whose length does is scheduled at
+    # its lowest length, and again with each call's values.
+    t0 = time.perf_counter()
     try:
         module.schedule(*schedule_args)
     except Exception as e:
@@ -1667,8 +1723,11 @@ def build(
         # A scheduled program longer than a controller runs.
         at = text.find("'s max_program_duration of ")
         if at >= 0:
+            from ._break_errors import placed
+
             at = text.rfind("kernel '", 0, at)
-            raise CompilationError(text[at:].partition("\n")[0], code="limit_exceeded") from None
+            line = placed(text[at:].partition("\n")[0], text, fn, trace_args, builder)
+            raise CompilationError(line, code="limit_exceeded") from None
         # A call over a per-controller link that uses several controllers
         # fails with any values too. The error names the function as the
         # kernel calls it, not the version of it the module holds.
@@ -1707,13 +1766,23 @@ def build(
             declared = declared_limit_error(text, name, fn, trace_args, builder, target.clock_ghz)
             if declared is not None:
                 raise declared from None
+            # Without the pass that checks them first, the schedule refuses
+            # a wait whose length is an answer, or an answer waited for as
+            # long as it takes, where neither can be: with any values too.
+            from ._break_errors import refused_error
+
+            refused = refused_error(text, name, fn, trace_args, builder)
+            if refused is not None:
+                raise refused from None
         # A timing budget counts every wait at its highest length, so it
         # fails the same way with any values.
         if not parameters or any(name in text for name in _BUDGETS):
             raise
         scheduled = False
-    if scheduled and not plain:
-        module = _spaced(module, machine, target, schedule_args)
+    else:
+        scheduled = True
+        if not plain:
+            module = _spaced(module, machine, target, schedule_args)
     metrics.schedule_ms = (time.perf_counter() - t0) * 1000
     metrics.total_ms = metrics.trace_ms + metrics.ffi_ms + metrics.passes_ms + metrics.schedule_ms
 
@@ -2254,6 +2323,18 @@ class _ClassicalFunctions(tuple[Any, ...]):
     # Per compiled name, its key and what fixes it, made when first read.
     by_name: dict[str, tuple[int, str | None]]
 
+    # A pickle holds plain types only, so that any build can read it far
+    # enough to say which build it needs: the routes as a list, and the
+    # table of kernel lines that came with them (``break_sites``) beside it.
+    def __getstate__(self) -> dict[str, Any]:
+        state = dict(self.__dict__)
+        routes = state.get("routes")
+        sites = getattr(routes, "sites", None)
+        if sites is not None:
+            state["routes"] = list(routes)  # type: ignore[arg-type]
+            state["break_sites"] = sites
+        return state
+
 
 _NO_KEYS: dict[str, tuple[int, str | None]] = {}
 
@@ -2347,6 +2428,7 @@ def compile[**P](
     flatten_schedules: bool = False,
     unroll_threshold: int | None = None,
     unit_warnings: bool = False,
+    loop_exit: str | None = None,
 ) -> CompiledKernel[P]:
     """Compile a ``@cudaq_pulse.kernel`` without its arguments.
 
@@ -2395,6 +2477,19 @@ def compile[**P](
         frequency far below the quantum system's carriers (one probably in
         MHz or kHz rather than Hz). Off by default. The warnings are
         issued when the kernel traces; they do not change the program.
+    loop_exit:
+        What a loop that is left when the program runs (``if flag: break``
+        on a measurement result or an answer, in ``for _ in
+        range(budget)``) compiles to on a control system that cannot leave
+        a counted loop early, which is refused without it. With
+        ``"run_out"`` the loop runs its whole budget: once it is left, the
+        rounds that remain do nothing and take the time they would have
+        taken, so the program always lasts as long. ``"host"`` is not
+        available yet. By default the kernel's own ``loop_exit=``. A
+        compilation with ``loop_exit=`` keeps every loop one loop, as
+        ``unroll_threshold=0`` does (any other *unroll_threshold* with it
+        is refused), so that a short loop can be left too; the program,
+        its schedule and its simulation are the same either way.
     quantum_system:
         Pin the compiled kernel to one quantum system: a call with handles of
         another raises ``QuantumSystemMismatchError``, and a call without handles
@@ -2414,4 +2509,8 @@ def compile[**P](
         kernel.unroll_threshold if unroll_threshold is None else unroll_threshold,
         unit_warnings,
     )
+    if loop_exit is not None:
+        from .kernel._loop_exit import compiling
+
+        kernel, options = compiling(kernel, options, loop_exit, unroll_threshold)
     return CompiledKernel(kernel, options, quantum_system)

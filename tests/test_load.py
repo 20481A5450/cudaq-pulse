@@ -1328,6 +1328,28 @@ def test_a_compiled_wait_whose_length_is_an_answer_loads_with_its_mark(system):
         )
 
 
+def test_a_loaded_wait_whose_length_is_an_answer_reports_where_timing_can_move(system):
+    machine = _links()
+    lowered, text = _as_written(system, machine, _waits_for_an_answer)
+    program = pulse.load(
+        text, entry="main", qudits=[system.qudits[0], system.qudits[2]], control_system=machine
+    )
+    (point,) = program.timing.breaks
+    (compiled,) = lowered.timing.breaks
+    # The module's text does not say which kernel line the wait is.
+    assert compiled.source_file == __file__
+    assert (point.source_file, point.source_line) == (None, 0)
+    for name in ("cause", "wait_line", "bounds_cycles", "shift_cycles", "held_lines", "trips"):
+        assert getattr(point, name) == getattr(compiled, name)
+    assert (point.cause, point.bounds_cycles, point.trips) == ("wait", (16, None), 1)
+    assert point.first_cycles == compiled.first_cycles
+    assert "  (no kernel line)  wait on q2.drive, its length an answer of" in str(program.timing)
+    assert [(row.calls, row.cycles) for row in program.timing.reserved] == [
+        (row.calls, row.cycles) for row in lowered.timing.reserved
+    ]
+    assert program.timing.latest_end_cycles is None
+
+
 def test_a_wait_whose_length_is_an_answer_reserves_its_lowest_length(system):
     machine, qudits = _links(), system.qudits[:1]
 
@@ -1622,7 +1644,9 @@ def _one_message(system, name):
     )
     arguments = {
         "enqueue_syndromes": "3, [s0, s1], 7",
+        "enqueue_syndromes_mapped": "3, [s0, s1], 7, 1",
         "get_corrections": "3, 2, True",
+        "get_logical_measurements": "3, 4, 2, True",
         "reset_decoder": "3",
     }[name]
     source = f"""
@@ -1662,7 +1686,13 @@ def _with_constant(text, old, value):
     )
 
 
-RELEASED = ("enqueue_syndromes", "get_corrections", "reset_decoder")
+RELEASED = (
+    "enqueue_syndromes",
+    "enqueue_syndromes_mapped",
+    "get_corrections",
+    "get_logical_measurements",
+    "reset_decoder",
+)
 
 
 def test_every_decoder_message_states_what_its_submissions_send():
@@ -1774,7 +1804,9 @@ def test_an_ordinary_function_is_not_given_for_a_decoder_message(system):
         )
 
 
-def test_a_decoder_messages_name_is_never_an_ordinary_function(system):
+def test_a_decoder_messages_name_is_never_an_ordinary_function(system, monkeypatch):
+    from cudaq_pulse.classical import _cudaqx
+
     machine, text, qudits, _, corrections = _decoder_text(system)
     # With its own key: neither an ordinary function nor the message.
     own = text.replace(f"dispatch_key = {0x882D5BA1} : i64", "dispatch_key = 77 : i64")
@@ -1787,6 +1819,7 @@ def test_a_decoder_messages_name_is_never_an_ordinary_function(system):
         ):
             pulse.load(own, entry="main", qudits=qudits, control_system=machine, classical=given)
     # A message that is in no release, whatever its key.
+    monkeypatch.setattr(_cudaqx._MESSAGES["enqueue_syndromes_mapped"], "released", False)
     for key in (0x7ED8BE82, 77):
         mapped = text.replace("enqueue_syndromes__3_2", "enqueue_syndromes_mapped__3_2").replace(
             f"dispatch_key = {0x7ED8BE82} : i64", f"dispatch_key = {key} : i64"

@@ -80,6 +80,8 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIfOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
 #define GET_TYPEDEF_CLASSES
@@ -92,12 +94,14 @@
 #include "LengthInference.h"
 #include "ModuleLoader.h"
 #include "SegmentBoundaries.h"
+#include "TimingBreaks.h"
 #include "cudaq-pulse/Analysis/ClassicalTiming.h"
 #include "cudaq-pulse/Analysis/Execution.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Dialect/Classical/Answers.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Runtime/WaveformCallback.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 
@@ -196,6 +200,10 @@ constexpr int kOpVariableWait = 40;
 constexpr int kOpSelect = 41;
 constexpr int kOpMaxCycles = 42;
 constexpr int kOpSite = 43;
+// 44 and 45 are other records'.
+constexpr int kOpStandIn = 46;
+constexpr int kOpLeavePoint = 47;
+constexpr int kOpLeaveValues = 48;
 // A payload length of 0xFF means the length is in the next word.
 constexpr int kExtendedPayload = 0xFF;
 
@@ -4780,6 +4788,13 @@ public:
     return std::move(walk.boundaries);
   }
 
+  /// The lines, and the points where the timing of a scheduled program can
+  /// move while it runs, one per kernel line (TimingBreaks.h).
+  cudaq_pulse::TimingRead timing_breaks() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return cudaq_pulse::timingBreaks(*module_);
+  }
+
   /// The segment of each event of `events()` (with `syncs`, of
   /// `controller_program()` not rolled), in the same order.
   std::vector<int64_t> event_segments(bool syncs) {
@@ -5467,6 +5482,74 @@ public:
             specialized_.maxOps};
   }
 
+  /// Count what specialize() keeps of this module until it changes: its
+  /// ops, whether it has work for the pass that places changes of a tone's
+  /// phase or frequency, which lines each runtime qudit takes and which
+  /// lines the control system lists. Called with the module's lock held.
+  void countSpecialized() {
+    if (specialized_.ops.load() >= 0)
+      return;
+    int64_t ops = 0;
+    source().walk([&](mlir::Operation *) { ++ops; });
+    specialized_.frameChanges = pulse::hasFrameChangeWork(source());
+    specialized_.slotLines.clear();
+    specialized_.listedLines.clear();
+    auto note = [](llvm::SmallVector<uint8_t> &table, int64_t at,
+                   uint8_t lines) {
+      if (at < 0)
+        return;
+      if (table.size() <= static_cast<size_t>(at))
+        table.resize(at + 1, 0);
+      table[at] |= lines;
+    };
+    pulse::ControlSystemAttr system = pulse::controlSystemOf(*module_);
+    auto main = module_->lookupSymbol<mlir::func::FuncOp>("main");
+    if (system && main && !system.getLines().empty()) {
+      mlir::Block &entry = main.getBody().front();
+      for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+        auto slot = main.getArgAttrOfType<mlir::IntegerAttr>(i, "pulse.slot");
+        if (!slot)
+          continue;
+        // A use that is not the drive or the readout line counts as both.
+        for (mlir::Operation *user : entry.getArgument(i).getUsers())
+          note(specialized_.slotLines, slot.getInt(),
+               mlir::isa<pulse::GetDriveLineOp>(user)     ? kDriveLine
+               : mlir::isa<pulse::GetReadoutLineOp>(user) ? kReadoutLine
+                                                          : kBothLines);
+      }
+      if (!specialized_.slotLines.empty())
+        for (pulse::LineAttr line : system.getLines())
+          for (int64_t qudit : line.getQudits())
+            note(specialized_.listedLines, qudit,
+                 line.getKind() == pulse::LineKind::Drive ? kDriveLine
+                                                          : kReadoutLine);
+    }
+    specialized_.ops.store(ops);
+  }
+
+  /// Whether the carriers of `slots` give a runtime qudit a line the
+  /// module's control system lists: one with a delay, or one of several
+  /// controllers, each with its grid and latencies. The schedule of a
+  /// module placed on such a line counts them, which the schedule of the
+  /// module without carriers could not. A few steps per slot, whatever the
+  /// number of lines: what it reads is counted once per module
+  /// (countSpecialized).
+  bool placedOnListedLine(const Slots &slots) {
+    countSpecialized();
+    const auto &listed = specialized_.listedLines;
+    if (listed.empty())
+      return false;
+    const auto &taken = specialized_.slotLines;
+    size_t count = std::min(taken.size(), slots.carriers.size());
+    for (size_t k = 0; k < count; ++k) {
+      int64_t carrier = slots.carriers[k];
+      if (carrier >= 0 && static_cast<size_t>(carrier) < listed.size() &&
+          (taken[k] & listed[carrier]) != 0)
+        return true;
+    }
+    return false;
+  }
+
   /// Bind each qref argument of *module* to its slot's carrier, as a static
   /// qudit is allocated, and give its lines the carrier's frequencies.
   static void bindSlots(mlir::ModuleOp module, const Slots &slots) {
@@ -5548,11 +5631,17 @@ public:
 
   /// This module with its runtime qudits bound to *carriers*, and its float
   /// arguments kept: a simulation evaluates it at each call's values.
+  /// With `policy` (and the scheduler's limits), a module placed on a line
+  /// its control system lists is scheduled again from its source, as
+  /// specialize() does; without, the schedule stands as written.
   PulseModule place_carriers(
       const std::vector<int64_t> &carriers,
       nb::ndarray<const double, nb::ndim<1>, nb::c_contig> frequencies,
       std::optional<nb::ndarray<const double, nb::ndim<1>, nb::c_contig>>
-          readoutFrequencies) {
+          readoutFrequencies,
+      const std::string &policy = "", int64_t maxDrives = 4,
+      int64_t maxReadouts = 2, int64_t readoutLatency = 0,
+      int64_t switchPenalty = 0) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     Slots slots{carriers};
     slots.frequencies = frequencies.data();
@@ -5560,6 +5649,23 @@ public:
     if (readoutFrequencies) {
       slots.readoutFrequencies = readoutFrequencies->data();
       slots.readoutCount = readoutFrequencies->shape(0);
+    }
+    if (!policy.empty() && placedOnListedLine(slots)) {
+      auto placed = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
+      bindSlots(*placed, slots);
+      dropQrefArguments(*placed);
+      PulseModule result(ctx_, std::move(placed));
+      result.loops_ = loops_;
+      result.runTime_ = runTime_;
+      result.keepSource();
+      try {
+        runSchedule(*result.module_, true, policy, maxDrives, maxReadouts,
+                    readoutLatency, switchPenalty, "pulse scheduling failed");
+      } catch (const std::runtime_error &error) {
+        pulse::rethrowPastProgramLimit(error);
+      }
+      result.verified();
+      return result;
     }
     auto owning = mlir::OwningOpRef<mlir::ModuleOp>(module_->clone());
     bindSlots(*owning, slots);
@@ -5581,12 +5687,7 @@ public:
                          int64_t readoutLatency = 0, int64_t switchPenalty = 0,
                          const Slots &slots = {}) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    if (specialized_.ops.load() < 0) {
-      int64_t ops = 0;
-      source().walk([&](mlir::Operation *) { ++ops; });
-      specialized_.frameChanges = pulse::hasFrameChangeWork(source());
-      specialized_.ops.store(ops);
-    }
+    countSpecialized();
     bool placed = !slots.carriers.empty();
     bool numeric = false;
     if (placed)
@@ -5594,17 +5695,36 @@ public:
         for (mlir::Type type : main.getArgumentTypes())
           numeric |= !mlir::isa<pulse::QuditType>(type);
     if (placed && !numeric) {
-      // Carriers move no op: the schedule stands, and nothing folds.
-      auto owning = mlir::OwningOpRef<mlir::ModuleOp>(module_->clone());
+      // Nothing folds. Lines placed where the control system lists none
+      // move no op, and the schedule stands; with one on a listed line, the
+      // module is scheduled again from its source with its lines placed,
+      // as the same kernel written for those qudits is.
+      bool listed = placedOnListedLine(slots);
+      auto owning = mlir::OwningOpRef<mlir::ModuleOp>(
+          listed ? source().clone() : module_->clone());
       bindSlots(*owning, slots);
       dropArguments(*owning);
       PulseModule result(ctx_, std::move(owning));
       result.loops_ = loops_;
-      if (source_) {
-        result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
-        bindSlots(*result.source_, slots);
-        dropArguments(*result.source_);
+      if (!listed) {
+        if (source_) {
+          result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
+          bindSlots(*result.source_, slots);
+          dropArguments(*result.source_);
+        }
+        return result;
       }
+      result.runTime_ = runTime_;
+      result.keepSource();
+      try {
+        runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
+                    readoutLatency, switchPenalty,
+                    "specialize: pass pipeline failed",
+                    specialized_.frameChanges, verifyEverything());
+      } catch (const std::runtime_error &error) {
+        pulse::rethrowPastProgramLimit(error);
+      }
+      result.verified();
       return result;
     }
     auto clonedModule = source().clone();
@@ -6382,6 +6502,11 @@ private:
     // Whether the frame-changes pass has work in this module, counted with
     // `ops`: binding values removes frame changes at most.
     bool frameChanges = true;
+    // Counted with `ops` too, for placedOnListedLine(): by slot, the lines
+    // its runtime qudit takes, and by qudit, the lines the control system
+    // lists (kDriveLine, kReadoutLine or both); the second is empty when no
+    // slot takes a line or no line is listed.
+    llvm::SmallVector<uint8_t> slotLines, listedLines;
     // Hashes of the keys last built and not kept: a module is kept only
     // once its key recurs, so that values seen once hold no memory.
     std::array<size_t, 32> missed{};
@@ -6390,9 +6515,12 @@ private:
     SpecializedCache(SpecializedCache &&other) noexcept
         : entries(std::move(other.entries)), maxEntries(other.maxEntries),
           maxOps(other.maxOps), ops(other.ops.load()),
-          frameChanges(other.frameChanges), missed(other.missed),
+          frameChanges(other.frameChanges),
+          slotLines(std::move(other.slotLines)),
+          listedLines(std::move(other.listedLines)), missed(other.missed),
           nextMissed(other.nextMissed) {}
   };
+  static constexpr uint8_t kDriveLine = 1, kReadoutLine = 2, kBothLines = 3;
   struct Version {
     std::atomic<uint64_t> value{0};
     Version() = default;
@@ -6777,6 +6905,69 @@ static int64_t waveformCycles(mlir::Value waveform) {
   return pulse::constantIndex(duration).value_or(0);
 }
 
+// What stands for measurement results while build_from_packed builds a
+// program. The kernel builder gives a name a value of its own as a loop
+// begins where the result the name holds has another holder (a second name,
+// a list) and the loop's body may rebind the name: the body's uses of the
+// name must become the iteration's value, and the other holder's must not.
+// It records that in a record of its own (kOpStandIn) before the loop: the
+// result of the record is the shared value under another value (a cast,
+// where the loop is about to begin), so the loop that carries the result
+// begins on the shared value and gives the iteration's value to the body's
+// uses of the cast alone, and a loop around both that carries the shared
+// value reaches the cast as any use in its body. A second record, written
+// once the loop has been traced, takes the cast out again: every use left
+// of it is of what it stood for, and no later record names it (the kernel
+// builder names what it stood for). No other record asks about stand-ins,
+// and build_from_packed keeps nothing for them.
+[[gnu::cold, gnu::noinline]] mlir::Value
+makeStandIn(mlir::OpBuilder &builder, mlir::Location loc, mlir::Value held) {
+  mlir::Type type = held.getType();
+  return mlir::UnrealizedConversionCastOp::create(
+             builder, loc, mlir::TypeRange(llvm::ArrayRef<mlir::Type>(type)),
+             mlir::ValueRange(held))
+      .getResult(0);
+}
+
+// The stand-in `held` has served: its loop is over, or was written out.
+// `twin`, if any, is the stand-in of another name that began on the same
+// shared value and leaves the loop on the same value: the loop was recorded
+// as carrying the twin under both names, so the body's uses of this one
+// are the iteration's value of the twin.
+[[gnu::cold, gnu::noinline]] void serveStandIn(mlir::Value held,
+                                               mlir::Value twin) {
+  auto standIn = [](mlir::Value value) -> mlir::Operation * {
+    mlir::Operation *op = value.getDefiningOp();
+    return op && mlir::isa<mlir::UnrealizedConversionCastOp>(op) ? op : nullptr;
+  };
+  mlir::Operation *cast = standIn(held);
+  if (!cast)
+    throw std::invalid_argument("packed: malformed stand-in");
+  // What every use of it becomes: the value it stood for, or, for a twin
+  // (whose uses are all in the loop's body), the iteration's value.
+  mlir::Value stood = cast->getOperand(0);
+  if (twin) {
+    mlir::Operation *first = standIn(twin);
+    mlir::scf::ForOp carries;
+    unsigned place = 0;
+    if (first && first != cast && first->getBlock() == cast->getBlock())
+      for (mlir::OpOperand &use : twin.getUses()) {
+        auto loop = mlir::dyn_cast<mlir::scf::ForOp>(use.getOwner());
+        if (loop && loop->getBlock() == cast->getBlock() &&
+            use.getOperandNumber() >= loop.getNumControlOperands()) {
+          carries = loop;
+          place = use.getOperandNumber() - loop.getNumControlOperands();
+          break;
+        }
+      }
+    if (!carries)
+      throw std::invalid_argument("packed: malformed stand-in");
+    stood = carries.getRegionIterArg(place);
+  }
+  held.replaceAllUsesWith(stood);
+  cast->erase();
+}
+
 class PulseModuleBuilder {
 public:
   PulseModuleBuilder() : ctx_(SharedContextPool::acquire()) {
@@ -6949,6 +7140,16 @@ public:
       size_t excessAt = 0;
     };
     std::vector<Region> regions;
+    // The loops left at run time whose pulse.leave_if is made and not yet
+    // given its values: the op, where its round's trace reached it, and the
+    // links of classical calls as they were there.
+    std::vector<std::pair<mlir::Operation *, std::map<int64_t, mlir::Value>>>
+        leaves;
+    // Of those, the ones whose loop runs out its budget instead (the op is
+    // marked while it waits for its values), and the ops to make such loops
+    // of once every record is read.
+    llvm::SmallPtrSet<mlir::Operation *, 2> runsOut;
+    llvm::SmallVector<mlir::Operation *, 2> runOut;
     // A record that fails leaves regions open, whose blocks use values of
     // the blocks around them, and a vector frees its elements in no set
     // order: every open block drops its uses before any is freed.
@@ -7035,6 +7236,9 @@ public:
     bool loops = false;
     int64_t serialCycles = 0;
     std::vector<int64_t> waitRepeats;
+    // The waits whose length is an answer of a classical call, counted as
+    // the kernel writes them.
+    int64_t answerWaits = 0;
     // The loops and ifs around those waits, from the first: wait k is
     // [0, k], a loop [1, trips] ... [3], an if [2, then cycles, else
     // cycles] ... [4] ... [3] (its arms at their waits' lowest lengths).
@@ -7894,7 +8098,13 @@ public:
 
       case kOpVariableWait: {
         // [line, result line, cycles id, lowest, highest (-1: none),
-        //  1 if the length is an answer of a classical call]
+        //  0 for a length from floats; for one that is an answer of a
+        //  classical call 1, or 2 + the index of its kernel line in the
+        //  table the trace keeps]
+        // What follows a wait whose length is an answer moves with its
+        // length. Such waits are numbered in the order the kernel writes
+        // them, kept on the op as pulse.break_site: what is said of one
+        // later finds its kernel line by that number.
         requirePayload(6);
         auto dur =
             pulse::DurationFromIntOp::create(*builder_, loc, durTy, look(p[2]));
@@ -7902,13 +8112,30 @@ public:
         auto waitOp = pulse::WaitOp::create(
             *builder_, loc, line.getType(), line, dur.getResult(),
             /*start_cycles=*/{}, /*duration_cycles=*/{}, /*period_cycles=*/{});
-        waitOp->setAttr("pulse.variable_wait", builder_->getUnitAttr());
-        waitOp->setAttr("pulse.min_cycles", builder_->getI64IntegerAttr(p[3]));
+        // Its marks, as one dictionary in the order of their names: each
+        // set alone would build the op's dictionary again, and a list in
+        // another order would be sorted first.
+        llvm::SmallVector<mlir::NamedAttribute, 6> marks;
+        if (p[5]) {
+          marks.push_back(builder_->getNamedAttr("classical.variable",
+                                                 builder_->getUnitAttr()));
+          // The kernel line it was traced at, as its index in the table
+          // the trace kept (the record's last word less 2), when it has one.
+          if (p[5] > 1)
+            marks.push_back(builder_->getNamedAttr(
+                "pulse.break_line", builder_->getI64IntegerAttr(p[5] - 2)));
+          marks.push_back(builder_->getNamedAttr(
+              "pulse.break_site", builder_->getI64IntegerAttr(answerWaits++)));
+        }
         if (p[4] >= 0)
-          waitOp->setAttr("pulse.max_cycles",
-                          builder_->getI64IntegerAttr(p[4]));
-        if (p[5])
-          waitOp->setAttr("classical.variable", builder_->getUnitAttr());
+          marks.push_back(builder_->getNamedAttr(
+              "pulse.max_cycles", builder_->getI64IntegerAttr(p[4])));
+        marks.push_back(builder_->getNamedAttr(
+            "pulse.min_cycles", builder_->getI64IntegerAttr(p[3])));
+        marks.push_back(builder_->getNamedAttr("pulse.variable_wait",
+                                               builder_->getUnitAttr()));
+        waitOp->setDiscardableAttrs(
+            mlir::DictionaryAttr::getWithSorted(builder_->getContext(), marks));
         bind(p[1], waitOp.getResult());
         // A length from floats is checked again with each call's values; one
         // that waits for an answer is clamped to its highest length.
@@ -8163,6 +8390,133 @@ public:
         break;
       }
 
+      case kOpLeavePoint: {
+        // [condition, 1 if the loop is left when it does not hold, 1 if the
+        // loop runs out its budget instead]: the place in a round where the
+        // loop around it is left at run time. The pulse.leave_if is made
+        // here, with the flag; the values the loop carries are known when
+        // the loop closes (kOpLeaveValues).
+        requirePayload(3);
+        if (regions.empty() || !regions.back().isLoop)
+          throw std::invalid_argument(
+              "packed: a loop is left outside the body of a loop");
+        mlir::Value flag = look(p[0]);
+        if (mlir::isa<pulse::MeasurementType>(flag.getType()))
+          flag = pulse::IsSetOp::create(*builder_, loc, builder_->getI1Type(),
+                                        flag);
+        if (!flag.getType().isInteger(1))
+          throw std::invalid_argument(
+              "packed: a loop is left on a value that is no condition");
+        if (p[1]) {
+          mlir::Value holds =
+              mlir::arith::ConstantIntOp::create(*builder_, loc, 1, 1);
+          flag = mlir::arith::XOrIOp::create(*builder_, loc, flag, holds);
+        }
+        auto leave = pulse::LeaveIfOp::create(*builder_, loc, mlir::TypeRange(),
+                                              flag, mlir::ValueRange());
+        leaves.emplace_back(leave.getOperation(), links);
+        if (p[2])
+          runsOut.insert(leave.getOperation());
+        // The module is not parsed, so nothing verifies the op before a
+        // pass sees it: the passes that do not take one look for it from
+        // here on.
+        pulse::detail::leaveIfVerified.store(true, std::memory_order_relaxed);
+        break;
+      }
+
+      case kOpLeaveValues: {
+        // [n, the value each of the loop's n carried values had where the
+        // loop is left (-1: none yet), the loop's n results]: follows the
+        // end of a loop that holds a kOpLeavePoint. The op takes, for each
+        // value the loop carries, what it was there, and gives it back for
+        // the rest of the round.
+        if (leaves.empty() || plen < 1 || p[0] < 0 || plen != 1 + 2 * p[0])
+          throw std::invalid_argument("packed: malformed loop leave");
+        auto [placed, linksThere] = std::move(leaves.back());
+        leaves.pop_back();
+        auto loop =
+            mlir::dyn_cast_or_null<mlir::scf::ForOp>(placed->getParentOp());
+        if (!loop)
+          throw std::invalid_argument(
+              "packed: a loop is left in a round that is not its loop's");
+        const int64_t n = p[0];
+        const unsigned carried = loop.getNumResults();
+        // Inside the loop, a value that enters it is the loop's argument.
+        auto inside = [&](mlir::Value value) {
+          for (auto [init, argument] :
+               llvm::zip(loop.getInitArgs(), loop.getRegionIterArgs()))
+            if (init == value)
+              return mlir::Value(argument);
+          return value;
+        };
+        llvm::SmallVector<mlir::Value> there(carried);
+        for (int64_t i = 0; i < n; ++i) {
+          auto result = mlir::dyn_cast<mlir::OpResult>(look(p[1 + n + i]));
+          if (!result || result.getOwner() != loop.getOperation())
+            throw std::invalid_argument(
+                "packed: a loop is left with a value it does not carry");
+          unsigned at = result.getResultNumber();
+          mlir::Value value = p[1 + i] < 0
+                                  ? mlir::Value(loop.getRegionIterArgs()[at])
+                                  : inside(look(p[1 + i]));
+          if (value.getType() != result.getType())
+            throw std::invalid_argument(
+                "packed: a loop is left with a value of another type than "
+                "the loop carries");
+          if (!there[at])
+            there[at] = value;
+        }
+        // A link the round sends on is carried too: as it was there.
+        for (auto &[device, after] : links) {
+          auto result = mlir::dyn_cast<mlir::OpResult>(after);
+          if (!result || result.getOwner() != loop.getOperation())
+            continue;
+          auto was = linksThere.find(device);
+          if (was != linksThere.end())
+            there[result.getResultNumber()] = inside(was->second);
+        }
+        for (unsigned at = 0; at < carried; ++at)
+          if (!there[at])
+            there[at] = loop.getRegionIterArgs()[at];
+        mlir::OpBuilder::InsertionGuard guard(*builder_);
+        builder_->setInsertionPoint(placed);
+        auto leave = pulse::LeaveIfOp::create(*builder_, placed->getLoc(),
+                                              loop.getResultTypes(),
+                                              placed->getOperand(0), there);
+        if (runsOut.erase(placed))
+          runOut.push_back(leave.getOperation());
+        placed->erase();
+        // What follows it in the round goes on with what it gives back.
+        mlir::Block *round = loop.getBody();
+        for (unsigned at = 0; at < carried; ++at)
+          there[at].replaceUsesWithIf(
+              leave.getResult(at), [&](mlir::OpOperand &use) {
+                mlir::Operation *user = use.getOwner();
+                if (user == leave.getOperation())
+                  return false;
+                while (user && user->getBlock() != round)
+                  user = user->getParentOp();
+                return user && leave->isBeforeInBlock(user);
+              });
+        break;
+      }
+
+      case kOpStandIn: {
+        // [0, the id of a result, a new id]: the new id names what stands
+        // for the result. [1, that id, that id or the id of its twin]: it
+        // has served, and no record after this one names it. See
+        // makeStandIn and serveStandIn.
+        requirePayload(3);
+        mlir::Value held = look(p[1]);
+        if (p[0] == 0)
+          bind(p[2], makeStandIn(*builder_, loc, held));
+        else if (p[0] == 1)
+          serveStandIn(held, p[2] == p[1] ? mlir::Value() : look(p[2]));
+        else
+          throw std::invalid_argument("packed: malformed stand-in");
+        break;
+      }
+
       default:
         throw std::invalid_argument("packed: unknown opcode " +
                                     std::to_string(opcode));
@@ -8172,6 +8526,13 @@ public:
     }
     if (!regions.empty())
       throw std::invalid_argument("packed: region left open");
+    if (!leaves.empty())
+      throw std::invalid_argument(
+          "packed: a loop is left without the values it carries");
+    // Now that no record names a value of theirs: the loops that run out
+    // their budget, the innermost first as they closed.
+    for (mlir::Operation *leave : runOut)
+      pulse::runOutLeaveIf(leave);
 
     mlir::func::ReturnOp::create(*builder_, loc);
     // The kernel's numbers of its readouts, before any pass can copy one:
@@ -8619,8 +8980,12 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("place_carriers", &PulseModule::place_carriers, nb::arg("carriers"),
            nb::arg("frequencies"),
            nb::arg("readout_frequencies").none() = nb::none(),
+           nb::arg("schedule") = "", nb::arg("max_drives") = 4,
+           nb::arg("max_readouts") = 2, nb::arg("readout_latency") = 0,
+           nb::arg("switch_penalty") = 0,
            "This module with its runtime qudits bound to carriers and its "
-           "float arguments kept")
+           "float arguments kept; with schedule, scheduled again when its "
+           "control system lists a line of a carrier")
       .def("controller_native_tones", &PulseModule::controller_native_tones,
            nb::arg("summarize") = false, nb::arg("unsynced") = false,
            "For each event of controller_program(), not rolled: the qref "
@@ -8706,6 +9071,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "This module with unbound answers set to zero")
       .def("segment_boundaries", &PulseModule::segment_boundaries,
            "The variable and blocking waits that start new segments")
+      .def("timing_breaks", &PulseModule::timing_breaks,
+           "The lines, the points where timing can move, one per kernel "
+           "line, and the time reserved for each function's answers")
       .def("event_segments", &PulseModule::event_segments, nb::arg("syncs"),
            "The segment of each event, in the order the events are listed")
       .def("classical_calls", &PulseModule::classical_calls,
@@ -8913,7 +9281,7 @@ NB_MODULE(_cudaq_pulse_native, m) {
         "catch a bug of the compiler itself");
 
   // CUDA-Q QEC's simulation decoder functions (those a CUDA-Q kernel on a
-  // simulator calls, in cudaq-qec 0.6.0 to 0.8.1) throw C++ exceptions for an
+  // simulator calls, from cudaq-qec 0.6.0) throw C++ exceptions for an
   // unconfigured decoder or a wrong size, which must not unwind through
   // ctypes: they are called here, by address, and raised as RuntimeError.
   m.def(
@@ -8957,6 +9325,40 @@ NB_MODULE(_cudaq_pulse_native, m) {
       nb::arg("reset"),
       "Call simulation_get_corrections at address; the corrections, one byte "
       "per bit");
+  // The two cudaq-qec 0.9.0 added.
+  m.def(
+      "decoder_enqueue_mapped",
+      [](std::uintptr_t address, std::uint64_t decoder_id,
+         const nb::bytes &syndromes, std::uint64_t tag, std::uint64_t mapping) {
+        auto fn = reinterpret_cast<void (*)(
+            std::uint64_t, DecoderBits, std::uint64_t, std::uint64_t)>(address);
+        std::vector<std::uint8_t> bits(
+            reinterpret_cast<const std::uint8_t *>(syndromes.c_str()),
+            reinterpret_cast<const std::uint8_t *>(syndromes.c_str()) +
+                syndromes.size());
+        guardedDecoderCall(
+            [&] { fn(decoder_id, {bits.data(), bits.size()}, tag, mapping); });
+      },
+      nb::arg("address"), nb::arg("decoder_id"), nb::arg("syndromes"),
+      nb::arg("tag"), nb::arg("mapping"),
+      "Call simulation_enqueue_syndromes_mapped at address, one byte per "
+      "syndrome bit");
+  m.def(
+      "decoder_get_logical",
+      [](std::uintptr_t address, std::uint64_t decoder_id, std::uint64_t first,
+         std::uint64_t count, bool reset) {
+        auto fn = reinterpret_cast<void (*)(std::uint64_t, std::uint64_t,
+                                            DecoderBits, bool)>(address);
+        std::vector<std::uint8_t> bits(count, 0);
+        guardedDecoderCall(
+            [&] { fn(decoder_id, first, {bits.data(), bits.size()}, reset); });
+        return nb::bytes(reinterpret_cast<const char *>(bits.data()),
+                         bits.size());
+      },
+      nb::arg("address"), nb::arg("decoder_id"), nb::arg("first"),
+      nb::arg("count"), nb::arg("reset"),
+      "Call simulation_get_logical_measurements at address; the logical "
+      "measurements, one byte per bit");
 
   cudaq_pulse::loadLengthInference();
   m.def(

@@ -24,7 +24,6 @@
 // A long loop is checked from one copy of its body, its requests moving by
 // their periods: the diagnostics are those of checking every iteration.
 
-#include "llvm/ADT/StringMap.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -1008,6 +1007,32 @@ static Wide periodAt(llvm::ArrayRef<int64_t> periods, size_t level) {
   return level < periods.size() ? Wide(periods[level]) : Wide(0);
 }
 
+/// Check that `submit`, a call to `callable` with `deadline_ns`, has its
+/// answer due within it of its start, as the schedule and the report count
+/// it: its send, which on a link several timelines share waits for theirs,
+/// and its budget, in which the timeout of the wait that takes the answer
+/// stands for the function's latency.
+static bool checkDeadline(classical::SubmitOp submit,
+                          classical::CallableOp callable, double clock) {
+  int64_t due = pulse::scheduledDuration(submit).value_or(
+                    classical::intAttr(submit, "classical.submit_cycles", 1)) +
+                classical::intAttr(submit, "classical.budget_cycles");
+  int64_t limit =
+      classical::ceilCycles(callable.getDeadlineNs()->convertToDouble(), clock);
+  if (due <= limit)
+    return true;
+  submit.emitError("'") << callable.getSymName()
+                        << "' cannot meet its deadline: its answer is due "
+                        << due << " cycles after the submission starts, but "
+                        << "the deadline is " << limit << " (slack "
+                        << limit - due << "); raise deadline_ns, lower "
+                        << (classical::waitTimeoutNs(submit)
+                                ? "the timeout of the wait that takes it"
+                                : "max_latency_ns")
+                        << " or use a faster link";
+  return false;
+}
+
 /// Check that every execution of `submit`, a call to `callable` with
 /// `reaction_deadline_ns`, has its answer due within it of the end of the
 /// latest readout it carries, or of its own start. The submission and each
@@ -1799,26 +1824,10 @@ static mlir::LogicalResult checkClassicalCalls(mlir::ModuleOp module,
   bool failed = false;
   double clock = classical::moduleClockGHz(module);
 
-  // On several controllers, the most start uncertainty a function's calls
-  // add to its budget (the link's when a call's is not known).
-  pulse::Controllers controllers(module);
-  llvm::StringMap<std::optional<double>> uncertainty;
-  if (controllers.enabled()) {
-    pulse::AllocationTracer trace;
-    classical::CallTakers takers;
-    module.walk([&](classical::SubmitOp submit) {
-      auto found = classical::callUncertaintyNs(
-          submit, controllers, trace, takers,
-          classical::usedWhereItDecides(submit, module, controllers, takers));
-      auto [it, inserted] = uncertainty.try_emplace(submit.getCallee(), found);
-      if (!inserted && it->second)
-        it->second = found
-                         ? std::optional<double>(std::max(*it->second, *found))
-                         : std::nullopt;
-    });
-  }
-
+  bool deadlines = false, reactions = false;
   for (auto callable : module.getOps<classical::CallableOp>()) {
+    deadlines |= callable.getDeadlineNs().has_value();
+    reactions |= callable.getReactionDeadlineNs().has_value();
     classical::LinkModel link =
         classical::linkModel(module, callable.getDevice());
     int64_t request = classical::requestBytes(callable);
@@ -1830,32 +1839,8 @@ static mlir::LogicalResult checkClassicalCalls(mlir::ModuleOp module,
           << callable.getDevice() << " holds " << link.slotBytes;
       failed = true;
     }
-    if (auto deadline = callable.getDeadlineNs()) {
-      auto calls = uncertainty.find(callable.getSymName());
-      int64_t due =
-          classical::submitCycles(callable, link, clock) +
-          classical::budgetCycles(callable, link, clock, std::nullopt,
-                                  calls == uncertainty.end() ? std::nullopt
-                                                             : calls->second);
-      int64_t limit = classical::ceilCycles(deadline->convertToDouble(), clock);
-      if (due > limit) {
-        callable.emitError("'")
-            << callable.getSymName() << "' cannot meet its deadline: its "
-            << "answer is due " << due << " cycles after the submission "
-            << "starts, but the deadline is " << limit << " (slack "
-            << limit - due
-            << "); raise deadline_ns, lower max_latency_ns or use a "
-               "faster link";
-        failed = true;
-      }
-    }
   }
 
-  bool reactions =
-      llvm::any_of(module.getOps<classical::CallableOp>(),
-                   [](classical::CallableOp callable) {
-                     return callable.getReactionDeadlineNs().has_value();
-                   });
   mlir::SymbolTable symbols(module);
 
   module.walk([&](mlir::func::FuncOp function) {
@@ -1865,6 +1850,14 @@ static mlir::LogicalResult checkClassicalCalls(mlir::ModuleOp module,
       failed = true;
       return;
     }
+    if (deadlines)
+      function.walk([&](classical::SubmitOp submit) {
+        auto callable =
+            symbols.lookup<classical::CallableOp>(submit.getCallee());
+        if (callable && callable.getDeadlineNs() &&
+            !checkDeadline(submit, callable, clock))
+          failed = true;
+      });
     if (reactions) {
       Stretches stretches(function);
       function.walk([&](classical::SubmitOp submit) {

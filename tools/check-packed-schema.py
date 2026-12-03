@@ -14,9 +14,10 @@ payload are written by hand on both sides. This reads both sides from their
 source text, without importing or building anything, and exits 1 naming each
 opcode or field on which they disagree:
 
-- the opcodes of ``kernel/packed_ir_builder.py`` and the ``kOp*`` constants
-  of ``bindings.cpp``: the same names with the same values, each one a case
-  of the decoder;
+- the opcodes of ``kernel/packed_ir_builder.py``, with those another file
+  that writes records names below its own ``# OpCodes`` comment, and the
+  ``kOp*`` constants of ``bindings.cpp``: the same names with the same
+  values, each one a case of the decoder;
 - the header: where the payload length and the slot mask sit in the word,
   and the length that says the next word holds the length;
 - the payload length of each record that has a fixed one, at every place the
@@ -522,6 +523,12 @@ def written(root: Path) -> Written:
     source = _text(root, BUILDER)
     tree = _tree(root, BUILDER)
     out.opcodes = _opcodes(source, tree)
+    # A file that writes records of its own names their opcodes below the
+    # same comment.
+    for path in writers(root):
+        text = _text(root, path)
+        if path != BUILDER and any(line.startswith(_MARKER) for line in text.splitlines()):
+            out.opcodes |= _opcodes(text, _tree(root, path))
     out.shifts = _shifts(tree)
     _helpers(tree)
     names = _assignments(tree)

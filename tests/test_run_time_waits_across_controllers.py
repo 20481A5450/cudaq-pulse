@@ -16,8 +16,9 @@ from cudaq_pulse.classical import Link
 
 from tests._handles import ladder_target
 
-# Small programs, a few milliseconds each: every pull request runs them.
-pytestmark = pytest.mark.level0
+# The tests marked level0 run on every pull request: the refusal, the
+# distance under each schedule, and one test of each later fix. The rest
+# run at level 1.
 
 
 @pulse.classical(max_latency_ns=200, link="decoder", latency_mode="blocking")
@@ -110,6 +111,7 @@ RUN_TIME = ["answer taken when it comes", "wait whose length is an answer"]
 
 @pytest.mark.parametrize("per_controller", [False, True])
 @pytest.mark.parametrize("kind", RUN_TIME)
+@pytest.mark.level0
 def test_a_controller_that_states_no_peer_latency_is_refused(kind, per_controller):
     with pytest.raises(pulse.CompilationError) as refused:
         _lower(_waiting(kind), _device(per_controller))
@@ -133,6 +135,7 @@ def test_a_controller_that_states_no_peer_latency_is_refused(kind, per_controlle
 
 @pytest.mark.parametrize("per_controller", [False, True])
 @pytest.mark.parametrize("kind", RUN_TIME)
+@pytest.mark.level0
 def test_a_stated_peer_latency_of_none_adds_nothing(kind, per_controller):
     lowered = _lower(_waiting(kind), _device(per_controller, peer_latency_cycles=0))
     (first, second) = _starts(lowered, "drive")
@@ -144,6 +147,7 @@ def test_a_stated_peer_latency_of_none_adds_nothing(kind, per_controller):
 @pytest.mark.parametrize("schedule", SCHEDULES)
 @pytest.mark.parametrize("per_controller", [False, True])
 @pytest.mark.parametrize("kind", RUN_TIME)
+@pytest.mark.level0
 def test_the_other_controller_starts_once_it_can_know_the_wait_ended(
     kind, per_controller, schedule
 ):
@@ -382,6 +386,7 @@ def test_a_kept_loop_after_the_wait_does_not_pull_the_other_controller_s_pulse_e
 
 
 @pytest.mark.parametrize("schedule", ["rcp", "alap_rcp"])
+@pytest.mark.level0
 def test_handing_lanes_out_in_reverse_starts_nothing_before_the_wait_ends(schedule):
     # Under rcp and alap_rcp every line of this kernel waits behind the
     # wait of each round. Handing lanes out in reverse (alap_rcp) started
@@ -418,6 +423,7 @@ def test_handing_lanes_out_in_reverse_starts_nothing_before_the_wait_ends(schedu
 
 
 @pytest.mark.parametrize("stated", [False, True])
+@pytest.mark.level0
 def test_a_call_without_an_outcome_that_one_controller_alone_follows_holds_no_other(stated):
     # Over a shared link, a request that carries no readout outcome is on
     # no controller until one plays after its answer.
@@ -592,6 +598,7 @@ def test_an_answer_taken_when_it_comes_that_nothing_uses_holds_every_line():
 
 
 @pytest.mark.parametrize("per_controller", [False, True])
+@pytest.mark.level0
 def test_controllers_that_block_on_calls_hold_every_line_behind_a_call(per_controller):
     # No sync, a slot for each line: the second controller's line waits
     # only because every line of such controllers waits for every call.
@@ -656,6 +663,7 @@ def _file(written_by: str | None) -> dict:
 
 
 @pytest.mark.parametrize("written_by", ["cudaq-pulse 0.1.0", "cudaq-pulse 0.1.0.post3"])
+@pytest.mark.level0
 def test_a_file_from_before_reads_its_zero_as_not_stated(written_by):
     qpu = pulse.QuantumSystem.from_dict(_file(written_by))
     assert [c.peer_latency_cycles for c in qpu.control_system.controllers] == [None, None]

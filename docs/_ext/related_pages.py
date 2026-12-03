@@ -94,6 +94,10 @@ RELATED: dict[str, Entry] = {
         "start": "tutorials/classical_calls",
         "see": ["api/classical", "architecture/dialects/classical"],
     },
+    "user_guide/timing": {
+        "start": None,
+        "see": ["user_guide/classical_calls", "user_guide/backend_program"],
+    },
     "user_guide/control_systems": {
         "start": "tutorials/control_electronics",
         "see": [
