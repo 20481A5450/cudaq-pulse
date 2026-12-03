@@ -1011,10 +1011,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **`GoldenSection.start` validates its interval and tolerance.** A reversed
-  or non-finite interval, or a non-positive or non-finite `tolerance`, now
-  raises `InvalidValueError` instead of converging immediately on step one
-  or looping without converging.
+- **`exposed_cycles` counts the waits on a line.** `classical_report()`
+  looked only at drives and readouts to find when the first use of an
+  answer could start. A variable wait whose length is the answer, with a
+  lowest length above 0, got `exposed_cycles=None`, and a fixed wait that
+  held the line past the due time counted as no hold: a 600 ns wait before
+  the use gave 1200 exposed cycles against a budget of 601. A wait now holds
+  its line as a pulse does, and the calls of `export_to_emulator()` carry
+  the same numbers.
 - **The controller cost model takes a slice's length as Python does.** A
   loop over `d[:-1]` in a classical function counted 0 passes, and one over
   `d[-2:]` or `d[::2]` of 8 bits counted 8, so `Processor.usage`,
@@ -1203,6 +1207,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   recompiled when a global read by a helper changes, including helpers called
   through bound methods, class methods, `functools.partial`, callable objects,
   or dict, list and tuple lookups.
+- **`GoldenSection.start` validates its interval and tolerance.** A reversed
+  or non-finite interval, or a non-positive or non-finite `tolerance`, now
+  raises `InvalidValueError` instead of converging immediately on step one
+  or looping without converging.
+
+- **A sync after an answer waited for, in the controller export.** A
+  `sync` after the answer of a `latency_mode="blocking"` function was listed
+  at the cycle its lines stood at before it, which lies before the start of
+  the segment the answer opens, so its time from its segment's start was
+  negative. It is listed at its segment's start. Only that cycle changes:
+  the pulses, the segments and the keys of the export are as before.
 - **A call bound again on other qudits without its values.**
   `call.bind([], carriers, target)` on a call of a kernel of any qudits with
   float parameters raised a bare `IndexError`. It is the `InvalidTypeError`
