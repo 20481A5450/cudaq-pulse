@@ -1034,6 +1034,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   function over its `max_latency_ns` or refused one within it. A negative
   bound and a step now count as Python counts them, in a loop and in
   `len(...)`.
+- **`backends.validate` checks the type of `shots_count` and `tolerance`.**
+  A string failed in a comparison with a bare `TypeError`, and a float or
+  bool count and an infinite tolerance passed the checks, so the error was
+  about the backend instead. A count that is not an int and a tolerance
+  that is not a number now raise `InvalidTypeError`, and an infinite
+  tolerance `InvalidValueError`, before the backend is looked up (#476).
+
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
