@@ -107,6 +107,20 @@ its ladder operator (X = a + a^dagger, Y = i(a^dagger - a)) and
 subspace is modeled; with two levels the anharmonicity is calibration
 metadata only.
 
+A qudit with ``anharmonicity_hz=0.0`` and many levels is a harmonic
+oscillator cut off at its highest level. The library's physics tests
+compare such a qudit with closed forms: a resonant drive takes the vacuum
+to a coherent state, ``t1_us`` is the loss of one photon at a time and
+keeps a coherent state pure, an exchange coupling to a transmon moves the
+oscillator's frequency with the transmon's level (the dispersive shift), a
+``residual_zz`` entry with a two-level qudit lets that qudit read the
+oscillator's photon-number parity, and a resonant coupling to a qubit gives
+the vacuum Rabi oscillation at 2 g sqrt(n + 1) from n photons. Nothing in the library
+is made for such oscillators beyond that: the number of levels is a cut-off
+you choose, and nothing warns when the highest level holds population; a
+readout of the oscillator itself measures its photon number, one outcome
+per level.
+
 .. _measurement-simulation:
 
 Measurement and Feedback

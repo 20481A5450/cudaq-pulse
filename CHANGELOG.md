@@ -494,6 +494,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulation library. With an older one the other three calls work as
   before, and a logical read, or a mapped enqueue with a mapping id other
   than 0, says it needs cudaq-qec 0.9.0.
+- **A qudit of many levels with no anharmonicity is checked as an
+  oscillator.** Physics tests compare such a qudit with closed forms: a
+  resonant drive takes the vacuum to a coherent state, `t1_us` is the loss
+  of one photon at a time, an exchange coupling to a transmon gives the
+  dispersive shift, a `residual_zz` entry with a two-level qudit reads the
+  photon-number parity, and a resonant coupling to a qubit gives the vacuum
+  Rabi oscillation of each photon number. The simulation page says what is
+  checked, and what the library does not do for such oscillators. The
+  simulator is unchanged.
 
 ### Changed
 

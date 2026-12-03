@@ -841,19 +841,28 @@
     "fq_GHz": 6.0,
     "alpha_MHz": -250,
     "fr_GHz": 7.0,
-    "g_MHz": 80
+    "g_MHz": 80,
+    "transmon_levels": 5,
+    "resonator_levels": 12,
+    "T_ns": 500.0
    },
    "expected": {
     "chi_ED_MHz": -1.253701785862221,
-    "chi_formula_MHz": -1.28
+    "chi_formula_MHz": -1.28,
+    "conditional_phase_500ns_rad": -1.5953734447632568
    },
    "tolerance": {
     "ED_rel": 0.0001,
-    "formula_vs_ED_rel": 0.03
+    "formula_vs_ED_rel": 0.03,
+    "conditional_phase_abs_rad": 1e-08,
+    "ramsey_vs_ED_rel": 0.001
    },
    "features": [
-    "needs: resonator (bosonic) modes"
-   ]
+    "Coupling of a transmon and a mode of 12 levels",
+    "levels per qudit",
+    "density-matrix phases"
+   ],
+   "note": "a Ramsey of the resonator from bare states also holds a part (g / Delta)^2 of other dressed states, whose beat moves the phase by up to about 0.02 rad; at 500 ns the rate it gives is chi_ED within 2e-4"
   },
   {
    "id": "vacuum_rabi_wallraff2004",
@@ -863,18 +872,167 @@
     "nu_r_GHz": 6.044,
     "vacuum_rabi_MHz": 11.6,
     "kappa_over_2pi_MHz": 0.8,
-    "gamma_over_2pi_MHz": 0.7
+    "gamma_over_2pi_MHz": 0.7,
+    "qubit_levels": 2,
+    "resonator_levels": 12,
+    "photons": [
+     0,
+     1,
+     3
+    ],
+    "T_ns": [
+     20.0,
+     43.0,
+     100.0
+    ]
    },
-   "formula": "resonant JC splitting 2g",
+   "formula": "resonant JC splitting 2g; from |e, n> P_e(t) = cos^2(g sqrt(n + 1) t) (Jaynes & Cummings, Proc. IEEE 51, 89 (1963)); with energy-decay rates gamma (qubit) and kappa (resonator), from |e, 0>: P_e(t) = exp(-(gamma + kappa) t / 2) (cos W t - (d / W) sin W t)^2, d = (gamma - kappa) / 4, W = sqrt(g^2 - d^2)",
    "expected": {
     "splitting_MHz": 11.6,
-    "g_over_2pi_MHz": 5.8
+    "g_over_2pi_MHz": 5.8,
+    "P_e_by_photons": [
+     [
+      0.5564281924367409,
+      1.4212163008532573e-05,
+      0.7679133974894982
+     ],
+     [
+      0.2643776988676716,
+      0.36174098711317726,
+      0.18247012365610746
+     ],
+     [
+      0.012736563606711456,
+      0.9999431521559082,
+      0.2871103542174635
+     ]
+    ],
+    "P_e_with_decay": [
+     0.5102927578213573,
+     5.350709639542857e-05,
+     0.481645616695831
+    ]
    },
    "tolerance": {
-    "abs_MHz": 0.1
+    "abs_MHz": 0.1,
+    "P_e_abs": 1e-09
    },
    "features": [
-    "needs: resonator modes, spectroscopy (transmission) observable"
+    "Coupling of a qubit and a mode of 12 levels, resonant",
+    "levels per qudit",
+    "t1_us of both"
+   ],
+   "note": "kappa and gamma are taken here as the energy-decay rates of the resonator and the qubit (T1 = 1 / rate, no pure dephasing); the time-domain oscillation stands in for the paper's transmission spectrum, whose splitting is its frequency"
+  },
+  {
+   "id": "oscillator_displacement",
+   "kind": "analytic",
+   "citation": "R. J. Glauber, Phys. Rev. 131, 2766 (1963), doi:10.1103/PhysRev.131.2766",
+   "formula": "a resonant drive of Rabi rate A for a time T on a mode with no anharmonicity is the displacement D(beta), beta = -i A T / 2: Poisson populations of mean |beta|^2, <a> = beta, purity 1",
+   "params": {
+    "levels": 30,
+    "f_q_hz": 4000000000.0,
+    "A": 0.1,
+    "T_ns": 40.0
+   },
+   "expected": {
+    "mean_photons": 4.0,
+    "a_re": 0.0,
+    "a_im": -2.0,
+    "purity": 1.0
+   },
+   "tolerance": {
+    "abs": 1e-09
+   },
+   "features": [
+    "levels=30",
+    "anharmonicity_hz=0",
+    "square",
+    "drive"
+   ]
+  },
+  {
+   "id": "oscillator_single_photon_loss",
+   "kind": "analytic",
+   "citation": "C. W. Gardiner and P. Zoller, Quantum Noise (Springer, 3rd ed. 2004)",
+   "formula": "under the jump sqrt(1/T1) a a coherent state stays a pure coherent state: beta(t) = beta e^{-t / (2 T1)}, mean photon number |beta|^2 e^{-t / T1}",
+   "params": {
+    "levels": 30,
+    "f_q_hz": 4000000000.0,
+    "T1_us": 1.0,
+    "T2_us": 2.0,
+    "beta": 2.0,
+    "T_ns": 500.0
+   },
+   "expected": {
+    "mean_photons": 2.4261226388505337,
+    "a_re": 1.5576015661428098,
+    "a_im": 0.0,
+    "purity": 1.0
+   },
+   "tolerance": {
+    "rel": 1e-09,
+    "purity_abs": 1e-09,
+    "dt_ns": 1.0
+   },
+   "features": [
+    "levels=30",
+    "t1_us collapse operator at 30 levels",
+    "initial_state"
+   ]
+  },
+  {
+   "id": "parity_through_dispersive_ancilla",
+   "kind": "first_principles",
+   "citation": "L. G. Lutterbach and L. Davidovich, Phys. Rev. Lett. 78, 2547 (1997)",
+   "formula": "ancilla X90, wait, X90 under a residual ZZ zeta n_mode n_ancilla: at photon number n the ancilla is a 2 x 2 problem; P(ancilla 1) = sum_n |c_n|^2 P1(n). With instantaneous pulses and a wait of 1 / (2 zeta): P(1) = 1 for an even cat, 0 for an odd cat, (1 + e^{-2 |beta|^2}) / 2 for a coherent state",
+   "params": {
+    "mode_levels": 20,
+    "ancilla_levels": 2,
+    "f_mode_hz": 4000000000.0,
+    "f_ancilla_hz": 5000000000.0,
+    "alpha_ancilla_hz": -200000000.0,
+    "zeta_hz": 1000000.0,
+    "beta": 1.5,
+    "pulse_ns": 20.0,
+    "wait_ns": 480.0,
+    "short_pulse_ns": 1.0,
+    "short_wait_ns": 499.0
+   },
+   "expected": {
+    "states": [
+     "even cat",
+     "odd cat",
+     "coherent"
+    ],
+    "P1": [
+     0.997730372044421,
+     0.002058664467692832,
+     0.5054249750321923
+    ],
+    "P1_short_pulses": [
+     0.9999946472943948,
+     5.424836063940724e-06,
+     0.5055544744703008
+    ],
+    "P1_ideal": [
+     1.0,
+     0.0,
+     0.5055544982691211
+    ]
+   },
+   "tolerance": {
+    "abs": 1e-09,
+    "dt_ns": 0.25,
+    "short_pulses_abs": 2e-07,
+    "short_pulses_vs_ideal_abs": 1e-05,
+    "short_pulses_dt_ns": 0.05
+   },
+   "features": [
+    "residual_zz",
+    "levels per qudit",
+    "readout branches",
+    "initial_state"
    ]
   },
   {
