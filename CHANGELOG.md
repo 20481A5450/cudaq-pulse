@@ -13,6 +13,32 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Glossary page.** A glossary page in the documentation lists words with a
+  specific meaning in CUDA-Q Pulse and links to the user guide pages that
+  explain them in full.
+- **An `if` tests a number that several measurement results chose.** A number the arms of measurement-conditioned ifs or conditional expressions set (`lo = 1 if s0 else 0`, `hi = 2 if s1 else 0`) already took part in arithmetic and in pulse ops, and an `if` on it compiled where one result alone decided it; a test that depends on two or more results, such as `if lo + hi == 2:`, raised `CompilationError` ("would depend on more than one measurement"). It now compiles: the test is evaluated while the kernel traces for each combination of outcomes, and the `if` is traced as the nested ifs on the results that the same condition written on them gives (`if not s0 and s1:`), with the same IR, schedule and export for a single test. A result is not tested where the test comes out the same whichever way it went, given the results tested before it (`lo + hi >= 2` tests `s1` alone). An `if` / `elif` chain or a `match` on such a number tests each result once on the way to an arm: eight arms on a register of three results are eight conditional arms of three tests each. The controller export gains no term: every condition is `is_set` of one readout, as before. What such a number takes is what Python computes on each of its values: `+`, `-`, `*`, `/`, `//`, `%`, `**`, unary minus, `abs`, `min`, `max`, `int`, `float`, `round`, `divmod`, `str`, `isinstance`, pure functions such as `math.sqrt`, methods of the values, the six comparisons and `is`, on ints and floats; `&`, `|`, `^`, `~`, `<<` and `>>` on ints and bools (`if (lo + hi) & 2:`), which raised `CompilationError` or a `TypeError`; `in` and `not in` against a tuple, list, set, frozenset, dict or range of numbers known when the kernel traces (`if lo + hi in (1, 2):`), which raised a `CompilationError` that printed internal names; `and`, `or` and conditional expressions of such numbers; and a test kept in a name, negated, or combined with `and`, `or` and `not`. What Python raises for, for any combination of outcomes, is a `CompilationError` that names the kernel line and the combination by the readouts' numbers, where a bare `ZeroDivisionError`, `OverflowError` or `ValueError` escaped: a division by zero, an overflow, `int()` of a NaN; so are a float in a bitwise operation, a negative shift count, `~` of a bool, and an integer of more than 4,194,304 bits from `**`, `pow()` or `<<`. Such a number has no hash and no text while the kernel traces: as a member of a set or a key of a dict, in a lookup in one, in an f-string or under `%s`, and under `type()`, it gave a constant answer about the tracer's own value (`1 in {lo, hi}` and `str(n) == "2"` were always false) and is now a `CompilationError`, except `str(n)` and `format(n)`, which are the text of each value. The limit of 64 combinations of outcomes per number is unchanged (six results where every combination counts), one operation on three or more such numbers is evaluated for at most 4,096 combinations of their values, and a test that also depends on the answer of a classical call is refused as before. Numbers chosen in two loops that are not one inside the other do not combine, also where a tuple, a list or a conditional expression holds them: that is a `CompilationError`, where an amplitude made from both failed in lowering with a `RuntimeError`.
+- **`scheduled.timing`: where a compiled program's timing is exact and where
+  it can move.** A wait whose length is the answer of a classical call, and
+  an answer of a `latency_mode="blocking"` function, let what follows them
+  start later while the program runs. `ScheduledKernel.timing` lists each
+  such point once per kernel line (`timing.breaks`, of
+  `cudaq_pulse.compiler.TimingBreak`): its source file and line, what decides it,
+  its bounds, how far it moves what follows, the lines it holds back (which
+  move together and stay exact relative to each other), the lines with
+  later operations that it does not hold (which keep their scheduled time),
+  how often it runs and where it is first scheduled. `timing.exact` is
+  whether there is none, `timing.reserved` the time the schedule keeps for
+  each classical function's answers, and `timing.latest_end_cycles` the
+  latest the program can end: the latest any of its lines can, each later
+  by what the points that hold it back add. `print(scheduled.timing)` shows
+  all of it. A loop is one row with its trips, read from the rolled
+  program: the work does not grow with the trip count. The kernel lines are
+  kept with the compiled program and pickle with it; a program read from
+  MLIR text, and an answer waited for as long as it takes, have none, and
+  such points are one row per function and the lines they hold. Programs
+  without such a point are
+  compiled, printed and pickled as before.
+
 - **Simulation initial states.** `pulse.simulate` refuses non-finite or unnormalised state vectors and density matrices whose trace is not one.
 - **Readout crosstalk.** `qs.replace(readout_crosstalk=[ReadoutCrosstalk(
   resonator_of=14, qudit=4, chi_hz=-20e3)])` states that a readout of qudit
@@ -60,6 +86,55 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `pulse-verify`, the lowering to the simulator and `pulse.load` each refuse
   a function that holds one, by name. No kernel emits it, and a program
   without it compiles as before.
+- **`break` on a value known only when the program runs.** In a kernel,
+  `if flag: break` directly in `for _ in range(budget)`, where `flag` is a
+  measurement result or a boolean answer of a classical call, with or
+  without `not`, traces to one loop of at most `budget` rounds with
+  `pulse.leave_if` at the `if`: the flag, and each value the loop carries as
+  it is there, which is what the names hold after the loop when it is left.
+  The `break` may be anywhere directly in the round. The interpreter writes
+  a `break` that nothing follows as a `return`, so a `return` that is the
+  same instructions leaves the loop too. Refused, each by name: a loop
+  short enough to be written out round by round (under the unroll
+  threshold; `unroll_threshold=0` keeps every loop one loop), an arm that
+  does more than leave the loop, a `return` that skips code after the loop,
+  `for ... else`, a condition of several values (`and`, `or`, an `if`
+  inside an `if`), a second `break` in the loop, a loop that cannot stay
+  one loop (it reads its variable, changes a Python value from round to
+  round, or runs over a list), the loop variable read after the loop, and a
+  name first assigned after the `break` read after the loop. Compiling one
+  is refused where its trace meets the `if`, unless the compilation says
+  what to do with it (`loop_exit=`, below). A kernel is traced once: where the
+  trace of a loop's round as one loop comes to such an `if`, that trace of
+  the round is undone and the round is traced again as a loop that is left
+  there; nothing outside the round is traced again. A kernel without such
+  an `if` decodes and traces as before, a `break` on a Python value
+  included: what handles one is loaded only when a trace comes to one.
+- **`loop_exit="run_out"`.** A loop that is left when the program runs
+  needs a control system that can leave a counted loop early, and none can
+  yet, so such a kernel is refused ("this loop is left when the program
+  runs (line N), and the control system cannot leave a counted loop early")
+  unless the compilation says what to do instead: `pulse.compile(kernel,
+  loop_exit=...)`, or `@pulse.kernel(loop_exit=...)` for every compilation
+  of the kernel that does not give its own. With `"run_out"` the loop runs
+  its whole budget: once it is left, the rounds that remain do nothing and
+  take the time they would have taken, so the program always lasts as long
+  and what follows the loop starts at one time. The names hold after the
+  loop what they held at the `break`, and a readout of a round that did not
+  run has no outcome (-1 in the simulation's records, as for a readout in
+  an arm of an `if` the program did not take). In MLIR this is
+  `pulse-run-out-loops`: the `pulse.leave_if` becomes a bit the loop
+  carries, false as the loop begins and set where the flag is set, with
+  everything the loop does under it. The simulation follows a bit that a
+  loop carries. `"host"` is named and not available yet. A compilation
+  with `loop_exit=` keeps every loop of the kernel one loop, as
+  `unroll_threshold=0` does, so a short loop is left too, at any budget;
+  another `unroll_threshold=` with it is refused. A short loop elsewhere in
+  the kernel is then listed as a loop where it was written out round by
+  round: the program lasts as long and simulates the same. The choice is
+  the first of the compilation's passes, so `replace_idle` and unit
+  warnings keep it. `pulse.compile` runs two more bytecodes for the
+  keyword.
 - **`python -m cudaq_pulse --version`.** Prints `cudaq-pulse <version>`
   using `cudaq_pulse.__version__` and exits with status 0 without requiring
   `--quantum-system`, and lists `--version` in `--help`.
@@ -411,8 +486,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   only at run time, never costs more than its key in bytecodes, Python
   calls or calls of built-in functions. The answer, and the error for a
   waveform that is not well formed, are the key's.
+- **CUDA-Q QEC 0.9 decoder calls.** `pulse.classical` and `pulse.load` take
+  `cudaq_qec.qec.enqueue_syndromes_mapped` and `get_logical_measurements`,
+  which cudaq-qec 0.9.0 released, so a kernel can end a shot with a FINAL
+  syndrome mapping row and read a task-graph decoder's logical
+  measurements. Simulation and emulation answer them through the 0.9
+  simulation library. With an older one the other three calls work as
+  before, and a logical read, or a mapped enqueue with a mapping id other
+  than 0, says it needs cudaq-qec 0.9.0.
 
 ### Changed
+
+- **The guide says what a line's `native_frequency_hz` is on a system with
+  couplings.** The backend program page called it the qudit's 0-1 frequency.
+  It is the frequency the qudit's 0-1 drive tone plays at, the qudit's
+  `dressed_frequency_hz`: with couplings that differs from `frequency_hz`,
+  and a readout line whose readout states no frequency starts there too.
+  The page now says so, with the export of two coupled qudits beside both
+  values and what `frames="bare"` changes; the conventions and operations
+  pages and two docstrings say the same, and the page on writing backends
+  says to set a line's carrier from `native_frequency_hz`, not from the
+  bare `frequency_hz`. No behaviour changes.
 
 - **Errors about a point where timing can move name the kernel line.** A wait
   whose length is the answer of a classical call inside one arm of a branch
@@ -925,6 +1019,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   65 rounds inside a loop of 65 played 4 drives at once under `alap` and
   compiled for `max_concurrent_drives=3`; it is now placed as `alap_rcp`
   places it, as a program past the limit is.
+- **The controller cost model takes a slice's length as Python does.** A
+  loop over `d[:-1]` in a classical function counted 0 passes, and one over
+  `d[-2:]` or `d[::2]` of 8 bits counted 8, so `Processor.usage`,
+  `controller_usage` and the compile-time processor checks passed a
+  function over its `max_latency_ns` or refused one within it. A negative
+  bound and a step now count as Python counts them, in a loop and in
+  `len(...)`.
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
@@ -970,6 +1071,48 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   three ops of a loop of no iterations (`scf.for` with `ub` 0, `scf.yield`,
   `scf.for_end`) before such a loop. The program that is compiled is built
   from the packed records and is the same with or without them.
+- **A tone change made in one segment is not listed under a condition of a
+  later one.** A change of a tone's phase or frequency made before a branch
+  that only one arm takes is listed for the other arm, at that arm's start
+  and under its condition. When an answer waited for as long as it takes, or
+  a wait whose length is an answer, lies between the change and the branch,
+  the controller export listed that update at the change's cycle in the
+  arm's segment: before that segment starts, under a condition known only
+  in it. Such a change is now one `frame_update` event where it is made, in
+  its own segment and under no condition, in both export formats and with
+  the loop kept or written out; one a loop's last round leaves to such an
+  arm is one event after the loop, in the segment of its last round. The
+  arm that plays takes the change as before, and no cycle, phase or
+  frequency changes. The events before the branch are numbered one higher
+  where an update moved in front of them, and so are the readouts and
+  answers that conditions refer to. A change in the segment of its branch,
+  and every program without such a wait or answer, is listed as before.
+- **A loop kept rolled places a tone change after the conditional pulse
+  written before it.** In a round of `m = readout(...)`, `if m: drive(...)`,
+  `shift_phase(tone, 0.25)`, the change follows the drive. With the loop
+  written out it was placed where the drive ends; with the loop kept rolled
+  it was placed at the start of the round, so the controller export listed
+  the change before the drive, whose own phase did not have it: a backend
+  applying tone changes as listed played that pulse at the wrong phase.
+  For a change of frequency the place decides the phase the tone has
+  gained at every later drive, so the program itself was wrong: the kept
+  loop simulated to another state than the loop written out, and a drive
+  after the loop was stated with another phase. The arm that does not play hands on what the
+  round was given, which was free before the round began, so the change is
+  now placed where the arm that plays ends, as with the loop written out,
+  in both export formats and with or without passes.
+
+- **`deadline_ns` is checked against each call as scheduled.**
+  `pulse-classical-check` compared the deadline with the function's own
+  latency and a send from one line, while the schedule and
+  `classical_report()` count each call's wait for the other lines' requests
+  on a shared link and the timeout of the wait that takes the answer. Two
+  qudits calling a function with `deadline_ns=700` over a
+  `Link(fixed_ns=500)` compiled with `deadline_slack_cycles` of -800, a
+  `.result(timeout=...)` past the deadline compiled, and one inside it was
+  refused because `max_latency_ns` was not. Each call is now checked from
+  its scheduled send and budget, and the error names the wait's timeout
+  when that sets the budget.
 - **A tone change written after a point where timing can move is made no
   earlier than its segment starts.** A `shift_phase`, `set_phase`,
   `shift_frequency` or `set_frequency` written after an answer of a
@@ -1195,6 +1338,97 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module without the call's qudits, whose lines have none. They are read
   from the call's placed module and are the rows of the same kernel written
   for those qudits.
+- **An `if` / `elif` chain on measurement results tests each result
+  once.** Inside an arm of an `if` on a result the result is known, but a
+  test of it there (the next arm of a chain, the other side of an `or`,
+  the same test in a helper called in the arm) was compiled as another
+  `if`, one arm of which no outcome reaches. Every such arm was traced,
+  scheduled and exported, and doubled what came after it: a chain of
+  eight arms on three results (`if m0 and not m1 and m2: ... elif ...`)
+  compiled to 9,840 ifs and 3,280 conditional drives, on four results to
+  87,380 ifs, and on six it did not finish. Such a test is now the way
+  Python goes: the chain is 7 ifs and 8 conditional drives, as the same
+  chain on a number is. An arm no outcome reaches is not traced, so its
+  ops are not in the program, it does not lengthen the schedule (a 4,000
+  cycle drive in one held the ops after the chain back), Python code in
+  it does not run, and what it would be refused for is no error. A test
+  of a number that results chose and a test of a condition kept in a
+  value leave out the settled results in the same way, and an `if` on a
+  kept condition settles, for its arms, the results its truth forces
+  (with `c = s0 and s1`, both in the first arm of `if c:`). A test of a
+  kept condition inside an arm of an `if` on the same condition, or on
+  its opposite, is the way Python goes as well, whatever results its
+  truth leaves open: `if c and c or (not c and (not c)):` has the ifs of
+  one test of `c`. A kept condition that a loop's body tests on results,
+  one of which the body rebinds (`c = m1 and m0`, then
+  `m1 = readout(...)` and `if c:` in the body), means the result from
+  before the loop: such a loop is written out round by round, where it
+  compiled to a loop that tested each round's result. Which conditions
+  are tested on their results depends on the Python that compiles the
+  kernel: CPython 3.14 and later jump from the test of `m2` in
+  `c = (m2 or m1) and m0` past the test `and` makes, so that no value
+  of `m2 or m1` exists before the loop; the loop is kept on 3.12 and
+  3.13 and written out from 3.14 on, and the program does what Python
+  does on each. Tests that
+  stay ifs as written: one whose value is used as a value
+  (`x = m0 and m1`, `amp = 0.6 if m0 else 0.7`); one, in a loop that is
+  kept as a loop, of a result from before the loop; and one outside the
+  arms of the `if` that tested the result. The controller export gains
+  no term. After a test that was settled, a `for` loop whose body rebinds
+  a name of a result and reads another holder of the same result (another
+  name, a list, a value it chose), or rebinds two names of it, is written
+  out round by round instead of kept as a loop: an arm that is not traced
+  rebinds nothing, so the holders it would have told apart are still one
+  result, and each round needs its own. Where the arm that is not traced
+  went on to a loop's next round (`continue`), the statements after the
+  `if` are traced in each of its arms, as before, and both arms now bind
+  their names: a tuple of the same items is one value after the `if`; any
+  other value that each arm makes for itself (a list, an array, an
+  object, an iterator) leaves its name without a value after the `if`, as
+  a name bound in one arm only, and a read of it there is refused. The
+  same holds after an arm that is not traced ended the kernel (`return`).
+  Where the iterator of a generator expression made before such an `if`
+  is still held in a name, the `if` is refused as before. A value made
+  from a measurement result of a loop's body and tested after a loop that
+  is compiled as one loop (`c = not m` in the body, `if c:` after it)
+  raises a `CompilationError` that says so; it was a `RuntimeError` from
+  scheduling ("operand #0 does not dominate this use").
+- **A condition kept inside an arm of an `if` compiles.** A condition on
+  measurement results that was made inside an arm of an `if` and tested
+  after it, as the right side of `and` / `or` is
+  (`c = m0 and m1 or (not m2 and m1 or (m2 and not m1))`, then
+  `if c and c or (not c and (not c)):`), was tested as a value that
+  existed only in that arm. Compiling such a kernel ended the
+  process with a segmentation fault, did not return, or raised a
+  `RuntimeError` ("lowering selects failed") that named no line. The
+  condition is now kept on the measurement results it tests. One on a
+  result of a readout made inside the arm (`x = m0 and readout(...)`)
+  tests what does not exist after the `if`: a test of it there is a
+  `CompilationError` that names the `if`. A number or a waveform made
+  inside an arm was refused where the arms join, also in a kernel that
+  never used the name again; it is now refused, with the same reason,
+  where an op or a test is given it.
+- **A number keeps its value through `and`, `or` and a chained
+  comparison on measurement results.** With `a = 0.5 if s0 else 0`, the
+  amplitude `a or 0.25` was exported as 1.0 where `s0` is set (Python:
+  0.5), a test such as `if (lo * 4 or 7) == 4:` was constant false, and so
+  was `if (lo if 0 < lo <= 1 else 7) == 1:`. `and`, `or` and a chained
+  comparison keep a value on Python's stack across the `if` that tests
+  it, and the arm that left it there was given the truth the test found,
+  True or False, in its place: right for a measurement result, `not` of
+  one and a condition kept in a value, wrong for a number. That arm now
+  holds the number: one that measurement results chose (narrowed to the
+  arm), a plain number a chained comparison keeps
+  (`0.75 if b < 0.5 < 1 else 0.5` gave 0.0 for 0.5 where `0.5` was also
+  an arm's value) and an answer of a classical call (`if (n or 7) == 5:`
+  never drove). Where the other operand is a measurement result, `not` of
+  one or a condition (`x = a or s1`), the value is the number where the
+  number decides and True or False where the result does, as in Python:
+  `if x:`, `not x` and `0.3 if x else 0.1` compile as before, and
+  `if (a or s1) == True:` now compares 0.5, not its truth, where `s0` is
+  set. Still refused: an `if` on such a value where an answer of a
+  classical call and a measurement result both take part. Programs
+  without such an expression compile as before.
 - **A loop of calls on two controllers stays one loop when each controller
   repeats with a period of its own.** With `Link(per_controller=True)`, each
   controller's calls keep their own order on its instance of the link, but
@@ -1453,6 +1687,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Readout efficiency and assignment error checks.** Building a quantum system
   refuses a `DispersiveReadout` whose `efficiency`, `error_1to0` or `error_0to1`
   is not a finite number in `[0, 1]`.
+- **Readout frequency, dispersive shift and linewidth checks.** Building a
+  quantum system refuses a `DispersiveReadout` whose `frequency_hz` is not a
+  positive finite number of Hz, whose `dispersive_shift_hz` is not finite, or
+  whose `linewidth_hz` is not a finite number of Hz, 0 or more.
 - **A NaN in a controller limit is refused.**
   `Controller(max_pulses=float("nan"))` was accepted, because `nan < 1` is
   false, and so was a system file with `"max_pulses": NaN`, which Python's
@@ -1675,6 +1913,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `controller.check(scheduled, 3)` failed with an `AttributeError`. They now
   raise `pulse.InvalidTypeError`: the first two say they take a scheduled
   kernel, the third that the limits are a `pulse.Controller` or `None`.
+- **A `figsize` that is not two numbers greater than 0 is refused when a
+  schedule is plotted.** `viz.plot_schedule`, `viz.save_schedule` and
+  `timeline()` passed `figsize` to matplotlib unchecked, so
+  `timeline(figsize=(0, 0))` failed with a `LinAlgError` and
+  `timeline(figsize="big")` with an error about units. They now raise
+  `pulse.InvalidValueError` that says what `figsize` takes, before
+  matplotlib is imported. A valid `figsize` plots as before.
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with

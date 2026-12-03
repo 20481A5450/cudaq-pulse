@@ -271,7 +271,9 @@ nanoseconds:
 Such a variable wait is a barrier for the lines that depend on it, and it
 opens a new *segment* for them. The static schedule places it at its lower
 bound, and what follows it on those lines shifts by the wait's actual length,
-which is clamped to the bounds. ``ScheduledKernel.segments()`` lists the segments. A
+which is clamped to the bounds. ``ScheduledKernel.segments()`` lists the segments, and
+``ScheduledKernel.timing`` each such wait once, with its kernel line and the
+lines that move with it (see :doc:`timing`). A
 variable wait may not be inside a ``schedule_block`` or a branch; a blocking
 wait is a barrier in the same way.
 
@@ -459,15 +461,22 @@ The calls take CUDA-Q QEC's arguments:
 measurements and answers nothing; ``get_corrections(decoder_id,
 return_size, reset)`` answers ``return_size`` correction bits, and with
 ``reset`` clears them once read; ``reset_decoder(decoder_id)`` starts the
-decoder over. The decoder id and ``return_size`` must be known when the
-kernel is compiled (a number, or a kernel argument given to ``lower``):
-each message's dispatch key is shared by all decoders, which the server
-tells apart by the id, and every pair is one version of the call
+decoder over. cudaq-qec 0.9.0 added two more:
+``enqueue_syndromes_mapped(decoder_id, syndromes, tag,
+syndrome_mapping_id)`` sends a round under a row of the decoder's
+``syndrome_mapping``, where a FINAL row ends the shot, and
+``get_logical_measurements(decoder_id, first, return_size, reset)`` answers
+``return_size`` of the logical measurements of a task-graph decoder with a
+logical output, from ``first`` on. A read with ``reset``, of either kind,
+consumes the shot for both. The decoder id and ``return_size`` must be known
+when the kernel is compiled (a number, or a kernel argument given to
+``lower``): each message's dispatch key is shared by all decoders, which the
+server tells apart by the id, and every pair is one version of the call
 (``get_corrections__0_3``: decoder 0, three bits). The calls without an
 answer need no ``max_latency_ns`` (it is 0 unless given); the other
 options work as a classical function's do. ``cudaq_qec`` is imported only
 when such a call has to be answered, and CUDA-Q Pulse takes these functions
-from cudaq-qec 0.6.0 to 0.8.1.
+from cudaq-qec 0.6.0 to 0.9.1 (the last two from 0.9.0).
 
 Simulation and emulation answer with the decoders the process configured
 (``cudaq_qec.configure_decoders``, ``configure_decoders_from_file`` or
@@ -476,13 +485,16 @@ as a CUDA-Q kernel on a simulator does: each enqueued round is decoded and
 the corrections accumulate until a reset. One difference: where nothing was
 enqueued since the decoder was reset (by ``reset_decoder`` or a get with
 ``reset``), the get answers NOT_READY, as the decoding server does, rather
-than the library's zeros; a wait with a timeout takes it as late. Each path
-in simulation, and each shot in emulation, starts from a reset decoder and
-replays its own earlier calls of it; ``serve_udp`` and a call outside a
-kernel use the library's one state. A handler given for a call
-(``handlers={"get_corrections": fn}``) answers instead, taking the
+than the library's zeros; a wait with a timeout takes it as late. A read of
+a logical measurement the library has not released yet raises
+``ExecutionError`` with the library's message, where the server answers
+NOT_READY. Each path in simulation, and each shot in emulation, starts from
+a reset decoder and replays its own earlier calls of it; ``serve_udp`` and a
+call outside a kernel use the library's one state. A handler given for a
+call (``handlers={"get_corrections": fn}``) answers instead, taking the
 message's fields: ``(decoder_id, tag, syndrome_mapping_id, count,
-syndromes)``, ``(decoder_id, return_size, reset)`` or ``(decoder_id,)``.
+syndromes)``, ``(decoder_id, return_size, reset)``, ``(decoder_id, first,
+return_size, reset)`` or ``(decoder_id,)``.
 
 CUDA-Q QEC installs on Linux (x86_64 and aarch64) with Python 3.11 to 3.13;
 ``nv-qldpc-decoder`` also needs an NVIDIA GPU. Installed next to

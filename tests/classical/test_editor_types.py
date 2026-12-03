@@ -112,6 +112,12 @@ def pyright(
         text=True,
         timeout=600,
     )
+    if not run.stdout.strip():
+        # The pyright on PyPI is a launcher that runs pyright under Node.js and
+        # installs one with nodeenv when none is on PATH. When it cannot, it
+        # writes why to stderr and no report to stdout.
+        why = run.stderr.strip().splitlines() or [f"exit status {run.returncode}"]
+        missing("pyright", f"pyright could not run: {why[-1]}")
     report = json.loads(run.stdout)
     return [
         (
