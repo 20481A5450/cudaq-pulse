@@ -2766,6 +2766,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   ns in examples 19 and 20), where it was the nearest cycle. The Uhrig
   sequence of `examples/13_dynamical_decoupling.py` places its pulses with
   `pulse.round_duration`, which changes nothing on such a line.
+- **`QuantumSystem.qudit("")` no longer returns a qudit without a label.** An
+  empty label matched the first qudit that had none, so a label read from a
+  file or a table that turned out to be empty picked a qudit without an error.
+  It now raises the `NotFoundError` an unknown label raises, which names the
+  system's labels or, on a system whose qudits have no labels, says they have
+  none. Every non-empty label finds its qudit or is refused as before.
 
 ## [0.1.0] - 2026-11-13
 
