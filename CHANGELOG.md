@@ -1112,6 +1112,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   where an update moved in front of them, and so are the readouts and
   answers that conditions refer to. A change in the segment of its branch,
   and every program without such a wait or answer, is listed as before.
+- **A backend whose `formats` is a string, or holds something that is not a
+  string, is reported as such.** A single format given as a plain string was
+  read letter by letter, so the backend was refused as reading
+  `c, u, d, a, q, ...` for a missing comma; `formats = 1` raised a bare
+  `TypeError`. Both, and a non-string item, now raise
+  `IncompatibleBackendError` naming the backend and the value (#486).
+
 - **A loop kept rolled places a tone change after the conditional pulse
   written before it.** In a round of `m = readout(...)`, `if m: drive(...)`,
   `shift_phase(tone, 0.25)`, the change follows the drive. With the loop
