@@ -268,7 +268,17 @@ def _asking_class(kernel: Kernel[Any]) -> weakref.WeakSet[Any] | None:
         return None
     asking = _ASKING.get(cls)
     if asking is None:
-        asking = _ASKING[cls] = type(cls.__name__, (cls,), {"_shaped": property(_lengths_read)})
+        # Named as its base (module and qualified name too), so the
+        # kernel's type prints as the class it was made of.
+        asking = _ASKING[cls] = type(
+            cls.__name__,
+            (cls,),
+            {
+                "_shaped": property(_lengths_read),
+                "__module__": cls.__module__,
+                "__qualname__": cls.__qualname__,
+            },
+        )
     keyed: weakref.WeakSet[Any] = weakref.WeakSet()
     kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
     kernel.__class__ = asking

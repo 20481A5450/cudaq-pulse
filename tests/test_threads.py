@@ -449,32 +449,117 @@ def test_one_thread_makes_every_dispatcher_of_a_kernel_that_asks_with_its_lines(
     assert walks == []
 
 
+class _Mine(pulse.Kernel):
+    """A kernel class of a user's own."""
+
+
+@_Mine
+def _mine_by_name(q: pulse.Qudit):
+    line = get_drive_line(q)
+    drive(line, square(pulse.round_duration(line, 13), 0.1))
+
+
+@pulse.kernel(loop_exit="run_out")
+def _leaving_by_name(q: pulse.Qudit):
+    line = get_drive_line(q)
+    drive(line, square(pulse.round_duration(line, 13), 0.1))
+
+
+@pulse.kernel
+def _twinned_by_name(q: pulse.Qudit):
+    line = get_drive_line(q)
+    drive(line, square(pulse.round_duration(line, 13), 0.1))
+
+
+def test_a_kernel_that_asks_keeps_the_name_of_its_class():
+    # From its first question on, a kernel that is not a plain one has a
+    # class of its kind, made of its own: it prints as its own class, is an
+    # instance of it, copies and (where its name finds it) pickles as before.
+    import copy
+    import pickle
+
+    from cudaq_pulse.kernel._loop_exit import _LoopExitKernel
+
+    class Local(pulse.Kernel):
+        """Its qualified name is not its name."""
+
+    qpu = _two_timesteps()
+    twin = pulse.compile(_twinned_by_name, quantum_system=qpu, loop_exit="run_out").kernel
+    for kernel, own, named in (
+        (_mine_by_name, _Mine, True),
+        (_Mine(_rounded), _Mine, False),
+        (Local(_rounded), Local, False),
+        (_leaving_by_name, _LoopExitKernel, True),
+        (pulse.kernel(_rounded, loop_exit="run_out"), _LoopExitKernel, False),
+        (twin, _LoopExitKernel, True),
+    ):
+        was = repr(kernel)
+        assert type(kernel) is own
+        assert _drives(kernel, qpu, (2, 0)) == _ROUNDED
+        made = type(kernel)
+        assert issubclass(made, own) and isinstance(kernel, own)
+        names = ("__module__", "__qualname__", "__name__")
+        assert [getattr(made, name) for name in names] == [getattr(own, name) for name in names]
+        assert repr(made) == repr(own) and repr(kernel) == was
+        assert copy.copy(kernel) is kernel and copy.deepcopy(kernel) is kernel
+        again = pulse.compile(kernel, schedule="asap", quantum_system=qpu)
+        assert _drives(copy.deepcopy(again), qpu, (2, 0)) == _ROUNDED
+        if named:
+            assert pickle.loads(pickle.dumps(kernel)) is kernel
+            back = pickle.loads(pickle.dumps(again))
+            assert back.kernel is kernel
+            assert _drives(back, qpu, (0, 2)) == _ROUNDED
+
+
 def _rounded_each(register: pulse.Register, amplitudes: list[float], cycles):
     for q, amplitude in zip(register, amplitudes, strict=True):
         line = get_drive_line(q)
         drive(line, square(pulse.round_duration(line, cycles), amplitude))
 
 
-def test_the_key_with_the_lines_is_the_key_without_them_and_the_lines():
+class _Cycles:
+    """A static value the key holds by identity: compared by identity."""
+
+    def __init__(self, n):
+        self.n = n
+
+
+def _rounded_by(register: pulse.Register, amplitudes: list[float], cycles):
+    for q, amplitude in zip(register, amplitudes, strict=True):
+        line = get_drive_line(q)
+        drive(line, square(pulse.round_duration(line, cycles.n), amplitude))
+
+
+@pytest.mark.parametrize("drifting", [False, True])
+def test_the_key_with_the_lines_is_the_key_without_them_and_the_lines(drifting):
+    # ``_ByLines._key`` is ``_Placing._key`` written out, with the lines
+    # after it: compared on quantum systems with and without drift, static
+    # values keyed by value and by identity, and the compiled kernels too.
     from cudaq_pulse import _placed_lines
     from cudaq_pulse.kernel._placing import _Placing
 
     qpu = _two_timesteps()
-    kernel = pulse.kernel(_rounded_each)
-    dispatcher = kernel._dispatch
-    for qudits, cycles in (((0, 2), 13), ((2, 3, 1), 9), ((1,), 13)):
-        handles = [qpu.qudits[q] for q in qudits]
-        amplitudes = [0.1] * len(handles)
-        lowered = kernel.lower(handles, amplitudes, cycles)
-        durations = [e.duration_cycles for e in lowered.schedule if e.kind == "drive"]
-        steps = [2 if q < 2 else 4 for q in qudits]
-        assert durations == [-(-cycles // step) * step for step in steps]
-        assert type(dispatcher) is _placed_lines._ByLines
-        values = kernel._bind(handles, amplitudes, cycles)
-        without = _Placing._key(dispatcher, qpu, values)
-        key = dispatcher._key(qpu, values)
-        assert key[: len(without)] == without
-        assert [line[0][0] for line in key[len(without) :]] == steps
+    if drifting:
+        qpu = qpu.replace(parameter_drift=True, parameter_drift_seed=0)
+    for body, held in ((_rounded_each, int), (_rounded_by, _Cycles)):
+        kernel = pulse.kernel(body)
+        compiled = pulse.compile(kernel, schedule="asap", quantum_system=qpu)
+        for qudits, cycles in (((0, 2), 13), ((2, 3, 1), 9), ((1,), 13)):
+            handles = [qpu.qudits[q] for q in qudits]
+            amplitudes = [0.1] * len(handles)
+            steps = [2 if q < 2 else 4 for q in qudits]
+            for lowering in (kernel, compiled):
+                value = held(cycles)
+                lowered = lowering.lower(handles, amplitudes, value)
+                durations = [e.duration_cycles for e in lowered.schedule if e.kind == "drive"]
+                assert durations == [-(-cycles // step) * step for step in steps]
+                dispatcher = lowering._dispatch
+                assert type(dispatcher) is _placed_lines._ByLines
+                values = kernel._bind(handles, amplitudes, value)
+                without = _Placing._key(dispatcher, qpu, values)
+                key = dispatcher._key(qpu, values)
+                assert key[: len(without)] == without
+                assert [line[0][0] for line in key[len(without) :]] == steps
 
 
 def test_concurrent_first_traces_see_every_pulse_operation(monkeypatch):
