@@ -112,7 +112,8 @@ class OrnsteinUhlenbeck:
     correlation_time: Time
 
     def __post_init__(self) -> None:
-        if not _is_number(self.sigma):
+        # A float is a number; anything else is looked at.
+        if self.sigma.__class__ is not float and not _is_number(self.sigma):
             raise InvalidTypeError(f"OrnsteinUhlenbeck sigma is a number, got {self.sigma!r}")
         if not math.isfinite(self.sigma):
             raise InvalidValueError(
@@ -144,7 +145,7 @@ class TelegraphT1:
     dwell_time: Time
 
     def __post_init__(self) -> None:
-        if not _is_number(self.low_fraction):
+        if self.low_fraction.__class__ is not float and not _is_number(self.low_fraction):
             raise InvalidTypeError(
                 f"TelegraphT1 low_fraction is a number, got {self.low_fraction!r}"
             )
