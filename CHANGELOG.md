@@ -1034,9 +1034,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   function over its `max_latency_ns` or refused one within it. A negative
   bound and a step now count as Python counts them, in a loop and in
   `len(...)`.
-- **`QuantumSystem.replace` validates `name` and `attribution`.** Passing an empty `name` now
-  raises `InvalidValueError`, and passing a non-string `name` or `attribution` raises
-  `InvalidTypeError`.
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
@@ -1233,6 +1230,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   saw another outcome than the program written out gives it, or, due
   before that readout, failed with a `KeyError`. A round's values are now
   carried together, and a loop's results are those of its last round.
+- **`QuantumSystem.replace` validates `name` and `attribution`.** Passing an empty `name` now
+  raises `InvalidValueError`, and passing a non-string `name` or `attribution` raises
+  `InvalidTypeError`.
+
 - **Kernel cache invalidation for indirect helpers.** A cached kernel is
   recompiled when a global read by a helper changes, including helpers called
   through bound methods, class methods, `functools.partial`, callable objects,
@@ -2712,6 +2713,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same rules as Python's on either side of a time, and a NumPy array times
   a unit is a `TypeError` that says to multiply its elements, rather than
   an array that lost its unit.
+- **`QuantumSystem.as_dict()` writes a calibration that is not shipped.**
+  It told a shipped calibration by loading one of the same name, and that
+  load raised `NotFoundError` ("no calibration 'lab'") for a calibration
+  read from a file, held inline in a system file or made with
+  `Calibration(data, name=...)`, so no such system could be saved, and a
+  system file with its calibration inline could not be loaded and saved
+  again. A shipped calibration is now written by its name and any other by
+  its data, with no file read.
 - **`calibration.sparse_phase` no longer fails on counts whose phase error
   is zero.** It raised `ValueError: math domain error` for counts such as
   20, 50 and 50 ones of 50 shots (7 of the 132,651 count triples of 50
