@@ -357,6 +357,8 @@ def shape_key(node: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
     shape, known or not; custom samples are normalized to their largest
     magnitude. ``None`` when a parameter other than the amplitude is not
     known while the program compiles.
+    The operands of a sum keep every number, since their amplitudes are no
+    overall factor; those of a product drop theirs.
     """
     if node is None:
         return None
@@ -372,7 +374,8 @@ def shape_key(node: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
         return (shape, tuple(round(v / peak, 12) for v in samples))
     params = node.get("params")
     if params is None:
-        children = tuple(shape_key(child) for child in node.get("of", ()))
+        key = shape_key if shape == "mul" else _exact_key
+        children = tuple(key(child) for child in node.get("of", ()))
         if any(child is None for child in children):
             return None
         return (shape, tuple(node.get("values", ())), children)
@@ -381,6 +384,23 @@ def shape_key(node: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
     if any(v is None or isinstance(v, dict) for _, v in kept):
         return None
     return (shape, node.get("name"), kept)
+
+
+def _exact_key(node: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
+    """A key equal only for equal waveforms: every number is kept. ``None``
+    when one is not known while the program compiles."""
+    if node is None:
+        return None
+    try:
+        shape = node["shape"]
+    except (TypeError, LookupError):
+        raise _not_a_node(node) from None
+    params = node.get("params", {})
+    numbers = (*params.values(), *node.get("values", ()), *node.get("samples", ()))
+    children = tuple(_exact_key(child) for child in node.get("of", ()))
+    if None in children or any(v is None or isinstance(v, dict) for v in numbers):
+        return None
+    return (shape, node.get("name"), tuple(params), numbers, children)
 
 
 def shape_known(node: Mapping[str, Any] | None) -> bool:
@@ -420,8 +440,9 @@ def shape_known(node: Mapping[str, Any] | None) -> bool:
     params = node.get("params")
     if params is None:
         known = True
+        test = shape_known if shape == "mul" else _exact_key
         for child in node.get("of", ()):
-            if not shape_known(child):
+            if not test(child):
                 known = False
         if known:
             tuple(node.get("values", ()))

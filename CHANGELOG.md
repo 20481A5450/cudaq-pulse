@@ -1407,6 +1407,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module without the call's qudits, whose lines have none. They are read
   from the call's placed module and are the rows of the same kernel written
   for those qudits.
+- **A sum's operands keep their amplitudes in `shape_key`.** An operand's
+  amplitude was dropped as an overall factor is, so
+  `wf_add(gaussian(40, 0.1, 10), square(40, 0.05))` and the same sum with a
+  Gaussian of amplitude 0.4 had one key, though their samples are not
+  proportional: the format `/2` export gave them one `shape_id`, and the
+  waveform memory check counted them once. The operands of `wf_add` and
+  `wf_sub` now keep every number, and a `float` parameter that sets an
+  amplitude inside a sum reaches `"shape"` in `parameters`. The factors of
+  `wf_mul` still drop theirs.
+
 - **An `if` / `elif` chain on measurement results tests each result
   once.** Inside an arm of an `if` on a result the result is known, but a
   test of it there (the next arm of a chain, the other side of an `or`,
