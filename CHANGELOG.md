@@ -1672,6 +1672,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   call found before it is named in the message as one that may not be the
   only one. Both are `RuntimeError`s, as before. A schedule that fails for
   another reason raises what it did.
+- **Under `alap`, a loop kept rolled in an arm on two controllers plays as
+  unrolled.** A loop in an arm of an `if` on a readout, playing lines of two
+  controllers that move by different distances each iteration, lowered
+  only the arm's start of no one controller for the iterations it skipped,
+  and the `if` charged that start the largest latency of any controller.
+  One controller's line then played at its asap times: with two controllers
+  and no reference clock, 50 rounds on a second controller's line started at
+  cycle 62 rolled and 1660 unrolled. Each controller's start in the arm now
+  moves with its own lines, as in a loop whose lines all move alike.
 - **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
   before it by its first use.** A classical call made before a loop, with
   its answer used in the loop as an amplitude, a phase or a condition, had

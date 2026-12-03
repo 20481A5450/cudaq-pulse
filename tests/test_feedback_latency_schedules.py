@@ -661,6 +661,54 @@ def test_alap_ends_nested_rolled_loops_where_unrolled_ones_end(outer, inner, sys
     assert rolled.duration == unrolled.duration
 
 
+def _apart():
+    """Two controllers, each with one qudit's lines, and no reference clock."""
+    controllers = [
+        Controller(
+            clock_ghz=2.0,
+            drive_lines=[i],
+            readout_lines=[i],
+            max_amplitude=1.0,
+            feedback_latency_cycles=40,
+        )
+        for i in range(2)
+    ]
+    return pulse.quantum_system(
+        name="apart", qudits=_qudits(), control_system=ControlSystem(controllers=controllers)
+    )
+
+
+def _rounds_in_an_arm(trips):
+    @pulse.kernel
+    def rounds(qs):
+        d0 = get_drive_line(qs[0])
+        d1 = get_drive_line(qs[1])
+        if readout(get_readout_line(qs[0]), square(20, 0.01)):
+            for _ in range(trips):
+                drive(d0, square(40, 0.1))
+                drive(d1, square(8, 0.2))
+
+    return rounds
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("system", ["apart", "two"])
+@pytest.mark.parametrize("trips", [3, 50])
+def test_a_rolled_loop_in_an_arm_on_two_controllers_plays_as_unrolled(trips, system, policy):
+    # The loop moves the lines of the two controllers by different
+    # distances, and the outcome reaches them at different times.
+    qpu = _apart() if system == "apart" else _two()
+    kernel = _rounds_in_an_arm(trips)
+    rolled, unrolled = (
+        pulse.compile(
+            kernel, quantum_system=qpu, schedule=policy, unroll_threshold=threshold, passes=()
+        ).lower(qpu.qudits[0:2])
+        for threshold in (0, 10**7)
+    )
+    assert _events(rolled) == _events(unrolled)
+    assert rolled.duration == unrolled.duration
+
+
 @pulse.kernel(unroll_threshold=0)
 def readout_synced_in_a_loop(qs):
     d0 = get_drive_line(qs[0])

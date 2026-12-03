@@ -1357,8 +1357,32 @@ private:
   struct Track {
     const LoopGroups *groups = nullptr;
     llvm::SmallVector<int64_t, 4> earliest;
-    /// Without groups yet, every start recorded, for them once built.
-    llvm::SmallVector<std::pair<mlir::Operation *, int64_t>, 8> starts;
+    /// Each group's earliest start by the controller of its ops (below 0:
+    /// of no one controller), as (controller, start) pairs.
+    llvm::SmallVector<llvm::SmallVector<std::pair<int64_t, int64_t>, 2>, 4>
+        owned;
+    /// Without groups yet, every start recorded and the controller of its
+    /// op, for them once built.
+    llvm::SmallVector<std::tuple<mlir::Operation *, int64_t, int64_t>, 8>
+        starts;
+
+    /// No group has a start yet.
+    void reset() {
+      earliest.assign(groups->count, kNever);
+      owned.assign(groups->count, {});
+    }
+
+    /// `op`, of a group, starts at `start` on controller `owner`.
+    void note(mlir::Operation *op, int64_t start, int64_t owner) {
+      unsigned group = groups->groupOf(op, /*backward=*/true);
+      earliest[group] = std::min(earliest[group], start);
+      for (auto &[c, at] : owned[group])
+        if (c == owner) {
+          at = std::min(at, start);
+          return;
+        }
+      owned[group].push_back({owner, start});
+    }
   };
 
   /// The carried times before and after an iteration whose values moved by
@@ -2304,17 +2328,14 @@ private:
     return isolated() || submit->hasAttr(classical::kInstanceAttr);
   }
 
-  void record(mlir::Operation *op, int64_t start) {
+  void record(mlir::Operation *op, int64_t start, int64_t owner = kAnyOwner) {
     samples[op].push_back({iteration, start});
     // Only the backward pass tracks the earliest starts.
     for (Track *track : tracks)
       if (!track->groups)
-        track->starts.push_back({op, start});
-      else if (track->groups->ofOp.contains(op)) {
-        int64_t &earliest =
-            track->earliest[track->groups->groupOf(op, /*backward=*/true)];
-        earliest = std::min(earliest, start);
-      }
+        track->starts.push_back({op, start, owner});
+      else if (track->groups->ofOp.contains(op))
+        track->note(op, start, owner);
   }
 
   /// Lower the earliest start `arm` of a branch's arm to `simulated`, a
@@ -4818,7 +4839,7 @@ private:
       int64_t start = end - duration;
       if (step > 1)
         start = pulse::LineGrid::roundDown(start, step);
-      record(op, start);
+      record(op, start, owner);
       noteArmStart(owner, start);
       bound(op->getOperand(0), start - holdOf(op));
       if (mlir::Value tone = toneOperand(op))
@@ -4979,7 +5000,7 @@ private:
       if (resources.enabled && groupsApply())
         groupLanes = laneState();
       if (groups) {
-        track.earliest.assign(groups->count, kNever);
+        track.reset();
         tracks.push_back(&track);
       } else if (unshifted) {
         track.starts.clear();
@@ -5044,13 +5065,10 @@ private:
           if (groups) {
             lastGroups = groupShifts(*groups, unshifted->before,
                                      unshifted->after, kinds, true);
-            track.earliest.assign(groups->count, kNever);
-            for (auto [op, start] : track.starts)
-              if (groups->ofOp.contains(op)) {
-                int64_t &earliest =
-                    track.earliest[groups->groupOf(op, /*backward=*/true)];
-                earliest = std::min(earliest, start);
-              }
+            track.reset();
+            for (auto [op, start, owner] : track.starts)
+              if (groups->ofOp.contains(op))
+                track.note(op, start, owner);
           }
           track.starts.clear();
           unshifted.reset();
@@ -5123,10 +5141,14 @@ private:
                    copies;
           });
           // The iterations not simulated start their ops earlier, by
-          // their group's distance in the first, and so the arm it is in.
-          for (auto [earliest, distance] :
-               llvm::zip(track.earliest, *distances))
-            lowerArmStart(armStart, earliest, distance);
+          // their group's distance in the first, and so the arm it is in,
+          // on each controller.
+          for (auto [byOwner, distance] : llvm::zip(track.owned, *distances))
+            for (auto [owner, earliest] : byOwner) {
+              int64_t start = kNever;
+              lowerArmStart(start, earliest, distance);
+              noteArmStart(owner, start);
+            }
           extrapolations.push_back(
               {loop, 0, opPeriods(*groups, *lastGroups, -1)});
           if (first) {
