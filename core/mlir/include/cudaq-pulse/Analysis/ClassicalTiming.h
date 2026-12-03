@@ -751,22 +751,22 @@ inline bool callEnds(SubmitOp submit, const pulse::Controllers &controllers,
 /// one controller does both. Empty when they are not known. `takers` and
 /// `deciding`: as for callEnds. An answer that is used where it decides
 /// and decides no pulse (a branch on it that only syncs, or shifts a tone
-/// nothing drives afterwards) is taken by the lines that waited for it,
-/// unless it is due at a known cycle over a link with an instance per
-/// controller (`callable`, `link`, `timeout`: whether its wait has one).
+/// nothing drives afterwards) is taken, over a shared `link`, by the lines
+/// that waited for it. Over a link with an instance per controller it
+/// reaches the controller that runs the call only, so a controller that
+/// waited for it adds nothing: the schedule holds that controller's next
+/// pulse until it can know the wait ended.
 inline std::optional<double>
 callUncertaintyNs(SubmitOp submit, const pulse::Controllers &controllers,
                   pulse::AllocationTracer &trace, CallTakers &takers,
-                  bool deciding, CallableOp callable, const LinkModel &link,
-                  bool timeout) {
+                  bool deciding, const LinkModel &link) {
   if (!controllers.enabled())
     return std::nullopt;
   llvm::SmallVector<int64_t, 2> senders, users;
   if (!callEnds(submit, controllers, trace, senders, users, takers, deciding) ||
       senders.empty())
     return std::nullopt;
-  if (users.empty() && deciding &&
-      !(link.perController && callable.getMode() == "bounded" && !timeout)) {
+  if (users.empty() && deciding && !link.perController) {
     senders.clear();
     if (!callEnds(submit, controllers, trace, senders, users, takers,
                   /*deciding=*/false))
@@ -955,7 +955,7 @@ annotateClassicalCalls(mlir::func::FuncOp function) {
                           callUncertaintyNs(
                               submit, controllers, trace, takers,
                               usedWhereItDecides(callable, link, controllers),
-                              callable, link, timeout.has_value())));
+                              link)));
       setInt(attrs, deviceName, callable.getDevice());
       setInt(attrs, inFlightName, link.slots);
       if (callable.getSubmit() == "eager")

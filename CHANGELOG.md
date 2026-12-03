@@ -670,12 +670,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the controller its answer decides a pulse on; it was refused as a call
   of two controllers (with nothing of the other controller after the
   `sync` it compiled before, and does). The budget of an answer taken
-  when it comes that decides a pulse no longer counts the start
-  uncertainty of a controller that only waited for it, so on controllers
-  with clock skew the `due_cycles` of such a call is earlier by that
-  uncertainty; an answer that decides no pulse is budgeted as before,
-  and over a link with an instance per controller its call runs where it
-  ran, on the controller whose lines waited for it.
+  when it comes that decides a pulse counts the start uncertainty
+  between the sending controller and the controllers it decides pulses
+  on, no longer a controller that only waited for it, so on controllers
+  with clock skew the `due_cycles` of such a call can be earlier by the
+  start uncertainties of the sender and of that controller together, or
+  by the difference of two such pairs. An answer that decides no pulse
+  (an arm that only syncs, or shifts a tone nothing drives afterwards) is
+  budgeted over a shared link with the lines that waited for it, as
+  before; over a link with an instance per controller it reaches only the
+  controller that runs its call, so its budget counts no controller that
+  only waited for it. Over such a link a call that sends no measurement
+  and decides no pulse runs on the controller whose lines waited for it,
+  when they are of one, as before; a call that sends a measurement runs
+  on the controller that sends it.
 
 - **A readout resonator without a stated frequency sits at the tone its
   line starts at.** The IQ points of a readout whose `DispersiveReadout`

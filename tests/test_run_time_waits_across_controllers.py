@@ -453,6 +453,64 @@ def test_a_call_that_decides_no_pulse_runs_where_its_lines_waited():
     assert [c["controller"] for c in lowered.export_to_controller(controller=0)["calls"]] == [0]
 
 
+def test_a_call_that_decides_no_pulse_runs_on_no_one_controller_when_its_lines_waited_on_two():
+    # As above, but both controllers drive after the branch: the lines that
+    # waited for the call are on two controllers, so it runs on neither's
+    # instance of the link.
+    @pulse.kernel
+    def waited(a, b):
+        da, db = get_drive_line(a), get_drive_line(b)
+        if go.submit(0.5).result()[0]:
+            sync(da, db)
+        drive(da, square(8, 0.1))
+        drive(db, square(8, 0.1))
+
+    lowered = _lower(waited, _device(True, **_SLOW))
+    assert [c.controller for c in lowered.classical_report()] == [None]
+
+
+@pytest.mark.parametrize(
+    "answer", ["taken when it comes", "taken with a timeout", "due within its bound"]
+)
+def test_an_answer_that_decides_no_pulse_over_a_link_per_controller_counts_no_waiting_controller(
+    answer,
+):
+    # Over a link with an instance per controller, on controllers with 3
+    # cycles of start uncertainty each: the measurement is on the first
+    # controller, the arm only syncs, and the second controller drives after
+    # the branch. The answer reaches the first controller's instance alone,
+    # where the call runs, so its budget counts no start uncertainty of the
+    # second (420 cycles after the request; 620 for a timeout of 300 ns).
+    @pulse.kernel
+    def decided(a, b, b2):
+        ra, da, db, db2 = (
+            get_readout_line(a),
+            get_drive_line(a),
+            get_drive_line(b),
+            get_drive_line(b2),
+        )
+        m = readout(ra, square(40, 0.1))
+        if answer == "taken when it comes":
+            if when_it_comes.submit([m]).result()[0]:
+                sync(db, db2)
+        elif answer == "taken with a timeout":
+            if flagged.submit([m]).result(timeout=300.0)[0]:
+                sync(da, db)
+            drive(da, square(8, 0.1))
+        else:
+            if flagged.submit([m]).result()[0]:
+                sync(da, db)
+            drive(da, square(8, 0.1))
+        drive(db, square(8, 0.1))
+
+    lowered = _lower(decided, _device(True, **_SLOW), qudits=(0, 2, 3))
+    (call,) = lowered.classical_report()
+    assert call.controller == 0
+    assert call.due_cycles - call.submit_cycles == (
+        620 if answer == "taken with a timeout" else 420
+    )
+
+
 def test_an_arm_that_plays_on_the_other_controller_is_refused():
     qpu = _device(True, peer_latency_cycles=0)
     for threshold in (0, 10**6):
