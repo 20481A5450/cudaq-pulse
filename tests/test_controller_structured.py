@@ -110,6 +110,28 @@ def _first_differs(a):
 
 
 @pulse.kernel
+def _phase_set(a):
+    d = get_drive_line(a)
+    for _ in range(10):
+        drive(d, square(16, 0.1))
+        set_phase(d.tone, 0.3)
+    drive(d, square(16, 0.1))
+
+
+@pulse.kernel
+def _phase_set_inside(a):
+    d = get_drive_line(a)
+    shift_frequency(d.tone, 1.0e6)
+    for _ in range(4):
+        drive(d, cosine(12, 0.3))
+        for _ in range(3):
+            drive(d, gaussian(16, 0.1, 4.0))
+            set_phase(d.tone, 0.25)
+            shift_phase(d.tone, 0.125)
+            wait(d, 7)
+
+
+@pulse.kernel
 def _arithmetic(a, b):
     d = get_drive_line(a)
     e = get_drive_line(b)
@@ -140,6 +162,8 @@ _CASES = {
     "chirp": (_chirp, (Q[0],), {}, {}),
     "kept_frames": (_kept_frames, (Q[0],), {}, {}),
     "first_differs": (_first_differs, (Q[0],), {}, {}),
+    "phase_set": (_phase_set, (Q[0],), {}, {}),
+    "phase_set_inside": (_phase_set_inside, (Q[0],), {}, {}),
     "arithmetic": (_arithmetic, (Q[0], Q[1]), {}, {}),
     "samples": (_arithmetic, (Q[0], Q[1]), {}, {"sample_rate_ghz": 4.0}),
     "calls": (_calls, (Q[0],), {"control_system": _MACHINE}, {}),
