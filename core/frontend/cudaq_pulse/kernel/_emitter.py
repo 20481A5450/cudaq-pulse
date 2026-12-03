@@ -3070,9 +3070,11 @@ class PulseIREmitter:
                 # (_host_state.ChangesStateError): the loop around the if
                 # is unrolled instead.
                 raise
-            from ._conditions import rejoin_error
+            # The other arm may only leave a loop: the loop is then kept and
+            # left at run time, else this is the refusal.
+            from ._loop_exit import left_or_refused
 
-            raise rejoin_error(view, branch) from None
+            raise left_or_refused(self, view, branch, start) from None
         finally:
             self._mutated = outer
             if lazy:

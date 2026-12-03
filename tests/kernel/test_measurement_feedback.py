@@ -118,7 +118,9 @@ def test_one_armed_return_is_rejected():
                 return
             wait(d0, 10)
 
-    with pytest.raises(CompilationError, match="must continue after it"):
+    # Nothing follows the loop, so this return is a break: the loop is left
+    # when the program runs, which is refused until a program says how.
+    with pytest.raises(CompilationError, match="this loop is left when the program runs"):
         k(Q[0])
 
 
@@ -591,7 +593,9 @@ def test_break_out_of_an_arm_is_rejected():
                 break
             wait(d0, 10 + i)
 
-    with pytest.raises(CompilationError, match="must continue after it"):
+    # The loop would be left when the program runs, which is refused until
+    # a program says how (and this one reads its variable).
+    with pytest.raises(CompilationError, match="this loop is left when the program runs"):
         k(Q[0])
 
 
