@@ -577,17 +577,14 @@ class _AtOnce:
             if not shared:
                 return {}
         # A branch in a loop of the node runs once a copy of that loop: one
-        # arm of it holds the pulses of one copy, not of every copy.
-        inside = set()
-        loops = [node]
-        while loops:
-            loop = loops.pop()
-            inside.add(id(loop.orig))
-            loops.extend(child for child in loop.body if type(child) is not int)
+        # arm of it holds the pulses of one copy, not of every copy. Every
+        # pulse in an arm of such a branch is in the node's own loop, in the
+        # node or in a loop inside it.
+        own = id(node.orig)
         conditions = [
             {"branch": b, "arm": a}
             for b, a in sorted(shared or (), key=repr)
-            if inside.isdisjoint(self.enclosing.get(b, ()))
+            if own not in self.enclosing.get(b, ())
         ]
         return self._arms(conditions, path)
 
