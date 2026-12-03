@@ -4,6 +4,7 @@
 implementation (transmon_golden.json): 137 checks."""
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -172,3 +173,22 @@ def test_weak_coupling_lowers_the_dressed_ground_state(level_count):
     spectrum = pair.dressed_spectrum(0.5, 0.0)
     assert len(spectrum) == level_count**2
     assert -1e3 < spectrum[0, 0] < 0
+
+
+def test_ej_hz_end_values_and_symmetry():
+    for circuit in CIRCUITS.values():
+        assert circuit.ej_hz(0.0) == pytest.approx(circuit.ej_max_hz)
+        assert circuit.ej_hz(0.5) == pytest.approx(abs(circuit.asymmetry) * circuit.ej_max_hz)
+        assert circuit.ej_hz(0.25) == pytest.approx(
+            circuit.ej_max_hz * math.sqrt((1.0 + circuit.asymmetry**2) / 2.0)
+        )
+        assert circuit.ej_hz(1.0) == pytest.approx(circuit.ej_hz(0.0))
+        assert circuit.ej_hz(-0.25) == pytest.approx(circuit.ej_hz(0.25))
+
+    pos = TransmonCircuit(ec_hz=165e6, ej_max_hz=26e9, asymmetry=0.47)
+    neg = TransmonCircuit(ec_hz=165e6, ej_max_hz=26e9, asymmetry=-0.47)
+    for flux in (0.0, 0.25, 0.5, 1.0):
+        assert neg.ej_hz(flux) == pytest.approx(pos.ej_hz(flux))
+
+    sym = TransmonCircuit(ec_hz=165e6, ej_max_hz=26e9, asymmetry=0.0)
+    assert sym.ej_hz(0.5) == pytest.approx(0.0, abs=1e-3)
