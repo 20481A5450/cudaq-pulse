@@ -876,6 +876,19 @@ class QuantumSystem:
                 f"it takes {', '.join(_DESCRIPTION_FIELDS[:-1])}, frames, readout_crosstalk, "
                 "layout, control_system, clock_ghz, parameter_drift and parameter_drift_seed"
             )
+        if "name" in changes:
+            new_name = changes["name"]
+            if not isinstance(new_name, str):
+                raise InvalidTypeError(
+                    f"QuantumSystem.replace(): name must be a str, got {type(new_name).__name__}"
+                )
+            if not new_name:
+                raise InvalidValueError("QuantumSystem.replace(): name must not be empty")
+        if "attribution" in changes and not isinstance(changes["attribution"], str):
+            raise InvalidTypeError(
+                "QuantumSystem.replace(): attribution must be a str, "
+                f"got {type(changes['attribution']).__name__}"
+            )
         return QuantumSystem(
             described.replace(**changes),
             name=changes.get("name", self.name),
