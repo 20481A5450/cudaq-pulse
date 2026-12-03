@@ -1011,12 +1011,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **The drift models refuse a parameter that is not a finite number.**
-  `OrnsteinUhlenbeck` took an infinite or bool `sigma`, and an infinite one gave
-  a qudit a frequency that is not finite; a string failed with a `TypeError` from
-  the comparison. A `sigma` or a `TelegraphT1` `low_fraction` that is not a real
-  number, or is a bool, now raises `InvalidTypeError`, and an infinite or NaN
-  `sigma` raises `InvalidValueError`.
 - **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
   rounds of a branch in a loop inside a loop.** The bound the check takes
   first treated the arms of a measured `if` in an inner rolled loop as the
@@ -1715,6 +1709,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   integers and NumPy integers build the same systems as before.
 - A quantum system now refuses a qudit label that is not a string or duplicates another
   non-empty label, so looking up a qudit by label is unambiguous. Empty labels remain shared.
+- **The drift models refuse a parameter that is not a finite number.**
+  `OrnsteinUhlenbeck` took an infinite or bool `sigma`, and an infinite one gave
+  a qudit a frequency that is not finite; a string failed with a `TypeError` from
+  the comparison. A `sigma` or a `TelegraphT1` `low_fraction` that is not a real
+  number, or is a bool, now raises `InvalidTypeError`, and an infinite or NaN
+  `sigma` raises `InvalidValueError`.
+
 - **A NaN or infinite anharmonicity is reported.** A `PhysicalQudit` with
   `anharmonicity_hz=float("nan")` built a quantum system and reached the
   simulation. Building a system now reports a NaN, infinite or non-numeric
@@ -2715,6 +2716,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same rules as Python's on either side of a time, and a NumPy array times
   a unit is a `TypeError` that says to multiply its elements, rather than
   an array that lost its unit.
+- **`QuantumSystem.as_dict()` writes a calibration that is not shipped.**
+  It told a shipped calibration by loading one of the same name, and that
+  load raised `NotFoundError` ("no calibration 'lab'") for a calibration
+  read from a file, held inline in a system file or made with
+  `Calibration(data, name=...)`, so no such system could be saved, and a
+  system file with its calibration inline could not be loaded and saved
+  again. A shipped calibration is now written by its name and any other by
+  its data, with no file read.
 - **`calibration.sparse_phase` no longer fails on counts whose phase error
   is zero.** It raised `ValueError: math domain error` for counts such as
   20, 50 and 50 ones of 50 shots (7 of the 132,651 count triples of 50
