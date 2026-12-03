@@ -1467,6 +1467,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   set. Still refused: an `if` on such a value where an answer of a
   classical call and a measurement result both take part. Programs
   without such an expression compile as before.
+- **`SimulationResult.level_populations` and `level_population` take a
+  NumPy integer for the qudit and the level.** A value from `np.arange` or
+  `np.argmax` was refused as a qudit or level the result does not have,
+  while the rest of the library takes a NumPy integer where it takes an int.
+  A bool and a float are still refused, with the same messages (#482).
+
 - **A loop of calls on two controllers stays one loop when each controller
   repeats with a period of its own.** With `Link(per_controller=True)`, each
   controller's calls keep their own order on its instance of the link, but
