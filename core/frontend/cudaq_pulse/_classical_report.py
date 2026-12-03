@@ -89,8 +89,6 @@ _CALL_FIELDS = tuple(ClassicalCall.__dataclass_fields__)
 # in which no call's answer is used takes one readout per qudit read out.
 _LISTED = 10_000
 _EVENTS_PER_CALL = 1000
-# The events that hold a line: a wait does as much as a pulse.
-_HOLDS = ("drive", "readout", "wait")
 
 
 class _Exposure:
@@ -108,10 +106,13 @@ class _Exposure:
         readouts: list[tuple[int, int]] = []
         holds: dict[int, int] = {}
         for kind, line, qudit, start, duration in events:
-            if kind not in _HOLDS or start is None or duration is None:
+            if kind != "drive" and kind != "readout":
+                # A wait holds its line as a pulse does, unless it is placed
+                # at its lowest length, 0: then it holds nothing.
+                if kind != "wait" or not duration:
+                    continue
+            if start is None or duration is None:
                 continue
-            if not duration and kind == "wait":
-                continue  # placed at its lowest length, 0: it holds nothing
             end = start + duration
             ends.setdefault(line, []).append(end)
             starting.setdefault(start, []).append(line)
@@ -179,9 +180,10 @@ class _LoopExposure:
                         under += ops
                     continue
                 kind, line, qudit, start, duration, shifts = item
-                if kind not in _HOLDS or start is None or duration is None:
-                    continue
-                if not duration and kind == "wait":
+                if kind != "drive" and kind != "readout":
+                    if kind != "wait" or not duration:
+                        continue
+                if start is None or duration is None:
                     continue
                 if any(s is None for s in shifts):
                     raise _UnshiftedError
