@@ -747,6 +747,93 @@ def test_kernel_classes_made_inside_a_function_are_freed():
     assert [ref() for pair in kept for ref in pair] == [None] * 400
 
 
+def _caching(own_init):
+    """A kernel class whose __new__ hands back the kernel it made for a
+    function; with *own_init*, a subclass of it with an __init__ of its own
+    that keeps the options of each call."""
+    made = {}
+    inits = []
+
+    class Cached(pulse.Kernel):
+        def __new__(cls, fn, **options):
+            if fn not in made:
+                made[fn] = super().__new__(cls)
+            return made[fn]
+
+    class Initialized(Cached):
+        def __init__(self, fn, **options):
+            inits.append(options)
+            super().__init__(fn, **options)
+
+    return (Initialized if own_init else Cached), inits
+
+
+@pytest.mark.parametrize("own_init", [False, True], ids=["Kernel.__init__", "its own __init__"])
+def test_a_kernel_class_whose_new_hands_back_the_kernel_it_made(own_init):
+    # Constructed again, a kernel that has asked is handed back as it is:
+    # no __init__ runs on it again (before its first question one does).
+    own, inits = _caching(own_init)
+
+    def other(q: pulse.Qudit):
+        line = get_drive_line(q)
+        drive(line, square(pulse.round_duration(line, 13), 0.1))
+
+    qpu = _two_timesteps()
+    kernel = own(_rounded)
+    assert own(_rounded, schedule="asap") is kernel and kernel.schedule == "asap"
+    assert _drives(kernel, qpu, (2, 0)) == _ROUNDED
+    assert type(kernel) is not own and isinstance(kernel, own)
+    assert own(_rounded) is kernel and type(kernel)(_rounded) is kernel
+    assert own(_rounded, schedule="alap") is kernel and kernel.schedule == "asap"
+    assert _drives(kernel, qpu, (0, 2)) == _ROUNDED
+    fresh = type(kernel)(other, schedule="alap")
+    assert type(fresh) is own and fresh is not kernel and fresh.schedule == "alap"
+    assert _drives(fresh, qpu, (0, 2)) == _ROUNDED
+    if own_init:
+        assert inits == [{}, {"schedule": "asap"}, {"schedule": "alap"}]
+
+
+def test_a_kernel_class_whose_metaclass_keeps_one_kernel():
+    kept = {}
+
+    class One(type):
+        def __call__(cls, *args, **kwargs):
+            if cls not in kept:
+                kept[cls] = super().__call__(*args, **kwargs)
+            return kept[cls]
+
+    class Only(pulse.Kernel, metaclass=One):
+        pass
+
+    qpu = _two_timesteps()
+    kernel = Only(_rounded)
+    assert _drives(kernel, qpu, (2, 0)) == _ROUNDED
+    assert type(kernel) is not Only and isinstance(kernel, Only)
+    assert Only(_rounded) is kernel and type(kernel)(_rounded) is kernel
+    assert _drives(kernel, qpu, (0, 2)) == _ROUNDED
+
+
+def test_a_kernel_class_whose_init_takes_more_initializes_each_new_kernel():
+    class Unit(pulse.Kernel):
+        def __init__(self, fn, unit, **options):
+            super().__init__(fn, **options)
+            self.unit = unit
+
+    qpu = _two_timesteps()
+    kernel = Unit(_rounded, "ns", schedule="asap")
+    assert _drives(kernel, qpu, (2, 0)) == _ROUNDED
+    made = type(kernel)
+    assert made is not Unit
+    for another in (made(_rounded, "cycles", schedule="alap"), Unit(_rounded, "cycles")):
+        assert type(another) is Unit and another is not kernel and another.unit == "cycles"
+        assert _drives(another, qpu, (0, 2)) == _ROUNDED
+        assert type(another) is made
+    assert another.schedule is None
+    assert kernel.unit == "ns" and kernel.schedule == "asap"
+    with pytest.raises(TypeError, match="unit"):
+        made(_rounded)
+
+
 class _Refusing(type):
     # typing sets __parameters__ on a subclass of a generic class.
     def __setattr__(cls, name, value):

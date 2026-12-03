@@ -278,6 +278,13 @@ class _Made(Kernel):  # type: ignore[type-arg]
     def __new__(cls, *args: Any, **kwargs: Any) -> Any:
         return cls.__bases__[-1](*args, **kwargs)
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # Construction hands back a kernel that has asked only when the
+        # class's __new__ or metaclass keeps kernels (one per function, one
+        # per class): it is made already, and its _shaped is read-only.
+        # A new kernel is made, and initialized, by the class it was made of.
+        pass
+
 
 # What a class statement or typing keeps on a class, which the class made
 # would otherwise find here before the kernel's class.
