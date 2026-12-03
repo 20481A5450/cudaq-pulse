@@ -1672,6 +1672,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   call found before it is named in the message as one that may not be the
   only one. Both are `RuntimeError`s, as before. A schedule that fails for
   another reason raises what it did.
+- **`Calibration.entry` and `value` name the missing part of a path.** A
+  path the calibration does not have raised a bare `KeyError` naming one
+  key, or a `TypeError` when it went on below a value. Both now raise
+  `pulse.NotFoundError` naming the calibration, the whole path and where it
+  fails, such as `calibration 'transmon_surface17' has no qudits/D44/ec:
+  there is no 'D44' under qudits` or `... qudits/D4/ec/value is a value, not
+  a group`. A path that stops above a value is reported as before.
+
 - **Under `alap` and `alap_rcp`, a loop kept rolled takes an answer from
   before it by its first use.** A classical call made before a loop, with
   its answer used in the loop as an amplitude, a phase or a condition, had
@@ -2086,13 +2094,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - `pulse.Time()` refuses a string or a bool with an `InvalidTypeError`, as
   `n * pulse.ns` does: `pulse.Time("3")` and `pulse.Time(True)` made 3 ns
   and 1 ns.
-- **`Calibration.entry` and `value` name the missing part of a path.** A
-  path the calibration does not have raised a bare `KeyError` naming one
-  key, or a `TypeError` when it went on below a value. Both now raise
-  `pulse.NotFoundError` naming the calibration, the whole path and where it
-  fails, such as `calibration 'transmon_surface17' has no qudits/D44/ec:
-  there is no 'D44' under qudits` or `... qudits/D4/ec/value is a value, not
-  a group`. A path that stops above a value is reported as before.
 - **`Calibration` says what is wrong with its data.** `Calibration(3,
   name="x")` failed with an `AttributeError`, and data with no measurement
   runs said the run `None` was missing from an empty list. Data that is not
@@ -2716,6 +2717,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same rules as Python's on either side of a time, and a NumPy array times
   a unit is a `TypeError` that says to multiply its elements, rather than
   an array that lost its unit.
+- **`QuantumSystem.as_dict()` writes a calibration that is not shipped.**
+  It told a shipped calibration by loading one of the same name, and that
+  load raised `NotFoundError` ("no calibration 'lab'") for a calibration
+  read from a file, held inline in a system file or made with
+  `Calibration(data, name=...)`, so no such system could be saved, and a
+  system file with its calibration inline could not be loaded and saved
+  again. A shipped calibration is now written by its name and any other by
+  its data, with no file read.
 - **`calibration.sparse_phase` no longer fails on counts whose phase error
   is zero.** It raised `ValueError: math domain error` for counts such as
   20, 50 and 50 ones of 50 shots (7 of the 132,651 count triples of 50
