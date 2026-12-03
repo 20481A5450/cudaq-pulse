@@ -136,8 +136,11 @@ class Calibration:
     def entry(self, *path: str) -> Mapping[str, Any]:
         """The leaf at *path* with its provenance, e.g. ``entry("qudits", "D4", "ec")``."""
         node: Any = self._data
-        for key in path:
-            node = node[key]
+        try:
+            for key in path:
+                node = node[key]
+        except (KeyError, TypeError):
+            raise NotFoundError(self._missing(path)) from None
         if not (isinstance(node, Mapping) and "value" in node):
             raise NotFoundError(f"{'/'.join(path)} is not a calibrated value")
         return copy.deepcopy(dict(node))
@@ -145,6 +148,22 @@ class Calibration:
     def value(self, *path: str) -> Any:
         """The value of the leaf at *path*."""
         return self.entry(*path)["value"]
+
+    # Why *path*, which entry could not walk, is not in the calibration.
+    def _missing(self, path: tuple[str, ...]) -> str:
+        node: Any = self._data
+        for depth, key in enumerate(path):
+            above = "/".join(path[:depth])
+            if not isinstance(node, Mapping):
+                why = f"{above} is a value, not a group"
+                break
+            if key not in node:
+                why = f"there is no {key!r} " + (f"under {above}" if above else "at its top level")
+                break
+            node = node[key]
+        else:  # pragma: no cover - entry only asks when the walk failed
+            why = "it could not be read"
+        return f"calibration {self.name!r} has no {'/'.join(path)}: {why}"
 
     def __repr__(self) -> str:
         return f"<Calibration {self.name} ({self.measurement_run})>"

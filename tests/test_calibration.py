@@ -75,6 +75,33 @@ def test_measurement_runs_and_provenance(cal):
         Calibration.load("missing")
 
 
+@pytest.mark.parametrize(
+    ("read", "path", "message"),
+    [
+        ("entry", ("qudits", "D44", "ec"), "qudits/D44/ec: there is no 'D44' under qudits"),
+        ("value", ("qudits", "D4", "e_c"), "qudits/D4/e_c: there is no 'e_c' under qudits/D4"),
+        ("value", ("qubits", "D4", "ec"), "qubits/D4/ec: there is no 'qubits' at its top level"),
+        (
+            "entry",
+            ("qudits", "D4", "ec", "value", "x"),
+            "qudits/D4/ec/value/x: qudits/D4/ec/value is a value, not a group",
+        ),
+    ],
+)
+def test_a_path_the_calibration_does_not_have_names_its_missing_part(cal, read, path, message):
+    with pytest.raises(pulse.NotFoundError) as info:
+        getattr(cal, read)(*path)
+    assert str(info.value) == f"calibration 'transmon_surface17' has no {message}"
+    assert isinstance(info.value, KeyError)
+
+
+def test_a_path_that_stops_above_a_value_is_reported_as_before(cal):
+    with pytest.raises(pulse.NotFoundError) as info:
+        cal.entry("qudits", "D4")
+    assert str(info.value) == "qudits/D4 is not a calibrated value"
+    assert cal.value("qudits", "D4", "ec") == cal.entry("qudits", "D4", "ec")["value"]
+
+
 def test_calibration_data_that_is_not_a_mapping_or_has_no_runs_is_refused():
     with pytest.raises(pulse.InvalidTypeError) as info:
         Calibration(3, name="x")  # type: ignore[arg-type]

@@ -2086,6 +2086,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - `pulse.Time()` refuses a string or a bool with an `InvalidTypeError`, as
   `n * pulse.ns` does: `pulse.Time("3")` and `pulse.Time(True)` made 3 ns
   and 1 ns.
+- **`Calibration.entry` and `value` name the missing part of a path.** A
+  path the calibration does not have raised a bare `KeyError` naming one
+  key, or a `TypeError` when it went on below a value. Both now raise
+  `pulse.NotFoundError` naming the calibration, the whole path and where it
+  fails, such as `calibration 'transmon_surface17' has no qudits/D44/ec:
+  there is no 'D44' under qudits` or `... qudits/D4/ec/value is a value, not
+  a group`. A path that stops above a value is reported as before.
 - **`Calibration` says what is wrong with its data.** `Calibration(3,
   name="x")` failed with an `AttributeError`, and data with no measurement
   runs said the run `None` was missing from an empty list. Data that is not
