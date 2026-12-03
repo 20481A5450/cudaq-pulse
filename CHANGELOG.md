@@ -86,6 +86,55 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `pulse-verify`, the lowering to the simulator and `pulse.load` each refuse
   a function that holds one, by name. No kernel emits it, and a program
   without it compiles as before.
+- **`break` on a value known only when the program runs.** In a kernel,
+  `if flag: break` directly in `for _ in range(budget)`, where `flag` is a
+  measurement result or a boolean answer of a classical call, with or
+  without `not`, traces to one loop of at most `budget` rounds with
+  `pulse.leave_if` at the `if`: the flag, and each value the loop carries as
+  it is there, which is what the names hold after the loop when it is left.
+  The `break` may be anywhere directly in the round. The interpreter writes
+  a `break` that nothing follows as a `return`, so a `return` that is the
+  same instructions leaves the loop too. Refused, each by name: a loop
+  short enough to be written out round by round (under the unroll
+  threshold; `unroll_threshold=0` keeps every loop one loop), an arm that
+  does more than leave the loop, a `return` that skips code after the loop,
+  `for ... else`, a condition of several values (`and`, `or`, an `if`
+  inside an `if`), a second `break` in the loop, a loop that cannot stay
+  one loop (it reads its variable, changes a Python value from round to
+  round, or runs over a list), the loop variable read after the loop, and a
+  name first assigned after the `break` read after the loop. Compiling one
+  is refused where its trace meets the `if`, unless the compilation says
+  what to do with it (`loop_exit=`, below). A kernel is traced once: where the
+  trace of a loop's round as one loop comes to such an `if`, that trace of
+  the round is undone and the round is traced again as a loop that is left
+  there; nothing outside the round is traced again. A kernel without such
+  an `if` decodes and traces as before, a `break` on a Python value
+  included: what handles one is loaded only when a trace comes to one.
+- **`loop_exit="run_out"`.** A loop that is left when the program runs
+  needs a control system that can leave a counted loop early, and none can
+  yet, so such a kernel is refused ("this loop is left when the program
+  runs (line N), and the control system cannot leave a counted loop early")
+  unless the compilation says what to do instead: `pulse.compile(kernel,
+  loop_exit=...)`, or `@pulse.kernel(loop_exit=...)` for every compilation
+  of the kernel that does not give its own. With `"run_out"` the loop runs
+  its whole budget: once it is left, the rounds that remain do nothing and
+  take the time they would have taken, so the program always lasts as long
+  and what follows the loop starts at one time. The names hold after the
+  loop what they held at the `break`, and a readout of a round that did not
+  run has no outcome (-1 in the simulation's records, as for a readout in
+  an arm of an `if` the program did not take). In MLIR this is
+  `pulse-run-out-loops`: the `pulse.leave_if` becomes a bit the loop
+  carries, false as the loop begins and set where the flag is set, with
+  everything the loop does under it. The simulation follows a bit that a
+  loop carries. `"host"` is named and not available yet. A compilation
+  with `loop_exit=` keeps every loop of the kernel one loop, as
+  `unroll_threshold=0` does, so a short loop is left too, at any budget;
+  another `unroll_threshold=` with it is refused. A short loop elsewhere in
+  the kernel is then listed as a loop where it was written out round by
+  round: the program lasts as long and simulates the same. The choice is
+  the first of the compilation's passes, so `replace_idle` and unit
+  warnings keep it. `pulse.compile` runs two more bytecodes for the
+  keyword.
 - **`python -m cudaq_pulse --version`.** Prints `cudaq-pulse <version>`
   using `cudaq_pulse.__version__` and exits with status 0 without requiring
   `--quantum-system`, and lists `--version` in `--help`.
@@ -966,6 +1015,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   string, list, or bool for `t_end` or `dt_ns` now raises
   `InvalidTypeError` naming the option instead of failing later in comparison
   or accepting `bool` as a number.
+- **The controller cost model takes a slice's length as Python does.** A
+  loop over `d[:-1]` in a classical function counted 0 passes, and one over
+  `d[-2:]` or `d[::2]` of 8 bits counted 8, so `Processor.usage`,
+  `controller_usage` and the compile-time processor checks passed a
+  function over its `max_latency_ns` or refused one within it. A negative
+  bound and a step now count as Python counts them, in a loop and in
+  `len(...)`.
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
