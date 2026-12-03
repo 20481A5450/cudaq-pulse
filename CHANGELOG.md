@@ -1019,6 +1019,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   65 rounds inside a loop of 65 played 4 drives at once under `alap` and
   compiled for `max_concurrent_drives=3`; it is now placed as `alap_rcp`
   places it, as a program past the limit is.
+- **Compiled kernels made while a kernel is first asked for a line keep
+  one program per line, as the others do.** A kernel whose trace asks for
+  the timestep or the sample rate of a runtime qudit's line
+  (`pulse.round_duration` on it, a `float` wait length, `custom()`), on
+  controllers that differ in them, keeps one program per distinct lines
+  from its first question on. A compiled kernel that another thread was
+  making at that moment (`pulse.compile`, or unpickling one) kept a single
+  program for every qudit instead. On free-threaded CPython, threads that
+  compiled such a kernel at once and lowered it on a qudit whose lines move
+  in timesteps of 2 cycles and on one whose lines move in timesteps of 4
+  could get a drive of 16 cycles where 14 is right, with no error, or a
+  `ControllerLimitError` for a program that fits. With the GIL it takes a
+  thread switch between two statements and was not seen. Such a compiled
+  kernel is now found when it first looks a call up, before it compiles
+  anything. A kernel with a `loop_exit=` also no longer looks through every
+  compiled kernel of the process at each such question.
 - **`exposed_cycles` counts the waits on a line.** `classical_report()`
   looked only at drives and readouts to find when the first use of an
   answer could start. A variable wait whose length is the answer, with a

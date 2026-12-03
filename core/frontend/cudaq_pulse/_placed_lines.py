@@ -32,8 +32,9 @@ from . import _clocks
 from ._clocks import ClockPlan
 from ._device import Qudit
 from ._errors import CompilationError
+from ._programs import _structure
 from .compiler import _DEFAULT_MACHINE
-from .kernel._kernel import Kernel, _dispatchers
+from .kernel._kernel import Kernel, _dispatchers, _static_key
 from .kernel._placing import _Placing, _tracing
 
 if TYPE_CHECKING:
@@ -182,8 +183,18 @@ def _by_lines(kernel: Kernel[Any]) -> None:
     with _switching:
         if kernel._dispatcher_type is _ByLines:
             return
-        keyed: weakref.WeakSet[Any] = weakref.WeakSet()
-        kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+        keyed: weakref.WeakSet[Any] | None
+        # The kernel's class first, then its dispatchers: one listed after
+        # the kernel has looked through them is found when it makes its
+        # first key (``_lengths_read``).
+        if kernel.__class__ is not Kernel:
+            keyed = _asking_class(kernel)
+            if keyed is None:
+                return
+        else:
+            keyed = weakref.WeakSet()
+            kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+            kernel.__class__ = _AskingKernel
         while True:
             try:
                 dispatchers = list(_dispatchers)
@@ -198,9 +209,70 @@ def _by_lines(kernel: Kernel[Any]) -> None:
             ):
                 dispatcher.__class__ = _ByLines
                 keyed.add(dispatcher)
-        if kernel.__class__ is Kernel:
-            kernel.__class__ = _AskingKernel
         kernel._dispatcher_type = _ByLines
+
+
+def _late(kernel: Kernel[Any]) -> None:
+    """Give the class ``_ByLines`` to the ``_Placing`` dispatchers *kernel*
+    has: those made by threads that read its dispatcher type before its
+    first question and listed after the kernel had looked through the
+    dispatchers there were."""
+    while True:
+        try:
+            dispatchers = list(_dispatchers)
+            break
+        except RuntimeError:
+            # Another thread made a dispatcher meanwhile.
+            continue
+    for dispatcher in dispatchers:
+        held = dispatcher.kernel
+        if dispatcher.__class__ is _Placing and (
+            held is kernel or getattr(held, "_kernel", None) is kernel
+        ):
+            dispatcher.__class__ = _ByLines
+            kernel._keyed_by_lines.add(dispatcher)  # type: ignore[union-attr]
+
+
+def _lengths_read(kernel: Kernel[Any]) -> tuple[int, ...]:
+    """``kernel._shaped`` of a kernel whose dispatchers keep a
+    specialization per distinct lines of its runtime qudits (a property of
+    its class from its first question on).
+
+    Only the key of a dispatcher that does not keep one reads it
+    (``_Placing._key``; ``_ByLines._key`` reads the kernel's own entry).
+    Such a dispatcher was made while the kernel was first asked, from the
+    dispatcher type the kernel had before, and listed after the kernel had
+    looked through its dispatchers: nothing else tells the kernel of it.
+    It makes a key before it does anything else, and this read gives it
+    the class ``_ByLines``, so the key it stores a traced program under
+    holds the lines, as every other dispatcher's does. A program with one
+    thread never gets here.
+    """
+    _late(kernel)
+    lengths: tuple[int, ...] = kernel.__dict__["_shaped"]
+    return lengths
+
+
+# By class of a kernel that is not a plain one (one with a ``loop_exit=``),
+# the class of such a kernel once it has asked.
+_ASKING: dict[type, type] = {}
+
+
+def _asking_class(kernel: Kernel[Any]) -> weakref.WeakSet[Any] | None:
+    """Give *kernel*, not a plain one, the class of its kind whose
+    ``_shaped`` is ``_lengths_read``, and return the new set of its
+    dispatchers that keep a specialization per lines; ``None`` if it has
+    that class: it has asked before. The caller holds ``_switching``."""
+    cls = kernel.__class__
+    if cls.__dict__.get("_shaped") is not None:
+        return None
+    asking = _ASKING.get(cls)
+    if asking is None:
+        asking = _ASKING[cls] = type(cls.__name__, (cls,), {"_shaped": property(_lengths_read)})
+    keyed: weakref.WeakSet[Any] = weakref.WeakSet()
+    kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+    kernel.__class__ = asking
+    return keyed
 
 
 class _AskingKernel(Kernel):  # type: ignore[type-arg]
@@ -215,6 +287,10 @@ class _AskingKernel(Kernel):  # type: ignore[type-arg]
     it traces: every program is traced once, whichever threads ask for it
     first.
     """
+
+    @property
+    def _shaped(self) -> tuple[int, ...]:  # type: ignore[override]
+        return _lengths_read(self)
 
     def _specialize(self, values: tuple[Any, ...], target: Any, options: Any) -> _Entry:
         for dispatcher in tuple(self._keyed_by_lines):  # type: ignore[attr-defined]
@@ -246,7 +322,17 @@ class _ByLines(_Placing):
         kernel._keyed_by_lines.add(self)
 
     def _key(self, target: QuantumSystem, values: tuple[Any, ...]) -> Any:
-        key = _Placing._key(self, target, values)
+        # ``_Placing._key``, written out: this one reads the kernel's own
+        # entry for its lengths (``_lengths_read``).
+        kernel = self.kernel
+        static = kernel._split[0]
+        fingerprint = (
+            (target._structure or _structure(target), target.control_system)
+            if kernel._slotted
+            else target._identity
+        )
+        lengths = [len(values[i]) for i in kernel.__dict__["_shaped"]]
+        key = (fingerprint, static, *[_static_key(values[i]) for i in static], *lengths)
         try:
             held, table = self._tables[id(target)]
         except (AttributeError, KeyError):
