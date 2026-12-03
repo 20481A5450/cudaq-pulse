@@ -1134,9 +1134,10 @@ class Controller:
         return frozen_reduce(self)
 
     def as_dict(self) -> dict[str, Any]:
-        """The controller as JSON-serializable data, which ``Controller(**data)``
-        reads back after ``_controller_fields``. A peer latency that is not
-        stated is left out."""
+        """The controller as JSON-serializable data, which a system file
+        holds and reads back. A peer latency that is not stated is left
+        out, so ``Controller(**data)`` of a controller that states none, or
+        one number, is that controller again."""
         data = self._as_limits()
         if self.peer_latency_cycles is None:
             del data["peer_latency_cycles"]

@@ -302,6 +302,7 @@ def test_a_stated_latency_is_listed_and_an_unstated_one_is_not():
     assert "#pulse.controller<peer_latency_cycles = 0>, #pulse.controller<>" in text
 
 
+@pytest.mark.level0
 def test_an_export_lists_a_latency_that_is_not_stated_as_the_0_an_outcome_counts():
     # The limits of an export list 0 for a controller that states none, as
     # for a stated 0: an outcome that crosses to the other controller
@@ -339,6 +340,7 @@ def test_an_export_lists_a_latency_that_is_not_stated_as_the_0_an_outcome_counts
 
 
 @pytest.mark.parametrize("kind", RUN_TIME)
+@pytest.mark.level0
 def test_a_controller_read_back_from_its_data_states_no_more_than_it_did(kind):
     # The data of a controller that states no latency holds none, so the
     # controllers built again from it refuse the program the first ones do.
@@ -399,6 +401,39 @@ def test_a_sync_in_an_arm_holds_the_other_controller_s_line_whatever_the_answer(
     assert [e["start_cycles"] for e in second["events"] if e["kind"] == "sync"] == [
         e["start_cycles"] for e in held
     ]
+
+
+@pytest.mark.parametrize("per_controller", [True, False])
+def test_a_sync_in_an_arm_has_no_condition_where_the_answer_does_not_reach(per_controller):
+    # An answer taken when it comes, a sync with the other controller's line
+    # in the arm, nothing of that controller after it. Over a link with an
+    # instance per controller the answer reaches the controller that runs
+    # the call only: the other controller's export lists the sync with no
+    # condition (its line leaves the branch at one cycle whichever arm is
+    # taken). Over a shared link both controllers get the answer, and both
+    # exports list the sync under the arm's condition.
+    @pulse.kernel
+    def armed(a, b):
+        ra, da, db = get_readout_line(a), get_drive_line(a), get_drive_line(b)
+        drive(db, square(24, 0.1))
+        m = readout(ra, square(40, 0.1))
+        if when_it_comes.submit([m]).result()[0]:
+            sync(da, db)
+
+    lowered = _lower(armed, _device(per_controller))
+    first, second = (
+        [e for e in lowered.export_to_controller(controller=i)["events"] if e["kind"] == "sync"]
+        for i in (0, 1)
+    )
+    assert len(first) == len(second) == 1
+    assert first[0]["start_cycles"] == second[0]["start_cycles"]
+    (condition,) = first[0]["conditions"]
+    assert condition["test"] == "answer"
+    if per_controller:
+        assert second[0]["conditions"] == []
+    else:
+        (other,) = second[0]["conditions"]
+        assert other["test"] == "answer"
 
 
 def test_an_arm_that_plays_on_the_other_controller_is_refused():
@@ -880,3 +915,36 @@ def test_a_deadline_counts_what_the_answer_s_budget_counts():
     lowered = _lower(timed, _device(False, **_SLOW))
     (call,) = lowered.classical_report()
     assert call.due_cycles - call.submit_cycles == 420
+
+
+@pytest.mark.parametrize("arm", ["syncs", "shifts a tone nothing drives", "drives on the other"])
+def test_an_answer_that_decides_no_pulse_is_due_as_for_the_lines_that_waited(arm):
+    # Taken when it comes over a shared link, on controllers with 3 cycles
+    # of start uncertainty each. An arm that only syncs, or shifts a tone
+    # nothing drives afterwards, decides no pulse: the lines that waited
+    # go on on the controller that sent the measurement, and the answer is
+    # due without a start uncertainty, as for an arm that drives there
+    # (420 cycles after the request). An arm that drives on the other
+    # controller counts both controllers' (6 cycles).
+    @pulse.kernel
+    def decided(a, a2, b):
+        ra, da, da2, db = (
+            get_readout_line(a),
+            get_drive_line(a),
+            get_drive_line(a2),
+            get_drive_line(b),
+        )
+        m = readout(ra, square(40, 0.1))
+        if when_it_comes.submit([m]).result()[0]:
+            if arm == "syncs":
+                sync(da, get_readout_line(b))
+            elif arm == "shifts a tone nothing drives":
+                shift_phase(da2.tone, 0.5)
+                sync(da, da2)
+            else:
+                drive(db, square(8, 0.1))
+        drive(da, square(8, 0.1))
+
+    lowered = _lower(decided, _device(False, **_SLOW), qudits=(0, 1, 2))
+    (call,) = lowered.classical_report()
+    assert call.due_cycles - call.submit_cycles == (426 if arm == "drives on the other" else 420)

@@ -665,11 +665,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   known when compiling, so nothing has to be learned: over a link with an
   instance per controller it now counts as an answer due at a known
   cycle, and a `sync` of its line with another controller's compiles. An
-  answer taken when it comes over such a link, followed by such a `sync`,
-  compiles too, with the call on the controller its answer decides a
-  pulse on; it was refused as a call of two controllers. The budget of an
-  answer taken when it comes no longer counts the start uncertainty of a
-  controller that only waited for it.
+  answer taken when it comes over such a link, followed by such a `sync`
+  after which the other controller plays, compiles too, with the call on
+  the controller its answer decides a pulse on; it was refused as a call
+  of two controllers (with nothing of the other controller after the
+  `sync` it compiled before, and does). The budget of an answer taken
+  when it comes that decides a pulse no longer counts the start
+  uncertainty of a controller that only waited for it, so on controllers
+  with clock skew the `due_cycles` of such a call is earlier by that
+  uncertainty; an answer that decides no pulse is budgeted as before.
 
 - **A readout resonator without a stated frequency sits at the tone its
   line starts at.** The IQ points of a readout whose `DispersiveReadout`
@@ -1655,7 +1659,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   arms' ends, so the other controller's line goes on at one cycle
   whichever arm is taken, and that controller's export lists the sync
   with no condition (a wait whose end only a run tells cannot be in an
-  arm). The answer's budget counts no second controller's start
+  arm). That holds for the one such program that compiled before too, an
+  answer taken when it comes with nothing of the other controller after
+  the `sync`: its export listed the sync under a condition on an answer
+  that controller's instance of the link never receives, and now lists
+  it with none. The answer's budget counts no second controller's start
   uncertainty. Programs on one controller, calls over a shared link, and
   loops whose answers set an amplitude only, compile as before.
 - **A long rolled loop with a run-time wait is counted against

@@ -139,10 +139,13 @@ limit is in its own clock cycles.
      - Whether compiling spaces the updates on its update buses instead of
        refusing them.
    * - ``peer_latency_cycles``
-     - 0
+     - ``None``
      - The time an outcome this controller reads takes to reach another
        controller, in this controller's own cycles: one number for every
        receiver, or a mapping from the receiving controller's index.
+       ``None`` states none: an outcome counts 0, and a program in which
+       another controller plays after a run-time wait on this one does
+       not compile.
    * - ``clock_skew_cycles``
      - 0
      - How far its clock may be from the system's.
