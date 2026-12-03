@@ -1829,6 +1829,7 @@ class _RecordFinder(PackedIRBuilder):
     # Trace *fn* again on *args* until the record at ``word``; False if
     # the trace could not be watched for host code, and did not run.
     def locate(self, fn: Any, args: Any) -> bool:
+        from threading import get_ident
         from types import GeneratorType
 
         from . import _emitter
@@ -1850,16 +1851,22 @@ class _RecordFinder(PackedIRBuilder):
             c for c in on_choice.co_consts if type(c) is type(on_choice)
         }
         coroutines = 0x20 | 0x80 | 0x100 | 0x200  # generator, coroutine, async
+        # The events reach every thread; only this one runs the trace.
+        owner = get_ident()
 
         # The callbacks never return DISABLE: that would outlast this trace
         # for whoever takes the tool id next.
         def on_start(code: Any, offset: int) -> None:
+            if get_ident() != owner:
+                return
             # A generator is stopped at the call that resumes it: raising in
             # its frame would close it.
             if not code.co_flags & coroutines and not _trusted(code, seen):
                 self._stop_at_host()
 
         def on_call(code: Any, offset: int, fn: Any, arg0: Any) -> None:
+            if get_ident() != owner:
+                return
             if type(arg0) is GeneratorType and not _trusted(arg0.gi_code, seen):
                 self._stop_at_host()
             if id(fn) in _ACTING_BUILTINS and code in host_sites:

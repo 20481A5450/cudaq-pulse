@@ -1582,6 +1582,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   ... 3 drives play at once ... compile with schedule="rcp" or "alap_rcp"`:
   `alap` places a program past a limit again as `alap_rcp` does, which
   failed. They compile now too, placed as under `rcp`.
+- **Finding the line of a rejected value stops nothing in other threads.**
+  To name the kernel line of a value the compiler rejects (a zero `sigma`,
+  a NaN amplitude), the compile traces the kernel again with Python's
+  `sys.monitoring` events on, which reach every thread. Another thread that
+  started a function of its own meanwhile had the tracer's internal `_Stop`
+  raised in it, which `except Exception` does not catch, so a worker or the
+  main program died while the compiling thread got its `CompilationError`.
+  The events now act in the compiling thread alone.
 - **Errors about a kernel's own Python name a pulse value by what it
   is.** A message that quoted a measurement result, a line, a tone or a
   waveform printed its name in the IR: `int(not s0)` on a result gave
