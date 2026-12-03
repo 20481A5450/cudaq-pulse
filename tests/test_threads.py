@@ -113,6 +113,40 @@ def test_lowering_runs_while_python_keeps_running():
     assert seen.is_set(), f"no Python ran during {len(rounds)} native lowerings"
 
 
+def test_finding_a_rejected_value_s_line_raises_nothing_in_another_thread():
+    @pulse.kernel
+    def zero_sigma(q0):
+        drive(get_drive_line(q0), gaussian(40, 0.1, 0.0))
+
+    def host(n):
+        return n + 1
+
+    done = threading.Event()
+    caught = []
+
+    def other():
+        while not done.is_set():
+            try:
+                host(1)
+            except BaseException as error:
+                caught.append(error)
+                return
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)
+    thread = threading.Thread(target=other)
+    thread.start()
+    try:
+        for _ in range(20):
+            with pytest.raises(pulse.CompilationError):
+                pulse.compile(zero_sigma).lower(Q[0])
+    finally:
+        done.set()
+        thread.join()
+        sys.setswitchinterval(interval)
+    assert caught == []
+
+
 def _together(n, work):
     """Run *work(i)* on *n* threads released at once; return the results."""
     barrier = threading.Barrier(n)

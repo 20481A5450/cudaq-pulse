@@ -1276,6 +1276,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the segment the answer opens, so its time from its segment's start was
   negative. It is listed at its segment's start. Only that cycle changes:
   the pulses, the segments and the keys of the export are as before.
+- **Finding the line of a rejected value stops nothing in other threads.**
+  To name the kernel line of a value the compiler rejects (a zero `sigma`,
+  a NaN amplitude), the compile traces the kernel again with Python's
+  `sys.monitoring` events on, which reach every thread. Another thread that
+  started a function of its own meanwhile had the tracer's internal `_Stop`
+  raised in it, which `except Exception` does not catch, so a worker or the
+  main program died while the compiling thread got its `CompilationError`.
+  The events now act in the compiling thread alone.
+
 - **A call bound again on other qudits without its values.**
   `call.bind([], carriers, target)` on a call of a kernel of any qudits with
   float parameters raised a bare `IndexError`. It is the `InvalidTypeError`
