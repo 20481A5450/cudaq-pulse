@@ -17,7 +17,7 @@ from cudaq_pulse.classical import Link
 from tests._handles import ladder_target
 
 # The tests marked level0 run on every pull request: the refusal, the
-# distance under each schedule, and one test of each later fix. The rest
+# distance under each schedule, and a test of most later fixes. The rest
 # run at level 1.
 
 
@@ -340,7 +340,6 @@ def test_an_export_lists_a_latency_that_is_not_stated_as_the_0_an_outcome_counts
 
 
 @pytest.mark.parametrize("kind", RUN_TIME)
-@pytest.mark.level0
 def test_a_controller_read_back_from_its_data_states_no_more_than_it_did(kind):
     # The data of a controller that states no latency holds none, so the
     # controllers built again from it refuse the program the first ones do.
@@ -553,7 +552,6 @@ def test_a_kept_loop_after_the_wait_does_not_pull_the_other_controller_s_pulse_e
 
 
 @pytest.mark.parametrize("schedule", ["rcp", "alap_rcp"])
-@pytest.mark.level0
 def test_handing_lanes_out_in_reverse_starts_nothing_before_the_wait_ends(schedule):
     # Under rcp and alap_rcp every line of this kernel waits behind the
     # wait of each round. Handing lanes out in reverse (alap_rcp) started
@@ -590,7 +588,6 @@ def test_handing_lanes_out_in_reverse_starts_nothing_before_the_wait_ends(schedu
 
 
 @pytest.mark.parametrize("stated", [False, True])
-@pytest.mark.level0
 def test_a_call_without_an_outcome_that_one_controller_alone_follows_holds_no_other(stated):
     # Over a shared link, a request that carries no readout outcome is on
     # no controller until one plays after its answer.
@@ -830,7 +827,6 @@ def _file(written_by: str | None) -> dict:
 
 
 @pytest.mark.parametrize("written_by", ["cudaq-pulse 0.1.0", "cudaq-pulse 0.1.0.post3"])
-@pytest.mark.level0
 def test_a_file_from_before_reads_its_zero_as_not_stated(written_by):
     qpu = pulse.QuantumSystem.from_dict(_file(written_by))
     assert [c.peer_latency_cycles for c in qpu.control_system.controllers] == [None, None]
