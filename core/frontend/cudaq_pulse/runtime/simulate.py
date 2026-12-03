@@ -532,7 +532,10 @@ def _simulate_lowered(
         )
     if t_end is not None:
         t_end = as_nanoseconds(t_end)
-        if isinstance(t_end, bool) or not isinstance(t_end, numbers.Real):
+        # A float is the common case and needs no look at its class's bases.
+        if t_end.__class__ is not float and (
+            t_end.__class__ is bool or not issubclass(t_end.__class__, numbers.Real)
+        ):
             raise InvalidTypeError(f"t_end must be a time or a number of ns, got {t_end!r}")
         # A NaN passes every comparison below and ends the simulation at
         # time NaN; an infinite end cannot be reached.
@@ -615,7 +618,9 @@ def _step(
     step: float
     if given is None:
         step = _default_step(lowered, target, levels)
-    elif isinstance(given, bool) or not isinstance(given, numbers.Real):
+    elif given.__class__ is not float and (
+        given.__class__ is bool or not issubclass(given.__class__, numbers.Real)
+    ):
         raise InvalidTypeError(f"dt_ns must be a time or a number of ns, got {given!r}")
     elif not given > 0:
         # `not given > 0` also refuses a NaN, which `given <= 0` lets through.
