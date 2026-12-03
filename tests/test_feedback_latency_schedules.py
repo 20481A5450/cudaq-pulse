@@ -747,9 +747,9 @@ def test_a_rolled_loop_holding_a_loop_in_an_arm_on_two_controllers_fits_its_late
     assert first[1] >= read + 1100
 
 
-def _rounds_synced_with_another_controller(trips):
+def _rounds_with_a_sync(kind, trips):
     @pulse.kernel
-    def rounds(qs):
+    def synced_with_another_controller(qs):
         d0 = get_drive_line(qs[0])
         d1 = get_drive_line(qs[1])
         d2 = get_drive_line(qs[2])
@@ -759,20 +759,65 @@ def _rounds_synced_with_another_controller(trips):
                 drive(d1, square(8, 0.2))
                 sync(d0, d2)
 
-    return rounds
+    @pulse.kernel
+    def the_second_line_synced(qs):
+        d0 = get_drive_line(qs[0])
+        d1 = get_drive_line(qs[1])
+        d2 = get_drive_line(qs[2])
+        if readout(get_readout_line(qs[0]), square(20, 0.01)):
+            for _ in range(trips):
+                drive(d1, square(40, 0.1))
+                drive(d0, square(8, 0.2))
+                sync(d1, d2)
+
+    @pulse.kernel
+    def synced_before_the_drives(qs):
+        d0 = get_drive_line(qs[0])
+        d1 = get_drive_line(qs[1])
+        d2 = get_drive_line(qs[2])
+        if readout(get_readout_line(qs[0]), square(20, 0.01)):
+            for _ in range(trips):
+                sync(d0, d2)
+                drive(d0, square(40, 0.1))
+                drive(d1, square(8, 0.2))
+
+    @pulse.kernel
+    def synced_on_the_readout_s_controller(qs):
+        d0 = get_drive_line(qs[0])
+        d1 = get_drive_line(qs[1])
+        d2 = get_drive_line(qs[2])
+        if readout(get_readout_line(qs[0]), square(20, 0.01)):
+            for _ in range(trips):
+                drive(d0, square(40, 0.1))
+                sync(d0, d1)
+                drive(d2, square(8, 0.2))
+
+    return {
+        "another": synced_with_another_controller,
+        "second": the_second_line_synced,
+        "before": synced_before_the_drives,
+        "own": synced_on_the_readout_s_controller,
+    }[kind]
 
 
 @pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("kind", ["another", "second", "before", "own"])
 @pytest.mark.parametrize("trips", [3, 4, 50])
-def test_a_rolled_loop_in_an_arm_syncs_with_another_controller_as_unrolled(trips, policy):
-    # The loop drives lines of controllers[0] only and each iteration ends
-    # in a sync with a line of controllers[1]. The backward pass has the
-    # outcome reach that controller (400 + 300 cycles after the readout) by
-    # the first sync, also where it extrapolates the first iterations.
+def test_a_rolled_loop_in_an_arm_with_a_sync_on_two_controllers_is_scheduled_as_unrolled(
+    trips, kind, policy
+):
+    # The loop drives two lines that move by different distances and syncs
+    # one of them with a line that has no op in it: of controllers[1]
+    # ("another": the outcome reaches that controller, 400 + 300 cycles
+    # after the readout, by the first sync, also where the backward pass
+    # extrapolates the first iterations; "second": the synced line is the
+    # second the loop carries; "before": each iteration starts with the
+    # sync), or of the readout's own controller ("own": that sync waits for
+    # no other controller's latency).
     qpu = _two_with_lanes()
     rolled, unrolled = (
         pulse.compile(
-            _rounds_synced_with_another_controller(trips),
+            _rounds_with_a_sync(kind, trips),
             quantum_system=qpu,
             schedule=policy,
             unroll_threshold=threshold,
@@ -782,7 +827,7 @@ def test_a_rolled_loop_in_an_arm_syncs_with_another_controller_as_unrolled(trips
     )
     assert _events(rolled) == _events(unrolled)
     assert rolled.duration == unrolled.duration
-    if policy == "alap":
+    if policy == "alap" and kind == "another":
         read = max(
             e.start_cycles + e.duration_cycles for e in rolled.schedule if e.kind == "readout"
         )
