@@ -694,6 +694,9 @@ def test_the_class_a_kernel_takes_finds_what_the_users_class_has(own):
     assert issubclass(made, own) and isinstance(kernel, own) and isinstance(kernel, made)
     for name in ("tag", "flavor", "__parameters__", "__dataclass_fields__", "__slots__"):
         assert getattr(made, name, None) is getattr(own, name, None)
+    # Only an ABC's has caches and abstract methods of its own.
+    assert ("_abc_impl" in vars(made)) is ("_abc_impl" in vars(own))
+    assert getattr(made, "__abstractmethods__", None) == getattr(own, "__abstractmethods__", None)
     shown = functools.singledispatch(lambda _: "a kernel")
     shown.register(own, lambda _: "its class")
     assert shown(kernel) == "its class"
@@ -810,6 +813,186 @@ def test_a_kernel_class_that_takes_no_attribute(refuses):
     else:
         assert kept is None and type(kernels[0]) is not type(kernels[1])
         assert Closed not in (type(kernels[0]), type(kernels[1]))
+
+
+# An ABC keeps caches of the classes it was checked against, and a registry.
+# The ABC kernel classes below are made in each test, so that what one test
+# leaves in them is not seen by another.
+
+
+def test_an_abc_kernel_class_answers_isinstance_after_a_check_against_the_class_taken():
+    class Family(pulse.Kernel, abc.ABC):
+        pass
+
+    class Member(Family):
+        pass
+
+    qpu = _two_timesteps()
+    a, b = Family(_rounded), Member(_rounded)
+    assert issubclass(Family, Family)
+    assert _drives(a, qpu, (2, 0)) == _ROUNDED
+    made = type(a)
+    assert made is not Family and "_abc_impl" in vars(made)
+    # What an __eq__ written as isinstance(other, type(self)) asks.
+    assert not isinstance(b, made)
+    assert isinstance(b, Family) and issubclass(Member, Family)
+    assert isinstance(a, Family) and issubclass(made, Family)
+    assert not issubclass(Family, made) and made not in Family.__mro__
+    assert not isinstance(Family(_rounded), made)
+    assert _drives(b, qpu, (0, 2)) == _ROUNDED
+    assert isinstance(b, Family) and isinstance(b, Member) and not isinstance(b, made)
+
+
+def test_the_class_an_abc_kernel_takes_has_its_abstract_methods():
+    import inspect
+
+    kernel, qpu, own = _asked(_InCycles)
+    made = type(kernel)
+    assert made.__abstractmethods__ == own.__abstractmethods__ == frozenset()
+    assert not inspect.isabstract(made) and inspect.isabstract(_Shaped)
+    # An abstract kernel class still refuses a kernel, as before.
+    with pytest.raises(TypeError, match="abstract"):
+        _Shaped(_rounded)
+
+    class Half(_Shaped):
+        pass
+
+    with pytest.raises(TypeError, match="abstract"):
+        Half(_rounded)
+    assert type(made(_rounded)) is _InCycles
+
+
+def test_a_class_registered_with_an_abc_kernel_class_and_with_the_class_taken():
+    class Family(pulse.Kernel, abc.ABC):
+        pass
+
+    class Virtual:
+        pass
+
+    class Elsewhere:
+        pass
+
+    qpu = _two_timesteps()
+    kernel = Family(_rounded)
+    assert _drives(kernel, qpu, (2, 0)) == _ROUNDED
+    made = type(kernel)
+    assert not isinstance(Virtual(), made) and not isinstance(Virtual(), Family)
+    Family.register(Virtual)
+    assert issubclass(Virtual, Family) and isinstance(Virtual(), Family)
+    # As for any subclass: what is registered with its base is not its
+    # virtual subclass, and what is registered with it is its base's too.
+    assert not issubclass(Virtual, made)
+    made.register(Elsewhere)
+    assert issubclass(Elsewhere, made) and isinstance(Elsewhere(), made)
+    assert issubclass(Elsewhere, Family) and isinstance(Elsewhere(), Family)
+
+
+def test_an_abc_kernel_class_whose_subclass_hook_takes_a_class_keyword():
+    hooked = []
+
+    class Tagged(pulse.Kernel, abc.ABC):
+        def __init_subclass__(cls, *, tag, **kwargs):
+            super().__init_subclass__(**kwargs)
+            cls.tag = tag
+            hooked.append(cls)
+
+        @abc.abstractmethod
+        def unit(self): ...
+
+    class One(Tagged, tag="one"):
+        def unit(self):
+            return "cycles"
+
+    class More(One, tag="more"):
+        pass
+
+    qpu = _two_timesteps()
+    kernel, more = One(_rounded), More(_rounded)
+    assert _drives(kernel, qpu, (0, 2)) == _ROUNDED
+    made = type(kernel)
+    assert hooked == [One, More] and made.tag == "one" and kernel.unit() == "cycles"
+    assert made.__abstractmethods__ == frozenset()
+    assert not isinstance(more, made)
+    assert isinstance(more, One) and issubclass(More, One) and issubclass(More, Tagged)
+    assert _drives(more, qpu, (2, 0)) == _ROUNDED
+    assert isinstance(more, One) and type(more).tag == "more" and hooked == [One, More]
+
+
+def test_an_abc_kernel_class_with_no_abc_state_of_its_own_answers_as_before():
+    # A class made by type.__new__ as an ABCMeta class, as a metaclass that
+    # does not call ABCMeta.__new__ makes it, uses its base's caches. The
+    # class its kernels take does too, so each answer is the one the class
+    # gives when its kernels have not asked.
+    answers = []
+    for asks in (False, True):
+
+        class Family(pulse.Kernel, abc.ABC):
+            pass
+
+        class Member(Family):
+            pass
+
+        bare = type.__new__(abc.ABCMeta, "Bare", (Family,), {"__module__": __name__})
+        assert "_abc_impl" not in vars(bare)
+        kernel, member = bare(_rounded), Member(_rounded)
+        if asks:
+            assert _drives(kernel, _two_timesteps(), (2, 0)) == _ROUNDED
+            assert type(kernel) is not bare and "_abc_impl" not in vars(type(kernel))
+        assert isinstance(kernel, bare) and isinstance(kernel, Family)
+        answers.append(
+            (
+                isinstance(member, type(kernel)),
+                isinstance(member, Family),
+                issubclass(Member, Family),
+                issubclass(Family, Family),
+            )
+        )
+    assert answers[0] == answers[1]
+
+
+_ABC_HELPER_GONE = (
+    "abc._abc_init, which cudaq_pulse._placed_lines uses, is gone or does not do "
+    "what it did on this CPython: make the class of an ABC kernel class with "
+    "ABCMeta.__new__ in _placed_lines._asking_class instead"
+)
+
+
+def test_the_abc_helper_of_the_standard_library_the_class_taken_uses():
+    # The class a kernel of an ABC kernel class takes is made without
+    # ABCMeta.__new__ and given its ABC state of its own by abc._abc_init,
+    # a name of the standard library's own: this checks it on each CPython.
+    from cudaq_pulse import _placed_lines
+
+    assert getattr(abc, "_abc_init", None) is _placed_lines._abc_init, _ABC_HELPER_GONE
+
+    class Base(abc.ABC):
+        @abc.abstractmethod
+        def unit(self): ...
+
+    class Kind(Base):
+        pass
+
+    class Sibling(Kind):
+        def unit(self):
+            return 1
+
+    class Elsewhere:
+        pass
+
+    made = type.__new__(abc.ABCMeta, "Made", (Kind,), {"__module__": __name__})
+    done = type.__new__(abc.ABCMeta, "Done", (Kind,), {"__module__": __name__, "unit": len})
+    assert "_abc_impl" not in vars(made), _ABC_HELPER_GONE
+    for cls in (made, done):
+        assert _placed_lines._abc_init(cls) is None, _ABC_HELPER_GONE
+        assert "_abc_impl" in vars(cls), _ABC_HELPER_GONE
+    assert made.__abstractmethods__ == frozenset({"unit"}), _ABC_HELPER_GONE
+    assert done.__abstractmethods__ == frozenset(), _ABC_HELPER_GONE
+    with pytest.raises(TypeError, match="abstract"):
+        made()
+    assert isinstance(done(), Kind)
+    assert not issubclass(Sibling, made) and issubclass(Sibling, Kind), _ABC_HELPER_GONE
+    Kind.register(Elsewhere)
+    assert issubclass(Elsewhere, Kind) and not issubclass(Elsewhere, made), _ABC_HELPER_GONE
 
 
 def _rounded_each(register: pulse.Register, amplitudes: list[float], cycles):

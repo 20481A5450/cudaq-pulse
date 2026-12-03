@@ -1041,7 +1041,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `_pulse_asking` (so `vars()` of the class shows it). From then on
   `type(kernel) is` the class no longer holds, and `isinstance` does;
   `type(kernel)` has the class's names, docstring and source, calling it
-  makes a kernel of the class, and it cannot be subclassed.
+  makes a kernel of the class, and it cannot be subclassed. Made of an
+  abstract base class, it has the caches and the registry of its own that
+  a subclass has, so a class registered with the class is not one of
+  `type(kernel)`.
 - **`exposed_cycles` counts the waits on a line.** `classical_report()`
   looked only at drives and readouts to find when the first use of an
   answer could start. A variable wait whose length is the answer, with a

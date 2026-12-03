@@ -25,6 +25,13 @@ from __future__ import annotations
 
 import threading
 import weakref
+
+# A private name of the standard library, which ABCMeta.__new__ calls: it
+# gives a class made without ABCMeta.__new__ the ABC state of its own that
+# a class statement gives it. tests/test_threads.py checks that it is there
+# and does that on each supported CPython; if it is gone or changes, make
+# the class of an ABC kernel class with ABCMeta.__new__ in _asking_class.
+from abc import _abc_init  # type: ignore[attr-defined]
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -302,7 +309,8 @@ def _asking_class(kernel: Kernel[Any]) -> weakref.WeakSet[Any] | None:
     it as ``_pulse_asking``, so it lives as long as that class does. It is
     an instance of the metaclass of the kernel's class, made without
     running that metaclass or a subclass hook (``_Made``): what they set on
-    the kernel's class it finds there. It is named as the kernel's class
+    the kernel's class it finds there, but for the caches and the registry
+    of an ABC, which are its own. It is named as the kernel's class
     (module, qualified name, docstring and first line too), so the kernel's
     type prints and documents as that class."""
     own = kernel.__class__.__dict__
@@ -324,6 +332,10 @@ def _asking_class(kernel: Kernel[Any]) -> weakref.WeakSet[Any] | None:
                 "__firstlineno__": own.get("__firstlineno__"),
             },
         )
+        if "_abc_impl" in own:
+            # An ABC: its caches and registry are the class's own, as a
+            # class statement makes them, not the user's class's.
+            _abc_init(asking)
         try:
             # Past a metaclass's own ``__setattr__``. A class that takes no
             # attribute has a class made for each of its kernels.
