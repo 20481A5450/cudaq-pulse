@@ -162,6 +162,698 @@ def _together(n, work):
         return list(pool.map(run, range(n)))
 
 
+def _stepped_tables(monkeypatch, step):
+    """Make every read and store of a quantum system's frequency tables
+    (``QuantumSystem._tables``) in ``_frequency_tables`` go through *step*:
+    ``step(system, event, tables, count)``, where *event* is "read",
+    "storing" or "stored" and *count* the count of carriers that call asks
+    for, returns the tables a read gives."""
+    from cudaq_pulse._device import QuantumSystem
+
+    code = QuantumSystem._frequency_tables.__code__
+
+    def read(system):
+        tables = system.__dict__["_tables"]
+        # Only the reads _frequency_tables makes: callers read them too.
+        caller = sys._getframe(1)
+        if caller.f_code is code:
+            tables = step(system, "read", tables, caller.f_locals["count"])
+        return tables
+
+    def store(system, tables):
+        step(system, "storing", tables, tables[0])
+        system.__dict__["_tables"] = tables
+        step(system, "stored", tables, tables[0])
+
+    monkeypatch.setattr(QuantumSystem, "_tables", property(read, store), raising=False)
+
+
+def _growth_lock_held():
+    """Whether the lock the frequency tables grow under is held: by the
+    thread that asks, in a step of its own growth."""
+    from cudaq_pulse._device import QuantumSystem
+
+    lock = vars(QuantumSystem._frequency_tables).get("lock")
+    return lock is not None and lock.locked()
+
+
+def _first_needs_of_two_threads(monkeypatch, small, large, held_until, counts=(1, 3)):
+    """Run *small()* on a thread and then *large()* on this one, which need
+    a quantum system's frequency tables for *counts* carriers, stepped as two
+    threads can run: the small one reads the tables (too small) in its call
+    for counts[0] carriers and stops there; it goes on when the large one, in
+    its call for counts[1], reaches *held_until* ("its store": has kept its
+    tables; "its second read": reads them a second time with no store
+    between), and the large one goes on when the small one returns, or at
+    once if the large one holds the lock the tables grow under (the small
+    one then waits for it). Both stops must be reached: a stepping that
+    never lines up fails. Return both results."""
+    small_thread = []
+    read_none, go_on, small_done = threading.Event(), threading.Event(), threading.Event()
+    reads_since_store = [0]
+    waits = []
+
+    def step(system, event, tables, count):
+        me = threading.current_thread()
+        if me in small_thread:
+            if event == "read" and count == counts[0] and not read_none.is_set():
+                read_none.set()
+                waits.append(("the small thread went on", go_on.wait(10)))
+        elif count != counts[1] or event == "storing":
+            pass
+        else:
+            reads_since_store[0] = -1 if event == "stored" else reads_since_store[0] + 1
+            held = event == "stored" if held_until == "its store" else reads_since_store[0] == 2
+            if held and not go_on.is_set():
+                go_on.set()
+                if not _growth_lock_held():
+                    waits.append(("the small thread returned", small_done.wait(10)))
+                    if event == "read":
+                        tables = system.__dict__["_tables"]
+        return tables
+
+    _stepped_tables(monkeypatch, step)
+    got = []
+
+    def run_small():
+        try:
+            got.append(small())
+        except Exception as error:
+            got.append(error)
+        finally:
+            small_done.set()
+
+    thread = threading.Thread(target=run_small)
+    small_thread.append(thread)
+    thread.start()
+    try:
+        assert read_none.wait(10)
+        large_got = large()
+    finally:
+        lined_up = go_on.is_set()
+        go_on.set()
+        thread.join(10)
+    assert lined_up, f"the large thread never reached {held_until}"
+    assert all(done for _, done in waits), waits
+    return got[0], large_got
+
+
+@pytest.mark.parametrize("held_until", ["its store", "its second read"])
+def test_a_thread_that_needs_more_carriers_gets_tables_for_them(monkeypatch, held_until):
+    from tests._handles import ladder_target
+
+    qpu = ladder_target(4, clock_ghz=2.0)
+    if held_until == "its second read":
+        # The large tables are there before both threads look.
+        made = qpu._frequency_tables(3)
+        tables = qpu.__dict__["_tables"]
+        qpu.__dict__["_tables"] = (-1, None, None)
+
+        def large():
+            # A second thread made them after the small one read none.
+            qpu.__dict__["_tables"] = tables
+            return qpu._frequency_tables(3)
+
+        assert len(made[1]) >= 3
+    else:
+
+        def large():
+            return qpu._frequency_tables(3)
+
+    small, large_got = _first_needs_of_two_threads(
+        monkeypatch, lambda: qpu._frequency_tables(1), large, held_until
+    )
+    assert len(small[1]) >= 1 and len(small[2]) >= 1
+    assert len(large_got[1]) >= 3 and len(large_got[2]) >= 3, (
+        f"asked for 3 carriers, got a table of {len(large_got[1])}"
+    )
+    assert len(qpu._frequency_tables(3)[1]) >= 3
+
+
+def test_the_tables_kept_only_grow(monkeypatch):
+    # A thread stopped after it last looked at the tables, before it keeps
+    # its own for one carrier: another thread that needs three either waits
+    # for it or keeps its tables after it, never before.
+    from tests._handles import ladder_target
+
+    qpu = ladder_target(4, clock_ghz=2.0)
+    small_thread, got = [], {}
+    stopped, go_on = threading.Event(), threading.Event()
+    reads = [0]
+
+    waits = []
+
+    def step(system, event, tables, count):
+        if threading.current_thread() in small_thread and count == 1 and not stopped.is_set():
+            reads[0] += event == "read"
+            if reads[0] == 2 or event == "storing":
+                stopped.set()
+                waits.append(go_on.wait(10))
+        return tables
+
+    _stepped_tables(monkeypatch, step)
+
+    def need(count):
+        got[count] = qpu._frequency_tables(count)
+
+    small = threading.Thread(target=need, args=(1,))
+    small_thread.append(small)
+    small.start()
+    assert stopped.wait(10)
+    large = threading.Thread(target=need, args=(3,))
+    large.start()
+    large.join(0.2)
+    go_on.set()
+    small.join(10)
+    large.join(10)
+    assert waits == [True]
+    assert len(got[1][1]) >= 1 and len(got[3][1]) >= 3
+    assert qpu.__dict__["_tables"][0] >= 3
+    # Growing adds no attribute to the system: reads of its attributes stay
+    # as fast as those of a system whose tables never grew.
+    assert vars(qpu).keys() == vars(ladder_target(4, clock_ghz=2.0)).keys()
+
+
+def test_first_lowerings_at_once_on_qudits_whose_carriers_differ(monkeypatch):
+    from tests._handles import ladder_target
+
+    def body(q: pulse.Qudit):
+        d = get_drive_line(q)
+        drive(d, square(16, 0.1))
+
+    def lowered(qpu, compiled, qudit):
+        return compiled.lower(qpu.qudits[qudit]).mlir()
+
+    def target():
+        # Controllers of two timesteps: a lowering needs the tables for
+        # carriers 0 to the qudit's own.
+        system = pulse.ControlSystem(
+            controllers=[
+                pulse.Controller(
+                    drive_lines=[2 * k, 2 * k + 1],
+                    readout_lines=[2 * k, 2 * k + 1],
+                    clock_ghz=clock,
+                    alignment_tolerance_cycles=1,
+                )
+                for k, clock in enumerate((1.0, 0.5))
+            ]
+        )
+        return ladder_target(4, control_system=system, clock_ghz=2.0)
+
+    alone = target()
+    expected = [
+        lowered(alone, pulse.compile(pulse.kernel(body), schedule="asap", quantum_system=alone), q)
+        for q in (0, 2)
+    ]
+    qpu = target()
+    # A kernel and a compiled kernel per thread: the two lowerings share
+    # nothing but the quantum system.
+    near, far = (
+        pulse.compile(pulse.kernel(body), schedule="asap", quantum_system=qpu) for _ in range(2)
+    )
+    got = _first_needs_of_two_threads(
+        monkeypatch, lambda: lowered(qpu, near, 0), lambda: lowered(qpu, far, 2), "its store"
+    )
+    assert list(got) == expected
+
+
+def test_first_needs_at_once_of_new_quantum_systems_frequency_tables():
+    from tests._handles import ladder_target
+
+    def work(qpu, count):
+        tables = qpu._frequency_tables(count)
+        return min(len(tables[1]), len(tables[2])) >= count
+
+    for _ in range(200):
+        qpu = ladder_target(8, clock_ghz=2.0)
+        assert _together(4, lambda i, qpu=qpu: work(qpu, (1, 3, 2, 8)[i])) == [True] * 4
+
+
+def test_threads_that_need_the_same_carriers_at_once_grow_the_tables_once(monkeypatch):
+    # The first thread stops at its store; the second, which needs the same
+    # carriers, waits for it and then returns the tables it kept.
+    from tests._handles import ladder_target
+
+    qpu = ladder_target(4, clock_ghz=2.0)
+    first, stores, waits, got = [], [], [], {}
+    stopped, go_on = threading.Event(), threading.Event()
+
+    def step(system, event, tables, count):
+        if event == "storing":
+            stores.append(tables)
+            if threading.current_thread() in first and not stopped.is_set():
+                stopped.set()
+                waits.append(go_on.wait(10))
+        return tables
+
+    _stepped_tables(monkeypatch, step)
+
+    def need(name):
+        got[name] = qpu._frequency_tables(3)
+
+    threads = {name: threading.Thread(target=need, args=(name,)) for name in ("first", "second")}
+    first.append(threads["first"])
+    threads["first"].start()
+    assert stopped.wait(10)
+    threads["second"].start()
+    threads["second"].join(0.2)
+    go_on.set()
+    for thread in threads.values():
+        thread.join(10)
+    assert waits == [True]
+    assert len(stores) == 1
+    assert got["first"] is got["second"] is qpu.__dict__["_tables"]
+
+
+def test_the_tables_kept_for_a_system_without_a_carrier_only_grow():
+    # Carrier 1 is missing: the tables end at the last carrier asked for
+    # and count carrier 0 alone, so every later need of two carriers or
+    # more grows them again. A need of fewer carriers keeps the longer ones.
+    from cudaq_pulse.quantum_systems import PhysicalQudit
+
+    hz = {i: 5.0e9 + 1.0e8 * i for i in (0, 2, 3, 4)}
+    qpu = pulse.quantum_system(
+        name="without carrier 1",
+        qudits={i: PhysicalQudit(i, f, 50.0, 30.0, anharmonicity_hz=-300e6) for i, f in hz.items()},
+        clock_ghz=2.0,
+    )
+    lengths = []
+    for count in (4, 2, 3, 1, 5, 2):
+        tables = qpu._frequency_tables(count)
+        assert tables is qpu.__dict__["_tables"]
+        assert tables[0] == 1
+        assert list(tables[1]) == [hz.get(i, 0.0) for i in range(len(tables[1]))]
+        assert len(tables[1]) >= min(count, 5)
+        lengths.append(len(tables[1]))
+    assert lengths == [4, 4, 4, 4, 5, 5]
+
+
+def _lacking_carrier_1(n):
+    """A quantum system of qudits 0 and 2 to *n* - 1: carrier 1 is missing."""
+    from cudaq_pulse.quantum_systems import PhysicalQudit
+
+    return pulse.quantum_system(
+        name=f"without carrier 1:{n}",
+        qudits={
+            i: PhysicalQudit(i, 5.0e9 + 1.0e8 * i, 50.0, 30.0, anharmonicity_hz=-300e6)
+            for i in range(n)
+            if i != 1
+        },
+        clock_ghz=2.0,
+    )
+
+
+def test_threads_that_grow_the_tables_of_a_system_without_a_carrier_keep_the_larger(
+    monkeypatch,
+):
+    # A thread that needs three carriers stops where it has found the tables
+    # too small (its second read); another, which needs five, then keeps its
+    # tables, or waits for the first if it holds the lock. The first never
+    # keeps its smaller tables over the larger ones.
+    qpu = _lacking_carrier_1(6)
+    small_thread, stores, waits, got = [], [], [], {}
+    stopped, go_on = threading.Event(), threading.Event()
+    reads = [0]
+
+    def step(system, event, tables, count):
+        if event == "storing":
+            stores.append(len(tables[1]))
+        elif threading.current_thread() in small_thread and not stopped.is_set():
+            reads[0] += 1
+            if reads[0] == 2:
+                stopped.set()
+                waits.append(go_on.wait(10))
+        return tables
+
+    _stepped_tables(monkeypatch, step)
+
+    def need(count):
+        got[count] = qpu._frequency_tables(count)
+
+    small = threading.Thread(target=need, args=(3,))
+    small_thread.append(small)
+    large = threading.Thread(target=need, args=(5,))
+    small.start()
+    try:
+        assert stopped.wait(10)
+        large.start()
+        large.join(0.2 if _growth_lock_held() else 10)
+    finally:
+        go_on.set()
+        small.join(10)
+        large.join(10)
+    assert waits == [True]
+    assert stores == sorted(stores) and stores[-1] == 5, stores
+    assert len(got[3][1]) >= 3 and len(got[5][1]) == 5
+    assert qpu.__dict__["_tables"] is got[5]
+
+
+def _same_tables(tables, alone):
+    return tables[0] == alone[0] and all(list(tables[i]) == list(alone[i]) for i in (1, 2))
+
+
+def _timed_out(*_):
+    raise TimeoutError
+
+
+def _grown_in_a_child(systems, count, alone, also=lambda: True):
+    """Fork; the child grows the frequency tables of *systems* for *count*
+    carriers, with five seconds to do it. How it went: "right" (the tables
+    made alone, *alone*, and *also()* true), "wrong", "hung" or "raised"."""
+    import os
+    import signal
+    import warnings
+
+    with warnings.catch_warnings():
+        # Forking a process with threads: the child below runs Python only.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        pid = os.fork()
+    if pid == 0:
+        code = 4
+        try:
+            signal.signal(signal.SIGALRM, _timed_out)
+            signal.alarm(5)
+            grown = [qpu._frequency_tables(count) for qpu in systems]
+            signal.alarm(0)
+            right = all(_same_tables(tables, alone) for tables in grown) and also()
+            code = 0 if right else 2
+        except TimeoutError:
+            code = 3
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    return {0: "right", 2: "wrong", 3: "hung", 4: "raised"}.get(
+        os.waitstatus_to_exitcode(status), "other"
+    )
+
+
+# A process forked while a thread grows a quantum system's frequency tables,
+# and holds the lock they grow under, has no such thread: its own growths,
+# of that system's tables and of another's, must neither wait for it nor
+# give other tables than those made alone.
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks a process with threads")
+def test_a_child_forked_while_a_thread_grows_tables_grows_its_own(monkeypatch):
+    from tests._handles import ladder_target
+
+    alone = ladder_target(4, clock_ghz=2.0)._frequency_tables(3)
+    qpu, other = ladder_target(4, clock_ghz=2.0), ladder_target(4, clock_ghz=2.0)
+    grower, got, waits = [], [], []
+    stopped, go_on = threading.Event(), threading.Event()
+
+    def step(system, event, tables, count):
+        # The grower stops at its store, after it made its tables.
+        if event == "storing" and threading.current_thread() in grower and not stopped.is_set():
+            stopped.set()
+            waits.append(go_on.wait(10))
+        return tables
+
+    _stepped_tables(monkeypatch, step)
+    thread = threading.Thread(target=lambda: got.append(qpu._frequency_tables(3)))
+    grower.append(thread)
+    thread.start()
+    try:
+        assert stopped.wait(10)
+        child = _grown_in_a_child([qpu, other], 3, alone)
+    finally:
+        go_on.set()
+        thread.join(10)
+    assert child == "right"
+    assert waits == [True]
+    assert _same_tables(got[0], alone)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks a process with threads")
+def test_children_forked_while_a_thread_keeps_growing_tables_grow_their_own():
+    from tests._handles import ladder_target
+
+    alone = ladder_target(4, clock_ghz=2.0)._frequency_tables(3)
+    systems = [ladder_target(4, clock_ghz=2.0) for _ in range(200)]
+    fresh = [ladder_target(4, clock_ghz=2.0) for _ in range(20)]
+    done = threading.Event()
+
+    def grow():
+        # The same systems over again, their tables dropped each time.
+        while not done.is_set():
+            for qpu in systems:
+                qpu._tables = (-1, None, None)
+                qpu._frequency_tables(3)
+
+    thread = threading.Thread(target=grow)
+    thread.start()
+    children = []
+    try:
+        for qpu in fresh:
+            children.append(_grown_in_a_child([qpu], 3, alone))
+            if children[-1] != "right":
+                break
+    finally:
+        done.set()
+        thread.join(10)
+    assert children == ["right"] * len(fresh)
+
+
+# Two threads at the first growth in a process: the first is stopped as it
+# registers what a forked child does, the second makes and keeps the lock
+# and grows tables under it, stopped at its store. A child forked then drops
+# the held lock, and the first thread, when it goes on, takes the lock the
+# second one holds: it waits for it.
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks a process with threads")
+def test_threads_at_the_first_growth_in_a_process_take_one_lock_a_child_drops(monkeypatch):
+    import os
+
+    from cudaq_pulse._device import QuantumSystem
+
+    from tests._handles import ladder_target
+
+    alone = ladder_target(4, clock_ghz=2.0)._frequency_tables(3)
+    systems = [ladder_target(4, clock_ghz=2.0) for _ in range(3)]
+    # The first growth in a process: no lock on the method (what earlier
+    # growths registered for a fork drops a lock only, and there is none).
+    monkeypatch.setattr(QuantumSystem._frequency_tables, "__dict__", {})
+    register = os.register_at_fork
+    a, b, waits, got, registrations = [], [], [], {}, []
+    a_stopped, a_go_on, b_stopped, b_go_on = (threading.Event() for _ in range(4))
+
+    def registered(**handlers):
+        registrations.append(threading.current_thread())
+        if threading.current_thread() in a and not a_stopped.is_set():
+            a_stopped.set()
+            waits.append(a_go_on.wait(10))
+        return register(**handlers)
+
+    def step(system, event, tables, count):
+        if event == "storing" and threading.current_thread() in b and not b_stopped.is_set():
+            b_stopped.set()
+            waits.append(b_go_on.wait(10))
+        return tables
+
+    monkeypatch.setattr(os, "register_at_fork", registered)
+    _stepped_tables(monkeypatch, step)
+
+    def need(name, qpu):
+        got[name] = qpu._frequency_tables(3)
+
+    a.append(threading.Thread(target=need, args=("a", systems[0])))
+    b.append(threading.Thread(target=need, args=("b", systems[1])))
+    try:
+        a[0].start()
+        assert a_stopped.wait(10)
+        b[0].start()
+        assert b_stopped.wait(10)
+        child = _grown_in_a_child([systems[2]], 3, alone)
+        a_go_on.set()
+        a[0].join(0.2)
+        a_waited = a[0].is_alive()
+    finally:
+        a_go_on.set()
+        b_go_on.set()
+        a[0].join(10)
+        b[0].join(10)
+    assert child == "right"
+    assert a_waited, "the first thread did not wait for the lock the second one held"
+    assert waits == [True, True]
+    assert _same_tables(got["a"], alone) and _same_tables(got["b"], alone)
+    # Each thread registered once; a later growth registers nothing more.
+    assert _same_tables(ladder_target(4, clock_ghz=2.0)._frequency_tables(3), alone)
+    assert registrations == [a[0], b[0]]
+
+
+# What a forked child does drops the lock alone, of what is in the method's
+# place then: a mock or a wrapper put there keeps the rest of its attributes
+# in the child, and one put there after the first growth, which copied the
+# held lock among them, does not make the child wait for it.
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks a process with threads")
+def test_a_child_forked_grows_through_a_mock_in_the_methods_place():
+    from unittest import mock
+
+    from cudaq_pulse._device import QuantumSystem
+
+    from tests._handles import ladder_target
+
+    alone = ladder_target(4, clock_ghz=2.0)._frequency_tables(3)
+    original = QuantumSystem._frequency_tables
+    with mock.patch.object(
+        QuantumSystem, "_frequency_tables", autospec=True, side_effect=original
+    ) as patched:
+        # The first growth through the mock, which has no lock yet.
+        ladder_target(4, clock_ghz=2.0)._frequency_tables(3)
+        child = _grown_in_a_child([ladder_target(4, clock_ghz=2.0)], 3, alone)
+        assert patched.call_count == 1
+    assert child == "right"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks a process with threads")
+@pytest.mark.parametrize("installed", ["before the first growth", "after it"])
+def test_a_child_forked_grows_through_a_wrapper_in_the_methods_place(monkeypatch, installed):
+    import functools
+
+    from cudaq_pulse._device import QuantumSystem
+
+    from tests._handles import ladder_target
+
+    alone = ladder_target(4, clock_ghz=2.0)._frequency_tables(3)
+    original = QuantumSystem._frequency_tables
+    # The first growth in a process: no lock on the method yet.
+    monkeypatch.setattr(original, "__dict__", {})
+
+    def wrap():
+        @functools.wraps(original)
+        def wrapper(self, count):
+            return original(self, count)
+
+        monkeypatch.setattr(QuantumSystem, "_frequency_tables", wrapper)
+        return wrapper
+
+    if installed == "after it":
+        ladder_target(4, clock_ghz=2.0)._frequency_tables(3)
+        wrapper = wrap()
+        assert vars(wrapper)["lock"] is vars(original)["lock"]
+    else:
+        wrapper = wrap()
+        ladder_target(4, clock_ghz=2.0)._frequency_tables(3)
+    # A thread grows tables through the wrapper and stops at its store,
+    # holding the lock.
+    qpu = ladder_target(4, clock_ghz=2.0)
+    grower, got, waits = [], [], []
+    stopped, go_on = threading.Event(), threading.Event()
+
+    def step(system, event, tables, count):
+        if event == "storing" and threading.current_thread() in grower and not stopped.is_set():
+            stopped.set()
+            waits.append(go_on.wait(10))
+        return tables
+
+    _stepped_tables(monkeypatch, step)
+    thread = threading.Thread(target=lambda: got.append(qpu._frequency_tables(3)))
+    grower.append(thread)
+    thread.start()
+    try:
+        assert stopped.wait(10)
+        child = _grown_in_a_child(
+            [qpu, ladder_target(4, clock_ghz=2.0)],
+            3,
+            alone,
+            also=lambda: QuantumSystem._frequency_tables.__wrapped__ is original,
+        )
+    finally:
+        go_on.set()
+        thread.join(10)
+    assert child == "right"
+    assert waits == [True]
+    assert _same_tables(got[0], alone)
+    assert QuantumSystem._frequency_tables is wrapper
+
+
+# Bytecodes of a call that finds the tables large enough: the same as
+# without the lock, on a system with every carrier and on one that lacks
+# carrier 1 (the call asks for more carriers than it has from 0 on).
+_CALL_ON_LARGE_ENOUGH_TABLES = {
+    (3, 12): (26, 84),
+    (3, 13): (25, 82),
+    (3, 14): (26, 85),
+    (3, 15): (26, 85),
+}
+
+
+@pytest.mark.skipif(
+    sys.version_info[:2] not in _CALL_ON_LARGE_ENOUGH_TABLES,
+    reason="counted on CPython 3.12 to 3.15",
+)
+def test_a_call_on_tables_large_enough_runs_what_it_ran_without_the_lock():
+    from tests._handles import ladder_target
+    from tests._work import bytecodes
+
+    every, lacking = ladder_target(8, clock_ghz=2.0), _lacking_carrier_1(8)
+    every._frequency_tables(8)
+    lacking._frequency_tables(8)
+    assert lacking.__dict__["_tables"][0] == 1
+    counted = (
+        bytecodes(lambda: every._frequency_tables(8)),
+        bytecodes(lambda: lacking._frequency_tables(8)),
+    )
+    assert counted == _CALL_ON_LARGE_ENOUGH_TABLES[sys.version_info[:2]]
+
+
+# Bytecodes one growth of the frequency tables runs per 16 carriers more, on
+# a quantum system whose even qudits give a readout: the work of the loops
+# over the carriers, which the lock the tables grow under leaves as it was.
+_GROWTH_PER_16_CARRIERS = {(3, 12): 328, (3, 13): 288, (3, 14): 304, (3, 15): 304}
+
+
+@pytest.mark.skipif(
+    sys.version_info[:2] not in _GROWTH_PER_16_CARRIERS, reason="counted on CPython 3.12 to 3.15"
+)
+def test_a_growth_of_the_tables_costs_per_carrier_what_its_loops_do():
+    from cudaq_pulse._device import QuantumSystem
+    from cudaq_pulse.quantum_systems import DispersiveReadout, PhysicalQudit
+
+    from tests._work import bytecodes
+
+    def growth(n):
+        qpu = pulse.quantum_system(
+            name=f"readouts on even qudits:{n}",
+            qudits={
+                i: PhysicalQudit(
+                    i,
+                    5.0e9 + 1.0e8 * i,
+                    50.0,
+                    30.0,
+                    anharmonicity_hz=-300e6,
+                    **(
+                        {"readout": DispersiveReadout(frequency_hz=7.0e9 + 1.0e7 * i)}
+                        if i % 2 == 0
+                        else {}
+                    ),
+                )
+                for i in range(n)
+            },
+            clock_ghz=2.0,
+        )
+
+        def grow():
+            qpu._tables = (-1, None, None)
+            qpu._frequency_tables(n)
+
+        return bytecodes(grow)
+
+    assert growth(20) - growth(4) == _GROWTH_PER_16_CARRIERS[sys.version_info[:2]]
+    # CPython 3.13 and later load or store two locals in one instruction
+    # only when both have one of the first 16 slots: the names of the loops
+    # keep theirs.
+    names = QuantumSystem._frequency_tables.__code__.co_varnames
+    loops = (
+        "carrier",
+        "carriers",
+        "frequencies",
+        "frequency",
+        "qudits",
+        "readouts",
+        "size",
+        "table",
+    )
+    assert max(map(names.index, loops)) < 16
+
+
 @pytest.mark.level0
 def test_concurrent_first_loads_build_each_target_and_calibration_once(monkeypatch):
     from cudaq_pulse.quantum_systems import calibration, transmon
