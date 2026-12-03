@@ -78,7 +78,26 @@ def _kernels(trips):
         if pending.result()[0]:
             drive(d, square(40, 0.1))
 
-    return {"before": before, "after": after, "nested": nested, "unsynced": unsynced}
+    @pulse.kernel
+    def waits(q0, q1):
+        d = get_drive_line(q0)
+        r = get_readout_line(q0)
+        d1 = get_drive_line(q1)
+        m = readout(r, square(100, 0.05))
+        pending = FN.submit([m])
+        for _ in range(trips):
+            wait(d, 5)
+            drive(d1, square(7, 0.1))
+        if pending.result()[0]:
+            drive(d, square(40, 0.1))
+
+    return {
+        "before": before,
+        "after": after,
+        "nested": nested,
+        "unsynced": unsynced,
+        "waits": waits,
+    }
 
 
 def _report(monkeypatch, lowered, listed):
@@ -93,7 +112,7 @@ def _report(monkeypatch, lowered, listed):
 
 
 @pytest.mark.parametrize("trips", [1, 2, 7, 64])
-@pytest.mark.parametrize("name", ["before", "after", "nested", "unsynced"])
+@pytest.mark.parametrize("name", ["before", "after", "nested", "unsynced", "waits"])
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
 def test_the_loops_once_report_what_every_event_does(monkeypatch, trips, name, schedule):
     kernel = _kernels(trips)[name]
