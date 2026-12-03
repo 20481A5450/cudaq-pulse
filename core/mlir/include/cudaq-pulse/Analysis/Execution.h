@@ -26,6 +26,7 @@
 
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -313,18 +314,85 @@ private:
     return true;
   }
 
+  /// Each of `to` holds the measurement its value of `from` holds. All are
+  /// read before one is written: a loop that hands a value from one carried
+  /// name to another yields the one name for the other.
   void carry(mlir::ValueRange from, mlir::ValueRange to) {
+    llvm::SmallVector<std::pair<mlir::Value, MeasurementKey>, 4> held;
     for (auto [source, target] : llvm::zip(from, to)) {
       auto it = measurementOf.find(source);
       if (it != measurementOf.end())
-        measurementOf[target] = it->second;
+        held.push_back({target, it->second});
     }
+    for (auto &[target, key] : held)
+      measurementOf[target] = std::move(key);
+    if (carriesBits) [[unlikely]]
+      carryBits(from, to);
+  }
+
+  /// carry, for the bits (i1) among the values: each is what the path makes
+  /// of its source, or not decided where the path does not say yet. A value
+  /// of another type (a measurement) is not decided where its source is the
+  /// result of a branch the walk skipped.
+  [[gnu::noinline]] void carryBits(mlir::ValueRange from, mlir::ValueRange to) {
+    // Read before any is written: a value may be carried into another's
+    // place.
+    llvm::SmallVector<std::pair<mlir::Value, double>, 2> carried;
+    llvm::SmallVector<mlir::Value, 2> decided;
+    for (auto [source, target] : llvm::zip(from, to)) {
+      if (!source.getType().isInteger(1)) {
+        if (auto known = bits.find(source);
+            known != bits.end() && std::isnan(known->second))
+          carried.push_back({target, kNotDecided});
+        else
+          decided.push_back(target);
+        continue;
+      }
+      std::optional<double> bit;
+      if (auto known = bits.find(source); known != bits.end()) {
+        bit = known->second;
+      } else {
+        // Asking is not a test the walk reports.
+        size_t before = undecided.size();
+        bit = evaluate(source);
+        undecided.erase(undecided.begin() + before, undecided.end());
+      }
+      carried.push_back({target, bit.value_or(kNotDecided)});
+    }
+    for (mlir::Value target : decided)
+      bits.erase(target);
+    for (auto &[target, bit] : carried)
+      bits[target] = bit;
+  }
+
+  /// Whether `value` is computed from a carried bit, or tests a carried
+  /// measurement, that the path has not decided yet.
+  bool notDecided(mlir::Value value) const {
+    if (auto known = bits.find(value); known != bits.end())
+      return std::isnan(known->second);
+    mlir::Operation *def = value.getDefiningOp();
+    if (!def || def->getNumRegions() != 0 || !def->getDialect() ||
+        !(mlir::isa<mlir::arith::ArithDialect>(*def->getDialect()) ||
+          def->getName().getStringRef() == "pulse.is_set"))
+      return false;
+    return llvm::any_of(def->getOperands(), [&](mlir::Value operand) {
+      return notDecided(operand);
+    });
   }
 
   bool forLoop(mlir::scf::ForOp loop) {
     auto trips = constantTripCount(loop);
     if (!trips)
       return fail(loop, "loop bounds are not constants");
+    // A loop that carries a bit (one that runs out its budget carries
+    // whether it has been left): from here on the walk keeps what the path
+    // makes of each bit a loop or a branch gives.
+    if (!carriesBits)
+      for (mlir::Value carried : loop.getRegionIterArgs())
+        if (carried.getType().isInteger(1)) {
+          carriesBits = true;
+          break;
+        }
     auto yield = loop.getBody()->getTerminator()->getOperands();
     carry(loop.getInitArgs(), loop.getRegionIterArgs());
     iteration.push_back(0);
@@ -332,7 +400,10 @@ private:
       iteration.back() = k;
       if (!block(*loop.getBody()))
         return false;
-      carry(yield, loop.getRegionIterArgs());
+      // The last round's values are the loop's results: a carried name it
+      // yields is still what that round read.
+      if (k + 1 < *trips)
+        carry(yield, loop.getRegionIterArgs());
     }
     iteration.pop_back();
     carry(*trips ? yield : loop.getInitArgs(), loop.getResults());
@@ -378,6 +449,10 @@ private:
       return chosen->second;
     };
     auto leaf = [&](mlir::Value v) -> std::optional<double> {
+      if (carriesBits) [[unlikely]]
+        if (auto known = bits.find(v);
+            known != bits.end() && !std::isnan(known->second))
+          return known->second;
       if (auto answer = boundAnswer(v))
         return answer;
       mlir::Operation *def = v.getDefiningOp();
@@ -398,7 +473,19 @@ private:
     size_t known = undecided.size();
     auto taken = evaluate(branch.getCondition());
     if (!taken) {
-      if (undecided.size() > known || pendingAnswer(branch.getCondition()))
+      bool later =
+          undecided.size() > known || pendingAnswer(branch.getCondition());
+      if (carriesBits) [[unlikely]] {
+        // A branch on a value the path has not decided is skipped as one on
+        // a measurement without an outcome is, and what it gives is not
+        // decided either: its bits, and its measurements, which a later
+        // branch may test.
+        later = later || notDecided(branch.getCondition());
+        if (later)
+          for (mlir::Value result : branch.getResults())
+            bits[result] = kNotDecided;
+      }
+      if (later)
         return true;
       return fail(branch, "cannot evaluate this branch condition from "
                           "measurement outcomes");
@@ -418,6 +505,12 @@ private:
   llvm::DenseMap<mlir::Operation *, ToneState> tones;
   ToneRoots roots;
   llvm::DenseMap<mlir::Value, MeasurementKey> measurementOf;
+  /// Once the walk has met a loop that carries a bit: each bit a loop or a
+  /// branch gives, as the path makes it (1 or 0), or kNotDecided.
+  static constexpr double kNotDecided =
+      std::numeric_limits<double>::quiet_NaN();
+  bool carriesBits = false;
+  llvm::DenseMap<mlir::Value, double> bits;
   std::vector<int64_t> iteration;
   bool stopped = false;
 };

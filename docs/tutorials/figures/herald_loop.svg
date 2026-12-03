@@ -3,9 +3,9 @@
   SPDX-License-Identifier: Apache-2.0
   Drawn by tools/render-pulse-visual.js from the figure's JSON; do not edit.
 -->
-<svg xmlns="http://www.w3.org/2000/svg" class="pv-svg" role="img" aria-labelledby="title desc" viewBox="0 0 760 272">
- <title id="title">Two heralded attempts, then the T state</title>
- <desc id="desc">Two heralded attempts, then the T state. Attempt 1 reads D5 out. The outcome goes to herald on the controller link. herald accepts the shot: no π pulse. Attempt 2 reads D5 out. The outcome goes to herald on the controller link. herald accepts the shot: no π pulse. Y90 and the T gate's +π/4 frame shift prepare |T⟩. The last readout measures Z. Post-selection keeps the shot. If herald accepts both attempts, no π pulse plays (97.2% of shots). If herald rejects attempt 1 and accepts attempt 2, π 1 plays (2.7% of shots). If herald rejects both attempts, both π pulses play (8.2e-4 of shots). If herald accepts attempt 1 and rejects attempt 2, π 2 plays (3.2e-4 of shots).</desc>
+<svg xmlns="http://www.w3.org/2000/svg" class="pv-svg" role="img" aria-labelledby="title desc" viewBox="0 0 760 252">
+ <title id="title">A herald repeated until it succeeds, then the T state</title>
+ <desc id="desc">A herald repeated until it succeeds, then the T state. Attempt 1 reads D5 out. The outcome goes to herald on the controller link. herald accepts the shot. Y90 and the T gate's +π/4 phase shift of the tone prepare |T⟩. The last readout measures Z. If herald accepts attempt 1, no π pulse plays (97.2% of shots). If herald rejects attempt 1 and accepts attempt 2, π 1 plays (2.7% of shots). If herald rejects both attempts, both π pulses play (8.2e-4 of shots).</desc>
  <style>.pv-svg { --pv-drive: #5b8c00; --pv-q: #3d6fa3; --pv-readout: #c2185b; --pv-classical: #00796b; --pv-text: #1a1a1a; --pv-muted: #5c636a; --pv-grid: #e8e8e8; --pv-rule: #80868c; --pv-panel: rgba(0, 0, 0, 0.03); --pv-on-pill: #ffffff; --pv-page: #ffffff; display: block; width: 100%; height: auto; font-family: var(--pst-font-family-base, NVIDIA, Arial, Helvetica, sans-serif);}
 .pv-svg.pv-dark { --pv-drive: #76b900; --pv-q: #8fb8e8; --pv-readout: #f06292; --pv-classical: #4dd0c4; --pv-text: #eeeeee; --pv-muted: #b4bac1; --pv-grid: #2c2f33; --pv-rule: #6b7177; --pv-panel: rgba(255, 255, 255, 0.04); --pv-on-pill: #0b0b0b; --pv-page: #111111;}
 .pv-svg text { fill: var(--pv-text); font-size: 12px;}
@@ -40,61 +40,62 @@
    <rect width="2" height="5" class="pv-hatch"/>
   </pattern>
  </defs>
- <text x="14" y="18" class="pv-title">If herald accepts both attempts, no π pulse plays.</text>
+ <text x="14" y="18" class="pv-title">If herald accepts attempt 1, no π pulse plays.</text>
  <g class="pv-timeline">
   <path d="M 132 46 V 140" class="pv-grid"/>
   <text x="132" y="42" class="pv-small" text-anchor="middle">0</text>
-  <path d="M 238.07 46 V 140" class="pv-grid"/>
-  <text x="238.07" y="42" class="pv-small" text-anchor="middle">200</text>
-  <path d="M 344.14 46 V 140" class="pv-grid"/>
-  <text x="344.14" y="42" class="pv-small" text-anchor="middle">400</text>
-  <path d="M 450.21 46 V 140" class="pv-grid"/>
-  <text x="450.21" y="42" class="pv-small" text-anchor="middle">600</text>
-  <path d="M 556.28 46 V 140" class="pv-grid"/>
-  <text x="556.28" y="42" class="pv-small" text-anchor="middle">800</text>
-  <path d="M 662.35 46 V 140" class="pv-grid"/>
-  <text x="662.35" y="42" class="pv-small" text-anchor="middle">1000</text>
+  <path d="M 241.98 46 V 140" class="pv-grid"/>
+  <text x="241.98" y="42" class="pv-small" text-anchor="middle">200</text>
+  <path d="M 351.96 46 V 140" class="pv-grid"/>
+  <text x="351.96" y="42" class="pv-small" text-anchor="middle">400</text>
+  <path d="M 461.95 46 V 140" class="pv-grid"/>
+  <text x="461.95" y="42" class="pv-small" text-anchor="middle">600</text>
+  <path d="M 571.93 46 V 140" class="pv-grid"/>
+  <text x="571.93" y="42" class="pv-small" text-anchor="middle">800</text>
+  <path d="M 681.92 46 V 140" class="pv-grid"/>
+  <text x="681.92" y="42" class="pv-small" text-anchor="middle">1000</text>
   <text x="124" y="42" class="pv-small" text-anchor="end">ns</text>
   <text x="124" y="68" class="pv-lane" text-anchor="end">D5 drive</text>
   <text x="124" y="100" class="pv-lane" text-anchor="end">D5 readout</text>
   <text x="124" y="132" class="pv-lane pv-classical-text" text-anchor="end">controller link</text>
   <g>
-   <rect x="305.95" y="120" width="8.48" height="16" class="pv-window pv-window-answer"/>
-   <rect x="305.95" y="120" width="8.48" height="16" class="pv-window-passed"/>
-   <rect x="513.85" y="120" width="8.48" height="16" class="pv-window pv-window-answer"/>
-   <rect x="513.85" y="120" width="8.48" height="16" class="pv-window-passed"/>
-   <rect x="132" y="88" width="159.10" height="16" rx="1.5" class="pv-ghost"/>
-   <rect x="132" y="88" width="159.10" height="16" rx="1.5" class="pv-fill pv-readout"/>
-   <text x="211.55" y="100" text-anchor="middle" class="pv-small pv-on-bar">outcome</text>
-   <rect x="318.68" y="56" width="21.21" height="16" rx="1.5" class="pv-ghost pv-cond"/>
-   <rect x="339.89" y="88" width="159.10" height="16" rx="1.5" class="pv-ghost"/>
-   <rect x="339.89" y="88" width="159.10" height="16" rx="1.5" class="pv-fill pv-readout"/>
-   <text x="419.45" y="100" text-anchor="middle" class="pv-small pv-on-bar">outcome</text>
-   <rect x="526.58" y="56" width="21.21" height="16" rx="1.5" class="pv-ghost pv-cond"/>
-   <rect x="547.79" y="56" width="21.21" height="16" rx="1.5" class="pv-ghost"/>
-   <rect x="547.79" y="56" width="21.21" height="16" rx="1.5" class="pv-fill pv-drive"/>
-   <rect x="569.01" y="88" width="159.10" height="16" rx="1.5" class="pv-ghost"/>
-   <rect x="569.01" y="88" width="159.10" height="16" rx="1.5" class="pv-fill pv-readout"/>
-   <text x="648.56" y="100" text-anchor="middle" class="pv-small pv-on-bar">Z readout</text>
-   <path d="M 291.10 54 V 106" class="pv-sync"/>
-   <path d="M 339.89 54 V 106" class="pv-sync"/>
-   <path d="M 499.00 54 V 106" class="pv-sync"/>
-   <path d="M 547.79 54 V 106" class="pv-sync"/>
-   <path d="M 569.01 67 l 5 5 l -5 5 l -5 -5 z" class="pv-frame"/>
-   <text x="576.01" y="69" class="pv-small pv-drive-text pv-halo">+π/4</text>
-   <path d="M 569.01 54 V 106" class="pv-sync"/>
-   <path d="M 318.68 117 V 141" class="pv-due"/>
-   <text x="318.68" y="151" text-anchor="middle" class="pv-small pv-classical-text">due 352 ns</text>
-   <path d="M 526.58 117 V 141" class="pv-due"/>
-   <text x="526.58" y="151" text-anchor="middle" class="pv-small pv-classical-text">due 744 ns</text>
-   <path d="M 291.10 96 L 293.22 128" class="pv-arrow pv-arrow-request"/>
-   <path d="M 314.44 128 L 318.68 64" class="pv-arrow pv-arrow-answer"/>
-   <path d="M 499.00 96 L 501.12 128" class="pv-arrow pv-arrow-request"/>
-   <path d="M 522.33 128 L 526.58 64" class="pv-arrow pv-arrow-answer"/>
+   <rect x="312.37" y="120" width="8.79" height="16" class="pv-window pv-window-answer"/>
+   <rect x="312.37" y="120" width="8.79" height="16" class="pv-window-passed"/>
+   <rect x="527.94" y="120" width="8.79" height="16" class="pv-window pv-window-answer"/>
+   <rect x="527.94" y="120" width="8.79" height="16" class="pv-window-passed"/>
+   <rect x="132" y="88" width="164.97" height="16" rx="1.5" class="pv-ghost"/>
+   <rect x="132" y="88" width="164.97" height="16" rx="1.5" class="pv-fill pv-readout"/>
+   <text x="214.48" y="100" text-anchor="middle" class="pv-small pv-on-bar">read 1</text>
+   <rect x="541.14" y="56" width="21.99" height="16" rx="1.5" class="pv-ghost pv-cond"/>
+   <rect x="541.14" y="56" width="21.99" height="16" rx="1.5" class="pv-fill pv-drive"/>
+   <rect x="563.13" y="88" width="164.97" height="16" rx="1.5" class="pv-ghost pv-cond"/>
+   <rect x="563.13" y="88" width="164.97" height="16" rx="1.5" class="pv-fill pv-readout"/>
+   <text x="645.62" y="100" text-anchor="middle" class="pv-small pv-on-bar">read Z</text>
+   <rect x="325.57" y="56" width="21.99" height="16" rx="1.5" class="pv-ghost pv-cond"/>
+   <rect x="347.56" y="88" width="164.97" height="16" rx="1.5" class="pv-ghost pv-cond"/>
+   <rect x="706.11" y="56" width="21.99" height="16" rx="1.5" class="pv-ghost pv-cond"/>
+   <path d="M 296.97 54 V 106" class="pv-sync"/>
+   <path d="M 563.13 67 l 5 5 l -5 5 l -5 -5 z" class="pv-frame"/>
+   <text x="570.13" y="69" class="pv-small pv-drive-text pv-halo">+π/4</text>
+   <path d="M 563.13 54 V 106" class="pv-sync"/>
+   <path d="M 347.56 54 V 106" class="pv-sync"/>
+   <path d="M 512.54 54 V 106" class="pv-sync"/>
+   <path d="M 563.13 67 l 5 5 l -5 5 l -5 -5 z" class="pv-frame"/>
+   <text x="570.13" y="69" class="pv-small pv-drive-text pv-halo">+π/4</text>
+   <path d="M 563.13 54 V 106" class="pv-sync"/>
+   <path d="M 728.11 54 V 106" class="pv-sync"/>
+   <path d="M 325.57 117 V 141" class="pv-due"/>
+   <text x="325.57" y="151" text-anchor="middle" class="pv-small pv-classical-text">due 352 ns</text>
+   <path d="M 541.14 117 V 141" class="pv-due"/>
+   <text x="541.14" y="151" text-anchor="middle" class="pv-small pv-classical-text">due 744 ns</text>
+   <path d="M 296.97 96 L 299.17 128" class="pv-arrow pv-arrow-request"/>
+   <path d="M 321.17 128 L 325.57 64" class="pv-arrow pv-arrow-answer"/>
+   <path d="M 512.54 96 L 514.74 128" class="pv-arrow pv-arrow-request"/>
+   <path d="M 536.74 128 L 541.14 64" class="pv-arrow pv-arrow-answer"/>
    <g>
-    <text x="255.79" y="117" class="pv-small pv-halo pv-window-text">answer may arrive</text>
-    <text x="463.69" y="117" class="pv-small pv-halo pv-window-text">answer may arrive</text>
-    <text x="548.80" y="54" class="pv-small pv-halo ">Y90</text>
+    <text x="262.37" y="117" class="pv-small pv-halo pv-window-text">answer may arrive</text>
+    <text x="477.94" y="117" class="pv-small pv-halo pv-window-text">answer may arrive</text>
+    <text x="542.54" y="54" class="pv-small pv-halo ">Y90</text>
    </g>
   </g>
   <path class="pv-head" d=""/>
@@ -102,41 +103,50 @@
  <g class="pv-cases">
   <text x="14" y="174" class="pv-lane">every case</text>
   <rect x="128" y="182" width="618" height="18" rx="3" class="pv-case-band pv-current"/>
-  <text x="132" y="195" class="pv-small">accepts, then accepts: kept</text>
-  <rect x="342" y="186" width="44" height="12" rx="2" class="pv-ghost pv-cond"/>
-  <text x="364" y="195" text-anchor="middle" class="pv-tiny">π 1</text>
-  <rect x="394" y="186" width="44" height="12" rx="2" class="pv-ghost pv-cond"/>
-  <text x="416" y="195" text-anchor="middle" class="pv-tiny">π 2</text>
-  <rect x="454" y="187" width="224" height="10" class="pv-track"/>
-  <rect x="454" y="187" width="217.71" height="10" class="pv-share"/>
+  <text x="132" y="195" class="pv-small">accepts: kept</text>
+  <rect x="342" y="186" width="44" height="12" rx="2" class="pv-fill pv-drive"/>
+  <text x="364" y="195" text-anchor="middle" class="pv-tiny pv-on-text">Y90</text>
+  <rect x="394" y="186" width="44" height="12" rx="2" class="pv-fill pv-readout"/>
+  <text x="416" y="195" text-anchor="middle" class="pv-tiny pv-on-text">read Z</text>
+  <rect x="446" y="186" width="44" height="12" rx="2" class="pv-ghost pv-cond"/>
+  <text x="468" y="195" text-anchor="middle" class="pv-tiny">π 1</text>
+  <rect x="498" y="186" width="44" height="12" rx="2" class="pv-ghost pv-cond"/>
+  <text x="520" y="195" text-anchor="middle" class="pv-tiny">read 2</text>
+  <rect x="550" y="186" width="44" height="12" rx="2" class="pv-ghost pv-cond"/>
+  <text x="572" y="195" text-anchor="middle" class="pv-tiny">π 2</text>
+  <rect x="610" y="187" width="68" height="10" class="pv-track"/>
+  <rect x="610" y="187" width="66.11" height="10" class="pv-share"/>
   <text x="684" y="195" class="pv-small">97.2%</text>
   <rect x="128" y="202" width="618" height="18" rx="3" class="pv-case-band"/>
   <text x="132" y="215" class="pv-small">rejects, then accepts: kept</text>
   <rect x="342" y="206" width="44" height="12" rx="2" class="pv-fill pv-drive"/>
-  <text x="364" y="215" text-anchor="middle" class="pv-tiny pv-on-text">π 1</text>
-  <rect x="394" y="206" width="44" height="12" rx="2" class="pv-ghost pv-cond"/>
-  <text x="416" y="215" text-anchor="middle" class="pv-tiny">π 2</text>
-  <rect x="454" y="207" width="224" height="10" class="pv-track"/>
-  <rect x="454" y="207" width="6.02" height="10" class="pv-share"/>
+  <text x="364" y="215" text-anchor="middle" class="pv-tiny pv-on-text">Y90</text>
+  <rect x="394" y="206" width="44" height="12" rx="2" class="pv-fill pv-readout"/>
+  <text x="416" y="215" text-anchor="middle" class="pv-tiny pv-on-text">read Z</text>
+  <rect x="446" y="206" width="44" height="12" rx="2" class="pv-fill pv-drive"/>
+  <text x="468" y="215" text-anchor="middle" class="pv-tiny pv-on-text">π 1</text>
+  <rect x="498" y="206" width="44" height="12" rx="2" class="pv-fill pv-readout"/>
+  <text x="520" y="215" text-anchor="middle" class="pv-tiny pv-on-text">read 2</text>
+  <rect x="550" y="206" width="44" height="12" rx="2" class="pv-ghost pv-cond"/>
+  <text x="572" y="215" text-anchor="middle" class="pv-tiny">π 2</text>
+  <rect x="610" y="207" width="68" height="10" class="pv-track"/>
+  <rect x="610" y="207" width="1.83" height="10" class="pv-share"/>
   <text x="684" y="215" class="pv-small">2.7%</text>
   <rect x="128" y="222" width="618" height="18" rx="3" class="pv-case-band"/>
   <text x="132" y="235" class="pv-small">rejects, then rejects: dropped</text>
-  <rect x="342" y="226" width="44" height="12" rx="2" class="pv-fill pv-drive"/>
-  <text x="364" y="235" text-anchor="middle" class="pv-tiny pv-on-text">π 1</text>
-  <rect x="394" y="226" width="44" height="12" rx="2" class="pv-fill pv-drive"/>
-  <text x="416" y="235" text-anchor="middle" class="pv-tiny pv-on-text">π 2</text>
-  <rect x="454" y="227" width="224" height="10" class="pv-track"/>
-  <rect x="454" y="227" width="1" height="10" class="pv-share"/>
+  <rect x="342" y="226" width="44" height="12" rx="2" class="pv-ghost pv-cond"/>
+  <text x="364" y="235" text-anchor="middle" class="pv-tiny">Y90</text>
+  <rect x="394" y="226" width="44" height="12" rx="2" class="pv-ghost pv-cond"/>
+  <text x="416" y="235" text-anchor="middle" class="pv-tiny">read Z</text>
+  <rect x="446" y="226" width="44" height="12" rx="2" class="pv-fill pv-drive"/>
+  <text x="468" y="235" text-anchor="middle" class="pv-tiny pv-on-text">π 1</text>
+  <rect x="498" y="226" width="44" height="12" rx="2" class="pv-fill pv-readout"/>
+  <text x="520" y="235" text-anchor="middle" class="pv-tiny pv-on-text">read 2</text>
+  <rect x="550" y="226" width="44" height="12" rx="2" class="pv-fill pv-drive"/>
+  <text x="572" y="235" text-anchor="middle" class="pv-tiny pv-on-text">π 2</text>
+  <rect x="610" y="227" width="68" height="10" class="pv-track"/>
+  <rect x="610" y="227" width="1" height="10" class="pv-share"/>
   <text x="684" y="235" class="pv-small">8.2e-4</text>
-  <rect x="128" y="242" width="618" height="18" rx="3" class="pv-case-band"/>
-  <text x="132" y="255" class="pv-small">accepts, then rejects: dropped</text>
-  <rect x="342" y="246" width="44" height="12" rx="2" class="pv-ghost pv-cond"/>
-  <text x="364" y="255" text-anchor="middle" class="pv-tiny">π 1</text>
-  <rect x="394" y="246" width="44" height="12" rx="2" class="pv-fill pv-drive"/>
-  <text x="416" y="255" text-anchor="middle" class="pv-tiny pv-on-text">π 2</text>
-  <rect x="454" y="247" width="224" height="10" class="pv-track"/>
-  <rect x="454" y="247" width="1" height="10" class="pv-share"/>
-  <text x="684" y="255" class="pv-small">3.2e-4</text>
-  <text x="454" y="174" class="pv-small">share of shots</text>
+  <text x="610" y="174" class="pv-small">share of shots</text>
  </g>
 </svg>

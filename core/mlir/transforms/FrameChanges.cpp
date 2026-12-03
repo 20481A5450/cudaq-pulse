@@ -23,6 +23,17 @@
 // are in. A change takes no time: no drive, readout,
 // loop or program starts, ends or lasts otherwise for it.
 //
+// Where the program's timing can move while it runs (a wait whose length is
+// an answer of a classical call, an answer waited for as long as it takes),
+// what follows on that timeline is a segment of its own, which starts when
+// that point is passed. A change written after such a point is made no
+// earlier than its segment starts, however early its tone and its line are
+// free: the controller reaches the change only then. So the time from the
+// change to the drive or readout that plays with it is the same however
+// long the wait or the answer takes, and so is the phase the tone gains in
+// it; and the change has one time whether the loop around it is kept or
+// written out.
+//
 // A change that a drive or readout plays with, later in the shot or in a
 // later iteration of a loop, is folded by the export into that pulse's
 // frame. Every change is kept, including one that no drive or readout
@@ -75,6 +86,7 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
+#include "cudaq-pulse/Analysis/ClassicalTiming.h"
 #include "cudaq-pulse/Analysis/Execution.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
@@ -137,14 +149,40 @@ bool notBefore(const Time &a, const Time &b) {
 /// it. The tone's line is its own, from `pulse.get_drive_line` or
 /// `pulse.get_readout_line`; for a tone of its own (`pulse.tone`) it is the
 /// line the tone last played on, else the one it next plays on.
+///
+/// With `segments`, for a module that can hold classical calls, also the
+/// point that opens the segment each change is in by program order: the
+/// latest wait whose length is an answer, or answer waited for as long as
+/// it takes, before the change on the timeline of its tone.
 class LinesAtChanges {
 public:
-  explicit LinesAtChanges(mlir::func::FuncOp function) {
+  LinesAtChanges(mlir::func::FuncOp function, bool segments)
+      : segments(segments) {
+    if (segments) {
+      mlir::MLIRContext *context = function->getContext();
+      timeline = mlir::StringAttr::get(context, classical::kTimelineAttr);
+      variable = mlir::StringAttr::get(context, "classical.variable");
+      blocking = mlir::StringAttr::get(context, "classical.blocking");
+    }
     for (mlir::Block &block : function.getBody())
       walk(block);
   }
 
   mlir::Value at(mlir::Operation *change) const { return lines.lookup(change); }
+
+  /// The op that opens the segment `change` is in, or null in the first.
+  mlir::Operation *opener(mlir::Operation *change) const {
+    return openers.lookup(change);
+  }
+
+  /// Whether `change` is in another segment than the branch `site`, whose
+  /// arms would list it at their start.
+  bool crosses(mlir::Operation *change, mlir::Operation *site) {
+    auto found = listed.find(site);
+    if (found == listed.end())
+      return false;
+    return found->second.lookup(timelineOf(change)) != openers.lookup(change);
+  }
 
 private:
   pulse::AllocationTracer trace;
@@ -153,6 +191,39 @@ private:
   llvm::DenseMap<mlir::Operation *, mlir::Value> current;
   llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>> replaced;
   llvm::DenseMap<mlir::Operation *, mlir::Value> lines;
+  bool segments;
+  mlir::StringAttr timeline, variable, blocking;
+  /// The latest op that opened a segment on each timeline, in program
+  /// order, and the one before each change.
+  llvm::SmallDenseMap<int64_t, mlir::Operation *, 2> opened;
+  llvm::DenseMap<mlir::Operation *, mlir::Operation *> openers;
+  /// What `opened` held where a branch starts, once a segment was opened.
+  llvm::DenseMap<mlir::Operation *,
+                 llvm::SmallDenseMap<int64_t, mlir::Operation *, 2>>
+      listed;
+
+  /// Whether `op` opens a segment: a scheduled wait whose length is an
+  /// answer of a classical call, or answer waited for as long as it takes.
+  bool opens(mlir::Operation *op) const {
+    if (mlir::isa<pulse::WaitOp>(op))
+      return op->getDiscardableAttr(variable) && pulse::hasStart(op);
+    return mlir::isa<classical::WaitOp>(op) &&
+           op->getDiscardableAttr(blocking) && pulse::hasStart(op);
+  }
+
+  /// The timeline `op` is on, as the listing of segments numbers it: its
+  /// own, else that of the line or tone it takes.
+  int64_t timelineOf(mlir::Operation *op) {
+    if (op->getDiscardableAttr(timeline))
+      return classical::intAttr(op, timeline);
+    for (mlir::Value operand : op->getOperands())
+      if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                    pulse::ToneType>(operand.getType())) {
+        mlir::Operation *allocation = trace(operand);
+        return allocation ? classical::intAttr(allocation, timeline) : 0;
+      }
+    return 0;
+  }
 
   void note(mlir::Value value) {
     if (!isLine(value))
@@ -172,7 +243,18 @@ private:
         if (mlir::Operation *line = lineOfTone(&op))
           if (mlir::Value version = current.lookup(line))
             lines[&op] = version;
+        if (!opened.empty())
+          if (mlir::Operation *opener = opened.lookup(timelineOf(&op)))
+            openers[&op] = opener;
         continue;
+      }
+      // One question at an op of a module without a classical function, as
+      // before a branch could be in another segment than a change.
+      if (segments) {
+        if (opens(&op))
+          opened[timelineOf(&op)] = &op;
+        else if (!opened.empty() && mlir::isa<mlir::scf::IfOp>(op))
+          listed[&op] = opened;
       }
       for (mlir::Region &region : op.getRegions())
         for (mlir::Block &inner : region) {
@@ -257,8 +339,9 @@ public:
         names(names) {}
 
   /// Places `change`, made where `line` (null if none) is the version of
-  /// its tone's line.
-  void place(mlir::Operation *change, mlir::Value line) {
+  /// its tone's line, in the segment `opener` (null in the first) opens.
+  void place(mlir::Operation *change, mlir::Value line,
+             mlir::Operation *opener) {
     size_t depth = pulse::enclosingLoops(change).size();
     mlir::Operation *source = nullptr;
     std::optional<Time> time = freeAt(change->getOperand(0));
@@ -314,6 +397,19 @@ public:
         }
       }
     }
+    // No earlier than its segment starts, and never past the drive or
+    // readout that plays with it.
+    if (opener) {
+      Time start = segmentStart(opener, change, depth);
+      if (!notBefore(*time, start)) {
+        start.base = std::max(start.base, time->base);
+        for (size_t l = 0; l < depth; ++l)
+          start.periods[l] = std::max(start.periods[l], time->periods[l]);
+        std::optional<Time> next = nextPulse(change->getResult(0), depth);
+        if (!next || notBefore(*next, start))
+          time = std::move(start);
+      }
+    }
     // Spacing for an update bus holds a change back (`pulse.hold_cycles`),
     // never past the drive or readout that plays with it.
     if (auto hold =
@@ -328,6 +424,35 @@ public:
   }
 
 private:
+  /// When the segment `opener` opens starts, for `change` in it: where the
+  /// wait ends at its lowest length, or where the answer is in. In the
+  /// iteration of the loops around both; after the last iteration of a loop
+  /// around the opener alone.
+  Time segmentStart(mlir::Operation *opener, mlir::Operation *change,
+                    size_t depth) const {
+    int64_t lowest = mlir::isa<pulse::WaitOp>(opener)
+                         ? classical::intAttr(opener, "pulse.min_cycles")
+                         : 0;
+    Time start = timeOf(opener, lowest);
+    llvm::SmallVector<mlir::scf::ForOp, 2> around =
+        pulse::enclosingLoops(opener);
+    llvm::SmallVector<mlir::scf::ForOp, 2> loops =
+        pulse::enclosingLoops(change);
+    size_t shared = 0;
+    while (shared < around.size() && shared < loops.size() &&
+           around[shared] == loops[shared])
+      ++shared;
+    start.periods.resize(around.size(), 0);
+    for (size_t l = shared; l < around.size(); ++l)
+      start.base += (std::max<int64_t>(
+                         pulse::constantTripCount(around[l]).value_or(1), 1) -
+                     1) *
+                    start.periods[l];
+    start.periods.resize(shared);
+    start.periods.resize(depth, 0);
+    return start;
+  }
+
   /// Whether `a` is later than `b` (none) in some iteration and not earlier
   /// in any, both with periods for the same loops.
   static bool later(const Time &a, const std::optional<Time> &b) {
@@ -459,6 +584,17 @@ private:
     return free.find(tone)->second;
   }
 
+  /// Whether `value` is what a round of a kept loop is given: a value the
+  /// loop carries from one round to the next, which its rounds change.
+  static bool roundsOwn(mlir::Value value) {
+    auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+    if (!argument || argument.getArgNumber() == 0)
+      return false;
+    auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+        argument.getOwner()->getParentOp());
+    return loop && !passesThrough(loop, argument.getArgNumber() - 1);
+  }
+
   /// The values findFree(`tone`) asks freeAt for.
   static void readsOf(mlir::Value tone,
                       llvm::SmallVectorImpl<mlir::Value> &reads) {
@@ -547,6 +683,19 @@ private:
       std::optional<Time> then = freeAt(branch.thenYield().getOperand(index));
       std::optional<Time> otherwise =
           freeAt(branch.elseYield().getOperand(index));
+      // One arm plays and the other hands on what a kept loop's round was
+      // given: that was free before the round began, so the value is free
+      // where the arm that plays ends, as it is with the loop written out.
+      mlir::Value thenValue = branch.thenYield().getOperand(index);
+      mlir::Value elseValue = branch.elseYield().getOperand(index);
+      auto plays = [&](mlir::Value value) {
+        mlir::Operation *source = sourceOf(value);
+        return source && branch->isAncestor(source);
+      };
+      if (then && !otherwise && roundsOwn(elseValue) && plays(thenValue))
+        otherwise = then;
+      else if (otherwise && !then && roundsOwn(thenValue) && plays(elseValue))
+        then = otherwise;
       if (!then || !otherwise)
         return std::nullopt;
       then->periods.resize(depth, 0);
@@ -671,8 +820,9 @@ bool follows(mlir::Operation *before, mlir::Operation *user) {
 class PendingChanges {
 public:
   PendingChanges(mlir::func::FuncOp function, const Names &names,
-                 int64_t &nextId)
-      : live(liveTones(function)), names(names), nextId(nextId) {}
+                 int64_t &nextId, LinesAtChanges *segments)
+      : live(liveTones(function)), names(names), nextId(nextId),
+        segments(segments) {}
 
   llvm::DenseSet<mlir::Value> live;
   /// The changes that are frame updates where they are made.
@@ -722,6 +872,8 @@ public:
 private:
   const Names &names;
   int64_t &nextId;
+  /// The segments of the function, when its module can have any.
+  LinesAtChanges *segments;
 
   /// Whether `user` of `tone` plays with it, or passes it on to what does.
   bool plays(mlir::Operation *user, mlir::Value tone) const {
@@ -854,12 +1006,34 @@ private:
     }
     if (changes.empty())
       return;
-    llvm::SmallVector<int64_t> &into = lists[{site, name}];
+    // A change made in one segment is not listed with an arm in another:
+    // the update would be at a cycle before the segment it is listed in
+    // starts, under a condition known only there. It is made where it is
+    // written, whichever way the program goes after it: an update of its
+    // own there, or, in a loop the branch is not in, the loop's after its
+    // last round, as a change the loop carries out to nothing.
     for (mlir::Operation *change : changes) {
+      mlir::Operation *listing = site;
+      mlir::StringAttr under = name;
+      if (segments && segments->crosses(change, site)) {
+        listing = nullptr;
+        for (mlir::scf::ForOp around : pulse::enclosingLoops(change))
+          if (!around->isAncestor(site)) {
+            listing = around;
+            under = names.exitUpdates;
+            break;
+          }
+        if (!listing) {
+          inPlace.insert(change);
+          continue;
+        }
+      }
       auto [it, inserted] = ids.try_emplace(change, nextId);
       if (inserted)
         ++nextId;
-      into.push_back(it->second);
+      llvm::SmallVector<int64_t> &into = lists[{listing, under}];
+      if (listing == site || !llvm::is_contained(into, it->second))
+        into.push_back(it->second);
     }
   }
 };
@@ -876,6 +1050,8 @@ bool placeAndMark(mlir::ModuleOp module) {
   int64_t nextId = 0;
   const Names names(context);
   bool changed = false;
+  // Only a module that declares a classical function has segments.
+  std::optional<bool> segments;
   for (auto function : module.getOps<mlir::func::FuncOp>()) {
     FramePlacement placement(context, names);
     std::optional<LinesAtChanges> lines;
@@ -894,9 +1070,12 @@ bool placeAndMark(mlir::ModuleOp module) {
       }
       if (change) {
         if constexpr (Place) {
-          if (!lines)
-            lines.emplace(function);
-          placement.place(op, lines->at(op));
+          if (!lines) {
+            if (!segments)
+              segments = classical::declaresClassicalCalls(module);
+            lines.emplace(function, *segments);
+          }
+          placement.place(op, lines->at(op), lines->opener(op));
         }
         changes = true;
       }
@@ -905,7 +1084,14 @@ bool placeAndMark(mlir::ModuleOp module) {
     // Without a frame change, none is pending anywhere.
     if (persistent || !changes)
       continue;
-    PendingChanges pending(function, names, nextId);
+    // Placing found the segments; marking alone finds them here.
+    if constexpr (!Place) {
+      segments = classical::declaresClassicalCalls(module);
+      if (*segments)
+        lines.emplace(function, true);
+    }
+    PendingChanges pending(function, names, nextId,
+                           lines && *segments ? &*lines : nullptr);
     function.walk([&](mlir::Operation *op) {
       if (isFrameChange(op))
         pending.unconsumed(op);

@@ -34,11 +34,17 @@ module attributes {pulse.control_system = #pulse.control_system<clock_period_fs 
 // A deadline shorter than the budget: 1 cycle to submit and 1000 to answer
 // is 1001, against a deadline of 800 (slack -201).
 module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>} {
-  // expected-error @+1 {{'f' cannot meet its deadline: its answer is due 1001 cycles after the submission starts, but the deadline is 800 (slack -201)}}
   classical.callable @f {dispatch_key = 3809224601 : i64, device = 0 : i64,
       args = [], results = ["f64"], latency_min_ns = 0.0,
       latency_nominal_ns = 500.0, latency_max_ns = 1000.0, mode = "bounded",
       submit = "eager", deadline_ns = 800.0}
+  func.func @late() {
+    %l = classical.get_link {device = 0 : i64} : !classical.link
+    // expected-error @+1 {{'f' cannot meet its deadline: its answer is due 1001 cycles after the submission starts, but the deadline is 800 (slack -201); raise deadline_ns, lower max_latency_ns or use a faster link}}
+    %l1, %h = classical.submit %l, @f() <{duration_cycles = 1 : i64, start_cycles = 0 : i64}> : () -> (!classical.link, !classical.future)
+    %v = classical.wait %h, @f <{duration_cycles = 0 : i64, start_cycles = 1001 : i64}> : f64
+    return
+  }
 }
 
 // -----
@@ -46,11 +52,35 @@ module attributes {pulse.control_system = #pulse.control_system<clock_period_fs 
 // The link's feedback latency counts against the deadline too.
 module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>,
                    classical.links = {"0" = {feedback_ns = 300.0 : f64}}} {
-  // expected-error @+1 {{its answer is due 1301 cycles after the submission starts, but the deadline is 1200 (slack -101)}}
   classical.callable @f {dispatch_key = 3809224601 : i64, device = 0 : i64,
       args = [], results = ["f64"], latency_min_ns = 0.0,
       latency_nominal_ns = 500.0, latency_max_ns = 1000.0, mode = "bounded",
       submit = "eager", deadline_ns = 1200.0}
+  func.func @late() {
+    %l = classical.get_link {device = 0 : i64} : !classical.link
+    // expected-error @+1 {{its answer is due 1301 cycles after the submission starts, but the deadline is 1200 (slack -101)}}
+    %l1, %h = classical.submit %l, @f() <{duration_cycles = 1 : i64, start_cycles = 0 : i64}> : () -> (!classical.link, !classical.future)
+    %v = classical.wait %h, @f <{duration_cycles = 0 : i64, start_cycles = 1301 : i64}> : f64
+    return
+  }
+}
+
+// -----
+
+// The timeout of the wait that takes the answer stands for max_latency_ns:
+// 1 cycle to submit and 3000 to answer is 3001, against a deadline of 1500.
+module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>} {
+  classical.callable @f {dispatch_key = 3809224601 : i64, device = 0 : i64,
+      args = [], results = ["f64"], latency_min_ns = 0.0,
+      latency_nominal_ns = 500.0, latency_max_ns = 1000.0, mode = "bounded",
+      submit = "eager", deadline_ns = 1500.0}
+  func.func @late() {
+    %l = classical.get_link {device = 0 : i64} : !classical.link
+    // expected-error @+1 {{'f' cannot meet its deadline: its answer is due 3001 cycles after the submission starts, but the deadline is 1500 (slack -1501); raise deadline_ns, lower the timeout of the wait that takes it or use a faster link}}
+    %l1, %h = classical.submit %l, @f() <{duration_cycles = 1 : i64, start_cycles = 0 : i64}> : () -> (!classical.link, !classical.future)
+    %ok, %v = classical.wait %h, @f <{duration_cycles = 0 : i64, start_cycles = 3001 : i64, timeout_ns = 3000.0 : f64}> : i1, f64
+    return
+  }
 }
 
 // -----

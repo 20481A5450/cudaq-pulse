@@ -147,8 +147,37 @@ scale, whose slope gives T1:
    fitted T1: 29.3 µs
 
 The fit gives 29.3 µs against the model's 29.1 µs. The small difference
-comes from the readout pulse: the qubit keeps decaying while it is
-measured.
+comes from the transmon's third level. The warm environment that leaves
+2.1% of the population excited also lifts part of level 1 to level 2, and
+that part comes back later, so level 1 alone doesn't follow one
+exponential. The readout pulse is not the cause: the qubit does keep
+decaying while it is measured, but by the same factor at every wait, which
+moves the line up or down and leaves its slope alone.
+
+Check it. Look at level 2 after 20 µs, then simulate the same sweep with
+two levels per transmon and fit again:
+
+.. code-block:: python
+
+   leaked = pulse.simulate(t1, qubit, 20_000.0).level_population(2)
+   print(f"level 2 after 20 µs:   {leaked:.3f}")
+
+   two_level = []
+   for wait_ns in waits:
+       result = pulse.simulate(t1, qubit, wait_ns, levels=2)
+       two_level.append(result.level_population(1))
+   excess = np.array(two_level) - d1.thermal_population
+   slope, intercept = np.polyfit(waits, np.log(excess), 1)
+   print(f"fitted T1, two levels: {-1 / slope / 1000:.1f} µs")
+
+.. code-block:: text
+   :class: output
+
+   level 2 after 20 µs:   0.011
+   fitted T1, two levels: 29.1 µs
+
+With two levels the readout is still there, and the fit returns the
+model's T1.
 
 .. themed-figure:: figures/t1_decay.svg
    :alt: Excited-state population of D1 after waits from 0 to 60 microseconds, falling from 0.97 toward the thermal population of 0.021. A straight-line fit to the log of the excess gives T1 = 29.3 microseconds; the exponential the model's 29.1 microseconds predicts runs through the points.
@@ -300,7 +329,121 @@ ground state for every wait, with no fringes.
    microsecond, while the echo stays near the ground state.
 
 What to notice: what's left of the echo is a slow rise from decay and
-dephasing during the wait, which an echo measurement of T2 fits.
+dephasing during the wait.
+
+Any detuning, not only this one
+-------------------------------
+
+The echo cancels a detuning whatever its size, as long as it stays the same
+during the sequence. To see it, make the detuning an argument. This kernel
+is ``echo`` with three switches: the detuning, whether the π pulse plays,
+and the sign of the last π/2 pulse, which the next section uses:
+
+.. code-block:: python
+
+   @pulse.kernel
+   def detuned(
+       qudit,
+       tau_ns: float,
+       detuning_hz: float,
+       refocus: int,
+       last: int,
+   ):
+       drive_line = get_drive_line(qudit)
+       readout_line = get_readout_line(qudit)
+       half_flip = drive_line.get_calibration(pulse.gates.X90)
+       flip = drive_line.get_calibration(pulse.gates.X)
+       measurement = readout_line.get_calibration(pulse.gates.READOUT)
+
+       shift_frequency(drive_line.tone, detuning_hz)
+       drive(drive_line, half_flip)
+       wait(drive_line, tau_ns / 2 * pulse.ns)
+       if refocus:
+           drive(drive_line, flip)
+       wait(drive_line, tau_ns / 2 * pulse.ns)
+       drive(drive_line, half_flip.replace(amplitude=last * half_flip.amplitude))
+       sync(drive_line, readout_line)
+       return readout(readout_line, measurement)
+
+Hold the wait at 2 µs and change the detuning, without the π pulse and
+with it:
+
+.. code-block:: python
+
+   print("detuning (kHz)  no echo   echo")
+   for detuning_hz in (0.0, 100e3, 250e3, 400e3, 1e6):
+       excited = []
+       for refocus in (0, 1):
+           result = pulse.simulate(detuned, qubit, 2000.0, detuning_hz, refocus, 1)
+           excited.append(result.level_population(1))
+       print(f"{detuning_hz / 1e3:14.0f}  {excited[0]:7.3f}  {excited[1]:.3f}")
+
+.. code-block:: text
+   :class: output
+
+   detuning (kHz)  no echo   echo
+                0    0.940  0.049
+              100    0.619  0.048
+              250    0.049  0.048
+              400    0.681  0.048
+             1000    0.919  0.048
+
+What to notice: without the π pulse the result swings from one end to the
+other with the detuning. With it, every detuning gives the same result.
+
+That is what an echo refocuses on hardware: a qubit frequency that differs
+from shot to shot but holds still during one shot.
+
+Fit the echo's T2
+-----------------
+
+What the echo cannot cancel is dephasing that changes during the wait. Its
+contrast decays with the wait, at the qubit's echo T2.
+
+The simulator has one dephasing rate per qudit, and no slow noise for a π
+pulse to refocus. By default that rate is the Ramsey T2*, which is why the
+echo above rose as fast as the Ramsey fringes shrink.
+``dephasing="t2_echo"`` uses the echo T2 instead: choose it for sequences
+that refocus, such as this one.
+
+Measure the contrast with the drive on resonance, as the difference
+between ending the sequence with a -π/2 pulse and with a +π/2 pulse. The difference removes what the two have
+in common, such as the decay during the readout:
+
+.. code-block:: python
+
+   def echo_t2_us(**options):
+       contrast = []
+       for tau_ns in waits:
+           ends = []
+           for last in (-1, 1):
+               result = pulse.simulate(detuned, qubit, tau_ns, 0.0, 1, last, **options)
+               ends.append(result.level_population(1))
+           contrast.append(ends[0] - ends[1])
+       slope, intercept = np.polyfit(waits, np.log(contrast), 1)
+       return -1 / slope / 1000
+
+
+   print(f"default dephasing:     {echo_t2_us():.1f} µs")
+   print(f"dephasing='t2_echo':   {echo_t2_us(dephasing='t2_echo'):.1f} µs")
+   two_level = echo_t2_us(dephasing="t2_echo", levels=2)
+   print(f"the same, two levels:  {two_level:.1f} µs")
+
+.. code-block:: text
+   :class: output
+
+   default dephasing:     34.0 µs
+   dephasing='t2_echo':   44.6 µs
+   the same, two levels:  46.2 µs
+
+What to notice:
+
+- with the default, the echo decays at the Ramsey T2*, 35 µs in the model;
+- with ``dephasing="t2_echo"`` and two levels, the fit returns the 46.2 µs
+  this page printed at the start;
+- with three levels both fits read about 3% short, as the T1 fit read
+  long: the warm environment also moves population from level 1 to
+  level 2, which takes coherence with it.
 
 Where to go next
 ----------------

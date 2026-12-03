@@ -377,7 +377,7 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
 
    .. grid-item-card:: ``27_realtime_decoding.py``
 
-      Real-time QEC decoding with a deadline and a fallback table: a decoder configured in CUDA-Q QEC, called with CUDA-Q QEC's own functions
+      Real-time QEC decoding with a deadline and a fallback table: the syndrome extracted with cross-resonance pulses on a five-transmon chain, and a decoder configured in CUDA-Q QEC, called with CUDA-Q QEC's own functions
 
       Source: :example:`27_realtime_decoding.py <27_realtime_decoding.py>`
 
@@ -387,7 +387,7 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
 
    .. grid-item-card:: ``28_t_state_injection.py``
 
-      T-state injection with the virtual-Z ``pulse.gates.T``, three-axis tomography, and a heralded repeat-until-success loop on the controller, post-selected on the herald's answer with ``result.postselect``
+      T-state preparation with the virtual-Z ``pulse.gates.T``, tomography, a herald on the controller repeated until it succeeds, and injection into a three-qubit repetition code with cross-resonance CNOTs on a custom chain
 
       Source: :example:`28_t_state_injection.py <28_t_state_injection.py>`
 

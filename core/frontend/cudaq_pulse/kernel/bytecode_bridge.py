@@ -13,7 +13,7 @@ from typing import Any
 
 from .._device import Qudit, Register
 from ._bytecode_normalize import DecodedCode, decode
-from ._emitter import PulseIREmitter, _extract_closures, add_source_note
+from ._emitter import PulseIREmitter, _extract_closures
 from ._unroll import resolve_unroll_threshold
 from .ir_builder import CompilationError, PythonIRBuilder
 
@@ -98,5 +98,7 @@ def _trace(
     try:
         return emitter.trace(prog)
     except Exception as e:
+        from ._emit_errors import add_source_note
+
         add_source_note(e)
         raise

@@ -716,6 +716,57 @@ def CallOp : PulseOp<"call", [
   let hasVerifier = 1;
 }
 
+def LeaveIfOp : PulseOp<"leave_if", []> {
+  let summary = "Leave the loop around it here when a flag is set";
+  let description = [{
+    The place in a round of an `scf.for` where the loop is left while the
+    program runs. The loop's bounds stay constants: they are the most
+    rounds it runs.
+
+    It takes the flag and one value for each value the loop carries (its
+    `iter_args`), in their order and of their types. When the flag is set,
+    the loop ends there and its results are those values: the rest of the
+    round and the rounds after it do not run. When it is not, the op's
+    results are the same values, the rest of the round runs with them, and
+    `scf.yield` carries on as in any loop. A loop whose flag is never set
+    runs all its rounds and gives what `scf.yield` gives.
+
+    Lines and tones are used once: the op takes each one the loop carries
+    and gives it back, as `pulse.sync` does with lines, so every line the
+    loop carries meets there.
+
+    The op stands directly in the body of its loop (not in a branch of it),
+    anywhere in the round, and a loop has at most one. The flag is any `i1`.
+
+    ```mlir
+    %d9, %t9, %r9, %u9 = scf.for %i = %c0 to %c16 step %c1
+        iter_args(%d = %d0, %t = %t0, %r = %r0, %u = %u0)
+        -> (!pulse.drive_line, !pulse.tone, !pulse.readout_line, !pulse.tone) {
+      %r1, %u1, %m = pulse.readout %r, %ro, %u, iq : ...
+      %d1, %r2 = pulse.sync %d, %r1 : ...
+      %one = pulse.is_set %m : !pulse.measurement -> i1
+      %zero = arith.xori %one, %true : i1
+      %d2, %t2, %r3, %u2 = pulse.leave_if %zero, %d1, %t, %r2, %u1
+          : !pulse.drive_line, !pulse.tone, !pulse.readout_line, !pulse.tone
+      %d3, %t3 = pulse.drive %d2, %x, %t2 : ...
+      %d4, %r4 = pulse.sync %d3, %r3 : ...
+      scf.yield %d4, %t3, %r4, %u2 : ...
+    }
+    ```
+
+    The schedule passes, `pulse-simplify-control-flow`, `pulse-verify`, the
+    lowering to the simulator and `load()` do not take a loop that holds
+    one yet; each refuses it by name.
+  }];
+  let arguments = !con((ins I1:$flag, Variadic<AnyType>:$values),
+                       PulseTimingArgs);
+  let results = (outs Variadic<AnyType>:$kept);
+  let assemblyFormat = [{
+    $flag (`,` $values^)? `` custom<Timing>("getOperationName()", $start_cycles, $duration_cycles, $period_cycles) attr-dict `` custom<CarriedTypes>(type($values), type($kept))
+  }];
+  let hasVerifier = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // IQ operations
 //===----------------------------------------------------------------------===//

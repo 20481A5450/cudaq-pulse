@@ -81,8 +81,8 @@ decoders and estimators.
 | [`08_readout_and_branching.py`](08_readout_and_branching.py) | Readout and branching on a measurement result | CPU, simulates |
 | [`19_classical_calls.py`](19_classical_calls.py) | Classical calls at QPU runtime: decoding with feed-forward, slack and latency reports | CPU, simulates |
 | [`transmon/transmon_surface17_surface_code_cycle.py`](transmon/transmon_surface17_surface_code_cycle.py) | The timeline of one surface-code cycle | CPU |
-| [`27_realtime_decoding.py`](27_realtime_decoding.py) | Real-time QEC decoding with a deadline and a fallback table: a CUDA-Q QEC decoder called with CUDA-Q QEC's own functions | CUDA-Q QEC (Linux) and an NVIDIA GPU for its decoder, simulates |
-| [`28_t_state_injection.py`](28_t_state_injection.py) | T-state injection with the virtual-Z `pulse.gates.T`, tomography, and a heralded repeat-until-success loop post-selected on a classical call's answer | CPU, simulates |
+| [`27_realtime_decoding.py`](27_realtime_decoding.py) | Real-time QEC decoding with a deadline and a fallback table: the syndrome extracted with cross-resonance pulses on a five-transmon chain, and a CUDA-Q QEC decoder called with CUDA-Q QEC's own functions | CUDA-Q QEC (Linux) and an NVIDIA GPU for its decoder, simulates |
+| [`28_t_state_injection.py`](28_t_state_injection.py) | T-state preparation with the virtual-Z `pulse.gates.T`, tomography, a herald repeated until it succeeds, and injection into a three-qubit repetition code with cross-resonance CNOTs on a custom chain | CPU, simulates |
 
 ## Describe a QPU
 

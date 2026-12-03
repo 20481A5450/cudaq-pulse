@@ -9,12 +9,14 @@ exports, classical calls and the modules behind them.
 """
 
 import ast
+import importlib.util
 import os
 import subprocess
 import sys
 from pathlib import Path
 
 import cudaq_pulse as pulse
+import pytest
 
 _ROOT = str(Path(pulse.__file__).parent.parent)
 
@@ -480,3 +482,114 @@ def test_simulating_loads_no_numpy_typing(tmp_path):
     # numpy.typing compiles regular expressions on import; the simulator
     # names its types for checkers only.
     assert _loaded(_PLAIN + "p.simulate(low)\n", tmp_path, ("numpy", "numpy.typing")) == ["numpy"]
+
+
+# The modules of the package a first compile imports, each with a ceiling on
+# its size: the nodes of its syntax tree, ``ast.walk`` of ``ast.parse`` of
+# its source. The first compile in a process loads all of a module's
+# compiled code, so everything added to one of these modules is paid by
+# every program, whether or not it runs, and the perf gate's first_compile
+# row counts its loading. Code a plain kernel does not run (an error's
+# wording, a feature's bookkeeping) belongs in a module imported where it is
+# first used, as _emit_errors is; raise a ceiling only for code every
+# compile runs.
+#
+# The nodes are counted, not the bytes of the compiled code, because the
+# count is the same for one source on every machine and every CPython the
+# package supports (3.12.0 to 3.12.16, 3.13, 3.14 and 3.15 agree), where
+# the compiled code of the tracer has four sizes over the releases of 3.12
+# alone, 477 bytes apart. A node is about six bytes of compiled code, and
+# comments and the text of a docstring are none. Each ceiling is the
+# module's count when it was set, so a statement more is seen.
+#
+# _emitter, 4 nodes: where an arm of an if on a value known only when the
+# program runs goes back to a loop's header and the other does not, the arm
+# handler asks kernel._loop_exit (loaded there) for the refusal, in place
+# of the one sentence it raised: the call takes two arguments more, the
+# tracer and the arm's start (2 nodes each).
+_FIRST_COMPILE = {
+    # The test of a value that results chose and the check of what an if
+    # can choose are not counted here: they are in _conditions, each behind
+    # a name here that gives way to it at its first use.
+    # And 4 nodes (31,166 -> 31,170): the call of kernel._loop_exit below.
+    "cudaq_pulse.kernel._emitter": 31_170,
+    "cudaq_pulse.kernel.bytecode_bridge": 526,
+    # The select of a value that results chose is not counted here: it is in
+    # _conditions, loaded at the first such value. The record of what an if
+    # tests is ("if": operands in the region record, 3 nodes): every if on
+    # a measurement result writes it. And the four nodes of one opcode,
+    # _STAND_IN: the opcodes of the packed records are read from this module
+    # (tools/check-packed-schema.py); the code that writes the record is in
+    # kernel/_loop_entries.py.
+    # And 19 nodes where a wait whose length is an answer hands its record
+    # to kernel/_break_sites.py, which notes its kernel line: the import,
+    # the call with the record's five values, and the return.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_522,
+}
+# The standard library's modules packed_ir_builder imports with it.
+_FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
+# _PLAIN up to its compile: the kernel and the quantum system.
+_PLAIN_KERNEL = _PLAIN.rsplit("low = ", 1)[0]
+
+
+def test_a_first_compile_imports_only_the_tracer_and_the_packed_builder(tmp_path):
+    script = tmp_path / "probe.py"
+    script.write_text(
+        _PLAIN_KERNEL
+        + "before = set(sys.modules)\n"
+        + "p.compile(k).lower(dev.qudits[0])\n"
+        + "print(sorted(set(sys.modules) - before))\n"
+    )
+    env = dict(os.environ, PYTHONPATH=_ROOT)
+    result = subprocess.run(
+        [sys.executable, str(script)], env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    loaded = set(ast.literal_eval(result.stdout.strip().splitlines()[-1]))
+    assert {m for m in loaded if m.startswith("cudaq_pulse")} == set(_FIRST_COMPILE)
+    assert loaded - set(_FIRST_COMPILE) <= _FIRST_COMPILE_STDLIB
+
+
+@pytest.mark.parametrize("module", sorted(_FIRST_COMPILE))
+def test_a_module_the_first_compile_imports_stays_under_its_ceiling(module):
+    source = Path(importlib.util.find_spec(module).origin).read_text()
+    nodes = sum(1 for _ in ast.walk(ast.parse(source)))
+    assert nodes <= _FIRST_COMPILE[module], (
+        f"{module} has {nodes:,} syntax nodes, over its ceiling of {_FIRST_COMPILE[module]:,}: "
+        "move what a plain kernel does not run into a module imported on first use"
+    )
+
+
+_TIMING_BREAKS = (
+    "cudaq_pulse.kernel._break_sites",
+    "cudaq_pulse._break_errors",
+    "cudaq_pulse._timing",
+)
+
+_ANSWER_WAIT = """
+@p.classical(max_latency_ns=200, link="gpu")
+def gap(s: p.Bits) -> float:
+    return 40.0 if s[0] else 80.0
+
+@p.kernel
+def waits(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(500, 0.05))
+    t = gap.submit([m]).result()
+    wait(d, t * p.ns, bounds=(20 * p.ns, 100 * p.ns))
+
+waited = p.compile(waits, control_system=system).lower(dev.qudits[0])
+assert "pulse.break_line = 0" in waited.mlir()
+"""
+
+
+def test_only_a_wait_whose_length_is_an_answer_loads_what_notes_its_kernel_line(tmp_path):
+    # A program with classical calls, compiled and exported, loads nothing
+    # of the kernel lines of such waits; the first such wait loads the
+    # module that notes them, and neither the errors' nor the report's.
+    plain = _PROGRAM + "low.export_to_controller(); low.segments()\n"
+    assert _loaded(plain, tmp_path, _TIMING_BREAKS) == []
+    assert _loaded(_PROGRAM + _ANSWER_WAIT, tmp_path, _TIMING_BREAKS) == [
+        "cudaq_pulse.kernel._break_sites"
+    ]

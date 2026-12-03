@@ -11,6 +11,13 @@ add_dependencies(CudaqPulseBroadcastLines CudaqPulsePulseIncGen)
 set_target_properties(CudaqPulseBroadcastLines PROPERTIES POSITION_INDEPENDENT_CODE ON)
 llvm_update_compile_flags(CudaqPulseBroadcastLines)
 
+# RunOutLoops.cpp, the same way.
+set(LLVM_OPTIONAL_SOURCES BroadcastLines.cpp RunOutLoops.cpp)
+add_library(CudaqPulseRunOutLoops OBJECT RunOutLoops.cpp)
+add_dependencies(CudaqPulseRunOutLoops CudaqPulsePulseIncGen)
+set_target_properties(CudaqPulseRunOutLoops PROPERTIES POSITION_INDEPENDENT_CODE ON)
+llvm_update_compile_flags(CudaqPulseRunOutLoops)
+
 add_mlir_dialect_library(CudaqPulsePulseTransforms
   PulseVerify.cpp
   PulseCallCheck.cpp
@@ -20,6 +27,7 @@ add_mlir_dialect_library(CudaqPulsePulseTransforms
   Fusion.cpp
   Rewrite.cpp
   ScheduleAlap.cpp
+  TimelineRounds.cpp
   PulseExpandCalls.cpp
   ClassicalCheck.cpp
   FrameChanges.cpp

@@ -58,6 +58,14 @@ def alias_entries(words: Iterable[str]) -> addnodes.index:
 
 
 def _add_aliases(app: Sphinx, doctree: nodes.document) -> None:
+    # A glossary term's index entry is for the general index, which Sphinx
+    # has already collected; as a "main" entry in the search index it would
+    # come before the API and the guides.
+    for glossary in doctree.findall(addnodes.glossary):
+        for index in glossary.findall(addnodes.index):
+            index["entries"] = [
+                (kind, word, target, "", key) for kind, word, target, _, key in index["entries"]
+            ]
     # The entries are part of the page as read, where the search index finds
     # them. They go last, clear of the title and of the fields that open a page.
     words = app.config.search_aliases.get(app.env.docname)

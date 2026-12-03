@@ -343,6 +343,68 @@ def test_a_call_of_a_placed_kernel_does_not_check_the_type_of_its_values(monkeyp
     assert 0 < public - call <= 8, (call, public)
 
 
+@pulse.kernel
+def _waits_on_any_qudit(q: pulse.Qudit, tau: float):
+    d = get_drive_line(q)
+    drive(d, square(40, 0.2))
+    wait(d, tau, bounds=(16, 4000))
+    drive(d, square(40, 0.2))
+
+
+@pytest.mark.level0
+def test_a_call_placed_on_another_qudit_without_its_value_names_it():
+    call = pulse.compile(_waits_on_any_qudit).lower(Q[3], 100.0)
+    with pytest.raises(pulse.InvalidTypeError, match=r"missing the value of 'tau'"):
+        call.bind([], (5,), call.quantum_system)
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ([], r"got 0 values for 1 float parameters \(tau\); missing the value of 'tau'"),
+        ([100.0, 200.0], r"got 2 values for 1 float parameters \(tau\); 1 more than it has"),
+    ],
+)
+def test_a_call_placed_on_another_qudit_names_the_values_it_lacks(values, message):
+    # A call of a kernel of any qudits, bound again on another qudit, takes
+    # its values anew: the wrong number of them is the error the module
+    # without values gives, however often the call was bound again before.
+    call = pulse.compile(_waits_on_any_qudit).lower(Q[3], 100.0)
+    again = call.bind([200.0], (5,), call.quantum_system)
+    third = again.bind([300.0], (7,), call.quantum_system)
+    for bound in (call.generic, call, again, third):
+        with pytest.raises(pulse.InvalidTypeError, match=message):
+            bound.bind(values, (9,), call.quantum_system)
+
+
+@pytest.mark.parametrize("values", [100.0, None, "100.0", {"tau": 100.0}], ids=repr)
+def test_a_call_placed_on_another_qudit_refuses_what_is_no_list_of_values(values):
+    # What the module without values says of it, the call and the calls
+    # bound again say too.
+    call = pulse.compile(_waits_on_any_qudit).lower(Q[3], 100.0)
+    again = call.bind([200.0], (5,), call.quantum_system)
+    with pytest.raises(pulse.InvalidTypeError) as expected:
+        call.generic.bind(values, (9,), call.quantum_system)
+    assert "bind() takes a list or tuple of values" in str(expected.value)
+    for bound in (call, again):
+        with pytest.raises(pulse.InvalidTypeError) as refused:
+            bound.bind(values, (9,), call.quantum_system)
+        assert str(refused.value) == str(expected.value)
+
+
+def test_a_call_is_placed_again_as_often_as_wanted():
+    call = pulse.compile(_waits_on_any_qudit).lower(Q[3], 100.0)
+    again = call.bind([200.0], (5,), call.quantum_system)
+    third = again.bind([300.0], (7,), call.quantum_system)
+    fourth = third.bind([400.0], (9,), call.quantum_system)
+    for bound, tau, qudit in ((again, 200.0, 5), (third, 300.0, 7), (fourth, 400.0, 9)):
+        assert (bound.arguments, bound.carriers) == ((tau,), (qudit,))
+        events = [(e.kind, e.qudit, e.start) for e in bound.schedule]
+        assert events == [("drive", qudit, 0), ("wait", qudit, 40), ("drive", qudit, 40 + tau)]
+    # Bound again without carriers and without values, a call is itself.
+    assert third.bind([]) is third
+
+
 @pytest.mark.parametrize(
     ("values", "error", "message"),
     [

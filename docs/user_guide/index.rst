@@ -202,6 +202,18 @@ Decisions during a shot.
 
          How-to and reference
 
+   .. grid-item-card:: Where Timing Is Exact and Where It Can Move
+      :link: timing
+      :link-type: doc
+      :link-alt: Where Timing Is Exact and Where It Can Move
+      :columns: 12 12 8 8
+
+      Which waits and answers leave a schedule exact, which let it move, which lines move together, and where such a point cannot be.
+
+      .. card-footer::
+
+         Reference
+
 Simulation
 ----------
 
@@ -235,3 +247,4 @@ its own.
    scheduling
    custom_passes
    classical_calls
+   timing

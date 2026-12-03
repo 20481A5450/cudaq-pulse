@@ -1144,6 +1144,9 @@ struct ControllerWalk : ControllerExpressions {
     uint64_t seq = std::numeric_limits<uint64_t>::max();
     // With `track`, what the frequency and phase after it depend on.
     std::vector<int64_t> frequencyDependencies, phaseDependencies;
+    // The segment it is made in: a loop lists its last round's change
+    // after the loop, which can be a later segment.
+    int64_t segment = 0;
   };
   /// The latest executions of each change a loop or branch lists
   /// (`pulse.carried`); a loop leaves its last iteration's.
@@ -1154,6 +1157,8 @@ struct ControllerWalk : ControllerExpressions {
     c.op = op;
     c.iteration.assign(iteration.begin(), iteration.end());
     c.start = pulse::scheduledStart(op, iteration);
+    if (segments)
+      c.segment = segments->visit(op, iteration);
     const Frame &frame = frameOf(op->getOperand(0));
     c.frequency = frame.frequencyHz;
     if (c.start)
@@ -1216,6 +1221,8 @@ struct ControllerWalk : ControllerExpressions {
       knownIndex = static_cast<int32_t>(known.size()) - 1;
     }
     ControllerRecord &r = record("frame_update", c.op);
+    if (segments)
+      r.segment = c.segment;
     if (track) {
       dependencies.back()[0] = c.frequencyDependencies;
       dependencies.back()[1] = c.phaseDependencies;
@@ -1284,6 +1291,7 @@ struct ControllerWalk : ControllerExpressions {
       last.iteration[depth] = trips - 1;
       last.start = pulse::scheduledStart(last.op, last.iteration);
       last.phase = extend(previous.phase, last.phase, more);
+      last.segment += more * (last.segment - previous.segment);
       all.resize(from);
       all.push_back(std::move(last));
     }

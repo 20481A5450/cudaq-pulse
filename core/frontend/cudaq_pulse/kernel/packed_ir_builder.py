@@ -84,6 +84,9 @@ _SELECT = 41
 _MAX_CYCLES = 42
 # [site number, kind] of the op just written: idle replacement's trace only.
 _SITE = 43
+# [0, a result, what stands for it] and [1, what stood for it, the same or
+# its twin]: written by kernel/_loop_entries.py.
+_STAND_IN = 46
 _LATENCY_MODE = {"bounded": 0, "timeout": 1, "blocking": 2}
 # "and" and "or" take two i1 values only (compare_bits).
 _COMPARE = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5, "and": 6, "or": 7}
@@ -496,7 +499,7 @@ class PackedIRBuilder:
         # Every op writes at least one word after counting itself, so the
         # op past the limit reaches the cap set here, or an earlier one.
         if self._op_count > limit:
-            from ._emitter import instruction_limit_error
+            from ._emit_errors import instruction_limit_error
 
             raise instruction_limit_error(self._op_count, limit, self._limit_checks)
         from ._emitter import note_unrolled_progress
@@ -935,8 +938,11 @@ class PackedIRBuilder:
             self._record(_FOR_END, [len(results), *inits, *yields, *(r.vid for r in results)])
         elif kind == "scf.if":
             self._record(_IF_BEGIN, [operands[0].vid])
-            self._regions.append({"cached": len(self._numeric_vids)})
-            self._open_scope(loop=False)
+            # "if": what the if tests, for a test inside its arms of the same
+            # value (``_settled``); the arm is the else arm once the region
+            # has an "else".
+            self._regions.append({"cached": len(self._numeric_vids), "if": operands})
+            self._open_scope(False)
         elif kind == "scf.else":
             self._record(_ELSE, [])
             self._regions[-1]["else"] = ()
@@ -1450,30 +1456,12 @@ class PackedIRBuilder:
         """The id of *value* as a *dtype* ("i64", "f64" or "waveform"): one
         select between its two values, each made once where it is first
         needed. Lowering keeps it, or emits each op that reads it in both
-        arms of an if on its condition."""
-        key = (value, dtype)
-        vid = self._numeric_vids.get(key)
-        if vid is not None:
-            return vid
-        then = self._selected(value.then, dtype, specializes)
-        other = self._selected(value.other, dtype, specializes)
-        vid = self._next_id
-        self._next_id += 1
-        self._put((_header(_SELECT, 4), vid, value.cond.vid, then, other))
-        self._numeric_vids[key] = vid
-        self.selects = True
-        return vid
+        arms of an if on its condition. (``_conditions.select``: only a value
+        that results chose is selected, and that module is loaded then.)"""
+        from ._conditions import select
 
-    def _selected(self, value: Any, dtype: str, specializes: bool) -> int:
-        if isinstance(value, Selection):
-            return self.select(value, dtype, specializes)
-        if dtype == "waveform":
-            return int(value.vid)
-        return self._get_numeric_vid(value, dtype, specializes)
+        return select(self, value, dtype, specializes)
 
-    # Reject the bounds of a wait whose length comes from an answer when
-    # they are not on ``wait_grid``: the run clamps the length to them, and
-    # every later op on every line moves by it.
     def _check_answer_bounds(self, line: IRValue, lowest: int, highest: int) -> None:
         grid = self.wait_grid
         off = [b for b in (lowest, highest) if b >= 0 and b % grid]
@@ -1535,6 +1523,12 @@ class PackedIRBuilder:
                 self.variable_waits.append((floats, None, highest, text))
                 if self.wait_grids is not None:
                     self.wait_grids.append(grid or 1)
+            # What follows the wait moves with its length: its record names
+            # the kernel line, for what is said about the wait later.
+            from ._break_sites import put_wait
+
+            put_wait(self, line, result, cycles, lowest, highest)
+            return
         else:
             cycles = self._get_numeric_vid(rounded, "i64", specializes=False)
             self.variable_waits.append((duration, lowest, highest))

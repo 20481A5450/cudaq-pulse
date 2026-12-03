@@ -165,6 +165,15 @@ of the outcomes from the same branch probabilities.
    result.branches         # [Branch(levels=(0,), probability=0.5, calls=()), ...]
    result.records          # one row of outcomes per shot
 
+``density_matrix`` is given in the reference that rotates at each simulated
+qudit's own frequency, before the couplings among the simulated qudits
+dress it. The tone of a coupled
+qudit's drive line is at its dressed frequency, which its couplings move
+(by about g²/detuning for one neighbour). So a phase read from
+``density_matrix`` drifts against the tone at their difference, while
+populations are the same in both. To measure a phase as the tone sees it,
+turn it onto a population with a pulse and read that.
+
 ``result.postselect(keep)`` is the result over the branches the test
 ``keep`` accepts, a function of a ``Branch``: its state is their state,
 normalized, ``acceptance`` is the probability of the kept branches, and

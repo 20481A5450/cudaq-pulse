@@ -5,7 +5,7 @@
 Getting Started
 ===============
 
-.. warning::
+.. note::
 
    CUDA-Q Pulse is a research preview: expect bugs and incompatible changes
    between releases. It is not a supported CUDA-Q product feature.

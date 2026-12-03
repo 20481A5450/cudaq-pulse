@@ -44,11 +44,34 @@ compares them with a stored baseline.
 QEC-Scale Compilation
 ---------------------
 
-``benchmarks/simulation/qec_scaling.py`` builds a synthetic syndrome
-extraction cycle of a rotated surface code of distance *d* on
-:math:`2d^2 - 1` qudits, then traces, builds, verifies and schedules it (no
-optimization passes). Each repeat compiles from scratch; the script prints
-each stage's median over the repeats:
+``benchmarks/simulation/qec_scaling.py`` compiles one syndrome-extraction
+cycle of a rotated surface code of odd distance *d*, on :math:`2d^2 - 1`
+qudits, with the default passes and the default schedule. Each repeat
+compiles from scratch, and the script prints each stage's median over the
+repeats: tracing the kernel, building the module, the passes and the
+schedule.
+
+The cycle is the standard one (Fowler et al., Phys. Rev. A 86, 032324
+(2012), with the step order of Tomita and Svore, Phys. Rev. A 90, 062320
+(2014)):
+
+- :math:`d^2` data qudits and :math:`d^2 - 1` ancillas, one per stabilizer:
+  weight 4 in the bulk, weight 2 on the boundary;
+- a Hadamard on every X-check ancilla;
+- four steps of CNOTs, every stabilizer in parallel: an X check's ancilla
+  controls its data qudits in the order NW, NE, SW, SE, and a Z check's
+  data qudits control its ancilla in the order NW, SW, NE, SE;
+- the second Hadamard on every X-check ancilla, and a readout of every
+  ancilla.
+
+A CNOT is an echoed cross-resonance sequence: two cross-resonance pulses on
+the control's drive line at the target's tone, around an X pulse, and two
+SX pulses on the target. A Hadamard is an SX pulse between two phase shifts
+of the tone. The cycle has no reset and no feedback, and its pulse
+amplitudes are fixed, uncalibrated values: the benchmark measures
+compilation and simulates nothing. ``tests/test_qec_scaling.py`` checks
+that the stabilizers are those of the code and that no qudit is in two
+CNOTs of one step.
 
 .. code-block:: bash
 
@@ -56,35 +79,46 @@ each stage's median over the repeats:
 
 .. list-table::
    :header-rows: 1
-   :widths: 16 16 16 26 26
+   :widths: 10 10 12 10 12 14 16 16
 
    * - Distance
      - Qudits
+     - Stabilizers
+     - CNOTs
      - Operations
+     - Length of the cycle
      - Compile time, median of 5
      - Peak memory of the process
    * - 31
      - 1,921
-     - 20,401
-     - 263 ms
-     - about 53 MB
+     - 960
+     - 3,720
+     - 30,011
+     - 1,480 ns
+     - 289 ms
+     - about 67 MB
 
-Of the 263 ms, tracing the kernel takes 224 ms, building the module 17 ms,
-verifying it 4.2 ms and scheduling 18 ms. The peak memory is the maximum
+Of the 289 ms, tracing the kernel takes 220 ms, building the module 13 ms,
+the passes 24 ms and scheduling 31 ms. The peak memory is the maximum
 resident set size of the whole Python process, imports included, as
 ``getrusage`` reports it.
 
-Host: an x86-64 Linux workstation, idle apart from the benchmark, running it
-in the ``quay.io/pypa/manylinux_2_28_x86_64`` image that the wheels are built
-in: Python 3.12, NumPy 2.5, and cudaq-pulse built from source there (a
-development build of 0.1.0, compiler and CPU simulation). In six runs of the
-command above the median compile time was 256 to 265 ms, and the fastest
-single compile 256 ms. The table gives the middle run.
+Host: a 32-core x86-64 Linux workstation (Ubuntu 22.04), idle apart from
+the benchmark, with Python 3.12 and NumPy 2.5 in a virtual environment that
+holds the wheel built from source at commit ``d62f3ff72`` (a development
+build of 0.1.1, compiler and CPU simulation), running this script as it is
+in the repository. Each run of the command above is a new process; in six
+runs the median compile time was 286 to 295 ms and the peak memory 67 to
+68 MB. The table gives a middle run. The host's 1-minute load average was
+0.00 before the runs and 0.15 after them.
 
-``--code gross`` builds the same kind of cycle for the [[144,12,12]]
-bivariate bicycle ("gross") code instead: 144 data and 144 check qudits,
-each check interacting with its six data qudits in turn, with any two
-qudits allowed to couple. It is measured the same way:
+``--code gross`` compiles a cycle of the [[144,12,12]] bivariate bicycle
+("gross") code instead (Bravyi et al., Nature 627, 778 (2024)): 144 data
+qudits, 72 X checks and 72 Z checks of weight 6, with any two qudits
+allowed to couple. Its CNOTs run in twelve steps, the six terms of the Z
+checks and then the six of the X checks, each step one CNOT per check in
+parallel. That order measures every stabilizer; it is not the paper's
+interleaved order of depth 7.
 
 .. code-block:: bash
 
@@ -92,26 +126,29 @@ qudits allowed to couple. It is measured the same way:
 
 .. list-table::
    :header-rows: 1
-   :widths: 16 16 16 26 26
+   :widths: 14 10 10 10 12 14 16 14
 
    * - Code
      - Qudits
+     - Checks
+     - CNOTs
      - Operations
+     - Length of the cycle
      - Compile time, median of 5
      - Peak memory of the process
    * - [[144,12,12]]
      - 288
-     - 4,320
-     - 54 ms
-     - about 41 MB
+     - 144
+     - 864
+     - 6,354
+     - 3,560 ns
+     - 62 ms
+     - about 43 MB
 
-Of the 54 ms, tracing the kernel takes 45 ms, building the module 3.6 ms,
-verifying it 0.9 ms and scheduling 4.2 ms. These come from the host and
-image above, lightly loaded, with the cudaq-pulse 0.1.0 wheels and this
-script. In five runs of the command
-the median compile time was 53 to 54 ms and the peak memory 40 to 41 MB;
-the table gives the middle run. In the same session, the distance-31
-command gave 265 ms (264 to 269 ms in five runs) and 53 MB.
+Of the 62 ms, tracing the kernel takes 48 ms, building the module 2.8 ms,
+the passes 5.0 ms and scheduling 6.7 ms. These come from the same host,
+build and session as the distance-31 row; in six runs of the command the
+median compile time was 61 to 63 ms and the peak memory 43 to 44 MB.
 
 Calling again with new values
 -----------------------------
@@ -148,9 +185,9 @@ about their cost ("Cost" in :doc:`user_guide/writing_backends`):
 ``benchmarks/compiler/controller_export.py`` measures it on a round of
 error-correction shape on 32 qudits: a drive and a phase change on every
 drive line, a sync, a readout of half of the qudits, a sync. The round runs
-in a loop the compiler keeps, or is written out once per round, for 10 to
-100,000 rounds. Each row is five runs in fresh processes. *Check* is the
-controller check a compile makes, timed again on its own. *Flat export* is
+in a loop the compiler keeps, for 10 to 100,000 rounds. Each row is five
+runs in fresh processes. *Check* is the controller check a compile makes,
+timed again on its own. *Flat export* is
 the program with every execution listed; the *kept-loop form* holds a loop
 once, with its trip count.
 
@@ -160,10 +197,9 @@ once, with its trip count.
 
 .. list-table:: Compile, check and export against rounds on 32 qudits; times in ms, median of 5 (lowest to highest)
    :header-rows: 1
-   :widths: 9 11 11 17 15 17 10 10
+   :widths: 10 12 19 16 19 12 12
 
    * - Rounds
-     - Loop
      - Events
      - Compile
      - Check
@@ -171,95 +207,52 @@ once, with its trip count.
      - Flat export size
      - Kept-loop form size
    * - 10
-     - kept
      - 532
      - 11.3 (11.2 to 11.4)
      - 2.4 (2.3 to 2.4)
      - 1.9 (1.8 to 1.9)
      - 191 kB
      - 21.5 kB
-   * - 10
-     - written out
-     - 532
-     - 26.6 (26.5 to 26.9)
-     - 2.6 (2.6 to 2.6)
-     - 2.0 (1.9 to 2.0)
-     - 191 kB
-     - 89.0 kB
    * - 100
-     - kept
      - 5,032
      - 12.7 (12.7 to 25.9)
      - 2.7 (2.7 to 2.8)
      - 13.3 (12.2 to 13.4)
      - 1.82 MB
      - 21.6 kB
-   * - 100
-     - written out
-     - 5,032
-     - 230.6 (230.4 to 235.6)
-     - 26.7 (26.2 to 26.8)
-     - 13.8 (13.7 to 14.1)
-     - 1.81 MB
-     - 794 kB
    * - 1,000
-     - kept
      - 50,032
      - 12.7 (12.4 to 12.8)
      - 2.9 (2.8 to 2.9)
      - 151.4 (149.6 to 153.7)
      - 18.3 MB
      - 21.6 kB
-   * - 1,000
-     - written out
-     - 50,032
-     - 2,735 (2,688 to 2,766)
-     - 402.9 (391.6 to 419.3)
-     - 176.4 (171.2 to 179.8)
-     - 18.1 MB
-     - 7.91 MB
    * - 10,000
-     - kept
      - 500,032
      - 12.7 (12.6 to 12.8)
      - 2.8 (2.8 to 2.9)
      - 1,524 (1,486 to 1,545)
      - 185 MB
      - 21.7 kB
-   * - 10,000
-     - written out
-     - 500,032
-     - 31,018 (29,907 to 31,363)
-     - 6,093 (5,729 to 6,176)
-     - 2,011 (1,920 to 2,023)
-     - 183 MB
-     - 79.9 MB
    * - 100,000
-     - kept
      - 5,000,032
      - 12.4 (12.3 to 12.7)
      - 2.8 (2.8 to 3.1)
      - 14,658 (14,503 to 14,965)
      - 1.87 GB
      - 21.8 kB
-   * - 100,000
-     - written out
-     - 5,000,032
-     - 322,516 (316,675 to 334,074)
-     - 66,228 (65,411 to 67,059)
-     - 20,907 (20,852 to 21,728)
-     - 1.85 GB
-     - 807 MB
 
 What the table shows:
 
-- with the loop kept, the compile and the check do not grow with the
-  rounds: about 12.7 ms and 2.8 ms from 100 rounds to 100,000, and the
-  kept-loop form stays near 21.7 kB;
-- the flat export grows with the events, whichever way the loop is
-  written: 14.7 s and 1.87 GB at 100,000 rounds with the loop kept;
-- written out, the compile and the check grow with the rounds too: 322.5 s
-  and 66.2 s at 100,000 rounds.
+- the compile and the check do not grow with the rounds: about 12.7 ms and
+  2.8 ms from 100 rounds to 100,000, and the kept-loop form stays near
+  21.7 kB;
+- the flat export grows with the events: 14.7 s and 1.87 GB at 100,000
+  rounds;
+- the same rounds written out one after another, which the script also
+  measures, are the same events and the same flat export, but the compile
+  and the check then grow with the rounds: 322.5 s and 66.2 s at 100,000
+  rounds, and the other form, with no loop to hold once, is 807 MB.
 
 Host: a Linux x86-64 workstation with a 32-core CPU, idle apart from the
 benchmark, Python 3.12, with cudaq-pulse built from source at commit

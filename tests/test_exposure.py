@@ -261,3 +261,37 @@ def test_it_prints_as_a_table():
     ]  # fmt: skip
     assert text[1].split()[:9] == ["0", "-", "1", "480", "80", "0", "400", "83.3", "yes"]
     assert isinstance(pulse.compile(ramsey).lower(Q[0], Q[1]).exposure, pulse.compiler.Exposure)
+
+
+@pulse.kernel
+def branch_on_any_qudits(a: pulse.Qudit, b: pulse.Qudit):
+    da = get_drive_line(a)
+    rb = get_readout_line(b)
+    m = readout(rb, square(200 * pulse.ns, 0.05))
+    sync(da, rb)
+    if m:
+        drive(da, square(40 * pulse.ns, 0.3))
+    drive(da, square(20 * pulse.ns, 0.1))
+
+
+@pulse.kernel
+def branch_on_given_qudits(a, b):
+    da = get_drive_line(a)
+    rb = get_readout_line(b)
+    m = readout(rb, square(200 * pulse.ns, 0.05))
+    sync(da, rb)
+    if m:
+        drive(da, square(40 * pulse.ns, 0.3))
+    drive(da, square(20 * pulse.ns, 0.1))
+
+
+def test_a_kernel_of_any_qudits_has_the_rows_of_the_qudits_a_call_binds():
+    compiled = pulse.compile(branch_on_any_qudits)
+    for a, b in ((0, 1), (5, 3)):
+        placed = compiled.lower(Q[a], Q[b])
+        assert placed.carriers == (a, b)
+        written = pulse.compile(branch_on_given_qudits).lower(Q[a], Q[b])
+        assert placed.exposure == written.exposure
+        assert [(row.qudit, row.cycles, row.idle_cycles) for row in placed.exposure] == sorted(
+            [(a, 520, 480), (b, 520, 120)]
+        )

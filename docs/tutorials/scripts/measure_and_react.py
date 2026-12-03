@@ -112,3 +112,34 @@ for event in scheduled.schedule:
 #   readout      80    600
 #   drive       680     80
 #   readout     760    600
+
+
+# %% With a controller's feedback latency
+controller = pulse.Controller(feedback_latency_cycles=400)
+control_system = pulse.ControlSystem(controllers=[controller])
+controlled = system.replace(control_system=control_system)
+
+compiled = pulse.compile(active_reset, quantum_system=controlled)
+delayed = compiled.lower(controlled.qudits[0])
+
+print(f"{'kind':8} {'start':>6} {'length':>6}")
+for event in delayed.schedule:
+    start = event.start_cycles
+    length = event.duration_cycles
+    print(f"{event.kind:8} {start:>6} {length:>6}")
+
+# Prints:
+#   kind      start length
+#   drive         0     80
+#   readout      80    600
+#   drive      1080     80
+#   readout    1160    600
+
+
+for name, program in (("no control system", scheduled), ("200 ns feedback", delayed)):
+    ground = pulse.simulate(program).level_population(0)
+    print(f"{name:18} ground state at the end: {ground:.4f}")
+
+# Prints:
+#   no control system  ground state at the end: 0.9987
+#   200 ns feedback    ground state at the end: 0.9952

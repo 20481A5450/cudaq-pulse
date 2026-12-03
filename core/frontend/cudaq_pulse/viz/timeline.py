@@ -8,9 +8,11 @@ kernel using matplotlib.
 
 from __future__ import annotations
 
+import math
+import numbers
 import os
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .._errors import InvalidTypeError, InvalidValueError
 
@@ -33,6 +35,17 @@ _CLASSICAL_KINDS = ("submit", "answer")
 
 def _rgb(color: str) -> tuple[float, float, float]:
     return tuple(int(color[i : i + 2], 16) / 255 for i in (1, 3, 5))  # type: ignore[return-value]
+
+
+def _is_figsize(figsize: Any) -> bool:
+    try:
+        width, height = figsize
+    except (TypeError, ValueError):
+        return False
+    return all(
+        isinstance(size, numbers.Real) and not isinstance(size, bool) and 0 < float(size) < math.inf
+        for size in (width, height)
+    )
 
 
 def plot_schedule(
@@ -66,6 +79,10 @@ def plot_schedule(
             )
         events = schedule.schedule
         names = dict(schedule.options.machine.link_names)
+    if not _is_figsize(figsize):
+        raise InvalidValueError(
+            f"figsize is (width, height) in inches, two numbers greater than 0; got {figsize!r}"
+        )
     link_label = {v: k for k, v in names.items()}
     # Rows are lines, then the links of classical calls.
     spans: list[tuple[str, tuple[bool, int], int, int]] = []
