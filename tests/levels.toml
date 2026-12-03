@@ -216,6 +216,4 @@
 "tests/test_namespace.py::test_ruff_builtins_are_the_kernel_language" = "repository hygiene: the linter's list of builtins"
 "tests/test_namespace.py::test_the_installed_builtins_stub_reexports_exactly_ops_all" = "the editor stub lists the kernel language"
 "tests/test_namespace.py::test_builtins_stub_reexports_exactly_ops_all" = "the editor stub's generator lists the kernel language"
-"tests/test_namespace.py::test_the_release_ships_no_neutral_atom_target" = "release hygiene"  # scope-ok
-"tests/test_namespace.py::test_tracked_files_have_no_neutral_atom_remnants" = "release hygiene, over every tracked file"  # scope-ok
 "tests/physics/test_dissipation.py::test_t2_of_a_qutrit_02" = "a slow physics check, also marked nightly"
