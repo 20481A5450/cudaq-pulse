@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 from . import _clocks
 from ._clocks import ClockPlan
 from ._device import Qudit
-from ._errors import CompilationError
+from ._errors import CompilationError, InvalidTypeError
 from ._programs import _structure
 from .compiler import _DEFAULT_MACHINE
 from .kernel._kernel import Kernel, _dispatchers, _static_key
@@ -253,33 +253,90 @@ def _lengths_read(kernel: Kernel[Any]) -> tuple[int, ...]:
     return lengths
 
 
-# By class of a kernel that is not a plain one (one with a ``loop_exit=``),
-# the class of such a kernel once it has asked.
-_ASKING: dict[type, type] = {}
+# What the class a kernel of a class of its own takes at its first
+# question is made of (``_asking_class``); each is one name to look up.
+_SHAPED = property(_lengths_read)
+_new_class = type.__new__
+_set_on_class = type.__setattr__
+_IMMUTABLE = 1 << 8  # Py_TPFLAGS_IMMUTABLETYPE
+
+
+# The first base of the class a kernel of a class of its own (a subclass of
+# ``Kernel``, or a kernel with a ``loop_exit=``) takes at its first question:
+# no subclass hook runs for that class, and called, it makes a kernel of the
+# class it was made of. No docstring: the kernel's class's is the one found.
+class _Made(Kernel):  # type: ignore[type-arg]
+    __init_subclass__ = object.__init_subclass__
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        return cls.__bases__[-1](*args, **kwargs)
+
+
+# What a class statement or typing keeps on a class, which the class made
+# would otherwise find here before the kernel's class.
+for _name in ("__parameters__", "__firstlineno__", "__static_attributes__"):
+    if _name in vars(_Made):
+        delattr(_Made, _name)
+
+
+def _subclassed(cls: type, **kwargs: Any) -> None:
+    # The subclass hook of the class made, which refuses a subclass: no
+    # hook of the user's would run for one, and calling it would make a
+    # kernel of the user's class, not of the subclass.
+    made = next(base for base in cls.__bases__ if "_shaped" in vars(base))
+    own = made.__bases__[-1]
+    raise InvalidTypeError(
+        f"cannot subclass the class a kernel of {own.__qualname__} takes once its trace "
+        f"depends on the lines of its runtime qudits; subclass "
+        f"{own.__module__}.{own.__qualname__}"
+    )
 
 
 def _asking_class(kernel: Kernel[Any]) -> weakref.WeakSet[Any] | None:
     """Give *kernel*, not a plain one, the class of its kind whose
     ``_shaped`` is ``_lengths_read``, and return the new set of its
     dispatchers that keep a specialization per lines; ``None`` if it has
-    that class: it has asked before. The caller holds ``_switching``."""
-    cls = kernel.__class__
-    if cls.__dict__.get("_shaped") is not None:
+    that class: it has asked before. The caller holds ``_switching``.
+
+    The class is a subclass of the kernel's class, made once and kept on
+    it as ``_pulse_asking``, so it lives as long as that class does. It is
+    an instance of the metaclass of the kernel's class, made without
+    running that metaclass or a subclass hook (``_Made``): what they set on
+    the kernel's class it finds there. It is named as the kernel's class
+    (module, qualified name, docstring and first line too), so the kernel's
+    type prints and documents as that class."""
+    own = kernel.__class__.__dict__
+    if "_shaped" in own:
         return None
-    asking = _ASKING.get(cls)
+    asking = own.get("_pulse_asking")
     if asking is None:
-        # Named as its base (module and qualified name too), so the
-        # kernel's type prints as the class it was made of.
-        asking = _ASKING[cls] = type(
+        cls = kernel.__class__
+        asking = _new_class(  # type: ignore[call-overload]
+            cls.__class__,
             cls.__name__,
-            (cls,),
+            (_Made, cls),
             {
-                "_shaped": property(_lengths_read),
+                "_shaped": _SHAPED,
+                "__init_subclass__": _subclassed,
                 "__module__": cls.__module__,
                 "__qualname__": cls.__qualname__,
+                "__doc__": cls.__doc__,
+                "__firstlineno__": own.get("__firstlineno__"),
             },
         )
-    keyed: weakref.WeakSet[Any] = weakref.WeakSet()
+        try:
+            # Past a metaclass's own ``__setattr__``. A class that takes no
+            # attribute has a class made for each of its kernels.
+            _set_on_class(cls, "_pulse_asking", asking)
+        except (AttributeError, TypeError):
+            if cls.__flags__ & _IMMUTABLE:
+                # Its kernels cannot change class: they keep it, as
+                # before (a dispatcher another thread makes for one
+                # while it is first asked is not found).
+                keyed: weakref.WeakSet[Any] = weakref.WeakSet()
+                kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+                return keyed
+    keyed = weakref.WeakSet()
     kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
     kernel.__class__ = asking
     return keyed

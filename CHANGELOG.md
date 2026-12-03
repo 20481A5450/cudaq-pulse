@@ -1036,8 +1036,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   anything. A kernel with a `loop_exit=` also no longer looks through every
   compiled kernel of the process at each such question. Such a kernel, and
   one of a subclass of `pulse.Kernel`, takes at its first question a
-  subclass of its class with that class's module and names, so
-  `type(kernel)` prints as before and `isinstance` holds.
+  subclass of its class, made once per class without running the class's
+  `__init_subclass__` or metaclass, and kept on the class as
+  `_pulse_asking` (so `vars()` of the class shows it). From then on
+  `type(kernel) is` the class no longer holds, and `isinstance` does;
+  `type(kernel)` has the class's names, docstring and source, calling it
+  makes a kernel of the class, and it cannot be subclassed.
 - **`exposed_cycles` counts the waits on a line.** `classical_report()`
   looked only at drives and readouts to find when the first use of an
   answer could start. A variable wait whose length is the answer, with a

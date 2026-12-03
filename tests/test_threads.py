@@ -10,6 +10,8 @@ dispatcher made while its kernel is first asked for a line.
 
 from __future__ import annotations
 
+import abc
+import dataclasses
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -509,6 +511,305 @@ def test_a_kernel_that_asks_keeps_the_name_of_its_class():
             back = pickle.loads(pickle.dumps(again))
             assert back.kernel is kernel
             assert _drives(back, qpu, (0, 2)) == _ROUNDED
+
+
+# Kernel classes of a user's own, each with what a class may run or keep
+# when it is made: what each made or ran is in _HOOKED, by name in _BY_NAME.
+_HOOKED: list[type] = []
+_BY_NAME: dict[str, type] = {}
+
+
+class _Tagged(pulse.Kernel):
+    """Takes a class keyword, and keeps its subclasses by name."""
+
+    def __init_subclass__(cls, *, tag, **kwargs):
+        super().__init_subclass__(**kwargs)
+        cls.tag = tag
+        _HOOKED.append(cls)
+        _BY_NAME[f"{cls.__module__}.{cls.__qualname__}"] = cls
+
+
+class _TaggedOne(_Tagged, tag="one"):
+    """A kind of _Tagged."""
+
+    def called(self):
+        return f"{self.tag} {self.__name__}"
+
+
+class _Flavored(type):
+    def __new__(mcls, name, bases, namespace, *, flavor, **kwargs):
+        made = super().__new__(mcls, name, bases, namespace, **kwargs)
+        made.flavor = flavor
+        _HOOKED.append(made)
+        return made
+
+
+class _Spiced(pulse.Kernel, metaclass=_Flavored, flavor="salt"):
+    """A metaclass of its own, which takes a class keyword."""
+
+    def __repr__(self):
+        return f"{self.flavor} {super().__repr__()}"
+
+
+class _Shaped(pulse.Kernel, abc.ABC):
+    @abc.abstractmethod
+    def unit(self): ...
+
+
+class _InCycles(_Shaped):
+    """An abstract base's kind."""
+
+    def unit(self):
+        return "cycles"
+
+
+class _Generic[**P](pulse.Kernel[P]):
+    """A generic kind."""
+
+
+@dataclasses.dataclass(init=False, eq=False, repr=False)
+class _Noted(pulse.Kernel):
+    note: str = "noted"
+
+
+class _Slotted(pulse.Kernel):
+    __slots__ = ("mark",)
+
+
+class _Registered(pulse.Kernel):
+    """Keeps its subclasses by name."""
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        _HOOKED.append(cls)
+        _BY_NAME[f"{cls.__module__}.{cls.__qualname__}"] = cls
+
+
+class _Plugin(_Registered):
+    """Found by its name."""
+
+
+_OWN = [_Mine, _TaggedOne, _Spiced, _InCycles, _Generic, _Noted, _Slotted, _Plugin, "local"]
+
+
+def _asked(own):
+    """A kernel of *own* (a class made here for "local") that has asked for
+    the lines of its runtime qudits, the quantum system it asked on, and
+    its class."""
+    if own == "local":
+
+        class Local(pulse.Kernel):
+            """A class made inside a function."""
+
+        own = Local
+    qpu = _two_timesteps()
+    kernel = own(_rounded)
+    assert _drives(kernel, qpu, (2, 0)) == _ROUNDED
+    assert type(kernel) is not own and isinstance(kernel, own)
+    return kernel, qpu, own
+
+
+@pytest.mark.parametrize("own", [_TaggedOne, _Spiced], ids=["hook", "metaclass"])
+def test_a_kernel_class_made_with_a_class_keyword_asks(own):
+    # At its first question a kernel of a class of the user's own takes a
+    # subclass of it. Making it runs neither the subclass hook nor the
+    # metaclass of the user's class, either of which may take a keyword the
+    # class statement gave.
+    hooked = list(_HOOKED)
+    kernel, qpu, own = _asked(own)
+    assert _HOOKED == hooked
+    assert own.__name__ in repr(type(kernel))
+    if own is _TaggedOne:
+        assert kernel.called() == "one _rounded"
+    else:
+        assert repr(kernel).startswith("salt <pulse kernel _rounded")
+
+
+@pytest.mark.parametrize("own", _OWN, ids=lambda own: getattr(own, "__name__", own))
+def test_the_class_a_kernel_takes_makes_kernels_of_the_users_class(own):
+    kernel, qpu, own = _asked(own)
+    another = type(kernel)(_rounded)
+    assert type(another) is own
+    assert _drives(another, qpu, (0, 2)) == _ROUNDED
+    assert type(another) is type(kernel)
+
+
+def test_a_registry_of_kernel_classes_by_name_keeps_the_users_class():
+    hooked = list(_HOOKED)
+    kernel, qpu, own = _asked(_Plugin)
+    assert _BY_NAME["tests.test_threads._Plugin"] is _Plugin
+    assert _HOOKED == hooked
+
+
+@pytest.mark.parametrize("own", _OWN, ids=lambda own: getattr(own, "__name__", own))
+def test_the_class_a_kernel_takes_has_the_docstring_of_the_users_class(own):
+    import inspect
+
+    kernel, qpu, own = _asked(own)
+    assert type(kernel).__doc__ == own.__doc__
+    # A class with none documents as its first base with one.
+    assert inspect.getdoc(type(kernel)) == inspect.getdoc(own)
+
+
+def _source(cls):
+    import inspect
+
+    try:
+        return inspect.getsource(cls)
+    except OSError as error:
+        return type(error)
+
+
+@pytest.mark.parametrize(
+    "own", [*_OWN, "made by type()"], ids=lambda own: getattr(own, "__name__", own)
+)
+def test_the_class_a_kernel_takes_has_the_source_of_the_users_class(own):
+    if own == "made by type()":
+        own = type("_Dynamic", (pulse.Kernel,), {"__module__": __name__})
+    kernel, qpu, own = _asked(own)
+    assert _source(type(kernel)) == _source(own)
+    assert isinstance(_source(own), str) or own.__name__ == "_Dynamic"
+
+
+@pytest.mark.parametrize("own", _OWN, ids=lambda own: getattr(own, "__name__", own))
+def test_the_class_a_kernel_takes_is_kept_on_the_users_class(own):
+    # Kept on the user's class, the class made lives as long as that class.
+    kernel, qpu, own = _asked(own)
+    assert vars(own)["_pulse_asking"] is type(kernel)
+    second = own(_rounded)
+    assert type(second) is own
+    assert _drives(second, qpu, (0,)) == {0: _ROUNDED[0]}
+    assert type(second) is type(kernel)
+
+
+@pytest.mark.parametrize("own", _OWN, ids=lambda own: getattr(own, "__name__", own))
+def test_the_class_a_kernel_takes_finds_what_the_users_class_has(own):
+    # The class made has nothing of its own that the user's class has: the
+    # user's methods, super() chains and what its class statement, its
+    # metaclass, typing or a decorator kept on it are found as before.
+    import functools
+
+    kernel, qpu, own = _asked(own)
+    made = type(kernel)
+    assert issubclass(made, own) and isinstance(kernel, own) and isinstance(kernel, made)
+    for name in ("tag", "flavor", "__parameters__", "__dataclass_fields__", "__slots__"):
+        assert getattr(made, name, None) is getattr(own, name, None)
+    shown = functools.singledispatch(lambda _: "a kernel")
+    shown.register(own, lambda _: "its class")
+    assert shown(kernel) == "its class"
+    if own is _InCycles:
+        assert kernel.unit() == "cycles"
+    if own is _Slotted:
+        kernel.mark = 1
+        assert kernel.mark == 1
+
+
+def test_the_class_a_kernel_takes_is_not_subclassed_and_its_own_is():
+    qpu = _two_timesteps()
+    kernel = _TaggedOne(_rounded)
+    assert _drives(kernel, qpu, (0, 2)) == _ROUNDED
+    with pytest.raises(TypeError, match=r"subclass tests\.test_threads\._TaggedOne$"):
+
+        class Made(type(kernel), tag="two"):
+            pass
+
+    class Again(_TaggedOne, tag="two"):
+        pass
+
+    assert _HOOKED[-1] is Again and Again.tag == "two"
+    again = Again(_rounded)
+    assert type(again) is Again and again.called() == "two _rounded"
+    assert _drives(again, qpu, (2, 0)) == _ROUNDED
+    assert type(again).__bases__[1:] == (Again,) and type(type(again)(_rounded)) is Again
+
+
+def test_kernel_classes_made_inside_a_function_are_freed():
+    import gc
+    import weakref
+
+    qpu = _two_timesteps()
+    kept = []
+
+    def one():
+        class Local(pulse.Kernel):
+            pass
+
+        kernel = Local(_rounded)
+        assert _drives(kernel, qpu, (0,)) == {0: _ROUNDED[0]}
+        kept.append((weakref.ref(Local), weakref.ref(type(kernel))))
+
+    for _ in range(200):
+        one()
+    gc.collect()
+    assert [ref() for pair in kept for ref in pair] == [None] * 400
+
+
+class _Refusing(type):
+    # typing sets __parameters__ on a subclass of a generic class.
+    def __setattr__(cls, name, value):
+        if not name.startswith("__"):
+            raise AttributeError(f"{cls.__name__} takes no attributes")
+        super().__setattr__(name, value)
+
+
+def _closed(error):
+    class Closed(type):
+        @property
+        def _pulse_asking(cls):
+            return None
+
+        @_pulse_asking.setter
+        def _pulse_asking(cls, value):
+            raise error(f"cannot set '_pulse_asking' attribute of type {cls.__name__!r}")
+
+    return Closed
+
+
+def _immutable(cls):
+    """Give *cls* the flag a class made by C code may have, which refuses
+    any attribute and any change of an instance's class."""
+    import ctypes
+
+    words = (ctypes.c_ulong * 64).from_address(id(cls))
+    found = [i for i in range(64) if words[i] == cls.__flags__]
+    assert len(found) == 1
+    words[found[0]] |= 1 << 8  # Py_TPFLAGS_IMMUTABLETYPE
+    with pytest.raises(TypeError, match="immutable"):
+        cls.anything = None
+
+
+@pytest.mark.parametrize(
+    "refuses", ["__slots__", "__setattr__", AttributeError, TypeError, "immutable"]
+)
+def test_a_kernel_class_that_takes_no_attribute(refuses):
+    # A metaclass's own __setattr__ is passed by, and a class's __slots__ are
+    # its instances': the class made is kept. A class that takes no attribute
+    # has a class made per kernel; its kernels keep their class if it is
+    # immutable, and find their dispatchers as before.
+    meta = type
+    if refuses == "__setattr__":
+        meta = _Refusing
+    elif refuses in (AttributeError, TypeError):
+        meta = _closed(refuses)
+
+    class Closed(pulse.Kernel, metaclass=meta):
+        __slots__ = ("mark",) if refuses == "__slots__" else ()
+
+    if refuses == "immutable":
+        _immutable(Closed)
+    qpu = _two_timesteps()
+    kernels = [Closed(_rounded), Closed(_rounded)]
+    for kernel in kernels:
+        assert _drives(kernel, qpu, (2, 0)) == _ROUNDED
+        assert isinstance(kernel, Closed)
+    kept = vars(Closed).get("_pulse_asking")
+    if refuses in ("__slots__", "__setattr__"):
+        assert kept is type(kernels[0]) is type(kernels[1]) is not Closed
+    elif refuses == "immutable":
+        assert kept is None and type(kernels[0]) is type(kernels[1]) is Closed
+    else:
+        assert kept is None and type(kernels[0]) is not type(kernels[1])
+        assert Closed not in (type(kernels[0]), type(kernels[1]))
 
 
 def _rounded_each(register: pulse.Register, amplitudes: list[float], cycles):
