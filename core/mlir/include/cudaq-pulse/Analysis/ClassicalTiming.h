@@ -937,11 +937,10 @@ annotateClassicalCalls(mlir::func::FuncOp function) {
       std::optional<double> timeout = waitTimeoutNs(submit);
       setInt(attrs, budgetName,
              budgetCycles(callable, link, clock, timeout,
-                          callUncertaintyNs(submit, controllers, trace, takers,
-                                            usedWhereItDecides(callable, link,
-                                                               controllers),
-                                            callable, link,
-                                            timeout.has_value())));
+                          callUncertaintyNs(
+                              submit, controllers, trace, takers,
+                              usedWhereItDecides(callable, link, controllers),
+                              callable, link, timeout.has_value())));
       setInt(attrs, deviceName, callable.getDevice());
       setInt(attrs, inFlightName, link.slots);
       if (callable.getSubmit() == "eager")
