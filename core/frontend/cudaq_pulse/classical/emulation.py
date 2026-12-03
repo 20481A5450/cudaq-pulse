@@ -150,13 +150,20 @@ class InProcess:
             return self.call(function, request)
         key = self._keys.get(function.name)
         request_id, timestamp, args = wire.decode_request(function, request, key)
+        # A CUDA-Q QEC decoder times itself, leaving out the replay of the
+        # shot's earlier calls, which a decoder serving it live made already.
+        served = getattr(handler, "served", None) if history is not None else None
         t0 = time.perf_counter_ns()
         try:
-            answer = handler(*args) if history is None else handler(*args, history=history)
+            if served is not None:
+                answer, service_ns = served(args, history)
+            else:
+                answer = handler(*args) if history is None else handler(*args, history=history)
+                service_ns = float(time.perf_counter_ns() - t0)
         except _NotReadyError:
+            # A decoder with nothing enqueued since its reset says so at once.
             reply = wire._status_answer(request_id, timestamp, _NOT_READY)
-            return reply, float(time.perf_counter_ns() - t0)
-        service_ns = float(time.perf_counter_ns() - t0)
+            return reply, 0.0 if served is not None else float(time.perf_counter_ns() - t0)
         return wire.encode_answer(function, answer, request_id, timestamp), service_ns
 
     def close(self) -> None:

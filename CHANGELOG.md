@@ -1336,6 +1336,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line's next sync, the cycles the qudit idles through from where the
   fill's window now ends to that sync are listed as left alone where
   they are as long as the threshold.
+- **`emulate()` does not count the replay of a shot's decoder calls as the
+  decoder's time.** In process, a CUDA-Q QEC `get_corrections` or
+  `get_logical_measurements` resets the decoder and replays the shot's
+  earlier calls of it, and the default `service_time="measured"` timed that
+  replay with the read: the answer's latency grew with the shot's rounds,
+  so a decoder that answers in time was reported late once a shot had
+  enough of them, and the shot took the timeout arm. Only the read is timed
+  now, as over `serve_udp`, where the decoder keeps its state and replays
+  nothing.
+
 - **`round_duration` and `custom()` on a line that has had an operation,
   where the controllers' timesteps or sample rates differ.** A kernel lost
   track of the line's qudit after the line's first operation.
@@ -2843,7 +2853,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   ns in examples 19 and 20), where it was the nearest cycle. The Uhrig
   sequence of `examples/13_dynamical_decoupling.py` places its pulses with
   `pulse.round_duration`, which changes nothing on such a line.
-
 ## [0.1.0] - 2026-11-13
 
 The first public release, a research preview: APIs, dialects and numerical
