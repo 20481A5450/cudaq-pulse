@@ -623,10 +623,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   An empty mapping states nothing: `Controller(peer_latency_cycles={})`
   has `peer_latency_cycles` `None`.
 
-  Exports do not change: `Controller.as_dict()` and the `limits` of a
-  controller export list `"peer_latency_cycles": 0` for a controller that
-  states none, as before, the latency an outcome counts (so
-  `Controller(**data)` of that data states 0). A system file
+  The `limits` of a controller export are listed as before: they, and
+  `Controller.as_dict()`, list `"peer_latency_cycles": 0` for a
+  controller that states none, the latency an outcome counts. A
+  program's export is the same on a system that states none and on one
+  that states 0, and `Controller(**data)` of that data is a controller
+  that states 0. A system file
   (and `ControlSystem.as_dict()`) holds `peer_latency_cycles` only when
   it is stated, 0 included, so a system reads back as it was built; it
   held `0` for a controller that stated none. The module attribute prints
