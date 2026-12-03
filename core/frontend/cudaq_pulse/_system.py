@@ -3188,8 +3188,8 @@ def _model_data(model: Any) -> dict[str, Any] | None:
     kind = next((k for k, cls in _model_kinds().items() if type(model) is cls), None)
     if kind is None:
         raise InvalidValueError(
-            f"a system file holds only the shipped simulation models (transmon, generic); "
-            f"{type(model).__name__} is not one, so give the quantum system by registered name"
+            f"a system file holds the simulation models transmon and generic only; "
+            f"{type(model).__name__} is neither, so give the quantum system by registered name"
         )
     data: dict[str, Any] = {"kind": kind}
     if model._levels:

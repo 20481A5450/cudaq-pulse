@@ -13,6 +13,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`OscillatorModel`: a simulation model that is not named for one device.**
+  `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
+  nonlinear oscillators coupled by exchange, the physics `TransmonModel`
+  simulates, and `TransmonModel` is now its subclass. A qudit that gives no
+  `anharmonicity_hz` is a linear mode (a resonator, a storage cavity) with as
+  many levels as the model gives it, where `TransmonModel` refuses it above two
+  levels. `OscillatorModel` is immutable, as `SimulationModel` and
+  `TransmonModel` are. Systems, programs and results on `TransmonModel` are
+  unchanged. A system file names the models `transmon` and `generic` only, so
+  `QuantumSystem.as_dict()` refuses a system on `OscillatorModel`, as it
+  refuses any other model.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.

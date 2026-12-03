@@ -9037,13 +9037,8 @@ private:
 
 namespace {
 
-/// Make `cls` immutable, as built-in types are: setting or deleting an
-/// attribute of the class raises TypeError. Its bases must be immutable
-/// already; its subclasses are not made immutable.
-void freezeType(nb::handle cls) {
-  if (!PyType_Check(cls.ptr()))
-    throw nb::type_error("freeze_type takes a class");
-  auto *type = reinterpret_cast<PyTypeObject *>(cls.ptr());
+/// Make `type` immutable, whose bases are immutable already.
+void freezeOne(PyTypeObject *type) {
 #if !defined(Py_LIMITED_API) && PY_VERSION_HEX >= 0x030E0000
   if (PyType_Freeze(type) < 0)
     throw nb::python_error();
@@ -9062,12 +9057,6 @@ void freezeType(nb::handle cls) {
     return;
   }
 #endif
-  // What PyType_Freeze does, before 3.14.
-  nb::tuple mro = nb::borrow<nb::tuple>(cls.attr("__mro__"));
-  for (size_t i = 1; i < mro.size(); ++i)
-    if (!(PyType_GetFlags(reinterpret_cast<PyTypeObject *>(mro[i].ptr())) &
-          Py_TPFLAGS_IMMUTABLETYPE))
-      throw nb::type_error("freeze_type: a base of the class is mutable");
 #if defined(Py_LIMITED_API)
   // The stable ABI hides PyTypeObject. tp_flags follows the object header
   // and 18 pointer-sized slots in every CPython 3.12 and 3.13 (no stable
@@ -9085,6 +9074,22 @@ void freezeType(nb::handle cls) {
   // method cache as it was. Invalidating it would retag the class from the
   // built-in types' counter.
 #endif
+}
+
+/// Make `cls` immutable, as built-in types are: setting or deleting an
+/// attribute of the class raises TypeError. Its mutable bases are made
+/// immutable first, the most basic first (the reverse of its MRO, in which
+/// every class comes before its bases); its subclasses are not.
+void freezeType(nb::handle cls) {
+  if (!PyType_Check(cls.ptr()))
+    throw nb::type_error("freeze_type takes a class");
+  nb::tuple mro = nb::borrow<nb::tuple>(cls.attr("__mro__"));
+  for (size_t i = mro.size(); i-- > 1;) {
+    auto *base = reinterpret_cast<PyTypeObject *>(mro[i].ptr());
+    if (!(PyType_GetFlags(base) & Py_TPFLAGS_IMMUTABLETYPE))
+      freezeOne(base);
+  }
+  freezeOne(reinterpret_cast<PyTypeObject *>(cls.ptr()));
 }
 
 // The span CUDA-Q passes a std::vector<bool> to a device function as.
@@ -9669,7 +9674,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
   m.def("freeze_type", &freezeType,
         nb::sig("def freeze_type(cls: type) -> None"),
         "Make cls immutable, as built-in types are: setting or deleting its "
-        "attributes raises TypeError. Its bases must be immutable already",
+        "attributes raises TypeError. Its mutable bases are made immutable "
+        "first",
         nb::arg("cls"));
 
   nb::class_<JITModule>(m, "JITModule")
