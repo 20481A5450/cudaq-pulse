@@ -1136,6 +1136,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `InvalidTypeError` naming the option instead of failing later in comparison
   or accepting `bool` as a number.
 
+- **`ParameterStore.set` refuses a name that is not a str, and names the
+  parameter when a value is not a number.** A name such as `3` was stored,
+  and from then on every lookup of a missing name failed with
+  `TypeError: '<' not supported between instances of 'int' and 'str'` while
+  building its own message. It now raises `InvalidTypeError` and stores
+  nothing, through the constructor and `update` too. A value `float()`
+  cannot convert raises `InvalidTypeError` such as `amplitude must be a
+  number, got 'half'` (#483).
+
 - **A tone change written after a point where timing can move is made no
   earlier than its segment starts.** A `shift_phase`, `set_phase`,
   `shift_frequency` or `set_frequency` written after an answer of a

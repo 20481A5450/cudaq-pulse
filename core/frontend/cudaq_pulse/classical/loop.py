@@ -40,7 +40,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidValueError, NotFoundError
+from .._errors import InvalidTypeError, InvalidValueError, NotFoundError
 from . import ClassicalFunction
 
 if TYPE_CHECKING:
@@ -96,9 +96,15 @@ class ParameterStore:
 
     def set(self, name: str, value: float, *, iteration: int | None = None) -> None:
         """Set *name* to *value*, bump ``version`` and add the change, with the
-        loop *iteration* that made it, to ``history``. A non-finite value
-        raises ``InvalidValueError`` and changes nothing."""
-        value = float(value)
+        loop *iteration* that made it, to ``history``. A name that is not a
+        str, or a value that is not a number, raises ``InvalidTypeError``; a
+        non-finite value raises ``InvalidValueError``. Either changes nothing."""
+        if not isinstance(name, str):
+            raise InvalidTypeError(f"a parameter name is a str, got {name!r}")
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            raise InvalidTypeError(f"{name} must be a number, got {value!r}") from None
         if not math.isfinite(value):
             raise InvalidValueError(f"{name} must be finite, got {value}")
         self._values[name] = value

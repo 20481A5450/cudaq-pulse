@@ -49,6 +49,40 @@ def test_the_store_versions_every_change_and_the_log_round_trips():
         log.tracking_error("amplitude")
 
 
+@pytest.mark.parametrize(
+    "store_it",
+    [
+        lambda store: store.set(3, 1.0),
+        lambda store: store.update({3: 1.0}),
+        lambda store: ParameterStore({3: 1.0}),
+    ],
+    ids=["set", "update", "constructor"],
+)
+def test_parameter_store_refuses_a_name_that_is_not_a_str(store_it):
+    store = ParameterStore(amplitude=0.5)
+    with pytest.raises(pulse.InvalidTypeError, match=r"^a parameter name is a str, got 3$"):
+        store_it(store)
+    assert store.snapshot() == {"amplitude": 0.5}
+    assert store.version == 1 and len(store.history) == 1
+    with pytest.raises(
+        pulse.NotFoundError, match=r"no parameter 'sigma' \(the store has amplitude\)"
+    ):
+        store["sigma"]
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [("half", "'half'"), (None, "None")],
+)
+def test_parameter_store_names_the_parameter_of_a_value_that_is_not_a_number(value, shown):
+    store = ParameterStore(amplitude=0.5)
+    with pytest.raises(pulse.InvalidTypeError, match=rf"^amplitude must be a number, got {shown}$"):
+        store.set("amplitude", value)
+    assert store["amplitude"] == 0.5 and store.version == 1
+    store.set("amplitude", "0.25")  # float() still converts what it did
+    assert store["amplitude"] == 0.25
+
+
 def test_parameter_store_reader_is_named_live_and_clamped():
     store = ParameterStore(x=2.0)
     reader = store.reader("x", bounds=(0.0, 3.0))
