@@ -1272,6 +1272,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `alap` placement and the old count its `alap_rcp` placement. It now
   compiles as asked, or in the last case as `alap_rcp`, unless another
   limit refuses it.
+- **A kernel with its own `schedule=` that is given an outcome and makes a
+  request compiles on several controllers.** On a control system of two or
+  more controllers, compiling such a kernel (for example one given a
+  `readout` result that it sends to a classical call) ended the process with
+  a segmentation fault under `asap` and `alap`: finding the controllers the
+  kernel's operations are on, the compiler read the request's link as if it
+  were a line. A request is now left out of that count, as it is on a link
+  and not on a line; the kernel's other operations, its waits for answers
+  among them, count as before. Programs that compiled before are scheduled
+  and exported as before.
 - **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
   rounds of a branch in a loop inside a loop.** The bound the check takes
   first treated the arms of a measured `if` in an inner rolled loop as the
