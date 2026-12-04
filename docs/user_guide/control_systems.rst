@@ -1073,8 +1073,40 @@ on the controller's grid. A delay can change which later pulses are
 updates (a tone retuned across a wait gains phase over it), so it checks
 the whole program again, and repeats until no update clashes, at most 256
 times, else ``CompilationError``. An op is held back in every execution:
-in a rolled loop, in every iteration. Updates in the two arms of a branch
-stay independent. The export, the simulator and the controller checks all
+in a rolled loop, in every iteration. The late schedules (``alap``,
+``alap_rcp``) place a program from its end, where a pulse that is held
+back stays where it is and only the program gets longer. A program that
+does not settle that way under one of them is spaced from its end instead:
+the last clash first (of clashes at one cycle, the first in time order on
+its bus), and when a pulse plays its later update, the earlier one moves,
+ahead with what precedes it on its line when a pulse plays it too, and to
+``cycles_per_update`` after the later one when no pulse does. A wait on its
+line after a pulse moves it ahead while the program is scheduled and is
+removed once it is: the module and the export hold only the kernel's own
+waits. A call's values or runtime qudits, and the simulation of classical
+calls, schedule a program again from its operations, which would not keep
+such a move, so a kernel that takes values or runtime qudits, or calls a
+classical function, is not spaced from its end and raises as before. A
+kernel whose ``float`` values set a wait length is the exception: each of
+its calls is checked, so it is spaced from its end and compiles, and a call
+whose schedule clashes on a bus raises ``ControllerLimitError``. A call is
+scheduled again without the moves, so where every length clashes (three
+lines that each wait ``length`` before a pulse after a tone change, say)
+every call raises; with the length written in as a number, or under
+``asap`` or ``rcp``, such a kernel is spaced.
+A program that settles held back keeps that schedule. Compiling a kernel
+again with only other line delays schedules its module from before spacing
+again and spaces it again, as compiling it anew does: for a kernel without
+``float`` values, to the same bytes. A kernel with ``float`` values gets
+the same pulses under ``asap`` and ``alap``, but not always the same
+bytes: a call of a module scheduled again for other line delays does not
+merge back-to-back drives of one square pulse into one, or fold a phase
+change into the drive after it, as a call of a fresh compile does, so its
+module text differs and its export can list two drives where a fresh
+compile lists one, or a phase change as an event of its own; under
+``rcp`` and ``alap_rcp``, which place a program by its drives and readouts,
+other operations can then start at other cycles. Updates in the two
+arms of a branch stay independent. The export, the simulator and the controller checks all
 read the spaced program, so feedback latency, syncs and every other limit
 hold on it; a program with nothing to space keeps its schedule. Spacing
 works on the program as compiled, so a kernel whose waits a call's

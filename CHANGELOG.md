@@ -1298,6 +1298,101 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and not on a line; the kernel's other operations, its waits for answers
   among them, count as before. Programs that compiled before are scheduled
   and exported as before.
+- **What several threads use for the first time at once.** Five things
+  that are made at their first use could be seen half made by another
+  thread, most often on free-threaded CPython and, more rarely, with the
+  GIL:
+  - `Problem`, `Controller`, `Processor`, `UpdateBus`, `ResidualZZ`,
+    `ReadoutCrosstalk` and the classes of a controller usage report are
+    made dataclasses at their first use. Threads that were the first to use
+    one could get `TypeError: Problem() takes no arguments` (or the same
+    for the other classes): on free-threaded CPython eight threads whose
+    first compiles failed got seven such errors in place of the
+    `TimingError`.
+  - A classical function that takes lists of any length
+    (`bits: pulse.Bits`) reads its hints at its first use and makes a
+    version per list length. Threads whose first compiles submitted to one
+    such function could get `CompilationError: f.submit() takes 0
+    arguments, got 1`, or, in a kernel that submits to it twice, `two
+    different classical functions are named 'f__1'`.
+  - A quantum system made by `replace(...)` computes its tone frequencies
+    when they are first read. A thread reading `frequencies` while another
+    made them could get the bare frequencies of a system whose couplings
+    dress them, with no error.
+  - A kernel of `__main__` pickled for the first time by several threads
+    at once could fail with `PicklingError: ... it's not the same object`.
+  - A value that measurement results choose (`amp = 0.1` in one arm of an
+    `if` on a result, `amp = 0.2` in the other) gets its attributes, items
+    and operators at a process's first such `if`. A thread that came to
+    its own first such `if` meanwhile could use a chosen value before all
+    of them were there, and get `CompilationError: the value the
+    measurement-conditioned if at line ... chose for 'amp' has no attribute
+    'real'`.
+
+  Each is now made once and seen only complete. A program of one thread
+  gets what it got. A process forked while another thread of its parent
+  was making one of those classes a dataclass could find the class half
+  made (the same `TypeError`) or wait for ever at its own first use of
+  it; it now makes the class itself, as does every process further down,
+  also one given that parent's process id once the parent has exited.
+- **A source build that needs the GIL refuses to be imported with the GIL
+  kept off.** A build for free-threaded CPython configured without
+  `-DCUDAQ_PULSE_FREE_THREADED=ON` (every preset but `free-threaded`) does
+  not declare its extension safe without the GIL, and importing it turns
+  the GIL on. Under `PYTHON_GIL=0` or `-X gil=0`, which keep the GIL off,
+  it was imported all the same, and compiles from several threads then
+  crashed the process (`Critical nanobind error`, a segmentation fault).
+  That import now raises `ImportError`, which says how to run or build.
+  The cp314t wheels, which declare the extension safe, are unchanged.
+- **`Controller(space_updates=True)` spaces updates under `alap` and
+  `alap_rcp`.** Spacing holds the later of two clashing updates back on its
+  line. The late schedules place a program from its end, so a pulse that
+  is held back stayed against the end, the program grew by the hold, and
+  the same two updates clashed again: three drive lines on one bus, each
+  with a phase shift before its last pulse, compiled under `asap` and
+  `rcp` and raised `CompilationError` ("did not settle after 256
+  reschedules") under `alap` and `alap_rcp`. A program that does not settle
+  held back under a late schedule is now spaced from its end: the last
+  clash first (of clashes at one cycle, the first in time order on its
+  bus), the earlier of its two updates moved ahead with what precedes it on
+  its line. The three lines then play their last pulses at cycles 60, 68
+  and 76 under all four policies, in a program of the same length. A wait
+  after the pulse places it while the program is scheduled and is removed
+  once it is: the module and the export hold the kernel's own waits only.
+  A kernel that takes values or runtime qudits, or calls a classical
+  function, is scheduled again from its operations by its calls or its
+  simulation, which would not keep such a move: it is not spaced from its
+  end and raises as before. A kernel whose float values set a wait length
+  is the exception: each of its calls is checked against the controller,
+  so it is spaced from its end and compiles, and a call whose schedule
+  clashes on a bus raises `ControllerLimitError` where it is made. The
+  three lines above with `wait(line, length)`, `length` a float argument,
+  are such a kernel: its calls are scheduled again without the moves, so
+  under `alap` and `alap_rcp` every length clashes and every call raises;
+  with the length written in as a number, or under `asap` and `rcp`, it
+  is spaced. A program that already compiled keeps its
+  schedule, under every policy; what neither way settles raises the error
+  it raised.
+- **A kernel that `space_updates` held back, compiled again with only other
+  line delays, is spaced as a fresh compile spaces it.** It was scheduled again
+  from its spaced module, whose tone changes the earlier schedule had
+  already placed on its pulses, and spacing then could hold other updates
+  back than a fresh compile does: of 1,216 generated kernels compiled for
+  five sets of line delays in turn, 61 under `asap` and 86 under `rcp` gave
+  other bytes than a fresh compile for some set. Its module from before
+  spacing is now kept with the program, and other line delays alone
+  schedule that module again and space it again, as a fresh compile does,
+  without tracing the kernel again. A kernel without float values then
+  gives the bytes of a fresh compile. A kernel with float values gives the
+  pulses of a fresh compile under `asap` and `alap`, but not always its
+  bytes, as before this change: a call of a module scheduled again for
+  other line delays does not merge back-to-back drives of one square pulse
+  into one drive, or fold a phase change into the drive after it, as a
+  call of a fresh compile does. Its module text then differs, and its
+  controller export can list two drives where a fresh compile lists one,
+  or a phase change as an event of its own; under `rcp` and `alap_rcp`,
+  which place a program by its drives and readouts, other operations can then
+  start at other cycles.
 - **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
   rounds of a branch in a loop inside a loop.** The bound the check takes
   first treated the arms of a measured `if` in an inner rolled loop as the

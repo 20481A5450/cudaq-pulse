@@ -319,8 +319,9 @@ def rebuilt_compiled(kernel: Any, options: Any, quantum_system: Any, general: An
 # ── Programs ────────────────────────────────────────────────────────────────
 
 # What a program holds of the native module, which pickles as bytecode or is
-# made again.
-_NATIVE = frozenset({"_module", "_text", "_lock", "_concrete_module"})
+# made again, and its module before spacing, which only compiling the same
+# kernel for other line delays reads: an unpickled program is compiled anew.
+_NATIVE = frozenset({"_module", "_text", "_lock", "_concrete_module", "_unspaced"})
 # What a program keeps between its exports, which it builds again.
 _KEPT = frozenset({"_export_parts"})
 _slots: dict[type, tuple[str, ...]] = {}

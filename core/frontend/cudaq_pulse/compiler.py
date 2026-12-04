@@ -835,6 +835,10 @@ class ScheduledKernel:
     # _ClockedLowered); a call's view reads the module at the end of its
     # chain of generics (``rescheduled_for_line_delays``).
     _reused_trace: bool = False
+    # The module before spacing (``Controller.space_updates``), set on a
+    # _ClockedLowered whose updates spacing moved: line delays alone
+    # schedule it again and space it again (``with_line_delays``).
+    _unspaced: Any
     # How many values bind takes: set by a generic module's first bind.
     _arity: int
     _export_parts: _Parts
@@ -1782,7 +1786,8 @@ def build(
     else:
         scheduled = True
         if not plain:
-            module = _spaced(module, machine, target, schedule_args)
+            unspaced = module
+            module = _spaced(module, machine, target, schedule_args, builder.variable_waits)
     metrics.schedule_ms = (time.perf_counter() - t0) * 1000
     metrics.total_ms = metrics.trace_ms + metrics.ffi_ms + metrics.passes_ms + metrics.schedule_ms
 
@@ -1845,6 +1850,9 @@ def build(
             return _placed_by_limits(
                 error, fn, trace_args, parameters, target, options, slots, role, max_duration_cycles
             )
+        if scheduled and module is not unspaced and fine_delays is not None and role is None:
+            # Kept for a compile with only other line delays.
+            lowered._unspaced = unspaced
     return lowered, builder
 
 
@@ -2198,8 +2206,11 @@ def _line_delays(
 
 
 # *module*, scheduled, with the updates on the update buses of the
-# controllers that ask for it spaced (``_bus_spacing``).
-def _spaced(module: Any, machine: _MachineModel, target: QuantumSystem, args: Any) -> Any:
+# controllers that ask for it spaced (``_bus_spacing``); *waits*, the
+# program's float wait lengths, make each of its calls checked.
+def _spaced(
+    module: Any, machine: _MachineModel, target: QuantumSystem, args: Any, waits: Any
+) -> Any:
     system = machine._system
     given = (machine.controller,) if system is None else system.controllers
     spacing = [c for c in given if c is not None and c.space_updates and c.update_buses]
@@ -2207,7 +2218,7 @@ def _spaced(module: Any, machine: _MachineModel, target: QuantumSystem, args: An
         return module
     from ._bus_spacing import spaced
 
-    return spaced(module, spacing, target, args)
+    return spaced(module, spacing, target, args, waits)
 
 
 # The drives and readouts *lowered* plays at once past the limits its
@@ -2254,9 +2265,11 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
     """*lowered*, a scheduled module, compiled again for *options*, which
     differ from its own only in the machine's line delays:
     its module before scheduling is kept, and only scheduling, the checks and
-    the exports are done again. ``None`` when scheduling it again fails, for
-    a full compile to report, and for a module with list or qudit
-    parameters, whose calls share what its own schedule gives them."""
+    the exports are done again. A module whose updates spacing moved is
+    scheduled again from its module before spacing and spaced again, as a
+    fresh compile spaces it. ``None`` when scheduling it again fails, for a
+    full compile to report, and for a module with list or qudit parameters,
+    whose calls share what its own schedule gives them."""
     if lowered._role is not None:
         return None
     target = lowered.quantum_system
@@ -2272,14 +2285,16 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
 
         schedule_args = _schedule_args(options, clocks)
     t0 = time.perf_counter()
+    unspaced = getattr(lowered, "_unspaced", None)
     try:
         with lowered._lock:
-            module = lowered._module.with_line_delays(
+            module = (lowered._module if unspaced is None else unspaced).with_line_delays(
                 _lines(options.machine, shifts, fine_delays, target.clock_ghz), *schedule_args
             )
     except Exception:
         return None
-    module = _spaced(module, options.machine, target, schedule_args)
+    unspaced = module
+    module = _spaced(module, options.machine, target, schedule_args, lowered.waits)
     old = lowered.metrics
     metrics = CompileMetrics(quantum_system=old.quantum_system)
     metrics.op_count = old.op_count
@@ -2304,14 +2319,18 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
     result.runtime_selects = lowered.runtime_selects
     result._reused_trace = True
     if options.schedule not in _PLACED_BY_LIMITS:
-        return _check_controller(result)
-    from .controller import ControllerLimitError
+        checked = _check_controller(result)
+    else:
+        from .controller import ControllerLimitError
 
-    try:
-        return _check_controller(result)
-    except ControllerLimitError:
-        # Placed past a limit: a full compile places it by the limits.
-        return None
+        try:
+            checked = _check_controller(result)
+        except ControllerLimitError:
+            # Placed past a limit: a full compile places it by the limits.
+            return None
+    if module is not unspaced:
+        checked._unspaced = unspaced
+    return checked
 
 
 class _ClassicalFunctions(tuple[Any, ...]):

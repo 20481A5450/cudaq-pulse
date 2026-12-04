@@ -4,8 +4,13 @@
 scheduled module scheduled again with the update that clashes first held
 back on its line, as little as it must, until no update clashes. The
 scheduler moves what follows it and keeps every other constraint; the
-controller checks then run on the result. Only a compile for a controller
-that asks for spacing loads this."""
+controller checks then run on the result. A late schedule (``alap``,
+``alap_rcp``) places a program from its end, where a pulse held back stays
+where it is; a program that does not settle this way under one is spaced
+from its end instead, the pulse of the earlier of two clashing updates
+moved ahead by a wait that places it and is removed once the module is
+scheduled. Only a compile for a controller that asks for spacing loads
+this."""
 
 from __future__ import annotations
 
@@ -22,9 +27,109 @@ if TYPE_CHECKING:
 
 # The reschedules spacing makes at most before it gives up.
 MAX_ROUNDS = 256
+# The schedules that place a program from its end.
+_LATE = ("alap", "alap_rcp")
 
 
 def spaced(
+    module: Any,
+    controllers: Sequence[Controller],
+    target: QuantumSystem,
+    schedule_args: Sequence[Any],
+    checked_per_call: Any = None,
+) -> Any:
+    """*module*, scheduled, with the updates on the buses of *controllers*
+    spaced (``_held_back``). Under a late schedule a program that cannot be
+    spaced by holding updates back is spaced from its end (``_from_the_end``),
+    unless a call or a simulation schedules it again unchecked; one that
+    neither way settles raises the error of the first. *checked_per_call* is true
+    when each call of the program is checked against the controller limits
+    (it has a float wait length). *module* is never one spacing returned: compiling
+    again for other line delays spaces again the module from before
+    spacing (``compiler.with_line_delays``)."""
+    try:
+        return _held_back(module, controllers, target, schedule_args)
+    except CompilationError:
+        if schedule_args[0] not in _LATE or _scheduled_again(module, checked_per_call):
+            raise
+        found = _from_the_end(module, controllers, target, schedule_args)
+        if found is None:
+            raise
+        return found
+
+
+def _scheduled_again(module: Any, checked_per_call: Any) -> bool:
+    """Whether a later step schedules *module* again from its ops with no
+    check of what it places: the simulation of its classical calls, or a
+    call, when ``main`` takes arguments (values or qudits). That schedule
+    would not keep the moves of ``_from_the_end``, whose waits only the
+    schedule that spaced the module holds. A program whose calls are each
+    checked (a float wait length) is spaced from its end: a call whose
+    schedule clashes on a bus is refused where it is made."""
+    text = module.print()
+    if "classical.submit" in text:
+        return True
+    return not checked_per_call and "func.func @main()" not in text
+
+
+def _bus_cycles(controllers: Sequence[Controller], clock: float) -> list[list[int]]:
+    """Each bus's cycles in program cycles, rounded up."""
+    return [
+        [
+            math.ceil(bus.cycles_per_update * clock / (c.clock_ghz or clock) - 1e-9)
+            for bus in c.update_buses
+        ]
+        for c in controllers
+    ]
+
+
+def _from_the_end(
+    module: Any,
+    controllers: Sequence[Controller],
+    target: QuantumSystem,
+    schedule_args: Sequence[Any],
+) -> Any:
+    """*module* under a late schedule with its updates spaced from the end
+    of the program, or ``None`` when that does not settle: each round takes
+    the last clash, and of clashes at one cycle the first found. When a
+    pulse plays its later update, which a late schedule keeps where it is,
+    the earlier one moves: ahead by the difference when a pulse plays it (a
+    wait on its line after it, which ``PulseModule.with_holds`` removes once
+    the module is scheduled, places it and what precedes it), and back to
+    ``cycles_per_update`` after the later one when no pulse does. A later
+    update that no pulse plays is held back, as in ``_held_back``."""
+    clock = target.clock_ghz
+    cycles = _bus_cycles(controllers, clock)
+    holds: dict[int, int] = {}
+    for _ in range(MAX_ROUNDS):
+        current = module.with_holds(holds, *schedule_args)
+        ids: list[int] = []
+        lines, events, _ = current.controller_program(
+            _PARAMETERS, _AMPLITUDES, False, exportable=False, ids=ids
+        )
+        final = None
+        for controller, bus_cycles in zip(controllers, cycles, strict=True):
+            for index, previous, event, gap in _bus_clashes(
+                target, events, controller, lines, clock, None, bus_cycles
+            ):
+                if final is None or event["start_cycles"] > final[0]["start_cycles"]:
+                    final = (event, previous, gap, bus_cycles[index] - gap)
+        if final is None:
+            return current
+        event, previous, gap, need = final
+        if event["kind"] == "frame_update":
+            op, by = ids[event["index"]], need
+        elif previous["kind"] == "frame_update":
+            op, by = ids[previous["index"]], need + 2 * gap
+        else:
+            op, by = ids[previous["index"]], -need
+        if op < 0:
+            return None
+        holds[op] = holds.get(op, 0) + by
+    return None
+
+
+def _held_back(
     module: Any,
     controllers: Sequence[Controller],
     target: QuantumSystem,
@@ -43,14 +148,7 @@ def spaced(
     ``CompilationError`` when an update cannot move or the rounds do not
     settle."""
     clock = target.clock_ghz
-    # Each bus's cycles in program cycles, rounded up.
-    cycles = [
-        [
-            math.ceil(bus.cycles_per_update * clock / (c.clock_ghz or clock) - 1e-9)
-            for bus in c.update_buses
-        ]
-        for c in controllers
-    ]
+    cycles = _bus_cycles(controllers, clock)
     holds: dict[int, int] = {}
     last: tuple[int, int] | None = None
     for _ in range(MAX_ROUNDS):
