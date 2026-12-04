@@ -3153,10 +3153,9 @@ class PulseIREmitter:
                         obj == copy if obj.__class__ is set else _container_unchanged(obj, copy)
                     )
                 ):
-                    # Qudits the arm left at other sites (_sites.Sites).
-                    ended = getattr(obj.__class__, "arm_end", None)
-                    if ended is not None:
-                        ended(obj, self, copy, copies, view, branch, join, start)
+                    if obj.__class__ is _sites_type():
+                        # Qudits the arm left at other sites.
+                        obj.arm_end(self, copy, copies, view, branch, join, start)
                         continue
                     slots = None
                     break
@@ -3262,7 +3261,7 @@ class PulseIREmitter:
                 len(stack) == len(saved_stack)
                 and rebound is not None
                 and slot_changes is not None
-                and (not mutated or _only_containers(mutated, containers))
+                and (not mutated or _only_containers(mutated, containers, self, checkpoint[1]))
             )
             if ok and self._acquired[0] != acquired:
                 ok = False
@@ -3322,6 +3321,13 @@ class PulseIREmitter:
             if crossing:
                 unbound = {**(unbound or {}), **{n: saved_locals[n] for n in crossing}}
                 return self._roll(loop, prog, for_idx, exit_idx, hoisted, unbound)
+            if ok is None:
+                # Traced again from wider path states (_sites.Sites.loop_end).
+                return self._roll(loop, prog, for_idx, exit_idx, hoisted, unbound)
+            sites = sys.modules.get(_SITES)
+            if sites is not None:
+                # Its first rounds written out when they move qudits elsewhere.
+                sites.peel(self, loop, prog, for_idx, exit_idx)
             return False
 
         assert slot_changes is not None
@@ -3406,6 +3412,10 @@ class PulseIREmitter:
             results = self.b.emit(
                 "scf.for_end", inits, tuple(v.vtype for v in vals), {"iter_args": labels}
             )
+            if ok is not True:
+                # The outcomes of the results it carries out of a loop that
+                # moved qudits (_sites.Sites.loop_end answered).
+                ok.carried(self, checkpoint[1], count, vals, results)
             listed = []
             carried: dict[int, tuple[IRValue, IRValue]] = {}
             for n, r in (
@@ -3435,6 +3445,8 @@ class PulseIREmitter:
                 self._slots[id(r)] = (obj, i, r)
         else:
             self.b.emit("scf.for_end", (), ())
+            if ok is not True:
+                ok.carried(self, checkpoint[1], count, (), ())
         for cell, alias in aliases:
             result = self.locals[alias]
             cell.value = result
@@ -4694,12 +4706,30 @@ def _restore_channels(
 # Whether every container in *mutated* was built while tracing, or is one
 # of the snapshotted *containers*.
 def _only_containers(
-    mutated: dict[int, tuple[Any, Any]], containers: list[tuple[Any, Any]]
-) -> bool:
+    mutated: dict[int, tuple[Any, Any]],
+    containers: list[tuple[Any, Any]],
+    tracer: PulseIREmitter,
+    first: int,
+) -> Any:
     if not mutated:
         return True
     known = {id(obj) for obj, _ in containers}
-    return all(copy is None or key in known for key, (_, copy) in mutated.items())
+    if all(copy is None or key in known for key, (_, copy) in mutated.items()):
+        return True
+    # Or qudits a round moved (_sites.loop_ended): None to trace it again,
+    # the trace's sites when the loop is kept.
+    sites = sys.modules.get(_SITES)
+    return False if sites is None else sites.loop_ended(mutated, known, tracer, first)
+
+
+# The class of a trace's sites (``_sites.Sites``), or None before the
+# process's first move.
+def _sites_type() -> Any:
+    sites = sys.modules.get(_SITES)
+    return None if sites is None else sites.Sites
+
+
+_SITES = "cudaq_pulse._sites"
 
 
 # A copy of what the mutable container *obj* holds, in its order.
