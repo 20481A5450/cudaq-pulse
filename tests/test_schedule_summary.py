@@ -246,8 +246,8 @@ def test_the_figures_of_a_rolled_loop_equal_a_count_of_every_round(per_controlle
         entry[1] += call.submit_duration_cycles
         if call.slack_cycles is not None:
             entry[2] = call.slack_cycles if entry[2] is None else min(entry[2], call.slack_cycles)
-        end = call.due_cycles if call.taken_cycles is None else call.taken_cycles
-        entry[3].append((call.submit_cycles, max(end, call.submit_cycles + 1)))
+        # A call holds its slot until its answer is due, taken then or later.
+        entry[3].append((call.submit_cycles, max(call.due_cycles, call.submit_cycles + 1)))
     assert len(row["links"]) == len(by_link) == (2 if per_controller else 1)
     for link in row["links"]:
         count, sending, slack, spans = by_link[(link["link"], link["controller"])]
