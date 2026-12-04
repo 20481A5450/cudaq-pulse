@@ -381,21 +381,90 @@ def _summable(
     return True
 
 
+def _real_phases(
+    tree: list[Any], events: Sequence[Mapping[str, Any]], lowered: ScheduledKernel
+) -> Sequence[Mapping[str, Any]] | None:
+    """*events* with the phases their tones really have. The walk that lists
+    a loop's rounds once does not turn a tone by the rounds it leaves out,
+    so each event after such a loop has its tone's phase short by the turns
+    of those rounds: each round turns a tone by as much as from the round
+    before the one listed to that one, less what a tone off its line's
+    frequency turns in one period. ``None`` where that is not known: the
+    drives of one line in a loop turned by different amounts, a phase known
+    in one round and not the other, or a kernel with a ``set_phase``, after
+    which the turns of the rounds left out no longer count."""
+    program_ghz = lowered.quantum_system.clock_ghz
+    # By walk line (one tone each): the turns of the rounds left out so far.
+    behind: dict[int, float] = {}
+    natives: dict[int, float | None] = {}
+    moved: dict[int, Mapping[str, Any]] = {}
+
+    def visit(nodes: list[Any]) -> bool:
+        for node in nodes:
+            if type(node) is int:
+                event = events[node]
+                lag = behind.get(event["line"])
+                if lag and event.get("phase_rad") is not None:
+                    moved[node] = {**event, "phase_rad": event["phase_rad"] + lag}
+                continue
+            if not visit(node.body):
+                return False
+            size = node.end - node.begin
+            turns: dict[int, float] = {}
+            for index in range(node.begin, node.end):
+                event = moved.get(index) or events[index]
+                if event["kind"] != "drive" or event["end_cycles"] is None:
+                    continue
+                before = moved.get(index - size) or events[index - size]
+                if (before["phase_rad"] is None) != (event["phase_rad"] is None):
+                    return False
+                frequency = event["frequency_hz"]
+                if event["phase_rad"] is None or before["frequency_hz"] != frequency:
+                    continue
+                turn = event["phase_rad"] - before["phase_rad"]
+                qudit = event["qudit"]
+                if qudit not in natives:
+                    natives[qudit] = _native(lowered, qudit)
+                native = natives[qudit]
+                if frequency != native:
+                    if frequency is None or native is None:
+                        return False
+                    ns = node.period / program_ghz
+                    turn -= 2 * math.pi * (frequency - native) * ns * 1e-9
+                if abs(turn) <= 1e-12:
+                    # Rounding of the turning off the line's frequency.
+                    turn = 0.0
+                seen = turns.setdefault(event["line"], turn)
+                if abs(seen - turn) > 1e-9:
+                    return False
+            for line, turn in turns.items():
+                if turn:
+                    behind[line] = behind.get(line, 0.0) + (node.copies - 1) * turn
+        return True
+
+    if not visit(tree):
+        return None
+    if any(behind.values()) and "pulse.set_phase" in lowered.mlir():
+        return None
+    if not moved:
+        return events
+    return [moved.get(index, event) for index, event in enumerate(events)]
+
+
 _TONE_CHANGES = (
     "pulse.shift_phase",
     "pulse.set_phase",
     "pulse.shift_frequency",
     "pulse.set_frequency",
-    # A phase turn right before a drive, folded into the drive.
-    "frame_phase_offset",
 )
 
 
 def _tones_change_in_loops(lowered: ScheduledKernel) -> bool:
     """Whether a kept loop of *lowered*'s module changes a tone's phase or
-    frequency, by an op or by a turn folded into a drive: the walk that
-    lists a loop's rounds once gives the drives after such a loop the
-    phases of its third round."""
+    frequency by an op, which may act on a tone no drive of the loop plays.
+    A turn right before a drive is folded into the drive (its
+    ``frame_phase_offset`` attribute), not an op: ``_real_phases`` follows
+    it."""
     regions: list[bool] = []
     for line in lowered.mlir().splitlines():
         text = line.strip()
@@ -480,12 +549,14 @@ def violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple
             from ._loops import _tree
 
             tree, _ = _tree(events, repeats)
-            if not (
-                not _tones_change_in_loops(lowered)
-                and _summable(tree, events, None)
-                and _apart_outputs(tree, events, lines, by_qudit, every)
-                and _materialized(tree, events, 0, (), played)
-            ):
+            real = (
+                None
+                if _tones_change_in_loops(lowered)
+                or not _summable(tree, events, None)
+                or not _apart_outputs(tree, events, lines, by_qudit, every)
+                else _real_phases(tree, events, lowered)
+            )
+            if real is None or not _materialized(tree, real, 0, (), played):
                 lines, events, *_ = _walk(lowered, values, None, True)
                 played = []
         if not played:

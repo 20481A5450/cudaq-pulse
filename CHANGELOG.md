@@ -55,8 +55,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   steps' sizes: exact for tones in phase, the most it can be otherwise. Each
   arm of a branch and each round of a loop, rolled or written out, meets
   what plays beside it; a kept loop is read from five of its rounds,
-  whatever its count, unless its rounds change a tone or a branch in it
-  reads its own measurement. A drive past a limit is a
+  whatever its count, unless its rounds change a tone other than by a
+  phase turn right before a drive or a branch in it reads its own
+  measurement. A drive past a limit is a
   `ControllerLimitError` naming the line, the limit, whether the line or its
   controller states it, the drive and its time, and `exceeded` lists it
   under `"max_slew_per_ns"` or `"max_frequency_offset_hz"`; an amplitude, a
