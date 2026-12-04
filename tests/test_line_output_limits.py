@@ -1174,6 +1174,47 @@ def test_a_kept_loop_of_many_rounds_that_turns_phases_is_checked_in_the_work_of_
     assert len(made) == 8 * (len(fitting) + 1)
 
 
+def test_a_set_phase_after_a_kept_loop_that_turns_phases_is_checked_in_the_work_of_a_few(
+    monkeypatch,
+):
+    from cudaq_pulse import _line_limits
+    from cudaq_pulse.ops import set_phase
+
+    rounds = 10**6
+
+    def kernel(phase):
+        @pulse.kernel(unroll_threshold=0)
+        def reset(q):
+            d = get_drive_line(q)
+            for _ in range(rounds):
+                wait(d, 4)
+                shift_phase(d.tone, 0.5)
+                drive(d, square(8, 0.1))
+            set_phase(d.tone, phase)
+            drive(d, square(8, 0.1))
+
+        return reset
+
+    made = []
+    real = _line_limits._Played.__init__
+
+    def counted(self, *args):
+        made.append(1)
+        real(self, *args)
+
+    monkeypatch.setattr(_line_limits._Played, "__init__", counted)
+    box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
+    # The last round plays at phase 0.5 x rounds: setting that phase plays on
+    # as one envelope, setting 0 turns away from it.
+    _fits(kernel(0.5 * rounds), box, Q[0])
+    (text,) = [str(v) for v in _refused(kernel(0.0), box, Q[0]).violations]
+    end = 12 * rounds
+    assert (
+        f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows" in text
+    )
+    assert len(made) == 2 * 8
+
+
 _TURN_SHAPES = [
     lambda: square(8, 0.1),
     lambda: square(4, 0.05),

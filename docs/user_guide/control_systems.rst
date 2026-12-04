@@ -348,8 +348,7 @@ its count (the first, the second, which stands for every round but the
 first and the last, and the last, with the rounds beside them), unless its
 rounds change a tone's frequency or turn a phase other than right before a
 drive, or a branch in it reads a measurement of the loop: those are read
-round by round, as is a loop that turns a phase in a kernel that sets one
-with ``set_phase``.
+round by round.
 
 A line that several qudits share (``DriveLine([0, 1],
 max_concurrent_tones=2, max_slew_per_ns=0.15)``) plays the sum of their

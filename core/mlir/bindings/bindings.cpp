@@ -2350,8 +2350,9 @@ struct ControllerEventWalk : ControllerExpressions {
   /// rolled loop of more than kSummarizeAfter iterations whose third
   /// iteration plays its second again one period later, computing at run
   /// time what it computes (sameRunTime), is walked three times, and
-  /// `repeats` records that the third stands for every later one. Frame
-  /// phases are not followed past such a loop.
+  /// `repeats` records that the third stands for every later one. Each tone
+  /// leaves such a loop as if every iteration had been walked
+  /// (advanceTones).
   bool summarize = false;
   static constexpr int64_t kSummarizeAfter = 64;
   /// The events a summarizing walk plays at most, loops that do not repeat
@@ -2416,6 +2417,8 @@ struct ControllerEventWalk : ControllerExpressions {
     if (period && segmentWalk &&
         !segmentWalk->skip(trips - 3, segmentStates[2]))
       throw std::overflow_error("a rolled loop opens more than 2**63 segments");
+    if (period)
+      advanceTones(framesOne, trips - 3);
     if (period && *period < 0) {
       summarizeUnsynced(two, three, trips, reachedOne, periods);
       return;
@@ -2508,6 +2511,27 @@ struct ControllerEventWalk : ControllerExpressions {
       }
     }
     return true;
+  }
+
+  /// Each tone after `later` more iterations of a loop that repeats: its
+  /// phase and the time it holds at move on by as much per iteration as from
+  /// `before` (after iteration 1) to now (after iteration 2), the turns of an
+  /// iteration and a detuned tone's turning over a period alike.
+  void advanceTones(const llvm::DenseMap<mlir::Operation *, Frame> &before,
+                    int64_t later) {
+    const double times = static_cast<double>(later);
+    std::vector<std::pair<mlir::Operation *, Frame>> moved;
+    for (auto &[root, now] : frames) {
+      const Frame &was = before.find(root)->second;
+      if (now.phase == was.phase && now.timeNs == was.timeNs)
+        continue;
+      Frame after = now;
+      after.phase += times * (now.phase - was.phase);
+      after.timeNs += times * (now.timeNs - was.timeNs);
+      moved.emplace_back(root, after);
+    }
+    for (auto &[root, after] : moved)
+      setFrame(root, after);
   }
 
   /// The later copies of a loop whose lines repeat at `periods`, as
