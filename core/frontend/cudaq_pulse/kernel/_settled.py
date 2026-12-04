@@ -334,7 +334,12 @@ def watch_entering(builder: Any, lines: Any) -> None:
         late = builder.entering_late = []
         lines.entering = entering_names
         if not builder._n_readouts:
-            _look_at_loops(builder)
+            # No readout yet (a test of an answer's condition held in a
+            # name, or of a number an answer chose, was settled): the
+            # loops from here on are handed over all the same.
+            from ._loop_bits import look_at_loops
+
+            look_at_loops(builder)
     elif not late:
         return
     flow = getattr(builder, "_flow", None)
@@ -366,37 +371,6 @@ def watch_entering(builder: Any, lines: Any) -> None:
         late[:] = [loop for loop in late if id(loop) in still]
         if late:
             raise EnteringResultError
-
-
-class _NoReadoutYet(int):
-    """The packed builder's count of readouts while it is 0, and true."""
-
-    __slots__ = ()
-
-    def __bool__(self) -> bool:
-        return True
-
-    def __reduce__(self) -> tuple[type, tuple[int]]:
-        return (int, (0,))
-
-
-def _look_at_loops(builder: Any) -> None:
-    """The names entering a loop are checked where the tracer hands the
-    loop to ``_loop_entries``, which it does after a readout. *builder*,
-    the packed builder, has recorded none, and a test was settled all the
-    same (one of an answer's condition held in a name, or of a number an
-    answer chose): its count of readouts is made true, at 0 as it is, so
-    that the loops from here on are handed over too. A count the builder
-    goes back to (a loop's body that is traced again) is made true again."""
-    builder._n_readouts = _NoReadoutYet()
-    rollback = builder.rollback
-
-    def rolled_back(checkpoint: Any) -> None:
-        rollback(checkpoint)
-        if not builder._n_readouts:
-            builder._n_readouts = _NoReadoutYet()
-
-    builder.rollback = rolled_back
 
 
 def entering_names(

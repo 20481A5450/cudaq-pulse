@@ -6,7 +6,10 @@ The lines a call runs and the calls it makes, counted with sys.monitoring
 (python_work; bytecodes counts its instructions), are the same on any
 machine and at any load, so a test that compares two
 sizes of one program can require them equal, or in proportion, where their
-times are only close. Work done in native code is not counted: a test that
+times are only close. Only what the calling thread runs is counted: the
+events are the process's, and another thread at work meanwhile (the test
+runner's own, which reads the tests it is sent) would add its lines and
+calls to the count. Work done in native code is not counted: a test that
 bounds it as well times it, in CPU time and the best of several: all of a
 call (cpu_seconds) or the native methods it calls (native_seconds); a test
 that compares sizes or variants times them in turn (seconds_each,
@@ -19,6 +22,7 @@ from __future__ import annotations
 import gc
 import sys
 import time
+from _thread import get_ident
 from collections.abc import Callable, Hashable
 
 import pytest
@@ -36,12 +40,15 @@ def python_work(fn: Callable[[], object]) -> dict[str, int]:
     if tool is None:
         pytest.skip("every sys.monitoring tool id is in use")
     work = {"lines": 0, "calls": 0}
+    here = get_ident()
 
     def line(*_: object) -> None:
-        work["lines"] += 1
+        if get_ident() == here:
+            work["lines"] += 1
 
     def call(*_: object) -> None:
-        work["calls"] += 1
+        if get_ident() == here:
+            work["calls"] += 1
 
     events = monitoring.events
     monitoring.use_tool_id(tool, "cudaq-pulse tests")
@@ -74,10 +81,12 @@ def bytecodes(fn: Callable[[], object]) -> int:
     if tool is None:
         pytest.skip("every sys.monitoring tool id is in use")
     count = 0
+    here = get_ident()
 
     def instruction(*_: object) -> None:
         nonlocal count
-        count += 1
+        if get_ident() == here:
+            count += 1
 
     events = monitoring.events
     monitoring.use_tool_id(tool, "cudaq-pulse tests")

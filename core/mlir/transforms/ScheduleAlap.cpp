@@ -6255,6 +6255,57 @@ static void remapReadouts(llvm::ArrayRef<mlir::Operation *> readouts,
   }
 }
 
+/// Reads, outside a loop that is about to be erased, of values made in its
+/// body. Each is reported in the verifier's words and given a value made
+/// after it, which the verifier rejects as it would have the read.
+[[gnu::cold, gnu::noinline]] static void
+refuseReadsOutside(llvm::ArrayRef<mlir::OpOperand *> reads) {
+  for (mlir::OpOperand *read : reads) {
+    mlir::Operation *user = read->getOwner();
+    user->emitError() << "operand #" << read->getOperandNumber()
+                      << " does not dominate this use";
+    mlir::Operation *after = user;
+    while (after->hasTrait<mlir::OpTrait::IsTerminator>() &&
+           after->getParentOp())
+      after = after->getParentOp();
+    mlir::OpBuilder builder(after->getContext());
+    builder.setInsertionPointAfter(after);
+    mlir::Type type = read->get().getType();
+    read->set(mlir::UnrealizedConversionCastOp::create(
+                  builder, user->getLoc(),
+                  mlir::TypeRange(llvm::ArrayRef<mlir::Type>(type)),
+                  mlir::ValueRange())
+                  .getResult(0));
+  }
+}
+
+/// Erase `loop`, whose rounds have all been written out before or after it
+/// and whose results nothing reads any more.
+///
+/// A program can read, outside a loop, a value made in the loop's body. The
+/// verifier rejects it ("does not dominate this use"), but only once the
+/// passes have run, and until then they walk it. Erasing the loop would
+/// leave such a read a value that is freed, and the next walk would follow
+/// it. So the reads are looked for first.
+static void eraseSpent(mlir::scf::ForOp loop) {
+  llvm::SmallVector<mlir::OpOperand *, 4> outside;
+  auto note = [&](mlir::Value value) {
+    for (mlir::OpOperand &use : value.getUses())
+      if (!loop->isAncestor(use.getOwner()))
+        outside.push_back(&use);
+  };
+  loop->walk([&](mlir::Block *block) {
+    for (mlir::Value argument : block->getArguments())
+      note(argument);
+    for (mlir::Operation &op : *block)
+      for (mlir::Value result : op.getResults())
+        note(result);
+  });
+  if (!outside.empty()) [[unlikely]]
+    refuseReadsOutside(outside);
+  loop.erase();
+}
+
 /// Execute the first iteration of `loop` before it.
 static void peelFront(mlir::scf::ForOp loop) {
   int64_t lb = *pulse::constantIndex(loop.getLowerBound());
@@ -6285,7 +6336,7 @@ static void peelFront(mlir::scf::ForOp loop) {
   loop.setLowerBound(indexConstant(builder, loop.getLoc(), lb + step));
   if (pulse::constantTripCount(loop) == 0) {
     loop.replaceAllUsesWith(next);
-    loop.erase();
+    eraseSpent(loop);
   }
 }
 
@@ -6333,7 +6384,7 @@ static void peelBack(mlir::scf::ForOp loop) {
       indexConstant(bounds, loop.getLoc(), lb + (trips - 1) * step));
   if (trips - 1 == 0) {
     loop.replaceAllUsesWith(loop.getInitArgs());
-    loop.erase();
+    eraseSpent(loop);
   }
 }
 
@@ -6403,7 +6454,7 @@ static void unrollFully(mlir::scf::ForOp loop) {
   while (auto trips = pulse::constantTripCount(loop)) {
     if (*trips == 0) {
       loop.replaceAllUsesWith(loop.getInitArgs());
-      loop.erase();
+      eraseSpent(loop);
       return;
     }
     bool last = *trips == 1;
