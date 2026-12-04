@@ -84,6 +84,37 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   from a simulated level to one that is not simulated (simulate that level).
   System files hold a mapping as `{"(1, 0)": 50.0}`. Qudits with numbers are
   unchanged.
+- **A coupling states its own operator: `Coupling(..., operator=...)`.** A
+  coupling's process was the model's, the exchange g (a^dagger b + h.c.) of
+  `OscillatorModel` and `TransmonModel`. `operator=` gives the coupling its
+  own: a callable of the two qudits' lowering operators, in the order the
+  coupling names them, that gives the operator O of the term g (O + O^dagger),
+  with `strength_hz` g / 2 pi; the simulator adds the Hermitian conjugate.
+  `Coupling((0, 1), 2.0e6, operator=lambda a, b: a @ a @ b.conj().T)` is the
+  two-photon exchange of a storage mode and a buffer mode. The conjugate is
+  added also to a Hermitian O, which so counts twice: the cross-Kerr
+  `operator=lambda a, b: a.conj().T @ a @ b.conj().T @ b` is the term
+  2 g n_a n_b. The simulator calls the callable with numpy arrays at the
+  levels it simulates, at each simulation, so one coupling serves every
+  truncation and a callable that reads a parameter gives the value it has
+  then, and gives each part of the operator the rotation it
+  has in the qudits' rotating references: a part that changes the levels of
+  the two qudits by (m, n) turns at m f_a + n f_b, and is static where that is
+  zero. `Coupling.operator` gives the callable, `None` for a coupling with the
+  model's operator. Such a coupling does not dress its qudits' tones;
+  `QuantumSystem.as_dict()` refuses it, naming `couplings[i].operator`, since
+  a system file holds no functions; a pickle holds it when the callable is a
+  function defined at the top level of a module; the fingerprint takes the
+  callable's module, qualified name and the order in which the process first
+  met it. A simulation refuses, by name, a program that has a line on only
+  one of such a coupling's qudits (the other would be left out with the
+  term), an operator that gives no matrix of the simulated levels, in a
+  system whose frequencies are offsets from a shared reference an operator
+  with a part that changes the qudits' total level (it turns at a frequency
+  that takes the reference), and the GPU path, which has not been run with these terms yet. Not yet possible: a
+  pulse that drives such a coupling (it is on at `strength_hz` throughout),
+  and so no pumped process and no cat-qubit target. Couplings given no
+  operator, and every system, program and result without one, are unchanged.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.

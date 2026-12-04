@@ -3205,6 +3205,10 @@ def _quantum_data(target: _Description) -> dict[str, Any]:
         "couplings": [
             {"qudits": list(c.qudits), "strength_hz": c.strength_hz}
             | ({"calibrations": _calibration_data(c._calibrations)} if c._calibrations else {})
+            if c.operator is None
+            # A coupling that states its own operator holds a function,
+            # which a system file cannot: refused, naming each.
+            else c._refused_in_file(target)  # type: ignore[attr-defined]
             for c in target.couplings
         ],
         "residual_zz": [

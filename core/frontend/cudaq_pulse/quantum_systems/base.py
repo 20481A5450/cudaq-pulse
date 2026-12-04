@@ -33,7 +33,7 @@ from .._errors import (
 from .models import OscillatorModel, SimulationModel, TransmonModel
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
     from dataclasses import dataclass as _dataclass_when_used
     from typing import ClassVar, Literal, NoReturn, Self, overload
 
@@ -1151,7 +1151,8 @@ class Coupling:
     release, by the system's qudit index, in the order the coupling names
     them (``transmon_surface17``'s are (auxiliary, data)).
 
-    The system's ``model`` decides the operator; an ``OscillatorModel``
+    Unless ``operator=`` gives its own, the system's ``model`` decides the
+    operator; an ``OscillatorModel``
     coupling, a ``TransmonModel`` one among them, is the exchange
     g (a^dagger b + a b^dagger), in the rotating-wave approximation, and
     ``strength_hz`` is g / 2 pi. A
@@ -1159,8 +1160,24 @@ class Coupling:
     compiles, schedules and exports, and ``simulate`` refuses it.
     ``calibrations=`` gives the gates it is tuned for, ``{pulse.gates.CZ:
     FluxCZ(...)}``, which ``calibrations`` gives back and ``get_calibration``
-    reads. A coupling is
-    read-only: ``replace`` makes a changed copy.
+    reads.
+
+    ``operator=`` states the coupling's own process in place of the
+    model's: a callable of the two qudits' lowering operators, in the order
+    the coupling names them, that gives the operator ``O`` of the term
+    ``g (O + O^dagger)``, with ``strength_hz`` g / 2 pi; the simulator adds
+    the Hermitian conjugate. ``operator=lambda a, b: a @ a @ b.conj().T``
+    is the two-photon exchange g (a^2 b^dagger + h.c.). The conjugate is
+    added also to a Hermitian ``O``, which so counts twice: the cross-Kerr
+    ``operator=lambda a, b: a.conj().T @ a @ b.conj().T @ b`` is the term
+    2 g n_a n_b. The simulator calls it with numpy arrays at the levels it
+    simulates, at each simulation, so one coupling serves every truncation
+    and a callable that reads a parameter gives the value it has then.
+    Such a coupling does not dress its qudits' tones, a system file cannot
+    hold it (``QuantumSystem.as_dict()`` refuses it), and a pickle holds it
+    only when ``operator`` is a function defined at the top level of a
+    module. A coupling is read-only: ``replace`` makes a changed copy, and
+    ``copy.copy`` gives the coupling itself.
 
     A plain slotted class, as ``PhysicalQudit`` is: its calibrations are
     private storage, which a dataclass field could not be and still be the
@@ -1169,6 +1186,9 @@ class Coupling:
 
     __slots__ = ("qudits", "strength_hz", "_calibrations")
     __match_args__ = ("qudits", "strength_hz")
+
+    #: The callable ``operator=`` gave, or ``None``: the model's operator.
+    operator = None  # type: Callable[[Any, Any], Any] | None
 
     qudits: tuple[int, ...]
     strength_hz: float | None
@@ -1180,9 +1200,15 @@ class Coupling:
         qudits: Sequence[int],
         strength_hz: float | None,
         calibrations: Mapping[Any, FluxCZ] = _NO_CALIBRATIONS,
+        operator: Callable[[Any, Any], Any] | None = None,
     ) -> None:
         if qudits.__class__ is not tuple and isinstance(qudits, Sequence):
             qudits = tuple(qudits)
+        if operator is not None:
+            from ._coupling_operator import operator_coupling
+
+            operator_coupling(self, qudits, strength_hz, calibrations, operator)
+            return
         if calibrations.__class__ is not _Calibrations:
             calibrations = _calibrations(
                 calibrations, f"the coupling of qudits {qudits}", _COUPLING_GATES
@@ -1458,11 +1484,16 @@ def _single_excitation(frequencies: Mapping[int, float], pairs: list[Any]) -> di
 
 
 # The exchange couplings of known strength of *description*, as
-# (qudits, strength_hz); none when its model gives no exchange.
+# (qudits, strength_hz); none when its model gives no exchange. A coupling
+# that states its own operator (Coupling(..., operator=...)) is not one.
 def _exchange_pairs(description: Any) -> list[Any]:
     if _coupling_operator(description.model) != "exchange":
         return []
-    return [(c.qudits, c.strength_hz) for c in description.couplings if c.strength_hz]
+    return [
+        (c.qudits, c.strength_hz)
+        for c in description.couplings
+        if c.strength_hz and c.operator is None
+    ]
 
 
 # The description last asked for and its table.

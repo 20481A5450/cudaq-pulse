@@ -630,8 +630,8 @@ def _step(
     dt_ns: float | Time | None,
 ) -> float:
     """The integration step of a simulation of *lowered* on *target*: *dt_ns*,
-    checked, or the default step; kept in ``_STEPS`` unless it warns or its
-    model may change."""
+    checked, or the default step; kept in ``_STEPS`` unless it warns, its
+    model may change or a coupling states its own operator."""
     _simulation_model(target)
     given = as_nanoseconds(dt_ns)
     step: float
@@ -654,7 +654,13 @@ def _step(
         if fastest and fastest * step > _MAX_HZ_NS:
             _warn_coarse_step(target, source, fastest, step, lowered.quantum_system.clock_ghz)
             return step
-    if levels.__class__ is not dict and target.model.__class__ in _read_only_models():
+    if (
+        levels.__class__ is not dict
+        and target.model.__class__ in _read_only_models()
+        and not any(map(operator.attrgetter("operator"), target.couplings))
+    ):
+        # A step taken from a coupling's operator is not kept: the operator
+        # is called at each simulation.
         compiled = lowered.quantum_system._description
         key = (
             id(compiled),
@@ -796,7 +802,14 @@ def _default_step(
         for c in compiled.couplings:
             a, b = c.qudits
             if a in active and b in active:
-                detuning = abs(qudits[a]._frame_hz - qudits[b]._frame_hz)
+                if c.operator is None:
+                    detuning = abs(qudits[a]._frame_hz - qudits[b]._frame_hz)
+                else:
+                    from ._operator_terms import coupling_hz
+
+                    detuning = coupling_hz(
+                        c, qudits, (compiled if target is None else target).model, levels
+                    )
                 if detuning > fastest:
                     fastest = detuning
     step = _DEFAULT_STEP_NS
@@ -850,9 +863,16 @@ def _fastest(
     for c in target.couplings:
         a, b = c.qudits
         if a in active and b in active:
-            detuning = abs(qudits[a]._frame_hz - qudits[b]._frame_hz)
-            if detuning > fastest:
-                fastest, source = detuning, ("coupling", a, b)
+            if c.operator is None:
+                detuning = abs(qudits[a]._frame_hz - qudits[b]._frame_hz)
+                if detuning > fastest:
+                    fastest, source = detuning, ("coupling", a, b)
+            else:
+                from ._operator_terms import coupling_hz
+
+                turns = coupling_hz(c, qudits, target.model, levels)
+                if turns > fastest:
+                    fastest, source = turns, ("operator", a, b)
     return fastest, source
 
 
@@ -883,6 +903,8 @@ def _cause(target: Any, source: tuple[str, int, int], fastest: float) -> str:
             f"qudit {a} has {b} levels, and in its frame the coherence of levels "
             f"{low} and {high} turns at {_hz(fastest)}"
         )
+    if kind == "operator":
+        return f"the operator of the coupling of qudits {a} and {b} turns at {_hz(fastest)}"
     return f"the exchange coupling of qudits {a} and {b} turns at their detuning, {_hz(fastest)}"
 
 
@@ -1960,6 +1982,13 @@ class _GpuBackend(_Backend):
         lock: Any,
         integrator: str,
     ) -> None:
+        if "pulse.operator_terms" in base:
+            raise UnsupportedError(
+                "this system has a coupling that states its own operator (Coupling(..., "
+                "operator=...)), whose terms the GPU path has not been run with yet: it needs a "
+                "run of those products of two matrix leaves on a GPU against the CPU path; "
+                "simulate with backend='cpu'"
+            )
         super().__init__(module, dims, dt_ns, base, lock)
         from ._jit import JITCompiler
 

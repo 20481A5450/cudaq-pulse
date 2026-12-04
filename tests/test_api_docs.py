@@ -64,7 +64,7 @@ PUBLIC_MODULES = [
     "cudaq_pulse.summary",
 ]
 
-_DIRECTIVE = re.compile(r"^\.\. auto(\w+):: (\S+)", re.M)
+_DIRECTIVE = re.compile(r"^\.\. auto(\w+):: ([\w.]+)", re.M)
 _MEMBERS = re.compile(r"^\.\. automodule:: (\S+)\n((?:   :.*\n)+)", re.M)
 # A constant's directive, its options, and the text the page writes under it.
 _CONSTANT = re.compile(r"^\.\. autodata:: (\S+)\n((?:   :.*\n)*)((?:\n|   .*\n)*)", re.M)

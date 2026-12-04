@@ -1,0 +1,250 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""A coupling that states its own operator: ``Coupling(..., operator=f)``.
+
+``f`` is a callable of the two qudits' lowering operators that gives the
+operator ``O`` of the term ``g (O + O^dagger)``. Such a coupling is of a
+class made for its callable from the class it was built as, with
+``operator`` a class attribute, so its fields are a plain coupling's and a
+coupling given no operator runs none of this module (it is loaded when the
+first such coupling is made). Its ``_calibrations`` is a copy whose content,
+which a quantum system's fingerprint takes, also holds the callable's
+identity: its module, qualified name and the number this process first gave
+it (never its address).
+"""
+
+from __future__ import annotations
+
+import itertools
+import pickle
+import sys
+import threading
+import types
+import weakref
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any, NoReturn
+
+from .._errors import InvalidTypeError, Problem, QuantumSystemDefinitionError, _count
+from .base import (
+    _COUPLING_GATES,
+    _NO_CALIBRATIONS,
+    Coupling,
+    _Calibrations,
+    _calibrations,
+    _plain_value,
+)
+
+if TYPE_CHECKING:
+    from typing import Self
+
+    from .base import _Description
+
+
+# The number each callable was first given in this process, by the
+# callable; the same by id for a callable that takes no weak reference,
+# kept with it.
+_SERIALS: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+_KEPT_SERIALS: dict[int, tuple[Any, int]] = {}
+_NEXT = itertools.count(1)
+_LOCK = threading.Lock()
+
+# The class made for each (class, callable), by their ids; each lives as long
+# as a coupling of it does, and holds the callable.
+_CLASSES: weakref.WeakValueDictionary[tuple[int, int], type] = weakref.WeakValueDictionary()
+
+
+def fingerprint_of(given: Any) -> tuple[Any, ...]:
+    """What a quantum system's fingerprint takes of a callable: its module,
+    qualified name and the number it was first given in this process (two
+    functions of one name, a function defined again or two lambdas of one
+    line, are not one)."""
+    with _LOCK:
+        try:
+            serial = _SERIALS.get(given)
+            if serial is None:
+                serial = _SERIALS[given] = next(_NEXT)
+        except TypeError:
+            kept = _KEPT_SERIALS.get(id(given))
+            if kept is None or kept[0] is not given:
+                kept = _KEPT_SERIALS[id(given)] = (given, next(_NEXT))
+            serial = kept[1]
+    return (
+        "callable",
+        getattr(given, "__module__", None),
+        getattr(given, "__qualname__", type(given).__qualname__),
+        serial,
+    )
+
+
+class _Operated:
+    """What a coupling given ``operator=`` adds to its class: ``operator``,
+    a class attribute of the class made for it (``_operated_class``)."""
+
+    __slots__ = ()
+    if TYPE_CHECKING:
+        operator: Any
+        qudits: tuple[int, ...]
+        strength_hz: Any
+        _calibrations: Any
+
+    def __init__(
+        self,
+        qudits: Any,
+        strength_hz: Any,
+        calibrations: Any = _NO_CALIBRATIONS,
+        operator: Any = None,
+    ) -> None:
+        # The class made for an operator, called again: a coupling of it
+        # with the operator given, of the class it was made from without.
+        if qudits.__class__ is not tuple and isinstance(qudits, Sequence):
+            qudits = tuple(qudits)
+        operator_coupling(self, qudits, strength_hz, calibrations, operator)  # type: ignore[arg-type]
+
+    def __copy__(self) -> Self:
+        # A coupling is read-only: a copy is itself (a lambda's would not
+        # pickle, which copy otherwise goes through).
+        return self
+
+    def __deepcopy__(self, memo: Any) -> Self:
+        return self
+
+    def __repr__(self) -> str:
+        name = getattr(self.operator, "__qualname__", None) or repr(self.operator)
+        return (
+            f"{type(self).__name__}(qudits={self.qudits!r}, strength_hz={self.strength_hz!r}, "
+            f"calibrations={_plain_value(self._calibrations)!r}, operator={name})"
+        )
+
+    def _values(self) -> dict[str, Any]:
+        return {
+            "qudits": self.qudits,
+            "strength_hz": self.strength_hz,
+            "calibrations": _Calibrations(dict(self._calibrations)),
+            "operator": self.operator,
+        }
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        _picklable(self.operator, self.qudits)
+        values = self._values()
+        values["calibrations"] = dict(values["calibrations"])
+        return (_rebuilt, (type(self).__mro__[2], values))
+
+    def replace(self, **changes: Any) -> Coupling:
+        """A copy with the fields *changes* names set to their values;
+        ``operator=None`` gives one with the model's operator."""
+        values = self._values()
+        values.update(changes)
+        made: Coupling = type(self).__mro__[2](**values)
+        return made
+
+    __replace__ = replace
+
+    def _refused_in_file(self, described: _Description) -> NoReturn:
+        file_problems(described)
+        raise AssertionError("no coupling of the system states its own operator")
+
+
+def _rebuilt(cls: type, values: dict[str, Any]) -> Coupling:
+    made: Coupling = cls(**values)
+    return made
+
+
+def _picklable(given: Any, qudits: tuple[int, ...]) -> None:
+    """Refuse to pickle a coupling whose operator is a function pickle
+    cannot name (a lambda, a function made in another function, one defined
+    again): a pickle holds a function by its module and qualified name."""
+    if not isinstance(given, types.FunctionType):
+        return
+    module = getattr(given, "__module__", None)
+    qualname = getattr(given, "__qualname__", "")
+    found: Any = sys.modules.get(module) if isinstance(module, str) else None
+    if "<" not in qualname:
+        for part in qualname.split("."):
+            found = getattr(found, part, None)
+    if found is not given:
+        a, b = qudits
+        raise pickle.PicklingError(
+            f"the operator of the coupling of qudits {a} and {b} is the function "
+            f"{qualname or given!r}, which a pickle holds by its module and name, and this one "
+            "is not reachable by them (a lambda, a function made in another function, or one "
+            "defined again); define it at the top level of a module"
+        )
+
+
+def _operated_class(base: type, operator: Any) -> type:
+    """The class of a coupling of class *base* given *operator*."""
+    key = (id(base), id(operator))
+    with _LOCK:
+        made = _CLASSES.get(key)
+        if (
+            made is None
+            or getattr(made, "operator", None) is not operator
+            or made.__mro__[2] is not base
+        ):
+            made = type(
+                base.__name__,
+                (_Operated, base),
+                {
+                    "__slots__": (),
+                    "__module__": base.__module__,
+                    "__qualname__": base.__qualname__,
+                    "operator": staticmethod(operator),
+                },
+            )
+            _CLASSES[key] = made
+    return made
+
+
+def operator_coupling(
+    coupling: Coupling, qudits: Any, strength_hz: Any, calibrations: Any, operator: Any
+) -> None:
+    """What ``Coupling(..., operator=operator)`` builds into *coupling*: its
+    fields, and the class made for *operator*; ``None`` is the model's
+    operator, a coupling of the class it was built as."""
+    where = f"the coupling of qudits {qudits}"
+    if operator is not None and not callable(operator):
+        raise InvalidTypeError(
+            f"the operator of {where} is a callable of the two qudits' lowering operators, as "
+            f"operator=lambda a, b: a @ a @ b.conj().T; got {type(operator).__name__}"
+        )
+    if calibrations.__class__ is not _Calibrations:
+        calibrations = _calibrations(calibrations, where, _COUPLING_GATES)
+    base = type(coupling)
+    if issubclass(base, _Operated):
+        base = base.__mro__[2]
+    set_ = object.__setattr__
+    set_(coupling, "qudits", qudits)
+    set_(coupling, "strength_hz", strength_hz)
+    if operator is None:
+        set_(coupling, "_calibrations", calibrations)
+        set_(coupling, "__class__", base)
+        return
+    content = _Calibrations(dict(calibrations))
+    content._content = (*content._content, ("operator", fingerprint_of(operator)))  # type: ignore[assignment]
+    set_(coupling, "_calibrations", content)
+    set_(coupling, "__class__", _operated_class(base, operator))
+
+
+def file_problems(described: _Description) -> None:
+    """Refuse to write *described* to a system file if a coupling of it
+    states its own operator: a file holds numbers, not functions."""
+    problems = []
+    for i, coupling in enumerate(described.couplings):
+        operator = coupling.operator
+        if operator is None:
+            continue
+        name = getattr(operator, "__qualname__", None) or type(operator).__name__
+        problems.append(
+            Problem(
+                f"is a function ({name}), which a system file cannot hold",
+                path=f"couplings[{i}].operator",
+                value=operator,
+                fix="reach the system by a registered name, or write the file without the "
+                "coupling and give it with Coupling(..., operator=...) after reading",
+            )
+        )
+    if problems:
+        raise QuantumSystemDefinitionError(
+            f"{_count(len(problems), 'problem')} in the quantum system {described.name!r}",
+            problems=problems,
+        )

@@ -177,7 +177,8 @@ def _target_attributes(
         attrs.append(f"pulse.thermal_populations = {_f64_array(thermal)}")
     active = set(qudits)
     # pulse.coupling_* is the exchange, the operator of the couplings of the
-    # models that simulate (quantum_systems.base._COUPLING_OPERATORS).
+    # models that simulate (quantum_systems.base._COUPLING_OPERATORS);
+    # pulse.operator_terms the terms of couplings that state their own.
     couplings = target.couplings
     if couplings:
         # The drive tones are at the whole system's dressed frequencies: a
@@ -185,7 +186,13 @@ def _target_attributes(
         # given the frequency that the kept couplings dress to the same.
         for qi, hz in layout_frequencies(target, qudits).items():
             frequencies[qi] = f"{hz:.17e}"
-        couplings = list(compress(couplings, map(active.issuperset, map(_QUDITS, couplings))))
+        if any(map(attrgetter("operator"), couplings)):
+            # Couplings that state their own operator add its terms.
+            from ._operator_terms import operator_attributes
+
+            couplings = operator_attributes(target, couplings, active, levels, frequencies, attrs)
+        else:
+            couplings = list(compress(couplings, map(active.issuperset, map(_QUDITS, couplings))))
     if couplings:
         strengths = [c.strength_hz for c in couplings]
         if None in strengths:
