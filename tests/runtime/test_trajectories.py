@@ -202,14 +202,22 @@ def test_a_seed_gives_the_same_trajectories_however_they_are_grouped(monkeypatch
 
 def test_a_trajectory_starts_and_runs_the_same_whatever_the_count():
     # A mixed start draws each trajectory's start from its own row of draws:
-    # the first 300 of 600 trajectories are the 300 of a call of 300.
+    # the first 300 of 600 trajectories are the 300 of a call of 300: the same
+    # jumps, and values equal to 1e-12 (a group of another size may sum in
+    # another order).
     mixed = np.diag(np.array([0.7, 0.2, 0.1] + [0.0] * 9, dtype=complex))
     few, more = (
         _run(_oscillator(0), displace_and_wait, initial_state=mixed, shots_count=n, seed=2)
         for n in (300, 600)
     )
-    assert np.array_equal(few._populations[0], more._populations[0][:300])
-    assert few._jumps == more._jumps[:300]
+    np.testing.assert_allclose(few._populations[0], more._populations[0][:300], rtol=0, atol=1e-12)
+    later = more._jumps[:300]
+    assert [[c for _, c in t] for t in few._jumps] == [[c for _, c in t] for t in later]
+    np.testing.assert_allclose(
+        [time for t in few._jumps for time, _ in t],
+        [time for t in later for time, _ in t],
+        rtol=1e-12,
+    )
 
 
 def test_a_group_holds_its_own_states_only(monkeypatch):
