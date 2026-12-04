@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Several Qubits: Registers, Sync and Scheduling: the code of the tutorial, as one script.
+"""Several Qubits: Registers, Sync and Scheduling (Transmons): the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/several_qubits.html
+https://nvidia.github.io/cudaq-pulse/tutorials/several_qubits.html?target=transmons
 
 Generated from docs/tutorials/several_qubits.rst by tools/tutorial-scripts.py: edit
 the page, not this file.

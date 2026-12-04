@@ -221,6 +221,14 @@ class ParameterDrift:
 
     def start(self, calibrated: PhysicalQudit, rng: np.random.Generator) -> PhysicalQudit:
         """The calibrated qudit: drift starts from a freshly calibrated chip."""
+        t1: Any = calibrated.t1_us
+        if self.t1 is not None and t1.__class__ is MappingProxyType:
+            raise UnsupportedError(
+                f"ParameterDrift(t1=TelegraphT1(...)) switches one T1, and qudit "
+                f"{calibrated.index} states its decay per transition "
+                f"(t1_us={t1!r}), whose T2* times a lower T1 would not keep: "
+                "drift its frequency or amplitude only, or give it T1 and T2* as numbers"
+            )
         return calibrated
 
     def advance(
@@ -515,7 +523,7 @@ class _DriftingQuantumSystem(QuantumSystem):
     ) -> SimulationResult:
         """``simulate`` of *lowered* on this system: *run* is
         ``_simulate_lowered`` and *options* its other arguments."""
-        reset_ns = _reset_ns(reset_time, lowered, self)
+        reset_ns = _reset_ns(reset_time, lowered, self, options["levels"])
         shots_count = options["shots_count"]
         shots = shots_count or 1
         kept, duration_ns = self._shot
@@ -615,10 +623,30 @@ def _kept(entry: _Entry, system: QuantumSystem, kernel: Any) -> tuple[_Entry, _E
     return _entry_for(entry, twin), _entry_for(entry, system)
 
 
-def _reset_ns(reset_time: Any, lowered: ScheduledKernel, system: QuantumSystem) -> float:
+def _t1_us(t1: Any, q: int, description: Any, levels: Any) -> float:
+    """Qudit *q*'s T1 for the reset wait: stated per transition, the
+    slowest time its simulated levels settle in."""
+    if t1.__class__ is MappingProxyType:
+        from ._decay import relaxation_us
+
+        if levels is None or levels.__class__ is dict and q not in levels:
+            d = description.model.levels_of(q)
+        else:
+            d = levels[q] if levels.__class__ is dict else int(levels)
+        return relaxation_us(t1, d)
+    return float(t1)
+
+
+def _reset_ns(
+    reset_time: Any, lowered: ScheduledKernel, system: QuantumSystem, levels: Any = None
+) -> float:
     if reset_time is None:
-        qudits = system._twin._description.qudits
-        return 5e3 * max((float(qudits[q].t1_us) for q in lowered.qudits), default=0.0)
+        description = system._twin._description
+        qudits = description.qudits
+        return 5e3 * max(
+            (_t1_us(qudits[q].t1_us, q, description, levels) for q in lowered.qudits),
+            default=0.0,
+        )
     if reset_time.__class__ is not Time:
         raise InvalidTypeError(
             "simulate's reset_time is a time, as 100 * pulse.us; got "

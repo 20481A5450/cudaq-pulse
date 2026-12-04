@@ -86,11 +86,17 @@ _RESULTS = [
         10,
     ),
     ("user_guide/writing_backends", "Write and Validate a Backend", None, 15, 15.3),
-    ("tutorials/kernel_to_controller", "From Kernel to Controller", None, 15, 15.7),
+    (
+        "targets/transmons/tutorials/kernel_to_controller",
+        "From Kernel to Controller",
+        None,
+        15,
+        15.7,
+    ),
     ("api/controller", "Controller Backends API", None, 15, 15.5),
     ("user_guide/classical_calls", "Call Classical Code During a Shot", None, 15, 15.3),
     ("getting_started", "Getting Started", None, 15, 15.3),
-    ("tutorials/coherence", "Coherence: T1, Ramsey and Echo", None, 15, 15.2),
+    ("targets/transmons/tutorials/coherence", "Coherence: T1, Ramsey and Echo", None, 15, 15.2),
     ("api/classical", "Classical Calls API", None, 15, 15),
     ("architecture/pipeline", "Compilation Pipeline", None, 15, 15),
     ("tutorials/index", "Tutorials", None, 15, 14.7),
@@ -114,7 +120,7 @@ _WANTED = [
     ("lower", "api/compile.html#cudaq_pulse.CompiledKernel.lower", 1),
     ("readout", "api/ops.html#cudaq_pulse.ops.readout", 1),
     ("install", "getting_started.html", 1),
-    ("T1", "tutorials/coherence.html", 3),
+    ("T1", "targets/transmons/tutorials/coherence.html", 3),
     ("controller", "api/quantum_systems.html#cudaq_pulse.Controller", 3),
 ]
 
@@ -263,8 +269,15 @@ def test_attributes_come_after_pages_and_pages_are_ordered():
 
 def test_a_page_is_named_after_the_whole_query():
     title = "Calling Classical Code During Quantum Runtime"
-    assert _score("error code", "tutorials/classical_calls", title, 15) == pytest.approx(15.2)
-    named = _score("Measure and React", "tutorials/measure_and_react", "Measure and React", 16)
+    assert _score(
+        "error code", "targets/transmons/tutorials/classical_calls", title, 15
+    ) == pytest.approx(15.2)
+    named = _score(
+        "Measure and React",
+        "tutorials/measure_and_react",
+        "Measure and React",
+        16,
+    )
     assert named == pytest.approx(16.7)
 
 

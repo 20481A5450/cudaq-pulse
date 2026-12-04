@@ -12,9 +12,27 @@ from operator import attrgetter
 from typing import Any, NoReturn
 
 from .._errors import InvalidTypeError, InvalidValueError
-from ..quantum_systems.base import _unmeasured, layout_anharmonicities, layout_frequencies
+from ..quantum_systems.base import (
+    _Description,
+    _unmeasured,
+    layout_anharmonicities,
+    layout_frequencies,
+)
 
 _QUDITS = attrgetter("qudits")
+
+# The attributes _target_attributes writes when there is nothing to hold.
+_NO_THERMAL = "pulse.thermal_populations = array<f64>"
+_NO_OPERATOR_TERMS = "pulse.operator_terms = array<f64>"
+# Written over by a description whose qudits state their decay per
+# transition (quantum_systems._decay).
+_NO_COLLAPSE = "pulse.collapse_operators = array<f64>"
+_NO_COUPLINGS = ["pulse.coupling_pairs = array<i64>", "pulse.coupling_strength_hz = array<f64>"]
+_NO_CROSSTALK = [
+    "pulse.crosstalk_pairs = array<i64>",
+    "pulse.crosstalk_chi_hz = array<f64>",
+    "pulse.readout_resonators = array<f64>",
+]
 
 _VALID_INTEGRATORS = frozenset(
     {
@@ -84,6 +102,10 @@ def _level_attributes(
             if qudit.anharmonicity_hz is None:
                 # The model refuses the levels if they need the anharmonicity.
                 model.energies_hz(qudit, d)
+                if d > 2 and qudit.frequency_hz is None:
+                    from ..quantum_systems._carriers import mark
+
+                    mark(model, target, q, d, qudits, alphas)
                 continue
             alphas[q] = float(qudit.anharmonicity_hz)
         if target.couplings:
@@ -159,16 +181,11 @@ def _target_attributes(
         t2_ns[qi] = max(0.0, t2_us) * 1.0e3
         thermal[qi] = qudit.thermal_population
         drive_scales[qi] = target.drive_amplitude_scale(qi)
-    attrs = [
-        f"qop.qudit_count = {len(qudits)} : i64",
-        f"pulse.modes = array<i64: {', '.join(map(str, qudits))}>",
-        f'qop.integrator = "{integrator}"',
-    ]
-    if any(thermal):
-        attrs.append(f"pulse.thermal_populations = {_f64_array(thermal)}")
     active = set(qudits)
     # pulse.coupling_* is the exchange, the operator of the couplings of the
-    # models that simulate (quantum_systems.base._COUPLING_OPERATORS).
+    # models that simulate (quantum_systems.base._COUPLING_OPERATORS);
+    # pulse.operator_terms the terms of couplings that state their own.
+    terms = _NO_OPERATOR_TERMS
     couplings = target.couplings
     if couplings:
         # The drive tones are at the whole system's dressed frequencies: a
@@ -176,7 +193,25 @@ def _target_attributes(
         # given the frequency that the kept couplings dress to the same.
         for qi, hz in layout_frequencies(target, qudits).items():
             frequencies[qi] = f"{hz:.17e}"
-        couplings = list(compress(couplings, map(active.issuperset, map(_QUDITS, couplings))))
+        if any(map(attrgetter("operator"), couplings)):
+            # Couplings that state their own operator add its terms.
+            from ._operator_terms import operator_attributes
+
+            couplings, terms = operator_attributes(target, couplings, active, levels, frequencies)
+        else:
+            couplings = list(compress(couplings, map(active.issuperset, map(_QUDITS, couplings))))
+    # Each attribute is written, empty if need be, at each simulation: the
+    # module keeps the attributes of its last one, which another system,
+    # other levels or another value of what an operator reads must not
+    # inherit.
+    attrs = [
+        f"qop.qudit_count = {len(qudits)} : i64",
+        f"pulse.modes = array<i64: {', '.join(map(str, qudits))}>",
+        f'qop.integrator = "{integrator}"',
+        f"pulse.thermal_populations = {_f64_array(thermal)}" if any(thermal) else _NO_THERMAL,
+        terms,
+        _NO_COLLAPSE,
+    ]
     if couplings:
         strengths = [c.strength_hz for c in couplings]
         if None in strengths:
@@ -193,6 +228,8 @@ def _target_attributes(
         pairs = ", ".join(f"{c.qudits[0]}, {c.qudits[1]}" for c in couplings)
         attrs.append(f"pulse.coupling_pairs = array<i64: {pairs}>")
         attrs.append("pulse.coupling_strength_hz = " + _f64_array(strengths))
+    else:
+        attrs += _NO_COUPLINGS
     system = (
         f"qudit_frequency_hz = [{', '.join(frequencies)}], {levels}{levels and ', '}"
         f"t1_ns = [{', '.join(_f64_literal(v) for v in t1_ns)}], "
@@ -203,15 +240,55 @@ def _target_attributes(
     if residual:
         residual = list(compress(residual, map(active.issuperset, map(_QUDITS, residual))))
     if residual:
-        terms = ", ".join(
-            f"#pulse.static_term<zz, qudits = [{x.qudits[0]}, {x.qudits[1]}], "
-            f"rate_hz = {_f64_literal(x.rate_hz)}>"
-            for x in residual
-        )
+        if target._levels_zz:
+            terms = _levels_terms(target, residual, levels)
+        else:
+            terms = ", ".join(
+                f"#pulse.static_term<zz, qudits = [{x.qudits[0]}, {x.qudits[1]}], "
+                f"rate_hz = {_f64_literal(x.rate_hz)}>"
+                for x in residual
+            )
         system += f", static_terms = [{terms}]"
     if target.readout_crosstalk:
         attrs += _crosstalk_attributes(target, active, module)
+    else:
+        attrs += _NO_CROSSTALK
     return f"{', '.join(attrs)}, pulse.quantum_system = #pulse.quantum_system<{system}>"
+
+
+def _levels_terms(target: Any, residual: list[Any], levels: str) -> str:
+    """The static terms of *residual*, the simulated ``ResidualZZ`` entries of
+    *target*, some of which name levels; an entry that names a level the
+    simulation does not keep is refused. *levels* holds the fields
+    ``_level_attributes`` writes, the first of them ``level_counts`` (a
+    qudit has 2 levels without it, as in the lowering)."""
+    counts = levels.partition("level_counts = [")[2].partition("]")[0]
+    by_index = [int(n) for n in counts.split(", ")] if counts else []
+    terms = []
+    for x in residual:
+        (a, b), rate = x.qudits, _f64_literal(x.rate_hz)
+        if x.levels is None:
+            terms.append(f"#pulse.static_term<zz, qudits = [{a}, {b}], rate_hz = {rate}>")
+            continue
+        i, j = x.levels
+        for q, level in ((a, i), (b, j)):
+            kept = by_index[q] if q < len(by_index) else 2
+            if level >= kept:
+                index = next(k for k, y in enumerate(target.residual_zz) if y is x)
+                raise InvalidValueError(
+                    f"residual_zz[{index}] of {target.name!r} couples level {level} of qudit "
+                    f"{q}, which is simulated with {kept} levels; simulate it with "
+                    f"levels={{{q}: {level + 1}}} or more"
+                )
+        terms.append(
+            f"#pulse.static_term<zz, qudits = [{a}, {b}], levels = [{i}, {j}], rate_hz = {rate}>"
+        )
+    return ", ".join(terms)
+
+
+# What simulate asks a description for: a description whose qudits state
+# their decay per transition has its own (quantum_systems._decay).
+_Description._simulation_attributes = _target_attributes  # type: ignore[attr-defined]
 
 
 def _crosstalk_attributes(target: Any, active: set[int], module: Any = None) -> list[str]:
@@ -253,7 +330,7 @@ def _crosstalk_attributes(target: Any, active: set[int], module: Any = None) -> 
         pairs += (z, d, len(chi))
         chis += map(float, chi)
     if not pairs:
-        return []
+        return _NO_CROSSTALK
     return [
         f"pulse.crosstalk_pairs = array<i64: {', '.join(map(str, pairs))}>",
         f"pulse.crosstalk_chi_hz = {_f64_array(chis)}",

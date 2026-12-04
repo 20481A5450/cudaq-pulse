@@ -739,20 +739,20 @@ scheduler keeps to it:
 Feedback latency
    ``Controller(feedback_latency_cycles=...)`` is the least time from the
    end of a readout to the start of an operation that depends on its
-   outcome. Every policy waits it. See :doc:`../tutorials/control_systems`.
+   outcome. Every policy waits it. See :doc:`../targets/transmons/tutorials/control_systems`.
 
 Latency between controllers
    When one controller reads a qudit and another plays the pulse that
    depends on the outcome, the reader's ``peer_latency_cycles`` and both
    controllers' start uncertainty are added. See
-   :doc:`../tutorials/control_systems` and "Clocks" in
+   :doc:`../targets/transmons/tutorials/control_systems` and "Clocks" in
    :doc:`control_systems`.
 
 Lanes
    ``ControlSystem(max_concurrent_drives=..., max_concurrent_readouts=...)``
    are the most drives and readouts the system plays at once. ``"rcp"``
    and ``"alap_rcp"`` place by them; with controllers, they are checked
-   under every policy. See :doc:`../tutorials/kernel_to_controller`.
+   under every policy. See :doc:`../targets/transmons/tutorials/kernel_to_controller`.
 
 Timesteps
    A controller with ``cycles_per_timestep`` starts and ends operations
@@ -819,7 +819,7 @@ controllers, each controller receives the events of its own lines, and a
 controller that runs its own clock receives them in its own cycles.
 
 :doc:`../tutorials/control_electronics` follows a program from the kernel
-to the instruments, and :doc:`../tutorials/kernel_to_controller` writes a
+to the instruments, and :doc:`../targets/transmons/tutorials/kernel_to_controller` writes a
 small backend that plays one.
 
 Where to go next
@@ -829,7 +829,7 @@ Where to go next
   schedules, duration budgets and idle replacement.
 - :doc:`../tutorials/several_qubits`: ``sync`` and the two basic policies,
   step by step.
-- :doc:`../tutorials/control_systems`: how feedback latency, several
+- :doc:`../targets/transmons/tutorials/control_systems`: how feedback latency, several
   controllers and drive lanes change one program.
 - :doc:`../architecture/mlir_passes`: the schedule passes behind the
   policies.

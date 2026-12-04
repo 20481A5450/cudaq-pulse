@@ -18,7 +18,7 @@ explain the same ideas step by step, and each one ends by naming the examples
 that take it further. If you are new to cudaq-pulse, start with
 [Your First Pulse Program](https://nvidia.github.io/cudaq-pulse/tutorials/first_pulse_program.html).
 The built-in chip most examples run on is described in
-[The transmon_surface17 Quantum System](https://nvidia.github.io/cudaq-pulse/user_guide/transmon_surface17.html).
+[The transmon_surface17 Quantum System](https://nvidia.github.io/cudaq-pulse/targets/transmons/transmon_surface17.html).
 
 The examples are in the groups of the documentation's
 [examples page](https://nvidia.github.io/cudaq-pulse/examples.html): "Start",
@@ -93,6 +93,7 @@ electronics", attach controllers and lines to a quantum system.
 | Example | What it shows | Runs on |
 | --- | --- | --- |
 | [`22_runtime_qudits.py`](22_runtime_qudits.py) | One compile for every qudit: qudits bound per call, extra frequencies passed as float parameters | CPU |
+| [`31_pair_level_shift.py`](31_pair_level_shift.py) | Two transmons whose pair state with both in level 2 alone is shifted (`ResidualZZ(..., levels=(2, 2))`), beside the usual residual ZZ: each pair state's phase after an idle against its closed form | CPU, simulates |
 
 ## Simulation
 
@@ -105,6 +106,10 @@ say "simulates".
 | [`transmon/transmon_surface17_rabi.py`](transmon/transmon_surface17_rabi.py) | Rabi drive on the 17-qubit transmon quantum system | CPU |
 | [`transmon/transmon_surface17_evolve_gpu.py`](transmon/transmon_surface17_evolve_gpu.py) | `pulse.simulate(..., backend="gpu")` | GPU: Linux, an NVIDIA GPU and the `[cu12]` or `[cu13]` extra |
 | [`transmon/transmon_surface17_full_pipeline.py`](transmon/transmon_surface17_full_pipeline.py) | Each stage of the lowering: Pulse, QOp and LLVM IR | CPU |
+| [`cat/storage_mode_displacement.py`](cat/storage_mode_displacement.py) | A storage mode of 30 levels driven into a coherent state, and its photon number read out | CPU, simulates |
+| [`cat/storage_mode_loss.py`](cat/storage_mode_loss.py) | Single-photon loss keeps a coherent state pure and coherent | CPU, simulates |
+| [`cat/dispersive_shift.py`](cat/dispersive_shift.py) | The dispersive shift of a mode by a transmon, against an exact diagonalization | CPU, simulates |
+| [`cat/photon_number_parity.py`](cat/photon_number_parity.py) | The photon-number parity of even and odd cats read through an ancilla, and `X` as a phase change of the storage tone | CPU, simulates |
 
 ## Extend the compiler
 

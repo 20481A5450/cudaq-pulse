@@ -704,7 +704,7 @@ Where to go next
 
 - :doc:`isa_limits` goes through six common controller limits with this
   pass, from feedback latency to waveform memory.
-- :doc:`kernel_to_controller` packages a backend as a distribution that
+- :doc:`../targets/transmons/tutorials/kernel_to_controller` packages a backend as a distribution that
   CUDA-Q Pulse finds by its entry point.
 - :doc:`../user_guide/backend_program` documents every key of the
   export.

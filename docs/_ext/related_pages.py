@@ -15,7 +15,9 @@ to start with, where there is one, and the related pages.
   contents, does not name it again in the note.
 * The note is no section: it adds no heading, no anchor and no entry to
   "On this page".
-* The tutorials have no entry. Each ends with its own "Where to go next".
+* The tutorials have no entry, those of ``tutorials/`` and those of each
+  target's ``targets/<target>/tutorials/``. Each ends with its own "Where
+  to go next".
 
 ``RELATED`` is the default of the configuration value ``related_pages``, so
 Sphinx reads the pages again when the map changes.
@@ -49,9 +51,10 @@ class Entry(TypedDict):
     see: list[str]
 
 
-# Every page of the user guide, the API reference and the architecture
-# section has an entry, so that a new page is given its related pages, or an
-# empty entry where its own text names them already.
+# Every page of the user guide, the targets (but their tutorials), the API
+# reference and the architecture section has an entry, so that a new page is
+# given its related pages, or an empty entry where its own text names them
+# already.
 # ``tests/test_docs_related_pages.py`` holds the map against the pages.
 RELATED: dict[str, Entry] = {
     "user_guide/kernels": {
@@ -75,12 +78,8 @@ RELATED: dict[str, Entry] = {
         "see": ["api/compile", "architecture/mlir_passes"],
     },
     "user_guide/quantum_systems": {
-        "start": "tutorials/own_quantum_system",
+        "start": "targets/transmons/tutorials/own_quantum_system",
         "see": ["api/quantum_systems", "api/quantum_system_components"],
-    },
-    "user_guide/transmon_surface17": {
-        "start": None,
-        "see": ["api/quantum_systems", "user_guide/control_systems"],
     },
     "user_guide/custom_passes": {
         "start": None,
@@ -91,7 +90,7 @@ RELATED: dict[str, Entry] = {
         "see": ["user_guide/kernels", "user_guide/operations"],
     },
     "user_guide/classical_calls": {
-        "start": "tutorials/classical_calls",
+        "start": "targets/transmons/tutorials/classical_calls",
         "see": ["api/classical", "architecture/dialects/classical"],
     },
     "user_guide/timing": {
@@ -108,21 +107,40 @@ RELATED: dict[str, Entry] = {
         ],
     },
     "user_guide/backend_program": {
-        "start": "tutorials/kernel_to_controller",
+        "start": "targets/transmons/tutorials/kernel_to_controller",
         "see": ["user_guide/writing_backends", "user_guide/control_systems", "api/controller"],
     },
     "user_guide/writing_backends": {
-        "start": "tutorials/kernel_to_controller",
+        "start": "targets/transmons/tutorials/kernel_to_controller",
         "see": ["user_guide/backend_program", "user_guide/control_systems", "api/controller"],
     },
     # The page that stood where these three are now lists them itself.
     "user_guide/controller_backends": {"start": None, "see": []},
+    # The old address of a page that moved to its target: it links its new place.
+    "user_guide/transmon_surface17": {"start": None, "see": []},
     "user_guide/gpu_execution": {
-        "start": "tutorials/gpu_simulation",
+        "start": "targets/transmons/tutorials/gpu_simulation",
         "see": ["api/simulation", "architecture/pipeline"],
     },
     # These index pages list their pages or name them in their own text.
     "user_guide/index": {"start": None, "see": []},
+    "targets/index": {"start": None, "see": []},
+    "targets/transmons/index": {"start": None, "see": []},
+    "targets/cat_qubits/index": {"start": None, "see": []},
+    # Each target: its target page and the page of each shipped system.
+    "targets/transmons/target": {
+        "start": "tutorials/first_pulse_program",
+        "see": ["api/quantum_system_components", "simulation/index"],
+    },
+    "targets/transmons/transmon_surface17": {
+        "start": None,
+        "see": ["api/quantum_systems", "user_guide/control_systems"],
+    },
+    "targets/cat_qubits/target": {
+        "start": "targets/cat_qubits/tutorials/storage_mode",
+        "see": ["api/quantum_system_components", "simulation/index"],
+    },
+    "targets/cat_qubits/cat_chain": {"start": None, "see": []},
     "architecture/index": {"start": None, "see": []},
     "architecture/simulation_dialects": {"start": None, "see": ["user_guide/gpu_execution"]},
     # The index lists its pages, and these four name their guide pages in

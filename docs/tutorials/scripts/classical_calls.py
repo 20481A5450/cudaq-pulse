@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Calling Classical Code During Quantum Runtime: the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/classical_calls.html
+https://nvidia.github.io/cudaq-pulse/targets/transmons/tutorials/classical_calls.html
 
-Generated from docs/tutorials/classical_calls.rst by tools/tutorial-scripts.py: edit
+Generated from docs/targets/transmons/tutorials/classical_calls.rst by tools/tutorial-scripts.py: edit
 the page, not this file.
 """
 

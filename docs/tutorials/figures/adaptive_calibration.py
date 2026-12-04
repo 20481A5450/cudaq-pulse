@@ -236,7 +236,11 @@ def main() -> None:
     adaptive_shots(page)
     adaptive_branches(page)
     adaptive_estimates()
-    write("adaptive_calibration", "docs/tutorials/adaptive_calibration.rst", [t1_belief(page)])
+    write(
+        "adaptive_calibration",
+        "docs/targets/transmons/tutorials/adaptive_calibration.rst",
+        [t1_belief(page)],
+    )
 
 
 if __name__ == "__main__":

@@ -13,6 +13,63 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Targets in the documentation.** A new "Targets" section of Learn holds
+  each kind of device the library is built for, with the same pages for each:
+  a target page, a page per shipped system, the target's tutorials and its
+  examples. "The Transmon Target" describes the transmon (its lines, its
+  levels, its gates as pulses, one check of the surface code, how it is
+  simulated, how it maps onto the library), with figures and numbers read
+  from `transmon_surface17`.
+- **Documentation of the cat-qubit target, in development.** Under Cat Qubits,
+  "The Cat-Qubit Target" describes the device (a storage mode, a buffer, the
+  nonlinear element between them and a transmon ancilla), its two-photon
+  stabilization, its gates, its biased errors, the lines a kernel drives and
+  how each part maps onto the library, with diagrams. One table, on that page,
+  the status page and a new tutorial, "A Storage Mode and Its Ancilla", says
+  which parts run today and which are planned. Four examples under
+  `examples/cat/` simulate the parts that run today with `OscillatorModel`: a
+  storage mode driven and counted, its single-photon loss, the dispersive shift
+  of a transmon, and the photon-number parity read through an ancilla.
+- **Tutorials with a tab for each type of QPU.** "Your First Pulse Program",
+  "Several Qubits: Registers, Sync and Scheduling" and "Measure and React"
+  show each step's code for transmons and for cat qubits, in tabs, with the
+  prose they share written once. The QPU picked on one tutorial is kept on the
+  others, and `?target=cat-qubits` in a link picks it. Each tab's code runs
+  and prints what the page shows, and downloads as a script of its own.
+- **A drive line states how fast its output may change and how far its tone
+  may move.** `DriveLine(0, max_slew_per_ns=0.2)` lets a drive's envelope
+  change by at most 0.2 of full scale per ns on that line, and
+  `max_frequency_offset_hz=2.0e7` keeps every tone it plays within 20 MHz of
+  the line's frequency (its qudit's 0-1 drive frequency, or a broadcast
+  line's `frequency_hz`). `Controller(max_slew_per_ns=...,
+  max_frequency_offset_hz=...)` states them for each of its drive lines that
+  states none. The slew is read from the samples the line plays, at the
+  controller's `sample_rate_ghz` (else one per cycle of its clock), for every
+  kind of waveform alike, the steps from idle into a drive and back to idle
+  included (a square of amplitude A steps by A times the sample rate);
+  drives that touch on one tone at one phase (or a phase turned by whole
+  turns) are read as one envelope, and where the tone or its phase changes
+  between them the step counts the sum of the two samples. On a line that
+  several qudits share, whose output is the sum of their tones, drives of
+  two or more of them that step at one instant step it by the sum of their
+  steps' sizes: exact for tones in phase, the most it can be otherwise. Each
+  arm of a branch and each round of a loop, rolled or written out, meets
+  what plays beside it; a kept loop is read from five of its rounds,
+  whatever its count, unless its rounds change a tone or a branch in it
+  reads its own measurement. A drive past a limit is a
+  `ControllerLimitError` naming the line, the limit, whether the line or its
+  controller states it, the drive and its time, and `exceeded` lists it
+  under `"max_slew_per_ns"` or `"max_frequency_offset_hz"`; an amplitude, a
+  scale or a frequency that is a float argument of the kernel is checked
+  with each call's values, and an envelope or frequency computed while the
+  program runs is refused on a line with the limit, since it cannot be read
+  before it plays. `as_dict()` and system files hold the limits where they
+  are stated; no export lists them, so exports are unchanged, and the
+  quantum system's fingerprint does not depend on them. A `ReadoutLine`
+  states neither, and `DriveLine(0, max_slew_per_ns=math.inf)` states that a
+  line under its controller's limit has none; `as_dict()` and system files
+  write it `"inf"`, which stays JSON. A control system that states
+  neither runs no new check, also in a process where another one does.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`
@@ -24,6 +81,97 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   unchanged. A system file names the models `transmon` and `generic` only, so
   `QuantumSystem.as_dict()` refuses a system on `OscillatorModel`, as it
   refuses any other model.
+- **A static pair term between named levels: `ResidualZZ(..., levels=(i, j))`.**
+  `ResidualZZ((a, b), rate_hz=V, levels=(2, 2))` adds 2 pi V |2><2| (x)
+  |2><2| to the simulated Hamiltonian: the pair state |2, 2> rises by h V
+  and no other state moves, as for two atoms that interact only when both
+  are in a Rydberg level, or two transmons whose |2, 2> a coupler pushes.
+  The levels name one level of each qudit in the order of `qudits`. A pair
+  may have one entry without `levels` and one for each pair of levels, and
+  their terms add; two entries for the same levels are refused by name. A
+  simulation that keeps fewer levels of a qudit than its entry names is
+  refused, naming the entry and the `levels=` that keeps it. A system file
+  holds the entry's `"levels": [2, 2]`. The IR term is
+  `#pulse.static_term<zz, qudits = [a, b], levels = [2, 2], rate_hz = V>`,
+  lowered to the product of two projectors on the CPU and GPU paths. An
+  entry without `levels` is the term V n_a n_b as before: it is built,
+  compared, printed, pickled and written to a system file as before, and
+  its system's fingerprint is unchanged. On two-level qudits `levels=(1, 1)`
+  lowers to the same operator as the entry without `levels`. Example
+  `31_pair_level_shift.py`.
+- **A qudit without a ladder has a carrier per transition.** On
+  `TransmonModel`, a qudit of three or more levels that gives neither a
+  frequency nor an anharmonicity (`PhysicalQudit(i, None, t1, t2)`) was refused
+  ("gives no anharmonicity_hz, which a transmon of 3 levels needs"). It is now a
+  qudit whose transitions each have a carrier of their own, as on a control stack
+  with a source per transition: `line.tones[(i, j)]` starts at 0 Hz from
+  transition (i, j)'s carrier and drives that transition alone, with matrix
+  element 1 at the qudit's drive scale (no sqrt(j) of a ladder, no drive of
+  another transition), so a calibration's derived amplitude is the same pi on
+  every transition; every level sits at 0 Hz rotating with its carriers and
+  `qs.transition_freq` gives 0 for each transition. No keyword is added. On such
+  a qudit simulated with more than two levels, T1 and T2 given as numbers (the
+  refusal points to stating them per transition, below), a thermal population,
+  a `residual_zz` entry and a `readout_crosstalk` entry that shifts it are
+  refused (each counts levels as a ladder's excitations), and `export_to_controller`
+  refuses a program that plays a tone other than `line.tone` on it, since an
+  exported tone carries its frequency alone. A qudit that gives a frequency or
+  an anharmonicity, a qudit of two levels, and `OscillatorModel` are unchanged.
+- **Decay stated per transition.** A qudit may give `t1_us` and `t2_star_us`
+  (and `t2_echo_us`) as mappings instead of numbers:
+  `t1_us={(1, 0): 50.0, (2, 1): 100.0}` gives each transition `(from, to)` its
+  time (the collapse operator `sqrt(1 / T) |to><from|`; an upward rate is an
+  entry like any other), and `t2_star_us={(0, 1): 30.0, (1, 2): 20.0}` gives each
+  level pair `(lower, upper)` the T2* of its coherence, its pure part being
+  1 / T2* less half the decay rates out of its two levels. Each stated pair is
+  independent noise in its splitting, so a pair that is not stated dephases at
+  the sum of the stated pairs that set its levels apart. A group of levels
+  that states every pair among them is shared noise (a ladder's flux noise:
+  `(0, 2)` at four times `(0, 1)`), which the simulator decomposes into
+  diagonal operators; rates that no noise in the levels' energies gives are
+  refused, naming the pair that breaks the square-root triangle or the
+  levels. The idle exposure report, the readout model's decay window, IQ
+  points and the default reset wait read the stated transitions; a T1 drift
+  is refused on such a qudit. The simulator applies
+  exactly what is stated, on any qudit, and nothing of a ladder; this is how a
+  qudit with a carrier per transition states its decay, whose numbers are
+  refused as before. Refused by name: a field given one way and the other as
+  the other, a T2* longer than its levels' decays allow, a set of pairs that
+  joins two levels twice without stating every pair among them, a thermal population beside the mappings, and a decay
+  from a simulated level to one that is not simulated (simulate that level).
+  System files hold a mapping as `{"(1, 0)": 50.0}`. Qudits with numbers are
+  unchanged.
+- **A coupling states its own operator: `Coupling(..., operator=...)`.** A
+  coupling's process was the model's, the exchange g (a^dagger b + h.c.) of
+  `OscillatorModel` and `TransmonModel`. `operator=` gives the coupling its
+  own: a callable of the two qudits' lowering operators, in the order the
+  coupling names them, that gives the operator O of the term g (O + O^dagger),
+  with `strength_hz` g / 2 pi; the simulator adds the Hermitian conjugate.
+  `Coupling((0, 1), 2.0e6, operator=lambda a, b: a @ a @ b.conj().T)` is the
+  two-photon exchange of a storage mode and a buffer mode. The conjugate is
+  added also to a Hermitian O, which so counts twice: the cross-Kerr
+  `operator=lambda a, b: a.conj().T @ a @ b.conj().T @ b` is the term
+  2 g n_a n_b. The simulator calls the callable with numpy arrays at the
+  levels it simulates, at each simulation, so one coupling serves every
+  truncation and a callable that reads a parameter gives the value it has
+  then, and gives each part of the operator the rotation it
+  has in the qudits' rotating references: a part that changes the levels of
+  the two qudits by (m, n) turns at m f_a + n f_b, and is static where that is
+  zero. `Coupling.operator` gives the callable, `None` for a coupling with the
+  model's operator. Such a coupling does not dress its qudits' tones;
+  `QuantumSystem.as_dict()` refuses it, naming `couplings[i].operator`, since
+  a system file holds no functions; a pickle holds it when the callable is a
+  function defined at the top level of a module; the fingerprint takes the
+  callable's module, qualified name and the order in which the process first
+  met it. A simulation refuses, by name, a program that has a line on only
+  one of such a coupling's qudits (the other would be left out with the
+  term), an operator that gives no matrix of the simulated levels, in a
+  system whose frequencies are offsets from a shared reference an operator
+  with a part that changes the qudits' total level (it turns at a frequency
+  that takes the reference), and the GPU path, which has not been run with these terms yet. Not yet possible: a
+  pulse that drives such a coupling (it is on at `strength_hz` throughout),
+  and so no pumped process and no cat-qubit target. Couplings given no
+  operator, and every system, program and result without one, are unchanged.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
@@ -218,7 +366,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   operation, none of its tones plays and its own readout does not run, such
   as the time a data qudit spends idle while an ancilla is read out (a
   kernel's own `wait()` is an operation, not a window). A fill shorter than its
-  window is centred with waits (`align=`), a longer one is an error; windows
+  window is centered with waits (`align=`), a longer one is an error; windows
   in loops are filled in every round and the loop stays rolled. Every
   operation of the kernel keeps its start and the program its length under
   every schedule policy, which compiling checks; under `rcp` and `alap_rcp`
@@ -572,6 +720,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (`supports`) is worded `controllers[0]: ... needs 'sync', ...`, where it
   was `controllers[0] (model): ...`: the controller's other violations there
   name no model.
+- **The transmon pages moved under Targets.** The transmon_surface17 page and
+  10 tutorials that run on it moved under Learn > Targets > Transmons.
+  Their old addresses lead to the new ones, anchors included, and each
+  tutorial is still listed under its use case. The tutorials with a tab for
+  each type of QPU stay at their addresses.
 - **The guide says what a line's `native_frequency_hz` is on a system with
   couplings.** The backend program page called it the qudit's 0-1 frequency.
   It is the frequency the qudit's 0-1 drive tone plays at, the qudit's
@@ -1233,6 +1386,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A program simulated again keeps nothing of its last system.** A program
+  simulated with `quantum_system=` a system without couplings, thermal
+  populations or readout crosstalk, after a simulation on a system with
+  them, kept them: a program on a resonant pair coupled at 5 MHz, simulated
+  for 25 ns on the same pair uncoupled, still swapped half its excitation
+  (0.5 left where a program simulated only on the uncoupled pair keeps
+  1.0). Each simulation now writes all it describes, empty where there is
+  nothing.
 - **A branch on what an earlier branch gave is simulated.** A measurement
   result read again in an arm of an `if` on a result (`if m: m =
   readout(...)`, in one arm or both), one of two results picked by an `if`
@@ -1836,8 +1997,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a drive of `custom()` samples on such a line, or in a loop, was refused
   as if the line were a runtime qudit's. Both take the line's own
   controller, wherever in the kernel they are asked.
-- **A centred idle fill starts on a timestep of its line.** The wait
-  `replace_idle` writes before a centred fill was half of what the fill
+- **A centered idle fill starts on a timestep of its line.** The wait
+  `replace_idle` writes before a centered fill was half of what the fill
   leaves over in its window, whatever the line's timestep: a fill of 14
   cycles in a window of 392 on a line that moves in timesteps of 2 was to
   start 189 cycles in, and the program was refused

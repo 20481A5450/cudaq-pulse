@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Real-Time Decoding with a Deadline: the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/realtime_decoding.html
+https://nvidia.github.io/cudaq-pulse/targets/transmons/tutorials/realtime_decoding.html
 
-Generated from docs/tutorials/realtime_decoding.rst by tools/tutorial-scripts.py: edit
+Generated from docs/targets/transmons/tutorials/realtime_decoding.rst by tools/tutorial-scripts.py: edit
 the page, not this file.
 """
 

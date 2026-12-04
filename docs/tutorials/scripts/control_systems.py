@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """One QPU, Several Control Systems: the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/control_systems.html
+https://nvidia.github.io/cudaq-pulse/targets/transmons/tutorials/control_systems.html
 
-Generated from docs/tutorials/control_systems.rst by tools/tutorial-scripts.py: edit
+Generated from docs/targets/transmons/tutorials/control_systems.rst by tools/tutorial-scripts.py: edit
 the page, not this file.
 """
 

@@ -375,6 +375,56 @@ As a matter of style, examples show a kernel's calibration values (pulse
 durations, sigmas, amplitudes) as its arguments rather than as a
 module-level dictionary; a kernel that reads module-level constants is fine.
 
+### A QPU tab on a tutorial
+
+A use-case tutorial in `docs/tutorials/` (Start, Calibrate, Feedback,
+Describe a QPU, Simulate) shows each step's code for every type of QPU
+that runs it, in tabs; the prose they share is written once, between the
+steps. To add a target's tab to such a page:
+
+1. Add a tab only where the target's code truly runs today, with real
+   output; a step the target cannot run yet keeps its other tabs and gets
+   none, and the page says nothing of the missing tab.
+2. Each step is a `tab-set` with `:sync-group: target`, and each tab a
+   `tab-item` labelled with the title of the target's index page
+   (`docs/targets/<folder>/index.rst`) whose `:sync:` is the folder's name
+   with `-` for `_`:
+
+   ```rst
+   .. tab-set::
+      :sync-group: target
+
+      .. tab-item:: Cat Qubits
+         :sync: cat-qubits
+
+         .. code-block:: python
+
+            ...
+   ```
+
+3. The page's first tab-set picks the target, after the sentences that say
+   so (as on `first_pulse_program.rst`): one tab per target of the page, a
+   few words on what that target's code runs on, a link to the target's
+   page (`docs/targets/<folder>/target.rst`), and the download link of its
+   script,
+   ``:download:`<page>-<id>.py <scripts/<page>-<id>.py>` ``. It holds no
+   code; every later tab holds code that runs.
+4. Run `python tools/tutorial-scripts.py`: it writes one script per target,
+   the shared blocks and that target's tabs.
+5. In the target's `index.rst`, a card under the use case links
+   `../../tutorials/<page>.html?target=<id>` (`:link-type: url`), which
+   opens the page on that tab. On the use-case cards
+   (`docs/tutorials/index.rst`, `docs/tutorials/by_use_case/<group>.rst`)
+   the card's last line names each target of the page:
+   `· Transmons · Cat Qubits`.
+
+`tests/test_tutorials.py` runs each target of the page in a namespace of its
+own and compares every block's output with the page's;
+`tests/test_targets.py` fails a tab whose label or id is not a target's, a
+step tab with no code that runs, and a target index that does not link the
+page's tab. A link to an old address of a step may lead to it with
+`page.html?target=<id>#anchor` in `docs/_redirects/moved.json`.
+
 ## Sanitizers
 
 `-DCUDAQ_PULSE_SANITIZERS="address;undefined"` (or `thread`) instruments

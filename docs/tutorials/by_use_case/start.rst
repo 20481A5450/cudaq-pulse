@@ -17,23 +17,27 @@ For everyone. New here? Start with :doc:`../../getting_started`, then
       :link-type: doc
       :link-alt: Your First Pulse Program
 
-      Install, write one kernel, simulate a Rabi oscillation and read the schedule
+      Install, write one kernel, simulate it, sweep its amplitude, take shots and read the schedule
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU
+         :bdg-primary:`Read first` First steps · A CPU · Transmons · Cat Qubits
 
    .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
       :link: ../several_qubits
       :link-type: doc
       :link-alt: Several Qubits: Registers, Sync and Scheduling
 
-      Drive a register of qubits, line pulses up with sync, compare two schedules
+      Drive a register of qudits, line pulses up with sync, compare two schedules, see a coupled neighbour's shift
 
       .. card-footer::
 
-         Core · A CPU
+         Core · A CPU · Transmons · Cat Qubits
 
+A card whose last line names one target leads to a tutorial of that
+target, kept with the target's pages under :doc:`../../targets/index`. A
+card that names several leads to a tutorial with a tab for each: pick the
+target at its top.
 All the groups are on :doc:`../index`.
 
 .. toctree::

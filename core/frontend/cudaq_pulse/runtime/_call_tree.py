@@ -27,6 +27,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -95,8 +96,13 @@ class ReadoutModel:
             to0, to1 = float(r.error_1to0), float(r.error_0to1)
             pulse = q._calibrations.get("readout")
             window = None if pulse is None else pulse.duration_ns
-            if decay and q.t1_us > 0 and window is not None:
-                to0 = to0 + (1 - to0) * (1 - math.exp(-float(window) / (2e3 * q.t1_us)))
+            if decay and window is not None:
+                t1 = q.t1_us
+                if t1.__class__ is MappingProxyType:
+                    # Stated per transition: a 1 is read as 0 by its decay 1 -> 0.
+                    t1 = t1.get((1, 0), 0.0)
+                if t1 > 0:
+                    to0 = to0 + (1 - to0) * (1 - math.exp(-float(window) / (2e3 * t1)))
             if d >= 2:
                 m[0, 0], m[1, 0] = 1 - to1, to1
                 m[0, 1], m[1, 1] = to0, 1 - to0

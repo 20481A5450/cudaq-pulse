@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Your First Pulse Program: the code of the tutorial, as one script.
+"""Your First Pulse Program (Transmons): the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/first_pulse_program.html
+https://nvidia.github.io/cudaq-pulse/tutorials/first_pulse_program.html?target=transmons
 
 Generated from docs/tutorials/first_pulse_program.rst by tools/tutorial-scripts.py: edit
 the page, not this file.

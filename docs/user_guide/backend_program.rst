@@ -586,7 +586,7 @@ Where to go next
   to validate it.
 - :doc:`control_systems` describes the controller the program is checked
   against.
-- :doc:`../tutorials/kernel_to_controller` exports a kernel and reads the
+- :doc:`../targets/transmons/tutorials/kernel_to_controller` exports a kernel and reads the
   result, step by step.
 - :doc:`../tutorials/isa_lowering` lowers an exported program to the
   instructions of a sequencer.

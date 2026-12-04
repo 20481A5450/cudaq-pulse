@@ -104,6 +104,11 @@ def ToneOp : PulseOp<"tone"> {
     Each `pulse.tone` is a new frame, even with the same frequency and
     phase as another: it allocates its result, so it is not merged with
     another one or moved out of a loop, and is removed only when unused.
+
+    A tone of a transition of a qudit with a carrier per transition carries
+    `pulse.transition = array<i64: lower, upper>`: its frequency is an
+    offset from that transition's carrier, and it drives that transition
+    alone.
   }];
   let arguments = (ins
     AnyFloat:$frequency_hz,

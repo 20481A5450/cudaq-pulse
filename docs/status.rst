@@ -68,6 +68,14 @@ not in this repository.
      - ``pulse.simulate``, with the NumPy reference, on every
        installation.
      - \-
+   * - Simulation of cat qubits
+     - In development
+     - The storage mode and its ancilla run today with ``OscillatorModel``;
+       the stabilization, the gates and a shipped system are planned. The
+       table under "What is modeled in simulation" says which part is
+       which.
+     - The transmon target, or the parts of the cat-qubit target that are
+       built; see :doc:`targets/cat_qubits/target`.
    * - GPU simulation
      - Research preview
      - Linux, an NVIDIA GPU and one CUDA extra; see
@@ -96,7 +104,7 @@ not in this repository.
        runs in ``pulse.simulate`` and in ``emulation.emulate``, in process
        or over UDP. Reaching hardware needs the channel of the next row.
      - ``pulse.simulate``, or ``emulation.emulate`` with the decoder in
-       process or behind ``serve_udp``. :doc:`tutorials/realtime_decoding`
+       process or behind ``serve_udp``. :doc:`targets/transmons/tutorials/realtime_decoding`
        simulates a round whose decoder is a CUDA-Q QEC decoder on a GPU.
    * - A channel through the CUDA-Q Realtime host library
      - Not available yet
@@ -121,32 +129,23 @@ not in this repository.
 What is modeled in simulation
 -----------------------------
 
-The simulators evolve the quantum system's model, not a device. On the
+The simulators evolve the quantum system's model, not a device. What each
+target's model holds, and what it leaves out, is in its own table: the
+same table its target page shows.
+
+On the transmon target (:doc:`targets/transmons/target`), and so on the
 built-in ``transmon_surface17`` system:
 
-.. list-table::
-   :header-rows: 1
-   :widths: 32 68
+.. include:: targets/transmons/status.inc
 
-   * - Part
-     - In simulation
-   * - Drives, detuning, decay and dephasing
-     - Modeled, from the system's frequencies, anharmonicities, T1 and
-       T2 star.
-   * - Couplings between qudits
-     - Modeled, always on, at the strengths the system states.
-   * - Readout
-     - Ideal by default; with ``pulse.simulate(..., readout="model")`` an
-       outcome goes through the qudit's calibrated readout errors.
-   * - Flux lines
-     - Not modeled. A CZ holds its duration in a schedule and no pulse
-       performs it, so a program does not entangle qudits through one.
-   * - Classical functions (decoders, estimators)
-     - Their Python bodies answer in process, at the latency they
-       declare.
+Classical functions (decoders, estimators) are no part of a target: their
+Python bodies answer in process, at the latency they declare. "Calibrated
+gates" in :doc:`targets/transmons/transmon_surface17` and "Physical Model"
+in :doc:`simulation/index` give the details.
 
-"Calibrated gates" in :doc:`user_guide/transmon_surface17` and "Physical
-Model" in :doc:`simulation/index` give the details.
+On the cat-qubit target, in development (:doc:`targets/cat_qubits/target`):
+
+.. include:: targets/cat_qubits/status.inc
 
 Stability
 ---------

@@ -38,7 +38,8 @@ _REQUIRED = "CUDAQ_PULSE_REQUIRE_DOCS_SITE"
 _NOT_PAGES = frozenset({"_static", "_sources", "_modules", "_downloads"})
 
 _GUIDES = "user_guide/"
-_TUTORIALS = "tutorials/"
+# The tutorials: those of tutorials/ and those of each target.
+_TUTORIALS = re.compile(r"^(targets/[^/]+/)?tutorials/")
 _API = "api/"
 _DIALECTS = "architecture/dialects/"
 _HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"]
@@ -475,7 +476,7 @@ def test_guide_pages_name_their_related_pages_and_tutorials_do_not():
         f"only {len(guides)} pages under {_GUIDES} have a note of related pages"
     )
     # Each tutorial ends with its own "Where to go next".
-    tutorials = [name for name, found in notes.items() if found and name.startswith(_TUTORIALS)]
+    tutorials = [name for name, found in notes.items() if found and _TUTORIALS.match(name)]
     assert not tutorials, f"tutorials with a note of related pages: {tutorials}"
     faults = []
     for name, found in notes.items():
@@ -589,3 +590,25 @@ def test_the_icon_of_each_kind_of_note_is_kept_from_screen_readers():
         }
     )
     assert not bare, f"notes of a kind without such a rule: {bare}"
+
+
+def test_each_target_tab_says_which_qpu_its_code_is_for():
+    # docs/_ext/a11y.py names each target tab's radio button after the QPU it
+    # picks and makes its panel a group named by its label; the radio buttons
+    # are what a keyboard reaches, with the arrow keys between them.
+    tabs = 0
+    for name in _pages():
+        page = _parsed(name)
+        for label in page.select('label.sd-tab-label[data-sync-group="target"]'):
+            tabs += 1
+            control = page.find(id=label["for"])
+            assert control is not None and control.name == "input", name
+            assert control["type"] == "radio", name
+            text = label.get_text(" ", strip=True)
+            assert control.get("aria-label") == f"QPU type: {text}", (name, text)
+            panel = page.find(id=label["aria-controls"])
+            assert panel.get("role") == "group", (name, text)
+            assert panel.get("aria-labelledby") == label.get("id"), (name, text)
+        if tabs and page.select('label.sd-tab-label[data-sync-group="target"]'):
+            assert page.find("script", src=re.compile(r"design-tabs\.js")), name
+    assert tabs, "no page of the site has a tab for a target"

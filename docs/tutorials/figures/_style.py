@@ -136,24 +136,41 @@ def _rc(p: Palette) -> dict:
     }
 
 
-def _page_blocks():
-    """``code_blocks`` of the tutorial test, so a figure runs a page exactly as the test does."""
+def _tutorial_test():
+    """The tutorial test, so a figure runs a page exactly as the test does."""
     spec = importlib.util.spec_from_file_location(
         "_tutorial_pages", HERE.parents[2] / "tests" / "test_tutorials.py"
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.code_blocks
+    return module
 
 
-def page_namespace(page: str, stop_before: str | None = None) -> dict:
+def _page_blocks():
+    """``code_blocks`` of the tutorial test, so a figure runs a page exactly as the test does."""
+    return _tutorial_test().code_blocks
+
+
+def tutorial_page(page: str) -> Path:
+    """The tutorial *page* (``name.rst``): in docs/tutorials/, or in a target's
+    docs/targets/<target>/tutorials/."""
+    # The page left at a moved tutorial's old address (``:orphan:``) only links it.
+    found = [HERE.parent / page, *sorted(HERE.parents[1].glob(f"targets/*/tutorials/{page}"))]
+    return next(path for path in found if path.is_file() and ":orphan:" not in path.read_text())
+
+
+def page_namespace(page: str, stop_before: str | None = None, target: str | None = None) -> dict:
     """Run the CPU code blocks of tutorial *page*, as a reader would, and return their
-    names; with *stop_before*, only the blocks before the first that contains it."""
+    names; with *stop_before*, only the blocks before the first that contains it. On a
+    page with a tab for each target, the blocks of *target*'s tabs, by default the first
+    target's."""
     namespace: dict = {"__name__": "tutorial"}
-    blocks = _page_blocks()(HERE.parent / page)
+    path = tutorial_page(page)
+    tests = _tutorial_test()
+    blocks = tests.code_blocks(path, target or next(iter(tests.targets(path)), None))
     # A page may import the examples it links, as the tutorial test lets it.
     examples = HERE.parents[2] / "examples"
-    for linked in re.findall(r":example:`([^`<>]+\.py)`", (HERE.parent / page).read_text()):
+    for linked in re.findall(r":example:`([^`<>]+\.py)`", path.read_text()):
         folder = str((examples / linked).parent)
         if folder not in sys.path:
             sys.path.insert(0, folder)

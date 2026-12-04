@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any
 
 from ._errors import UnsupportedError
@@ -302,8 +303,14 @@ def report(program: Any) -> Exposure:
     for row in found:
         idle_us = row.idle_cycles / system.clock_ghz / 1000.0
         t1, t2 = t1s.get(row.qudit, 0.0), t2s.get(row.qudit, 0.0)
-        relax = 1.0 / t1 if t1 > 0 else 0.0
-        pure = max((1.0 / t2 if t2 > 0 else 0.0) - relax / 2.0, 0.0)
+        if t1.__class__ is MappingProxyType:
+            # Stated per transition: what leaves level 1, and the 0-1 coherence.
+            from .quantum_systems._decay import qubit_rates
+
+            relax, pure = qubit_rates(system._description.qudits[row.qudit])
+        else:
+            relax = 1.0 / t1 if t1 > 0 else 0.0
+            pure = max((1.0 / t2 if t2 > 0 else 0.0) - relax / 2.0, 0.0)
         out.append(
             QuditExposure(
                 row.qudit,

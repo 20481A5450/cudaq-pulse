@@ -8,11 +8,11 @@ PYTHON is an environment with cudaq-pulse installed from a wheel or with
 ``cmake --install BUILD --component CudaqPulse``, as a user has it. From an
 empty project directory, pyright runs in "off" mode (the default of Pylance,
 in VS Code and VS Code-based editors) and in "standard" mode over every file of examples/ and the
-Python code blocks of each docs page, joined in order into one module, and
-must report nothing. A page may import an example it links with
-``:example:``, which sits beside the pages under its own name, as a reader
-saves it. A probe with a typo and a misused operation must still
-report exactly those. Exits 1 listing every unexpected diagnostic.
+Python code blocks of each docs page, joined in order into one module (one per
+target for a page with a tab for each target), and must report nothing. A
+page may import an example it links with ``:example:``, which sits beside
+the pages under its own name, as a reader saves it. A probe with a typo and
+a misused operation must still report exactly those. Exits 1 listing every unexpected diagnostic.
 """
 
 from __future__ import annotations
@@ -63,20 +63,46 @@ def docs_modules(docs: Path) -> dict[str, str]:
     finishes, such as a function's signature before its body: the two are
     one block, as tests/test_tutorials.py runs them, left out if either is.
     A Python ``literalinclude`` is a block of the lines it shows, cut by
-    ``start-after`` and ``end-before``; one cut otherwise is left out.
+    ``start-after`` and ``end-before``; one cut otherwise is left out. A page
+    with a tab for each target (a ``tab-set`` with ``:sync-group: target``)
+    is one module per target: the blocks outside the tabs and those of that
+    target's tabs, as a reader of that tab has them.
     """
     modules = {}
     for page in sorted(docs.rglob("*.rst")):
         lines = page.read_text().splitlines()
         blocks, i = [], 0
         pending, pending_left_out = "", False
+        # The target tab-items around the line: (indent of the directive, its id).
+        open_tabs: list[tuple[int, str | None]] = []
+        group = None
         while i < len(lines):
+            depth = len(lines[i]) - len(lines[i].lstrip())
+            if lines[i].strip():
+                while open_tabs and depth <= open_tabs[-1][0]:
+                    open_tabs.pop()
+            tab_directive = re.match(r"\s*\.\. tab-(set|item)::", lines[i])
+            if tab_directive:
+                options = {}
+                for option in lines[i + 1 :]:
+                    m = re.match(r"\s*:([\w-]+):\s*(.*)$", option)
+                    if not m:
+                        break
+                    options[m[1]] = m[2].strip()
+                if tab_directive[1] == "set":
+                    group = options.get("sync-group")
+                else:
+                    open_tabs.append((depth, options.get("sync") if group == "target" else None))
+            tab = next((sync for _, sync in reversed(open_tabs) if sync), None)
             code = re.match(r"\s*\.\. code-block:: python\s*$", lines[i])
             include = re.match(r"\s*\.\. literalinclude:: (\S+)\s*$", lines[i])
             if code or include:
                 i += 1
                 block, classes, options = [], set(), {}
-                while i < len(lines) and (not lines[i].strip() or lines[i][:1] in " \t"):
+                # A block in a tab ends where its tab-item goes on.
+                while i < len(lines) and (
+                    not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > depth
+                ):
                     if lines[i].lstrip().startswith(":"):
                         key, _, value = lines[i].strip()[1:].partition(":")
                         if key == "class":
@@ -102,13 +128,16 @@ def docs_modules(docs: Path) -> dict[str, str]:
                     pending_left_out = left_out
                     continue
                 if not left_out:
-                    blocks.append(textwrap.dedent(pending + "\n".join(block)).strip())
+                    blocks.append((tab, textwrap.dedent(pending + "\n".join(block)).strip()))
                 pending, pending_left_out = "", False
             else:
                 i += 1
-        if blocks:
-            name = page.relative_to(docs).with_suffix("").as_posix().replace("/", "__")
-            modules[f"docs__{name}.py"] = "\n\n\n".join(blocks) + "\n"
+        name = page.relative_to(docs).with_suffix("").as_posix().replace("/", "__")
+        for target in dict.fromkeys(tab for tab, _ in blocks if tab) or [None]:
+            shown = [code for tab, code in blocks if tab in (None, target)]
+            if shown:
+                module = f"docs__{name}__{target.replace('-', '_')}" if target else f"docs__{name}"
+                modules[f"{module}.py"] = "\n\n\n".join(shown) + "\n"
     return modules
 
 

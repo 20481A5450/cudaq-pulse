@@ -1,6 +1,6 @@
 {
  "format": "pulse-visual/1",
- "source": "docs/tutorials/adaptive_calibration.rst",
+ "source": "docs/targets/transmons/tutorials/adaptive_calibration.rst",
  "scenes": [
   {
    "name": "t1_belief",

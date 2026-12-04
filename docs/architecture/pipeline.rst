@@ -149,9 +149,9 @@ Where to read on:
 
 - :doc:`../tutorials/control_electronics` takes one kernel through all of
   this to a per-channel instruction list.
-- :doc:`../tutorials/control_systems` shows what latency, several
+- :doc:`../targets/transmons/tutorials/control_systems` shows what latency, several
   controllers and limits do to a schedule, and
-  :doc:`../tutorials/kernel_to_controller` the backend interface and its
+  :doc:`../targets/transmons/tutorials/kernel_to_controller` the backend interface and its
   validation.
 - :doc:`../tutorials/isa_lowering` and :doc:`../tutorials/isa_limits`
   lower to a fuller instruction set.

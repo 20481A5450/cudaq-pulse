@@ -560,7 +560,7 @@ def main() -> None:
     herald_latency(Timeline.of(page["compiled"].lower(page["qubit"], 2, 2)))
     write(
         "t_state_injection",
-        "docs/tutorials/t_state_injection.rst",
+        "docs/targets/transmons/tutorials/t_state_injection.rst",
         [tomography_axes(page), herald_loop(page), herald_branches(page)],
     )
     plt.close("all")

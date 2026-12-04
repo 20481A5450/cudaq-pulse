@@ -135,16 +135,23 @@ def test_the_shift_follows_the_resonator_for_each_level_of_the_qudit_read_out(le
     assert math.degrees(shift) == pytest.approx(math.degrees(reference), abs=0.02)
 
 
+_NONE = (
+    "pulse.crosstalk_pairs = array<i64>, pulse.crosstalk_chi_hz = array<f64>, "
+    "pulse.readout_resonators = array<f64>, pulse.quantum_system"
+)
+
+
 def test_a_system_without_crosstalk_lowers_no_crosstalk_attribute():
     qs = _quiet()
     text = _target_attributes(qs._description, (D5, Z2), integrator="rk4")
-    assert "crosstalk" not in text and "readout_resonators" not in text
+    # Written empty, so that a module simulated before with crosstalk keeps none.
+    assert _NONE in text
     crossed = qs.replace(readout_crosstalk=[ReadoutCrosstalk(Z2, D5, CHI)])
     text = _target_attributes(crossed._description, (D5, Z2), integrator="rk4")
     assert "pulse.crosstalk_pairs = array<i64: 14, 4, 2>" in text
     # An entry whose qudits are not both simulated lowers nothing.
     text = _target_attributes(crossed._description, (D5,), integrator="rk4")
-    assert "crosstalk" not in text
+    assert _NONE in text
 
 
 def test_the_qudit_read_out_needs_its_dispersive_readout():

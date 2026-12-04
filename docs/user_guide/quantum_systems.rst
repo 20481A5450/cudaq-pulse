@@ -7,12 +7,6 @@
 Describe a Quantum System
 =========================
 
-.. toctree::
-   :hidden:
-   :maxdepth: 1
-
-   transmon_surface17
-
 A *quantum system* is the calibrated physics of a machine (qudit
 frequencies and anharmonicities, couplings, residual ZZ, T1/T2, the pulses
 its gates are calibrated for, and the pulse clock) together with a
@@ -64,7 +58,8 @@ g (a^dagger b + a b^dagger):
 A ``PhysicalQudit`` takes its index, 0-1 frequency (Hz), T1 and T2* (us) in
 that order, and the rest by keyword. ``anharmonicity_hz`` is left out where
 a qudit has none to give; a transmon of more than two levels needs it, and
-compiling or simulating one without it is an error naming the qudit.
+compiling or simulating one without it is an error naming the qudit, unless
+the qudit gives no frequency either (below: a carrier per transition).
 
 A system that does not state its qudits' frequencies gives them in one of
 two other ways, and ``qs.frequency_frame`` says which (``"absolute"`` for a
@@ -87,7 +82,22 @@ system with frequencies):
   Such a system declares no ``couplings`` (a coupling acts by the
   difference of its qudits' frequencies; an interaction is given as a
   number, ``residual_zz``), and a drive at another qudit's tone is an
-  error naming the two qudits.
+  error naming the two qudits. A qudit there of three or more levels that
+  gives no ``anharmonicity_hz`` either has no ladder: each transition has a
+  carrier of its own, as on a control stack with one source per transition
+  (a ``TransmonModel`` takes it so; an ``OscillatorModel`` keeps the
+  harmonic ladder). ``line.tones[(i, j)]`` starts at 0 Hz from transition
+  (i, j)'s carrier and drives that transition alone, with matrix element 1
+  at the qudit's drive scale, so a pi pulse calibrated on (0, 1) is a pi
+  pulse on (1, 2) too; every level sits at 0 Hz rotating with its
+  carriers, and ``qs.transition_freq`` gives 0 for each transition. What
+  would count its levels as a ladder's excitations is refused when it is
+  simulated with more than two levels (T1, T2 and a thermal population
+  given as numbers, a ``residual_zz`` entry, a ``readout_crosstalk`` entry
+  that shifts it): such a qudit states its decay per transition (below), and
+  a program that plays a tone other than ``line.tone`` on it does not
+  export, since an exported tone has its frequency alone and not the
+  transition whose carrier it is an offset from.
 
 A system's qudits give their frequencies all one way; 0 Hz is not a
 frequency. A system file holds an offset as ``{"offset_hz": 1.5e8}`` and a
@@ -136,6 +146,21 @@ zeta = E11 - E10 - E01 + E00. The values are checked when the system is
 built, and one ``QuantumSystemDefinitionError`` lists every problem at its path
 (``couplings[1].qudits[0]``).
 
+An entry without ``levels`` is the term zeta n_a n_b, which moves every
+pair state with both qudits excited, by zeta times the product of their
+levels. ``levels=(i, j)`` names one level of each qudit instead, in the
+order of ``qudits``: ``ResidualZZ((0, 1), rate_hz=V, levels=(2, 2))`` is
+``2 pi V |2><2| (x) |2><2|``, which raises the pair state ``|2, 2>`` by
+h V and moves no other state. That is the interaction of two atoms that
+meet only in their Rydberg level 2, or the shift a tunable coupler gives
+the ``|2, 2>`` state of two transmons near a two-excitation resonance. A pair may
+have one entry without ``levels`` and one for each pair of levels; their
+terms add. ``pulse.simulate`` refuses an entry that names a level the
+simulation does not keep, naming the entry and the ``levels=`` that keeps
+it, and a system file writes the entry's ``"levels"`` only where it names
+them. Example ``31_pair_level_shift.py`` shows both kinds of entry on one
+pair.
+
 A readout of one qudit can shift another through the photons in its
 resonator. ``qs.replace(readout_crosstalk=[...])`` declares it, as
 ``ReadoutCrosstalk(resonator_of=14, qudit=4, chi_hz=-20e3)``: while qudit
@@ -181,6 +206,79 @@ the offending value and a fix; for a file, the line and column too:
 ``python -m cudaq_pulse.doctor --system lab.json`` runs the same checks
 without a script, one problem per line; ``--json`` prints them as JSON, and
 it exits 1 when the file has a problem.
+
+Stating decay per transition
+----------------------------
+
+T1 and T2* given as numbers decay a qudit by the law of a ladder: level n
+decays to n - 1 at n / T1, and the coherence of levels j and k dephases at
+(j - k)^2 times the rate that T2* leaves after T1. A qudit whose levels are
+not a ladder, or whose transitions were measured one by one, states its
+decay per transition instead, with both fields as mappings:
+
+.. code-block:: python
+
+   PhysicalQudit(
+       0,
+       None,
+       t1_us={(1, 0): 50.0, (2, 1): 100.0},
+       t2_star_us={(0, 1): 30.0, (1, 2): 20.0},
+   )
+
+- ``t1_us`` gives each transition ``(from, to)`` its time in microseconds:
+  population moves from ``from`` to ``to`` at 1 / T, the collapse operator
+  ``sqrt(1 / T) |to><from|``. An upward rate, such as thermal excitation, is
+  an entry like any other, ``(0, 1)``; such a qudit leaves
+  ``thermal_population`` 0 and starts in level 0. A transition that does not
+  decay is left out; ``{}`` states none.
+- ``t2_star_us`` gives each level pair ``(lower, upper)`` the T2* of its
+  coherence, as a Ramsey on that transition measures it: its pure part is
+  1 / T2* less half the decay rates out of its two levels, and a T2* longer
+  than those decays allow is an error. Each stated pair is noise in the
+  energy of its upper level, and of the levels joined to it through the
+  other stated pairs, independent of the other pairs: a pair that is not
+  stated dephases at the sum of the pure rates of the stated pairs that set
+  its two levels apart. With ``(0, 1)`` and ``(1, 2)`` stated, ``(0, 2)``
+  dephases at both rates together; with ``(0, 1)`` alone, level 2 keeps its
+  phase with level 0.
+- A group of levels whose noise is shared states every pair among them, as
+  a ladder's flux noise does: ``t2_star_us={(0, 1): 0.1, (1, 2): 0.1,
+  (0, 2): 0.025}`` with no decay dephases ``(0, 2)`` four times as fast as
+  ``(0, 1)``. Each pair of the group dephases at its own T2*; the simulator
+  decomposes the group into diagonal collapse operators. Such rates must be
+  those of noise in the levels' energies: twice the pure rate of each pair
+  is the squared distance between two points, so on three levels the square
+  root of one pure rate is at most the sum of the other two, and a group
+  that no noise gives is an error naming the pair or the levels. A level
+  joined to a group through other pairs moves with the group's level it is
+  joined to; a level joined to none keeps its phase with the lowest level
+  of the pair or group.
+- Pairs that join two levels more than once without stating every pair
+  among them (``(0, 1)``, ``(1, 2)``, ``(2, 3)`` and ``(0, 3)``) are an
+  error: each chain of single pairs sets the levels apart, and only a group
+  that states every pair says how its noise is shared.
+- ``t2_echo_us`` may be such a mapping too, used by
+  ``simulate(dephasing="t2_echo")``.
+
+The simulator applies exactly what is stated and nothing of a ladder, on
+any qudit: on two levels, ``t1_us={(1, 0): 50.0}`` and
+``t2_star_us={(0, 1): 30.0}`` are ``t1_us=50.0`` and ``t2_star_us=30.0``. A
+qudit gives both fields as mappings or both as numbers. A decay from a level
+that is not simulated changes nothing (no population is ever there); a decay
+from a simulated level to one that is not is an error naming the levels to
+simulate, where that level holds the population that leaves. Decay is
+simulation data: no export carries it. A system file holds a mapping as
+``{"(1, 0)": 50.0}``.
+
+What reads a qudit's T1 as one number reads the stated transitions: the
+readout model's decay window and IQ points take the decay ``(1, 0)``, the
+idle exposure report takes what leaves level 1 and the dephasing of the
+0-1 coherence, and the default reset wait is five times the slowest time in
+which the populations settle (T1 for a ladder). The readout readers take
+``(1, 0)`` alone because a 1 that decays to 2 is not read as 0, while the
+exposure report counts every decay out of level 1, since each one loses the
+qubit's state. A drift of T1 (``TelegraphT1``) switches one number and is
+refused on such a qudit.
 
 Qudit handles
 -------------
@@ -298,8 +396,13 @@ calibration, below).
 ``cudaq_pulse.quantum_systems.transmon.CZ_LAYERS`` gives the CZ time steps of a
 cycle, each a tuple of (auxiliary, data) qudit pairs.
 ``python -m cudaq_pulse.doctor`` lists them and reports the process quantum system.
-:doc:`transmon_surface17` shows the chip's layout, frequencies, coherence
-and calibrated gates in tables and figures.
+:doc:`../targets/transmons/transmon_surface17` shows the chip's layout,
+frequencies, coherence and calibrated gates in tables and figures, and
+:doc:`../targets/transmons/target` describes the transmon target it belongs
+to. :doc:`../targets/cat_qubits/target` describes the second physics
+target, cat qubits in storage modes with their buffers and ancillas, which
+is in development and has no registered name yet. :doc:`../targets/index`
+lists every target with its pages, tutorials and examples.
 
 The paper's J / 2 pi ~ 7 MHz is the ``|11> <-> |20>`` coupling of the CZ at
 each pair's interaction point (N. Lacroix, PhD thesis, ETH Zurich (2025),

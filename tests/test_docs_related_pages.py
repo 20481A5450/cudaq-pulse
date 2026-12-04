@@ -33,7 +33,9 @@ sys.path.remove(str(_EXT))
 
 _MAP = "RELATED in docs/_ext/related_pages.py"
 # The sections whose pages each need an entry.
-_SECTIONS = ("user_guide", "api", "architecture")
+_SECTIONS = ("user_guide", "targets", "api", "architecture")
+# A tutorial: a page of tutorials/, or of a target's tutorials folder.
+_TUTORIAL = re.compile(r"^(targets/[^/]+/)?tutorials/")
 _PAGE = "user_guide/kernels"
 
 # What follows a page's title, and the parts of the page once it has its note.
@@ -126,7 +128,11 @@ def _note_targets(doctree) -> list[str]:
 
 
 def test_every_guide_api_and_architecture_page_has_an_entry():
-    pages = {page for page in _source_pages() if page.split("/")[0] in _SECTIONS}
+    pages = {
+        page
+        for page in _source_pages()
+        if page.split("/")[0] in _SECTIONS and not _TUTORIAL.match(page)
+    }
     assert pages, "found no pages of the three sections under docs/"
     missing = sorted((pages | _generated_pages()) - set(related_pages.RELATED))
     assert not missing, f"give each of {missing} an entry in {_MAP} (it may be empty)"
@@ -145,7 +151,7 @@ def test_every_entry_and_every_target_is_a_page():
 
 def test_the_tutorials_have_no_entry():
     # Each tutorial ends with its own "Where to go next".
-    assert not [docname for docname in related_pages.RELATED if docname.startswith("tutorials/")]
+    assert not [docname for docname in related_pages.RELATED if _TUTORIAL.match(docname)]
 
 
 def test_a_page_starts_with_a_tutorial():
@@ -157,7 +163,7 @@ def test_a_page_starts_with_a_tutorial():
         if start is None:
             continue
         started += 1
-        assert start.startswith("tutorials/"), docname
+        assert _TUTORIAL.match(start), docname
     assert started
 
 

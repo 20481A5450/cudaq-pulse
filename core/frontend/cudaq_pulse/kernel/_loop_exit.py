@@ -739,6 +739,7 @@ class _Round:
         "locals",
         "there",
         "opens",
+        "sites",
     )
 
     def __init__(self, loop: Any, code: Any, header: int, ifs: tuple[int, ...]) -> None:
@@ -761,6 +762,9 @@ class _Round:
         self.there: dict[int, Any] = {}
         # Where each loop open in the builder began.
         self.opens: list[int] = []
+        # The path states of the qudits that can be moved at the ``if``
+        # (_sites.Sites), where the trace has them.
+        self.sites: Any = None
 
     def begin(self, tracer: Any, unbound: Any) -> None:
         """One trace of the round begins (the tracer may trace it again)."""
@@ -778,6 +782,7 @@ class _Round:
         self.locals = {}
         self.there = {}
         del self.opens[:]
+        self.sites = None
 
     def after(self, tracer: Any, prog: Any, for_idx: int) -> None:
         """The loop is kept and left at run time: how many rounds ran is
@@ -788,6 +793,10 @@ class _Round:
         line = _line(_own(prog), self.branch)
         var = prog.instrs[for_idx + 1][1]
         tracer.locals.pop(var, None)
+        if self.sites is not None:
+            # Left at the if: the qudits that can be moved are where they
+            # were there, or where the rounds end.
+            tracer._lines.sites.left(tracer, self.sites)
         unbound_after[(scope, var)] = (
             f"the loop variable {var!r} is read after a loop that is left when the program "
             f"runs (line {line}): how many rounds ran is known only then"
@@ -806,6 +815,9 @@ class _Round:
         self.mark = mark
         self.branch = branch
         self.locals = dict(tracer.locals)
+        held = getattr(tracer._lines, "sites", None)
+        if held is not None:
+            self.sites = held.paths(tracer)
         # By what entered the loop there: what is there now.
         there = self.there
         for cell, before in self.entering:

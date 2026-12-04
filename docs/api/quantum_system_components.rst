@@ -49,7 +49,7 @@ and its fields.
 Couplings
 ---------
 
-.. autoclass:: cudaq_pulse.quantum_systems.Coupling
+.. autoclass:: cudaq_pulse.quantum_systems.Coupling(qudits, strength_hz, calibrations={}, operator=None)
    :members:
    :undoc-members:
 

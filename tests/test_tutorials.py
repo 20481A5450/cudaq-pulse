@@ -26,6 +26,13 @@ run only where the GPU runtime loads, ``:class: viz`` only with matplotlib,
 and ``:class: cudaq-qec`` only with CUDA-Q QEC; what they print is not
 checked on other machines. A page may import the example modules it links
 with ``:example:``, as a reader who saves them beside the page's code would.
+
+A use-case tutorial may show a step's code for several targets, each in a
+tab of a ``tab-set`` with ``:sync-group: target`` (a ``tab-item`` per
+target, its ``:sync:`` the target's id). Each target of such a page runs as a
+reader of that tab runs it: the blocks outside the tabs and the blocks of
+that target's tabs, in page order, in a namespace of its own, so one
+target's code cannot lean on another's.
 """
 
 from __future__ import annotations
@@ -41,7 +48,19 @@ from pathlib import Path
 import pytest
 
 _TUTORIALS = Path(__file__).resolve().parents[1] / "docs" / "tutorials"
-_PAGES = sorted(p for p in _TUTORIALS.glob("*.rst") if p.name != "index.rst")
+# The use-case tutorials, then each target's (docs/targets/<target>/tutorials).
+# A page with ``:orphan:`` in docs/tutorials/ is the old address of one that
+# moved to its target, and only links it.
+_FOLDERS = [_TUTORIALS, *sorted(_TUTORIALS.parent.glob("targets/*/tutorials"))]
+_PAGES = sorted(
+    (
+        p
+        for folder in _FOLDERS
+        for p in folder.glob("*.rst")
+        if p.name != "index.rst" and ":orphan:" not in p.read_text()
+    ),
+    key=lambda p: p.stem,
+)
 _PRINT_WITH_VALUE = re.compile(r"^\s*print\(.*\)\s*#\s*(?P<value>.+)$")
 _EXAMPLES = _TUTORIALS.parents[1] / "examples"
 _EXAMPLE_LINK = re.compile(r":example:`(?P<path>[^`<>]+\.py)`")
@@ -57,64 +76,172 @@ def included(page: Path, target: str, options: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def code_blocks(page: Path) -> list[tuple[frozenset[str], str, list[str] | None]]:
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" \t"))
+
+
+# The tab-sets of a page that show a step for each target.
+TARGET_GROUP = "target"
+
+
+def tabs(page: Path) -> list[tuple[int, str, str]]:
+    """Each ``tab-item`` of a target ``tab-set`` of *page*, in order: the
+    index of the tab-set on the page (0 for the first), the item's label
+    and its ``:sync:`` id. A ``tab-set`` of another group, or none, is not a
+    target's; a target ``tab-item`` without a ``:sync:`` is an error."""
+    lines = page.read_text().splitlines()
+    found, number, group = [], -1, None
+    for i, line in enumerate(lines):
+        if not re.match(r"\s*\.\. tab-(set|item)::", line):
+            continue
+        options = {}
+        for option in lines[i + 1 :]:
+            m = re.match(r"\s*:([\w-]+):\s*(.*)$", option)
+            if not m:
+                break
+            options[m[1]] = m[2].strip()
+        if re.match(r"\s*\.\. tab-set::\s*$", line):
+            group = options.get("sync-group")
+            number += group == TARGET_GROUP
+        elif m := re.match(r"\s*\.\. tab-item::\s*(.+)$", line):
+            if group != TARGET_GROUP:
+                continue
+            if "sync" not in options:
+                raise ValueError(f"{page.name}: the tab {m[1].strip()!r} has no :sync:")
+            found.append((number, m[1].strip(), options["sync"]))
+    return found
+
+
+def targets(page: Path) -> list[str]:
+    """The ids of the targets *page* has a tab for, in the order of its first
+    tab-set; ``[]`` for a page without target tabs."""
+    return list(dict.fromkeys(sync for _, _, sync in tabs(page)))
+
+
+def _blocks(
+    page: Path,
+) -> list[tuple[frozenset[str], str, list[str] | None, str | None, int, int]]:
+    """Each block of ``code_blocks``, with the ``:sync:`` id of the target tab
+    it is in (``None`` outside the tabs), the line its directive is on, and
+    the number of the target tab-set it is in (as ``tabs`` numbers them)."""
+    lines = page.read_text().splitlines()
+    blocks: list[list] = []
+    # The target tab-items around the line: (indent of the directive, its id).
+    open_tabs: list[tuple[int, str | None]] = []
+    group, number = None, -1
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.strip():
+            while open_tabs and _indent(line) <= open_tabs[-1][0]:
+                open_tabs.pop()
+        if re.match(r"\s*\.\. tab-(set|item)::", line):
+            options = {}
+            for option in lines[i + 1 :]:
+                m = re.match(r"\s*:([\w-]+):\s*(.*)$", option)
+                if not m:
+                    break
+                options[m[1]] = m[2].strip()
+            if "tab-set" in line:
+                group = options.get("sync-group")
+                number += group == TARGET_GROUP
+            else:
+                sync = options.get("sync") if group == TARGET_GROUP else None
+                open_tabs.append((_indent(line), sync))
+        tab = next((sync for _, sync in reversed(open_tabs) if sync), None)
+        block = re.match(r"\s*\.\. code-block:: (python|text)\s*$", line)
+        include = re.match(r"\s*\.\. literalinclude:: (\S+)\s*$", line)
+        if not (block or include):
+            i += 1
+            continue
+        start, depth = i, _indent(line)
+        i += 1
+        body, classes, options = [], frozenset(), {}
+        # The body is every line after the directive that is blank or indented
+        # deeper than it: a block in a tab ends where its tab-item goes on.
+        while i < len(lines) and (not lines[i].strip() or _indent(lines[i]) > depth):
+            option = lines[i].split(maxsplit=1)
+            if option[:1] == [":class:"]:
+                classes = frozenset(option[1].split())
+            # An option has a name between its colons; a lone colon starts a
+            # body line, such as the types of a wrapped MLIR operation.
+            elif option and option[0].strip(":") and option[0][0] == option[0][-1] == ":":
+                options[option[0].strip(":")] = option[1].strip() if len(option) > 1 else ""
+            else:
+                body.append(lines[i])
+            i += 1
+        if block and block[1] == "text":
+            if "abridged" in classes and "output" not in classes:
+                raise ValueError(f"{page.name}: an abridged block needs the class output")
+            # An output block shows what the code block before it in the same
+            # tab (or outside the tabs) prints.
+            if "output" in classes and blocks and blocks[-1][2] is None and blocks[-1][3] == tab:
+                shown = textwrap.dedent("\n".join(body)).strip("\n").splitlines()
+                blocks[-1][2] = [line.rstrip() for line in shown]
+                blocks[-1][0] |= classes & {"abridged"}
+            continue
+        if include:
+            if options.get("language") != "python":
+                continue
+            cut_by = {"pyobject", "lines", "start-at", "end-at"} & options.keys()
+            if cut_by and "fragment" not in classes:
+                raise ValueError(
+                    f"{page.name}: a literalinclude cut by {sorted(cut_by)} can't be run "
+                    "as the page shows it; cut it with start-after and end-before, "
+                    "or give it the class fragment"
+                )
+            body = [included(page, include[1], options)]
+        blocks.append([classes, "\n".join(body), None, tab, start + 1, number])
+    # A piece with the class "continues" shows the start of code the next block
+    # finishes, such as a class shown a method at a time: they run as one.
+    joined: list[tuple[frozenset[str], str, list[str] | None, str | None, int, int]] = []
+    pending, first = "", None
+    for classes, code, shown, tab, line, number in blocks:
+        if "continues" in classes:
+            pending += code + "\n"
+            first = first or line
+            continue
+        code = textwrap.dedent(pending + code).strip()
+        joined.append((classes, code, shown, tab, first or line, number))
+        pending, first = "", None
+    return joined
+
+
+def code_blocks(
+    page: Path, target: str | None = None
+) -> list[tuple[frozenset[str], str, list[str] | None]]:
     """Each ``.. code-block:: python`` and Python ``literalinclude`` of *page*,
     in order: its classes, its code, and the lines of the output block that
     follows it (``.. code-block:: text`` with ``:class: output``), if any.
-    An output block that is ``abridged`` adds that class to its code block's."""
-    lines = page.read_text().splitlines()
-    blocks: list[list] = []
-    i = 0
-    while i < len(lines):
-        block = re.match(r"\s*\.\. code-block:: (python|text)\s*$", lines[i])
-        include = re.match(r"\s*\.\. literalinclude:: (\S+)\s*$", lines[i])
-        if block or include:
-            i += 1
-            body, classes, options = [], frozenset(), {}
-            while i < len(lines) and (not lines[i].strip() or lines[i][:1] in " \t"):
-                option = lines[i].split(maxsplit=1)
-                if option[:1] == [":class:"]:
-                    classes = frozenset(option[1].split())
-                # An option has a name between its colons; a lone colon starts a
-                # body line, such as the types of a wrapped MLIR operation.
-                elif option and option[0].strip(":") and option[0][0] == option[0][-1] == ":":
-                    options[option[0].strip(":")] = option[1].strip() if len(option) > 1 else ""
-                else:
-                    body.append(lines[i])
-                i += 1
-            if block and block[1] == "text":
-                if "abridged" in classes and "output" not in classes:
-                    raise ValueError(f"{page.name}: an abridged block needs the class output")
-                if "output" in classes and blocks and blocks[-1][2] is None:
-                    shown = textwrap.dedent("\n".join(body)).strip("\n").splitlines()
-                    blocks[-1][2] = [line.rstrip() for line in shown]
-                    blocks[-1][0] |= classes & {"abridged"}
-                continue
-            if include:
-                if options.get("language") != "python":
-                    continue
-                cut_by = {"pyobject", "lines", "start-at", "end-at"} & options.keys()
-                if cut_by and "fragment" not in classes:
-                    raise ValueError(
-                        f"{page.name}: a literalinclude cut by {sorted(cut_by)} can't be run "
-                        "as the page shows it; cut it with start-after and end-before, "
-                        "or give it the class fragment"
-                    )
-                body = [included(page, include[1], options)]
-            blocks.append([classes, "\n".join(body), None])
-        else:
-            i += 1
-    # A piece with the class "continues" shows the start of code the next block
-    # finishes, such as a class shown a method at a time: they run as one.
-    joined: list[tuple[frozenset[str], str, list[str] | None]] = []
-    pending = ""
-    for classes, code, shown in blocks:
-        if "continues" in classes:
-            pending += code + "\n"
-            continue
-        joined.append((classes, textwrap.dedent(pending + code).strip(), shown))
-        pending = ""
-    return joined
+    An output block that is ``abridged`` adds that class to its code block's.
+
+    With *target*, only the blocks a reader of that target's tabs runs: those
+    outside the target tabs and those in a tab of *target*."""
+    return [
+        (classes, code, shown)
+        for classes, code, shown, tab, _, _ in _blocks(page)
+        if target is None or tab in (None, target)
+    ]
+
+
+def code_block_lines(page: Path, target: str | None = None) -> list[int]:
+    """The line (from 1) each block of ``code_blocks(page, target)`` starts on."""
+    return [
+        line for _, _, _, tab, line, _ in _blocks(page) if target is None or tab in (None, target)
+    ]
+
+
+def tab_contents(page: Path) -> dict[tuple[int, str], list[frozenset[str]]]:
+    """The classes of the blocks in each target tab-item of *page*, by the
+    number of its tab-set and its ``:sync:`` id; an item with no block has
+    an empty list."""
+    found: dict[tuple[int, str], list[frozenset[str]]] = {
+        (number, sync): [] for number, _, sync in tabs(page)
+    }
+    for classes, _, _, tab, _, number in _blocks(page):
+        if tab is not None:
+            found[(number, tab)].append(classes)
+    return found
 
 
 def expected_output(code: str) -> list[str]:
@@ -250,23 +377,73 @@ def test_an_abridged_output_block_is_the_printout_rewrapped(tmp_path):
     assert not _abridges(["..."], printed)
 
 
+def test_a_block_in_a_tab_ends_where_its_tab_goes_on(tmp_path):
+    page = tmp_path / "page.rst"
+    page.write_text(
+        ".. code-block:: python\n\n   shared = 1\n\n"
+        ".. tab-set::\n   :sync-group: target\n\n"
+        "   .. tab-item:: First\n      :sync: first\n\n"
+        "      Some words.\n\n"
+        "      .. code-block:: python\n\n         print(shared)\n\n"
+        "      .. code-block:: text\n         :class: output\n\n         1\n\n"
+        "      What it means.\n\n"
+        "   .. tab-item:: Second\n      :sync: second\n\n"
+        "      .. code-block:: python\n\n         print(shared + 1)\n\n"
+        "Shared words.\n\n"
+        ".. code-block:: text\n   :class: output\n\n   not the second tab's\n\n"
+        ".. tab-set::\n\n   .. tab-item:: Not a target\n\n"
+        "      .. code-block:: python\n\n         x = 3\n"
+    )
+    assert code_blocks(page) == [
+        (frozenset(), "shared = 1", None),
+        (frozenset(), "print(shared)", ["1"]),
+        (frozenset(), "print(shared + 1)", None),
+        (frozenset(), "x = 3", None),
+    ]
+    assert targets(page) == ["first", "second"]
+    assert [code for _, code, _ in code_blocks(page, "second")] == [
+        "shared = 1",
+        "print(shared + 1)",
+        "x = 3",
+    ]
+    assert code_block_lines(page, "first") == [1, 13, 42]
+    assert tabs(page) == [(0, "First", "first"), (0, "Second", "second")]
+    assert tab_contents(page) == {(0, "first"): [frozenset()], (0, "second"): [frozenset()]}
+
+
+def test_a_target_tab_needs_its_id(tmp_path):
+    page = tmp_path / "page.rst"
+    page.write_text(".. tab-set::\n   :sync-group: target\n\n   .. tab-item:: First\n\n      x\n")
+    with pytest.raises(ValueError, match="no :sync:"):
+        tabs(page)
+
+
 def test_there_are_tutorials():
     if not _TUTORIALS.exists():
         pytest.skip("needs the source tree")
     assert len(_PAGES) >= 2
 
 
+# Each page once, and a page with target tabs once per target.
+_RUNS = [(page, target) for page in _PAGES for target in (targets(page) or [None])]
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("page", _PAGES, ids=lambda p: p.stem)
-def test_tutorial_runs_and_prints_its_comments(page, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("page", "target"),
+    _RUNS,
+    ids=[f"{p.stem}-{t}" if t else p.stem for p, t in _RUNS],
+)
+def test_tutorial_runs_and_prints_its_comments(page, target, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MPLBACKEND", "Agg")
     monkeypatch.delenv("CUDAQ_PULSE_QUANTUM_SYSTEM", raising=False)
     for linked in sorted({m["path"] for m in _EXAMPLE_LINK.finditer(page.read_text())}):
         monkeypatch.syspath_prepend(str((_EXAMPLES / linked).parent))
     namespace: dict = {"__name__": f"tutorial_{page.stem}"}
-    blocks = code_blocks(page)
+    blocks = code_blocks(page, target)
     assert blocks
+    where = f"{page.name} ({target})" if target else page.name
     for number, (classes, code, shown) in enumerate(blocks, 1):
         if not _runnable(classes):
             continue
@@ -274,18 +451,15 @@ def test_tutorial_runs_and_prints_its_comments(page, tmp_path, monkeypatch):
         with contextlib.redirect_stdout(out):
             # dont_inherit: a reader's code runs without this module's
             # ``from __future__ import annotations``.
-            code_object = compile(code, f"{page.name}, block {number}", "exec", dont_inherit=True)
+            code_object = compile(code, f"{where}, block {number}", "exec", dont_inherit=True)
             exec(code_object, namespace)
         printed = [line.rstrip() for line in out.getvalue().splitlines()]
         if shown is not None:
             same = _abridges(shown, printed) if "abridged" in classes else printed == shown
             assert same, (
-                f"{page.name}, block {number}: printed {printed!r}, "
-                f"its output block shows {shown!r}"
+                f"{where}, block {number}: printed {printed!r}, its output block shows {shown!r}"
             )
             continue
         for k, want in enumerate(expected_output(code)):
             got = printed[k] if k < len(printed) else "<nothing printed>"
-            assert _matches(want, got), (
-                f"{page.name}, block {number}: printed {got!r}, says {want!r}"
-            )
+            assert _matches(want, got), f"{where}, block {number}: printed {got!r}, says {want!r}"

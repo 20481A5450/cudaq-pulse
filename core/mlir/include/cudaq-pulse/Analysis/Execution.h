@@ -117,6 +117,15 @@ private:
 /// starts, as [frequency Hz, frame frequency Hz, phase, time ns].
 inline constexpr llvm::StringLiteral kToneStateAttr = "pulse.tone_state";
 
+/// On a `pulse.tone` of a qudit whose transitions each have a carrier of
+/// their own (no ladder): the transition it is the tone of, as
+/// [lower, upper]; its frequency is an offset from that transition's
+/// carrier, and it drives that transition alone. A module that holds one
+/// has `kTransitionTonesAttr`.
+inline constexpr llvm::StringLiteral kTransitionAttr = "pulse.transition";
+inline constexpr llvm::StringLiteral kTransitionTonesAttr =
+    "pulse.transition_tones";
+
 /// The text of a message that only a failure reads goes after the read-only
 /// data a run reads (on ELF, `.rodata1` follows `.rodata`): a message added
 /// or reworded then moves no string a run reads. Such a constant is not
@@ -132,6 +141,11 @@ inline constexpr llvm::StringLiteral kToneStateAttr = "pulse.tone_state";
 /// stopped it, as walkFailure() gives it.
 CUDAQ_PULSE_MESSAGE_TEXT constexpr char kWalkFailureAttr[] =
     "pulse.walk_failure";
+
+/// On a module whose lowering stopped at a value the simulation call gave
+/// that the program cannot run with (its levels, its quantum system): why.
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kInvalidValueAttr[] =
+    "pulse.invalid_value";
 
 namespace message {
 /// The file name of the places a traced program's operations hold.

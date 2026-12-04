@@ -99,6 +99,18 @@ _BROKEN = {
         "case kOpDrive: {\n        requirePayload(8);",
         [f"opcode DRIVE: {_BUILDER}:", f" writes 7 payload words, {_BINDINGS} requires 8"],
     ),
+    "the length of a tone of a transition the decoder takes": (
+        _BINDINGS,
+        "if (plen != 5)\n          requirePayload(3);",
+        "if (plen != 6)\n          requirePayload(3);",
+        [f"opcode ALLOC_TONE: {_BUILDER}:", f" writes 5 payload words, {_BINDINGS} requires 3"],
+    ),
+    "the length of a tone the decoder requires": (
+        _BINDINGS,
+        "if (plen != 5)\n          requirePayload(3);",
+        "if (plen != 5)\n          requirePayload(4);",
+        [f"opcode ALLOC_TONE: {_BUILDER}:", f" writes 3 payload words, {_BINDINGS} requires 4"],
+    ),
     "the payload length the builder writes": (
         _BUILDER,
         "_header(_READOUT, 6)",

@@ -39,7 +39,7 @@ last line gives the example's level and what it needs. There, *simulates*
 means the example also evolves the program with the NumPy
 reference (``pulse.simulate``); the others compile kernels and print their
 MLIR, schedules or metrics. Most examples run on the built-in chip that
-:doc:`user_guide/transmon_surface17` describes.
+:doc:`targets/transmons/transmon_surface17` describes.
 
 .. _core-examples:
 
@@ -140,7 +140,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
    .. grid-item-card:: ``controller_backend/text_backend.py``
 
-      A small backend that plays a program as text, registered in the running process; :doc:`tutorials/kernel_to_controller` shows it a piece at a time
+      A small backend that plays a program as text, registered in the running process; :doc:`targets/transmons/tutorials/kernel_to_controller` shows it a piece at a time
 
       Source: :example:`controller_backend/text_backend.py <controller_backend/text_backend.py>`
 
@@ -190,7 +190,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
    .. grid-item-card:: ``30_control_systems_compared.py``
 
-      One QPU under five control systems, each defined in the file: the length of an active reset and of one surface-code round, the reset's ground-state population and a data qubit's idle error, side by side; the tutorial :doc:`tutorials/control_systems` builds it step by step
+      One QPU under five control systems, each defined in the file: the length of an active reset and of one surface-code round, the reset's ground-state population and a data qubit's idle error, side by side; the tutorial :doc:`targets/transmons/tutorials/control_systems` builds it step by step
 
       Source: :example:`30_control_systems_compared.py <30_control_systems_compared.py>`
 
@@ -417,6 +417,17 @@ control system of two controllers.
 
          Core · A CPU
 
+   .. grid-item-card:: ``31_pair_level_shift.py``
+      :columns: 12 12 8 8
+
+      Two transmons whose pair state with both in level 2 alone is shifted, ``ResidualZZ(..., levels=(2, 2))``, beside the usual residual ZZ: the phase of each pair state after an idle, against its closed form
+
+      Source: :example:`31_pair_level_shift.py <31_pair_level_shift.py>`
+
+      .. card-footer::
+
+         Core · A CPU; simulates
+
 See also ``23_define_a_qpu.py`` and
 ``transmon/transmon_surface17_multiplexed_readout.py`` under "Bring up
 control electronics": they attach controllers and lines to a quantum
@@ -462,6 +473,53 @@ For people who run programs without control electronics. Run first:
       .. card-footer::
 
          Advanced · A CPU
+
+   .. grid-item-card:: ``cat/storage_mode_displacement.py``
+
+      A storage mode of 30 levels driven into a coherent state, and its photon number read out
+
+      Source: :example:`cat/storage_mode_displacement.py <cat/storage_mode_displacement.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``cat/storage_mode_loss.py``
+
+      Single-photon loss keeps a coherent state pure and coherent
+
+      Source: :example:`cat/storage_mode_loss.py <cat/storage_mode_loss.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``cat/dispersive_shift.py``
+
+      The dispersive shift of a mode by a transmon, against an exact diagonalization
+
+      Source: :example:`cat/dispersive_shift.py <cat/dispersive_shift.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``cat/photon_number_parity.py``
+
+      The photon-number parity of even and odd cats read through an ancilla, and ``X`` as a phase change of the storage tone
+
+      Source: :example:`cat/photon_number_parity.py <cat/photon_number_parity.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+The four ``cat/`` examples are the parts of the cat-qubit target that run
+today, a storage mode and its ancilla under ``OscillatorModel``; each
+checks its results against closed forms or numpy, and
+:doc:`targets/cat_qubits/tutorials/storage_mode` walks through them.
+Each target's page lists its examples too: :doc:`targets/transmons/index`
+and :doc:`targets/cat_qubits/index`.
 
 Examples in the other groups simulate too, each to check what its program
 does: ``30_control_systems_compared.py``, ``01_single_qubit_rabi.py``,

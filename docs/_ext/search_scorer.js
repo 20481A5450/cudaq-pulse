@@ -98,7 +98,8 @@ var Scorer = Object.assign(
         } else if (/^architecture\/dialects\//.test(docname)) {
           // The generated dialect reference has a heading for every operation.
           score -= 0.4;
-        } else if (/^tutorials\//.test(docname)) {
+        } else if (/^(targets\/[^/]+\/)?tutorials\//.test(docname)) {
+          // The tutorials of tutorials/ and of each target's tutorials/.
           score += 0.2;
         } else if (!/^(api|architecture)\//.test(docname)) {
           // The user guide and the pages at the top of the site.

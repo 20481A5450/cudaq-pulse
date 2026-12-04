@@ -469,10 +469,96 @@ public:
     return timed({{qudit, kind}}, callbackName, callback);
   }
 
+  /// A drive of transition (`lower`, `upper`) alone of `qudit`, a qudit with
+  /// a carrier per transition: |lower><upper| + |upper><lower| (`y` false)
+  /// or i (|upper><lower| - |lower><upper|) (`y` true), matrix element 1,
+  /// as spin_x and spin_y are on two levels, with the coefficient of
+  /// `callback`.
+  Value driveTransition(int64_t qudit, int64_t lower, int64_t upper, bool y,
+                        StringRef callbackName,
+                        const WaveformCallbackData &callback) {
+    Value scalar = callbackScalar(callbackName, callback);
+    const int64_t d = levelsOf(qudit);
+    int64_t mode = qudit;
+    if (!modeOf.empty()) {
+      auto it = modeOf.find(qudit);
+      mode = it == modeOf.end() ? 0 : it->second;
+      if (it == modeOf.end())
+        outside = qudit;
+    }
+    // Column-major, interleaved real and imaginary parts, as leaf's.
+    SmallVector<double> data(2 * d * d, 0.0);
+    auto set = [&](int64_t row, int64_t column, double re, double im) {
+      data[2 * (column * d + row)] = re;
+      data[2 * (column * d + row) + 1] = im;
+    };
+    if (y) {
+      set(upper, lower, 0.0, 1.0);
+      set(lower, upper, 0.0, -1.0);
+    } else {
+      set(upper, lower, 1.0, 0.0);
+      set(lower, upper, 1.0, 0.0);
+    }
+    auto type = RankedTensorType::get({d, d, 2}, b.getF64Type());
+    auto tensor = arith::ConstantOp::create(
+        b, loc, DenseFPElementsAttr::get(type, ArrayRef<double>(data)));
+    Value leaf = qop::MatrixLeafOp::create(
+        b, loc, qop::HandlerType::get(b.getContext()),
+        b.getDenseI64ArrayAttr({mode}), tensor, b.getDenseI64ArrayAttr({d}));
+    return qop::MakeProductOp::create(b, loc,
+                                      qop::ProductType::get(b.getContext()),
+                                      scalar, ValueRange{leaf});
+  }
+
+  /// The d x d matrix of `qudit` with the (row, column, value) `entries`,
+  /// as a product with coefficient 1; nothing if an entry is outside it.
+  std::optional<Value>
+  entries(int64_t qudit,
+          ArrayRef<std::tuple<int64_t, int64_t, double>> entries) {
+    const int64_t d = levelsOf(qudit);
+    int64_t mode = qudit;
+    if (!modeOf.empty()) {
+      auto it = modeOf.find(qudit);
+      mode = it == modeOf.end() ? 0 : it->second;
+      if (it == modeOf.end())
+        outside = qudit;
+    }
+    // Column-major, interleaved real and imaginary parts, as leaf's.
+    SmallVector<double> data(2 * d * d, 0.0);
+    for (auto [row, column, value] : entries) {
+      if (row < 0 || column < 0 || row >= d || column >= d)
+        return std::nullopt;
+      data[2 * (column * d + row)] += value;
+    }
+    auto type = RankedTensorType::get({d, d, 2}, b.getF64Type());
+    auto tensor = arith::ConstantOp::create(
+        b, loc, DenseFPElementsAttr::get(type, ArrayRef<double>(data)));
+    Value leaf = qop::MatrixLeafOp::create(
+        b, loc, qop::HandlerType::get(b.getContext()),
+        b.getDenseI64ArrayAttr({mode}), tensor, b.getDenseI64ArrayAttr({d}));
+    auto scalar = qop::ConstScalarOp::create(
+        b, loc, qop::ScalarType::get(b.getContext()), b.getF64FloatAttr(1.0),
+        b.getF64FloatAttr(0.0));
+    return qop::MakeProductOp::create(b, loc,
+                                      qop::ProductType::get(b.getContext()),
+                                      scalar, ValueRange{leaf});
+  }
+
   /// The product of `factors` with the time-dependent coefficient of
   /// `callback`.
   Value timed(ArrayRef<std::pair<int64_t, StringRef>> factors,
               StringRef callbackName, const WaveformCallbackData &callback) {
+    Value scalar = callbackScalar(callbackName, callback);
+    SmallVector<Value> leaves;
+    for (auto [qudit, kind] : factors)
+      leaves.push_back(leaf(qudit, kind));
+    return qop::MakeProductOp::create(
+        b, loc, qop::ProductType::get(b.getContext()), scalar, leaves);
+  }
+
+  /// The time-dependent coefficient of `callback`, named `callbackName`.
+  Value callbackScalar(StringRef callbackName,
+                       const WaveformCallbackData &callback) {
     auto scalar = qop::CallbackScalarOp::create(
         b, loc, qop::ScalarType::get(b.getContext()),
         FlatSymbolRefAttr::get(b.getContext(), callbackName));
@@ -496,11 +582,7 @@ public:
       scalar->setAttr("cudm.callback_param_coefficients",
                       b.getDenseF64ArrayAttr(coefficients));
     }
-    SmallVector<Value> leaves;
-    for (auto [qudit, kind] : factors)
-      leaves.push_back(leaf(qudit, kind));
-    return qop::MakeProductOp::create(
-        b, loc, qop::ProductType::get(b.getContext()), scalar, leaves);
+    return scalar;
   }
 
   /// The projector |level><level| of `ancilla` times the number operator
@@ -517,26 +599,84 @@ public:
     for (const Affine &parameter : callback.parameters)
       constants.push_back(parameter.constant);
     scalar->setAttr("cudm.callback_params", b.getDenseF64ArrayAttr(constants));
-    // The projector, as a d x d matrix like leaf's.
-    const int64_t d = levelsOf(ancilla);
-    int64_t mode = ancilla;
+    SmallVector<Value> leaves{projector(ancilla, level), leaf(qudit, "number")};
+    return qop::MakeProductOp::create(
+        b, loc, qop::ProductType::get(b.getContext()), scalar, leaves);
+  }
+
+  /// The constant `re` times |i><i| of `first` times |j><j| of `second`: a
+  /// static term between named levels. Each level is below its qudit's
+  /// level count.
+  Value levelsProduct(int64_t first, int64_t i, int64_t second, int64_t j,
+                      double re) {
+    SmallVector<Value> leaves{projector(first, i), projector(second, j)};
+    auto scalar = qop::ConstScalarOp::create(
+        b, loc, qop::ScalarType::get(b.getContext()), b.getF64FloatAttr(re),
+        b.getF64FloatAttr(0.0));
+    return qop::MakeProductOp::create(
+        b, loc, qop::ProductType::get(b.getContext()), scalar, leaves);
+  }
+
+  /// The projector |level><level| of `qudit`, as a d x d matrix like leaf's.
+  Value projector(int64_t qudit, int64_t level) {
+    const int64_t d = levelsOf(qudit);
+    int64_t mode = qudit;
     if (!modeOf.empty()) {
-      auto it = modeOf.find(ancilla);
+      auto it = modeOf.find(qudit);
       mode = it == modeOf.end() ? 0 : it->second;
       if (it == modeOf.end())
-        outside = ancilla;
+        outside = qudit;
     }
     SmallVector<double> data(2 * d * d, 0.0);
     data[2 * (level * d + level)] = 1.0;
     auto type = RankedTensorType::get({d, d, 2}, b.getF64Type());
     auto tensor = arith::ConstantOp::create(
         b, loc, DenseFPElementsAttr::get(type, ArrayRef<double>(data)));
-    Value projector = qop::MatrixLeafOp::create(
+    return qop::MatrixLeafOp::create(
         b, loc, qop::HandlerType::get(b.getContext()),
         b.getDenseI64ArrayAttr({mode}), tensor, b.getDenseI64ArrayAttr({d}));
-    SmallVector<Value> leaves{projector, leaf(qudit, "number")};
-    return qop::MakeProductOp::create(
-        b, loc, qop::ProductType::get(b.getContext()), scalar, leaves);
+  }
+
+  /// The d x d matrix `data` (column-major, real and imaginary parts
+  /// interleaved, as `leaf` builds one) on the simulated qudit `qudit`.
+  Value matrix(int64_t qudit, ArrayRef<double> data) {
+    const int64_t d = levelsOf(qudit);
+    int64_t mode = qudit;
+    if (!modeOf.empty())
+      mode = modeOf.lookup(qudit);
+    auto type = RankedTensorType::get({d, d, 2}, b.getF64Type());
+    auto tensor =
+        arith::ConstantOp::create(b, loc, DenseFPElementsAttr::get(type, data));
+    return qop::MatrixLeafOp::create(
+        b, loc, qop::HandlerType::get(b.getContext()),
+        b.getDenseI64ArrayAttr({mode}), tensor, b.getDenseI64ArrayAttr({d}));
+  }
+
+  /// The product of `leaves` with the constant `re`, or with the
+  /// coefficient of `callback` (whose parameters are constants) when it
+  /// is given.
+  Value matrixProduct(ArrayRef<Value> leaves, double re,
+                      const WaveformCallbackData *callback = nullptr,
+                      StringRef callbackName = {}) {
+    Value scalar;
+    if (!callback) {
+      scalar = qop::ConstScalarOp::create(
+          b, loc, qop::ScalarType::get(b.getContext()), b.getF64FloatAttr(re),
+          b.getF64FloatAttr(0.0));
+    } else {
+      auto timed = qop::CallbackScalarOp::create(
+          b, loc, qop::ScalarType::get(b.getContext()),
+          FlatSymbolRefAttr::get(b.getContext(), callbackName));
+      timed->setAttr("cudm.callback_kind", b.getI32IntegerAttr(callback->kind));
+      SmallVector<double> constants;
+      for (const Affine &parameter : callback->parameters)
+        constants.push_back(parameter.constant);
+      timed->setAttr("cudm.callback_params", b.getDenseF64ArrayAttr(constants));
+      scalar = timed;
+    }
+    return qop::MakeProductOp::create(b, loc,
+                                      qop::ProductType::get(b.getContext()),
+                                      scalar, SmallVector<Value>(leaves));
   }
 
 private:
@@ -546,6 +686,151 @@ private:
   const DenseMap<int64_t, int64_t> &modeOf;
   std::optional<int64_t> outside;
 };
+
+/// The transition that drive `op` on qudit `qudit` (of `levels` simulated
+/// levels) drives: the one its tone's `pulse.tone` names, else (0, 1), that
+/// of the line's own tone. A tone that names one drives only a qudit with a
+/// carrier per transition (in `carriers`) that has its upper level. None,
+/// with an error on `op` and its text as the module's `kInvalidValueAttr`,
+/// otherwise.
+LLVM_ATTRIBUTE_NOINLINE static std::optional<std::pair<int64_t, int64_t>>
+driveTransitionOf(Operation *op, int64_t qudit, pulse::ToneRoots &toneRoots,
+                  const llvm::SmallDenseSet<int64_t, 4> &carriers,
+                  int64_t levels) {
+  Operation *root = toneRoots(op->getOperand(2));
+  auto named =
+      root ? root->getAttrOfType<DenseI64ArrayAttr>(pulse::kTransitionAttr)
+           : DenseI64ArrayAttr();
+  if (!named || named.size() != 2)
+    return std::make_pair(int64_t(0), int64_t(1));
+  const int64_t lower = named[0], upper = named[1];
+  if (upper < levels && carriers.count(qudit))
+    return std::make_pair(lower, upper);
+  std::string text = "the tone of transition (" + std::to_string(lower) + ", " +
+                     std::to_string(upper) +
+                     ") of a qudit with a carrier per transition drives "
+                     "qudit " +
+                     std::to_string(qudit);
+  if (upper >= levels)
+    text += ", simulated with " + std::to_string(levels) +
+            " levels; simulate it with the levels of that transition";
+  else
+    text += ", which has a ladder in the system simulated; simulate the "
+            "program with the system it was compiled for";
+  op->emitError(text);
+  // A value the simulation call gave (its levels or its quantum system):
+  // for a caller that raises it as its own error.
+  if (auto module = op->getParentOfType<ModuleOp>())
+    module->setAttr(pulse::kInvalidValueAttr,
+                    StringAttr::get(op->getContext(), text));
+  return std::nullopt;
+}
+
+/// The collapse operators of the qudits that state their decay per
+/// transition (module attribute `pulse.collapse_operators`): for each, the
+/// qudit, its number of entries, then each entry's row, column and
+/// amplitude, one matrix leaf on that qudit. Out of line, so that a program
+/// without them lowers as before.
+LLVM_ATTRIBUTE_NOINLINE static LogicalResult
+appendStatedCollapseOperators(ModuleOp module, DenseF64ArrayAttr data,
+                              QuditOperators &ops, OpBuilder &b, Location loc,
+                              Type opTy, SmallVector<Value> &collapseOps) {
+  ArrayRef<double> values = data.asArrayRef();
+  size_t at = 0;
+  while (at < values.size()) {
+    if (at + 2 > values.size()) {
+      module.emitError("pulse.collapse_operators ends inside an operator");
+      return failure();
+    }
+    const auto qudit = static_cast<int64_t>(values[at]);
+    const auto count = static_cast<int64_t>(values[at + 1]);
+    at += 2;
+    if (count < 1 || at + 3 * static_cast<size_t>(count) > values.size()) {
+      module.emitError("pulse.collapse_operators ends inside an operator");
+      return failure();
+    }
+    SmallVector<std::tuple<int64_t, int64_t, double>> entries;
+    for (int64_t k = 0; k < count; ++k, at += 3)
+      entries.emplace_back(static_cast<int64_t>(values[at]),
+                           static_cast<int64_t>(values[at + 1]),
+                           values[at + 2]);
+    auto product = ops.entries(qudit, entries);
+    if (!product) {
+      module.emitError("pulse.collapse_operators gives qudit ")
+          << qudit << " an entry outside its " << ops.levelsOf(qudit)
+          << " levels";
+      return failure();
+    }
+    collapseOps.push_back(
+        qop::MakeSumOp::create(b, loc, opTy, ValueRange{*product}));
+  }
+  return success();
+}
+
+/// The terms of the couplings that state their own operator (module
+/// attribute `pulse.operator_terms`, written beside the exchange couplings'
+/// `pulse.coupling_pairs`): records of qudit a, qudit b, 0 for a static
+/// term or 1 for one that turns, the quadrature, the rate in rad/ns, the
+/// amplitude in rad/ns, the levels of a and of b, then the matrix of a and
+/// the matrix of b (each as `QuditOperators::matrix` takes it). A static
+/// term is amplitude X (x) Y; one that turns is amplitude / 2 times the
+/// cosine (quadrature 0) or the sine (quadrature 1) of rate t, times X (x)
+/// Y, as an exchange coupling of detuned qudits turns. Out of line, so
+/// that a program without such a coupling lowers as before.
+LLVM_ATTRIBUTE_NOINLINE static LogicalResult
+appendOperatorTerms(ModuleOp module, DenseF64ArrayAttr terms,
+                    QuditOperators &ops, SmallVectorImpl<Value> &products) {
+  ArrayRef<double> values = terms.asArrayRef();
+  auto integer = [](double value, int64_t &out) {
+    if (!(value >= 0.0 && value < 9.0e15) || value != std::floor(value))
+      return false;
+    out = static_cast<int64_t>(value);
+    return true;
+  };
+  size_t at = 0;
+  int index = 0;
+  while (at < values.size()) {
+    int64_t a, qb, kind, da, db;
+    if (values.size() - at < 8 || !integer(values[at], a) ||
+        !integer(values[at + 1], qb) || !integer(values[at + 2], kind) ||
+        kind > 1 || !integer(values[at + 6], da) ||
+        !integer(values[at + 7], db)) {
+      module.emitError("pulse.operator_terms has a malformed record at ") << at;
+      return failure();
+    }
+    const double quadrature = values[at + 3];
+    const double rate = values[at + 4];
+    const double amplitude = values[at + 5];
+    at += 8;
+    const size_t sizeA = static_cast<size_t>(2 * da * da);
+    const size_t sizeB = static_cast<size_t>(2 * db * db);
+    if (!ops.simulated(a) || !ops.simulated(qb) || da != ops.levelsOf(a) ||
+        db != ops.levelsOf(qb) || values.size() - at < sizeA + sizeB) {
+      module.emitError("pulse.operator_terms names qudits ")
+          << a << " and " << qb << " with " << da << " and " << db
+          << " levels, which the simulation does not have";
+      return failure();
+    }
+    SmallVector<Value, 2> leaves{
+        ops.matrix(a, values.slice(at, sizeA)),
+        ops.matrix(qb, values.slice(at + sizeA, sizeB))};
+    at += sizeA + sizeB;
+    if (kind == 0) {
+      products.push_back(ops.matrixProduct(leaves, amplitude));
+      continue;
+    }
+    // A square callback from t = 0 that never ends: (amplitude / 2)
+    // cos(rate t), or sin(rate t) in quadrature 1.
+    WaveformCallbackData callback{1,
+                                  {0.0, std::numeric_limits<double>::max(),
+                                   amplitude, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                   quadrature, rate}};
+    products.push_back(
+        ops.matrixProduct(leaves, 0.0, &callback,
+                          "coupling_operator_" + std::to_string(index++)));
+  }
+  return success();
+}
 
 /// The readout crosstalk terms of the program's readouts on this path
 /// (module attributes `pulse.crosstalk_pairs`, `pulse.crosstalk_chi_hz` and
@@ -1124,6 +1409,10 @@ struct PulseToQOpPass
           continue;
         append(first, second, strength * 2.0 * M_PI * 1.0e-9);
       }
+      // Couplings that state their own operator, beside the exchange.
+      if (auto terms =
+              module->getAttrOfType<DenseF64ArrayAttr>("pulse.operator_terms"))
+        return appendOperatorTerms(module, terms, ops, allProducts);
       return success();
     };
     // An exchange coupling g (a^dagger b + a b^dagger) between qudits whose
@@ -1185,31 +1474,60 @@ struct PulseToQOpPass
           continue;
         const double rate =
             term.getRateHz().convertToDouble() * 2.0 * M_PI * 1.0e-9;
+        ArrayRef<int64_t> levels = term.getLevels();
         switch (term.getKind()) {
         case pulse::StaticTermKind::ZZ:
-          allProducts.push_back(ops.product(
-              {{qudits[0], "number"}, {qudits[1], "number"}}, rate));
+          if (levels.empty()) {
+            allProducts.push_back(ops.product(
+                {{qudits[0], "number"}, {qudits[1], "number"}}, rate));
+            break;
+          }
+          // Between named levels: rate |i><i| (x) |j><j|, of levels each
+          // qudit is simulated with.
+          for (auto [qudit, level] : llvm::zip_equal(qudits, levels))
+            if (level >= ops.levelsOf(qudit)) {
+              module.emitError("static term ")
+                  << term << " names level " << level << " of qudit " << qudit
+                  << ", which is simulated with " << ops.levelsOf(qudit)
+                  << " levels";
+              return signalPassFailure();
+            }
+          allProducts.push_back(ops.levelsProduct(qudits[0], levels[0],
+                                                  qudits[1], levels[1], rate));
           break;
         }
       }
     }
 
-    // Readout crosstalk, only for a module that declares some.
+    // Readout crosstalk, only for a module that declares some (the
+    // simulator writes an empty list for none).
     if (auto pairs =
-            module->getAttrOfType<DenseI64ArrayAttr>("pulse.crosstalk_pairs"))
+            module->getAttrOfType<DenseI64ArrayAttr>("pulse.crosstalk_pairs");
+        pairs && !pairs.empty())
       if (failed(appendReadoutCrosstalk(module, mainFunc, pairs, path, clockGHz,
                                         windowStart, windowEnd, ops,
                                         allProducts)))
         return signalPassFailure();
 
-    // A multilevel transmon's anharmonicity, (alpha / 2) n (n - 1).
+    // A multilevel transmon's anharmonicity, (alpha / 2) n (n - 1). A NaN
+    // one is a qudit with no ladder, a carrier per transition: each level at
+    // 0 Hz rotating with its carriers, so no static term.
+    llvm::SmallDenseSet<int64_t, 4> carriers;
     if (auto anharmonicity =
             field([](auto qs) { return qs.getAnharmonicityHz(); }))
-      for (auto [index, alpha] : llvm::enumerate(anharmonicity.asArrayRef()))
-        if (alpha != 0.0 && ops.levelsOf(index) > 2 && ops.simulated(index))
+      for (auto [index, alpha] : llvm::enumerate(anharmonicity.asArrayRef())) {
+        if (std::isnan(alpha))
+          carriers.insert(static_cast<int64_t>(index));
+        else if (alpha != 0.0 && ops.levelsOf(index) > 2 &&
+                 ops.simulated(index))
           allProducts.push_back(
               ops.product({{static_cast<int64_t>(index), "anharmonic"}},
                           0.5 * alpha * 2.0 * M_PI * 1.0e-9));
+      }
+    // The transition each drive's tone is of, where a qudit has a carrier
+    // per transition or a tone says its transition.
+    const bool transitionTones = module->hasAttr(pulse::kTransitionTonesAttr);
+    pulse::ToneRoots toneRoots;
 
     // 2. Time-dependent drive terms
     int driveIdx = 0;
@@ -1251,6 +1569,17 @@ struct PulseToQOpPass
           return signalPassFailure();
         }
         driveScale = scales.asArrayRef()[qubitIdx];
+      }
+      // (lower, upper) of the transition a qudit with a carrier per
+      // transition is driven on; none for a qudit with a ladder.
+      std::optional<std::pair<int64_t, int64_t>> transition;
+      if (transitionTones || (!carriers.empty() && carriers.count(qubitIdx))) {
+        transition = driveTransitionOf(op, qubitIdx, toneRoots, carriers,
+                                       ops.levelsOf(qubitIdx));
+        if (!transition)
+          return signalPassFailure();
+        if (!carriers.count(qubitIdx))
+          transition.reset();
       }
 
       const int64_t grid =
@@ -1304,7 +1633,11 @@ struct PulseToQOpPass
                              (callbacks.size() > 1 ? "_" + std::to_string(index)
                                                    : std::string()) +
                              (quadrature ? "_y" : "_x");
-          allProducts.push_back(ops.drive(qubitIdx, kind, name, callback));
+          allProducts.push_back(
+              transition ? ops.driveTransition(qubitIdx, transition->first,
+                                               transition->second,
+                                               quadrature != 0, name, callback)
+                         : ops.drive(qubitIdx, kind, name, callback));
         }
       }
       driveIdx++;
@@ -1376,6 +1709,11 @@ struct PulseToQOpPass
         }
       }
     }
+    if (auto stated = module->getAttrOfType<DenseF64ArrayAttr>(
+            "pulse.collapse_operators"))
+      if (failed(appendStatedCollapseOperators(module, stated, ops, b, loc,
+                                               opTy, collapseOps)))
+        return signalPassFailure();
 
     // 5. Construct Lindblad super-operator and evolve the state under it
     auto lindblad =

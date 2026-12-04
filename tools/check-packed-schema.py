@@ -603,6 +603,9 @@ class Case:
     """One opcode's case of the decoder."""
 
     length: int | None = None
+    # A second length the case takes, written ``if (plen != n)
+    # requirePayload(length);`` (a tone of a transition: 5 words, else 3).
+    other: int | None = None
     kinds: dict[int, str] = field(default_factory=dict)
     names: dict[int, str] = field(default_factory=dict)
     masked: set[int] = field(default_factory=set)
@@ -695,6 +698,8 @@ def read(root: Path) -> Read:
                 f"opcode {name}: {BINDINGS} requires payloads of {sorted(lengths)} words"
             )
         case.length = lengths.pop() if len(lengths) == 1 else -1 if lengths else None
+        other = re.search(r"if \(plen != (\d+)\)\s*requirePayload\(\d+\);", body)
+        case.other = int(other[1]) if other else None
         for slot in re.findall(r"getI64Arg\((\d+)\)", body):
             case.kinds[int(slot)] = "i64"
         for slot in re.findall(r"getF64Arg\((\d+)\)", body):
@@ -1052,7 +1057,11 @@ def check(root: Path) -> tuple[list[str], list[str]]:
         case = found.cases.get(site.opcode)
         if case is None:
             continue
-        if site.length is not None and site.length != case.length and case.length != -1:
+        if (
+            site.length is not None
+            and site.length not in (case.length, case.other)
+            and case.length != -1
+        ):
             out.append(
                 f"opcode {site.opcode}: {site.where} writes {site.length} payload "
                 f"words, {BINDINGS} "

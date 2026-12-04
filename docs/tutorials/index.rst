@@ -10,8 +10,8 @@ laptop, and ends by pointing to the example files that take it further.
 Each page's code is also one Python script you can download from the page.
 
 New here? Start with :doc:`../getting_started`, then
-:doc:`first_pulse_program`. After that, go to the group that matches what
-you are doing. Inside a group the tutorials are in reading order, and each
+:doc:`first_pulse_program`. After that, go
+to the group that matches what you are doing. Inside a group the tutorials are in reading order, and each
 card's last line gives the tutorial's level and what it needs.
 
 The group "Start" comes before the use cases of
@@ -22,9 +22,15 @@ Teaching with CUDA-Q Pulse? The tutorials form a sequence that runs on a laptop 
 the :ref:`Challenges <examples-challenges>` are exercises that score
 themselves.
 
-Most tutorials run on the built-in ``transmon_surface17`` quantum system.
-:doc:`../user_guide/transmon_surface17` shows its layout, frequencies and
-calibrated gates.
+A tutorial with a tab for each type of QPU shows each step's code for
+every target that runs it; pick the QPU at the top of the page, and the
+other tutorials keep the choice. Its card here names each target. A
+tutorial that runs on one target lives with that target's pages under
+:doc:`../targets/index`, and its card here names the target. Most run on
+the transmon target's built-in ``transmon_surface17`` quantum system:
+:doc:`../targets/transmons/target` describes the target, and
+:doc:`../targets/transmons/transmon_surface17` shows the system's layout,
+frequencies and calibrated gates.
 
 
 Start
@@ -41,22 +47,22 @@ For everyone, after :doc:`../getting_started`. Read first:
       :link-type: doc
       :link-alt: Your First Pulse Program
 
-      Install, write one kernel, simulate a Rabi oscillation and read the schedule
+      Install, write one kernel, simulate it, sweep its amplitude, take shots and read the schedule
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU
+         :bdg-primary:`Read first` First steps · A CPU · Transmons · Cat Qubits
 
    .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
       :link: several_qubits
       :link-type: doc
       :link-alt: Several Qubits: Registers, Sync and Scheduling
 
-      Drive a register of qubits, line pulses up with sync, compare two schedules
+      Drive a register of qudits, line pulses up with sync, compare two schedules, see a coupled neighbour's shift
 
       .. card-footer::
 
-         Core · A CPU
+         Core · A CPU · Transmons · Cat Qubits
 
 This group has a page of its own: :doc:`by_use_case/start`.
 
@@ -81,7 +87,7 @@ it. Read first: :doc:`control_electronics`.
          :bdg-primary:`Read first` Core · A CPU; a control system you describe on the page
 
    .. grid-item-card:: One QPU, Several Control Systems
-      :link: control_systems
+      :link: ../targets/transmons/tutorials/control_systems
       :link-type: doc
       :link-alt: One QPU, Several Control Systems
 
@@ -89,10 +95,10 @@ it. Read first: :doc:`control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU; control systems described on the page
+         Core · A CPU; control systems described on the page · Transmons
 
    .. grid-item-card:: From Kernel to Controller
-      :link: kernel_to_controller
+      :link: ../targets/transmons/tutorials/kernel_to_controller
       :link-type: doc
       :link-alt: From Kernel to Controller
 
@@ -100,7 +106,7 @@ it. Read first: :doc:`control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU
+         Core · A CPU · Transmons
 
    .. grid-item-card:: Lowering to Your Controller's Instruction Set
       :link: isa_lowering
@@ -130,12 +136,12 @@ Calibrate a device
 ------------------
 
 For people who tune up and characterize qubits. Read first:
-:doc:`coherence`.
+:doc:`../targets/transmons/tutorials/coherence`.
 
 Today "a device" is the simulated model: these tutorials calibrate the
 model of the built-in system, and on hardware the same kernels run through
 a backend. The step that puts a measured value back into the system
-description is "Follow a recalibration" in :doc:`own_quantum_system`.
+description is "Follow a recalibration" in :doc:`../targets/transmons/tutorials/own_quantum_system`.
 "Idle Replacement" is in this group but is not a calibration step: it
 protects a qubit while a neighbour is read out.
 
@@ -143,7 +149,7 @@ protects a qubit while a neighbour is read out.
    :gutter: 3
 
    .. grid-item-card:: Coherence: T1, Ramsey and Echo
-      :link: coherence
+      :link: ../targets/transmons/tutorials/coherence
       :link-type: doc
       :link-alt: Coherence: T1, Ramsey and Echo
 
@@ -151,10 +157,10 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU
+         :bdg-primary:`Read first` First steps · A CPU · Transmons
 
    .. grid-item-card:: Idle Replacement: Echoing a Readout's Crosstalk
-      :link: idle_replacement
+      :link: ../targets/transmons/tutorials/idle_replacement
       :link-type: doc
       :link-alt: Idle Replacement: Echoing a Readout's Crosstalk
 
@@ -162,10 +168,10 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         Core · A CPU
+         Core · A CPU · Transmons
 
    .. grid-item-card:: Adaptive Calibration in One Program
-      :link: adaptive_calibration
+      :link: ../targets/transmons/tutorials/adaptive_calibration
       :link-type: doc
       :link-alt: Adaptive Calibration in One Program
 
@@ -173,7 +179,7 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         Advanced · A CPU; "Calling Classical Code During Quantum Runtime" first
+         Advanced · A CPU; "Calling Classical Code During Quantum Runtime" first · Transmons
 
 This group has a page of its own: :doc:`by_use_case/calibration`.
 
@@ -191,14 +197,14 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
       :link-type: doc
       :link-alt: Measure and React
 
-      Build an active reset: read a qubit out and flip it back only if it read 1
+      Branch on a readout during a shot: read a qudit out and flip it back only if it read 1
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU
+         :bdg-primary:`Read first` First steps · A CPU · Transmons · Cat Qubits
 
    .. grid-item-card:: Calling Classical Code During Quantum Runtime
-      :link: classical_calls
+      :link: ../targets/transmons/tutorials/classical_calls
       :link-type: doc
       :link-alt: Calling Classical Code During Quantum Runtime
 
@@ -206,10 +212,10 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         Core · A CPU
+         Core · A CPU · Transmons
 
    .. grid-item-card:: Real-Time Decoding with a Deadline
-      :link: realtime_decoding
+      :link: ../targets/transmons/tutorials/realtime_decoding
       :link-type: doc
       :link-alt: Real-Time Decoding with a Deadline
 
@@ -217,10 +223,10 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         Advanced · A CPU; its last section an NVIDIA GPU and CUDA-Q QEC
+         Advanced · A CPU; its last section an NVIDIA GPU and CUDA-Q QEC · Transmons
 
    .. grid-item-card:: T-State Injection and a Heralded Repeat-Until-Success Loop
-      :link: t_state_injection
+      :link: ../targets/transmons/tutorials/t_state_injection
       :link-type: doc
       :link-alt: T-State Injection and a Heralded Repeat-Until-Success Loop
 
@@ -228,7 +234,7 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         Advanced · A CPU; "Measure and React" and "Calling Classical Code During Quantum Runtime" first
+         Advanced · A CPU; "Measure and React" and "Calling Classical Code During Quantum Runtime" first · Transmons
 
 This group has a page of its own: :doc:`by_use_case/feedback_and_error_correction`.
 
@@ -236,13 +242,13 @@ Describe a QPU
 --------------
 
 For people with a device of their own. Read first:
-:doc:`own_quantum_system`.
+:doc:`../targets/transmons/tutorials/own_quantum_system`.
 
 .. grid:: 1
    :gutter: 3
 
    .. grid-item-card:: Describe Your Own Quantum System
-      :link: own_quantum_system
+      :link: ../targets/transmons/tutorials/own_quantum_system
       :link-type: doc
       :link-alt: Describe Your Own Quantum System
       :columns: 12 12 8 8
@@ -251,7 +257,7 @@ For people with a device of their own. Read first:
 
       .. card-footer::
 
-         :bdg-primary:`Read first` Core · A CPU
+         :bdg-primary:`Read first` Core · A CPU · Transmons
 
 This group has a page of its own: :doc:`by_use_case/describe_a_qpu`.
 
@@ -269,14 +275,14 @@ For people who run programs without control electronics; see also
       :link-type: doc
       :link-alt: Your First Pulse Program
 
-      Install, write one kernel, simulate a Rabi oscillation and read the schedule
+      Install, write one kernel, simulate it, sweep its amplitude, take shots and read the schedule
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU; listed under Start
+         :bdg-primary:`Read first` First steps · A CPU; listed under Start · Transmons · Cat Qubits
 
    .. grid-item-card:: Simulating on a GPU
-      :link: gpu_simulation
+      :link: ../targets/transmons/tutorials/gpu_simulation
       :link-type: doc
       :link-alt: Simulating on a GPU
 
@@ -284,7 +290,18 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         Core · Linux and an NVIDIA GPU; its CPU parts run anywhere
+         Core · Linux and an NVIDIA GPU; its CPU parts run anywhere · Transmons
+
+   .. grid-item-card:: A Storage Mode and Its Ancilla
+      :link: ../targets/cat_qubits/tutorials/storage_mode
+      :link-type: doc
+      :link-alt: A Storage Mode and Its Ancilla
+
+      Drive and count a storage mode, lose its photons, measure an ancilla's dispersive shift and read a cat's parity (the cat-qubit target, in development)
+
+      .. card-footer::
+
+         Core · A CPU · Cat Qubits
 
 This group has a page of its own: :doc:`by_use_case/simulate`.
 

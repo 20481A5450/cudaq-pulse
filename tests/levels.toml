@@ -125,6 +125,14 @@
 "tests/physics/test_drag.py::test_leakage_and_transfer_against_beta[0.637ns]" = "DRAG near its optimum"
 "tests/physics/test_single_qudit.py::test_ramsey_and_echo_keep_the_tone_phase_across_waits[ramsey-ramsey_echo_delta1.0MHz_tau100]" = "a Ramsey fringe"
 "tests/physics/test_single_qudit.py::test_ramsey_and_echo_keep_the_tone_phase_across_waits[echo-ramsey_echo_delta2.5MHz_tau250]" = "an echo"
+"tests/physics/test_decay_per_transition.py::test_two_decays_and_a_driven_transition" = "decay stated per transition is exactly what is simulated"
+"tests/physics/test_decay_per_transition.py::test_dephasing_stated_on_one_pair_only" = "dephasing stated per level pair moves the levels it names"
+"tests/physics/test_decay_per_transition.py::test_a_qubit_states_the_same_decay_either_way" = "a qubit's T1 and T2* as numbers or per transition are one decay"
+"tests/physics/test_decay_per_transition.py::test_a_group_that_states_every_pair_is_shared_noise[flux]" = "a group of levels that states every pair dephases each pair at its T2*"
+"tests/physics/test_transition_carriers.py::test_each_transition_rabis_alone_at_the_drive_scale[50-12]" = "a carrier per transition: the 1-2 tone drives 1-2 alone at matrix element 1"
+"tests/physics/test_transition_carriers.py::test_a_qudit_with_a_ladder_is_as_before" = "a qudit with a frequency or an anharmonicity, and an oscillator, keep their ladder"
+"tests/physics/test_transition_carriers.py::test_the_export_refuses_a_transition_tone_and_takes_the_line_tone" = "a tone of a transition with its own carrier is not exported as a bare frequency"
+"tests/runtime/test_trajectories.py::test_the_model_chooses_the_stepper_by_the_register_size" = "the model picks trajectories above its bound"
 
 [level1.tests]
 "tests/runtime/test_simulate.py::test_levels_that_are_not_ints_are_refused" = "the other refused kinds of levels"
@@ -231,6 +239,11 @@
 "tests/test_relocation.py::test_any_placement_matches_static" = "a property test"
 "tests/classical/test_variable.py::test_segment_invariants" = "a property test"
 "tests/classical/test_variable.py::test_the_check_walk_counts_the_segments_of_the_export" = "a property test"
+"tests/runtime/test_trajectories.py::test_a_decaying_driven_oscillator_equals_the_dense_stepper[20000]" = "20000 trajectories against the dense stepper"
+"tests/runtime/test_trajectories.py::test_two_transmons_equal_the_dense_stepper[20000]" = "20000 trajectories against the dense stepper"
+"tests/runtime/test_trajectories.py::test_the_standard_error_falls_as_one_over_the_root_of_the_trajectories" = "2000 and 20000 trajectories"
+"tests/runtime/test_trajectories.py::test_registers_of_100_and_150_levels_equal_the_dense_stepper" = "the dense stepper on 100 and 150 levels"
+"tests/runtime/test_trajectories.py::test_a_register_of_360_levels_equals_the_dense_stepper" = "thousands of trajectories of 360 levels"
 
 # Level 3, fine detail and long cases: exact message
 # and repr text, internal tables and pins, docs consistency and built-site
@@ -248,6 +261,8 @@
 "tests/test_waveform_explorer.py" = "a docs animation matches its data"
 "tests/test_toy_flow.py" = "a docs animation matches its data"
 "tests/test_transmon_surface17_page.py" = "a docs page's include and figures are what its script writes"
+"tests/test_cat_qubits_page.py" = "a docs page's code and figures are what it shows and what its script draws"
+"tests/test_targets.py" = "the docs' targets have the same pages, each in one place"
 "tests/test_tutorial_figures.py" = "each tutorial figure is what its script draws; one case is long"
 "tests/test_api_docs.py" = "the API reference pages read as the docstrings say"
 

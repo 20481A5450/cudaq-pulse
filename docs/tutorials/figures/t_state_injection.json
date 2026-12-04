@@ -1,6 +1,6 @@
 {
  "format": "pulse-visual/1",
- "source": "docs/tutorials/t_state_injection.rst",
+ "source": "docs/targets/transmons/tutorials/t_state_injection.rst",
  "scenes": [
   {
    "name": "tomography_axes",
