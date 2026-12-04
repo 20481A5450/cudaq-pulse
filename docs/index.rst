@@ -59,7 +59,7 @@ Then pick what you are doing
          Read first: From a Kernel to Your Control Electronics
 
    .. grid-item-card:: Calibrate a device
-      :link: tutorials/coherence
+      :link: targets/transmons/tutorials/coherence
       :link-type: doc
       :link-alt: Calibrate a device
 
@@ -81,7 +81,7 @@ Then pick what you are doing
          Read first: Measure and React
 
    .. grid-item-card:: Describe a QPU
-      :link: tutorials/own_quantum_system
+      :link: targets/transmons/tutorials/own_quantum_system
       :link-type: doc
       :link-alt: Describe a QPU
 
@@ -115,6 +115,11 @@ Then pick what you are doing
 
 :doc:`use_cases` is the full list: every tutorial, guide page, reference
 page and example under these six, in reading order.
+
+Each kind of device the library is built for has its pages under
+:doc:`targets/index`: the device and how it maps onto the library, its
+shipped systems, its tutorials and its examples. Transmons run today;
+cat qubits are in development.
 
 Teaching with CUDA-Q Pulse? The tutorials form a sequence that runs on a
 laptop CPU, and the challenges at the end of :doc:`examples` are exercises
@@ -161,6 +166,7 @@ Project status
    :caption: Learn
 
    tutorials/index
+   targets/index
    user_guide/index
    simulation/index
 

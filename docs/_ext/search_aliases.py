@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 # The words each page is found by, by the name Sphinx gives the page.
 ALIASES: dict[str, tuple[str, ...]] = {
-    "tutorials/coherence": ("T2",),
+    "targets/transmons/tutorials/coherence": ("T2",),
     "tutorials/first_pulse_program": ("Rabi", "Rabi oscillation"),
 }
 

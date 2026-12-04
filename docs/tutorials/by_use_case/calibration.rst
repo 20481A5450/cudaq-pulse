@@ -6,12 +6,12 @@ Calibrate a device
 ==================
 
 For people who tune up and characterize qubits. Read first:
-:doc:`../coherence`.
+:doc:`../../targets/transmons/tutorials/coherence`.
 
 Today "a device" is the simulated model: these tutorials calibrate the
 model of the built-in system, and on hardware the same kernels run through
 a backend. The step that puts a measured value back into the system
-description is "Follow a recalibration" in :doc:`../own_quantum_system`.
+description is "Follow a recalibration" in :doc:`../../targets/transmons/tutorials/own_quantum_system`.
 "Idle Replacement" is in this group but is not a calibration step: it
 protects a qubit while a neighbour is read out.
 
@@ -19,7 +19,7 @@ protects a qubit while a neighbour is read out.
    :gutter: 3
 
    .. grid-item-card:: Coherence: T1, Ramsey and Echo
-      :link: ../coherence
+      :link: ../../targets/transmons/tutorials/coherence
       :link-type: doc
       :link-alt: Coherence: T1, Ramsey and Echo
 
@@ -27,10 +27,10 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU
+         :bdg-primary:`Read first` First steps · A CPU · Transmons
 
    .. grid-item-card:: Idle Replacement: Echoing a Readout's Crosstalk
-      :link: ../idle_replacement
+      :link: ../../targets/transmons/tutorials/idle_replacement
       :link-type: doc
       :link-alt: Idle Replacement: Echoing a Readout's Crosstalk
 
@@ -38,10 +38,10 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         Core · A CPU
+         Core · A CPU · Transmons
 
    .. grid-item-card:: Adaptive Calibration in One Program
-      :link: ../adaptive_calibration
+      :link: ../../targets/transmons/tutorials/adaptive_calibration
       :link-type: doc
       :link-alt: Adaptive Calibration in One Program
 
@@ -49,13 +49,10 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         Advanced · A CPU; "Calling Classical Code During Quantum Runtime" first
+         Advanced · A CPU; "Calling Classical Code During Quantum Runtime" first · Transmons
 
+A card whose last line names one target leads to a tutorial of that
+target, kept with the target's pages under :doc:`../../targets/index`. A
+card that names several leads to a tutorial with a tab for each: pick the
+target at its top.
 All the groups are on :doc:`../index`.
-
-.. toctree::
-   :hidden:
-
-   ../coherence
-   ../idle_replacement
-   ../adaptive_calibration

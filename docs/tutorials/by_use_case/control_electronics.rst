@@ -23,7 +23,7 @@ it. Read first: :doc:`../control_electronics`.
          :bdg-primary:`Read first` Core · A CPU; a control system you describe on the page
 
    .. grid-item-card:: One QPU, Several Control Systems
-      :link: ../control_systems
+      :link: ../../targets/transmons/tutorials/control_systems
       :link-type: doc
       :link-alt: One QPU, Several Control Systems
 
@@ -31,10 +31,10 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU; control systems described on the page
+         Core · A CPU; control systems described on the page · Transmons
 
    .. grid-item-card:: From Kernel to Controller
-      :link: ../kernel_to_controller
+      :link: ../../targets/transmons/tutorials/kernel_to_controller
       :link-type: doc
       :link-alt: From Kernel to Controller
 
@@ -42,7 +42,7 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU
+         Core · A CPU · Transmons
 
    .. grid-item-card:: Lowering to Your Controller's Instruction Set
       :link: ../isa_lowering
@@ -66,13 +66,15 @@ it. Read first: :doc:`../control_electronics`.
 
          Advanced · A CPU; "Lowering to Your Controller's Instruction Set" first
 
+A card whose last line names one target leads to a tutorial of that
+target, kept with the target's pages under :doc:`../../targets/index`. A
+card that names several leads to a tutorial with a tab for each: pick the
+target at its top.
 All the groups are on :doc:`../index`.
 
 .. toctree::
    :hidden:
 
    ../control_electronics
-   ../control_systems
-   ../kernel_to_controller
    ../isa_lowering
    ../isa_limits

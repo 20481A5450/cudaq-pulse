@@ -13,6 +13,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Targets in the documentation.** A new "Targets" section of Learn holds
+  each kind of device the library is built for, with the same pages for each:
+  a target page, a page per shipped system, the target's tutorials and its
+  examples. "The Transmon Target" describes the transmon (its lines, its
+  levels, its gates as pulses, one check of the surface code, how it is
+  simulated, how it maps onto the library), with figures and numbers read
+  from `transmon_surface17`.
+- **Documentation of the cat-qubit target, in development.** Under Cat Qubits,
+  "The Cat-Qubit Target" describes the device (a storage mode, a buffer, the
+  nonlinear element between them and a transmon ancilla), its two-photon
+  stabilization, its gates, its biased errors, the lines a kernel drives and
+  how each part maps onto the library, with diagrams. One table, on that page,
+  the status page and a new tutorial, "A Storage Mode and Its Ancilla", says
+  which parts run today and which are planned. Four examples under
+  `examples/cat/` simulate the parts that run today with `OscillatorModel`: a
+  storage mode driven and counted, its single-photon loss, the dispersive shift
+  of a transmon, and the photon-number parity read through an ancilla.
+- **Tutorials with a tab for each type of QPU.** "Your First Pulse Program",
+  "Several Qubits: Registers, Sync and Scheduling" and "Measure and React"
+  show each step's code for transmons and for cat qubits, in tabs, with the
+  prose they share written once. The QPU picked on one tutorial is kept on the
+  others, and `?target=cat-qubits` in a link picks it. Each tab's code runs
+  and prints what the page shows, and downloads as a script of its own.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`
@@ -309,7 +332,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   operation, none of its tones plays and its own readout does not run, such
   as the time a data qudit spends idle while an ancilla is read out (a
   kernel's own `wait()` is an operation, not a window). A fill shorter than its
-  window is centred with waits (`align=`), a longer one is an error; windows
+  window is centered with waits (`align=`), a longer one is an error; windows
   in loops are filled in every round and the loop stays rolled. Every
   operation of the kernel keeps its start and the program its length under
   every schedule policy, which compiling checks; under `rcp` and `alap_rcp`
@@ -663,6 +686,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (`supports`) is worded `controllers[0]: ... needs 'sync', ...`, where it
   was `controllers[0] (model): ...`: the controller's other violations there
   name no model.
+- **The transmon pages moved under Targets.** The transmon_surface17 page and
+  10 tutorials that run on it moved under Learn > Targets > Transmons.
+  Their old addresses lead to the new ones, anchors included, and each
+  tutorial is still listed under its use case. The tutorials with a tab for
+  each type of QPU stay at their addresses.
 - **The guide says what a line's `native_frequency_hz` is on a system with
   couplings.** The backend program page called it the qudit's 0-1 frequency.
   It is the frequency the qudit's 0-1 drive tone plays at, the qudit's
@@ -1935,8 +1963,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a drive of `custom()` samples on such a line, or in a loop, was refused
   as if the line were a runtime qudit's. Both take the line's own
   controller, wherever in the kernel they are asked.
-- **A centred idle fill starts on a timestep of its line.** The wait
-  `replace_idle` writes before a centred fill was half of what the fill
+- **A centered idle fill starts on a timestep of its line.** The wait
+  `replace_idle` writes before a centered fill was half of what the fill
   leaves over in its window, whatever the line's timestep: a fill of 14
   cycles in a window of 392 on a line that moves in timesteps of 2 was to
   start 189 cycles in, and the program was refused

@@ -26,6 +26,13 @@ html[data-theme="dark"] {
   box-shadow: none !important;
 }
 
+/* A tab of a tab-set is a radio button that sphinx-design hides and its
+   label: the label shows the ring while the button has keyboard focus. */
+.sd-tab-set > input:focus-visible + label {
+  outline: 3px solid var(--a11y-focus) !important;
+  outline-offset: -3px;
+}
+
 /* The skip link sits on an orange strip, where the ring above is 2.2:1 in the
    light theme and 1.1:1 in the dark one. The strip's text color is 5.9:1 and
    8.0:1. */

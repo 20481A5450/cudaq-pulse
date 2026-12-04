@@ -1,0 +1,148 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="524.16pt" height="228.96pt" viewBox="0 0 524.16 228.96" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">One transmon and its lines</title>
+ <desc id="desc">One transmon, a qudit of a few levels, and the lines into it. Its drive line comes in from the left. Below it, a readout resonator is joined to it by a dispersive shift and sits on a feedline, which the readout line feeds. To its right, a neighbour transmon is joined to it by a coupling, an exchange g. From above, its flux line, dashed: not modeled.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 228.96
+L 524.16 228.96
+L 524.16 -0
+L 0 -0
+L 0 228.96
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 165.6 118.08
+L 293.76 118.08
+Q 298.08 118.08 298.08 113.76
+L 298.08 77.76
+Q 298.08 73.44 293.76 73.44
+L 165.6 73.44
+Q 161.28 73.44 161.28 77.76
+L 161.28 113.76
+Q 161.28 118.08 165.6 118.08
+z
+" clip-path="url(#p856f0311d9)" style="fill: #76b900; fill-opacity: 0.10; stroke: #76b900; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 381.6 118.08
+L 509.76 118.08
+Q 514.08 118.08 514.08 113.76
+L 514.08 77.76
+Q 514.08 73.44 509.76 73.44
+L 381.6 73.44
+Q 377.28 73.44 377.28 77.76
+L 377.28 113.76
+Q 377.28 118.08 381.6 118.08
+z
+" clip-path="url(#p856f0311d9)" style="fill: #76b900; fill-opacity: 0.10; stroke: #76b900; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 165.6 193.68
+L 293.76 193.68
+Q 298.08 193.68 298.08 189.36
+L 298.08 162
+Q 298.08 157.68 293.76 157.68
+L 165.6 157.68
+Q 161.28 157.68 161.28 162
+L 161.28 189.36
+Q 161.28 193.68 165.6 193.68
+z
+" clip-path="url(#p856f0311d9)" style="fill: #f06292; fill-opacity: 0.10; stroke: #f06292; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="line2d_1">
+    <path d="M 298.08 95.76
+L 377.28 95.76
+" clip-path="url(#p856f0311d9)" style="fill: none; stroke: #5a6066; stroke-width: 1.2; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 229.68 157.68
+L 229.68 118.08
+" clip-path="url(#p856f0311d9)" style="fill: none; stroke: #5a6066; stroke-width: 1.2; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_3">
+    <path d="M 89.28 208.08
+L 521.28 208.08
+" clip-path="url(#p856f0311d9)" style="fill: none; stroke: #f06292; stroke-width: 1.6; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_4">
+    <path d="M 229.68 208.08
+L 229.68 193.68
+" clip-path="url(#p856f0311d9)" style="fill: none; stroke: #f06292; stroke-width: 1.2; stroke-linecap: round"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(206.75 93.15)">transmon</text>
+    <text style="font-weight: 700; font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(176.54 103.63)">a qudit of a few levels</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(420.10 92.58)">a neighbour</text>
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(425.32 104.20)">transmon</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="229.68" y="178.66" transform="rotate(-0 229.68 178.66)">readout resonator</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #b4bac1" transform="translate(320.46 76.00)">coupling:</text>
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #b4bac1" transform="translate(315.91 85.75)">exchange g</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #b4bac1" x="235.44" y="139.82" transform="rotate(-0 235.44 139.82)">dispersive shift</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="521.28" y="201.95" transform="rotate(-0 521.28 201.95)">feedline</text>
+   </g>
+   <g id="patch_5">
+    <path d="M 6.48 208.08
+Q 47.88 208.08 88.05 208.08
+" style="fill: none; stroke: #eeeeee; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 84.45 206.28
+L 88.05 208.08
+L 84.45 209.88
+z
+" style="fill: #eeeeee; stroke: #eeeeee; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="6.48" y="201.95" transform="rotate(-0 6.48 201.95)">readout line</text>
+   </g>
+   <g id="patch_6">
+    <path d="M 6.48 95.76
+Q 83.88 95.76 160.05 95.76
+" style="fill: none; stroke: #eeeeee; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 156.45 93.96
+L 160.05 95.76
+L 156.45 97.56
+z
+" style="fill: #eeeeee; stroke: #eeeeee; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="6.48" y="89.63" transform="rotate(-0 6.48 89.63)">drive line</text>
+   </g>
+   <g id="patch_7">
+    <path d="M 265.68 10.08
+Q 265.68 41.76 265.68 72.21
+" style="fill: none; stroke-dasharray: 4.4,2.75; stroke-dashoffset: 0; stroke: #eeeeee; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 267.48 68.61
+L 265.68 72.21
+L 263.88 68.61
+z
+" style="fill: #eeeeee; stroke-dasharray: 4.4,2.75; stroke-dashoffset: 0; stroke: #eeeeee; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="270.72" y="17.21" transform="rotate(-0 270.72 17.21)">flux line (not modeled)</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p856f0311d9">
+   <rect x="2.88" y="2.88" width="518.4" height="223.2"/>
+  </clipPath>
+ </defs>
+</svg>

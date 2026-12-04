@@ -22,9 +22,9 @@ executes.
 
 Read first: :doc:`tutorials/control_electronics`.
 
-- Tutorials: :doc:`tutorials/control_systems` (how latency, several
+- Tutorials: :doc:`targets/transmons/tutorials/control_systems` (how latency, several
   controllers and limits change a schedule),
-  :doc:`tutorials/kernel_to_controller` (the backend interface and its
+  :doc:`targets/transmons/tutorials/kernel_to_controller` (the backend interface and its
   validation), :doc:`tutorials/isa_lowering` and
   :doc:`tutorials/isa_limits` (a lowering to an instruction set, limit by
   limit).
@@ -47,13 +47,13 @@ follow a drifting device. Today "a device" is the simulated model: the
 tutorials calibrate the model of the built-in system, and on hardware the
 same kernels run through a backend.
 
-Read first: :doc:`tutorials/coherence`.
+Read first: :doc:`targets/transmons/tutorials/coherence`.
 
-- Tutorials: :doc:`tutorials/adaptive_calibration` (track a drifting T1
+- Tutorials: :doc:`targets/transmons/tutorials/adaptive_calibration` (track a drifting T1
   during the run); "Follow a recalibration" in
-  :doc:`tutorials/own_quantum_system`, the step that puts a measured value
+  :doc:`targets/transmons/tutorials/own_quantum_system`, the step that puts a measured value
   back into the system description. Also in this group, though not a
-  calibration step: :doc:`tutorials/idle_replacement` (protect a qubit
+  calibration step: :doc:`targets/transmons/tutorials/idle_replacement` (protect a qubit
   during a neighbour's readout with echo pulses).
 - Guide: "Calibrating while the QPU runs" in
   :doc:`user_guide/classical_calls`, "Gate calibrations" in
@@ -76,13 +76,13 @@ circuit-level error correction, see `CUDA-Q QEC
 
 Read first: :doc:`tutorials/measure_and_react`.
 
-- Tutorials: :doc:`tutorials/classical_calls`,
-  :doc:`tutorials/realtime_decoding`, :doc:`tutorials/t_state_injection`,
-  :doc:`tutorials/control_systems` (what feedback latency and a limit on
+- Tutorials: :doc:`targets/transmons/tutorials/classical_calls`,
+  :doc:`targets/transmons/tutorials/realtime_decoding`, :doc:`targets/transmons/tutorials/t_state_injection`,
+  :doc:`targets/transmons/tutorials/control_systems` (what feedback latency and a limit on
   drives at once do to a round), "A decoder with a deadline" in
   :doc:`tutorials/isa_limits`.
 - Guide: :doc:`user_guide/classical_calls`, "Control Flow" in
-  :doc:`user_guide/kernels`, :doc:`user_guide/transmon_surface17` (the
+  :doc:`user_guide/kernels`, :doc:`targets/transmons/transmon_surface17` (the
   built-in chip, what its model simulates and what it does not).
 - Reference: :doc:`api/classical`.
 - Examples: :example:`08_readout_and_branching.py`,
@@ -98,11 +98,12 @@ Describe a QPU
 You have a device of your own: its qudits, couplings, calibrated pulses
 and the lines that reach them.
 
-Read first: :doc:`tutorials/own_quantum_system`.
+Read first: :doc:`targets/transmons/tutorials/own_quantum_system`.
 
 - Guide: :doc:`user_guide/quantum_systems`,
-  :doc:`user_guide/transmon_surface17` (the built-in system, as a worked
-  description).
+  :doc:`targets/transmons/transmon_surface17` (the built-in system, as a worked
+  description), :doc:`targets/cat_qubits/target` (a second kind of device,
+  in development).
 - Reference: :doc:`api/quantum_systems`,
   :doc:`api/quantum_system_components`.
 - Examples: :example:`22_runtime_qudits.py`,
@@ -117,12 +118,18 @@ on an NVIDIA GPU, or in virtual time against its classical services.
 Read first: :doc:`tutorials/first_pulse_program`, the CPU simulation
 tutorial.
 
-- Tutorials: :doc:`tutorials/gpu_simulation`.
+- Tutorials: :doc:`targets/transmons/tutorials/gpu_simulation`,
+  :doc:`targets/cat_qubits/tutorials/storage_mode` (the cat-qubit target's storage mode and
+  ancilla).
 - Guide: :doc:`simulation/index` (the section's own page),
-  :doc:`user_guide/gpu_execution`.
+  :doc:`user_guide/gpu_execution`, :doc:`targets/cat_qubits/target` (the
+  cat-qubit target, in development).
 - Reference: :doc:`api/simulation`.
 - Examples: :example:`transmon/transmon_surface17_rabi.py`,
-  :example:`transmon/transmon_surface17_evolve_gpu.py`.
+  :example:`transmon/transmon_surface17_evolve_gpu.py`,
+  :example:`cat/storage_mode_displacement.py`,
+  :example:`cat/storage_mode_loss.py`, :example:`cat/dispersive_shift.py`,
+  :example:`cat/photon_number_parity.py`.
 
 Extend the compiler
 -------------------

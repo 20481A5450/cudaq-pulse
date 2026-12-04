@@ -261,7 +261,7 @@ Where to go next
   receives.
 - :doc:`control_systems` describes the controller ``control_system()``
   returns.
-- :doc:`../tutorials/kernel_to_controller` exports a kernel and reads the
+- :doc:`../targets/transmons/tutorials/kernel_to_controller` exports a kernel and reads the
   result, step by step.
 - :doc:`../tutorials/isa_lowering` lowers an exported program to the
   instructions of a sequencer.

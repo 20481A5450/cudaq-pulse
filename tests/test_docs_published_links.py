@@ -8,7 +8,9 @@ line (``docs/_redirects/record.py`` records it from a built site). Each
 must be in the built site, or have an entry in
 ``docs/_redirects/moved.json`` whose target is: a page the old page's
 script sends the reader to. So a heading renamed or a section moved without
-an entry fails here, and a link made to the old address keeps working.
+an entry fails here, and a link made to the old address keeps working. A
+new address may pick a target's tab of a use-case tutorial,
+``page.html?target=<id>#anchor``: the page is the one before the ``?``.
 
 The test reads the site the ``docs`` preset builds and is skipped where
 there is none, unless ``CUDAQ_PULSE_REQUIRE_DOCS_SITE`` is set.
@@ -59,6 +61,7 @@ class _Site:
 
     def has(self, address: str) -> bool:
         page, _, anchor = address.partition("#")
+        page = page.partition("?")[0]
         if page not in self.anchors:
             path = self.root / page
             found = set(_ID.findall(path.read_text(errors="replace"))) if path.is_file() else None
@@ -107,3 +110,39 @@ def test_the_recorded_list_is_sorted_and_has_no_address_twice():
     published = _published()
     assert published == sorted(set(published))
     assert all(address.partition("#")[0].endswith(".html") for address in published)
+
+
+def test_a_page_that_moved_whole_keeps_a_page_that_links_its_new_place():
+    # A reader without scripts, or a search engine, finds the link there.
+    if not (_REDIRECTS / "moved.json").is_file():
+        pytest.skip("needs docs/_redirects of a checkout")
+    docs = _REDIRECTS.parent
+    whole = {old: new for old, new in _moved().items() if "#" not in old}
+    for old, new in whole.items():
+        source = docs / old.replace(".html", ".rst")
+        assert source.is_file(), f"{old} moved to {new}: keep a page at {source.name}"
+        text = source.read_text()
+        assert ":orphan:" in text and ":nosearch:" in text, source
+        page = new.partition("#")[0].partition("?")[0]
+        target = os.path.relpath(docs / page.removesuffix(".html"), source.parent)
+        assert f":doc:`{target.replace(os.sep, '/')}`" in text, (source, target)
+
+
+def test_a_moved_address_may_pick_a_targets_tab():
+    sys.path.insert(0, str(_ROOT / "docs" / "_ext"))
+    try:
+        from redirects import moved_from
+    finally:
+        sys.path.remove(str(_ROOT / "docs" / "_ext"))
+    moved = {
+        "targets/cat_qubits/old.html": "tutorials/page.html?target=cat-qubits",
+        "targets/cat_qubits/old.html#a-step": "tutorials/page.html?target=cat-qubits#a-step",
+    }
+    assert moved_from("targets/cat_qubits/old.html", moved) == {
+        "": "../../tutorials/page.html?target=cat-qubits",
+        "a-step": "../../tutorials/page.html?target=cat-qubits#a-step",
+    }
+    site = _Site(Path("/nonexistent"))
+    site.anchors["tutorials/page.html"] = {"a-step"}
+    assert site.has("tutorials/page.html?target=cat-qubits#a-step")
+    assert not site.has("tutorials/page.html?target=cat-qubits#another-step")

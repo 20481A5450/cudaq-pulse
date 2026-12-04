@@ -5,24 +5,51 @@
 Your First Pulse Program
 ========================
 
-This tutorial goes from installing CUDA-Q Pulse to a simulated Rabi
-oscillation on one transmon qubit. A Rabi oscillation is the qubit's
-population swinging between its two states as the drive's amplitude or
-length grows; this page sweeps the amplitude. Everything runs on a laptop
-CPU, with no GPU or quantum hardware.
+This tutorial goes from installing CUDA-Q Pulse to a first simulated pulse
+program on one qudit: one pulse, the population of the qudit's levels after
+it, a sweep of the pulse's amplitude, shots, and the schedule the compiler
+made. Everything runs on a laptop CPU, with no GPU or quantum hardware.
 
-:doc:`../getting_started` installs CUDA-Q Pulse and compiles this page's
-kernel; this page explains it line by line and simulates it.
+:doc:`../getting_started` installs CUDA-Q Pulse and compiles the transmon
+kernel of this page; this page explains it line by line and simulates it.
+
+Each step is the same for every type of QPU; its code is that QPU's own.
+Pick the QPU here: every step of the page, and every tutorial with the same
+choice, then shows that QPU's code.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      A transmon is a qudit of a few levels, the lowest two used as a
+      qubit. The code drives it through a Rabi oscillation: the qubit's
+      population swings between its two states as the drive's amplitude
+      grows. It runs on the shipped quantum system ``transmon_surface17``;
+      :doc:`../targets/transmons/target` describes the target.
+
+      All the code of this tab is also one Python script,
+      :download:`first_pulse_program-transmons.py <scripts/first_pulse_program-transmons.py>`.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      A cat qubit lives in a storage mode, a resonator of many evenly
+      spaced levels. The code drives a storage mode into a coherent state
+      and counts its photons. It runs on a storage mode built in Python
+      with ``OscillatorModel``. The target is in development:
+      :doc:`../targets/cat_qubits/target` says what of it runs today.
+
+      All the code of this tab is also one Python script,
+      :download:`first_pulse_program-cat-qubits.py <scripts/first_pulse_program-cat-qubits.py>`.
 
 What you'll learn:
 
-- how to pick a quantum system and one of its qubits;
+- how to pick a quantum system and one of its qudits;
 - how to write a pulse kernel;
 - how to simulate it, sweep its amplitude and take shots;
 - how to see the schedule the compiler made.
-
-All the code on this page is also one Python script,
-:download:`first_pulse_program.py <scripts/first_pulse_program.py>`.
 
 Install
 -------
@@ -58,40 +85,70 @@ machine. It holds:
 - the couplings between qudits;
 - the clock that pulses are timed against.
 
-CUDA-Q Pulse ships a model of a 17-qubit superconducting processor built
-for a distance-3 surface code. Take its first qubit:
+.. tab-set::
+   :sync-group: target
 
-.. code-block:: python
+   .. tab-item:: Transmons
+      :sync: transmons
 
-   import cudaq_pulse as pulse
+      CUDA-Q Pulse ships a model of a 17-qubit superconducting processor
+      built for a distance-3 surface code. Take its first qubit:
 
-   system = pulse.quantum_system("transmon_surface17")
-   qubit = system.qudits[0]
+      .. code-block:: python
 
-   frequency_ghz = system.qudit_freq[0] / 1e9
-   print(qubit)
-   print(f"0-1 transition: {frequency_ghz} GHz")
-   print(f"clock:          {system.clock_ghz} GHz")
+         import cudaq_pulse as pulse
 
-.. code-block:: text
-   :class: output
+         system = pulse.quantum_system("transmon_surface17")
+         qubit = system.qudits[0]
 
-   <Qudit 0 -> qudit 0 of transmon_surface17>
-   0-1 transition: 3.885 GHz
-   clock:          2.0 GHz
+         frequency_ghz = system.qudit_freq[0] / 1e9
+         print(qubit)
+         print(f"0-1 transition: {frequency_ghz} GHz")
+         print(f"clock:          {system.clock_ghz} GHz")
 
-CUDA-Q Pulse calls it a qudit because a transmon has more than two levels.
-The simulator keeps the lowest three, so a pulse that drives too hard shows
-up as population in level 2.
+      .. code-block:: text
+         :class: output
 
-.. themed-figure:: figures/qudit_levels.svg
-   :alt: The three lowest levels of qudit 0, the levels the simulator keeps: the 0-1 transition at 3.885 GHz, the one the drive is tuned to, and the 1-2 transition at 3.701 GHz, 184 MHz lower.
-   :width: 60%
+         <Qudit 0 -> qudit 0 of transmon_surface17>
+         0-1 transition: 3.885 GHz
+         clock:          2.0 GHz
 
-   The three levels the simulator keeps for this qubit.
+      CUDA-Q Pulse calls it a qudit because a transmon has more than two
+      levels. The simulator keeps the lowest three, so a pulse that drives
+      too hard shows up as population in level 2.
 
-What to notice: the 1-2 transition sits a little below the 0-1 one. A drive
-tuned to 0-1 mostly leaves level 2 alone.
+      .. themed-figure:: figures/qudit_levels.svg
+         :alt: The three lowest levels of qudit 0, the levels the simulator keeps: the 0-1 transition at 3.885 GHz, the one the drive is tuned to, and the 1-2 transition at 3.701 GHz, 184 MHz lower.
+         :width: 60%
+
+         The three levels the simulator keeps for this qubit.
+
+      What to notice: the 1-2 transition sits a little below the 0-1 one.
+      A drive tuned to 0-1 mostly leaves level 2 alone.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      No cat-qubit system ships yet, so build one in Python: a storage
+      mode is a qudit that gives no ``anharmonicity_hz``, and
+      ``OscillatorModel`` simulates it with as many levels as it is
+      given, here 30. The numbers are illustrative, not those of a
+      device:
+
+      .. literalinclude:: ../../examples/cat/storage_mode_displacement.py
+         :language: python
+         :start-after: # [start storage mode]
+         :end-before: # [end storage mode]
+
+      .. code-block:: text
+         :class: output
+
+         OscillatorModel(levels={0: 30})
+         [0.0, 4000000000.0, 8000000000.0, 12000000000.0]
+
+      What to notice: the levels are evenly spaced, 4 GHz apart. A drive
+      tuned to the mode moves population up and down the whole ladder,
+      not between two levels.
 
 Write a pulse kernel
 --------------------
@@ -99,46 +156,84 @@ Write a pulse kernel
 A pulse program is a Python function with the ``@pulse.kernel`` decorator.
 Each qudit has two lines:
 
-- a drive line, which carries the microwave pulses that rotate it;
+- a drive line, which carries the microwave pulses that drive it;
 - a readout line, which measures it.
 
-This kernel plays one pulse on the drive line, then reads the qubit out:
+.. tab-set::
+   :sync-group: target
 
-.. code-block:: python
+   .. tab-item:: Transmons
+      :sync: transmons
 
-   @pulse.kernel
-   def rabi(qudit, amplitude: float):
-       drive_line = get_drive_line(qudit)
-       readout_line = get_readout_line(qudit)
-       flip = gaussian(
-           duration=32 * pulse.ns,
-           amplitude=amplitude,
-           sigma=8 * pulse.ns,
-       )
+      This kernel drives one pulse on the drive line, then reads the qubit
+      out:
 
-       drive(drive_line, flip)
-       # Start the readout after the drive pulse ends.
-       sync(drive_line, readout_line)
-       return readout(readout_line, square(300 * pulse.ns, 0.05))
+      .. code-block:: python
 
-What the kernel does:
+         @pulse.kernel
+         def rabi(qudit, amplitude: float):
+             drive_line = get_drive_line(qudit)
+             readout_line = get_readout_line(qudit)
+             flip = gaussian(
+                 duration=32 * pulse.ns,
+                 amplitude=amplitude,
+                 sigma=8 * pulse.ns,
+             )
 
-- the drive is a Gaussian pulse, 32 ns long and 8 ns wide, at an amplitude
-  you choose for each call;
-- ``sync`` lines the two lines up, so the 300 ns readout starts when the
-  drive pulse ends;
-- the kernel returns the readout's outcome.
+             drive(drive_line, flip)
+             # Start the readout after the drive pulse ends.
+             sync(drive_line, readout_line)
+             return readout(readout_line, square(300 * pulse.ns, 0.05))
 
-.. themed-figure:: figures/rabi_pulse.svg
-   :alt: The drive pulse of the rabi kernel at amplitude 0.16: a Gaussian 32 ns long, peaking in the middle and cut off at each end at about 14% of its peak.
-   :width: 100%
+      What the kernel does:
 
-   The drive pulse at amplitude 0.16, as the drive line plays it.
+      - the drive is a Gaussian pulse, 32 ns long and 8 ns wide, at an
+        amplitude you choose for each call;
+      - ``sync`` lines the two lines up, so the 300 ns readout starts when
+        the drive pulse ends;
+      - the kernel returns the readout's outcome.
 
-What to notice: the pulse does not start or end at zero. The Gaussian is
-cut off two ``sigma`` from its peak, at about 14% of its height; a longer
-duration for the same ``sigma`` brings the ends closer to zero. Its smooth
-rise and fall keep its spectrum narrow.
+      .. themed-figure:: figures/rabi_pulse.svg
+         :alt: The drive pulse of the rabi kernel at amplitude 0.16: a Gaussian 32 ns long, peaking in the middle and cut off at each end at about 14% of its peak.
+         :width: 100%
+
+         The drive pulse at amplitude 0.16, as the drive line plays it.
+
+      What to notice: the pulse does not start or end at zero. The
+      Gaussian is cut off two ``sigma`` from its peak, at about 14% of its
+      height; a longer duration for the same ``sigma`` brings the ends
+      closer to zero. Its smooth rise and fall keep its spectrum narrow.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      This kernel drives one pulse on the storage mode's drive line, then
+      reads the mode out:
+
+      .. code-block:: python
+
+         @pulse.kernel
+         def displace(mode, amplitude: float):
+             drive_line = get_drive_line(mode)
+             readout_line = get_readout_line(mode)
+             push = square(40 * pulse.ns, amplitude)
+
+             drive(drive_line, push)
+             # Start the readout after the drive pulse ends.
+             sync(drive_line, readout_line)
+             return readout(readout_line, square(200 * pulse.ns, 0.05))
+
+      What the kernel does:
+
+      - the drive is a square pulse, 40 ns long, at an amplitude you
+        choose for each call. On resonance it displaces the empty mode
+        into a coherent state of amplitude ``beta = -i A T / 2``: at
+        amplitude 0.1, ``beta = -2i``, four photons on average;
+      - ``sync`` lines the two lines up, so the 200 ns readout starts when
+        the drive pulse ends;
+      - the kernel returns the readout's outcome: a readout of the mode
+        itself counts its photons, every photon number an outcome of its
+        own.
 
 Inside a kernel, the operations are used by their bare names. Editors that
 use Pylance or pyright complete and check them with no setup (see
@@ -147,156 +242,311 @@ use Pylance or pyright complete and check them with no setup (see
 Durations carry units, so the same kernel runs unchanged on a quantum
 system with another clock. The amplitude has no unit: it is a
 dimensionless number that scales the samples the drive line plays, and the
-quantum system says how fast a given amplitude turns the qubit (see
+quantum system says how fast a given amplitude drives the qudit (see
 "Units" in :doc:`../user_guide/conventions`).
 
 Simulate it
 -----------
 
 ``pulse.simulate`` compiles the kernel for the qudit's quantum system and
-evolves it on the CPU, with the qubit's relaxation and dephasing included:
+evolves it on the CPU, with the qudit's relaxation and dephasing included.
 
-.. code-block:: python
+.. tab-set::
+   :sync-group: target
 
-   result = pulse.simulate(rabi, qubit, 0.16)
-   levels = result.level_populations(qubit)
+   .. tab-item:: Transmons
+      :sync: transmons
 
-   for level, population in enumerate(levels):
-       print(f"level {level}: {population:.3f}")
+      .. code-block:: python
 
-.. code-block:: text
-   :class: output
+         result = pulse.simulate(rabi, qubit, 0.16)
+         levels = result.level_populations(qubit)
 
-   level 0: 0.036
-   level 1: 0.963
-   level 2: 0.001
+         for level, population in enumerate(levels):
+             print(f"level {level}: {population:.3f}")
 
-.. themed-figure:: figures/rabi_levels.svg
-   :alt: The population of each level of qudit 0 after the 0.16 pulse: level 0, 0.036; level 1, 0.963; level 2, 0.001.
-   :width: 100%
+      .. code-block:: text
+         :class: output
 
-   The population of each level after the pulse, on a log scale.
+         level 0: 0.036
+         level 1: 0.963
+         level 2: 0.001
 
-What to notice: level 2 holds a thousandth of the population, so this
-pulse barely leaks out of the qubit.
+      .. themed-figure:: figures/rabi_levels.svg
+         :alt: The population of each level of qudit 0 after the 0.16 pulse: level 0, 0.036; level 1, 0.963; level 2, 0.001.
+         :width: 100%
 
-At amplitude 0.16 the pulse is close to a π pulse (the sweep below puts it
-at 0.165), and 96% of the population ends up excited. A π pulse is the
-pulse that takes the qubit from one state to the other, the X gate.
+         The population of each level after the pulse, on a log scale.
 
-Where the rest goes:
+      What to notice: level 2 holds a thousandth of the population, so
+      this pulse barely leaks out of the qubit.
 
-- the qubit starts in a thermal mixture with about 2% already excited,
-  which the pulse flips the other way;
-- it relaxes a little during the 300 ns readout.
+      At amplitude 0.16 the pulse is close to a π pulse (the sweep below
+      puts it at 0.165), and 96% of the population ends up excited. A π
+      pulse is the pulse that takes the qubit from one state to the other,
+      the X gate.
 
-To start from a known state instead of the thermal mixture, pass
-``initial_state`` to ``pulse.simulate``:
-``pulse.simulate(rabi, qubit, 0.16, initial_state=[1, 0, 0])`` starts the
-qubit in level 0. The list holds one amplitude per level, so ``[1, 0, 0]``
-puts all of the population in level 0 and none in levels 1 and 2.
+      Where the rest goes:
+
+      - the qubit starts in a thermal mixture with about 2% already
+        excited, which the pulse flips the other way;
+      - it relaxes a little during the 300 ns readout.
+
+      To start from a known state instead of the thermal mixture, pass
+      ``initial_state`` to ``pulse.simulate``:
+      ``pulse.simulate(rabi, qubit, 0.16, initial_state=[1, 0, 0])`` starts
+      the qubit in level 0. The list holds one amplitude per level, so
+      ``[1, 0, 0]`` puts all of the population in level 0 and none in
+      levels 1 and 2.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      This storage mode is given no loss, so the readout leaves the
+      photon numbers as the pulse made them:
+
+      .. code-block:: python
+
+         result = pulse.simulate(displace, storage, 0.1)
+         levels = result.level_populations(storage)
+
+         for photons, population in enumerate(levels[:8]):
+             print(f"{photons} photons: {population:.3f}")
+         mean = sum(n * population for n, population in enumerate(levels))
+         print(f"mean photon number: {mean:.3f}")
+
+      .. code-block:: text
+         :class: output
+
+         0 photons: 0.018
+         1 photons: 0.073
+         2 photons: 0.147
+         3 photons: 0.195
+         4 photons: 0.195
+         5 photons: 0.156
+         6 photons: 0.104
+         7 photons: 0.060
+         mean photon number: 4.000
+
+      What to notice: the photon numbers follow a Poisson distribution of
+      mean ``|beta|^2 = 4``, the mark of a coherent state, and the levels
+      above 7 hold the rest. A cat qubit's two states are two such
+      coherent states, of amplitudes ``beta`` and ``-beta``.
 
 Sweep the amplitude
 -------------------
 
-A Rabi experiment repeats the program over a range of amplitudes:
+An experiment repeats the program over a range of amplitudes:
 
-.. code-block:: python
+.. tab-set::
+   :sync-group: target
 
-   import numpy as np
+   .. tab-item:: Transmons
+      :sync: transmons
 
-   amplitudes = np.linspace(0, 0.4, 41)
-   populations = []
-   for amplitude in amplitudes:
-       result = pulse.simulate(rabi, qubit, amplitude)
-       populations.append(result.level_population(1))
+      A Rabi experiment reads the excited-state population after each
+      pulse:
 
-   print("compilations:", rabi.cache_info().compiled)
+      .. code-block:: python
 
-.. code-block:: text
-   :class: output
+         import numpy as np
 
-   compilations: 1
+         amplitudes = np.linspace(0, 0.4, 41)
+         populations = []
+         for amplitude in amplitudes:
+             result = pulse.simulate(rabi, qubit, amplitude)
+             populations.append(result.level_population(1))
+
+         print("compilations:", rabi.cache_info().compiled)
+
+      .. code-block:: text
+         :class: output
+
+         compilations: 1
+
+      .. themed-figure:: figures/rabi_sweep.svg
+         :alt: Simulated excited-state population after the 32 ns Gaussian pulse, for drive amplitudes from 0 to 0.4, with a cosine fit. The population rises from 0.02 to 0.96; the fit puts the pi pulse at amplitude 0.165, and the population falls back near 0.33, a full turn.
+         :width: 100%
+
+         The excited-state population after the pulse, for each amplitude,
+         with a cosine fit.
+
+      What to notice: the fit puts the π pulse at 0.165, and the
+      population returns close to zero near 0.33, a full rotation.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      Read the mean photon number after each pulse:
+
+      .. code-block:: python
+
+         import numpy as np
+
+         amplitudes = np.linspace(0, 0.15, 16)
+         photons = []
+         for amplitude in amplitudes:
+             levels = pulse.simulate(displace, storage, amplitude).level_populations(storage)
+             photons.append(np.dot(np.arange(len(levels)), levels))
+
+         print("compilations:", displace.cache_info().compiled)
+         for amplitude, mean in zip(amplitudes[::5], photons[::5]):
+             print(f"amplitude {amplitude:.2f}: mean photon number {mean:.3f}")
+
+      .. code-block:: text
+         :class: output
+
+         compilations: 1
+         amplitude 0.00: mean photon number 0.000
+         amplitude 0.05: mean photon number 1.000
+         amplitude 0.10: mean photon number 4.000
+         amplitude 0.15: mean photon number 9.000
+
+      What to notice: the photon number grows as the square of the
+      amplitude, ``|beta|^2 = (A T / 2)^2``. A linear mode has no π pulse:
+      a stronger pulse only pushes the state further from the vacuum.
 
 Because ``amplitude`` is annotated ``float``, it stays a parameter of the
-compiled program instead of being fixed into it. So the 41 simulations
-share one compilation.
-
-.. themed-figure:: figures/rabi_sweep.svg
-   :alt: Simulated excited-state population after the 32 ns Gaussian pulse, for drive amplitudes from 0 to 0.4, with a cosine fit. The population rises from 0.02 to 0.96; the fit puts the pi pulse at amplitude 0.165, and the population falls back near 0.33, a full turn.
-   :width: 100%
-
-   The excited-state population after the pulse, for each amplitude, with a
-   cosine fit.
-
-What to notice: the fit puts the π pulse at 0.165, and the population
-returns close to zero near 0.33, a full rotation.
+compiled program instead of being fixed into it. So all the simulations of
+a sweep share one compilation.
 
 Take shots
 ----------
 
 A simulation gives probabilities, while an experiment gives one outcome per
 shot. Ask for shots, and the simulator samples them from the same
-evolution:
+evolution.
 
-.. code-block:: python
+.. tab-set::
+   :sync-group: target
 
-   result = pulse.simulate(
-       rabi,
-       qubit,
-       0.16,
-       shots_count=1000,
-       seed=7,
-   )
-   outcomes = np.asarray(result.records)
+   .. tab-item:: Transmons
+      :sync: transmons
 
-   print("shape:", outcomes.shape)
-   print("fraction that read 1:", outcomes.mean())
+      .. code-block:: python
 
-.. code-block:: text
-   :class: output
+         result = pulse.simulate(
+             rabi,
+             qubit,
+             0.16,
+             shots_count=1000,
+             seed=7,
+         )
+         outcomes = np.asarray(result.records)
 
-   shape: (1000, 1)
-   fraction that read 1: 0.956
+         print("shape:", outcomes.shape)
+         print("fraction that read 1:", outcomes.mean())
 
-``records`` holds one row per shot and one column per readout, here the
-kernel's single readout.
+      .. code-block:: text
+         :class: output
 
-.. themed-figure:: figures/rabi_shots.svg
-   :alt: The fraction of the first n of 1000 sampled shots that read 1, against n on a log scale. It wanders at first and settles at 0.956, inside a band of two standard errors around the excited-state population of 0.963, which narrows as the shots add up.
-   :width: 100%
+         shape: (1000, 1)
+         fraction that read 1: 0.956
 
-   The mean of the first *n* shots against *n*, with a band of two standard
-   errors around the population.
+      ``records`` holds one row per shot and one column per readout, here
+      the kernel's single readout.
 
-What to notice: the mean wanders while there are few shots, and settles
-near the population as the band narrows as 1/√n.
+      .. themed-figure:: figures/rabi_shots.svg
+         :alt: The fraction of the first n of 1000 sampled shots that read 1, against n on a log scale. It wanders at first and settles at 0.956, inside a band of two standard errors around the excited-state population of 0.963, which narrows as the shots add up.
+         :width: 100%
+
+         The mean of the first *n* shots against *n*, with a band of two
+         standard errors around the population.
+
+      What to notice: the mean wanders while there are few shots, and
+      settles near the population as the band narrows as 1/√n.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         result = pulse.simulate(
+             displace,
+             storage,
+             0.1,
+             shots_count=1000,
+             seed=7,
+         )
+         outcomes = np.asarray(result.records)
+
+         print("shape:", outcomes.shape)
+         print("first ten shots:", outcomes[:10, 0].tolist())
+         print("mean photon number of the shots:", outcomes.mean())
+
+      .. code-block:: text
+         :class: output
+
+         shape: (1000, 1)
+         first ten shots: [4, 5, 2, 3, 3, 2, 3, 8, 8, 5]
+         mean photon number of the shots: 3.95
+
+      ``records`` holds one row per shot and one column per readout, here
+      the kernel's single readout. Each outcome is the number of photons
+      that shot found.
+
+      What to notice: the shots scatter over the photon numbers, and their
+      mean comes close to the mean photon number of 4 that the simulation
+      gives exactly.
 
 See what was compiled
 ---------------------
 
 ``lower`` compiles and schedules a call without running it, so you can see
-when each pulse plays:
+when each pulse is driven:
 
-.. code-block:: python
+.. tab-set::
+   :sync-group: target
 
-   scheduled = rabi.lower(qubit, 0.16)
+   .. tab-item:: Transmons
+      :sync: transmons
 
-   print(f"{'kind':8} {'start':>6} {'length':>6}")
-   for event in scheduled.schedule:
-       start = event.start_cycles
-       length = event.duration_cycles
-       print(f"{event.kind:8} {start:>6} {length:>6}")
+      .. code-block:: python
 
-.. code-block:: text
-   :class: output
+         scheduled = rabi.lower(qubit, 0.16)
 
-   kind      start length
-   drive         0     64
-   readout      64    600
+         print(f"{'kind':8} {'start':>6} {'length':>6}")
+         for event in scheduled.schedule:
+             start = event.start_cycles
+             length = event.duration_cycles
+             print(f"{event.kind:8} {start:>6} {length:>6}")
 
-Times count cycles of the 2 GHz clock. The 32 ns drive pulse is 64
-cycles, and the readout starts at cycle 64, where ``sync`` put it.
+      .. code-block:: text
+         :class: output
+
+         kind      start length
+         drive         0     64
+         readout      64    600
+
+      Times count cycles of the 2 GHz clock. The 32 ns drive pulse is 64
+      cycles, and the readout starts at cycle 64, where ``sync`` put it.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         scheduled = displace.lower(storage, 0.1)
+
+         print(f"clock: {system.clock_ghz} GHz")
+         print(f"{'kind':8} {'start':>6} {'length':>6}")
+         for event in scheduled.schedule:
+             start = event.start_cycles
+             length = event.duration_cycles
+             print(f"{event.kind:8} {start:>6} {length:>6}")
+
+      .. code-block:: text
+         :class: output
+
+         clock: 2.0 GHz
+         kind      start length
+         drive         0     80
+         readout      80    400
+
+      Times count cycles of the 2 GHz clock, which a quantum system built
+      in Python has unless it is given another. The 40 ns drive pulse is
+      80 cycles, and the readout starts at cycle 80, where ``sync`` put
+      it.
 
 Draw it
 -------
@@ -310,19 +560,34 @@ Draw it
 
 Then draw and save the schedule:
 
-.. code-block:: python
-   :class: viz
+.. tab-set::
+   :sync-group: target
 
-   figure = scheduled.timeline()
-   figure.savefig("rabi_schedule.svg")
+   .. tab-item:: Transmons
+      :sync: transmons
 
-.. themed-figure:: figures/rabi_schedule.svg
-   :alt: Timeline of one call of the Rabi kernel on D1: a 32 ns Gaussian drive pulse, then, where sync puts it, a 300 ns square readout pulse on the readout line.
-   :width: 100%
+      .. code-block:: python
+         :class: viz
 
-   The schedule of one call, in nanoseconds: each pulse is its envelope as
-   the controller plays it. ``timeline()`` draws the same schedule as bars,
-   in clock cycles.
+         figure = scheduled.timeline()
+         figure.savefig("rabi_schedule.svg")
+
+      .. themed-figure:: figures/rabi_schedule.svg
+         :alt: Timeline of one call of the Rabi kernel on D1: a 32 ns Gaussian drive pulse, then, where sync puts it, a 300 ns square readout pulse on the readout line.
+         :width: 100%
+
+         The schedule of one call, in nanoseconds: each pulse is its
+         envelope as the controller plays it. ``timeline()`` draws the
+         same schedule as bars, in clock cycles.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+         :class: viz
+
+         figure = scheduled.timeline()
+         figure.savefig("displace_schedule.svg")
 
 The same program as MLIR
 ------------------------
@@ -330,60 +595,121 @@ The same program as MLIR
 ``mlir()`` returns the program in the Pulse dialect, the form that compiler
 passes, simulators and controller backends read. The text has one operation
 per line. This page wraps the long lines to fit, and writes ``{...}`` for
-the module's attributes, one long line of settings, the clock and the qubit
+the module's attributes, one long line of settings, the clock and the qudit
 among them:
 
-.. code-block:: python
+.. tab-set::
+   :sync-group: target
 
-   print(scheduled.mlir())
+   .. tab-item:: Transmons
+      :sync: transmons
 
-.. code-block:: text
-   :class: output abridged
+      .. code-block:: python
 
-   module @rabi attributes {...} {
-     func.func @main()
-         attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
-       %cst = arith.constant 1.600000e-01 : f64
-       %cst_0 = arith.constant 0.000000e+00 : f64
-       %cst_1 = arith.constant 5.000000e-02 : f64
-       %c600_i64 = arith.constant 600 : i64
-       %cst_2 = arith.constant 1.600000e+01 : f64
-       %c64_i64 = arith.constant 64 : i64
-       %0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
-       %line, %tone = pulse.get_drive_line %0
-           {frequency_hz = 3884968867.2938495 : f64}
-           : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
-       %line_3, %tone_4 = pulse.get_readout_line %0
-           {frequency_hz = 6.769000e+09 : f64}
-           : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
-       %1 = pulse.gaussian %c64_i64, %cst, %cst_2
-           : i64, f64, f64 -> !pulse.waveform
-       %updated_line, %updated_tone = pulse.drive %line, %1, %tone
-           <{duration_cycles = 64 : i64, start_cycles = 0 : i64}>
-           : !pulse.drive_line, !pulse.waveform, !pulse.tone
-           -> !pulse.drive_line, !pulse.tone
-       %2:2 = pulse.sync %updated_line, %line_3
-           : !pulse.drive_line, !pulse.readout_line
-           -> !pulse.drive_line, !pulse.readout_line
-       %3 = pulse.square %c600_i64, %cst_1, %cst_0
-           : i64, f64, f64 -> !pulse.waveform
-       %updated_line_5, %updated_tone_6, %result =
-           pulse.readout %2#1, %3, %tone_4, iq
-           <{duration_cycles = 600 : i64, start_cycles = 64 : i64}>
-           : !pulse.readout_line, !pulse.waveform, !pulse.tone
-           -> !pulse.readout_line, !pulse.tone, !pulse.measurement
-       return
-     }
-   }
+         print(scheduled.mlir())
 
-What to notice: the kernel's ``drive``, ``sync`` and ``readout`` are
-``pulse.drive``, ``pulse.sync`` and ``pulse.readout``, in that order. The
-drive and the readout carry the start and duration in cycles listed above,
-between ``<{`` and ``}>``. The constants at the top are the program's
-numbers, such as the pulse lengths of 64 and 600 cycles and this call's
-amplitude, 0.16, which ``lower`` fills in. The drive line's frequency is
-qudit 0's 0-1 transition with its couplings to its neighbours included,
-31 kHz below the 3.885 GHz printed above: its ``dressed_frequency_hz``.
+      .. code-block:: text
+         :class: output abridged
+
+         module @rabi attributes {...} {
+           func.func @main()
+               attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
+             %cst = arith.constant 1.600000e-01 : f64
+             %cst_0 = arith.constant 0.000000e+00 : f64
+             %cst_1 = arith.constant 5.000000e-02 : f64
+             %c600_i64 = arith.constant 600 : i64
+             %cst_2 = arith.constant 1.600000e+01 : f64
+             %c64_i64 = arith.constant 64 : i64
+             %0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+             %line, %tone = pulse.get_drive_line %0
+                 {frequency_hz = 3884968867.2938495 : f64}
+                 : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+             %line_3, %tone_4 = pulse.get_readout_line %0
+                 {frequency_hz = 6.769000e+09 : f64}
+                 : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
+             %1 = pulse.gaussian %c64_i64, %cst, %cst_2
+                 : i64, f64, f64 -> !pulse.waveform
+             %updated_line, %updated_tone = pulse.drive %line, %1, %tone
+                 <{duration_cycles = 64 : i64, start_cycles = 0 : i64}>
+                 : !pulse.drive_line, !pulse.waveform, !pulse.tone
+                 -> !pulse.drive_line, !pulse.tone
+             %2:2 = pulse.sync %updated_line, %line_3
+                 : !pulse.drive_line, !pulse.readout_line
+                 -> !pulse.drive_line, !pulse.readout_line
+             %3 = pulse.square %c600_i64, %cst_1, %cst_0
+                 : i64, f64, f64 -> !pulse.waveform
+             %updated_line_5, %updated_tone_6, %result =
+                 pulse.readout %2#1, %3, %tone_4, iq
+                 <{duration_cycles = 600 : i64, start_cycles = 64 : i64}>
+                 : !pulse.readout_line, !pulse.waveform, !pulse.tone
+                 -> !pulse.readout_line, !pulse.tone, !pulse.measurement
+             return
+           }
+         }
+
+      What to notice: the kernel's ``drive``, ``sync`` and ``readout`` are
+      ``pulse.drive``, ``pulse.sync`` and ``pulse.readout``, in that
+      order. The drive and the readout carry the start and duration in
+      cycles listed above, between ``<{`` and ``}>``. The constants at the
+      top are the program's numbers, such as the pulse lengths of 64 and
+      600 cycles and this call's amplitude, 0.16, which ``lower`` fills
+      in. The drive line's frequency is qudit 0's 0-1 transition with its
+      couplings to its neighbours included, 31 kHz below the 3.885 GHz
+      printed above: its ``dressed_frequency_hz``.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         print(scheduled.mlir())
+
+      .. code-block:: text
+         :class: output abridged
+
+         module @displace attributes {...} {
+           func.func @main()
+               attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
+             %cst = arith.constant 1.000000e-01 : f64
+             %cst_0 = arith.constant 5.000000e-02 : f64
+             %c400_i64 = arith.constant 400 : i64
+             %cst_1 = arith.constant 0.000000e+00 : f64
+             %c80_i64 = arith.constant 80 : i64
+             %0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+             %line, %tone = pulse.get_drive_line %0
+                 {frequency_hz = 4.000000e+09 : f64}
+                 : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+             %line_2, %tone_3 = pulse.get_readout_line %0
+                 {frequency_hz = 4.000000e+09 : f64}
+                 : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
+             %1 = pulse.square %c80_i64, %cst, %cst_1
+                 : i64, f64, f64 -> !pulse.waveform
+             %updated_line, %updated_tone = pulse.drive %line, %1, %tone
+                 <{duration_cycles = 80 : i64, start_cycles = 0 : i64}>
+                 : !pulse.drive_line, !pulse.waveform, !pulse.tone
+                 -> !pulse.drive_line, !pulse.tone
+             %2:2 = pulse.sync %updated_line, %line_2
+                 : !pulse.drive_line, !pulse.readout_line
+                 -> !pulse.drive_line, !pulse.readout_line
+             %3 = pulse.square %c400_i64, %cst_0, %cst_1
+                 : i64, f64, f64 -> !pulse.waveform
+             %updated_line_4, %updated_tone_5, %result =
+                 pulse.readout %2#1, %3, %tone_3, iq
+                 <{duration_cycles = 400 : i64, start_cycles = 80 : i64}>
+                 : !pulse.readout_line, !pulse.waveform, !pulse.tone
+                 -> !pulse.readout_line, !pulse.tone, !pulse.measurement
+             return
+           }
+         }
+
+      What to notice: the kernel's ``drive``, ``sync`` and ``readout`` are
+      ``pulse.drive``, ``pulse.sync`` and ``pulse.readout``, in that
+      order, as on any target. The drive and the readout carry the start
+      and duration in cycles listed above, between ``<{`` and ``}>``. The
+      constants at the top are the program's numbers, such as the pulse
+      lengths of 80 and 400 cycles and this call's amplitude, 0.1, which
+      ``lower`` fills in. The drive line's frequency is the storage mode's
+      4 GHz: no coupling moves it here.
 
 You don't need to read MLIR to use CUDA-Q Pulse, but it's there when you
 want to check what the compiler did. :doc:`../architecture/dialects`
@@ -393,7 +719,9 @@ Where to go next
 ----------------
 
 Each of these examples takes one idea from this page further. Run them from
-a clone of the repository with ``python examples/<file>``:
+a clone of the repository with ``python examples/<file>``.
+
+On transmons:
 
 - :example:`01_single_qubit_rabi.py` sweeps a square pulse instead, and
   compiles the kernel for a quantum system with a 1 GHz clock.
@@ -406,9 +734,21 @@ a clone of the repository with ``python examples/<file>``:
 - :example:`transmon/transmon_surface17_rabi.py` drives qubit D5 with its
   calibrated π pulse and follows the program down to the operator form the
   simulator evolves.
+- :doc:`../targets/transmons/tutorials/coherence` measures T1 and dephasing
+  with the quantum system's calibrated pulses.
 
-The next tutorial, :doc:`coherence`, measures T1 and dephasing with the
-quantum system's calibrated pulses.
+On cat qubits:
+
+- :example:`cat/storage_mode_displacement.py` checks the displacement
+  against the Poisson distribution, the amplitude and the purity.
+- :example:`cat/storage_mode_loss.py` lets a coherent state lose photons
+  and compares it with the closed forms.
+- :doc:`../targets/cat_qubits/tutorials/storage_mode` goes on from here: a
+  storage mode's loss, the dispersive shift of its ancilla and the parity
+  of a cat, read through the ancilla.
+
+The next tutorial, :doc:`several_qubits`, drives several qudits at once and
+lines their pulses up.
 
 For the details behind this page:
 

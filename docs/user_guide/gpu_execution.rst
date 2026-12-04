@@ -10,7 +10,7 @@ GPU Simulation Reference
 ========================
 
 This is the reference page for GPU simulation: installation, errors, the
-lowering and what is unsupported. :doc:`../tutorials/gpu_simulation` is the
+lowering and what is unsupported. :doc:`../targets/transmons/tutorials/gpu_simulation` is the
 tutorial, which runs one program on the CPU and then on a GPU.
 
 .. warning::

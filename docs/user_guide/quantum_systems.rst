@@ -7,12 +7,6 @@
 Describe a Quantum System
 =========================
 
-.. toctree::
-   :hidden:
-   :maxdepth: 1
-
-   transmon_surface17
-
 A *quantum system* is the calibrated physics of a machine (qudit
 frequencies and anharmonicities, couplings, residual ZZ, T1/T2, the pulses
 its gates are calibrated for, and the pulse clock) together with a
@@ -402,8 +396,13 @@ calibration, below).
 ``cudaq_pulse.quantum_systems.transmon.CZ_LAYERS`` gives the CZ time steps of a
 cycle, each a tuple of (auxiliary, data) qudit pairs.
 ``python -m cudaq_pulse.doctor`` lists them and reports the process quantum system.
-:doc:`transmon_surface17` shows the chip's layout, frequencies, coherence
-and calibrated gates in tables and figures.
+:doc:`../targets/transmons/transmon_surface17` shows the chip's layout,
+frequencies, coherence and calibrated gates in tables and figures, and
+:doc:`../targets/transmons/target` describes the transmon target it belongs
+to. :doc:`../targets/cat_qubits/target` describes the second physics
+target, cat qubits in storage modes with their buffers and ancillas, which
+is in development and has no registered name yet. :doc:`../targets/index`
+lists every target with its pages, tutorials and examples.
 
 The paper's J / 2 pi ~ 7 MHz is the ``|11> <-> |20>`` coupling of the CZ at
 each pair's interaction point (N. Lacroix, PhD thesis, ETH Zurich (2025),

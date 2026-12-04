@@ -1131,7 +1131,7 @@ Where to go next
 
 - :doc:`../tutorials/control_electronics` goes from a kernel to a program
   for one controller, step by step.
-- :doc:`../tutorials/control_systems` compiles one kernel for several
+- :doc:`../targets/transmons/tutorials/control_systems` compiles one kernel for several
   control systems.
 - :doc:`backend_program` describes the program a backend reads.
 - :doc:`writing_backends` shows a backend and how to validate it.

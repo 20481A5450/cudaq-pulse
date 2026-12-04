@@ -117,7 +117,7 @@ With a 1 GHz clock, one cycle is one nanosecond. The other fields of a
 controller (lines with their delays, shared lines, detectors, processors,
 several controllers and their clocks) are in
 :doc:`../user_guide/control_systems`, and
-:doc:`control_systems` compares five control systems under one chip.
+:doc:`../targets/transmons/tutorials/control_systems` compares five control systems under one chip.
 
 Compile a kernel for it
 -----------------------
@@ -381,7 +381,7 @@ has done the rest:
   idles first), and refuses any other two steps at once on a channel,
   since a channel runs one instruction at a time;
 - on several controllers, an outcome read by one and used by another also
-  waits the reader's ``peer_latency_cycles``; :doc:`control_systems` and
+  waits the reader's ``peer_latency_cycles``; :doc:`../targets/transmons/tutorials/control_systems` and
   :doc:`isa_limits` show it.
 
 A wait of run-time length
@@ -699,10 +699,10 @@ What is not on this page
 Where to go next
 ----------------
 
-- :doc:`control_systems` puts five control systems under one chip and
+- :doc:`../targets/transmons/tutorials/control_systems` puts five control systems under one chip and
   shows what feedback latency, a hop between boxes and a limit on drives
   at once cost.
-- :doc:`kernel_to_controller` covers the backend interface: registering
+- :doc:`../targets/transmons/tutorials/kernel_to_controller` covers the backend interface: registering
   by entry point, validation, and one program on two controllers.
 - :doc:`isa_lowering` and :doc:`isa_limits` lower to a fuller instruction
   set: loops kept rolled, oscillators, a decoder call with a deadline,

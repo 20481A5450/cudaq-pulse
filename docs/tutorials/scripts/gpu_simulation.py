@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Simulating on a GPU: the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/gpu_simulation.html
+https://nvidia.github.io/cudaq-pulse/targets/transmons/tutorials/gpu_simulation.html
 
-Generated from docs/tutorials/gpu_simulation.rst by tools/tutorial-scripts.py: edit
+Generated from docs/targets/transmons/tutorials/gpu_simulation.rst by tools/tutorial-scripts.py: edit
 the page, not this file.
 """
 

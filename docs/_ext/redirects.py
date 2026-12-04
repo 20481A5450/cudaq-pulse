@@ -10,6 +10,14 @@ lines of script in its head that send a reader who arrives with an old
 anchor to its new place; a reader without scripts stays on the page, which
 keeps a visible link to where its sections went.
 
+A whole page that moved keeps a short page at its old address, with
+``:orphan:`` and ``:nosearch:``, that links its new place, and an entry
+from the old page's address without an anchor: the script sends a reader
+who arrives with no anchor there too.
+
+A new address may pick a target's tab of a use-case tutorial,
+``page.html?target=<id>#anchor``: the page then opens on that target's code.
+
 ``docs/_redirects/published.txt`` lists every page and anchor the published
 site has had. ``tests/test_docs_published_links.py`` requires each of them
 to be in the built site or to have an entry here whose target is.
@@ -37,12 +45,14 @@ _SCRIPT = (
 
 def moved_from(page: str, moved: dict[str, str]) -> dict[str, str]:
     """The anchors of *page* (``folder/name.html``) that moved, each with its
-    new address relative to the page."""
+    new address relative to the page; the key ``""`` is the page's own, when
+    the whole page moved."""
     here = posixpath.dirname(page)
     found = {}
     for old, new in moved.items():
         old_page, _, anchor = old.partition("#")
-        if old_page == page and anchor:
+        # An entry without an anchor is the whole page's: its key is "".
+        if old_page == page:
             target, _, fragment = new.partition("#")
             relative = posixpath.relpath(target, here or ".")
             found[anchor] = f"{relative}#{fragment}" if fragment else relative

@@ -719,7 +719,7 @@ Where to go next
 
 - :doc:`isa_lowering` builds the toy controllers and the pass this page
   uses.
-- :doc:`realtime_decoding` runs a QEC round with a decoder deadline and a
+- :doc:`../targets/transmons/tutorials/realtime_decoding` runs a QEC round with a decoder deadline and a
   fallback table.
 - :example:`23_define_a_qpu.py` loads controllers from an installed
   description and saves a QPU as one file.

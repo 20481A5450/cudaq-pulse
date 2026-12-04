@@ -1,0 +1,197 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="524.16pt" height="236.16pt" viewBox="0 0 524.16 236.16" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">One cat qubit and its lines</title>
+ <desc id="desc">The device as four boxes and the lines into them. The storage, a linear mode of many levels, holds the cat. It is joined to the buffer, a lossy linear mode, through the nonlinear element, drawn as a coupling between them that converts two storage photons into one buffer photon. A transmon ancilla is joined to the storage by a dispersive shift, a residual ZZ. Lines into the device: the storage's drive line, the buffer's drive line, the ancilla's drive and readout lines, all solid, built today; and the pump, a coupling line into the nonlinear element, dashed, planned.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 236.16
+L 524.16 236.16
+L 524.16 0
+L 0 0
+L 0 236.16
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 104.4 114.48
+L 232.56 114.48
+Q 236.88 114.48 236.88 110.16
+L 236.88 74.16
+Q 236.88 69.84 232.56 69.84
+L 104.4 69.84
+Q 100.08 69.84 100.08 74.16
+L 100.08 110.16
+Q 100.08 114.48 104.4 114.48
+z
+" clip-path="url(#p4fc3be7fa4)" style="fill: #5b8c00; fill-opacity: 0.10; stroke: #5b8c00; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 360 114.48
+L 480.96 114.48
+Q 485.28 114.48 485.28 110.16
+L 485.28 74.16
+Q 485.28 69.84 480.96 69.84
+L 360 69.84
+Q 355.68 69.84 355.68 74.16
+L 355.68 110.16
+Q 355.68 114.48 360 114.48
+z
+" clip-path="url(#p4fc3be7fa4)" style="fill: #3d6fa3; fill-opacity: 0.10; stroke: #3d6fa3; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 266.4 108.72
+L 326.16 108.72
+Q 330.48 108.72 330.48 104.4
+L 330.48 79.92
+Q 330.48 75.6 326.16 75.6
+L 266.4 75.6
+Q 262.08 75.6 262.08 79.92
+L 262.08 104.4
+Q 262.08 108.72 266.4 108.72
+z
+" clip-path="url(#p4fc3be7fa4)" style="fill: #5c636a; fill-opacity: 0.10; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #5c636a; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 104.4 211.68
+L 232.56 211.68
+Q 236.88 211.68 236.88 207.36
+L 236.88 171.36
+Q 236.88 167.04 232.56 167.04
+L 104.4 167.04
+Q 100.08 167.04 100.08 171.36
+L 100.08 207.36
+Q 100.08 211.68 104.4 211.68
+z
+" clip-path="url(#p4fc3be7fa4)" style="fill: #c2185b; fill-opacity: 0.10; stroke: #c2185b; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="line2d_1">
+    <path d="M 236.88 92.16
+L 262.08 92.16
+" clip-path="url(#p4fc3be7fa4)" style="fill: none; stroke: #b8bdc2; stroke-width: 1.2; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 330.48 92.16
+L 355.68 92.16
+" clip-path="url(#p4fc3be7fa4)" style="fill: none; stroke: #b8bdc2; stroke-width: 1.2; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_3">
+    <path d="M 168.48 167.04
+L 168.48 114.48
+" clip-path="url(#p4fc3be7fa4)" style="fill: none; stroke: #b8bdc2; stroke-width: 1.2; stroke-linecap: round"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #1a1a1a" transform="translate(150.11 88.70)">storage</text>
+    <text style="font-weight: 700; font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #1a1a1a" transform="translate(108.29 99.99)">linear mode, many levels</text>
+   </g>
+   <g id="text_2">
+    <text style="font-weight: 700; font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #1a1a1a" transform="translate(405.99 89.80)">buffer</text>
+    <text style="font-weight: 700; font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #1a1a1a" transform="translate(378.25 99.99)">lossy linear mode</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #1a1a1a" transform="translate(277.44 89.94)">nonlinear</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #1a1a1a" transform="translate(279.78 100.34)">element</text>
+   </g>
+   <g id="text_4">
+    <text style="font-weight: 700; font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #1a1a1a" transform="translate(152.82 187.00)">ancilla</text>
+    <text style="font-weight: 700; font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #1a1a1a" transform="translate(145.55 197.80)">transmon</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #5c636a" transform="translate(247.05 124.30)">Coupling(operator=a² b†):</text>
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #5c636a" transform="translate(227.43 134.05)">2 storage photons ⇄ 1 buffer photon</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="161.28" y="142.70" transform="rotate(-0 161.28 142.70)">dispersive shift χ (ResidualZZ)</text>
+   </g>
+   <g id="patch_6">
+    <path d="M 420.48 114.48
+Q 420.48 132.48 420.48 149.25
+" style="fill: none; stroke: #3d6fa3; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 422.28 145.65
+L 420.48 149.25
+L 418.68 145.65
+z
+" style="fill: #3d6fa3; stroke: #3d6fa3; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="426.24" y="138.02" transform="rotate(-0 426.24 138.02)">loses photons, κ_b</text>
+   </g>
+   <g id="patch_7">
+    <path d="M 6.48 92.16
+Q 53.28 92.16 98.85 92.16
+" style="fill: none; stroke: #1a1a1a; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 95.25 90.36
+L 98.85 92.16
+L 95.25 93.96
+z
+" style="fill: #1a1a1a; stroke: #1a1a1a; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="6.48" y="86.03" transform="rotate(-0 6.48 86.03)">storage drive line</text>
+   </g>
+   <g id="patch_8">
+    <path d="M 6.48 180
+Q 53.28 180 98.85 180
+" style="fill: none; stroke: #1a1a1a; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 95.25 178.2
+L 98.85 180
+L 95.25 181.8
+z
+" style="fill: #1a1a1a; stroke: #1a1a1a; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="6.48" y="173.87" transform="rotate(-0 6.48 173.87)">ancilla drive line</text>
+   </g>
+   <g id="patch_9">
+    <path d="M 6.48 200.16
+Q 53.28 200.16 98.85 200.16
+" style="fill: none; stroke: #1a1a1a; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 95.25 198.36
+L 98.85 200.16
+L 95.25 201.96
+z
+" style="fill: #1a1a1a; stroke: #1a1a1a; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="6.48" y="194.03" transform="rotate(-0 6.48 194.03)">ancilla readout line</text>
+   </g>
+   <g id="patch_10">
+    <path d="M 296.28 10.08
+Q 296.28 42.84 296.28 74.37
+" style="fill: none; stroke-dasharray: 4.4,2.75; stroke-dashoffset: 0; stroke: #1a1a1a; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 298.08 70.77
+L 296.28 74.37
+L 294.48 70.77
+z
+" style="fill: #1a1a1a; stroke-dasharray: 4.4,2.75; stroke-dashoffset: 0; stroke: #1a1a1a; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="301.32" y="17.21" transform="rotate(-0 301.32 17.21)">pump: coupling line (planned)</text>
+   </g>
+   <g id="patch_11">
+    <path d="M 449.28 10.08
+Q 449.28 39.96 449.28 68.61
+" style="fill: none; stroke: #1a1a1a; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 451.08 65.01
+L 449.28 68.61
+L 447.48 65.01
+z
+" style="fill: #1a1a1a; stroke: #1a1a1a; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="454.32" y="17.21" transform="rotate(-0 454.32 17.21)">buffer drive line</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p4fc3be7fa4">
+   <rect x="2.88" y="2.88" width="518.4" height="230.4"/>
+  </clipPath>
+ </defs>
+</svg>

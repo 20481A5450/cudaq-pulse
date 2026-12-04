@@ -1,0 +1,320 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="491.71pt" height="202.88pt" viewBox="0 0 491.71 202.88" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">One Z check of the surface code, scheduled</title>
+ <desc id="desc">The schedule of the page's check kernel, 672 ns long, on the drive lines of the auxiliary Z2 and its data qudits D5, D8, D4 and D7, and the readout line of Z2. Z2 gets an X90 of 40 ns, then a CZ slot of 98 ns with each data qudit in turn, from left to right, the two lines waiting together with no pulse; then a second X90, and its readout from 472 to 672 ns.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 202.88
+L 491.71 202.88
+L 491.71 0
+L 0 0
+L 0 202.88
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 53.37 172.00
+L 488.83 172.00
+L 488.83 2.88
+L 53.37 2.88
+L 53.37 172.00
+z
+" style="fill: none"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <defs>
+       <path id="mfe68c2d5a2" d="M 0 0
+L 0 3
+" style="stroke: #5a6066; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="53.37" y="172.00" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="53.37" y="184.96" transform="rotate(-0 53.37 184.96)">0</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_2">
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="118.17" y="172.00" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="118.17" y="184.96" transform="rotate(-0 118.17 184.96)">100</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_3">
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="182.97" y="172.00" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="182.97" y="184.96" transform="rotate(-0 182.97 184.96)">200</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_4">
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="247.77" y="172.00" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="247.77" y="184.96" transform="rotate(-0 247.77 184.96)">300</text>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_5">
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="312.57" y="172.00" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_5">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="312.57" y="184.96" transform="rotate(-0 312.57 184.96)">400</text>
+     </g>
+    </g>
+    <g id="xtick_6">
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="377.37" y="172.00" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_6">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="377.37" y="184.96" transform="rotate(-0 377.37 184.96)">500</text>
+     </g>
+    </g>
+    <g id="xtick_7">
+     <g id="line2d_7">
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="442.17" y="172.00" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="442.17" y="184.96" transform="rotate(-0 442.17 184.96)">600</text>
+     </g>
+    </g>
+    <g id="text_8">
+     <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="271.10" y="197.84" transform="rotate(-0 271.10 197.84)">time (ns)</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_8"/>
+     <g id="text_9">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="49.87" y="22.05" transform="rotate(-0 49.87 22.05)">Z2 drive</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_9"/>
+     <g id="text_10">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="49.87" y="49.56" transform="rotate(-0 49.87 49.56)">D5 drive</text>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_10"/>
+     <g id="text_11">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="49.87" y="77.06" transform="rotate(-0 49.87 77.06)">D8 drive</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_11"/>
+     <g id="text_12">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="49.87" y="104.56" transform="rotate(-0 49.87 104.56)">D4 drive</text>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_12"/>
+     <g id="text_13">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="49.87" y="132.06" transform="rotate(-0 49.87 132.06)">D7 drive</text>
+     </g>
+    </g>
+    <g id="ytick_6">
+     <g id="line2d_13"/>
+     <g id="text_14">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="49.87" y="159.56" transform="rotate(-0 49.87 159.56)">Z2 readout</text>
+     </g>
+    </g>
+   </g>
+   <g id="line2d_14">
+    <path d="M 53.37 26.25
+L 488.83 26.25
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_15">
+    <path d="M 53.37 53.75
+L 488.83 53.75
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_16">
+    <path d="M 53.37 81.25
+L 488.83 81.25
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_17">
+    <path d="M 53.37 108.75
+L 488.83 108.75
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_18">
+    <path d="M 53.37 136.25
+L 488.83 136.25
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_19">
+    <path d="M 53.37 163.75
+L 488.83 163.75
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 53.37 26.25
+L 79.29 26.25
+L 79.29 11.13
+L 53.37 11.13
+z
+" clip-path="url(#p463f8b196c)" style="fill: #76b900; fill-opacity: 0.2; stroke: #76b900; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 333.31 26.25
+L 359.23 26.25
+L 359.23 11.13
+L 333.31 11.13
+z
+" clip-path="url(#p463f8b196c)" style="fill: #76b900; fill-opacity: 0.2; stroke: #76b900; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 79.29 26.25
+L 142.79 26.25
+L 142.79 11.13
+L 79.29 11.13
+L 79.29 26.25
+z
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #b4bac1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 79.29 53.75
+L 142.79 53.75
+L 142.79 38.63
+L 79.29 38.63
+L 79.29 53.75
+z
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #b4bac1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 142.79 26.25
+L 206.30 26.25
+L 206.30 11.13
+L 142.79 11.13
+L 142.79 26.25
+z
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #b4bac1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 142.79 81.25
+L 206.30 81.25
+L 206.30 66.13
+L 142.79 66.13
+L 142.79 81.25
+z
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #b4bac1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 206.30 26.25
+L 269.80 26.25
+L 269.80 11.13
+L 206.30 11.13
+L 206.30 26.25
+z
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #b4bac1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 206.30 108.75
+L 269.80 108.75
+L 269.80 93.63
+L 206.30 93.63
+L 206.30 108.75
+z
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #b4bac1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 269.80 26.25
+L 333.31 26.25
+L 333.31 11.13
+L 269.80 11.13
+L 269.80 26.25
+z
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #b4bac1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 269.80 136.25
+L 333.31 136.25
+L 333.31 121.13
+L 269.80 121.13
+L 269.80 136.25
+z
+" clip-path="url(#p463f8b196c)" style="fill: none; stroke: #b4bac1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 359.23 163.75
+L 488.83 163.75
+L 488.83 148.63
+L 359.23 148.63
+z
+" clip-path="url(#p463f8b196c)" style="fill: #f06292; fill-opacity: 0.2; stroke: #f06292; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 53.37 172.00
+L 488.83 172.00
+" style="fill: none; stroke: #5a6066; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="66.33" y="20.77" transform="rotate(-0 66.33 20.77)">X90</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="346.27" y="20.77" transform="rotate(-0 346.27 20.77)">X90</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="111.04" y="20.77" transform="rotate(-0 111.04 20.77)">CZ D5</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="111.04" y="48.27" transform="rotate(-0 111.04 48.27)">CZ Z2</text>
+   </g>
+   <g id="text_19">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="174.55" y="20.77" transform="rotate(-0 174.55 20.77)">CZ D8</text>
+   </g>
+   <g id="text_20">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="174.55" y="75.77" transform="rotate(-0 174.55 75.77)">CZ Z2</text>
+   </g>
+   <g id="text_21">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="238.05" y="20.77" transform="rotate(-0 238.05 20.77)">CZ D4</text>
+   </g>
+   <g id="text_22">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="238.05" y="103.27" transform="rotate(-0 238.05 103.27)">CZ Z2</text>
+   </g>
+   <g id="text_23">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="301.55" y="20.77" transform="rotate(-0 301.55 20.77)">CZ D7</text>
+   </g>
+   <g id="text_24">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="301.55" y="130.78" transform="rotate(-0 301.55 130.78)">CZ Z2</text>
+   </g>
+   <g id="text_25">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="424.03" y="158.28" transform="rotate(-0 424.03 158.28)">readout</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p463f8b196c">
+   <rect x="53.37" y="2.88" width="435.45" height="169.12"/>
+  </clipPath>
+ </defs>
+</svg>

@@ -261,6 +261,8 @@
 "tests/test_waveform_explorer.py" = "a docs animation matches its data"
 "tests/test_toy_flow.py" = "a docs animation matches its data"
 "tests/test_transmon_surface17_page.py" = "a docs page's include and figures are what its script writes"
+"tests/test_cat_qubits_page.py" = "a docs page's code and figures are what it shows and what its script draws"
+"tests/test_targets.py" = "the docs' targets have the same pages, each in one place"
 "tests/test_tutorial_figures.py" = "each tutorial figure is what its script draws; one case is long"
 "tests/test_api_docs.py" = "the API reference pages read as the docstrings say"
 

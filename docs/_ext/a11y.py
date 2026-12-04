@@ -32,6 +32,10 @@
   page, since the button that opens it needs a script, and the search page
   shows its notice without the field, which cannot search.
 * The header's link to the home page is named once: the logo, then the title.
+* A use-case tutorial's tabs for each target (a ``tab-set`` with
+  ``:sync-group: target``) say which QPU the code is for: each tab's radio
+  button is named "QPU type: Transmons", and its panel is a group named
+  after its tab, so a screen reader that enters the code says the target.
 * ``404.html`` resolves its links and styles from the site root, and its
   links to its own anchors, the skip link among them, stay on that page.
 """
@@ -88,6 +92,16 @@ _CAPTION_LINK = re.compile(
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s")
 # An anchor docutils numbers in page order.
 _NUMBERED = re.compile(r"id\d+")
+# A target's tab as sphinx-design writes it: the radio button, its label and
+# its panel, in that order.
+_TARGET_TAB = re.compile(
+    r'<input (?P<input>[^>]*\bid="(?P<id>sd-tab-item-\d+)"[^>]*)>(?P<a>\s*)'
+    r'<label (?P<label>[^>]*\bdata-sync-group="target"[^>]*)>(?P<text>.*?)</label>(?P<b>\s*)'
+    r'<div class="(?P<panel>sd-tab-content[^"]*)" id="(?P=id)-content">',
+    re.S,
+)
+# What a target's tab picks, before the target's name.
+TAB_GROUP_NAME = "QPU type"
 
 # The buttons that open the site navigation and the page's contents on a
 # narrow screen work from a script. Without one they go, and the navigation
@@ -329,9 +343,23 @@ def _name_caption_link(m: re.Match[str]) -> str:
     return f'{m.group(1)}<a class="headerlink" href="{m.group(3)}" aria-label="{name}">'
 
 
+def _name_target_tab(m: re.Match[str]) -> str:
+    """A target's tab, its radio button named after what it picks and its
+    panel a group named by its label."""
+    name = " ".join(html.unescape(re.sub(r"<[^>]+>", "", m["text"])).split())
+    ident = m["id"]
+    return (
+        f'<input aria-label="{_quoted(f"{TAB_GROUP_NAME}: {name}")}" {m["input"]}>{m["a"]}'
+        f'<label id="{ident}-label" {m["label"]}>{m["text"]}</label>{m["b"]}'
+        f'<div aria-labelledby="{ident}-label" class="{m["panel"]}" id="{ident}-content" '
+        'role="group">'
+    )
+
+
 def _repair_body(body: str) -> str:
-    """The page's HTML with its signatures, figures, caption links and powers
-    repaired."""
+    """The page's HTML with its signatures, figures, caption links, powers and
+    target tabs repaired."""
+    body = _TARGET_TAB.sub(_name_target_tab, body)
     body = _SIG_DL.sub(_sig_lines, body)
     body = _FIGURE.sub(_end_figure, body)
     body = _TIED.sub(_tie, body)
@@ -392,4 +420,4 @@ def setup(app: Sphinx) -> dict[str, Any]:
     # Raise env_version when the anchors or the markup written into pages
     # change: a build directory from before then reads and writes every page
     # again.
-    return {"env_version": 2, "parallel_read_safe": True, "parallel_write_safe": True}
+    return {"env_version": 3, "parallel_read_safe": True, "parallel_write_safe": True}

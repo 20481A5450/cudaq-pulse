@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Idle Replacement: Echoing a Readout's Crosstalk: the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/idle_replacement.html
+https://nvidia.github.io/cudaq-pulse/targets/transmons/tutorials/idle_replacement.html
 
-Generated from docs/tutorials/idle_replacement.rst by tools/tutorial-scripts.py: edit
+Generated from docs/targets/transmons/tutorials/idle_replacement.rst by tools/tutorial-scripts.py: edit
 the page, not this file.
 """
 
