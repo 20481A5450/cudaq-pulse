@@ -157,8 +157,8 @@ of the pages alone), the docs build, the sanitizers and the wheels' install
 tests.
 
 A pull request also runs the test files it touches, so that a test it adds
-or edits at level 1 or 2 runs on every platform and Python version before
-the merge, not first on `main`. In each `test (...)` job, beside level 0:
+or edits at level 1 or 2 runs on every platform before the merge, not first
+on `main`. In each `test (...)` job, beside level 0:
 
 - Every test file (`tests/**/test_*.py`) that the pull request adds or
   edits runs up to level 2. A renamed file runs under its new name; a
@@ -752,7 +752,9 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
 
 - `ci.yml`: ruff and pre-commit; build, lit, pytest, mypy, and the benchmark
   baseline on Linux x86_64 (Python 3.12 to 3.15), Linux aarch64 (3.12 and
-  3.15), and macOS (3.12 to 3.14), and the lit and pytest suites on
+  3.15), and macOS (3.12 to 3.14 on a push to `main` and a manual run;
+  3.12 alone on a pull request, which has few macOS runners), and the lit
+  and pytest suites on
   free-threaded CPython 3.14t with the GIL off (level 0 holds three tests
   of `tests/test_threads.py`, so every pull request runs threads there;
   configured with
