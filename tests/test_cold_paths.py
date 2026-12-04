@@ -540,7 +540,11 @@ _FIRST_COMPILE = {
     # carrier per transition (the class attribute per_transition of
     # quantum_systems._carriers.Carriers, read with getattr: no import);
     # a program that reads no such tone runs none of it.
-    "cudaq_pulse.kernel._emitter": 31_210,
+    # And 45 nodes (31,210 -> 31,255): the trace's sites (_sites), one slot
+    # of the channel record and its type, and the call to Sites.arm_end on
+    # the line that refused an arm changing host state: only a program
+    # whose arm moves a qudit gets there.
+    "cudaq_pulse.kernel._emitter": 31_255,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

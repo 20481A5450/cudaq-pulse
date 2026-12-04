@@ -1312,7 +1312,8 @@ class _Lines:
     # the record of what code changes between ifs (``_branch_journal.
     # _Between``), last among ``watched``; ``dirty``: whether the next if
     # records every slot of the lists it puts back (code may have moved
-    # their items since the last one).
+    # their items since the last one). ``sites``: from the trace's first
+    # move on, where its qudits are (``_sites.Sites``), read with getattr.
     __slots__ = (
         "held",
         "shared",
@@ -1327,6 +1328,7 @@ class _Lines:
         "dirty",
         "unwatched",
         "entering",
+        "sites",
     )
 
     if TYPE_CHECKING:
@@ -1343,6 +1345,7 @@ class _Lines:
         dirty: bool
         unwatched: bool
         entering: Any
+        sites: Any
 
     def __init__(self) -> None:
         self.held: dict[tuple[Any, ...], _Held] = {}
@@ -3150,6 +3153,11 @@ class PulseIREmitter:
                         obj == copy if obj.__class__ is set else _container_unchanged(obj, copy)
                     )
                 ):
+                    # Qudits the arm left at other sites (_sites.Sites).
+                    ended = getattr(obj.__class__, "arm_end", None)
+                    if ended is not None:
+                        ended(obj, self, copy, copies, view, branch, join, start)
+                        continue
                     slots = None
                     break
         if slots is None:
