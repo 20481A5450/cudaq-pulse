@@ -530,6 +530,63 @@ def test_loops_play_every_event_as_unrolled_under_rcp_on_other_machines(machine,
     assert differ == []
 
 
+def _in_a_branch_after_a_longer_line(n: int) -> Any:
+    @pulse.kernel
+    def in_a_branch_after_a_longer_line(q, r, t):
+        a = get_drive_line(q)
+        b = get_drive_line(r)
+        c = get_drive_line(t)
+        drive(c, square(100, 0.1))
+        m = readout(get_readout_line(q), square(40, 0.05))
+        sync(c, a)
+        if m:
+            for _ in range(n):
+                drive(a, square(5, 0.1))
+                drive(b, square(8, 0.1))
+
+    return in_a_branch_after_a_longer_line
+
+
+# Both lines of the loop are on the readout's controller, and they move by
+# different distances each iteration. The iterations the backward pass
+# extrapolates start the arm on that controller, as the ones it simulates
+# do: the outcome need not reach the other controller, which has no op in
+# the arm. Before, they started it for no one controller, the readout was
+# to end the other controller's latency earlier, and where it had no room
+# for that the forward schedule stood.
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+@pytest.mark.parametrize("trips", [2, 3, 4, 13, 40])
+def test_a_loop_in_a_branch_on_one_of_two_controllers_is_scheduled_as_unrolled(trips, schedule):
+    for kernel in (_kernels(trips)["in_a_branch"], _in_a_branch_after_a_longer_line(trips)):
+        rolled = _outcome(kernel, schedule, 0, "two_controllers")
+        assert rolled == _outcome(kernel, schedule, 10**6, "two_controllers")
+        assert not isinstance(rolled, str)
+
+
+def test_alap_starts_a_rolled_loop_in_a_branch_on_one_of_two_controllers_late():
+    # Line 0 has 19 cycles to drive in the 24 that line 1 takes: under alap
+    # it starts 5 after the readout ends, and the readout starts at 0.
+    duration, events = _outcome(_kernels(3)["in_a_branch"], "alap", 0, "two_controllers")
+    assert [(start, length) for kind, line, start, length in events if line == 0] == [
+        (45, 5),
+        (50, 5),
+        (55, 5),
+        (60, 4),
+    ]
+    assert [(start, length) for kind, line, start, length in events if kind == "readout"] == [
+        (0, 40)
+    ]
+    # The readout ends where the arm starts, not the other controller's
+    # latency before it.
+    kernel = _in_a_branch_after_a_longer_line(3)
+    duration, events = _outcome(kernel, "alap", 0, "two_controllers")
+    [(read, length)] = [
+        (start, length) for kind, line, start, length in events if kind == "readout"
+    ]
+    first = min(start for kind, line, start, length in events if kind == "drive" and line in (0, 1))
+    assert read + length == first
+
+
 def _driven_in_both_arms(n: int) -> Any:
     @pulse.kernel
     def driven_in_both_arms(q, r, t):
