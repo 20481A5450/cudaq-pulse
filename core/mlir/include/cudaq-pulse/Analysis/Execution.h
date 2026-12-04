@@ -117,6 +117,76 @@ private:
 /// starts, as [frequency Hz, frame frequency Hz, phase, time ns].
 inline constexpr llvm::StringLiteral kToneStateAttr = "pulse.tone_state";
 
+/// The text of a message that only a failure reads goes after the read-only
+/// data a run reads (on ELF, `.rodata1` follows `.rodata`): a message added
+/// or reworded then moves no string a run reads. Such a constant is not
+/// `inline`: the compiler puts the inline ones of one named section in one
+/// group, so each file that reads one keeps its own copy.
+#if defined(__ELF__)
+#define CUDAQ_PULSE_MESSAGE_TEXT [[gnu::section(".rodata1")]]
+#else
+#define CUDAQ_PULSE_MESSAGE_TEXT
+#endif
+
+/// On a module whose lowering along a path stopped at the walk: what
+/// stopped it, as walkFailure() gives it.
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kWalkFailureAttr[] =
+    "pulse.walk_failure";
+
+namespace message {
+/// The file name of the places a traced program's operations hold.
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kTracedSite[] = "pulse.site";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kAtLine[] = " (the operation at line ";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kAtColumn[] = ", column ";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kOfTheText[] = " of the module's text)";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kReadsABit[] =
+    " (it reads a bit that `";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kHandsOn[] =
+    "` hands on and the simulation could not compute)";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kReadsAResult[] =
+    " (it reads a result of `";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kReadsTheCounter[] =
+    " (it reads the counter of `";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kReadsACarried[] =
+    " (it reads a number that `";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kCarried[] =
+    "` carries from round to round, which the simulation does not compute)";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kNotComputed[] =
+    "`, which the simulation does not compute)";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kDivides[] = " (`";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kByZero[] = "` divides by zero)";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kByAnAnswer[] =
+    "` divides by zero; an answer `pulse.simulate` does not have yet counts "
+    "as 0)";
+} // namespace message
+
+/// `what`, which stopped a walk at `op`, with the place of the operation in
+/// the module's text where the module was read from text (a program traced
+/// from a kernel holds no place for its operations).
+[[gnu::cold]] inline std::string walkFailure(std::string what,
+                                             mlir::Operation *op) {
+  if (!op || !mlir::isa<mlir::FileLineColLoc>(op->getLoc()))
+    return what;
+  auto place = mlir::cast<mlir::FileLineColLoc>(op->getLoc());
+  if (!(place.getFilename().getValue() == message::kTracedSite))
+    what += message::kAtLine + std::to_string(place.getLine()) +
+            message::kAtColumn + std::to_string(place.getColumn()) +
+            message::kOfTheText;
+  return what;
+}
+
+/// On a module whose lowering was refused at something that is a number
+/// once the program's float arguments have their values: the lowering marks
+/// the copy it works on, and whoever lowers reads the mark.
+inline constexpr llvm::StringLiteral kNeedsValuesAttr = "pulse.needs_values";
+
+/// Mark the module that holds `op` with kNeedsValuesAttr.
+inline void markNeedsValues(mlir::Operation *op) {
+  while (mlir::Operation *parent = op->getParentOp())
+    op = parent;
+  op->setAttr(kNeedsValuesAttr, mlir::UnitAttr::get(op->getContext()));
+}
+
 class ExecutionWalker {
 public:
   ExecutionWalker(double clockGHz, const Path &path)
@@ -137,6 +207,10 @@ public:
   std::function<bool(const Occurrence &)> onSubmit;
   /// An op of the function's body the walk ends at, before running it.
   mlir::Operation *stopBefore = nullptr;
+  /// Whether the walk is asked for tone states. One that is not passes over
+  /// a phase or frequency change it cannot evaluate, which moves no op in
+  /// time; one that is fails at it.
+  bool toneValues = true;
 
   /// The readout whose measurement `value` is, if the walk has seen it.
   std::optional<MeasurementKey> measurementKeyOf(mlir::Value value) const {
@@ -144,6 +218,14 @@ public:
     if (it == measurementOf.end())
       return std::nullopt;
     return it->second;
+  }
+
+  /// Whether `value` waits for an outcome or an answer the path does not
+  /// have yet: a measurement or a bit that a branch the walk skipped gives,
+  /// an answer of a classical call that is not bound, or a value computed
+  /// from one of these.
+  bool waitsForOutcome(mlir::Value value) const {
+    return waits(value) || pendingAnswer(value);
   }
 
   /// A number computed from constants and bound answers alone.
@@ -167,6 +249,9 @@ public:
   std::vector<MeasurementKey> undecided;
   mlir::Operation *errorOp = nullptr;
   std::string error;
+  /// Whether the walk failed at a value that is a number once the program's
+  /// float arguments have theirs.
+  bool needsValues = false;
 
 private:
   bool fail(mlir::Operation *op, const std::string &message) {
@@ -276,8 +361,9 @@ private:
       auto value = affineNumber(op->getOperand(1));
       if (!value) {
         // An answer not bound yet: the change happens after it is due.
-        if (pendingAnswer(op->getOperand(1)))
+        if (pendingAnswer(op->getOperand(1)) || !toneValues)
           return true;
+        needsValues = true;
         return fail(op, "frame change is neither a constant nor affine in the "
                         "kernel's float arguments");
       }
@@ -314,40 +400,48 @@ private:
     return true;
   }
 
-  /// Each of `to` holds the measurement its value of `from` holds. All are
-  /// read before one is written: a loop that hands a value from one carried
-  /// name to another yields the one name for the other.
+  /// Each of `to` holds the measurement its value of `from` holds, and none
+  /// where that holds none (what a skipped branch gives): not the one an
+  /// earlier round gave it. All are read before one is written: a loop that
+  /// hands a value from one carried name to another yields the one name for
+  /// the other. Only a measurement holds one; a line or a tone is not looked
+  /// up.
   void carry(mlir::ValueRange from, mlir::ValueRange to) {
     llvm::SmallVector<std::pair<mlir::Value, MeasurementKey>, 4> held;
+    llvm::SmallVector<mlir::Value, 2> none;
+    bool bit = false;
     for (auto [source, target] : llvm::zip(from, to)) {
-      auto it = measurementOf.find(source);
-      if (it != measurementOf.end())
-        held.push_back({target, it->second});
+      mlir::Type type = source.getType();
+      if (mlir::isa<MeasurementType>(type)) {
+        auto it = measurementOf.find(source);
+        if (it != measurementOf.end())
+          held.push_back({target, it->second});
+        else
+          none.push_back(target);
+      } else if (type.isInteger(1)) {
+        bit = true;
+      }
     }
+    for (mlir::Value target : none)
+      measurementOf.erase(target);
     for (auto &[target, key] : held)
       measurementOf[target] = std::move(key);
-    if (carriesBits) [[unlikely]]
+    if (bit) [[unlikely]]
       carryBits(from, to);
   }
 
   /// carry, for the bits (i1) among the values: each is what the path makes
-  /// of its source, or not decided where the path does not say yet. A value
-  /// of another type (a measurement) is not decided where its source is the
-  /// result of a branch the walk skipped.
+  /// of its source, and holds nothing where the path does not say yet (its
+  /// source waits for an outcome or an answer). A bit the walk cannot compute
+  /// at all is kept as kNotComputed: a branch that tests it stops the walk.
   [[gnu::noinline]] void carryBits(mlir::ValueRange from, mlir::ValueRange to) {
+    carriesBits = true;
     // Read before any is written: a value may be carried into another's
     // place.
-    llvm::SmallVector<std::pair<mlir::Value, double>, 2> carried;
-    llvm::SmallVector<mlir::Value, 2> decided;
+    llvm::SmallVector<std::pair<mlir::Value, std::optional<double>>, 2> carried;
     for (auto [source, target] : llvm::zip(from, to)) {
-      if (!source.getType().isInteger(1)) {
-        if (auto known = bits.find(source);
-            known != bits.end() && std::isnan(known->second))
-          carried.push_back({target, kNotDecided});
-        else
-          decided.push_back(target);
+      if (!source.getType().isInteger(1))
         continue;
-      }
       std::optional<double> bit;
       if (auto known = bits.find(source); known != bits.end()) {
         bit = known->second;
@@ -355,28 +449,64 @@ private:
         // Asking is not a test the walk reports.
         size_t before = undecided.size();
         bit = evaluate(source);
+        bool later = undecided.size() != before;
         undecided.erase(undecided.begin() + before, undecided.end());
+        if (!bit && !later && !pendingAnswer(source) && !waits(source))
+          bit = kNotComputed;
       }
-      carried.push_back({target, bit.value_or(kNotDecided)});
+      carried.push_back({target, bit});
     }
-    for (mlir::Value target : decided)
-      bits.erase(target);
-    for (auto &[target, bit] : carried)
-      bits[target] = bit;
+    for (auto &[target, bit] : carried) {
+      if (bit)
+        bits[target] = *bit;
+      else
+        bits.erase(target);
+    }
   }
 
-  /// Whether `value` is computed from a carried bit, or tests a carried
-  /// measurement, that the path has not decided yet.
-  bool notDecided(mlir::Value value) const {
-    if (auto known = bits.find(value); known != bits.end())
-      return std::isnan(known->second);
+  /// Whether a loop or a branch gives `value`: a result of one, or a value
+  /// a loop carries into its rounds.
+  static bool given(mlir::Value value) {
+    mlir::Operation *op = value.getDefiningOp();
+    bool carried = false;
+    if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value)) {
+      op = argument.getOwner()->getParentOp();
+      carried = true;
+    }
+    if (!op)
+      return false;
+    mlir::TypeID kind = op->getName().getTypeID();
+    return kind == mlir::TypeID::get<mlir::scf::ForOp>() ||
+           (!carried && kind == mlir::TypeID::get<mlir::scf::IfOp>());
+  }
+
+  /// Whether `value` waits for an outcome the path does not have yet: a
+  /// measurement or a bit that a loop or a branch gives and the walk holds
+  /// nothing for (the branch that gives it was skipped), or a value computed
+  /// from one, or a test of one. One the walk could not compute holds its
+  /// mark, and does not wait.
+  bool waits(mlir::Value value) const {
+    llvm::SmallDenseSet<mlir::Value, 8> seen;
+    return waits(value, seen);
+  }
+
+  /// waits(), following each term once however many terms share it.
+  bool waits(mlir::Value value,
+             llvm::SmallDenseSet<mlir::Value, 8> &seen) const {
+    if (mlir::isa<MeasurementType>(value.getType()))
+      return given(value) && !measurementOf.count(value);
+    if (given(value))
+      return value.getType().isInteger(1) && !bits.count(value);
     mlir::Operation *def = value.getDefiningOp();
     if (!def || def->getNumRegions() != 0 || !def->getDialect() ||
         !(mlir::isa<mlir::arith::ArithDialect>(*def->getDialect()) ||
-          def->getName().getStringRef() == "pulse.is_set"))
+          def->getName().getStringRef() == "pulse.is_set" ||
+          mlir::isa<OutcomeOp>(def)))
+      return false;
+    if (!seen.insert(value).second)
       return false;
     return llvm::any_of(def->getOperands(), [&](mlir::Value operand) {
-      return notDecided(operand);
+      return waits(operand, seen);
     });
   }
 
@@ -384,15 +514,6 @@ private:
     auto trips = constantTripCount(loop);
     if (!trips)
       return fail(loop, "loop bounds are not constants");
-    // A loop that carries a bit (one that runs out its budget carries
-    // whether it has been left): from here on the walk keeps what the path
-    // makes of each bit a loop or a branch gives.
-    if (!carriesBits)
-      for (mlir::Value carried : loop.getRegionIterArgs())
-        if (carried.getType().isInteger(1)) {
-          carriesBits = true;
-          break;
-        }
     auto yield = loop.getBody()->getTerminator()->getOperands();
     carry(loop.getInitArgs(), loop.getRegionIterArgs());
     iteration.push_back(0);
@@ -469,26 +590,125 @@ private:
     return computedNumber(value, leaf);
   }
 
+  /// Whether `value` is computed from an answer of a classical call, bound
+  /// or not.
+  static bool readsAnswer(mlir::Value value) {
+    llvm::SmallVector<mlir::Value> work{value};
+    llvm::DenseSet<mlir::Value> seen;
+    while (!work.empty()) {
+      mlir::Value v = work.pop_back_val();
+      if (!seen.insert(v).second)
+        continue;
+      mlir::Operation *def = v.getDefiningOp();
+      if (!def)
+        continue;
+      if (def->getName().getStringRef() == "classical.wait")
+        return true;
+      if (def->getNumRegions() == 0)
+        work.append(def->getOperands().begin(), def->getOperands().end());
+    }
+    return false;
+  }
+
+  /// For the message of a branch the walk stops at: the operation whose
+  /// result the condition reads and the walk does not compute, the loop or
+  /// branch that hands on a bit the walk could not compute, or the division
+  /// by zero it meets; nothing if it finds none.
+  [[gnu::cold, gnu::noinline]] std::string notComputed(mlir::Value condition) {
+    size_t before = undecided.size();
+    llvm::DenseSet<mlir::Value> seen;
+    mlir::Value found = unexplained(condition, seen);
+    std::string text;
+    mlir::Operation *op = nullptr;
+    auto argument = mlir::dyn_cast_or_null<mlir::BlockArgument>(found);
+    if (found) {
+      op = found.getDefiningOp();
+      // What a loop carries into its rounds, and its counter, are the loop's.
+      if (argument && given(found))
+        op = argument.getOwner()->getParentOp();
+    }
+    if (op) {
+      std::string name = op->getName().getStringRef().str();
+      mlir::TypeID kind = op->getName().getTypeID();
+      if (given(found) && found.getType().isInteger(1)) {
+        // The bit keeps its mark only, not the operation it came from.
+        text = message::kReadsABit + name + message::kHandsOn;
+      } else if ((kind == mlir::TypeID::get<mlir::arith::DivSIOp>() ||
+                  kind == mlir::TypeID::get<mlir::arith::FloorDivSIOp>() ||
+                  kind == mlir::TypeID::get<mlir::arith::RemSIOp>()) &&
+                 evaluate(op->getOperand(1)) == 0.0) {
+        // The walk computes a division but for a divisor of zero, which may
+        // be the 0 that stands for an answer until it is given.
+        text = message::kDivides + name +
+               (readsAnswer(op->getOperand(1)) ? message::kByAnAnswer
+                                               : message::kByZero);
+      } else if (argument && argument.getArgNumber() == 0 &&
+                 kind == mlir::TypeID::get<mlir::scf::ForOp>()) {
+        text = message::kReadsTheCounter + name + message::kNotComputed;
+      } else if (argument) {
+        text = message::kReadsACarried + name + message::kCarried;
+      } else {
+        text = message::kReadsAResult + name + message::kNotComputed;
+      }
+    }
+    undecided.erase(undecided.begin() + before, undecided.end());
+    return text;
+  }
+
+  /// For notComputed: the value the walk has no number for and no operand
+  /// of which explains that, if `value` is one the walk has no number for.
+  [[gnu::cold]] mlir::Value unexplained(mlir::Value value,
+                                        llvm::DenseSet<mlir::Value> &seen) {
+    if (!seen.insert(value).second || evaluate(value))
+      return {};
+    mlir::Operation *def = value.getDefiningOp();
+    if (!def || def->getNumRegions() != 0 || !def->getDialect() ||
+        !mlir::isa<mlir::arith::ArithDialect>(*def->getDialect()))
+      return value;
+    if (auto select = mlir::dyn_cast<mlir::arith::SelectOp>(def)) {
+      if (mlir::Value found = unexplained(select.getCondition(), seen))
+        return found;
+      auto chosen = evaluate(select.getCondition());
+      if (!chosen)
+        return value;
+      mlir::Value found = unexplained(*chosen != 0.0 ? select.getTrueValue()
+                                                     : select.getFalseValue(),
+                                      seen);
+      return found ? found : value;
+    }
+    for (mlir::Value operand : def->getOperands())
+      if (mlir::Value found = unexplained(operand, seen))
+        return found;
+    return value;
+  }
+
+  /// In a round of a loop: what a branch the walk skips gives holds
+  /// nothing, not what an earlier round's run of the branch gave it.
+  [[gnu::noinline]] void forget(mlir::scf::IfOp branch) {
+    for (mlir::Value result : branch.getResults()) {
+      if (mlir::isa<MeasurementType>(result.getType()))
+        measurementOf.erase(result);
+      else if (result.getType().isInteger(1))
+        bits.erase(result);
+    }
+  }
+
   bool ifOp(mlir::scf::IfOp branch) {
     size_t known = undecided.size();
     auto taken = evaluate(branch.getCondition());
     if (!taken) {
-      bool later =
-          undecided.size() > known || pendingAnswer(branch.getCondition());
-      if (carriesBits) [[unlikely]] {
-        // A branch on a value the path has not decided is skipped as one on
-        // a measurement without an outcome is, and what it gives is not
-        // decided either: its bits, and its measurements, which a later
-        // branch may test.
-        later = later || notDecided(branch.getCondition());
-        if (later)
-          for (mlir::Value result : branch.getResults())
-            bits[result] = kNotDecided;
-      }
-      if (later)
-        return true;
-      return fail(branch, "cannot evaluate this branch condition from "
-                          "measurement outcomes");
+      // A branch on a measurement without an outcome, on an answer that is
+      // not bound, or on what a branch skipped for either reason gives, is
+      // skipped: its arms run after that is known. What it gives is then
+      // held by nothing, and a later branch that tests it is skipped too.
+      if (undecided.size() == known && !pendingAnswer(branch.getCondition()) &&
+          !waits(branch.getCondition()))
+        return fail(branch, "cannot evaluate this branch condition from "
+                            "measurement outcomes" +
+                                notComputed(branch.getCondition()));
+      if (!iteration.empty() && branch.getNumResults() != 0) [[unlikely]]
+        forget(branch);
+      return true;
     }
     if (*taken == 0.0 && branch.getElseRegion().empty())
       return true;
@@ -505,9 +725,10 @@ private:
   llvm::DenseMap<mlir::Operation *, ToneState> tones;
   ToneRoots roots;
   llvm::DenseMap<mlir::Value, MeasurementKey> measurementOf;
-  /// Once the walk has met a loop that carries a bit: each bit a loop or a
-  /// branch gives, as the path makes it (1 or 0), or kNotDecided.
-  static constexpr double kNotDecided =
+  /// Each bit (i1) a loop or a branch gives, as the path makes it (1 or 0);
+  /// none for one the path has not decided, kNotComputed for one the walk
+  /// cannot compute. `carriesBits` once there is one.
+  static constexpr double kNotComputed =
       std::numeric_limits<double>::quiet_NaN();
   bool carriesBits = false;
   llvm::DenseMap<mlir::Value, double> bits;

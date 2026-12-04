@@ -135,6 +135,8 @@ levels have names says in its docstring which number each name has.
 .. autoclass:: cudaq_pulse.quantum_systems.SimulationModel
    :members: levels, default_transition, levels_of, energies_hz, transitions_hz
 
+.. autoclass:: cudaq_pulse.quantum_systems.OscillatorModel
+
 .. autoclass:: cudaq_pulse.quantum_systems.TransmonModel
 
 Shipped quantum systems

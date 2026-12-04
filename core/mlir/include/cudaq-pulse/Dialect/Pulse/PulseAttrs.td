@@ -160,7 +160,9 @@ def ControllerAttr : AttrDef<PulseDialect, "Controller"> {
     - `peer_latency_cycles`: from there until the outcome reaches another
       controller: one value for every other controller, or by controller
       index (`{1 = 10, 3 = 7}`), 0 for a controller it does not name
-      (default 0).
+      (default 0). Left out, it is not stated: an outcome then counts it
+      as 0, and a program in which another controller has to learn when a
+      wait of this one ended is refused. A stated 0 is printed.
     - `start_uncertainty_cycles`: how well its start is known (default 0).
     - `persistent_frames`: its tones keep their frames from one shot to the
       next.
@@ -188,6 +190,7 @@ def ControllerAttr : AttrDef<PulseDialect, "Controller"> {
     OptionalArrayRefParameter<"std::pair<int64_t, int64_t>",
         "peer latency by controller index, by increasing index">:
         $peer_latency_by_controller,
+    "bool":$peer_latency_stated,
     "int64_t":$start_uncertainty_cycles,
     "bool":$persistent_frames,
     "bool":$blocks_on_calls,

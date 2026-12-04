@@ -19,7 +19,7 @@ from .base import (
     VirtualZ,
 )
 from .calibration import Calibration
-from .models import SimulationModel, TransmonModel
+from .models import OscillatorModel, SimulationModel, TransmonModel
 from .transmon import transmon_lattice, transmon_surface17
 
 __all__ = [
@@ -37,6 +37,7 @@ __all__ = [
     "ReadoutPulse",
     "FluxCZ",
     "SimulationModel",
+    "OscillatorModel",
     "TransmonModel",
     "Calibration",
     "transmon_surface17",

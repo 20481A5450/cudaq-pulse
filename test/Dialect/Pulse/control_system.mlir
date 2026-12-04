@@ -37,10 +37,11 @@ module attributes {pulse.control_system = #pulse.control_system<clock_period_fs 
 
 // -----
 
-// A controller's facts at their default print nothing: one peer latency for
-// every peer of 0, none by index, a clock ratio of 1. A whole ratio prints
-// without its denominator, and peers by index by increasing index.
-// CHECK: module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000, controllers = [#pulse.controller<>, #pulse.controller<>, #pulse.controller<clock_ratio = 2, peer_latency_cycles = {0 = 7, 3 = 0}>, #pulse.controller<clock_ratio = 3/5, feedback_latency_cycles = 6, start_uncertainty_cycles = 2>]>}
+// A controller's facts at their default print nothing: no peer latency by
+// index, a clock ratio of 1. One peer latency for every peer is stated, and
+// printed, 0 too: a controller that states none prints none. A whole ratio
+// prints without its denominator, and peers by index by increasing index.
+// CHECK: module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000, controllers = [#pulse.controller<>, #pulse.controller<peer_latency_cycles = 0>, #pulse.controller<clock_ratio = 2, peer_latency_cycles = {0 = 7, 3 = 0}>, #pulse.controller<clock_ratio = 3/5, feedback_latency_cycles = 6, start_uncertainty_cycles = 2>]>}
 module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000, controllers = [
     #pulse.controller<peer_latency_cycles = {}, clock_ratio = 1/1, feedback_latency_cycles = 0,
                       start_uncertainty_cycles = 0>,

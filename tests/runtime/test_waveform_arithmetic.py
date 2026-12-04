@@ -38,8 +38,8 @@ def _target():
     )
 
 
-def _simulate(kernel):
-    result = pulse.simulate(on(_target(), kernel, Q[0]), levels=2)
+def _simulate(kernel, *values):
+    result = pulse.simulate(on(_target(), kernel, Q[0], *values), levels=2)
     return np.asarray(result.density_matrix)
 
 
@@ -135,6 +135,69 @@ def test_products_are_sampled_once_per_clock_cycle():
     # Midpoint sampling approximates the continuous product's area closely.
     area = _area(lambda t: 0.5 * _gaussian(t, 80, 0.08, 20.0), 80)
     assert _excited(density) == pytest.approx(math.sin(area / 2) ** 2, abs=1e-4)
+
+
+def test_a_product_with_float_arguments_simulates_as_with_their_values():
+    @pulse.kernel
+    def product(q0, amp: float):
+        d0 = get_drive_line(q0)
+        drive(d0, wf_mul(square(80, 0.5), gaussian(80, amp, 20.0)))
+
+    @pulse.kernel
+    def constant_product(q0):
+        d0 = get_drive_line(q0)
+        drive(d0, wf_mul(square(80, 0.5), gaussian(80, 0.08, 20.0)))
+
+    @pulse.kernel
+    def two_arguments(q0, amp: float, scale: float):
+        d0 = get_drive_line(q0)
+        drive(d0, gaussian(80, amp * scale, 20.0))
+
+    @pulse.kernel
+    def constant(q0):
+        d0 = get_drive_line(q0)
+        drive(d0, gaussian(80, 0.08, 20.0))
+
+    np.testing.assert_allclose(_simulate(product, 0.08), _simulate(constant_product), atol=1e-12)
+    np.testing.assert_allclose(_simulate(two_arguments, 0.04, 2.0), _simulate(constant), atol=1e-12)
+
+
+def test_a_phase_that_is_a_product_of_arguments_simulates_as_with_its_value():
+    @pulse.kernel
+    def product(q0, a: float, b: float):
+        d0 = get_drive_line(q0)
+        shift_phase(d0.tone, a * b)
+        drive(d0, gaussian(80, 0.08, 20.0))
+
+    @pulse.kernel
+    def constant(q0):
+        d0 = get_drive_line(q0)
+        shift_phase(d0.tone, 0.3)
+        drive(d0, gaussian(80, 0.08, 20.0))
+
+    np.testing.assert_allclose(_simulate(product, 0.5, 0.6), _simulate(constant), atol=1e-12)
+
+
+def test_a_product_of_arguments_simulates_in_a_branch_with_decay_in_its_readout():
+    @pulse.kernel
+    def product(q0, amp: float, scale: float):
+        d0 = get_drive_line(q0)
+        drive(d0, gaussian(80, amp * scale, 20.0))
+        if readout(get_readout_line(q0), square(200, 0.05)):
+            drive(d0, gaussian(80, amp * scale, 20.0))
+
+    @pulse.kernel
+    def constant(q0):
+        d0 = get_drive_line(q0)
+        drive(d0, gaussian(80, 0.08, 20.0))
+        if readout(get_readout_line(q0), square(200, 0.05)):
+            drive(d0, gaussian(80, 0.08, 20.0))
+
+    def simulated(kernel, *values):
+        call = on(_target(), kernel, Q[0], *values)
+        return np.asarray(pulse.simulate(call, levels=2, readout="model_with_decay").density_matrix)
+
+    np.testing.assert_allclose(simulated(product, 0.04, 2.0), simulated(constant), atol=1e-12)
 
 
 def test_retained_loop_of_sums_lowers_like_its_unrolling():

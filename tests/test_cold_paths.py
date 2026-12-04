@@ -218,6 +218,20 @@ def test_a_name_with_no_close_match_loads_no_difflib(tmp_path):
     assert _loaded(near, tmp_path, ("difflib",)) == ["difflib"]
 
 
+def test_not_of_a_negated_measurement_result_hands_nothing_on(tmp_path):
+    # The handler of not hands only the truth of a condition on answers to
+    # kernel._conditions.held, which loads kernel._loop_bits; not of a
+    # negated measurement result runs the handler's test alone.
+    code = (
+        "import sys\nimport cudaq_pulse as p\n\n@p.kernel\ndef k(q):\n"
+        "    d = get_drive_line(q)\n    r = get_readout_line(q)\n"
+        "    m = readout(r, square(500, 0.05))\n    nm = not m\n    x = not nm\n"
+        "    if x:\n        drive(d, square(20, 0.1))\n\n"
+        "p.compile(k).lower(p.quantum_system('transmon_surface17').qudits[0])\n"
+    )
+    assert _loaded(code, tmp_path, ("cudaq_pulse.kernel._loop_bits",)) == []
+
+
 def test_the_doctor_loads_json_only_to_write_json(tmp_path):
     # importlib.metadata, which reads the package's version and wheel tags,
     # imports json itself on Python 3.13 and 3.14. Loaded first, with json
@@ -512,7 +526,16 @@ _FIRST_COMPILE = {
     # can choose are not counted here: they are in _conditions, each behind
     # a name here that gives way to it at its first use.
     # And 4 nodes (31,166 -> 31,170): the call of kernel._loop_exit below.
-    "cudaq_pulse.kernel._emitter": 31_170,
+    # And 20 nodes (31,170 -> 31,190): before its push, the handler of
+    # ``not`` of a negation tests whether the bit it pushes is the truth of
+    # a condition on answers (10 nodes) and hands that one to
+    # kernel._conditions (loaded there), which has the loops that follow
+    # looked at (the import and the call, 10 nodes). ``not`` of a negated
+    # measurement result runs the test alone: six instructions more on each
+    # CPython the package supports. The handler names nothing the tracer's
+    # loop did not name, and no jump of that loop takes a second instruction
+    # it did not take (the tests of the loop below).
+    "cudaq_pulse.kernel._emitter": 31_190,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
@@ -524,7 +547,9 @@ _FIRST_COMPILE = {
     # And 19 nodes where a wait whose length is an answer hands its record
     # to kernel/_break_sites.py, which notes its kernel line: the import,
     # the call with the record's five values, and the return.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_522,
+    # Less 317 nodes (12,522 -> 12,205): the watch on a kernel traced again
+    # for a rejected value's line is in kernel/_retrace.py, loaded there.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_205,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
@@ -557,6 +582,148 @@ def test_a_module_the_first_compile_imports_stays_under_its_ceiling(module):
     assert nodes <= _FIRST_COMPILE[module], (
         f"{module} has {nodes:,} syntax nodes, over its ceiling of {_FIRST_COMPILE[module]:,}: "
         "move what a plain kernel does not run into a module imported on first use"
+    )
+
+
+# The tracer's main function, ``PulseIREmitter._loop``, is one chain of
+# ``elif op is ...`` tests, one per op it handles. Two things there cost
+# every trace an instruction more per op for code that only some kernels
+# run, with no row of the performance gate moving unless it runs that code:
+#
+# - A name. The function's names are numbered in the order they first
+#   come, an instruction that names one numbered 128 or above takes a second
+#   instruction (``EXTENDED_ARG``) each time it runs, and the function has
+#   more than 128: a name added before the last ones moves them up by one.
+#   The handler of ``not`` hands the truth of a condition on answers to
+#   ``kernel._conditions.held`` by an import inside the function, which
+#   costs a kernel without such a ``not`` nothing only because
+#   ``_conditions`` and ``held`` are names the function has for other uses.
+# - A longer handler. The test of an op jumps over its handler to the next
+#   test, and a jump over more than 255 units of compiled code takes an
+#   ``EXTENDED_ARG`` too, which every op handled further down runs.
+#
+# So the count of the function's names, of its instructions that name one
+# at 128 or above, and of its jumps that take a second instruction are held
+# here for each CPython the package supports, with the releases they were
+# taken on. Each count is that of the function before ``not`` handed
+# anything on, so a handler made longer, or a name added, is seen on the
+# interpreter that numbers it so.
+#
+# The handler of ``not`` is at that limit: the jump over it spans 255 units
+# on CPython 3.15 (254 on 3.14, 244 on 3.13, 223 on 3.12). Any code added
+# to it, even a statement that does nothing, makes the tests below fail on
+# 3.15. Do not change a count to make them pass: put what only some kernels
+# run into ``kernel._conditions.held`` (or another function of a module
+# loaded on first use), or make the handler shorter elsewhere.
+#
+# A CPython release can compile the same source to other code. On a release
+# the counts were not taken on, a test whose count does not hold is skipped
+# with a message rather than failing. Then compile main's
+# ``kernel/_emitter.py`` with that release: where main's counts differ from
+# the ones here as well, add the release with main's counts (a key with
+# its micro version); where they do not, the change made them differ.
+_LOOP_COUNTS = {
+    # (names, instructions naming one at 128 or above, jumps that take a
+    # second instruction), and the micro versions they were taken on
+    (3, 12): ((150, 21, 77), {3, 15, 16}),
+    (3, 13): ((150, 21, 66), {18}),
+    (3, 14): ((150, 21, 82), {10}),
+    (3, 15): ((150, 21, 82), {2}),
+}
+
+
+def _loop_code():
+    import dis
+
+    from cudaq_pulse.kernel._emitter import PulseIREmitter
+
+    code = PulseIREmitter._loop.__code__
+    return code, list(dis.get_instructions(code))
+
+
+def _long(instructions, opcodes):
+    # The instructions among *opcodes* that take an EXTENDED_ARG.
+    return [
+        after
+        for before, after in zip(instructions, instructions[1:], strict=False)
+        if before.opname == "EXTENDED_ARG" and after.opcode in opcodes
+    ]
+
+
+def _counts():
+    # The counts of this CPython, and whether they were taken on this release.
+    version = sys.version_info
+    if version[:3] in _LOOP_COUNTS:
+        return _LOOP_COUNTS[version[:3]][0], True
+    if version[:2] not in _LOOP_COUNTS:
+        pytest.skip(f"no count for CPython {version.major}.{version.minor}")
+    counts, taken = _LOOP_COUNTS[version[:2]]
+    return counts, version.micro in taken
+
+
+def _holds(ok, counts_taken_here, message):
+    if not ok and not counts_taken_here:
+        version = ".".join(str(n) for n in sys.version_info[:3])
+        pytest.skip(
+            f"CPython {version} is not a release the counts of PulseIREmitter._loop were taken "
+            "on, and they do not hold on it: compile main's kernel/_emitter.py with it and, "
+            "where main's counts differ as well, add this release with them to _LOOP_COUNTS; "
+            f"where they do not, the change made them differ ({message})"
+        )
+    assert ok, message
+
+
+def test_the_tracers_main_function_names_what_it_named():
+    import dis
+
+    counts, taken_here = _counts()
+    code, instructions = _loop_code()
+    far = _long(instructions, {dis.opmap["LOAD_ATTR"], dis.opmap["LOAD_GLOBAL"]})
+    _holds(
+        (len(code.co_names), len(far)) == counts[:2]
+        and {"held", "_conditions"} <= set(code.co_names[:128]),
+        taken_here,
+        "PulseIREmitter._loop has another count of names, or of instructions that take a "
+        "second one for the number of their name: a name added to it makes the handlers "
+        "after it cost an instruction more in every trace; use one of its names, or code "
+        "in a module loaded on first use",
+    )
+
+
+def test_the_test_of_not_in_the_tracers_main_function_jumps_in_one_instruction():
+    _, taken_here = _counts()
+    _, instructions = _loop_code()
+    at = next(
+        i
+        for i, x in enumerate(instructions)
+        if x.argval == "_not" or (isinstance(x.argval, tuple) and "_not" in x.argval)
+    )
+    jump = next(i for i in range(at, at + 6) if instructions[i].opname.startswith("POP_JUMP"))
+    _holds(
+        instructions[jump - 1].opname != "EXTENDED_ARG",
+        taken_here,
+        "the handler of not in PulseIREmitter._loop is longer than one jump reaches: every op "
+        "handled after it costs an instruction more in every trace; move code that only some "
+        "kernels run into kernel._conditions.held, or make the handler shorter elsewhere",
+    )
+
+
+def test_no_jump_of_the_tracers_main_function_takes_a_second_instruction_it_did_not():
+    import dis
+
+    counts, taken_here = _counts()
+    _, instructions = _loop_code()
+    if sys.version_info < (3, 13):
+        jumps = set(dis.hasjrel) | set(dis.hasjabs)
+    else:
+        jumps = set(dis.hasjump)
+    _holds(
+        len(_long(instructions, jumps)) == counts[2],
+        taken_here,
+        "a jump of PulseIREmitter._loop takes another count of second instructions "
+        "(EXTENDED_ARG): a handler made longer than one jump reaches makes every op handled "
+        "after it cost an instruction more in every trace; move code that only some kernels "
+        "run behind one call, or into a module loaded on first use",
     )
 
 

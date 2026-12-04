@@ -16,11 +16,17 @@
 # A `level0` .. `level3` marker on a test, or a `pytestmark` in its file,
 # counts before this table; when a file gets markers, its entries here go.
 # tests/test_levels.py fails on an entry that names no test, on a test that
-# has both a marker and an entry, and on a level 0 that grew past its cap.
+# has both a marker and an entry, on a level 0 that grew past its cap of 600
+# cases, and on a test with more than 4 cases at level 0. A GPU case does not
+# count: the pull request's CPU jobs never run it.
 
 # Level 0, contract: a failure means a wrong result for a user (schedule, IR,
 # export, physics) or a broken written promise (public names, a shipped
 # example runs, every Python version traces to the same IR). Fast, explicit.
+# A sweep keeps at most 4 of its cases here, as [level0.tests] rows with
+# their parameters, and the rest at level 1: the same contract under each
+# schedule policy or control system is one or two cases at level 0. Only the
+# shipped examples and the IR goldens of every Python version keep every case.
 
 [level0.files]
 # The right schedule and the right IR.
@@ -43,6 +49,7 @@
 "tests/physics/test_signs.py" = "sign conventions of detuning, the 1-2 transition, cross resonance and shift_phase"
 "tests/physics/test_single_qudit.py" = "resonant and detuned Rabi, Ramsey and Hahn echo against analytic values"
 "tests/physics/test_thermal.py" = "thermal populations and echo dephasing against detailed balance"
+"tests/physics/test_oscillator.py" = "a qudit of many levels with no anharmonicity: displacement, loss, dispersive shift, parity, vacuum Rabi"
 "tests/runtime/test_simulate.py" = "simulated measurement and feedback against analytic results"
 "tests/test_virtual_z.py" = "the phase gates Z, S and T against the simulated state"
 "tests/test_transmon_model.py" = "the transmon model's structure; of its golden vectors, the rows listed below"
@@ -58,20 +65,19 @@
 "tests/runtime/test_t1_decay_gpu.py::test_t1_decay_gpu" = "GPU smoke: one T1 decay"
 "tests/runtime/test_full_pipeline_gpu.py::test_full_pipeline_gpu" = "GPU smoke: a kernel to the GPU's state"
 # Representative rows of the transmon model's golden vectors; the sweep is at level 2.
-"tests/test_transmon_model.py::test_golden[X2@0.0 f01]" = "a qubit frequency at the upper sweet spot"
 "tests/test_transmon_model.py::test_golden[X2@0.5 f01]" = "a qubit frequency at the lower sweet spot"
-"tests/test_transmon_model.py::test_golden[X2@0.0 alpha]" = "an anharmonicity"
 "tests/test_transmon_model.py::test_golden[flux_for_f01 X2]" = "the flux that gives a frequency"
 "tests/test_transmon_model.py::test_golden[D4-X2@(0.5000,0.0000) zz]" = "the ZZ of a coupled pair"
-"tests/test_transmon_model.py::test_golden[D4-X2@(0.5000,0.0000) j_qq]" = "the exchange of a coupled pair"
-"tests/test_transmon_model.py::test_golden[gate *]" = "the model against the published values of the device"
+"tests/test_transmon_model.py::test_golden[gate X2_f01_at_half_vs_hellings_hz]" = "the model against a published value of the device"
 # The right export.
 "tests/test_controller.py::test_export_lists_every_timed_operation_with_its_waveform_and_tone" = "the export's events: each timed operation with its waveform and tone"
 "tests/test_controller.py::test_export_marks_the_branch_and_the_measurement_it_depends_on" = "the export's branches and the measurement each depends on"
 "tests/test_controller.py::test_export_names_the_lines_a_sync_joins" = "the export's syncs"
 "tests/test_controller.py::test_a_detuned_tone_gains_phase_between_its_drives" = "the export's frame phase of a detuned tone"
 "tests/test_controller_structured.py::test_a_loop_body_carries_its_period_and_phase_steps" = "the structured format: a rolled loop's period and phase steps"
-"tests/test_controller_structured.py::test_unrolling_the_structured_export_gives_the_flat_one" = "the two export formats describe one program"
+"tests/test_controller_structured.py::test_unrolling_the_structured_export_gives_the_flat_one[branches]" = "the two export formats describe one program: branches"
+"tests/test_controller_structured.py::test_unrolling_the_structured_export_gives_the_flat_one[calls]" = "the two export formats describe one program: calls"
+"tests/test_controller_structured.py::test_unrolling_the_structured_export_gives_the_flat_one[kept_frames]" = "the two export formats describe one program: kept tone changes"
 "tests/test_controller_structured.py::test_unrolling_numbers_the_answers_a_frame_update_computes_from" = "an unrolled frame update computes from the answers the flat export names"
 "tests/test_controller_rolled_loops.py::test_a_long_rolled_loop_compiled_for_a_controllers_own_clock_is_summarized_and_exact[asap-feedback-65-0]" = "a measured branch in a rolled loop, summarized and checked as every iteration"
 "tests/test_controller_detector_paths.py::test_a_readout_after_the_short_arm_meets_the_long_arm" = "a readout that starts while another arm's readout holds a shared detector is refused"
@@ -84,13 +90,66 @@
 "tests/test_units.py::test_times_compile_to_the_module_of_their_cycles" = "a time compiles to its number of cycles"
 "tests/test_units.py::test_one_kernel_compiles_for_devices_with_different_clocks" = "one kernel's times convert to each device's clock"
 
+# The right physics: a call that is not affine in its float arguments
+# simulates as the same kernel with the values written in, in one simulation.
+"tests/runtime/test_waveform_arithmetic.py::test_a_product_with_float_arguments_simulates_as_with_their_values" = "a product of two float arguments and a sampled product that reads one"
+"tests/runtime/test_simulate_float_arguments.py::test_a_drive_or_a_tone_change_simulates_as_with_the_values[p_shift_phase]" = "a phase that is a product of two float arguments"
+"tests/runtime/test_simulate_float_arguments.py::test_a_measured_kernel_simulates_as_with_the_values[m_late-ideal]" = "a product only in the arm of an if on a measurement: nothing before it is evolved twice"
+"tests/runtime/test_simulate_float_arguments.py::test_a_measured_kernel_simulates_as_with_the_values[m_phase_in_arm-model]" = "a phase product in an arm, with a readout model"
+"tests/runtime/test_simulate_float_arguments.py::test_a_readout_with_crosstalk_simulates_as_with_the_values[amplitude_product-ideal]" = "a readout amplitude with readout crosstalk"
+"tests/runtime/test_simulate_float_arguments.py::test_a_handler_that_fails_runs_once_for_a_call_with_float_arguments" = "a classical handler is never run a second time"
+
+# Representative cases of sweeps: at most four cases of one test are at
+# level 0, and the rest of the sweep at level 1.
+"tests/runtime/test_simulate.py::test_levels_that_are_not_ints_are_refused[bool]" = "a bool is not a number of levels"
+"tests/runtime/test_simulate.py::test_levels_that_are_not_ints_are_refused[dict-str]" = "a dict of levels is checked value by value"
+"tests/runtime/test_simulate.py::test_levels_that_are_ints_are_accepted[numpy-int]" = "a NumPy integer is a number of levels"
+"tests/runtime/test_simulate.py::test_levels_that_are_ints_are_accepted[dict-numpy-int]" = "so is one in a dict"
+"tests/test_workloads.py::test_correct_corpus_compiles[c_dd100]" = "the longest dynamical decoupling of the correct corpus"
+"tests/test_workloads.py::test_correct_corpus_compiles[c_fdet]" = "a detuned tone of the correct corpus"
+"tests/test_workloads.py::test_correct_corpus_compiles[c_ro2q]" = "a readout of two qudits of the correct corpus"
+"tests/test_workloads.py::test_correct_corpus_compiles[c_3sync]" = "a sync of three lines of the correct corpus"
+"tests/test_workloads.py::test_workload_compiles_and_schedules[w2_cnot_cr]" = "a cross-resonance workload compiles and schedules"
+"tests/test_workloads.py::test_workload_compiles_and_schedules[w3_qaoa4]" = "a four-qudit workload"
+"tests/test_workloads.py::test_workload_compiles_and_schedules[w4_syndrome]" = "a measured workload"
+"tests/test_workloads.py::test_workload_compiles_and_schedules[w5_dd_cpmg8]" = "a dynamical decoupling workload"
+"tests/kernel/test_packed_parity.py::test_compile_builds_the_kernel_ir[python_expressions_packed]" = "compile() builds the kernel IR: Python expressions"
+"tests/kernel/test_packed_parity.py::test_compile_builds_the_kernel_ir[readout_and_algebra_packed]" = "readouts and waveform algebra"
+"tests/kernel/test_packed_parity.py::test_compile_builds_the_kernel_ir[feedback_in_loop]" = "feedback in a loop"
+"tests/kernel/test_packed_parity.py::test_compile_builds_the_kernel_ir[surface_d3]" = "a surface-code round"
+"tests/test_workloads.py::test_workload_compiles_on_the_packed_path[w4_syndrome]" = "a measured workload on the packed path"
+"tests/classical/test_no_call_identity.py::test_a_program_without_calls_has_no_classical_ir[bell]" = "a program without calls"
+"tests/classical/test_no_call_identity.py::test_a_program_without_calls_has_no_classical_ir[syndrome]" = "a measured program without calls"
+"tests/physics/test_drag.py::test_leakage_and_transfer_against_beta[-0.300ns]" = "DRAG of the wrong sign"
+"tests/physics/test_drag.py::test_leakage_and_transfer_against_beta[0.000ns]" = "no DRAG"
+"tests/physics/test_drag.py::test_leakage_and_transfer_against_beta[0.637ns]" = "DRAG near its optimum"
+"tests/physics/test_single_qudit.py::test_ramsey_and_echo_keep_the_tone_phase_across_waits[ramsey-ramsey_echo_delta1.0MHz_tau100]" = "a Ramsey fringe"
+"tests/physics/test_single_qudit.py::test_ramsey_and_echo_keep_the_tone_phase_across_waits[echo-ramsey_echo_delta2.5MHz_tau250]" = "an echo"
+
 [level1.tests]
+"tests/runtime/test_simulate.py::test_levels_that_are_not_ints_are_refused" = "the other refused kinds of levels"
+"tests/runtime/test_simulate.py::test_levels_that_are_ints_are_accepted" = "the other accepted kinds of levels"
+"tests/test_workloads.py::test_correct_corpus_compiles" = "the rest of the correct corpus"
+"tests/test_workloads.py::test_workload_compiles_and_schedules" = "the other workloads"
+"tests/kernel/test_packed_parity.py::test_compile_builds_the_kernel_ir" = "the rest of the corpus; test_ir_golden traces all of it at level 0"
+"tests/test_transmon_model.py::test_golden[X2@0.0 f01]" = "a qubit frequency at the upper sweet spot"
+"tests/test_transmon_model.py::test_golden[X2@0.0 alpha]" = "an anharmonicity"
+"tests/test_transmon_model.py::test_golden[D4-X2@(0.5000,0.0000) j_qq]" = "the exchange of a coupled pair"
+"tests/test_transmon_model.py::test_golden[gate *]" = "the model against the other published values of the device"
+"tests/test_workloads.py::test_workload_compiles_on_the_packed_path" = "the packed path of each workload; the corpus's is at level 0 in test_packed_parity"
+"tests/classical/test_no_call_identity.py::test_a_program_without_calls_has_no_classical_ir" = "the other workloads without calls"
+"tests/physics/test_drag.py::test_leakage_and_transfer_against_beta" = "the rest of the sweep over beta"
+"tests/physics/test_single_qudit.py::test_ramsey_and_echo_keep_the_tone_phase_across_waits" = "the rest of the sweep over detuning and wait"
 "tests/runtime/test_simulate.py::test_simulate_*" = "how simulate takes its arguments"
 "tests/runtime/test_simulate.py::test_a_step_*" = "step-size warnings and errors"
 "tests/runtime/test_simulate.py::test_the_default_step_*" = "the default step size"
 "tests/runtime/test_simulate.py::test_the_check_follows_the_model_s_levels_not_a_transmon_s" = "which levels the step check reads"
 "tests/runtime/test_simulate.py::test_each_qudit_has_its_model_s_levels_unless_simulate_sets_them" = "an option of simulate"
 "tests/runtime/test_simulate.py::test_level_population_names_the_qudits_and_levels_it_has" = "what an error names"
+"tests/runtime/test_simulate.py::test_level_populations_take_numpy_integers_for_the_qudit_and_the_level" = "which integers an argument takes"
+"tests/runtime/test_simulate.py::test_bools_floats_and_out_of_range_numpy_levels_are_still_refused" = "what an error names"
+"tests/physics/test_oscillator.py::test_photon_number_parity_read_through_an_ancilla" = "the parity read with short pulses: a slow simulation at a small step"
+"tests/physics/test_oscillator.py::test_photon_number_parity_with_pulses_the_shift_acts_during" = "the parity read with pulses of finite length, against its two-level evolutions"
 "tests/test_transmon_model.py::test_flux_for_f01_refuses_non_positive_or_non_finite_tol" = "an error of one option"
 "tests/test_transmon_model.py::test_flux_for_f12_refuses_zero_tol" = "an error of one option"
 "tests/test_transmon_model.py::test_flux_for_f01_returns_when_tol_is_below_float_spacing" = "one option"
@@ -205,6 +264,4 @@
 "tests/test_namespace.py::test_ruff_builtins_are_the_kernel_language" = "repository hygiene: the linter's list of builtins"
 "tests/test_namespace.py::test_the_installed_builtins_stub_reexports_exactly_ops_all" = "the editor stub lists the kernel language"
 "tests/test_namespace.py::test_builtins_stub_reexports_exactly_ops_all" = "the editor stub's generator lists the kernel language"
-"tests/test_namespace.py::test_the_release_ships_no_neutral_atom_target" = "release hygiene"  # scope-ok
-"tests/test_namespace.py::test_tracked_files_have_no_neutral_atom_remnants" = "release hygiene, over every tracked file"  # scope-ok
 "tests/physics/test_dissipation.py::test_t2_of_a_qutrit_02" = "a slow physics check, also marked nightly"

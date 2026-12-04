@@ -2092,6 +2092,23 @@ _NO_READOUT = {
         ),
         None,
     ),
+    # The same with `not` of the i1 in the names, where nothing but the
+    # settled test has the loops looked at: once the loop around has been
+    # undone, with the builder back at its count of no readouts, the loop
+    # inside its first round is still checked, and written out. In the
+    # second round x and y hold two bits, and the loop inside stays one.
+    "not of an i1, in a loop that is traced again": (
+        "    x = not (n == 5)\n    y = x\n"
+        "    t = 0\n    for j in range(2):\n        t = t + 1\n"
+        + "".join("    " + line + "\n" for line in _NO_READOUT_SETTLED.splitlines())
+        + "".join(
+            "    " + line + "\n"
+            for line in _NO_READOUT_LOOP.format(
+                again="        x = not (five.submit().result() == 6)\n"
+            ).splitlines()
+        ),
+        1,
+    ),
 }
 
 

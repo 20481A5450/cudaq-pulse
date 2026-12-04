@@ -2882,21 +2882,22 @@ def _as_written_elsewhere(lowered):
     return text, [int(index) for _, index in allocated], marked
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(
     ("kernel", "count", "options", "updates"),
     [
-        (_in_a_loop, 1, {"unroll_threshold": 0}, 1),
+        pytest.param(_in_a_loop, 1, {"unroll_threshold": 0}, 1, marks=pytest.mark.level0),
         (_in_a_loop, 1, {}, 1),
         (_in_nested_loops, 1, {"unroll_threshold": 0}, 1),
         (_in_a_loop_that_does_not_drive_its_tone, 2, {"unroll_threshold": 0}, 4),
-        (_in_an_arm, 1, {}, 1),
+        pytest.param(_in_an_arm, 1, {}, 1, marks=pytest.mark.level0),
         (_before_a_branch_whose_then_drives, 1, {}, 1),
         (_before_a_branch_whose_else_drives, 1, {}, 1),
-        (_through_a_branch_in_a_loop, 1, {"unroll_threshold": 0}, 3),
+        pytest.param(
+            _through_a_branch_in_a_loop, 1, {"unroll_threshold": 0}, 3, marks=pytest.mark.level0
+        ),
         (_on_a_tone_nothing_drives, 2, {}, 1),
         (_on_a_readout_tone, 1, {}, 1),
-        (_all_taken, 1, {}, 0),
+        pytest.param(_all_taken, 1, {}, 0, marks=pytest.mark.level0),
     ],
 )
 def test_a_loaded_module_has_the_frame_updates_of_the_compiled_kernel_it_is_the_text_of(

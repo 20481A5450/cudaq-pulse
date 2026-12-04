@@ -76,7 +76,7 @@ from .quantum_systems._registry import NoProcessQuantumSystemError as NoProcessQ
 
 # The built-in models are immutable, as built-in types are (quantum_systems.models).
 # Kept after the imports above, which load the native module and the models
-# in their order.
+# in their order. Freezing TransmonModel freezes its base OscillatorModel first.
 from . import _native, quantum_systems  # isort: skip
 
 _native.freeze_type(quantum_systems.models.SimulationModel)

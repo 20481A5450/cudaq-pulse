@@ -623,31 +623,62 @@ class QuantumSystem:
                 table[carrier] = frequencies[carrier]
             # The first carrier the target lacks.
             count = next((i for i, carrier in enumerate(carriers) if i != carrier), len(carriers))
-        for carrier in carriers:
-            if qudits[carrier].readout is not None:
-                break
-        else:
-            # Without a readout, a readout line plays at the 0-1 frequency.
-            self._tables = (count, table, table)
-            return self._tables
-        from operator import attrgetter
+        # The kept tables only grow: a thread that would keep larger ones
+        # looks at them again, and makes the rest and keeps them, under one
+        # lock that the tables of every quantum system grow under, so it never
+        # keeps smaller tables over larger ones another thread kept meanwhile,
+        # and the two reads above find tables at least as large the second
+        # time. A call that finds them large enough, above, takes no lock,
+        # also on a system that lacks a carrier. The lock is made at the first
+        # growth in a process and kept among the attributes of this function:
+        # not at import, and not among the attributes of the system or of the
+        # module, where an added name makes later reads of the others slower.
+        # A process forked from this one drops it (a thread that held it is
+        # not in the child; what drops it is registered before the lock is
+        # kept, and drops only the lock of what is in this function's place
+        # in the child) and makes its own at its first growth. No new local
+        # name: the loops keep the local slots they have without the lock, and
+        # a growth costs nothing more per carrier.
+        if "lock" not in QuantumSystem._frequency_tables.__dict__:
+            os.register_at_fork(
+                after_in_child=lambda: QuantumSystem._frequency_tables.__dict__.pop("lock", None)
+            )
+            QuantumSystem._frequency_tables.__dict__.setdefault(
+                "lock", __import__("_thread").allocate_lock()
+            )
+        with QuantumSystem._frequency_tables.lock:  # type: ignore[attr-defined]
+            # Tables kept meanwhile are as large as these when they count more
+            # carriers, or as many with a 0-1 table that starts with this one
+            # (as tuples, then as arrays: value by value, then by length). The
+            # tables of one system agree at every carrier both have: its
+            # frequency, or 0.0 where the target lacks it.
+            if self._tables >= (count, table):
+                return self._tables
+            for carrier in carriers:
+                if qudits[carrier].readout is not None:
+                    break
+            else:
+                # Without a readout, a readout line plays at the 0-1 frequency.
+                self._tables = (count, table, table)
+                return self._tables
+            from operator import attrgetter
 
-        components = list(map(attrgetter("readout"), map(qudits.__getitem__, carriers)))
-        try:
-            given = list(map(attrgetter("frequency_hz"), components))
-        except AttributeError:
-            given = [None if r is None else r.frequency_hz for r in components]
-        if not _ONLY_HZ(map(type, given)):
-            _offset_readouts(self, carriers, given)
-        if len(given) == len(table) and None not in given:
-            readouts = array("d", given)
-        else:
-            readouts = array("d", table)
-            for carrier, frequency in zip(carriers, given, strict=True):
-                if frequency is not None:
-                    readouts[carrier] = frequency
-        self._tables = (count, table, readouts)
-        return self._tables
+            components = list(map(attrgetter("readout"), map(qudits.__getitem__, carriers)))
+            try:
+                given = list(map(attrgetter("frequency_hz"), components))
+            except AttributeError:
+                given = [None if r is None else r.frequency_hz for r in components]
+            if not _ONLY_HZ(map(type, given)):
+                _offset_readouts(self, carriers, given)
+            if len(given) == len(table) and None not in given:
+                readouts = array("d", given)
+            else:
+                readouts = array("d", table)
+                for carrier, frequency in zip(carriers, given, strict=True):
+                    if frequency is not None:
+                        readouts[carrier] = frequency
+            self._tables = (count, table, readouts)
+            return self._tables
 
     @property
     def qudit_freq(self) -> Any:
@@ -670,11 +701,15 @@ class QuantumSystem:
         """The handle of the qudit labelled *label* (``PhysicalQudit.label``), as in
         ``qs.qudit("D1")``; a ``NotFoundError`` names the labels there are."""
         qudits = self._description.qudits
-        for handle in self.qudits:
-            if qudits[handle.index].label == label:
-                return handle
+        # The empty label is that of a qudit made without one: it names none.
+        if label:
+            for handle in self.qudits:
+                if qudits[handle.index].label == label:
+                    return handle
+            carrier = next((q.index for q in qudits.values() if q.label == label), None)
+        else:
+            carrier = None
         labels = [qudits[p].label for p in self.layout if qudits[p].label]
-        carrier = next((q.index for q in qudits.values() if q.label == label), None)
         if carrier is not None:
             raise NotFoundError(
                 f"qudit {label!r} is carrier {carrier} of {self._description.name}, which the "
@@ -875,6 +910,19 @@ class QuantumSystem:
                 f"QuantumSystem.replace() got an unexpected keyword argument {unknown[0]!r}; "
                 f"it takes {', '.join(_DESCRIPTION_FIELDS[:-1])}, frames, readout_crosstalk, "
                 "layout, control_system, clock_ghz, parameter_drift and parameter_drift_seed"
+            )
+        if "name" in changes:
+            new_name = changes["name"]
+            if not isinstance(new_name, str):
+                raise InvalidTypeError(
+                    f"QuantumSystem.replace(): name must be a str, got {type(new_name).__name__}"
+                )
+            if not new_name:
+                raise InvalidValueError("QuantumSystem.replace(): name must not be empty")
+        if "attribution" in changes and not isinstance(changes["attribution"], str):
+            raise InvalidTypeError(
+                "QuantumSystem.replace(): attribution must be a str, "
+                f"got {type(changes['attribution']).__name__}"
             )
         return QuantumSystem(
             described.replace(**changes),

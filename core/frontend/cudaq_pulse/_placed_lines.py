@@ -25,15 +25,23 @@ from __future__ import annotations
 
 import threading
 import weakref
+
+# A private name of the standard library, which ABCMeta.__new__ calls: it
+# gives a class made without ABCMeta.__new__ the ABC state of its own that
+# a class statement gives it. tests/test_threads.py checks that it is there
+# and does that on each supported CPython; if it is gone or changes, make
+# the class of an ABC kernel class with ABCMeta.__new__ in _asking_class.
+from abc import _abc_init  # type: ignore[attr-defined]
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from . import _clocks
 from ._clocks import ClockPlan
 from ._device import Qudit
-from ._errors import CompilationError
+from ._errors import CompilationError, InvalidTypeError
+from ._programs import _structure
 from .compiler import _DEFAULT_MACHINE
-from .kernel._kernel import Kernel, _dispatchers
+from .kernel._kernel import Kernel, _dispatchers, _static_key
 from .kernel._placing import _Placing, _tracing
 
 if TYPE_CHECKING:
@@ -182,8 +190,18 @@ def _by_lines(kernel: Kernel[Any]) -> None:
     with _switching:
         if kernel._dispatcher_type is _ByLines:
             return
-        keyed: weakref.WeakSet[Any] = weakref.WeakSet()
-        kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+        keyed: weakref.WeakSet[Any] | None
+        # The kernel's class first, then its dispatchers: one listed after
+        # the kernel has looked through them is found when it makes its
+        # first key (``_lengths_read``).
+        if kernel.__class__ is not Kernel:
+            keyed = _asking_class(kernel)
+            if keyed is None:
+                return
+        else:
+            keyed = weakref.WeakSet()
+            kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+            kernel.__class__ = _AskingKernel
         while True:
             try:
                 dispatchers = list(_dispatchers)
@@ -198,9 +216,149 @@ def _by_lines(kernel: Kernel[Any]) -> None:
             ):
                 dispatcher.__class__ = _ByLines
                 keyed.add(dispatcher)
-        if kernel.__class__ is Kernel:
-            kernel.__class__ = _AskingKernel
         kernel._dispatcher_type = _ByLines
+
+
+def _late(kernel: Kernel[Any]) -> None:
+    """Give the class ``_ByLines`` to the ``_Placing`` dispatchers *kernel*
+    has: those made by threads that read its dispatcher type before its
+    first question and listed after the kernel had looked through the
+    dispatchers there were."""
+    while True:
+        try:
+            dispatchers = list(_dispatchers)
+            break
+        except RuntimeError:
+            # Another thread made a dispatcher meanwhile.
+            continue
+    for dispatcher in dispatchers:
+        held = dispatcher.kernel
+        if dispatcher.__class__ is _Placing and (
+            held is kernel or getattr(held, "_kernel", None) is kernel
+        ):
+            dispatcher.__class__ = _ByLines
+            kernel._keyed_by_lines.add(dispatcher)  # type: ignore[union-attr]
+
+
+def _lengths_read(kernel: Kernel[Any]) -> tuple[int, ...]:
+    """``kernel._shaped`` of a kernel whose dispatchers keep a
+    specialization per distinct lines of its runtime qudits (a property of
+    its class from its first question on).
+
+    Only the key of a dispatcher that does not keep one reads it
+    (``_Placing._key``; ``_ByLines._key`` reads the kernel's own entry).
+    Such a dispatcher was made while the kernel was first asked, from the
+    dispatcher type the kernel had before, and listed after the kernel had
+    looked through its dispatchers: nothing else tells the kernel of it.
+    It makes a key before it does anything else, and this read gives it
+    the class ``_ByLines``, so the key it stores a traced program under
+    holds the lines, as every other dispatcher's does. A program with one
+    thread never gets here.
+    """
+    _late(kernel)
+    lengths: tuple[int, ...] = kernel.__dict__["_shaped"]
+    return lengths
+
+
+# What the class a kernel of a class of its own takes at its first
+# question is made of (``_asking_class``); each is one name to look up.
+_SHAPED = property(_lengths_read)
+_new_class = type.__new__
+_set_on_class = type.__setattr__
+_IMMUTABLE = 1 << 8  # Py_TPFLAGS_IMMUTABLETYPE
+
+
+# The first base of the class a kernel of a class of its own (a subclass of
+# ``Kernel``, or a kernel with a ``loop_exit=``) takes at its first question:
+# no subclass hook runs for that class, and called, it makes a kernel of the
+# class it was made of. No docstring: the kernel's class's is the one found.
+class _Made(Kernel):  # type: ignore[type-arg]
+    __init_subclass__ = object.__init_subclass__
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        return cls.__bases__[-1](*args, **kwargs)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # Construction hands back a kernel that has asked only when the
+        # class's __new__ or metaclass keeps kernels (one per function, one
+        # per class): it is made already, and its _shaped is read-only.
+        # A new kernel is made, and initialized, by the class it was made of.
+        pass
+
+
+# What a class statement or typing keeps on a class, which the class made
+# would otherwise find here before the kernel's class.
+for _name in ("__parameters__", "__firstlineno__", "__static_attributes__"):
+    if _name in vars(_Made):
+        delattr(_Made, _name)
+
+
+def _subclassed(cls: type, **kwargs: Any) -> None:
+    # The subclass hook of the class made, which refuses a subclass: no
+    # hook of the user's would run for one, and calling it would make a
+    # kernel of the user's class, not of the subclass.
+    made = next(base for base in cls.__bases__ if "_shaped" in vars(base))
+    own = made.__bases__[-1]
+    raise InvalidTypeError(
+        f"cannot subclass the class a kernel of {own.__qualname__} takes once its trace "
+        f"depends on the lines of its runtime qudits; subclass "
+        f"{own.__module__}.{own.__qualname__}"
+    )
+
+
+def _asking_class(kernel: Kernel[Any]) -> weakref.WeakSet[Any] | None:
+    """Give *kernel*, not a plain one, the class of its kind whose
+    ``_shaped`` is ``_lengths_read``, and return the new set of its
+    dispatchers that keep a specialization per lines; ``None`` if it has
+    that class: it has asked before. The caller holds ``_switching``.
+
+    The class is a subclass of the kernel's class, made once and kept on
+    it as ``_pulse_asking``, so it lives as long as that class does. It is
+    an instance of the metaclass of the kernel's class, made without
+    running that metaclass or a subclass hook (``_Made``): what they set on
+    the kernel's class it finds there, but for the caches and the registry
+    of an ABC, which are its own. It is named as the kernel's class
+    (module, qualified name, docstring and first line too), so the kernel's
+    type prints and documents as that class."""
+    own = kernel.__class__.__dict__
+    if "_shaped" in own:
+        return None
+    asking = own.get("_pulse_asking")
+    if asking is None:
+        cls = kernel.__class__
+        asking = _new_class(  # type: ignore[call-overload]
+            cls.__class__,
+            cls.__name__,
+            (_Made, cls),
+            {
+                "_shaped": _SHAPED,
+                "__init_subclass__": _subclassed,
+                "__module__": cls.__module__,
+                "__qualname__": cls.__qualname__,
+                "__doc__": cls.__doc__,
+                "__firstlineno__": own.get("__firstlineno__"),
+            },
+        )
+        if "_abc_impl" in own:
+            # An ABC: its caches and registry are the class's own, as a
+            # class statement makes them, not the user's class's.
+            _abc_init(asking)
+        try:
+            # Past a metaclass's own ``__setattr__``. A class that takes no
+            # attribute has a class made for each of its kernels.
+            _set_on_class(cls, "_pulse_asking", asking)
+        except (AttributeError, TypeError):
+            if cls.__flags__ & _IMMUTABLE:
+                # Its kernels cannot change class: they keep it, as
+                # before (a dispatcher another thread makes for one
+                # while it is first asked is not found).
+                keyed: weakref.WeakSet[Any] = weakref.WeakSet()
+                kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+                return keyed
+    keyed = weakref.WeakSet()
+    kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+    kernel.__class__ = asking
+    return keyed
 
 
 class _AskingKernel(Kernel):  # type: ignore[type-arg]
@@ -215,6 +373,10 @@ class _AskingKernel(Kernel):  # type: ignore[type-arg]
     it traces: every program is traced once, whichever threads ask for it
     first.
     """
+
+    @property
+    def _shaped(self) -> tuple[int, ...]:  # type: ignore[override]
+        return _lengths_read(self)
 
     def _specialize(self, values: tuple[Any, ...], target: Any, options: Any) -> _Entry:
         for dispatcher in tuple(self._keyed_by_lines):  # type: ignore[attr-defined]
@@ -246,7 +408,17 @@ class _ByLines(_Placing):
         kernel._keyed_by_lines.add(self)
 
     def _key(self, target: QuantumSystem, values: tuple[Any, ...]) -> Any:
-        key = _Placing._key(self, target, values)
+        # ``_Placing._key``, written out: this one reads the kernel's own
+        # entry for its lengths (``_lengths_read``).
+        kernel = self.kernel
+        static = kernel._split[0]
+        fingerprint = (
+            (target._structure or _structure(target), target.control_system)
+            if kernel._slotted
+            else target._identity
+        )
+        lengths = [len(values[i]) for i in kernel.__dict__["_shaped"]]
+        key = (fingerprint, static, *[_static_key(values[i]) for i in static], *lengths)
         try:
             held, table = self._tables[id(target)]
         except (AttributeError, KeyError):

@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""A measurement result that a rolled loop's body may rebind under one name
-and that is held elsewhere too as the loop begins: under another name, in a
-list, in an object, in a condition kept in a name.
+"""A bit known only when the program runs (a measurement result, or the
+truth of a condition on the answers of classical calls) that a rolled
+loop's body may rebind under one name and that is held elsewhere too as the
+loop begins: under another name, in a list, in an object, in a condition
+kept in a name.
 
 The ops of a rolled body name the value a name held when the body was
 traced, and the loop gives every use of a carried value in its body the
@@ -12,7 +14,7 @@ follow the rebound name from the second iteration on. Nor can two names
 that enter on one value and leave on different ones be one carried value.
 
 This is settled before the body is traced, from what is known then: the
-names the body's code stores, and whether the result a name holds has any
+names the body's code stores, and whether the bit a name holds has any
 other holder. Such a name enters the loop on a value of its own, which is
 the shared value and yet another one to the uses in the body: the loop that
 carries it begins on the shared value. The packed builder is given a record
@@ -22,7 +24,15 @@ being built; the builder that keeps every op is given a loop of no
 iterations that carries the shared value.
 
 The tracer imports this module when a loop that may roll begins after a
-readout.
+readout. In a kernel that has read nothing out, the only bit a name can
+hold is the truth of a condition on answers, which ``not`` of its negation
+gives as a value (``_conditions.held``): the loops from there on are looked
+at too (``_loop_bits.look_at_loops``).
+
+Such a bit differs from a result, and a trace that holds one settles the
+difference in a module of its own (``_loop_bits``), which it loads at the
+first such bit: a trace without one runs what it always ran, and loads what
+it always loaded.
 """
 
 from __future__ import annotations
@@ -138,9 +148,10 @@ def _twins(builder: PackedIRBuilder, at: int, owns: list[IRValue]) -> dict[int, 
 def roll(
     emitter: PulseIREmitter, loop: _Loop, prog: bc.DecodedCode, for_idx: int, exit_idx: int
 ) -> bool:
-    """``emitter._roll`` for a loop entered after a readout: each name the
-    body's code stores that holds a result with another holder is bound,
-    for the trace, to a value of its own that stands for the result.
+    """``emitter._roll`` for a loop entered after a readout, or after a
+    bit of a condition on answers became a value: each name the body's
+    code stores that holds such a bit with another holder is bound, for
+    the trace, to a value of its own that stands for the bit.
 
     Another holder is anything that holds a reference to the result
     object: another name, a list, a dict, an object's attribute, a closure,
@@ -174,7 +185,7 @@ def roll(
         found = _body(prog, for_idx, exit_idx)
     shared = []
     for n in found[0]:
-        if local_vars.get(n).__class__ is IRValue and local_vars[n].vtype == "measurement":
+        if local_vars.get(n).__class__ is IRValue and local_vars[n].vtype in ("measurement", "i1"):
             # References other than the name's own. No name of this
             # function is bound to the result: a frame's locals can be
             # held by others. The fresh list is one the collector tracks:
@@ -197,47 +208,69 @@ def roll(
     # The packed builder is given a record for it; the builder that keeps
     # every op, a loop of no iterations that carries the result.
     packed = isinstance(builder, PackedIRBuilder)
-    entered = []
-    for n in shared:
-        value = local_vars[n]
-        if packed:
-            own = _stand_in(builder, value)
-        else:
-            builder.emit("scf.for", (), (), {"lb": 0, "ub": 0, "step": 1, "var": n})
-            builder.emit("scf.yield", (value,), ())
-            (own,) = builder.emit("scf.for_end", (value,), (value.vtype,), {"iter_args": [n]})
-        local_vars[n] = own
-        entered.append((n, value, own))
-    # Two of them may leave the loop on one value: where the packed builder
-    # writes the payload of each loop's end record is kept while the body
-    # is traced. The last is this loop's.
-    ends: list[int] = []
-    watched = packed and len(entered) > 1
-    if watched:
-        record = builder._record
-        shadowed = builder.__dict__.get("_record")
-
-        def recording(opcode: int, payload: list[int]) -> None:
-            record(opcode, payload)
-            if opcode == _FOR_END:
-                ends.append(builder._cur - len(payload))
-
-        builder._record = recording
-    if found[1]:
-        rolls = _AROUND.setdefault(id(emitter), [])
-        rolls.append(list(map(id, local_vars.values())))
+    entered: list[tuple[str, IRValue, IRValue]] = []
     try:
-        rolled = emitter._roll(loop, prog, for_idx, exit_idx, False, {})
-    finally:
-        if found[1]:
-            rolls.pop()
-            if not rolls:
-                del _AROUND[id(emitter)]
-        if watched:
-            if shadowed is None:
-                del builder._record
+        for n in shared:
+            value = local_vars[n]
+            if packed:
+                own = _stand_in(builder, value)
             else:
-                builder._record = shadowed
+                builder.emit("scf.for", (), (), {"lb": 0, "ub": 0, "step": 1, "var": n})
+                builder.emit("scf.yield", (value,), ())
+                (own,) = builder.emit("scf.for_end", (value,), (value.vtype,), {"iter_args": [n]})
+            local_vars[n] = own
+            entered.append((n, value, own))
+        # Two of them may leave the loop on one value: where the packed
+        # builder writes the payload of each loop's end record is kept
+        # while the body is traced. The last is this loop's.
+        ends: list[int] = []
+        watched = packed and len(entered) > 1
+        if watched:
+            record = builder._record
+            shadowed = builder.__dict__.get("_record")
+
+            def recording(opcode: int, payload: list[int]) -> None:
+                record(opcode, payload)
+                if opcode == _FOR_END:
+                    ends.append(builder._cur - len(payload))
+
+            builder._record = recording
+        if found[1]:
+            rolls = _AROUND.setdefault(id(emitter), [])
+            rolls.append(list(map(id, local_vars.values())))
+        rolled = emitter._roll(loop, prog, for_idx, exit_idx, False, {})
+    except BaseException as stopped:
+        roll_bits = getattr(stopped, "roll_bits", None)
+        if roll_bits is not None:
+            # ``_stand_in`` was asked for a value of its own for a name of
+            # a bit of a condition, in a trace that holds one
+            # (``_loop_bits._Waiting``): the loop is ``_loop_bits``'s from
+            # here.
+            return roll_bits(emitter, loop, prog, for_idx, exit_idx, found[1], shared, entered)  # type: ignore[no-any-return]
+        # What follows the trace, where every name was given its value and
+        # the trace was begun. (Not in a ``finally``: with this handler
+        # that would be a second ``try``, and an instruction more for
+        # every loop that comes here.)
+        if len(entered) == len(shared):
+            if found[1]:
+                rolls.pop()
+                if not rolls:
+                    del _AROUND[id(emitter)]
+            if watched:
+                if shadowed is None:
+                    del builder._record
+                else:
+                    builder._record = shadowed
+        raise
+    if found[1]:
+        rolls.pop()
+        if not rolls:
+            del _AROUND[id(emitter)]
+    if watched:
+        if shadowed is None:
+            del builder._record
+        else:
+            builder._record = shadowed
     # A name the body left alone, or a loop that is written out after all:
     # the name holds the shared value again.
     for n, value, own in entered:

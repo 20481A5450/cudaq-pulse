@@ -310,7 +310,9 @@ same way:
   (0.5 ns on a 2 GHz clock, for a link that declares neither), and a link
   holds ``slots``
   requests at once: one more waits until a slot is free, so a program never
-  fails for having too many requests in flight.
+  fails for having too many requests in flight. A request holds its slot
+  from its submission until its answer is due, whenever the kernel takes
+  the answer.
 - Its answer is due after the budget: the maximum latency (or the timeout),
   plus the link's feedback time.
 - An operation whose amplitude, phase, frequency, duration or branch
@@ -490,7 +492,9 @@ a logical measurement the library has not released yet raises
 ``ExecutionError`` with the library's message, where the server answers
 NOT_READY. Each path in simulation, and each shot in emulation, starts from
 a reset decoder and replays its own earlier calls of it; ``serve_udp`` and a
-call outside a kernel use the library's one state. A handler given for a
+call outside a kernel use the library's one state.
+Emulation leaves the replay out of the service's measured time.
+A handler given for a
 call (``handlers={"get_corrections": fn}``) answers instead, taking the
 message's fields: ``(decoder_id, tag, syndrome_mapping_id, count,
 syndromes)``, ``(decoder_id, return_size, reset)``, ``(decoder_id, first,

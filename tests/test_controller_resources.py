@@ -14,7 +14,7 @@ from cudaq_pulse.classical import Link
 from cudaq_pulse.classical import calibration as cal
 from cudaq_pulse.controller import ControllerLimitError, OpClass, OpCounts, OpCycles
 
-from tests._handles import Q
+from tests._handles import Q, ladder_target
 
 _CYCLES = {"div": 8, "sqrt": 8, "exp": 12, "log": 12, "trig": 12}
 _ALONE = Processor()
@@ -451,3 +451,209 @@ def test_without_compute_limits_bodies_are_not_read(monkeypatch):
     monkeypatch.setattr(_controller_cost, "analyze_callable", fail)
     _lower(_machine(max_pulses=10_000))
     _lower(_machine())
+
+
+@pulse.classical(max_latency_ns=50, link="service")
+def _decide(outcome: pulse.Bits) -> bool:
+    return bool(outcome[0])
+
+
+@pulse.kernel
+def _answers_taken_late(a, b, c, second: int, third: int, hold: int):
+    lines = [(get_drive_line(q), get_readout_line(q)) for q in (a, b, c)]
+    wait(lines[1][1], second)
+    wait(lines[2][1], third)
+    answers = [_decide.submit([readout(r, square(40, 0.05))]) for _, r in lines]
+    sync(*[line for pair in lines for line in pair])
+    wait(lines[0][0], hold)
+    for (d, _), answer in zip(lines, answers, strict=True):
+        if answer.result():
+            drive(d, square(40, 0.2))
+
+
+def _late(slots, policy, second=400, third=800, hold=2000):
+    machine = ControlSystem(
+        controllers=[Controller()], links={"service": Link(fixed_ns=4, slots=slots)}
+    )
+    return pulse.compile(_answers_taken_late, control_system=machine, schedule=policy).lower(
+        Q[0], Q[1], Q[2], second, third, hold
+    )
+
+
+_POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("policy", _POLICIES)
+def test_a_link_slot_is_counted_until_its_answer_is_due(policy):
+    # Three requests one after the other on a link of one slot; under the
+    # late schedules each answer is taken long after it is due.
+    lowered = _late(1, policy)
+    calls = lowered.classical_report()
+    assert [(call.submit_cycles, call.due_cycles) for call in calls] == [
+        (40, 148),
+        (440, 548),
+        (840, 948),
+    ]
+    late = policy.startswith("alap")
+    assert all((call.taken_cycles > call.due_cycles) == late for call in calls)
+    report = lowered.controller_usage
+    (link,) = report.links
+    assert (link.link, link.calls_per_shot) == ("service", 3)
+    assert (link.peak_slots_used, link.slots) == (1, 1)
+    assert report.within_limits and report.violations == ()
+    assert str(report).splitlines()[0] == "Controller usage: within limits"
+
+
+def _in_flight(calls):
+    """The most requests between their submission and the cycle their
+    answer is due, counted cycle by cycle."""
+    last = max(call.due_cycles for call in calls)
+    return max(
+        sum(call.submit_cycles <= cycle < call.due_cycles for call in calls)
+        for cycle in range(last + 1)
+    )
+
+
+@pytest.mark.parametrize("policy", _POLICIES)
+@pytest.mark.parametrize("slots", [1, 2, 3])
+@pytest.mark.parametrize(
+    "second, third", [(0, 0), (0, 400), (40, 80), (100, 100), (104, 216), (400, 800)]
+)
+def test_the_link_rows_of_a_program_that_compiles_are_within_its_slots(
+    policy, slots, second, third
+):
+    # The schedule holds a request back until a slot is free, so no program
+    # that compiles holds more requests than its link has slots.
+    lowered = _late(slots, policy, second, third, hold=600)
+    report = lowered.controller_usage
+    (link,) = report.links
+    assert link.peak_slots_used == _in_flight(lowered.classical_report()) <= slots
+    assert report.within_limits
+
+
+@pytest.mark.level2
+@pytest.mark.parametrize("seed", range(40))
+def test_generated_requests_never_report_more_than_their_slots(seed):
+    import random
+
+    rng = random.Random(seed)
+    for policy in _POLICIES:
+        slots = rng.randint(1, 3)
+        second, third = rng.randrange(0, 300, 4), rng.randrange(0, 600, 4)
+        lowered = _late(slots, policy, second, third, hold=rng.choice([0, 200, 1000]))
+        report = lowered.controller_usage
+        (link,) = report.links
+        assert link.peak_slots_used == _in_flight(lowered.classical_report()) <= slots, (
+            policy,
+            slots,
+            second,
+            third,
+        )
+        assert report.within_limits
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("policy", _POLICIES)
+def test_a_request_submitted_the_cycle_before_another_is_due_holds_a_second_slot(policy):
+    # The second request is submitted on cycle 147, the last cycle before the
+    # first answer is due: both hold a slot on that cycle, under every
+    # schedule. A slot is held for at least one cycle too, but that bound
+    # never decides the count: a request holds its link for at least one
+    # cycle, so no answer is due on the cycle of its submission.
+    lowered = _late(2, policy, 107, 800, hold=600)
+    calls = lowered.classical_report()
+    assert [(call.submit_cycles, call.due_cycles) for call in calls[:2]] == [
+        (40, 148),
+        (147, 255),
+    ]
+    (link,) = lowered.controller_usage.links
+    assert (link.peak_slots_used, link.slots) == (2, 2)
+
+
+@pulse.classical(max_latency_ns=50, link="service", latency_mode="blocking")
+def _decide_blocking(outcome: pulse.Bits) -> bool:
+    return bool(outcome[0])
+
+
+@pulse.kernel
+def _blocking_wait_first(a, b):
+    ra, rb, da, db = get_readout_line(a), get_readout_line(b), get_drive_line(a), get_drive_line(b)
+    first = _decide.submit([readout(ra, square(40, 0.05))])
+    wait(rb, 400)
+    second = readout(rb, square(40, 0.05))
+    sync(ra, da, rb, db)
+    if _decide_blocking.submit([second]).result():
+        drive(db, square(40, 0.2))
+    if first.result():
+        drive(da, square(40, 0.2))
+
+
+def _two_controllers(**processor):
+    return ladder_target(
+        4,
+        control_system=ControlSystem(
+            controllers=[
+                Controller(drive_lines=[0, 1], readout_lines=[0, 1], **processor),
+                Controller(drive_lines=[2, 3], readout_lines=[2, 3]),
+            ],
+            links={"service": Link(fixed_ns=4, slots=1)},
+        ),
+    )
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("policy", _POLICIES)
+def test_a_processor_of_the_link_compiles_a_request_submitted_once_the_other_is_due(policy):
+    # On two controllers with a processor, compiling checks the link rows.
+    # The blocking wait on the second line comes before the first answer's
+    # use, so every schedule takes that answer at cycle 548, when the second
+    # request is due; the second request is submitted at cycle 440, after the
+    # first is due, and the one slot holds one request at a time (counted
+    # until each answer is taken, both would hold it from cycle 440).
+    target = _two_controllers(processors=[Processor(links=["service"], max_concurrent_calls=2)])
+    lowered = pulse.compile(_blocking_wait_first, quantum_system=target, schedule=policy).lower(
+        target.qudits[0], target.qudits[1]
+    )
+    assert lowered.options.schedule == policy
+    calls = [(c.submit_cycles, c.due_cycles, c.taken_cycles) for c in lowered.classical_report()]
+    assert calls == [(40, 148, 548), (440, 548, 548)]
+    report = lowered.controller_usage
+    (link,) = report.links
+    assert (link.peak_slots_used, link.slots) == (1, 1)
+    assert report.within_limits
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("policy", _POLICIES)
+def test_compiling_for_one_controller_that_drives_every_line_does_not_read_the_link_rows(
+    policy, monkeypatch
+):
+    # One controller that drives and reads every line, with a processor of
+    # the link, is checked as that controller with its processors: compiling
+    # reads no link row. On two controllers it reads them.
+    real = _controller_cost._link_usage
+    read = []
+
+    def counted(*args):
+        read.append(args)
+        return real(*args)
+
+    monkeypatch.setattr(_controller_cost, "_link_usage", counted)
+    processor = Processor(links=["service"], max_concurrent_calls=3)
+    machine = ControlSystem(
+        controllers=[Controller(processors=[processor])],
+        links={"service": Link(fixed_ns=4, slots=1)},
+    )
+    lowered = pulse.compile(_answers_taken_late, control_system=machine, schedule=policy).lower(
+        Q[0], Q[1], Q[2], 400, 800, 2000
+    )
+    assert read == []
+    (link,) = lowered.controller_usage.links
+    assert (link.peak_slots_used, link.slots) == (1, 1)
+    read.clear()
+    target = _two_controllers(processors=[Processor(links=["service"], max_concurrent_calls=2)])
+    pulse.compile(_blocking_wait_first, quantum_system=target, schedule=policy).lower(
+        target.qudits[0], target.qudits[1]
+    )
+    assert read

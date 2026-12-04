@@ -45,6 +45,23 @@ def two_lines(a, b):
     drive(e, square(16, 0.1))
 
 
+@pulse.kernel
+def sums(q, amp: float, gain: float, level: float):
+    d = get_drive_line(q)
+    drive(d, wf_sub(gaussian(40, amp, 10.0), wf_scale(square(40, 0.05), gain)))
+    drive(d, wf_neg(wf_mul(gaussian(40, level, 10.0), square(40, 0.5))))
+
+
+@pulse.kernel
+def summed_shapes(q):
+    d = get_drive_line(q)
+    drive(d, wf_add(gaussian(40, 0.1, 10.0), square(40, 0.05)))
+    drive(d, wf_add(gaussian(40, 0.4, 10.0), square(40, 0.05)))
+    drive(d, wf_scale(wf_add(gaussian(40, 0.1, 10.0), square(40, 0.05)), 2.0))
+    drive(d, wf_mul(gaussian(40, 0.1, 10.0), square(40, 0.5)))
+    drive(d, wf_mul(gaussian(40, 0.4, 10.0), square(40, 0.5)))
+
+
 def _ids(program):
     return [(w["id"], w.get("shape_id")) for w in program["waveforms"]]
 
@@ -102,6 +119,20 @@ def test_the_export_says_what_each_float_parameter_reaches():
     }
 
 
+def test_an_amplitude_inside_a_sum_reaches_the_shape():
+    compiled = pulse.compile(sums)
+    a = compiled.lower(Q[0], 0.1, 0.5, 0.2).export_to_controller(version=2)
+    b = compiled.lower(Q[0], 0.4, 0.5, 0.3).export_to_controller(version=2)
+    assert {k: v["reaches"] for k, v in a["parameters"].items()} == {
+        "amp": ["shape"],
+        "gain": ["shape"],
+        "level": ["amplitude"],
+    }
+    # amp changes the sum's shape; level only the product's amplitude.
+    pairs = zip(a["waveforms"], b["waveforms"], strict=True)
+    assert [x["shape_id"] == y["shape_id"] for x, y in pairs] == [False, True]
+
+
 def test_a_program_without_float_parameters_lists_none():
     program = pulse.compile(two_lines).lower(Q[0], Q[1]).export_to_controller(version=2)
     assert "parameters" not in program
@@ -120,6 +151,19 @@ def test_waveform_samples_is_the_memory_of_each_line():
     per_line = Controller(waveform_memory_samples=95, waveform_memory="per_line")
     assert per_line == Controller(waveform_memory_samples=95)
     assert check(lowered, per_line) == check(lowered, Controller(waveform_memory_samples=95))
+
+
+def test_sums_of_shapes_at_other_amplitudes_take_their_own_memory():
+    lowered = pulse.compile(summed_shapes).lower(Q[0])
+    # Two sums of different shapes and one product: 3 * 40 samples. The
+    # scaled sum has the first sum's shape, and the two products share one.
+    assert check(lowered, Controller(waveform_memory_samples=120)) == []
+    assert check(lowered, Controller(waveform_memory_samples=119)) == [
+        "line 0: its waveforms take 120 samples; the controller's waveform memory holds 119"
+    ]
+    on_line = ControlSystem(controllers=[Controller(waveform_memory_samples=119, drive_lines=[0])])
+    with pytest.raises(ControllerLimitError, match="its waveforms take 120 samples"):
+        pulse.compile(summed_shapes, control_system=on_line).lower(Q[0])
 
 
 def test_a_shared_memory_holds_the_waveforms_of_every_line_once():
@@ -144,7 +188,9 @@ def test_the_memory_reaches_the_export_only_when_shared():
     assert program["controller"]["waveform_memory_samples"] == 4096
     assert program["controller"]["waveform_memory"] == "shared"
     assert lowered.export_to_controller()["limits"]["waveform_memory"] == "shared"
-    assert unroll(program)["limits"] == shared.as_dict()
+    # The limits of an export are the controller's data, with a peer latency
+    # of 0 where the controller states none.
+    assert unroll(program)["limits"] == {**shared.as_dict(), "peer_latency_cycles": 0}
     json.dumps(program)
     per_line = Controller(waveform_memory_samples=4096)
     assert "waveform_memory" not in per_line.as_dict()
@@ -152,7 +198,10 @@ def test_the_memory_reaches_the_export_only_when_shared():
         Q[0], Q[1]
     )
     assert "waveform_memory" not in plain.export_to_controller(version=2)["controller"]
-    assert unroll(plain.export_to_controller(version=2))["limits"] == per_line.as_dict()
+    assert unroll(plain.export_to_controller(version=2))["limits"] == {
+        **per_line.as_dict(),
+        "peer_latency_cycles": 0,
+    }
 
 
 def test_the_memory_takes_its_strings_or_its_members():
@@ -226,7 +275,8 @@ def test_the_structured_format_writes_the_controller_and_names_its_links_anew():
         pulse.compile(feedback, control_system=plain).lower(Q[0]).export_to_controller(version=2)
     )
     assert program["controller"]["processors"] == []
-    assert unroll(program)["limits"] == Controller().as_dict()
+    # As the controller's data, with the 0 of a peer latency that is not stated.
+    assert unroll(program)["limits"] == {**Controller().as_dict(), "peer_latency_cycles": 0}
 
 
 def test_values_no_limit_depends_on_are_bound_without_a_check(monkeypatch):

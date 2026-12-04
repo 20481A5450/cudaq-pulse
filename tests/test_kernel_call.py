@@ -384,8 +384,17 @@ class _Gates:
         drive(d, square(16, AMPLITUDE))
 
 
-@pytest.mark.level0
-@pytest.mark.parametrize("route", ["method", "classmethod", "partial", "dict", "list", "tuple"])
+@pytest.mark.parametrize(
+    "route",
+    [
+        pytest.param("method", marks=pytest.mark.level0),
+        "classmethod",
+        pytest.param("partial", marks=pytest.mark.level0),
+        "dict",
+        "list",
+        "tuple",
+    ],
+)
 def test_cache_tracks_globals_of_indirect_helpers(route, monkeypatch):
     gates = _Gates()
     partial = functools.partial(_drive, duration=16)
@@ -1102,6 +1111,47 @@ def test_the_launcher_reports_a_missing_script_or_module_without_a_traceback(tmp
         missing_nested_module.stderr.splitlines()[-1]
         == "python -m cudaq_pulse: error: no module named missing_pkg.sub"
     )
+
+
+@pytest.mark.parametrize(
+    ("module", "message"),
+    [
+        (
+            "bare_pkg",
+            "python -m cudaq_pulse: error: 'bare_pkg' is a package and cannot be directly executed",
+        ),
+        (".tool", "python -m cudaq_pulse: error: relative module names are not supported: .tool"),
+    ],
+    ids=["package-without-main", "relative-name"],
+)
+def test_the_launcher_reports_a_module_it_cannot_run_without_a_traceback(
+    tmp_path: Path, module: str, message: str
+):
+    # A package of the test's own: which standard library packages have a
+    # __main__ module changes between Python versions (json has one from 3.14).
+    (tmp_path / "bare_pkg").mkdir()
+    (tmp_path / "bare_pkg" / "__init__.py").write_text("")
+    run = _launch_module(tmp_path, "--quantum-system", "transmon_surface17", "-m", module)
+    assert run.returncode == 2
+    assert "Traceback" not in run.stderr
+    assert "cudaq-pulse: quantum system" not in run.stderr
+    assert run.stderr.splitlines()[-1] == message
+
+
+def test_the_launcher_still_runs_a_package_with_a_main_module(tmp_path: Path):
+    package = tmp_path / "runnable_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "__main__.py").write_text("print('ran')\n")
+    run = _launch_module(tmp_path, "--quantum-system", "transmon_surface17", "-m", "runnable_pkg")
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "ran"
+
+    plain = _launch_module(
+        tmp_path, "--quantum-system", "transmon_surface17", "-m", "json.tool", "--help"
+    )
+    assert plain.returncode == 0, plain.stderr
+    assert "usage:" in plain.stdout
 
 
 def test_the_launcher_keeps_the_traceback_for_errors_inside_a_running_script_or_module(

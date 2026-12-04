@@ -1361,5 +1361,5 @@ def test_a_system_file_names_a_model_it_cannot_hold():
         },
         model=Custom,
     )
-    with pytest.raises(InvalidValueError, match="Custom is not one"):
+    with pytest.raises(InvalidValueError, match="Custom is neither"):
         target.as_dict()

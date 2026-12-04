@@ -270,10 +270,11 @@ stepped throughout.
 Unsupported Execution Features
 ------------------------------
 
-The simulation lowering fails explicitly for observables, systems with
-no simulation model, products of two float arguments, arbitrary Python waveform
-callbacks, and waveform-algebra nodes. Built-in waveforms and
-``custom_samples`` are supported. The callback runtime holds 1024
+The simulation lowering fails explicitly for observables and for systems
+with no simulation model. Built-in waveforms, ``custom`` and
+``custom_samples`` waveforms and their arithmetic (``wf_add``, ``wf_sub``,
+``wf_mul``, ``wf_scale``, ``wf_neg``) are supported, also with float
+kernel arguments in them, affine or not. The callback runtime holds 1024
 time-dependent coefficients per evolution: four per coupling between
 detuned qudits and, with the default operator lowering, two per driven
 qudit, whose pulses share one per quadrature. The ``banded`` and ``dense``

@@ -74,7 +74,8 @@ uses the same layout, and measurements report quantum system qudits.
 
 The native simulation lowering is a transmon model in one rotating frame per
 qudit, with the levels the quantum system's simulation model declares for it (three
-for a ``TransmonModel``) unless ``levels`` sets them. Drive envelopes are converted to X/Y Hamiltonian
+for a ``TransmonModel`` or an ``OscillatorModel``) unless ``levels`` sets them. An
+``OscillatorModel`` qudit that gives no ``anharmonicity_hz`` is a linear mode. Drive envelopes are converted to X/Y Hamiltonian
 coefficients in radians per nanosecond; tone frequency and phase determine the
 rotating-frame detuning and quadrature. Drive terms are in the rotating-wave
 approximation: the counter-rotating terms, which turn at about twice the
@@ -92,9 +93,9 @@ Boltzmann ratio p / (1 - p) per level) unless ``initial_state`` is given,
 and relaxes towards it: down at (1 - p) / T1 and up at p / T1, so
 populations relax at the measured 1 / T1. Qudits dephase at their Ramsey
 T2*, or at their Hahn-echo T2 with ``simulate(..., dephasing="t2_echo")``.
-A coupling's operator comes from the system's ``model``: for a
-``TransmonModel`` it is the exchange g (a^dagger b + a b^dagger), with
-``strength_hz`` = g / 2 pi, in the rotating-wave approximation (the
+A coupling's operator comes from the system's ``model``: for an
+``OscillatorModel``, and a ``TransmonModel`` (its subclass), it is the
+exchange g (a^dagger b + a b^dagger), with ``strength_hz`` = g / 2 pi, in the rotating-wave approximation (the
 counter-rotating terms a b and a^dagger b^dagger are dropped). In the
 qudits' own frames it turns at their detuning, so detuned qudits exchange
 little and coupled transmons with three or more levels acquire the
@@ -106,6 +107,21 @@ its ladder operator (X = a + a^dagger, Y = i(a^dagger - a)) and
 ``anharmonicity_hz`` adds (alpha / 2) n (n - 1), so leakage out of the qubit
 subspace is modeled; with two levels the anharmonicity is calibration
 metadata only.
+
+A qudit of many levels with no anharmonicity is a harmonic oscillator cut
+off at its highest level: an ``OscillatorModel`` qudit that gives no
+``anharmonicity_hz``, or a qudit with ``anharmonicity_hz=0.0``. The
+library's physics tests compare such a qudit with closed forms: a resonant
+drive takes the vacuum to a coherent state, ``t1_us`` is the loss of one
+photon at a time and keeps a coherent state pure, an exchange coupling to a
+transmon moves the oscillator's frequency with the transmon's level (the
+dispersive shift), a ``residual_zz`` entry with a two-level qudit lets that
+qudit read the oscillator's photon-number parity, and a resonant coupling
+to a qubit gives the vacuum Rabi oscillation at 2 g sqrt(n + 1) from n
+photons. The number of levels is a cut-off you choose (the model's
+``levels``, or ``levels`` of ``simulate``), and nothing warns when the
+highest level holds population; a readout of the oscillator itself
+measures its photon number, one outcome per level.
 
 .. _measurement-simulation:
 
@@ -212,9 +228,12 @@ What is not modeled
 - With two levels a qudit's anharmonicity is calibration metadata only.
 - Emulation runs timing and classical calls without physics.
 
-The simulation lowering fails explicitly for observables, systems with no
-simulation model, products of two float arguments, arbitrary Python waveform
-callbacks, and waveform-algebra nodes. "Unsupported Execution Features" in
+The simulation lowering fails explicitly for observables and for systems
+with no simulation model. Built-in waveforms, ``custom`` and
+``custom_samples`` waveforms and their arithmetic (``wf_add``, ``wf_sub``,
+``wf_mul``, ``wf_scale``, ``wf_neg``) simulate on both backends, also with
+float kernel arguments in them, affine or not. "Unsupported Execution
+Features" in
 :doc:`../user_guide/gpu_execution` has the whole list, and "Calibrated
 gates" in :doc:`../user_guide/transmon_surface17` says what the built-in
 system's simulation includes.

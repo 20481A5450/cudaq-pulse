@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import cudaq_pulse as pulse
+import numpy as np
 import pytest
 from cudaq_pulse import Controller, ControlSystem, _validation, backends
 from cudaq_pulse.controller import _EVENT_KINDS, _FORMATS, ReadoutLine, unroll
@@ -440,6 +442,33 @@ def test_validate_checks_its_arguments():
         backends.validate(object())  # type: ignore[arg-type]
     with pytest.raises(backends.BackendNotFoundError):
         backends.validate("no_such_backend")
+
+
+@pytest.mark.parametrize(
+    ("options", "error", "message"),
+    [
+        ({"shots_count": "10"}, pulse.InvalidTypeError, "shots_count must be an int, got '10'"),
+        ({"shots_count": 2.5}, pulse.InvalidTypeError, "shots_count must be an int, got 2.5"),
+        ({"shots_count": True}, pulse.InvalidTypeError, "shots_count must be an int, got True"),
+        ({"tolerance": "5%"}, pulse.InvalidTypeError, "tolerance must be a number, got '5%'"),
+        (
+            {"tolerance": float("inf")},
+            pulse.InvalidValueError,
+            "tolerance must be a finite number, at least 0, got inf",
+        ),
+    ],
+    ids=["str-count", "float-count", "bool-count", "str-tolerance", "inf-tolerance"],
+)
+def test_validate_checks_the_type_of_its_options_before_the_backend(options, error, message):
+    # No backend named "toy" is installed: the option, not the backend, is reported.
+    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+        backends.validate("toy", **options)
+
+
+def test_validate_takes_a_numpy_count_and_an_int_or_float_tolerance():
+    for options in ({"shots_count": np.int64(10)}, {"tolerance": 1}, {"tolerance": 0.1}):
+        with pytest.raises(backends.BackendNotFoundError):
+            backends.validate("no_such_backend", **options)
 
 
 def test_only_controllers_that_opt_in_are_validated(ideal):

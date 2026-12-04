@@ -44,6 +44,7 @@ from __future__ import annotations
 import importlib
 import sys
 import threading
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -385,18 +386,28 @@ class _Answer:
         self.call = call
 
     def __call__(self, *inputs: Any, history: Sequence[Any] | None = None) -> Any:
-        name = self.message.name
-        decoder_id = self.decoder_id
-        if history is not None and name != "get_corrections":
-            return None  # the get that needs the state replays it
+        if history is not None:
+            return self.served(inputs, history)[0]
         with _LOCK:
-            decoders = _decoders(name)
-            if history is None:
-                return _live(decoders, self, inputs)
-            pending = _replay(decoders, decoder_id, history)
-            if not pending:
+            return _live(_decoders(self.message.name), self, inputs)
+
+    def served(self, inputs: Sequence[Any], history: Sequence[Any]) -> tuple[Any, float]:
+        """The answer to the path or shot that made the calls *history*, and
+        the time in ns the decoder took to give it. The replay of those calls
+        is not timed: a decoder that serves the shot live made them as they
+        came."""
+        if not self.message.answers:
+            return None, 0.0  # the read that needs the state replays it
+        with _LOCK:
+            decoders = _decoders(self.message.name)
+            if not _replay(decoders, self.decoder_id, history):
                 raise _NotReadyError
-            return decoders.get(decoder_id, self.size, bool(inputs[2]))
+            start = time.perf_counter_ns()
+            answer = self._read(decoders, inputs)
+            return answer, float(time.perf_counter_ns() - start)
+
+    def _read(self, decoders: Any, inputs: Sequence[Any]) -> Any:
+        return decoders.get(self.decoder_id, self.size, bool(inputs[2]))
 
     def _key(self) -> tuple[int, ...]:
         if self.message.name == "reset_decoder":
@@ -491,18 +502,13 @@ class _AddedAnswer(_Answer):
     __slots__ = ()
 
     def __call__(self, *inputs: Any, history: Sequence[Any] | None = None) -> Any:
-        message = self.message
-        decoder_id = self.decoder_id
-        if history is not None and not message.answers:
-            return None  # the read that needs the state replays it
+        if history is not None:
+            return self.served(inputs, history)[0]
         with _LOCK:
-            decoders = _decoders(message.name)
-            if history is None:
-                return _live_added(decoders, self, inputs)
-            pending = _replay(decoders, decoder_id, history)
-            if not pending:
-                raise _NotReadyError
-            return decoders.logical(decoder_id, int(inputs[1]), self.size, bool(inputs[3]))
+            return _live_added(_decoders(self.message.name), self, inputs)
+
+    def _read(self, decoders: Any, inputs: Sequence[Any]) -> Any:
+        return decoders.logical(self.decoder_id, int(inputs[1]), self.size, bool(inputs[3]))
 
 
 def _live_added(decoders: Any, answer: _Answer, inputs: Sequence[Any]) -> Any:
