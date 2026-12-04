@@ -356,11 +356,15 @@ or stop together, or one starts where another ends), the step of the
 output is taken as the sum of the sizes of their steps. That is the step
 when their tones are in phase at that instant, and the most it can be when
 they are not, so two squares of 0.1 that start together on such a line are
-refused under 0.15 whatever their frequencies and phases.
+refused under 0.15 whatever their frequencies and phases. Where one of
+those steps is past the limit on its own, the error names both: that step,
+and the larger step of the output.
 
 A line under its controller's limit that has none of its own states it
 with ``math.inf``: ``DriveLine(0, max_slew_per_ns=math.inf)`` plays without a
-slew limit beside lines that keep the controller's.
+slew limit beside lines that keep the controller's. JSON has no infinity,
+so ``as_dict()`` and a system file write it as the string ``"inf"``, which
+the system-file reader reads back for these two limits.
 
 ``max_frequency_offset_hz`` bounds the tone of every drive on the line: its
 frequency, after any ``set_frequency`` or ``shift_frequency``, may be at

@@ -67,7 +67,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   are stated; no export lists them, so exports are unchanged, and the
   quantum system's fingerprint does not depend on them. A `ReadoutLine`
   states neither, and `DriveLine(0, max_slew_per_ns=math.inf)` states that a
-  line under its controller's limit has none. A control system that states
+  line under its controller's limit has none; `as_dict()` and system files
+  write it `"inf"`, which stays JSON. A control system that states
   neither runs no new check, also in a process where another one does.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly

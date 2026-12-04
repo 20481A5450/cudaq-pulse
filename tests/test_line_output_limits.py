@@ -808,6 +808,30 @@ def test_tones_at_other_frequencies_and_a_controller_limit_add_up_alike():
     assert "(Controller.max_slew_per_ns)" in str(error.violations[0])
 
 
+def test_a_step_past_the_limit_alone_also_names_the_larger_step_of_the_output():
+    @pulse.kernel
+    def big_and_small(a, b):
+        x, y = get_drive_line(a), get_drive_line(b)
+        sync(x, y)
+        drive(x, square(40, 0.2))
+        drive(y, square(40, 0.1))
+
+    error = _refused(big_and_small, _shared_box(0.15), Q[0], Q[1])
+    texts = [str(v) for v in error.violations]
+    bound = "the line plays at most 0.15 per ns (DriveLine.max_slew_per_ns)"
+    together = "together with the drives of qudit 1 on its output, the sum of its tones"
+    assert texts == [
+        f"line 0 (drive of qudit 0): the drive at 0 changes by 0.2 per ns from idle at its "
+        f"start; {bound}",
+        f"line 0 (drive of qudit 0): the drive at 0 changes by 0.2 per ns into idle at its "
+        f"end; {bound}",
+        f"line 0 (drive of qudit 0): the drive at 0 changes by 0.3 per ns at its start "
+        f"{together}; {bound}",
+        f"line 0 (drive of qudit 0): the drive at 0 changes by 0.3 per ns at its end "
+        f"{together}; {bound}",
+    ]
+
+
 def test_dedicated_lines_are_read_one_by_one():
     box = pulse.ControlSystem(
         controllers=[
@@ -837,6 +861,42 @@ def test_a_line_states_no_limit_under_its_controllers_with_inf():
     line = DriveLine(0, max_slew_per_ns=math.inf, max_frequency_offset_hz=math.inf)
     assert repr(line) == "DriveLine(0, max_slew_per_ns=inf, max_frequency_offset_hz=inf)"
     assert pickle.loads(pickle.dumps(line)) == line
+
+
+def test_a_system_file_writes_no_limit_as_the_string_inf_and_reads_it_back():
+    import math
+
+    controller = pulse.Controller(
+        drive_lines=[
+            DriveLine(0, max_slew_per_ns=math.inf, max_frequency_offset_hz=math.inf),
+            DriveLine([1, 2], max_concurrent_tones=2, max_slew_per_ns=math.inf),
+        ],
+        readout_lines=[0, 1, 2],
+        max_slew_per_ns=0.05,
+        max_frequency_offset_hz=math.inf,
+    )
+    qs = pulse.quantum_system(
+        "transmon_surface17",
+        layout=[0, 1, 2],
+        control_system=pulse.ControlSystem(controllers=[controller]),
+    )
+    data = qs.as_dict()
+    (written,) = data["control_system"]["controllers"]
+    assert written["max_frequency_offset_hz"] == "inf"
+    assert written["drive_lines"][0] == {
+        "qudit": 0,
+        "max_slew_per_ns": "inf",
+        "max_frequency_offset_hz": "inf",
+    }
+    assert written["drive_lines"][1]["max_slew_per_ns"] == "inf"
+    text = json.dumps(data, allow_nan=False)
+    back = pulse.QuantumSystem.from_dict(json.loads(text))
+    assert back == qs
+    assert back.control_system.controllers[0].drive_lines[0].max_slew_per_ns == math.inf
+    assert back.control_system.controllers[0].max_frequency_offset_hz == math.inf
+    written["drive_lines"][0]["max_slew_per_ns"] = "Infinity"
+    with pytest.raises(pulse.QuantumSystemDefinitionError, match="max_slew_per_ns"):
+        pulse.QuantumSystem.from_dict(data)
 
 
 def test_the_refusal_of_a_run_time_envelope_names_the_form_that_works():
@@ -1021,6 +1081,135 @@ def test_kept_loops_read_from_five_rounds_give_the_violations_of_every_round(see
         Q[0], Q[1]
     )
     for limits in _LIMITED_BOXES:
+        summarized = _line_limits.violations(lowered, limits)
+        monkeypatch.setattr(_line_limits, "_SUMMARIZE", False)
+        every = _line_limits.violations(lowered, limits)
+        monkeypatch.setattr(_line_limits, "_SUMMARIZE", True)
+        assert summarized[1] == every[1]
+        assert list(summarized[0]) == list(every[0])
+
+
+_ROUNDS_TURNED = 70
+
+
+def _turned_each_round(after, threshold):
+    """A kept loop whose rounds turn the tone's phase right before a drive
+    (the turn folded into the drive), then a turn by *after* and a drive
+    that touches the last round's."""
+
+    @pulse.kernel(unroll_threshold=threshold)
+    def turned(q):
+        d = get_drive_line(q)
+        for _ in range(_ROUNDS_TURNED):
+            wait(d, 4)
+            shift_phase(d.tone, 0.5)
+            drive(d, square(8, 0.1))
+        shift_phase(d.tone, after)
+        drive(d, square(8, 0.1))
+
+    return turned
+
+
+@pytest.mark.parametrize(
+    ("turns", "refused"),
+    [
+        # The drive after the loop turns away from the last round's: a step
+        # of 0.2, which the third round's phase took for none.
+        pytest.param(_ROUNDS_TURNED - 3, True, marks=pytest.mark.level0),
+        # No turn after the loop: one envelope, which the third round's
+        # phase took for a turn.
+        (0, False),
+    ],
+)
+def test_a_kept_loop_that_turns_a_phase_right_before_a_drive_is_read_round_by_round(turns, refused):
+    box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
+    for threshold in (0, 10**6):
+        kernel = _turned_each_round(0.5 * turns, threshold)
+        if refused:
+            (text,) = [str(v) for v in _refused(kernel, box, Q[0]).violations]
+            assert "the drive at 840 changes by 0.2 per ns from the drive at 832 it follows" in text
+        else:
+            _fits(kernel, box, Q[0])
+
+
+_TURN_SHAPES = [
+    lambda: square(8, 0.1),
+    lambda: square(4, 0.05),
+    lambda: gaussian(16, 0.1, 4.0),
+]
+
+
+def _turning(seed):
+    """Steps of a kernel on two drive lines, before, in and after a kept
+    loop of 65 to 90 rounds (with a kept loop in it, of 1, 3 or 65 to 70),
+    whose phase turns come right before a drive."""
+    import random
+
+    rng = random.Random(seed)
+    outer, inner = rng.randint(65, 90), rng.choice([1, 3, rng.randint(65, 70)])
+
+    def steps():
+        made = []
+        for _ in range(rng.randint(1, 4)):
+            kind = rng.choice(["drive", "drive", "turn", "wait", "sync"])
+            made.append((kind, rng.randrange(2), rng.randrange(3), rng.choice([0.5, 1.0, -0.7])))
+        return made
+
+    return [steps() for _ in range(5)], outer, inner
+
+
+def _turning_kernel(plan, outer, inner):
+    before, first, middle, last, after = plan
+
+    def play(lines, steps):
+        for kind, line, shape, turn in steps:
+            if kind == "turn":
+                shift_phase(lines[line].tone, turn)
+            if kind in ("drive", "turn"):
+                drive(lines[line], _TURN_SHAPES[shape]())
+            elif kind == "wait":
+                wait(lines[line], 4)
+            elif kind == "sync":
+                sync(lines[0], lines[1])
+
+    def body(a, b):
+        lines = [get_drive_line(a), get_drive_line(b)]
+        play(lines, before)
+        for _ in range(outer):
+            play(lines, first)
+            for _ in range(inner):
+                play(lines, middle)
+            play(lines, last)
+        play(lines, after)
+
+    return pulse.kernel(body, unroll_threshold=0)
+
+
+_TURNING_BOXES = [
+    pulse.Controller(
+        drive_lines=[DriveLine(0, max_slew_per_ns=0.15), DriveLine(1, max_slew_per_ns=0.15)],
+        readout_lines=[0, 1],
+    ),
+    pulse.Controller(
+        drive_lines=[DriveLine([0, 1], max_concurrent_tones=2, max_slew_per_ns=0.25)],
+        readout_lines=[0, 1],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "seed", [s if s in (0, 47) else pytest.param(s, marks=pytest.mark.level2) for s in range(60)]
+)
+def test_kept_loops_whose_turns_are_folded_give_the_violations_of_every_round(seed, monkeypatch):
+    from cudaq_pulse import _line_limits
+
+    plain = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1])]
+    )
+    lowered = pulse.compile(_turning_kernel(*_turning(seed)), control_system=plain).lower(
+        Q[0], Q[1]
+    )
+    for limits in _TURNING_BOXES:
         summarized = _line_limits.violations(lowered, limits)
         monkeypatch.setattr(_line_limits, "_SUMMARIZE", False)
         every = _line_limits.violations(lowered, limits)

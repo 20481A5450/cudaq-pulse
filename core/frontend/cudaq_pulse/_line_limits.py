@@ -147,11 +147,18 @@ class _Limited(tuple[Any, ...]):
             data = {"qudit": data}
         for name, value in zip(_NAMES, self._limits, strict=True):
             if value is not None:
-                data[name] = value
+                data[name] = _written(value)
         return data
 
 
 _NAMES = ("max_slew_per_ns", "max_frequency_offset_hz")
+
+
+def _written(value: float) -> float | str:
+    """*value* as a system file holds it: JSON has no infinity, so
+    ``math.inf`` is the string ``"inf"``, which the system-file reader reads
+    back (``_system._infinite_limits``)."""
+    return "inf" if value == math.inf else value
 
 
 def _restored(plain: Any, slew: float | None, offset: float | None) -> Any:
@@ -199,7 +206,7 @@ def file_data(controller: Controller, data: dict[str, Any]) -> None:
     for name in _NAMES:
         value = getattr(controller, name)
         if value is not None:
-            data[name] = value
+            data[name] = _written(value)
     lines: Sequence[Any] = controller.drive_lines
     if any(isinstance(line, _Limited) for line in lines):
         data["drive_lines"] = [
@@ -379,13 +386,16 @@ _TONE_CHANGES = (
     "pulse.set_phase",
     "pulse.shift_frequency",
     "pulse.set_frequency",
+    # A phase turn right before a drive, folded into the drive.
+    "frame_phase_offset",
 )
 
 
 def _tones_change_in_loops(lowered: ScheduledKernel) -> bool:
     """Whether a kept loop of *lowered*'s module changes a tone's phase or
-    frequency: the walk that lists a loop's rounds once gives the drives
-    after such a loop the phases of its third round."""
+    frequency, by an op or by a turn folded into a drive: the walk that
+    lists a loop's rounds once gives the drives after such a loop the
+    phases of its third round."""
     regions: list[bool] = []
     for line in lowered.mlir().splitlines():
         text = line.strip()
@@ -763,8 +773,9 @@ def _together(
     sum of the sizes of their steps (exact when their tones are in phase,
     the most it can be when not), each step at most one per walk line and
     none of two in other arms of one branch. Past the limit, noted on the
-    drive of the lowest walk line among them, where no step of them is past
-    it alone."""
+    drive of the lowest walk line among them, where it is larger than each
+    step of them that is past the limit alone (noted as well, by
+    ``_slews``)."""
     program_ghz = lowered.quantum_system.clock_ghz
     at: dict[int, dict[int, list[Any]]] = {}
     for number in numbers:
@@ -780,8 +791,10 @@ def _together(
         for p in on_line[number]:
             del p.texts[noted[id(p)] :]
         for instant, size, between, p, where in mine:
-            if not _over(size * limits.rate_ghz, limits.slew):
-                at.setdefault(instant, {}).setdefault(number, []).append((size, between, p, where))
+            alone = _over(size * limits.rate_ghz, limits.slew)
+            at.setdefault(instant, {}).setdefault(number, []).append(
+                (size, between, p, where, alone)
+            )
     for instant in sorted(at):
         by_line = at[instant]
         if len(by_line) < 2:
@@ -791,11 +804,14 @@ def _together(
             continue
         total, chosen = best
         number = min(chosen)
-        size, _, p, where = chosen[number]
+        size, _, p, where, _ = chosen[number]
         line = lines[number]
         limits = by_qudit.get(line["qudit"], every)
         assert limits is not None and limits.slew is not None
         if not _over(total * limits.rate_ghz, limits.slew):
+            continue
+        largest_alone = max((s[0] for s in chosen.values() if s[4]), default=0.0)
+        if not _over(total, largest_alone):
             continue
         others = sorted(lines[n]["qudit"] for n in chosen if n != number)
         named = f"{limits.label}line {number} (drive of qudit {line['qudit']})"

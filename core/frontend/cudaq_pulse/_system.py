@@ -91,6 +91,17 @@ _PLAYED = frozenset({"drive", "readout"})
 _LIMITED: set[type] = set()
 # Those limits, the keywords a line and its controller state them by.
 _LINE_LIMITS = ("max_slew_per_ns", "max_frequency_offset_hz")
+
+
+def _infinite_limits(given: dict[str, Any]) -> dict[str, Any]:
+    """*given*, a line or controller of a system file, with a limit written
+    ``"inf"`` (JSON has no infinity) read as ``math.inf``."""
+    for name in _LINE_LIMITS:
+        if given.get(name) == "inf":
+            given[name] = math.inf
+    return given
+
+
 # A dedicated line's max_concurrent_tones (an int 1 is this object).
 _ONE_TONE = 1
 _NEEDS = MappingProxyType({"drive": "play", "readout": "readout", "wait": "wait"})
@@ -3692,7 +3703,7 @@ class _Reader:
         entry = self.mapping(data, path, known)
         if entry is None:
             return None
-        given = {k: v for k, v in entry.items() if k in known}
+        given = _infinite_limits({k: v for k, v in entry.items() if k in known})
         for name in ("detectors", "peer_latency_cycles"):
             value = given.get(name)
             if isinstance(value, Mapping):
@@ -3733,11 +3744,13 @@ class _Reader:
             entry = self.mapping(data, path, known)
             if entry is None:
                 return None
-            return self.build(path, cls, **{k: v for k, v in entry.items() if k in known})
+            return self.build(
+                path, cls, **_infinite_limits({k: v for k, v in entry.items() if k in known})
+            )
         entry = self.mapping(data, path, ("qudit", "delay_ns", *_LINE_LIMITS))
         if entry is None or self.missing(entry, path, {"qudit": "give its qudit, as 5"}):
             return None
-        given = dict(entry)
+        given = _infinite_limits(dict(entry))
         return self.build(path, cls, qudits=given.pop("qudit"), **given)
 
     def control_system(self, data: Any, path: str) -> ControlSystem | None:
