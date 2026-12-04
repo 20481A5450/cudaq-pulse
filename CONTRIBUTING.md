@@ -779,7 +779,11 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
   `dist` job checks the complete set of files with `tools/check-dist.py` and
   uploads it as the run's one artifact for upload,
   `cudaq-pulse-<version>-dist` (see [Releases](#releases)); the per-platform
-  `intermediate-*` artifacts only feed the run's own jobs.
+  `intermediate-*` artifacts only feed the run's own jobs. It runs on every
+  push to `main` and `v*` tag and on manual runs, not on pull requests. A
+  push to `main` cancels the run of the push before it, queued or in
+  progress, so only the newest commit of `main` builds wheels; a tag's run
+  and a manual run are never cancelled by another run.
 - `gpu-tests.yml`: the GPU tests, called by `ci.yml` and `wheels.yml`.
 - `docs.yml`: Sphinx with warnings as errors; deploys `main` to GitHub Pages
   once Pages takes its source from GitHub Actions, and warns until then.
@@ -979,7 +983,9 @@ releases are on GitHub only. The sdist is only on the GitHub release.
 Every run of `wheels.yml` whose builds and install tests pass uploads one
 artifact with exactly the files a release publishes,
 `cudaq-pulse-<version>-dist` (for example `cudaq-pulse-0.1.0rc1-dist` for
-the tag `v0.1.0rc1`, `cudaq-pulse-0.1.1.dev3-dist` for a push to a branch):
+the tag `v0.1.0rc1`, `cudaq-pulse-0.1.1.dev3-dist` for a push to `main`; a
+push that is no longer the newest commit of `main` when its run would end has
+none, since the next push cancels that run):
 
 ```text
 dist/          the cudaq-pulse wheels (cp312-abi3 and cp314-cp314t) and the

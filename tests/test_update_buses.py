@@ -5,6 +5,7 @@ over one bus, one at a time, each holding it for ``cycles_per_update``."""
 
 from __future__ import annotations
 
+import math
 import pickle
 from typing import Any
 
@@ -12,7 +13,7 @@ import cudaq_pulse as pulse
 import cudaq_pulse.controller as controller_module
 import pytest
 from cudaq_pulse import Controller, ControlSystem
-from cudaq_pulse.controller import ControllerLimitError, UpdateBus, check
+from cudaq_pulse.controller import ControllerLimitError, DriveLine, UpdateBus, check
 
 from tests._handles import Q, ladder_target
 
@@ -474,6 +475,695 @@ def test_spacing_that_does_not_settle_is_an_error(monkeypatch):
     monkeypatch.setattr(spacing, "MAX_ROUNDS", 1)
     with pytest.raises(pulse.CompilationError, match="did not settle after 1 reschedules"):
         _spaced(turning_loop, unroll_threshold=10**6)
+
+
+# ── Spacing under each schedule ─────────────────────────────────────────────
+
+POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+THREE = Controller(
+    update_buses=[UpdateBus(drive_lines=[0, 1, 2], cycles_per_update=8)], space_updates=True
+)
+
+
+@pulse.kernel
+def three_turned(a, b, c):
+    lines = [get_drive_line(q) for q in (a, b, c)]
+    for line in lines:
+        drive(line, square(40, 0.1))
+    for index, line in enumerate(lines):
+        shift_phase(line.tone, 0.5 + index)
+        wait(line, 20)
+        drive(line, square(40, 0.1))
+
+
+def _under(kernel, policy, controller=THREE, qudits=3, **options):
+    machine = ControlSystem(controllers=[controller])
+    compiled = pulse.compile(kernel, schedule=policy, control_system=machine, **options)
+    return compiled.lower(*Q[:qudits])
+
+
+def _length(lowered):
+    return max(e.start_cycles + e.duration_cycles for e in lowered.schedule)
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("policy", POLICIES)
+def test_three_updates_at_one_cycle_are_spaced_under_every_schedule(policy):
+    lowered = _under(three_turned, policy)
+    first = [(0, 0), (1, 8), (2, 16)] if policy.startswith("alap") else [(0, 0), (1, 0), (2, 0)]
+    # The early schedules hold the later updates back; the late ones, which
+    # end every line with the program, move the earlier ones ahead.
+    assert _starts(lowered) == [*first, (0, 60), (1, 68), (2, 76)]
+    assert _length(lowered) == 116
+    assert check(lowered, THREE) == []
+    # The waits that moved pulses ahead placed them and are gone: the module
+    # and the export hold the kernel's three waits, each right after its
+    # line's first pulse.
+    assert _starts(lowered, "wait") == [(line, start + 40) for line, start in first]
+    text = lowered.mlir()
+    assert text.count("pulse.wait ") == 3 and "spacing_wait" not in text
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "kernel", [turned_together, turned_then_synced, left_turned], ids=lambda k: k.__name__
+)
+def test_two_lines_are_spaced_under_every_schedule(kernel, policy):
+    lowered = _under(kernel, policy, SPACED, 2)
+    assert check(lowered, SPACED) == []
+    assert _length(lowered) == _length(_under(kernel, "asap", SPACED, 2))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("threshold", [0, 10**6], ids=["kept", "written out"])
+def test_a_loop_is_spaced_under_every_schedule(policy, threshold):
+    lowered = _under(turning_loop, policy, SPACED, 2, unroll_threshold=threshold)
+    assert check(lowered, SPACED) == []
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_program_that_settles_held_back_is_not_spaced_from_its_end(policy, monkeypatch):
+    import cudaq_pulse._bus_spacing as spacing
+
+    def fail(*args, **kwargs):
+        raise AssertionError("spaced from the end")
+
+    plain = _under(left_turned, policy, SPACED, 2)
+    monkeypatch.setattr(spacing, "_from_the_end", fail)
+    assert _starts(_under(left_turned, policy, SPACED, 2), "frame_update") == _starts(
+        plain, "frame_update"
+    )
+
+
+def test_spacing_from_the_end_that_does_not_settle_keeps_the_first_error(monkeypatch):
+    import cudaq_pulse._bus_spacing as spacing
+
+    monkeypatch.setattr(spacing, "MAX_ROUNDS", 1)
+    for policy in ("alap", "alap_rcp"):
+        with pytest.raises(pulse.CompilationError, match="did not settle after 1 reschedules"):
+            _under(three_turned, policy)
+
+
+def _generated(seed):
+    """Steps on three drive lines of one bus, and how often they repeat."""
+    import random
+
+    rng = random.Random(seed)
+    steps = []
+    for _ in range(rng.randint(4, 12)):
+        kind = rng.choice(["drive", "drive", "phase", "phase", "wait", "sync", "frequency"])
+        line = rng.randrange(3)
+        value: Any
+        if kind == "drive":
+            value = rng.choice([16, 24, 40])
+        elif kind == "phase":
+            value = rng.choice([0.25, 0.5, 1.0])
+        elif kind == "frequency":
+            value = rng.choice([1e6, -2e6])
+        elif kind == "wait":
+            value = rng.choice([4, 8, 20])
+        else:
+            value = (line + rng.randint(1, 2)) % 3
+        steps.append((kind, line, value))
+    return steps, rng.choice([1, 1, 3])
+
+
+def _generated_kernel(steps, rounds):
+    def body(a, b, c):
+        lines = [get_drive_line(q) for q in (a, b, c)]
+        for _ in range(rounds):
+            for kind, line, value in steps:
+                if kind == "drive":
+                    drive(lines[line], square(value, 0.1))
+                elif kind == "phase":
+                    shift_phase(lines[line].tone, value)
+                elif kind == "frequency":
+                    shift_frequency(lines[line].tone, value)
+                elif kind == "wait":
+                    wait(lines[line], value)
+                else:
+                    sync(lines[line], lines[value])
+
+    return pulse.kernel(body, unroll_threshold=0)
+
+
+def _spaced_or_refused(kernel, policy):
+    try:
+        return _under(kernel, policy)
+    except pulse.CompilationError as error:
+        assert "Controller.space_updates" in str(error)
+        return None
+
+
+# Generated kernels that settle only spaced from the end; 523 needs the last
+# clash taken first and a change no pulse plays moved to after the pulse it
+# clashed with, 16 and 207 such a change held back, 202 the first found of
+# two clashes at one cycle taken.
+@pytest.mark.parametrize("seed", [16, 68, 202, 207, 523])
+@pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
+def test_generated_kernels_settle_spaced_from_the_end(seed, policy, monkeypatch):
+    import cudaq_pulse._bus_spacing as spacing
+
+    kernel = _generated_kernel(*_generated(seed))
+    lowered = _under(kernel, policy)
+    assert check(lowered, THREE) == []
+    monkeypatch.setattr(spacing, "_from_the_end", lambda *args: None)
+    with pytest.raises(pulse.CompilationError, match="Controller.space_updates"):
+        _under(kernel, policy)
+
+
+@pytest.mark.level2
+@pytest.mark.parametrize("seed", range(120))
+def test_generated_kernels_are_spaced_or_refused_under_every_schedule(seed, monkeypatch):
+    import cudaq_pulse._bus_spacing as spacing
+
+    steps, rounds = _generated(seed)
+    kernel = _generated_kernel(steps, rounds)
+    spaced = {policy: _spaced_or_refused(kernel, policy) for policy in POLICIES}
+    for lowered in spaced.values():
+        assert lowered is None or (check(lowered, THREE) == [])
+    # What settles held back is the program it was before spacing from the
+    # end existed; the early schedules never space from the end.
+    monkeypatch.setattr(spacing, "_from_the_end", lambda *args: None)
+    for policy in POLICIES:
+        before = _spaced_or_refused(kernel, policy)
+        if before is not None or not policy.startswith("alap"):
+            assert (before is None) == (spaced[policy] is None)
+            assert before is None or _starts(before) == _starts(spaced[policy])
+
+
+@pulse.kernel
+def three_turned_by(a, b, c, amplitude: float):
+    lines = [get_drive_line(q) for q in (a, b, c)]
+    for line in lines:
+        drive(line, square(40, amplitude))
+    for index, line in enumerate(lines):
+        shift_phase(line.tone, 0.5 + index)
+        wait(line, 20)
+        drive(line, square(40, 0.1))
+
+
+@pulse.classical(max_latency_ns=400)
+def _first_bit(bits: pulse.Bits) -> pulse.Bits:
+    return [bits[0]]
+
+
+@pulse.kernel
+def three_turned_then_called(a, b, c):
+    three_turned(a, b, c)
+    _first_bit.submit([readout(get_readout_line(a), square(40, 0.05))])
+
+
+@pulse.kernel
+def three_turned_waiting(a, b, c, length: float):
+    lines = [get_drive_line(q) for q in (a, b, c)]
+    for line in lines:
+        drive(line, square(40, 0.1))
+    for index, line in enumerate(lines):
+        shift_phase(line.tone, 0.5 + index)
+        wait(line, length)
+        drive(line, square(40, 0.1))
+
+
+# A call's values, or the simulation of a classical call, schedule the
+# module again from its ops, which would not keep a pulse moved ahead: only
+# the schedule that spaced the module placed it. Such a program is refused
+# under the late schedules as before; the early ones hold it back.
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "kernel, args",
+    [(three_turned_by, (0.1,)), (three_turned_then_called, ())],
+    ids=["values", "classical call"],
+)
+def test_a_program_scheduled_again_later_is_not_spaced_from_its_end(kernel, args, policy):
+    machine = ControlSystem(controllers=[THREE])
+    compiled = pulse.compile(kernel, schedule=policy, control_system=machine)
+    if policy.startswith("alap"):
+        with pytest.raises(pulse.CompilationError, match="did not settle"):
+            compiled.lower(*Q[:3], *args)
+        return
+    lowered = compiled.lower(*Q[:3], *args)
+    assert _starts(lowered)[3:6] == [(0, 60), (1, 68), (2, 76)]
+    assert check(lowered, THREE) == []
+
+
+# A call whose float value sets a wait length is checked where it is made,
+# so a program with one is spaced from its end under the late schedules: it
+# compiles, and a call whose schedule clashes on the bus is refused. This
+# one, scheduled again from its ops without the moves, clashes for every
+# length; the early schedules hold its updates back for every length.
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_program_with_a_float_wait_length_is_spaced_and_each_call_checked(policy):
+    machine = ControlSystem(controllers=[THREE])
+    compiled = pulse.compile(three_turned_waiting, schedule=policy, control_system=machine)
+    for length in (0.0, 4.0, 8.0, 20.0, 36.0):
+        if policy.startswith("alap"):
+            with pytest.raises(ControllerLimitError, match="update bus 0"):
+                compiled.lower(*Q[:3], length)
+            continue
+        lowered = compiled.lower(*Q[:3], length)
+        assert check(lowered, THREE) == []
+        shift = int(length)
+        assert _starts(lowered)[3:] == [(0, 40 + shift), (1, 48 + shift), (2, 56 + shift)]
+
+
+# Compiled again with only other line delays, it is spaced again the same
+# way: its calls are refused, or spaced, as those of a fresh compile.
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_program_with_a_float_wait_length_compiled_again_is_spaced_the_same(policy):
+    traced = pulse.kernel(three_turned_waiting.__pulse_kernel_fn__)
+    for delays in ({0: 1.0}, {1: 2.0}):
+        machine = _bus_system(False, delays)
+        calls = []
+        for kernel in (traced, pulse.kernel(three_turned_waiting.__pulse_kernel_fn__)):
+            compiled = pulse.compile(kernel, schedule=policy, control_system=machine)
+            try:
+                calls.append(_starts(compiled.lower(*Q[:3], 20.0)))
+            except ControllerLimitError as error:
+                calls.append(str(error))
+        assert calls[0] == calls[1]
+        assert isinstance(calls[0], str) == policy.startswith("alap")
+
+
+@pulse.kernel
+def three_turned_waiting_then_called(a, b, c, length: float):
+    three_turned_waiting(a, b, c, length)
+    _first_bit.submit([readout(get_readout_line(a), square(40, 0.05))])
+
+
+# A classical call's simulation schedules the module again whatever its
+# float values set, so a kernel with both is not spaced from its end: under
+# the late schedules its compile raises as before, for every length, and no
+# call is checked against the bus.
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_program_with_a_float_wait_length_and_a_classical_call_is_not_spaced_from_its_end(
+    policy,
+):
+    machine = ControlSystem(controllers=[THREE])
+    compiled = pulse.compile(
+        three_turned_waiting_then_called, schedule=policy, control_system=machine
+    )
+    for length in (0.0, 4.0, 20.0):
+        if policy.startswith("alap"):
+            with pytest.raises(pulse.CompilationError, match="did not settle"):
+                compiled.lower(*Q[:3], length)
+            continue
+        assert check(compiled.lower(*Q[:3], length), THREE) == []
+
+
+@pulse.kernel
+def three_turned_after_a_block(a, b, c):
+    _turned_block(a)
+    three_turned(a, b, c)
+
+
+def test_a_kernel_with_a_block_keeps_no_wait_that_moved_a_pulse():
+    # A called kernel with a schedule of its own keeps the module before
+    # scheduling beside the scheduled one; neither holds a removed wait.
+    lowered = _under(three_turned_after_a_block, "alap")
+    assert check(lowered, THREE) == []
+    assert _starts(lowered)[-3:] == [(0, 84), (1, 92), (2, 100)]
+    assert b"spacing_wait" not in pickle.dumps(lowered)
+
+
+# ── Compiling again for other line delays ───────────────────────────────────
+
+
+def _bus_system(two: bool, delays: dict[int, float]) -> ControlSystem:
+    """Qudits 0 to 3 on one controller with a bus on the drive lines of 0 to
+    2, or on two, each with a bus on its two drive lines; each drive line
+    delayed by the ns *delays* gives by qudit."""
+
+    def lines(qudits):
+        return [DriveLine(q, delay_ns=delays.get(q, 0.0)) for q in qudits]
+
+    if not two:
+        return ControlSystem(
+            controllers=[
+                Controller(
+                    drive_lines=lines(range(4)),
+                    readout_lines=list(range(4)),
+                    update_buses=[UpdateBus(drive_lines=[0, 1, 2], cycles_per_update=8)],
+                    space_updates=True,
+                )
+            ]
+        )
+    return ControlSystem(
+        controllers=[
+            Controller(
+                drive_lines=lines(qudits),
+                readout_lines=list(qudits),
+                update_buses=[UpdateBus(drive_lines=list(qudits), cycles_per_update=cycles)],
+                space_updates=True,
+                alignment_tolerance_cycles=1,
+            )
+            for qudits, cycles in (((0, 1), 8), ((2, 3), 12))
+        ]
+    )
+
+
+@pulse.kernel
+def _turned_inline(q):
+    d = get_drive_line(q)
+    shift_phase(d.tone, 0.3)
+    drive(d, square(16, 0.1))
+
+
+@pulse.kernel(schedule="asap")
+def _turned_block(q):
+    d = get_drive_line(q)
+    shift_phase(d.tone, 0.7)
+    drive(d, square(24, 0.1))
+
+
+def _bus_program(seed: int, argument: str = "") -> tuple[pulse.Kernel, bool, list[int]]:
+    """A kernel on qudits 0 to 3 of drives, phase and frequency changes,
+    waits, syncs, measured branches and called kernels (inlined, or with a
+    schedule of their own), its rounds kept or written out, whether it is
+    on two controllers (``_bus_system``), and how often it was traced. With
+    *argument* ``"amplitude"`` or ``"phase"``, the first drive's amplitude
+    or the first phase change is the kernel's float argument."""
+    import random
+
+    rng = random.Random(seed)
+    two = rng.random() < 0.4
+    count = 4 if two else 3
+    kinds = ["drive", "drive", "phase", "phase", "frequency", "wait", "sync", "branch", "call"]
+    kinds += ["block"] * (rng.random() < 0.3)
+    steps = []
+    for _ in range(rng.randint(4, 10)):
+        kind = rng.choice(kinds)
+        line = rng.randrange(count)
+        value: Any = None
+        if kind == "drive":
+            value = rng.choice([16, 24, 40])
+        elif kind == "phase":
+            value = rng.choice([0.25, 0.5, 1.0])
+        elif kind == "frequency":
+            value = rng.choice([1e6, -2e6])
+        elif kind == "wait":
+            value = rng.choice([4, 8, 20])
+        elif kind == "sync":
+            value = (line + rng.randint(1, count - 1)) % count
+        elif kind == "branch":
+            value = (rng.randrange(count), rng.randrange(count))
+        steps.append((kind, line, value))
+    rounds = rng.choice([1, 3])
+    threshold = rng.choice([0, 10**6])
+    traces = [0]
+
+    takes = {"drive": argument == "amplitude", "phase": argument == "phase"}
+
+    def steps_on(qudits, x):
+        traces[0] += 1
+        lines = [get_drive_line(q) for q in qudits]
+        ro = get_readout_line(qudits[0])
+        first = dict(takes)
+        for _ in range(rounds):
+            for kind, line, value in steps:
+                given, first[kind] = first.get(kind), False
+                if kind == "drive":
+                    drive(lines[line], square(value, x if given else 0.1))
+                elif kind == "phase":
+                    shift_phase(lines[line].tone, x if given else value)
+                elif kind == "frequency":
+                    shift_frequency(lines[line].tone, value)
+                elif kind == "wait":
+                    wait(lines[line], value)
+                elif kind == "sync":
+                    sync(lines[line], lines[value])
+                elif kind == "branch":
+                    m = readout(ro, square(16, 0.05))
+                    sync(ro, *lines)
+                    if m:
+                        shift_phase(lines[value[0]].tone, 0.5)
+                        drive(lines[value[0]], square(16, 0.1))
+                    else:
+                        shift_phase(lines[value[1]].tone, 0.25)
+                        drive(lines[value[1]], square(16, 0.1))
+                elif kind == "call":
+                    _turned_inline(qudits[line])
+                else:
+                    _turned_block(qudits[line])
+
+    if argument:
+
+        def body(a, b, c, e, x: float):
+            steps_on((a, b, c, e)[:count], x)
+
+    else:
+
+        def body(a, b, c, e):  # type: ignore[misc]
+            steps_on((a, b, c, e)[:count], None)
+
+    return pulse.kernel(body, unroll_threshold=threshold), two, traces
+
+
+def _compiled_for(kernel, policy, machine, qudits=4, values=()):
+    """The bytes of *kernel* compiled for *machine* and called with
+    *values*: the module, its events, and each controller's export, to it
+    and to the emulator; or the error."""
+    import json
+
+    try:
+        compiled = pulse.compile(kernel, schedule=policy, control_system=machine)
+        lowered = compiled.lower(*Q[:qudits], *values)
+    except pulse.CompilationError as error:
+        return f"{type(error).__name__}: {error}", None
+    controllers = range(len(machine.controllers))
+    return (
+        lowered.mlir(),
+        repr(lowered.schedule),
+        [
+            json.dumps(lowered.export_to_controller(controller=k), sort_keys=True)
+            for k in controllers
+        ],
+        [_emulator_export(lowered, k) for k in controllers],
+    ), lowered
+
+
+def _emulator_export(lowered, controller):
+    import json
+
+    try:
+        return json.dumps(lowered.export_to_emulator(controller=controller), sort_keys=True)
+    except AssertionError:
+        # The export to the emulator of one of several controllers fails
+        # alike for a program compiled anew (without spacing too).
+        return "AssertionError"
+
+
+# Traced with the first, then compiled again with each of the others.
+BUS_DELAYS = ({0: 1.0}, {1: 2.0}, {}, {0: 4.0, 2: 1.5}, {0: 1.5, 3: 6.0})
+
+
+def _counted(name: str) -> tuple[Any, list[int]]:
+    """A body that calls the kernel *name*, and how often it was traced."""
+    traces = [0]
+
+    def three(a, b, c):
+        traces[0] += 1
+        three_turned(a, b, c)
+
+    def two(a, b):
+        traces[0] += 1
+        same_tones(a, b)
+
+    return (three if name == "three_turned" else two), traces
+
+
+# Other delays alone schedule the kernel's trace again, and space again the
+# module before spacing of one that spacing held or moved: no trace.
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "name, qudits, spaced", [("three_turned", 3, True), ("same_tones", 2, False)]
+)
+def test_new_delays_alone_give_the_bytes_of_a_fresh_compile(name, qudits, spaced, policy):
+    body, traces = _counted(name)
+    traced = pulse.kernel(body)
+    for k, delays in enumerate(BUS_DELAYS):
+        machine = _bus_system(False, delays)
+        before = traces[0]
+        again, lowered = _compiled_for(traced, policy, machine, qudits)
+        assert traces[0] - before == (k == 0)
+        fresh, _ = _compiled_for(pulse.kernel(_counted(name)[0]), policy, machine, qudits)
+        assert again == fresh
+        assert lowered.rescheduled_for_line_delays == (k > 0)
+        # Only a program that spacing moved keeps its module before spacing.
+        assert (getattr(lowered, "_unspaced", None) is not None) == spaced
+
+
+# A program keeps its module before spacing for a compile with other line
+# delays alone; a pickle leaves it out (it pickles no native module but the
+# program's own), and an unpickled program is compiled anew.
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_spaced_program_pickles_without_its_module_before_spacing(policy):
+    import json
+
+    body, _ = _counted("three_turned")
+    machine = _bus_system(False, {0: 1.0})
+    lowered = pulse.compile(pulse.kernel(body), schedule=policy, control_system=machine).lower(
+        *Q[:3]
+    )
+    assert lowered._unspaced is not None
+    back = pickle.loads(pickle.dumps(lowered))
+    assert getattr(back, "_unspaced", None) is None
+    assert back.mlir() == lowered.mlir()
+    assert json.dumps(back.export_to_controller(), sort_keys=True) == json.dumps(
+        lowered.export_to_controller(), sort_keys=True
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "seed",
+    [seed if seed < 6 else pytest.param(seed, marks=pytest.mark.level2) for seed in range(60)],
+)
+def test_generated_programs_compiled_again_give_the_bytes_of_a_fresh_compile(seed, policy):
+    kernel, two, traces = _bus_program(seed)
+    kept = False
+    for delays in BUS_DELAYS:
+        machine = _bus_system(two, delays)
+        traced = traces[0]
+        again, lowered = _compiled_for(kernel, policy, machine)
+        # Traced until a compile with line delays keeps its trace; then
+        # other delays alone schedule that trace again.
+        assert traces[0] == traced + (not kept)
+        kept = kept or (lowered is not None and bool(delays))
+        # No wait that moved a pulse ahead is left (each is marked).
+        assert lowered is None or "spacing_wait" not in lowered.mlir()
+        fresh, _ = _compiled_for(_bus_program(seed)[0], policy, machine)
+        assert again == fresh
+
+
+# A kernel with float values compiled again with only other line delays
+# gives the pulses of a fresh compile under `asap` and `alap`, but not
+# always its bytes: a call of a module scheduled again for other line delays
+# does not fold a constant phase change into the drive after it, or merge
+# back-to-back drives of one square pulse into one, as a fresh compile's
+# call does. Under `rcp` and `alap_rcp`, which place a program by its drives
+# and readouts, other ops can then start at other cycles.
+
+
+def _calls_for(kernel, policy, machine, value):
+    """*kernel* compiled for *machine* and called with *value*, or
+    ``None`` when the compile refuses it."""
+    try:
+        return pulse.compile(kernel, schedule=policy, control_system=machine).lower(*Q[:4], value)
+    except pulse.CompilationError:
+        return None
+
+
+def _pulses(lowered, machine):
+    """The drives and readouts of each controller export of *lowered*,
+    back-to-back drives of one square pulse on a tone that runs on merged
+    into one, and the readouts a condition names by line and start rather
+    than by event index."""
+    import copy
+
+    exports = [lowered.export_to_controller(controller=k) for k in range(len(machine.controllers))]
+    named = {e["index"]: (e["line"], e["start_cycles"]) for x in exports for e in x["events"]}
+
+    def continues(before, event, clock, native):
+        keys = ("kind", "line", "tone", "amplitude", "frequency_hz", "conditions", "iteration")
+        if any(before.get(k) != event.get(k) for k in keys):
+            return False
+        if before["end_cycles"] != event["start_cycles"]:
+            return False
+        if before["waveform"]["shape"] != "square" or event["waveform"]["shape"] != "square":
+            return False
+        if event["frequency_hz"] is None or event["phase_rad"] is None:
+            # A tone a branch sets: the export gives neither drive a phase.
+            return before["phase_rad"] is None
+        # The later drive's phase is the earlier one's advanced by the
+        # tone's offset from the line's frequency.
+        offset = event["frequency_hz"] - native[event["line"]]
+        ns = (event["start_cycles"] - before["start_cycles"]) / clock
+        turn = event["phase_rad"] - before["phase_rad"] - 2 * math.pi * offset * ns * 1e-9
+        return abs(math.remainder(turn, 2 * math.pi)) < 1e-9
+
+    result = []
+    for export in exports:
+        native = {line["line"]: line["native_frequency_hz"] for line in export["lines"]}
+        pulses: list[dict[str, Any]] = []
+        for given in export["events"]:
+            if given["kind"] not in ("drive", "readout"):
+                continue
+            kept = {k: v for k, v in given.items() if k not in ("index", "frame_updates")}
+            event = copy.deepcopy(kept)
+            for condition in event["conditions"]:
+                condition["readouts"] = [named.get(i, i) for i in condition["readouts"]]
+            drives = [e for e in pulses if e["kind"] == "drive" and e["line"] == event["line"]]
+            before = drives[-1] if drives else None
+            if before is not None and continues(before, event, export["clock_ghz"], native):
+                before["end_cycles"] = event["end_cycles"]
+                before["duration_cycles"] += event["duration_cycles"]
+                before["waveform"]["params"]["duration"] += event["waveform"]["params"]["duration"]
+                continue
+            pulses.append(event)
+        result.append(pulses)
+    return result
+
+
+def _amplitude_given(a, b, c, e, amplitude: float):
+    d0, d1, d2 = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    shift_frequency(d0.tone, 2e6)
+    drive(d0, square(8, 0.1))
+    drive(d0, square(12, amplitude))
+    drive(d2, square(8, 0.1))
+    sync(d1, d2)
+    drive(d1, square(16, 0.1))
+
+
+def _drives(lowered):
+    return [
+        (e["line"], e["start_cycles"], e["duration_cycles"])
+        for e in lowered.export_to_controller()["events"]
+        if e["kind"] == "drive"
+    ]
+
+
+def test_new_delays_alone_give_a_float_amplitude_the_pulses_of_a_fresh_compile():
+    traced = pulse.kernel(_amplitude_given)
+    _calls_for(traced, "asap", _bus_system(False, {0: 5.0, 2: 3.0}), 0.1)
+    machine = _bus_system(False, {0: 5.0, 2: 0.5})
+    again = _calls_for(traced, "asap", machine, 0.1)
+    fresh = _calls_for(pulse.kernel(_amplitude_given), "asap", machine, 0.1)
+    assert again.rescheduled_for_line_delays and not fresh.rescheduled_for_line_delays
+    assert again.schedule == fresh.schedule
+    assert check(again, machine.controllers[0]) == []
+    # The two drives on line 0 are two events, where a fresh compile's
+    # call merges them into one of their summed length.
+    assert _drives(again) == [(0, 10, 8), (0, 18, 12), (2, 1, 8), (1, 8, 16)]
+    assert _drives(fresh) == [(0, 10, 20), (2, 1, 8), (1, 8, 16)]
+    assert _pulses(again, machine) == _pulses(fresh, machine)
+    assert again.mlir() != fresh.mlir()
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("value", ["amplitude", "phase"])
+@pytest.mark.parametrize(
+    "seed",
+    [seed if seed < 2 else pytest.param(seed, marks=pytest.mark.level2) for seed in range(30)],
+)
+def test_generated_programs_with_a_float_value_compiled_again_give_the_pulses_of_a_fresh_compile(
+    seed, value, policy
+):
+    kernel, two, _ = _bus_program(seed, value)
+    given = 0.1 if value == "amplitude" else 0.5
+    for delays in BUS_DELAYS:
+        machine = _bus_system(two, delays)
+        again = _calls_for(kernel, policy, machine, given)
+        fresh = _calls_for(_bus_program(seed, value)[0], policy, machine, given)
+        assert (again is None) == (fresh is None)
+        if again is None:
+            continue
+        assert again.schedule == fresh.schedule
+        assert [check(again, c) for c in machine.controllers] == [
+            check(fresh, c) for c in machine.controllers
+        ]
+        if policy in ("asap", "alap") or value == "phase":
+            assert _pulses(again, machine) == _pulses(fresh, machine)
 
 
 # ── The fast check of rolled loops ──────────────────────────────────────────

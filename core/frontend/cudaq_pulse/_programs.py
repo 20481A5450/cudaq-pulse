@@ -87,7 +87,7 @@ class _ClockedLowered(ScheduledKernel):
     every other module and every call's view, which stay the size they are
     on one clock."""
 
-    __slots__ = ("clocks", "fine_delays", "_reused_trace")
+    __slots__ = ("clocks", "fine_delays", "_reused_trace", "_unspaced")
     _concrete = _concrete_general
 
 
@@ -378,7 +378,7 @@ class _CheckedPerCall(ScheduledKernel):
     do not: each call's values are checked when they are bound, once per
     distinct values, so that no limit fails first at export."""
 
-    __slots__ = ("_accepted", "clocks", "fine_delays", "_reused_trace")
+    __slots__ = ("_accepted", "clocks", "fine_delays", "_reused_trace", "_unspaced")
     _concrete = _concrete_general
 
     def __init__(self, lowered: ScheduledKernel) -> None:

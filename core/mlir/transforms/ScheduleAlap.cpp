@@ -1884,13 +1884,14 @@ private:
   }
 
   /// The controllers the ops of schedule block `block` play on (-1: one
-  /// not known), as the flat schedule finds each op's.
+  /// not known), as the flat schedule finds each op's. A request is on a
+  /// link, not a line, so it names no controller of its own.
   llvm::ArrayRef<int64_t> playersOf(pulse::ScheduleBlockOp block) {
     auto [it, inserted] = blockPlayers.try_emplace(block.getOperation());
     auto &players = it->second;
     if (inserted)
       block.getBody().walk([&](mlir::Operation *op) {
-        if (!isTimedOp(op))
+        if (!isTimedOp(op) || mlir::isa<classical::SubmitOp>(op))
           return;
         int64_t owner = controllerOf(op);
         if (!llvm::is_contained(players, owner))

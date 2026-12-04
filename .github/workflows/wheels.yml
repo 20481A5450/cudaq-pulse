@@ -50,6 +50,16 @@ on:
         type: string
         default: ""
 
+# Pushes to main share one group, so a push cancels the run of the push
+# before it, queued or in progress, and only main's newest commit builds
+# wheels: a dev build's artifact is not published anywhere, and the release
+# jobs run only for a v* tag. Every other run (a tag, a manual run on main,
+# a branch or a tag) has a group of its own, its run id, so it never cancels
+# another run and is never cancelled by one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
