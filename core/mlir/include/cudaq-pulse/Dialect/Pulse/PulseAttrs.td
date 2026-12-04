@@ -34,18 +34,26 @@ def StaticTermAttr : AttrDef<PulseDialect, "StaticTerm"> {
     qudits.
 
     - `zz`: two distinct qudits; `rate_hz` is the ZZ rate zeta / 2 pi,
-      zeta = E11 - E10 - E01 + E00, modeled as zeta n_a n_b.
+      zeta = E11 - E10 - E01 + E00, modeled as zeta n_a n_b. With
+      `levels = [i, j]`, one level of each qudit in the order of `qudits`,
+      the term is 2 pi `rate_hz` |i><i| (x) |j><j| instead: only the pair
+      state |i, j> moves. The lowering refuses a level a qudit is not
+      simulated with.
 
     Example:
     ```mlir
     module attributes {pulse.quantum_system = #pulse.quantum_system<
         static_terms = [
-          #pulse.static_term<zz, qudits = [3, 4], rate_hz = 4.5e+04>]>} {}
+          #pulse.static_term<zz, qudits = [3, 4], rate_hz = 4.5e+04>,
+          #pulse.static_term<zz, qudits = [3, 4], levels = [2, 2],
+                             rate_hz = 1.0e+06>]>} {}
     ```
   }];
   let parameters = (ins
     EnumParameter<StaticTermKind>:$kind,
     ArrayRefParameter<"int64_t", "qudits, by device index">:$qudits,
+    OptionalArrayRefParameter<"int64_t",
+                              "one level of each qudit, or none">:$levels,
     APFloatParameter<"rate in Hz, an f64">:$rate_hz
   );
   let hasCustomAssemblyFormat = 1;

@@ -3244,6 +3244,10 @@ def _device_data(quantum_system: QuantumSystem) -> dict[str, Any]:
     data["name"] = spec if spec is not None else base.name
     if spec is None:
         data |= _quantum_data(base)
+        if base._levels_zz:
+            # The entries that name levels write them.
+            for i, entry in base._levels_zz:
+                data["residual_zz"][i]["levels"] = list(entry.levels)
         # One look per file: qudits whose frequencies are offsets from a
         # shared reference are written as {"offset_hz": value}.
         if base._frame == "shared_reference":
@@ -3423,10 +3427,11 @@ class _Reader:
                 entries["couplings"].append((i, coupling))
         for i, item in enumerate(system.get("residual_zz", ())):
             where = f"residual_zz[{i}]"
-            entry = self.mapping(item, where, _RESIDUAL_ZZ_FIELDS)
+            # With the levels of an entry that names them.
+            entry = self.mapping(item, where, ("qudits", "rate_hz", "levels"))
             if entry is None or self.missing(entry, where, _RESIDUAL_ZZ_REQUIRED):
                 continue
-            given = {k: v for k, v in entry.items() if k in _RESIDUAL_ZZ_FIELDS}
+            given = {k: v for k, v in entry.items() if k in ("qudits", "rate_hz", "levels")}
             residual = self.build(where, ResidualZZ, **given)
             if residual is not None:
                 entries["residual_zz"].append((i, residual))

@@ -1244,15 +1244,41 @@ class ResidualZZ:
 
     ``rate_hz`` is the ZZ rate zeta / 2 pi, zeta = E11 - E10 - E01 + E00,
     modeled as zeta n_a n_b.
+
+    ``levels=(i, j)`` names one level of each qudit, in the order of
+    ``qudits``, and makes the term ``2 pi rate_hz |i><i| (x) |j><j|``: the
+    pair state ``|i, j>`` rises by h ``rate_hz`` and no other state moves,
+    so E_ij - E_i0 - E_0j + E_00 is ``rate_hz`` for i, j of 1 or more. Two
+    atoms that interact only when both are in their Rydberg level 2 are
+    ``ResidualZZ((0, 1), rate_hz=V, levels=(2, 2))``; on two-level qudits,
+    ``levels=(1, 1)`` is the term without ``levels``. A pair may have one
+    entry without ``levels`` and one for each pair of levels; their terms
+    add. Simulating either qudit with fewer levels than ``levels`` needs is
+    refused. ``levels`` is None for an entry that names none.
     """
 
     qudits: tuple[int, ...]
     rate_hz: float
+    # The levels the term couples; None for n_a n_b. Not a field: an entry
+    # given levels is of a subclass that adds the field (quantum_systems/
+    # _levels.py, imported at the first such entry), so an entry without
+    # them is built, compared, printed and pickled as before.
+    if TYPE_CHECKING:
+        levels: ClassVar[tuple[int, int] | None]
+    levels = None
 
-    def __post_init__(self) -> None:
-        qudits = self.qudits
+    def __init__(
+        self, qudits: Sequence[int], rate_hz: float, levels: Sequence[int] | None = None
+    ) -> None:
         if qudits.__class__ is not tuple and isinstance(qudits, Sequence):
-            object.__setattr__(self, "qudits", tuple(qudits))
+            qudits = tuple(qudits)
+        set_ = object.__setattr__
+        set_(self, "qudits", qudits)
+        set_(self, "rate_hz", rate_hz)
+        if levels is not None:
+            from ._levels import leveled
+
+            leveled(self, levels)
 
 
 @_dataclass_when_used(frozen=True)
@@ -1915,6 +1941,9 @@ class _Description:
     readout_crosstalk: tuple[ReadoutCrosstalk, ...] = ()
     # What it adds to a quantum system's fingerprint (_device._fingerprint).
     _fingerprint_extra: tuple[Any, ...] = ()
+    # Its ResidualZZ entries that name levels, by index: none here; a
+    # description with some is of a subclass made in quantum_systems/_levels.py.
+    _levels_zz = ()
 
     def __init__(
         self,
@@ -2273,12 +2302,18 @@ def _entries_problems(target: _Description) -> list[Problem]:
         ("residual_zz", residual_zz),
     )
     for kind, entries in groups:
-        pairs: dict[tuple[int, int], int] = {}
+        pairs: dict[tuple[int, ...], int] = {}
         for i, entry in enumerate(entries):
             found, pair = _entry_problems(kind, i, entry, known, pairs)
             problems += found
             if pair is not None:
                 pairs[pair] = i
+    if not problems and any(x.levels is not None for x in residual_zz):
+        # Entries that name levels: the description is of the class that
+        # writes them (fingerprint, system file, simulation).
+        from ._levels import levels_class
+
+        object.__setattr__(target, "__class__", levels_class(type(target)))
     return problems
 
 
@@ -2549,15 +2584,16 @@ def _unstated(description: _Description, problems: list[Problem]) -> list[Proble
             for index, q in description.qudits.items()
         }
         set_(description, "qudits", MappingProxyType(held))
-        set_(
-            description,
-            "__class__",
-            _description_class(
-                "own_carrier" if own_carrier else "shared_reference",
-                description.frames == "bare",
-                isinstance(description, _CrosstalkDescription),
-            ),
+        cls = _description_class(
+            "own_carrier" if own_carrier else "shared_reference",
+            description.frames == "bare",
+            isinstance(description, _CrosstalkDescription),
         )
+        if description._levels_zz:
+            from ._levels import levels_class
+
+            cls = levels_class(cls)
+        set_(description, "__class__", cls)
     return problems
 
 
@@ -2813,9 +2849,13 @@ def _strengths_changed(couplings: Sequence[Any], checked: Sequence[Any]) -> bool
     )
 
 
-def _pair_key(qudits: tuple[int, ...]) -> tuple[int, int]:
+def _pair_key(qudits: tuple[int, ...], levels: tuple[int, int] | None) -> tuple[int, ...]:
     a, b = qudits
-    return (a, b) if a < b else (b, a)
+    if levels is None:
+        return (a, b) if a < b else (b, a)
+    # A pair of levels names each qudit's: (0, 1) at (2, 1) is (1, 0) at (1, 2).
+    i, j = levels
+    return (a, b, i, j) if a < b else (b, a, j, i)
 
 
 # The numbers that are not a value in a unit: a bool, and an Offset, which
@@ -2835,11 +2875,12 @@ def _finite(value: Any) -> bool:
 
 # Every problem with *entry*, entry *index* of the system's *kind*
 # (``"couplings"`` or ``"residual_zz"``), each at its path in the system,
-# and its pair of qudits if they are two distinct known qudits of a new
-# pair. *pairs* holds the earlier entries' pairs, by entry index.
+# and its pair of qudits (with its levels, for a residual ZZ entry given
+# some) if they are two distinct known qudits of a new pair. *pairs* holds
+# the earlier entries' pairs, by entry index.
 def _entry_problems(
     kind: str, index: int, entry: Any, known: Mapping[int, Any], pairs: Mapping[Any, int]
-) -> tuple[list[Problem], tuple[int, int] | None]:
+) -> tuple[list[Problem], tuple[int, ...] | None]:
     where = f"{kind}[{index}]"
     cls = Coupling if kind == "couplings" else ResidualZZ
     if not isinstance(entry, cls):
@@ -2848,8 +2889,9 @@ def _entry_problems(
         )
         return [problem], None
     noun = "coupling" if cls is Coupling else "residual ZZ entry"
-    problems = _qudit_problems(entry.qudits, where, known, pairs, noun)
-    pair = None if problems else _pair_key(entry.qudits)
+    levels = entry.levels if isinstance(entry, ResidualZZ) else None
+    problems = _qudit_problems(entry.qudits, where, known, pairs, noun, levels)
+    pair = None if problems else _pair_key(entry.qudits, levels)
     if isinstance(entry, Coupling):
         value = entry.strength_hz
         if value is not None and not _finite(value):
@@ -2879,7 +2921,12 @@ def _entry_problems(
 
 # The problems with *qudits*, the qudits of the entry at *where*.
 def _qudit_problems(
-    qudits: Any, where: str, known: Mapping[int, Any], pairs: Mapping[Any, int], noun: str
+    qudits: Any,
+    where: str,
+    known: Mapping[int, Any],
+    pairs: Mapping[Any, int],
+    noun: str,
+    levels: tuple[int, int] | None,
 ) -> list[Problem]:
     path = f"{where}.qudits"
     fix = "give the indices of its two qudits, as (0, 1)"
@@ -2935,9 +2982,20 @@ def _qudit_problems(
                 fix=f"a {noun} is between two distinct qudits",
             )
         ]
-    earlier = pairs.get(_pair_key(qudits))
+    earlier = pairs.get(_pair_key(qudits, levels))
     if earlier is not None:
         kind = where.partition("[")[0]
+        if levels is not None:
+            i, j = levels
+            return [
+                Problem(
+                    f"names the same pair of qudits and levels as {kind}[{earlier}]",
+                    path=path,
+                    value=qudits,
+                    fix=f"give each pair of levels one {noun}; ({a}, {b}) at levels ({i}, {j}) "
+                    f"and ({b}, {a}) at levels ({j}, {i}) are the same",
+                )
+            ]
         return [
             Problem(
                 f"names the same pair of qudits as {kind}[{earlier}]",

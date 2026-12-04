@@ -33,7 +33,7 @@ unsigned StaticTermAttr::arity(StaticTermKind kind) {
 LogicalResult
 StaticTermAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                        StaticTermKind kind, ArrayRef<int64_t> qudits,
-                       llvm::APFloat rateHz) {
+                       ArrayRef<int64_t> levels, llvm::APFloat rateHz) {
   const unsigned expected = arity(kind);
   if (qudits.size() != expected)
     return emitError() << "a " << stringifyStaticTermKind(kind)
@@ -46,6 +46,14 @@ StaticTermAttr::verify(function_ref<InFlightDiagnostic()> emitError,
     if (!seen.insert(qudit).second)
       return emitError() << "names qudit " << qudit << " twice";
   }
+  if (!levels.empty()) {
+    if (levels.size() != expected)
+      return emitError() << "levels names one level of each of the " << expected
+                         << " qudits, got " << levels.size();
+    for (int64_t level : levels)
+      if (level < 0)
+        return emitError() << "level " << level << " is not a level";
+  }
   if (&rateHz.getSemantics() != &llvm::APFloat::IEEEdouble())
     return emitError() << "rate_hz must be an f64";
   if (!rateHz.isFinite())
@@ -56,7 +64,8 @@ StaticTermAttr::verify(function_ref<InFlightDiagnostic()> emitError,
   return success();
 }
 
-// #pulse.static_term<zz, qudits = [3, 4], rate_hz = 4.5e+04>
+// #pulse.static_term<zz, qudits = [3, 4], rate_hz = 4.5e+04>, with
+// `levels = [2, 2]` before `rate_hz` for a term between named levels.
 Attribute StaticTermAttr::parse(AsmParser &parser, Type) {
   StringRef keyword;
   SMLoc kindLoc = parser.getCurrentLocation();
@@ -67,27 +76,41 @@ Attribute StaticTermAttr::parse(AsmParser &parser, Type) {
     parser.emitError(kindLoc) << "unknown static term kind '" << keyword << "'";
     return {};
   }
-  SmallVector<int64_t> qudits;
+  SmallVector<int64_t> qudits, levels;
   llvm::APFloat rateHz(0.0);
+  auto integers = [&](SmallVector<int64_t> &into) {
+    return parser.parseCommaSeparatedList(
+        AsmParser::Delimiter::Square, [&]() -> ParseResult {
+          return parser.parseInteger(into.emplace_back());
+        });
+  };
   if (parser.parseComma() || parser.parseKeyword("qudits") ||
-      parser.parseEqual() ||
-      parser.parseCommaSeparatedList(AsmParser::Delimiter::Square,
-                                     [&]() -> ParseResult {
-                                       return parser.parseInteger(
-                                           qudits.emplace_back());
-                                     }) ||
-      parser.parseComma() || parser.parseKeyword("rate_hz") ||
-      parser.parseEqual() ||
+      parser.parseEqual() || integers(qudits) || parser.parseComma())
+    return {};
+  SMLoc levelsLoc = parser.getCurrentLocation();
+  if (succeeded(parser.parseOptionalKeyword("levels"))) {
+    if (parser.parseEqual() || integers(levels) || parser.parseComma())
+      return {};
+    if (levels.empty()) {
+      parser.emitError(levelsLoc) << "levels names no level";
+      return {};
+    }
+  }
+  if (parser.parseKeyword("rate_hz") || parser.parseEqual() ||
       parser.parseFloat(llvm::APFloat::IEEEdouble(), rateHz) ||
       parser.parseGreater())
     return {};
   return parser.getChecked<StaticTermAttr>(parser.getContext(), *kind, qudits,
-                                           rateHz);
+                                           levels, rateHz);
 }
 
 void StaticTermAttr::print(AsmPrinter &printer) const {
   printer << '<' << stringifyStaticTermKind(getKind()) << ", qudits = [";
   llvm::interleaveComma(getQudits(), printer);
+  if (!getLevels().empty()) {
+    printer << "], levels = [";
+    llvm::interleaveComma(getLevels(), printer);
+  }
   printer << "], rate_hz = ";
   printer.printFloat(getRateHz());
   printer << '>';

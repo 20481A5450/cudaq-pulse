@@ -517,26 +517,42 @@ public:
     for (const Affine &parameter : callback.parameters)
       constants.push_back(parameter.constant);
     scalar->setAttr("cudm.callback_params", b.getDenseF64ArrayAttr(constants));
-    // The projector, as a d x d matrix like leaf's.
-    const int64_t d = levelsOf(ancilla);
-    int64_t mode = ancilla;
+    SmallVector<Value> leaves{projector(ancilla, level), leaf(qudit, "number")};
+    return qop::MakeProductOp::create(
+        b, loc, qop::ProductType::get(b.getContext()), scalar, leaves);
+  }
+
+  /// The constant `re` times |i><i| of `first` times |j><j| of `second`: a
+  /// static term between named levels. Each level is below its qudit's
+  /// level count.
+  Value levelsProduct(int64_t first, int64_t i, int64_t second, int64_t j,
+                      double re) {
+    SmallVector<Value> leaves{projector(first, i), projector(second, j)};
+    auto scalar = qop::ConstScalarOp::create(
+        b, loc, qop::ScalarType::get(b.getContext()), b.getF64FloatAttr(re),
+        b.getF64FloatAttr(0.0));
+    return qop::MakeProductOp::create(
+        b, loc, qop::ProductType::get(b.getContext()), scalar, leaves);
+  }
+
+  /// The projector |level><level| of `qudit`, as a d x d matrix like leaf's.
+  Value projector(int64_t qudit, int64_t level) {
+    const int64_t d = levelsOf(qudit);
+    int64_t mode = qudit;
     if (!modeOf.empty()) {
-      auto it = modeOf.find(ancilla);
+      auto it = modeOf.find(qudit);
       mode = it == modeOf.end() ? 0 : it->second;
       if (it == modeOf.end())
-        outside = ancilla;
+        outside = qudit;
     }
     SmallVector<double> data(2 * d * d, 0.0);
     data[2 * (level * d + level)] = 1.0;
     auto type = RankedTensorType::get({d, d, 2}, b.getF64Type());
     auto tensor = arith::ConstantOp::create(
         b, loc, DenseFPElementsAttr::get(type, ArrayRef<double>(data)));
-    Value projector = qop::MatrixLeafOp::create(
+    return qop::MatrixLeafOp::create(
         b, loc, qop::HandlerType::get(b.getContext()),
         b.getDenseI64ArrayAttr({mode}), tensor, b.getDenseI64ArrayAttr({d}));
-    SmallVector<Value> leaves{projector, leaf(qudit, "number")};
-    return qop::MakeProductOp::create(
-        b, loc, qop::ProductType::get(b.getContext()), scalar, leaves);
   }
 
 private:
@@ -1185,10 +1201,26 @@ struct PulseToQOpPass
           continue;
         const double rate =
             term.getRateHz().convertToDouble() * 2.0 * M_PI * 1.0e-9;
+        ArrayRef<int64_t> levels = term.getLevels();
         switch (term.getKind()) {
         case pulse::StaticTermKind::ZZ:
-          allProducts.push_back(ops.product(
-              {{qudits[0], "number"}, {qudits[1], "number"}}, rate));
+          if (levels.empty()) {
+            allProducts.push_back(ops.product(
+                {{qudits[0], "number"}, {qudits[1], "number"}}, rate));
+            break;
+          }
+          // Between named levels: rate |i><i| (x) |j><j|, of levels each
+          // qudit is simulated with.
+          for (auto [qudit, level] : llvm::zip_equal(qudits, levels))
+            if (level >= ops.levelsOf(qudit)) {
+              module.emitError("static term ")
+                  << term << " names level " << level << " of qudit " << qudit
+                  << ", which is simulated with " << ops.levelsOf(qudit)
+                  << " levels";
+              return signalPassFailure();
+            }
+          allProducts.push_back(ops.levelsProduct(qudits[0], levels[0],
+                                                  qudits[1], levels[1], rate));
           break;
         }
       }

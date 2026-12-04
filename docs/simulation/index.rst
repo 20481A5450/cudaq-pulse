@@ -101,7 +101,8 @@ qudits' own frames it turns at their detuning, so detuned qudits exchange
 little and coupled transmons with three or more levels acquire the
 dispersive ZZ shift. A coupling whose ``strength_hz`` is ``None``, not
 measured yet, is refused by name when the program's qudits include both of
-its qudits. A ``residual_zz`` entry of rate zeta (E11 - E10 - E01 + E00 = zeta) adds zeta n_a n_b. With
+its qudits. A ``residual_zz`` entry of rate zeta (E11 - E10 - E01 + E00 = zeta) adds zeta n_a n_b,
+and one with ``levels=(i, j)`` adds ``zeta |i><i| (x) |j><j|`` instead. With
 three or more levels, a qudit's drive acts through
 its ladder operator (X = a + a^dagger, Y = i(a^dagger - a)) and
 ``anharmonicity_hz`` adds (alpha / 2) n (n - 1), so leakage out of the qubit

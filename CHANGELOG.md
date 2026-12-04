@@ -24,6 +24,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   unchanged. A system file names the models `transmon` and `generic` only, so
   `QuantumSystem.as_dict()` refuses a system on `OscillatorModel`, as it
   refuses any other model.
+- **A static pair term between named levels: `ResidualZZ(..., levels=(i, j))`.**
+  `ResidualZZ((a, b), rate_hz=V, levels=(2, 2))` adds 2 pi V |2><2| (x)
+  |2><2| to the simulated Hamiltonian: the pair state |2, 2> rises by h V
+  and no other state moves, as for two atoms that interact only when both
+  are in a Rydberg level, or two transmons whose |2, 2> a coupler pushes.
+  The levels name one level of each qudit in the order of `qudits`. A pair
+  may have one entry without `levels` and one for each pair of levels, and
+  their terms add; two entries for the same levels are refused by name. A
+  simulation that keeps fewer levels of a qudit than its entry names is
+  refused, naming the entry and the `levels=` that keeps it. A system file
+  holds the entry's `"levels": [2, 2]`. The IR term is
+  `#pulse.static_term<zz, qudits = [a, b], levels = [2, 2], rate_hz = V>`,
+  lowered to the product of two projectors on the CPU and GPU paths. An
+  entry without `levels` is the term V n_a n_b as before: it is built,
+  compared, printed, pickled and written to a system file as before, and
+  its system's fingerprint is unchanged. On two-level qudits `levels=(1, 1)`
+  lowers to the same operator as the entry without `levels`. Example
+  `31_pair_level_shift.py`.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.

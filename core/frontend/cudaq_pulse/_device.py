@@ -159,8 +159,8 @@ def _fingerprint(target: _Description, layout: tuple[int, ...], calibration: Any
         residual_zz,
         layout,
     )
-    # Dressed frames and no readout crosstalk are the default and add
-    # nothing; bare frames and crosstalk entries do.
+    # frames="dressed", no readout crosstalk and no residual ZZ entry that
+    # names levels are the default and add nothing; the others do.
     content += target._fingerprint_extra
     # Uncalibrated quantum systems keep their fingerprints.
     if calibration is not None:

@@ -203,15 +203,48 @@ def _target_attributes(
     if residual:
         residual = list(compress(residual, map(active.issuperset, map(_QUDITS, residual))))
     if residual:
-        terms = ", ".join(
-            f"#pulse.static_term<zz, qudits = [{x.qudits[0]}, {x.qudits[1]}], "
-            f"rate_hz = {_f64_literal(x.rate_hz)}>"
-            for x in residual
-        )
+        if target._levels_zz:
+            terms = _levels_terms(target, residual, levels)
+        else:
+            terms = ", ".join(
+                f"#pulse.static_term<zz, qudits = [{x.qudits[0]}, {x.qudits[1]}], "
+                f"rate_hz = {_f64_literal(x.rate_hz)}>"
+                for x in residual
+            )
         system += f", static_terms = [{terms}]"
     if target.readout_crosstalk:
         attrs += _crosstalk_attributes(target, active, module)
     return f"{', '.join(attrs)}, pulse.quantum_system = #pulse.quantum_system<{system}>"
+
+
+def _levels_terms(target: Any, residual: list[Any], levels: str) -> str:
+    """The static terms of *residual*, the simulated ``ResidualZZ`` entries of
+    *target*, some of which name levels; an entry that names a level the
+    simulation does not keep is refused. *levels* holds the fields
+    ``_level_attributes`` writes, the first of them ``level_counts`` (a
+    qudit has 2 levels without it, as in the lowering)."""
+    counts = levels.partition("level_counts = [")[2].partition("]")[0]
+    by_index = [int(n) for n in counts.split(", ")] if counts else []
+    terms = []
+    for x in residual:
+        (a, b), rate = x.qudits, _f64_literal(x.rate_hz)
+        if x.levels is None:
+            terms.append(f"#pulse.static_term<zz, qudits = [{a}, {b}], rate_hz = {rate}>")
+            continue
+        i, j = x.levels
+        for q, level in ((a, i), (b, j)):
+            kept = by_index[q] if q < len(by_index) else 2
+            if level >= kept:
+                index = next(k for k, y in enumerate(target.residual_zz) if y is x)
+                raise InvalidValueError(
+                    f"residual_zz[{index}] of {target.name!r} couples level {level} of qudit "
+                    f"{q}, which is simulated with {kept} levels; simulate it with "
+                    f"levels={{{q}: {level + 1}}} or more"
+                )
+        terms.append(
+            f"#pulse.static_term<zz, qudits = [{a}, {b}], levels = [{i}, {j}], rate_hz = {rate}>"
+        )
+    return ", ".join(terms)
 
 
 def _crosstalk_attributes(target: Any, active: set[int], module: Any = None) -> list[str]:

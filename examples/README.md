@@ -93,6 +93,7 @@ electronics", attach controllers and lines to a quantum system.
 | Example | What it shows | Runs on |
 | --- | --- | --- |
 | [`22_runtime_qudits.py`](22_runtime_qudits.py) | One compile for every qudit: qudits bound per call, extra frequencies passed as float parameters | CPU |
+| [`31_pair_level_shift.py`](31_pair_level_shift.py) | Two transmons whose pair state with both in level 2 alone is shifted (`ResidualZZ(..., levels=(2, 2))`), beside the usual residual ZZ: each pair state's phase after an idle against its closed form | CPU, simulates |
 
 ## Simulation
 

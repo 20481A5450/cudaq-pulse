@@ -417,6 +417,17 @@ control system of two controllers.
 
          Core · A CPU
 
+   .. grid-item-card:: ``31_pair_level_shift.py``
+      :columns: 12 12 8 8
+
+      Two transmons whose pair state with both in level 2 alone is shifted, ``ResidualZZ(..., levels=(2, 2))``, beside the usual residual ZZ: the phase of each pair state after an idle, against its closed form
+
+      Source: :example:`31_pair_level_shift.py <31_pair_level_shift.py>`
+
+      .. card-footer::
+
+         Core · A CPU; simulates
+
 See also ``23_define_a_qpu.py`` and
 ``transmon/transmon_surface17_multiplexed_readout.py`` under "Bring up
 control electronics": they attach controllers and lines to a quantum

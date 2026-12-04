@@ -136,6 +136,21 @@ zeta = E11 - E10 - E01 + E00. The values are checked when the system is
 built, and one ``QuantumSystemDefinitionError`` lists every problem at its path
 (``couplings[1].qudits[0]``).
 
+An entry without ``levels`` is the term zeta n_a n_b, which moves every
+pair state with both qudits excited, by zeta times the product of their
+levels. ``levels=(i, j)`` names one level of each qudit instead, in the
+order of ``qudits``: ``ResidualZZ((0, 1), rate_hz=V, levels=(2, 2))`` is
+``2 pi V |2><2| (x) |2><2|``, which raises the pair state ``|2, 2>`` by
+h V and moves no other state. That is the interaction of two atoms that
+meet only in their Rydberg level 2, or the shift a tunable coupler gives
+the ``|2, 2>`` state of two transmons near a two-excitation resonance. A pair may
+have one entry without ``levels`` and one for each pair of levels; their
+terms add. ``pulse.simulate`` refuses an entry that names a level the
+simulation does not keep, naming the entry and the ``levels=`` that keeps
+it, and a system file writes the entry's ``"levels"`` only where it names
+them. Example ``31_pair_level_shift.py`` shows both kinds of entry on one
+pair.
+
 A readout of one qudit can shift another through the photons in its
 resonator. ``qs.replace(readout_crosstalk=[...])`` declares it, as
 ``ReadoutCrosstalk(resonator_of=14, qudit=4, chi_hz=-20e3)``: while qudit
