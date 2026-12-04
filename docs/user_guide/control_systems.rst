@@ -139,10 +139,13 @@ limit is in its own clock cycles.
      - Whether compiling spaces the updates on its update buses instead of
        refusing them.
    * - ``peer_latency_cycles``
-     - 0
+     - ``None``
      - The time an outcome this controller reads takes to reach another
        controller, in this controller's own cycles: one number for every
        receiver, or a mapping from the receiving controller's index.
+       ``None`` states none: an outcome counts 0, and a program in which
+       another controller plays after a run-time wait on this one does
+       not compile.
    * - ``clock_skew_cycles``
      - 0
      - How far its clock may be from the system's.
@@ -554,14 +557,59 @@ answer decides it: a pulse in a branch on the answer, one whose amplitude,
 waveform or length the answer sets, and the pulses of a tone whose phase
 or frequency it shifts. What a branch on the answer hands on carries the
 answer further: a tone an arm shifts, an outcome an arm reads out, a
-number an arm sets. A ``sync`` inside an arm of such a branch holds its
-lines only when the arm is taken, so the controllers of all its lines use
-the answer. A line that only waited for the answer does not:
-the answer is due at a cycle known when compiling, so a ``sync`` of that
-line with another controller's lines lines up known cycles. An answer
-taken when it comes (``latency_mode="blocking"`` or ``"timeout"``, or
-``result(timeout=...)``) holds its lines for a time only a run tells, and
-the controllers of the lines synced with them count as its users too.
+number an arm sets. A line that only waited for the answer does not use
+it: a ``sync`` of that line with another controller's lines hands that
+controller nothing of the call. A ``sync`` inside an arm of a branch on
+the answer is no use either: every line leaves a branch at the later of
+its arms' ends, so the other controller's line goes on at one cycle
+whichever arm is taken, and its export lists that sync with no condition
+(a wait whose end only a run tells cannot be inside an arm).
+
+When a wait ends at a time only a run tells (an answer taken when it
+comes, ``latency_mode="blocking"``, or a wait whose length is an answer),
+what follows it on its timeline moves with it in a run. A pulse or a
+readout of another controller that follows it there has to wait until
+that controller can know the wait ended: it is placed no earlier than the
+wait's end plus the waiting controller's ``peer_latency_cycles`` to it
+and both controllers' start uncertainty, under every schedule, in loops
+kept and written out, and over either kind of link. The lines of a
+``sync`` after the wait leave it together, at the latest of those times.
+
+The waiting controller must state that latency
+(``Controller(peer_latency_cycles=...)``, ``0`` where the other
+controller learns of it at once). A controller that states none, or a
+mapping that does not list the controller that plays, makes such a
+program fail to compile with a ``CompilationError`` that names both
+controllers, the wait, and why the two share a timeline, with what keeps
+them apart:
+
+- a ``sync``, a value computed on the waiting lines, or a branch on the
+  answer joins the lines. In a loop kept as a loop a value the loop
+  carries from before it joins them too (a name bound before the loop on
+  the waiting line and bound again in it); the loop written out, or
+  another name, does not;
+- the calls of the two lines share a slot of a link, so they are sent in
+  turn: a slot for each line that calls over the link keeps them apart;
+- under ``rcp`` and ``alap_rcp`` a kernel with more lines than lanes
+  holds every line behind the wait; ``asap`` and ``alap`` do not;
+- an answer taken when it comes that nothing uses, or a controller that
+  blocks on calls, holds every line.
+
+Only what another controller plays after the wait counts: a ``sync``
+with its line, or a wait on it, that no pulse or readout of that
+controller follows needs no latency. The waiting controller is the one
+whose readout the request carries, or, over a link with an instance per
+controller, the one that runs the call. A request over a shared link
+that carries no readout outcome is on no controller until one plays
+after its answer: that one took the answer, and the others wait for it.
+An answer taken with a timeout is placed at the end of its timeout, a
+cycle known when compiling, and needs none of this.
+
+Under ``alap`` and ``alap_rcp`` the schedule that starts everything as
+late as it can is kept only if it holds these distances; a program in
+which it would start another controller's pulse earlier keeps the
+schedule that starts everything as early as it can.
+
 When the scheduler cannot tell a call's controller (it reads no
 measurement and its answer is unused, or leaves the kernel), the link's
 calls share one set of slots, as on a shared link. Each controller may

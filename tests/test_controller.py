@@ -1047,7 +1047,9 @@ def test_limits_are_part_of_the_control_system_identity():
 def test_the_limits_travel_with_the_program():
     limits = Controller(instruction_cycles=1, max_frequencies_per_line=2)
     program = _program(machine=ControlSystem(controllers=[limits]))
-    assert program["limits"] == limits.as_dict()
+    # The controller's data, with the 0 of a peer latency that is not stated.
+    assert "peer_latency_cycles" not in limits.as_dict()
+    assert program["limits"] == {**limits.as_dict(), "peer_latency_cycles": 0}
     assert _program()["limits"] is None
 
 

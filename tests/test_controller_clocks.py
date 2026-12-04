@@ -702,7 +702,11 @@ def test_each_controller_exports_its_part_of_the_program_in_its_own_cycles():
         program = lowered.export_to_controller(controller=index)
         assert program["controller"] == index
         assert program["clock_ghz"] == (1.0, 0.5)[index] and program["program_clock_ghz"] == 2.0
-        assert program["limits"] == qpu.control_system.controllers[index].as_dict()
+        # The controller's data, with the 0 of a peer latency that is not stated.
+        assert program["limits"] == {
+            "peer_latency_cycles": 0,
+            **qpu.control_system.controllers[index].as_dict(),
+        }
         assert program["qudits"] == [qudit] and {line["qudit"] for line in program["lines"]} == {
             qudit
         }

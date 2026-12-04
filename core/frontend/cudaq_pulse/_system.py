@@ -893,7 +893,19 @@ class Controller:
     ``peer_latency_cycles`` is the time an outcome this controller reads
     takes to reach another controller, in this controller's own cycles: one
     number for every receiver, or a mapping from the receiving controller's
-    index in the system (a receiver it does not list: 0).
+    index in the system. It is also how long another controller takes to
+    learn that a wait on this one ended, when the wait's length is known
+    only in a run (an answer taken when it comes, a wait whose length is an
+    answer): what that controller plays after the wait starts that much
+    later, and both controllers' start uncertainty. ``None`` (the default)
+    states none, and a mapping states none for a receiver it does not list
+    (an empty mapping is ``None``): an outcome then counts the latency as
+    0, and a program in which that receiver plays after such a wait does
+    not compile, with an error that names the receiver. State ``0`` where
+    the other controller learns of it at once. ``as_dict()`` and a system
+    file hold the latency only when it is stated, ``0`` included; the
+    limits of a controller export list ``0`` where none is stated, the
+    latency an outcome counts.
     ``clock_skew_cycles`` bounds how far its clock is from the system's.
     ``supports`` lists its capabilities (``None``: everything); a program
     that needs one it lacks fails to compile. ``backend`` is the controller
@@ -929,13 +941,17 @@ class Controller:
     readout_lines: Sequence[ReadoutLine | int] = ()
     update_buses: Sequence[UpdateBus] = ()
     space_updates: bool = False
-    peer_latency_cycles: int | Mapping[int, int] = 0
+    peer_latency_cycles: int | Mapping[int, int] | None = None
     clock_skew_cycles: int = 0
     supports: Sequence[Capability | str] | None = None
     backend: str | None = None
     model: str | None = None
     version: str | None = None
     processors: Sequence[Processor] = ()
+
+    if TYPE_CHECKING:
+        # peer_latency_cycles as an outcome counts it: 0 where none is stated.
+        _peers: int | Mapping[int, int] = field(init=False)
 
     def __post_init__(self) -> None:
         for name in ("persistent_frames", "blocks_on_calls", "space_updates"):
@@ -1042,6 +1058,7 @@ class Controller:
         object.__setattr__(self, "update_buses", _update_buses(self.update_buses))
         peers = self.peer_latency_cycles
         if isinstance(peers, Mapping):
+            # A mapping that names no receiver states nothing.
             object.__setattr__(
                 self,
                 "peer_latency_cycles",
@@ -1050,10 +1067,14 @@ class Controller:
                         _cycles(k, "peer_latency_cycles keys"): _cycles(v, "peer_latency_cycles")
                         for k, v in peers.items()
                     }
-                ),
+                )
+                if peers
+                else None,
             )
-        else:
+        elif peers is not None:
             _cycles(peers, "peer_latency_cycles")
+        # What an outcome counts: 0 where no latency is stated.
+        object.__setattr__(self, "_peers", self.peer_latency_cycles or 0)
         _cycles(self.clock_skew_cycles, "clock_skew_cycles")
         if self.supports is not None:
             if isinstance(self.supports, str):
@@ -1113,8 +1134,19 @@ class Controller:
         return frozen_reduce(self)
 
     def as_dict(self) -> dict[str, Any]:
-        """The controller as JSON-serializable data, which ``Controller(**data)``
-        reads back after ``_controller_fields``."""
+        """The controller as JSON-serializable data, which a system file
+        holds and reads back. A peer latency that is not stated is left
+        out, so ``Controller(**data)`` of a controller that states none, or
+        one number, is that controller again."""
+        data = self._as_limits()
+        if self.peer_latency_cycles is None:
+            del data["peer_latency_cycles"]
+        return data
+
+    def _as_limits(self) -> dict[str, Any]:
+        """The controller as the ``limits`` of a controller export list it:
+        ``as_dict()`` with a peer latency of 0 where none is stated, the
+        latency an outcome counts."""
         # Every field in order: the class has none that fields() would leave out.
         data = {name: getattr(self, name) for name in self.__dataclass_fields__}
         data["detectors"] = {str(k): v for k, v in sorted(self.detectors.items())}
@@ -1149,8 +1181,10 @@ class Controller:
             del data["update_buses"]
         if not self.space_updates:
             del data["space_updates"]
-        peers = self.peer_latency_cycles
-        if not isinstance(peers, int):
+        if self.peer_latency_cycles is None:
+            # Not stated: the 0 an outcome counts, as a stated 0 is listed.
+            data["peer_latency_cycles"] = 0
+        elif not isinstance(peers := self.peer_latency_cycles, int):
             data["peer_latency_cycles"] = {str(k): v for k, v in sorted(peers.items())}
         if self.supports is not None:
             data["supports"] = [str(c) for c in self.supports]
@@ -1726,7 +1760,7 @@ class ControlSystem:
                 ratio = Fraction(1) if clocks is None else clocks.controllers[reader].ratio
                 longest = max(longest, source.feedback_latency_cycles / ratio)
                 if user != reader:
-                    peers = source.peer_latency_cycles
+                    peers = source._peers
                     peer = peers.get(user, 0) if isinstance(peers, Mapping) else peers
                     latency = (source.feedback_latency_cycles + peer) / ratio
                     longest = max(longest, latency + uncertainty[reader] + uncertainty[user])
@@ -1741,7 +1775,7 @@ class ControlSystem:
             # A whole number of cycles without clocks, else a Fraction.
             scale: Fraction | None = None if clocks is None else clocks.controllers[reader].ratio
             own = uncertainty[reader]
-            peers = source.peer_latency_cycles
+            peers = source._peers
             if isinstance(peers, Mapping):
                 for user in users:
                     if user != reader:
@@ -1807,7 +1841,9 @@ class ControlSystem:
                 if peers:
                     given = ", ".join(f"{k} = {v}" for k, v in sorted(peers.items()))
                     fields.append(f"peer_latency_cycles = {{{given}}}")
-            elif peers:
+            elif peers is not None:
+                # Stated, 0 too: a controller that states none is refused
+                # where another has to learn of its run-time waits.
                 fields.append(f"peer_latency_cycles = {peers}")
             if uncertainty := controller.clock_skew_cycles + extra:
                 fields.append(f"start_uncertainty_cycles = {uncertainty}")
@@ -1841,11 +1877,11 @@ class ControlSystem:
             return divmod((controller.clock_skew_cycles + extra) * den, num)
 
         def peers(controller: Controller) -> Mapping[int, int]:
-            given = controller.peer_latency_cycles
+            given = controller._peers
             return given if isinstance(given, Mapping) else {}
 
         def default(controller: Controller) -> int:
-            given = controller.peer_latency_cycles
+            given = controller._peers
             return 0 if isinstance(given, Mapping) else given
 
         # A bound first, in O(C): the latest reader plus the least known start.
@@ -1956,7 +1992,7 @@ class ControlSystem:
                 if uncertainty is None:
                     uncertainty = self._start_uncertainty(clocks)
                 source = self.controllers[reader]
-                peers = source.peer_latency_cycles
+                peers = source._peers
                 peer = peers.get(user, 0) if isinstance(peers, Mapping) else peers
                 ratio = Fraction(1) if clocks is None else clocks.controllers[reader].ratio
                 latency = (source.feedback_latency_cycles + peer) / ratio
@@ -3255,7 +3291,10 @@ def _config_systems(
     from ._device import _target
 
     problems.extend(_check_format(config))
-    reader = _Reader(source if source.startswith("file ") else None)
+    reader = _Reader(
+        source if source.startswith("file ") else None,
+        every_peer_latency=_wrote_every_peer_latency(config.get("written_by")),
+    )
     if described is not None:
         target: _Description | None = described
     elif "qudits" in config:
@@ -3284,9 +3323,12 @@ class _Reader:
     """Builds objects from a system file's data, collecting a ``Problem``
     for everything wrong instead of stopping at the first."""
 
-    def __init__(self, file: str | None = None) -> None:
+    def __init__(self, file: str | None = None, every_peer_latency: bool = False) -> None:
         self.problems: list[Problem] = []
         self.file = file
+        # Whether the file's writer wrote a peer latency of 0 for a
+        # controller that stated none (_wrote_every_peer_latency).
+        self.every_peer_latency = every_peer_latency
 
     def problem(self, path: str, message: str, value: Any = Problem.UNSET, fix: str = "") -> None:
         self.problems.append(Problem(message, path=path, value=value, fix=fix))
@@ -3544,10 +3586,15 @@ class _Reader:
         system = self.mapping(data, path, _CONTROL_KEYS)
         if system is None:
             return None
-        read = [
-            self.controller(item, f"{path}.controllers[{i}]")
-            for i, item in enumerate(system.get("controllers", ()))
-        ]
+        items = list(system.get("controllers", ()))
+        unstated = []
+        if self.every_peer_latency:
+            # A 0 the writer could not tell from none stated: not stated.
+            for i, item in enumerate(items):
+                if isinstance(item, Mapping) and _is_zero(item.get("peer_latency_cycles")):
+                    items[i] = {k: v for k, v in item.items() if k != "peer_latency_cycles"}
+                    unstated.append(i)
+        read = [self.controller(item, f"{path}.controllers[{i}]") for i, item in enumerate(items)]
         controllers = [c for c in read if c is not None]
         if len(controllers) < len(read):
             return None
@@ -3575,7 +3622,11 @@ class _Reader:
                 links[name] = link
         rest = {k: system[k] for k in _CONTROL_KEYS[2:] if k in system}
         try:
-            return ControlSystem(controllers=controllers, links=links, **rest)
+            made = ControlSystem(controllers=controllers, links=links, **rest)
+            if unstated:
+                # For the error of a program that needs one of them stated.
+                object.__setattr__(made._machine, "_file_wrote_every_peer_latency", tuple(unstated))
+            return made
         except QuantumSystemDefinitionError as error:
             self.problems.extend(
                 Problem(p.message, path=f"{path}.{p.path}", value=p.value, fix=p.fix)
@@ -3584,6 +3635,33 @@ class _Reader:
         except (TypeError, ValueError) as error:
             self.problem(path, str(error))
         return None
+
+
+# The first release whose system files hold a controller's peer latency
+# only when it is stated.
+_PEER_LATENCY_STATED_SINCE = (0, 1, 1)
+_RELEASE = re.compile(r"cudaq-pulse (\d+)\.(\d+)\.(\d+)")
+
+
+def _is_zero(value: Any) -> bool:
+    return type(value) is int and value == 0
+
+
+def _wrote_every_peer_latency(written_by: Any) -> bool:
+    """Whether a system file's writer (its ``written_by``) wrote
+    ``"peer_latency_cycles": 0`` for a controller that stated none: a
+    release before the first that holds the key only when it is stated.
+    Such a 0 is read as not stated, since the writer could not tell the
+    two apart. The release is the three numbers the version starts with: a
+    development build before a release records that release's number
+    (``0.1.1.dev40+g1a2b3c4``), and counts as that release; a build
+    without a version (``0.0.0+unknown``) and a file without
+    ``written_by`` are taken as written."""
+    found = _RELEASE.match(str(written_by))
+    if found is None:
+        return False
+    release = tuple(int(part) for part in found.groups())
+    return (0, 0, 0) < release < _PEER_LATENCY_STATED_SINCE
 
 
 def _check_format(config: Mapping[str, Any]) -> list[Problem]:
