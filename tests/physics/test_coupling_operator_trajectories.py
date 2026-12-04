@@ -78,7 +78,8 @@ def _populations(rho, ds, db):
 
 def _both(kappa_b, delta_hz, t_ns, ds, db, storage, more):
     """The dense result, checked against the reference, and trajectory
-    results at the fewest trajectories the program takes and at *more*."""
+    results at the fewest trajectories the program takes and at *more*
+    (only the fewest when *more* is None)."""
     psi0 = _start(storage, db)
     dense = _run(_system(kappa_b, delta_hz, DENSE), t_ns, ds, db, psi0)
     assert type(dense) is pulse.SimulationResult
@@ -87,7 +88,8 @@ def _both(kappa_b, delta_hz, t_ns, ds, db, storage, more):
         assert np.abs(np.array(dense.level_populations(q)) - expected[q]).max() < 1e-8
     qs = _system(kappa_b, delta_hz, 0)
     traced = []
-    for n in (_needed(qs, t_ns, ds, db, psi0), more):
+    fewest = _needed(qs, t_ns, ds, db, psi0)
+    for n in (fewest,) if more is None else (fewest, more):
         result = _run(qs, t_ns, ds, db, psi0, shots_count=n, seed=3)
         assert type(result) is _TrajectoryResult
         _agree(dense, result)
@@ -114,14 +116,17 @@ def test_the_two_photon_exchange_with_a_lossy_buffer_equals_the_dense_stepper(mo
 @pytest.mark.parametrize(
     ("delta_hz", "more"),
     [
-        (3.0e6, 2000),
-        (-5.0e6, 2000),
+        (3.0e6, None),
+        (-5.0e6, None),
+        pytest.param(3.0e6, 2000, marks=pytest.mark.level2),
+        pytest.param(-5.0e6, 2000, marks=pytest.mark.level2),
         pytest.param(3.0e6, 20000, marks=pytest.mark.level2),
         pytest.param(-5.0e6, 20000, marks=pytest.mark.level2),
     ],
 )
 def test_a_detuned_operator_equals_the_dense_stepper(delta_hz, more):
-    """The operator turns at its detuning: every step is an RK4 step."""
+    """The operator turns at its detuning: every step is an RK4 step, so
+    only the fewest trajectories run at level 1."""
     ds, db = 8, 3
     _both(KAPPA_B, delta_hz, T_NS, ds, db, _coherent(ALPHA, ds), more)
 
