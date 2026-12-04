@@ -240,8 +240,7 @@ struct Takers {
 struct TakersByValue {
   /// Whether a line that waited for a value is followed to its next pulse:
   /// the lines a branch on the value hands on, through every sync after
-  /// it. Without it the takers are the pulses the value decides alone, and
-  /// the lines a sync in an arm of a branch on it holds.
+  /// it. Without it the takers are the pulses the value decides alone.
   bool waits = true;
   llvm::DenseMap<mlir::Value, Takers> of;
   /// For a value in a counted loop: what it reaches in all the rounds left
@@ -572,18 +571,11 @@ inline bool takersInRound(mlir::Value value,
       branch->walk([&](mlir::Operation *inner) {
         if (!known)
           return;
-        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(inner)) {
+        // A sync in an arm is no use of the value: every line leaves the
+        // branch at the later of its arms' ends, whichever arm is taken
+        // (a wait whose end only a run tells cannot be in an arm).
+        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(inner))
           known = pulse(inner);
-        } else if (auto sync = mlir::dyn_cast<pulse::SyncOp>(inner);
-                   sync && !kept.waits) {
-          // A sync in an arm holds its lines only when the arm is taken:
-          // when each of them goes on is decided by the value.
-          for (mlir::Value line : sync.getLines()) {
-            int64_t taker = controllers.of(line, trace);
-            frame.taken.add(taker);
-            known &= taker >= 0;
-          }
-        }
       });
       if (!known)
         return unknown();
@@ -694,13 +686,17 @@ inline bool takers(mlir::Value value, const pulse::Controllers &controllers,
 /// change: by the pulses an answer decides and the lines that waited for
 /// it, and by the pulses it decides alone.
 ///
-/// A call over a link shared by the controllers is budgeted with every
-/// controller that waits for its answer. A call over a link with an
-/// instance per controller runs on the controller that uses its answer:
-/// the one that plays what the answer decides. A line that only waited for
-/// an answer due at a cycle known when compiling starts at a known cycle
-/// too, so a sync of it with another controller's lines hands that
-/// controller nothing of the call.
+/// A call over a link shared by the controllers, due at a cycle known when
+/// compiling, is budgeted with every controller that waits for its answer.
+/// A call over a link with an instance per controller runs on the
+/// controller that uses its answer: the one that plays what the answer
+/// decides. A line that only waited for an answer starts at a cycle that
+/// does not depend on what the answer is, so a sync of it with another
+/// controller's lines hands that controller nothing of the call. When the
+/// wait ends at a time only a run tells (an answer taken when it comes),
+/// the other controller has to learn when, not what: the schedule holds
+/// its lines until it can (the scheduler's run-time waits), and the call
+/// is again used where its answer decides, over either kind of link.
 struct CallTakers {
   TakersByValue waiting;
   TakersByValue deciding;
@@ -709,22 +705,23 @@ struct CallTakers {
 };
 
 /// The timeout of the wait that takes the answer of `submit`, if it has one.
-inline std::optional<double> waitTimeoutNs(SubmitOp submit) {
+/// Kept out of line: inlined where the budgets are set it costs more.
+LLVM_ATTRIBUTE_NOINLINE inline std::optional<double>
+waitTimeoutNs(SubmitOp submit) {
   for (WaitOp wait : waitsOf(submit))
     if (auto timeout = wait.getTimeoutNs())
       return timeout->convertToDouble();
   return std::nullopt;
 }
 
-/// Whether the answer of `submit`, a call of `callable` over `link`, is
-/// used where it decides a pulse only: over a link with an instance per
-/// controller, when it is due at a cycle known when compiling. A wait for
-/// an answer that ends when the answer comes holds its lines for a time
-/// only a run tells, so the lines synced with them count as its users.
-inline bool usedWhereItDecides(SubmitOp submit, CallableOp callable,
-                               const LinkModel &link) {
-  return link.perController && callable.getMode() == "bounded" &&
-         !waitTimeoutNs(submit);
+/// Whether the answer of a call of `callable` over `link` is used where
+/// it decides a pulse only (see `CallTakers`): over a link with an instance
+/// per controller, and, on several controllers, when it is taken when it
+/// comes. The mode is read only on several controllers over a shared link.
+inline bool usedWhereItDecides(CallableOp callable, const LinkModel &link,
+                               const pulse::Controllers &controllers) {
+  return link.perController ||
+         (controllers.count() > 1 && callable.getMode() == "blocking");
 }
 
 /// The controllers that send the request of `submit` (`senders`) and take
@@ -752,16 +749,30 @@ inline bool callEnds(SubmitOp submit, const pulse::Controllers &controllers,
 /// On several controllers, the start uncertainty between the controllers
 /// that send the request of `submit` and take its answer, in ns: none when
 /// one controller does both. Empty when they are not known. `takers` and
-/// `deciding`: as for callEnds.
+/// `deciding`: as for callEnds. An answer that is used where it decides
+/// and decides no pulse (a branch on it that only syncs, or shifts a tone
+/// nothing drives afterwards) is taken, over a shared `link`, by the lines
+/// that waited for it. Over a link with an instance per controller it
+/// reaches the controller that runs the call only, so a controller that
+/// waited for it adds nothing: the schedule holds that controller's next
+/// pulse until it can know the wait ended.
 inline std::optional<double>
 callUncertaintyNs(SubmitOp submit, const pulse::Controllers &controllers,
                   pulse::AllocationTracer &trace, CallTakers &takers,
-                  bool deciding) {
+                  bool deciding, const LinkModel &link) {
   if (!controllers.enabled())
     return std::nullopt;
   llvm::SmallVector<int64_t, 2> senders, users;
   if (!callEnds(submit, controllers, trace, senders, users, takers, deciding) ||
-      senders.empty() || users.empty())
+      senders.empty())
+    return std::nullopt;
+  if (users.empty() && deciding && !link.perController) {
+    senders.clear();
+    if (!callEnds(submit, controllers, trace, senders, users, takers,
+                  /*deciding=*/false))
+      return std::nullopt;
+  }
+  if (users.empty())
     return std::nullopt;
   double most = 0.0;
   for (int64_t sender : senders)
@@ -790,10 +801,12 @@ inline constexpr const char *kInstanceAttr = "classical.instance";
 
 /// On several controllers, the controller whose instance of a per-controller
 /// link runs each call of `function` over one: the controller that sends its
-/// measurements and takes its answer. A link with a call whose controllers
-/// are not known, or that has neither, keeps one set of slots for all its
-/// calls (they get no entry). Fails, with an error on the call, when a call
-/// uses several controllers.
+/// measurements and takes its answer. A call that is not due at a known
+/// cycle and has neither (it sends no measurement and decides no pulse)
+/// runs on the controller whose lines waited for it, when they are of one.
+/// A link with a call whose controllers are not known, or that has none,
+/// keeps one set of slots for all its calls (they get no entry). Fails,
+/// with an error on the call, when a call uses several controllers.
 inline mlir::LogicalResult
 callInstances(mlir::func::FuncOp function, mlir::ModuleOp module,
               mlir::SymbolTable &symbols, const pulse::Controllers &controllers,
@@ -819,11 +832,25 @@ callInstances(mlir::func::FuncOp function, mlir::ModuleOp module,
     if (!link.perController)
       return;
     llvm::SmallVector<int64_t, 2> ends, users;
+    // Over a link with an instance per controller: used where it decides.
     bool known = callEnds(submit, controllers, trace, ends, users, takers,
-                          usedWhereItDecides(submit, callable, link));
+                          /*deciding=*/true);
     ends.append(users.begin(), users.end());
     llvm::sort(ends);
     ends.erase(std::unique(ends.begin(), ends.end()), ends.end());
+    if (known && ends.empty() &&
+        (callable.getMode() != "bounded" || waitTimeoutNs(submit))) {
+      // It sends no measurement and decides no pulse: it runs on the
+      // controller whose lines waited for it, if they are of one.
+      llvm::SmallVector<int64_t, 2> none, waited;
+      if (callEnds(submit, controllers, trace, none, waited, takers,
+                   /*deciding=*/false)) {
+        llvm::sort(waited);
+        waited.erase(std::unique(waited.begin(), waited.end()), waited.end());
+        if (none.empty() && waited.size() == 1)
+          ends.push_back(waited.front());
+      }
+    }
     bool &pool = pooled[device];
     if (!known || ends.empty()) {
       pool = true;
@@ -922,11 +949,13 @@ annotateClassicalCalls(mlir::func::FuncOp function) {
                   instance == instances.end() ? -1 : instance->second};
       mlir::NamedAttrList attrs(op->getDiscardableAttrDictionary());
       setInt(attrs, submitName, submitCycles(callable, link, clock));
+      std::optional<double> timeout = waitTimeoutNs(submit);
       setInt(attrs, budgetName,
-             budgetCycles(callable, link, clock, waitTimeoutNs(submit),
+             budgetCycles(callable, link, clock, timeout,
                           callUncertaintyNs(
                               submit, controllers, trace, takers,
-                              usedWhereItDecides(submit, callable, link))));
+                              usedWhereItDecides(callable, link, controllers),
+                              link)));
       setInt(attrs, deviceName, callable.getDevice());
       setInt(attrs, inFlightName, link.slots);
       if (callable.getSubmit() == "eager")

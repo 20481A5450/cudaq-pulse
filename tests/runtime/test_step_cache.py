@@ -17,7 +17,7 @@ import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
 from cudaq_pulse.quantum_systems._registry import _registry, _resolved, register_quantum_system
-from cudaq_pulse.quantum_systems.models import SimulationModel, TransmonModel
+from cudaq_pulse.quantum_systems.models import OscillatorModel, SimulationModel, TransmonModel
 from cudaq_pulse.runtime import simulate as simulate_module
 
 from tests._handles import Q
@@ -159,6 +159,7 @@ def test_what_a_kept_step_depends_on_cannot_change_in_place():
         lambda: setattr(TransmonModel, "energies_hz", lambda self, qudit, levels: []),
         lambda: type.__setattr__(TransmonModel, "levels", 5),
         lambda: delattr(SimulationModel, "energies_hz"),
+        lambda: setattr(OscillatorModel, "_simulate", lambda self: None),
         lambda: setattr(SimulationModel, "__init__", lambda self: None),
     ):
         with pytest.raises(TypeError, match="immutable type"):

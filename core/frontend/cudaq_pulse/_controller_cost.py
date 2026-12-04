@@ -932,8 +932,7 @@ def _link_usage(lowered: _Kernel, calls: Sequence[Any], found: _Found) -> tuple[
         if sizes is not None:
             entry["bytes"] += sizes[0] + sizes[1]
             entry["largest"] = max(entry["largest"], *sizes)
-        end = call.taken_cycles if call.taken_cycles is not None else call.due_cycles
-        entry["spans"].append((call.submit_cycles, max(end, call.submit_cycles + 1)))
+        entry["spans"].append((call.submit_cycles, max(call.due_cycles, call.submit_cycles + 1)))
     rows = []
     for (link_id, instance), entry in sorted(by_link.items()):
         link = machine.link(link_id)

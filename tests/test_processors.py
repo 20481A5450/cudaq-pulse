@@ -324,6 +324,13 @@ def test_the_error_carries_the_usage_report_with_by_how_much_each_limit_is_excee
     assert (most, unit) == (60.0, "ns") and over == value - 60.0 > 0
     assert len(report.exceeded) == len(report.violations)
     assert error.violations == report.violations
+    assert all(type(text) is str for text in error.violations)
+    # The same limits as the error's entries, one per limit and place.
+    entries = {
+        (e["where"], e["limit"]): (e["value"], e["bound"], e["unit"]) for e in error.exceeded
+    }
+    assert entries == {(e.where, e.limit): (e.value, e.most, e.unit) for e in report.exceeded}
+    assert sum(e["count"] for e in error.exceeded) == len(error.violations)
     text = str(error)
     assert "(max_ops_total): 1 operations over" in text
     assert (

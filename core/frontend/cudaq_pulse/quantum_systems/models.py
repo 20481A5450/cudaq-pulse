@@ -11,6 +11,9 @@ qudit:
 
 keyed by the system's qudit index, the key of ``QuantumSystem.physical_qudits``
 and of ``simulate(levels=...)``.
+
+``OscillatorModel`` is the simulated physics: weakly nonlinear oscillators
+coupled by exchange. ``TransmonModel`` is that model for transmons.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ if TYPE_CHECKING:
     from ..runtime.simulate import SimulationResult
     from .base import PhysicalQudit
 
-__all__ = ["SimulationModel", "TransmonModel"]
+__all__ = ["OscillatorModel", "SimulationModel", "TransmonModel"]
 
 
 class SimulationModel:
@@ -37,8 +40,8 @@ class SimulationModel:
     ``_simulate``.
 
     A model is read-only: its levels by qudit are fixed when it is made.
-    This class and ``TransmonModel`` are immutable, as built-in types are
-    (``import cudaq_pulse`` freezes them), so what they give a qudit never
+    This class, ``OscillatorModel`` and ``TransmonModel`` are immutable, as
+    built-in types are (``import cudaq_pulse`` freezes them), so what they give a qudit never
     changes and a step resolved for it stays right
     (``runtime.simulate._STEPS``); subclass them to change it.
     """
@@ -123,10 +126,33 @@ class SimulationModel:
         return f"{type(self).__name__}({own})"
 
 
-class TransmonModel(SimulationModel):
+class OscillatorModel(SimulationModel):
+    """Weakly nonlinear oscillators, the modes of superconducting circuits:
+    each level ``k`` at ``k f01 + k (k - 1) / 2 alpha`` with ``alpha`` the
+    qudit's anharmonicity, 0 for a qudit that gives none (a linear mode, such
+    as a resonator), coupled by exchange."""
+
+    levels: ClassVar[int] = 3
+
+    __slots__ = ()
+
+    def energies_hz(self, qudit: PhysicalQudit, levels: int) -> list[float]:
+        f01, alpha = qudit._frame_hz, qudit.anharmonicity_hz
+        if alpha is None:
+            alpha = 0.0
+        return [k * f01 + k * (k - 1) / 2 * alpha for k in range(levels)]
+
+    def _simulate(self, *args: Any, **options: Any) -> SimulationResult:
+        from ..runtime.simulate import _simulate_compiled
+
+        return _simulate_compiled(*args, **options)
+
+
+class TransmonModel(OscillatorModel):
     """Transmons: anharmonic oscillators, each level ``k`` at
     ``k f01 + k (k - 1) / 2 alpha`` with ``alpha`` the qubit's anharmonicity,
-    coupled by exchange."""
+    coupled by exchange. A transmon of three or more levels gives its
+    anharmonicity."""
 
     levels: ClassVar[int] = 3
 
@@ -143,8 +169,3 @@ class TransmonModel(SimulationModel):
                 )
             alpha = 0.0
         return [k * f01 + k * (k - 1) / 2 * alpha for k in range(levels)]
-
-    def _simulate(self, *args: Any, **options: Any) -> SimulationResult:
-        from ..runtime.simulate import _simulate_compiled
-
-        return _simulate_compiled(*args, **options)

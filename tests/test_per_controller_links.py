@@ -129,6 +129,7 @@ def test_each_controller_has_its_own_slots_of_a_per_controller_link(schedule):
     )
 
 
+@pytest.mark.level0
 def test_each_controller_exports_the_calls_of_its_own_instance():
     lowered = _lower(two_rounds, _device(True))
     for index in (0, 1):
@@ -153,6 +154,7 @@ def test_a_shared_link_exports_without_an_instance():
     assert [u.controller for u in shared.links] == [None]
 
 
+@pytest.mark.level0
 def test_a_call_over_a_per_controller_link_runs_on_one_controller():
     with pytest.raises(pulse.CompilationError) as caught:
         _lower(crossing, _device(True))
@@ -387,14 +389,26 @@ def test_a_sync_with_a_line_that_waited_for_an_answer_is_no_use_of_the_answer(fo
         assert calls[0][1:] == calls[1][1:] and calls[2][1:] == calls[3][1:]
 
 
-def test_a_sync_after_an_answer_taken_when_it_comes_counts_the_synced_controller():
-    # How long the line waits is known in a run only, and the lines synced
-    # with it wait as long: their controller takes the answer's time.
-    qpu = _device(True, reference_clock_ghz=0.25)
-    for outcome in _both_forms(
+@pytest.mark.level0
+def test_a_sync_after_an_answer_taken_when_it_comes_is_no_use_of_the_answer_either():
+    # How long the line waits is known in a run only: the other controller
+    # has to learn when the wait ended, not what the answer is (see
+    # test_run_time_waits_across_controllers.py). The call runs on the
+    # controller its answer decides a pulse on.
+    system = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], peer_latency_cycles=0),
+            pulse.Controller(drive_lines=[2, 3], readout_lines=[2, 3], peer_latency_cycles=0),
+        ],
+        links={"decoder": Link(fixed_ns=10, slots=1, per_controller=True)},
+        reference_clock_ghz=0.25,
+    )
+    qpu = ladder_target(4, control_system=system)
+    kept, written_out = _both_forms(
         lambda threshold: _synced_rounds("an answer taken when it comes", threshold), qpu
-    ):
-        assert str(outcome).startswith(_REFUSED.format("synced", "flagged_when_it_comes"))
+    )
+    assert kept == written_out
+    assert [controller for controller, _, _ in kept[0]] == [0, 0]
 
 
 def _decided_across(form: str, unroll_threshold: int):
@@ -454,28 +468,21 @@ def _decided_through_a_branch(form: str, unroll_threshold: int):
                     m = readout(ra, square(40, 0.1))
                 if m:
                     drive(db, square(8, 0.1))
-            elif form == "an amplitude":
+            else:
                 level = 0.1
                 if flagged.submit([m]).result()[0]:
                     level = 0.2
                 drive(db, square(8, level))
-            else:
-                if flagged.submit([m]).result()[0]:
-                    drive(da, square(8, 0.1))
-                    sync(da, db)
-                drive(db, square(8, 0.1))
 
     return handed_on
 
 
 @pytest.mark.parametrize(
-    "form",
-    ["its tone", "a tone its line plays at", "an outcome", "an amplitude", "a sync in the arm"],
+    "form", ["its tone", "a tone its line plays at", "an outcome", "an amplitude"]
 )
 def test_what_a_branch_on_an_answer_hands_to_another_controller_is_refused(form):
     # A tone an arm shifts, an outcome an arm takes and a number an arm sets
-    # carry the answer on; a sync in an arm holds the other controller's
-    # line only when the arm is taken.
+    # carry the answer on.
     qpu = _device(True, reference_clock_ghz=0.25)
     for outcome in _both_forms(lambda threshold: _decided_through_a_branch(form, threshold), qpu):
         assert str(outcome).startswith(_REFUSED.format("handed_on", "flagged"))
@@ -497,6 +504,7 @@ def _late_crossing(trips: int, unroll_threshold: int):
     return late
 
 
+@pytest.mark.level0
 def test_a_kept_loop_is_refused_only_when_the_loop_written_out_is():
     # An answer goes round a loop once less than the loop runs: the tone it
     # shifts reaches the other controller's pulse only in a loop of two

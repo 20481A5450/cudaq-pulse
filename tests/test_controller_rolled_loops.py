@@ -891,8 +891,11 @@ def test_a_rolled_loop_of_10_15_iterations_of_a_runtime_qudit_is_checked_in_boun
 _CAPABILITIES = [c.value for c in pulse.Capability]
 
 
-def _systems() -> dict[str, Any]:
-    """Control systems of one controller, or of two playing two qudits each."""
+def _systems(learns_waits: bool = False) -> dict[str, Any]:
+    """Control systems of one controller, or of two playing two qudits each.
+    With *learns_waits* each controller of two states a peer latency of 0
+    where the system gives none: it learns at once when a wait on the other
+    ends, which a program with a run-time wait across the two needs."""
 
     def two(
         reference: float | None = None,
@@ -903,6 +906,8 @@ def _systems() -> dict[str, Any]:
     ) -> Any:
         # A processor leaves a check with float values to each call.
         processors = [pulse.Processor(links=["cores"])] if cores else []
+        if learns_waits:
+            each.setdefault("peer_latency_cycles", 0)
         controllers = [
             pulse.Controller(
                 drive_lines=[0, 1], readout_lines=[0, 1], processors=processors, **each
@@ -933,9 +938,18 @@ def _systems() -> dict[str, Any]:
         "processed": two(1.0, cores=True, instruction_cycles=2),
         "clocked": pulse.ControlSystem(
             controllers=[
-                pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], clock_ghz=1.0),
                 pulse.Controller(
-                    drive_lines=[2, 3], readout_lines=[2, 3], clock_ghz=0.5, instruction_cycles=2
+                    drive_lines=[0, 1],
+                    readout_lines=[0, 1],
+                    clock_ghz=1.0,
+                    peer_latency_cycles=0 if learns_waits else None,
+                ),
+                pulse.Controller(
+                    drive_lines=[2, 3],
+                    readout_lines=[2, 3],
+                    clock_ghz=0.5,
+                    instruction_cycles=2,
+                    peer_latency_cycles=0 if learns_waits else None,
                 ),
             ],
             reference_clock_ghz=0.5,

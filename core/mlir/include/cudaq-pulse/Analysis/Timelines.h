@@ -207,6 +207,53 @@ public:
     return found;
   }
 
+  /// Why a run-time wait holds back an op of a line it is not on.
+  enum class Held {
+    /// A sync, a value or a branch joins the two lines.
+    Joined,
+    /// A controller blocks on calls: every line waits for every call.
+    Blocks,
+    /// Nothing uses an answer taken when it comes: every line waits.
+    Unused,
+    /// Under rcp/alap_rcp there are more lines than lanes.
+    Lanes,
+    /// The calls of the two lines share a slot of a link.
+    Link
+  };
+
+  /// Why `wait` holds back `after`, for the error that names it: what
+  /// `run` would find, asked again.
+  Held whyHeld(mlir::Operation *wait, mlir::Operation *after) {
+    bool blocks =
+        pulse::blocksOnCalls(function->getParentOfType<mlir::ModuleOp>());
+    oneTimeline = 0;
+    visitBlock(function.getBody().front(), kNone);
+    auto classOfOp = [&](mlir::Operation *op) {
+      for (mlir::Value result : op->getResults())
+        if (!isLink(result) && of(result) != kNone)
+          return find(of(result));
+      for (mlir::Value operand : op->getOperands())
+        if (!isLink(operand) && of(operand) != kNone)
+          return find(of(operand));
+      return kNone;
+    };
+    unsigned held = classOfOp(wait);
+    if (held != kNone && held == classOfOp(after))
+      return Held::Joined;
+    if (blocks)
+      return Held::Blocks;
+    if (oneTimeline & kEveryLine)
+      return Held::Unused;
+    if (resources.enabled) {
+      int64_t drives = 0, readouts = 0;
+      for (auto [op, c] : lines)
+        ++(mlir::isa<pulse::GetDriveLineOp>(op) ? drives : readouts);
+      if (drives > resources.maxDrives || readouts > resources.maxReadouts)
+        return Held::Lanes;
+    }
+    return Held::Link;
+  }
+
 private:
   static constexpr unsigned kNone = ~0u;
   /// `oneTimeline`: every line waits for every run-time wait; or some loop

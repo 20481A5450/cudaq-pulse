@@ -104,9 +104,8 @@ def test_every_public_name_resolves():
         assert getattr(pulse, name) is not None, name
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
+def test_names_that_moved_or_went_are_not_top_level():
+    for name in (
         "qudit_ref",
         "qvec_ref",
         "QuditRef",
@@ -117,11 +116,9 @@ def test_every_public_name_resolves():
         "ScheduledEvent",
         "DEFAULT_PASSES",
         "Parameter",
-    ],
-)
-def test_names_that_moved_or_went_are_not_top_level(name):
-    with pytest.raises(AttributeError):
-        getattr(pulse, name)
+    ):
+        with pytest.raises(AttributeError):
+            getattr(pulse, name)
 
 
 def test_the_kernel_language_is_in_ops():

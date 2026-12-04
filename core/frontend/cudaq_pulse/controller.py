@@ -219,12 +219,16 @@ _IDS = ("id", "shape_id")
 class ControllerLimitError(CompilationError):
     """A scheduled program exceeds a limit of the controller it is for.
 
-    ``violations`` has every limit exceeded: a tuple, or past 10,000 of
-    them in rolled loops a sequence that builds each one when read, with an
-    exact ``len()``. For a control system with processors, ``usage`` is the
-    program's ``UsageReport``: what each processor holds against its limits,
-    and each limit exceeded with by how much (``usage.exceeded``); the
-    message ends with its table.
+    ``violations`` has every limit exceeded, as text: a tuple, or past
+    10,000 of them in rolled loops a sequence that builds each one when
+    read, with an exact ``len()``. ``exceeded`` has them as data, a tuple
+    of dicts: one per limit, place and line (``where``, ``limit``,
+    ``line``), with how many violations it has (``count``), the ``value``
+    furthest past its ``bound`` in ``unit``, and the first ``cycle``; a
+    rolled loop's entries stay as many whatever its rounds. For a control
+    system with processors, ``usage`` is the program's ``UsageReport``:
+    what each processor holds against its limits, and each limit exceeded
+    with by how much (``usage.exceeded``); the message ends with its table.
     """
 
     def __init__(
@@ -246,6 +250,22 @@ class ControllerLimitError(CompilationError):
 
             table = "\n" + _format_usage(usage, exceeds=False)
         super().__init__(f"the program {what}:\n  {shown}{tail}{table}", code="controller_limit")
+
+    @property
+    def exceeded(self):  # type: () -> tuple[dict[str, Any], ...]
+        """The limits exceeded as data (see the class): read from the texts
+        of ``violations`` the first time it is asked for, and kept. Setting
+        it keeps the entries set in its place."""
+        entries = self.__dict__.get("_exceeded")
+        if entries is None:
+            from ._limits import exceeded
+
+            entries = self._exceeded = exceeded(self.violations, self.usage)
+        return entries
+
+    @exceeded.setter
+    def exceeded(self, entries):  # type: (tuple[dict[str, Any], ...]) -> None
+        self._exceeded = entries
 
 
 def _listed(violations: Sequence[str]) -> bool:
@@ -1198,7 +1218,7 @@ def _export(
         "calls": base["calls"],
         "links": base["links"],
         "manifest": base["manifest"],
-        "limits": None if limits is None else limits.as_dict(),
+        "limits": None if limits is None else limits._as_limits(),
     }
     if role is not None:
         if plan is None or len(plan[1]) != len(events):
@@ -1412,7 +1432,7 @@ def _on_timesteps(
 def _structured_controller(limits: Controller) -> dict[str, Any]:
     """The controller's fields as format /2 writes them, its ``processors``
     always listed."""
-    data = limits.as_dict()
+    data = limits._as_limits()
     data.setdefault("processors", [])
     return data
 
@@ -2256,6 +2276,20 @@ def _export_part(
                 key: list(synced) if key == "lines" else _copied(value, memo)
                 for key, value in source.items()
             }
+            if source.get("conditions"):
+                # A sync in an arm of a branch on an answer of another
+                # controller's instance: its line leaves the branch at one
+                # cycle whichever arm is taken, so here the sync holds the
+                # line until then with no condition (this controller does
+                # not hold the answer).
+                event["conditions"] = [
+                    condition
+                    for condition in event["conditions"]
+                    if all(
+                        events[answer].get("controller", index) == index
+                        for answer in condition.get("answers", ())
+                    )
+                ]
         else:
             event = _copied(source, memo)
         if plan is not None:
@@ -2299,7 +2333,7 @@ def _export_part(
         "calls": base["calls"],
         "links": base["links"],
         "manifest": base["manifest"],
-        "limits": system.controllers[index].as_dict(),
+        "limits": system.controllers[index]._as_limits(),
     }
     if role is not None:
         assert plan is not None

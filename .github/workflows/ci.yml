@@ -94,7 +94,11 @@ jobs:
         # Every supported interpreter: the kernel frontend decodes each
         # version's bytecode, and tests/kernel/test_ir_golden.py checks they
         # all trace to the same IR. linux-aarch64 runs the oldest and the
-        # newest; macOS runs 3.12 to 3.14.
+        # newest. macOS runs 3.12 on a pull request, whose macOS runners are
+        # few, and 3.12 to 3.14 on a push to main and a manual run: the macOS
+        # legs are the platform and python lists below, which a pull request
+        # makes one leg (a leg whose steps were skipped would still wait for
+        # a runner), and the Linux legs are added to them by include.
         #
         # A pull request runs test level 0 of the pytest suite
         # (CONTRIBUTING.md, Test levels) on every leg, and with it the test
@@ -102,6 +106,9 @@ jobs:
         # (tools/ci-changed-tests.py); a push to main and a manual run,
         # levels 0 to 2 on every leg. Level 3, the suite under two hash
         # seeds and coverage run every night (property-nightly.yml).
+        platform: [macos-aarch64]
+        runner: [macos-15]
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12"]' || '["3.12", "3.13", "3.14"]') }}
         include:
           - { platform: linux-x86_64, runner: ubuntu-24.04, python: "3.12" }
           - { platform: linux-x86_64, runner: ubuntu-24.04, python: "3.13" }
@@ -109,9 +116,6 @@ jobs:
           - { platform: linux-x86_64, runner: ubuntu-24.04, python: "3.15" }
           - { platform: linux-aarch64, runner: ubuntu-24.04-arm, python: "3.12" }
           - { platform: linux-aarch64, runner: ubuntu-24.04-arm, python: "3.15" }
-          - { platform: macos-aarch64, runner: macos-15, python: "3.12" }
-          - { platform: macos-aarch64, runner: macos-15, python: "3.13" }
-          - { platform: macos-aarch64, runner: macos-15, python: "3.14" }
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:

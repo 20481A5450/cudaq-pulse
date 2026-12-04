@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import collections
 import random
+import threading
 
 import cudaq_pulse as pulse
 import pytest
@@ -843,6 +844,32 @@ def test_branches_beside_a_growing_container_of_outcomes_trace_in_linear_work(ke
         n: python_work(lambda n=n: pulse.compile(_rounds(n, kept)).lower(Q[0])) for n in (50, 200)
     }
     assert all(work[200][count] <= 4 * work[50][count] for count in work[50]), work
+
+
+def test_the_work_counted_is_the_calling_threads():
+    # The test above compares two counts that are four times apart to
+    # within a few percent. A test runner that reads, in a thread of its
+    # own, the tests it is sent while one of them is counted must not add
+    # to it.
+    def some_work():
+        for k in range(20_000):
+            abs(k)
+
+    alone = python_work(some_work)
+    stop = threading.Event()
+
+    def other_work():
+        while not stop.is_set():
+            len(str(1))
+
+    other = threading.Thread(target=other_work, daemon=True)
+    other.start()
+    try:
+        beside = [python_work(some_work) for _ in range(5)]
+    finally:
+        stop.set()
+        other.join()
+    assert beside == [alone] * 5
 
 
 def _reset_each(n):
