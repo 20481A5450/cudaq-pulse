@@ -1419,6 +1419,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   those of the call's own schedule, as its events and its duration are. A
   segment starts where its opener ends at its lowest length (the opener's
   start plus that length), as before.
+- **Under `alap`, a loop kept rolled in an arm on two controllers plays as
+  unrolled.** A loop in an arm of an `if` on a readout, playing lines of two
+  controllers that move by different distances each iteration, lowered
+  only the arm's start of no one controller for the iterations it skipped,
+  and the `if` charged that start the largest latency of any controller.
+  One controller's line then played at its asap times: with two controllers
+  and no reference clock, 50 rounds on a second controller's line started at
+  cycle 62 rolled and 1660 unrolled. Each controller's start in the arm now
+  moves with its own lines, as in a loop whose lines all move alike, and so
+  does the start of a controller whose line the loop only syncs with one of
+  its own. A loop whose lines are all on the readout's controller was
+  scheduled wrongly too: the readout was to end the other controller's
+  latency before the arm, and where it had no room for that the asap
+  schedule stood (three rounds of a 5-cycle and an 8-cycle drive after a
+  40-cycle readout, with a 4-cycle drive on the first line after them,
+  started the first line at cycles 40, 45 and 50 rolled and 45, 50 and 55
+  unrolled). A loop that holds another loop starts its arm as before, where
+  its earliest pulse does for every controller. A few such loops that
+  compiled rolled only because their `alap` schedule gave way to the asap
+  one are now refused, as their unrolled form already was: a `sync` in them
+  lines up pulses of controllers that share no `reference_clock_ghz`, which
+  then land within 1 cycle of where they are meant to, more than an
+  `alignment_tolerance_cycles` of 0 allows; the message names the remedy (a
+  shared reference clock, or a tolerance of 1).
+
 - **A kernel of any qudits is scheduled as the kernel written for the
   qudits a call binds.** A kernel with `pulse.Qudit` parameters is scheduled
   once, before its qudits are known, and a call that bound no `float` kept
