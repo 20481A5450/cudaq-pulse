@@ -157,8 +157,8 @@ of the pages alone), the docs build, the sanitizers and the wheels' install
 tests.
 
 A pull request also runs the test files it touches, so that a test it adds
-or edits at level 1 or 2 runs on every platform and Python version before
-the merge, not first on `main`. In each `test (...)` job, beside level 0:
+or edits at level 1 or 2 runs on every platform before the merge, not first
+on `main`. In each `test (...)` job, beside level 0:
 
 - Every test file (`tests/**/test_*.py`) that the pull request adds or
   edits runs up to level 2. A renamed file runs under its new name; a
@@ -227,7 +227,16 @@ To choose the level of a new test, ask in this order:
 1. Would a failure mean a wrong result for a user, or a broken written
    promise, and does each case take under a second, without a child process?
    Level 0. Say so in the pull request: level 0 is kept small, and
-   `tests/test_levels.py` fails when it holds more than 600 cases.
+   `tests/test_levels.py` fails when it holds more than 600 cases, or when
+   one test has more than 4 cases there. A sweep (the same contract under
+   each schedule policy or control system, a corpus, a grid of values)
+   keeps one to four representative cases at level 0 and the rest at
+   level 1: mark the cases that stay with
+   `pytest.param(..., marks=pytest.mark.level0)`, or those that leave with
+   `marks=pytest.mark.level1` under a `level0` marker on the test. Only the
+   shipped examples and the IR goldens of every Python version keep every
+   case at level 0. GPU cases do not count: the CPU jobs of a pull request
+   never run them.
 2. Does it check exact wording, a repr, an internal table, a pin or the
    docs, or take more than 20 s? Level 3.
 3. Is it a sweep of more than about 50 generated cases, a property test, a
@@ -743,7 +752,9 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
 
 - `ci.yml`: ruff and pre-commit; build, lit, pytest, mypy, and the benchmark
   baseline on Linux x86_64 (Python 3.12 to 3.15), Linux aarch64 (3.12 and
-  3.15), and macOS (3.12 to 3.14), and the lit and pytest suites on
+  3.15), and macOS (3.12 to 3.14 on a push to `main` and a manual run;
+  3.12 alone on a pull request, which has few macOS runners), and the lit
+  and pytest suites on
   free-threaded CPython 3.14t with the GIL off (level 0 holds three tests
   of `tests/test_threads.py`, so every pull request runs threads there;
   configured with
@@ -911,8 +922,8 @@ Versions have no local segment (`+g<commit>`), which package indexes reject.
   `cudaq_pulse.runtime.simulate`, `cudaq_pulse.viz`, `cudaq_pulse.controller`,
   `cudaq_pulse.backends`, `cudaq_pulse.classical`,
   `cudaq_pulse.classical.wire`, `cudaq_pulse.classical.emulation`,
-  `cudaq_pulse.classical.calibration`, `cudaq_pulse.classical.loop` and
-  `cudaq_pulse.quantum_systems.drift`), their
+  `cudaq_pulse.classical.calibration`, `cudaq_pulse.classical.loop`,
+  `cudaq_pulse.quantum_systems.drift` and `cudaq_pulse.summary`), their
   documented behavior, the `cudaq_pulse.backends` entry-point group, the
   controller export format (whose version is `cudaq_pulse.controller.FORMAT`),
   the documented environment variables, and the `cudaq-pulse-opt` and

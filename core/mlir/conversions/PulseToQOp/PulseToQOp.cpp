@@ -1045,6 +1045,10 @@ struct PulseToQOpPass
       if (walker.needsValues)
         pulse::markNeedsValues(walker.errorOp);
       walker.errorOp->emitError(walker.error);
+      // For a caller that raises the walk's failures as its own error.
+      module->setAttr(
+          pulse::kWalkFailureAttr,
+          b.getStringAttr(pulse::walkFailure(walker.error, walker.errorOp)));
       return signalPassFailure();
     }
     // A branch on a measurement without an outcome is skipped: that is only

@@ -384,8 +384,17 @@ class _Gates:
         drive(d, square(16, AMPLITUDE))
 
 
-@pytest.mark.level0
-@pytest.mark.parametrize("route", ["method", "classmethod", "partial", "dict", "list", "tuple"])
+@pytest.mark.parametrize(
+    "route",
+    [
+        pytest.param("method", marks=pytest.mark.level0),
+        "classmethod",
+        pytest.param("partial", marks=pytest.mark.level0),
+        "dict",
+        "list",
+        "tuple",
+    ],
+)
 def test_cache_tracks_globals_of_indirect_helpers(route, monkeypatch):
     gates = _Gates()
     partial = functools.partial(_drive, duration=16)

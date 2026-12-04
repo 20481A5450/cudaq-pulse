@@ -20,6 +20,7 @@ from cudaq_pulse import Controller
 from cudaq_pulse.classical import Bits, ClassicalFunction, Pending
 from cudaq_pulse.compiler import CompileMetrics, ScheduledEvent
 from cudaq_pulse.controller import (
+    ControllerLimitError,
     ControllerModule,
     ControllerNames,
     DriveLine,
@@ -42,6 +43,7 @@ from cudaq_pulse.quantum_systems import (
     VirtualZ,
 )
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
+from cudaq_pulse.summary import summary
 
 wave = pulse.ops.gaussian(40, 0.1, 10.0)
 assert_type(wave, Waveform)
@@ -102,12 +104,17 @@ assert_type(lowered.mlir("llvm"), str)
 assert_type(lowered.metrics, CompileMetrics)
 assert_type(lowered.schedule, Sequence[ScheduledEvent])
 assert_type(lowered.arguments, tuple[float, ...])
+assert_type(summary(lowered), dict[str, Any])
+summary(lowered, 1)  # type: ignore[call-overload]
+assert_type(ControllerLimitError(["a limit"]).exceeded, tuple[dict[str, Any], ...])
 pulse.viz.save_schedule(lowered, Path("schedule.png"))
 pulse.viz.save_schedule(lowered, "schedule.png", dpi=300)  # type: ignore[call-arg]
 
 compiled = pulse.compile(rabi, schedule="asap", quantum_system=dev)
 compiled_kernels: list[pulse.CompiledKernel[...]] = [compiled]
 assert_type(compiled.lower(dev.qudits[0], 0.5), pulse.ScheduledKernel)
+assert_type(summary(compiled, dev.qudits[0], 0.5), dict[str, Any])
+summary(compiled, dev.qudits[0])  # type: ignore[call-overload]
 compiled(dev.qudits[0])  # type: ignore[call-arg]
 assert_type(compiled.parameters, tuple[str, ...])
 pulse.compile(rabi, schedule=1)  # type: ignore[arg-type]

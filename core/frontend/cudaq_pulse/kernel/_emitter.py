@@ -2187,6 +2187,17 @@ class PulseIREmitter:
                     if isinstance(value, IRValue):
                         push(_NotMeasurement(value))
                     elif isinstance(value, _NotMeasurement):
+                        if value.value.vtype == "i1":
+                            # The truth of a condition on answers, which
+                            # a name may hold from here on. (The module
+                            # and the function are names this function
+                            # has already, and both ways through this test
+                            # end at the one push: this handler must stay
+                            # short enough for the jump over it to take no
+                            # second instruction; tests/test_cold_paths.py.)
+                            from ._conditions import held
+
+                            held(self, value)
                         push(value.value)
                     elif value.__class__ is _Choice:
                         push(_choice_map(operator.not_, value))

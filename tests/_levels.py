@@ -118,6 +118,8 @@ class Resolved:
     source: str
     #: The table entries that name the test, whether or not they set its level.
     entries: tuple[str, ...] = ()
+    #: Marked gpu: the CPU test jobs of a pull request never run it.
+    gpu: bool = False
 
     @property
     def test(self) -> str:
@@ -195,6 +197,7 @@ class LevelPlugin:
                 + " and ".join(f"level {e.level} ({e.key!r})" for e in closest)
             )
         keys = tuple(e.key for e in named)
+        gpu = item.get_closest_marker("gpu") is not None
 
         for scope, markers in _marker_scopes(item):
             found = sorted({_MARKERS[m.name] for m in markers if m.name in _MARKERS})
@@ -204,10 +207,10 @@ class LevelPlugin:
                     + " and ".join(f"level{level}" for level in found)
                 )
             if found:
-                return Resolved(path, name, param, found[0], scope, keys)
+                return Resolved(path, name, param, found[0], scope, keys, gpu)
         if closest:
-            return Resolved(path, name, param, closest[0].level, "table", keys)
-        return Resolved(path, name, param, DEFAULT_LEVEL, "default", keys)
+            return Resolved(path, name, param, closest[0].level, "table", keys, gpu)
+        return Resolved(path, name, param, DEFAULT_LEVEL, "default", keys, gpu)
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         if report.skipped and report.nodeid.endswith(".py"):
@@ -317,14 +320,14 @@ class LevelPlugin:
 
 def dump(tests: list[Resolved], skipped_files: set[str]) -> str:
     """*tests* and the files that skipped themselves, as JSON (``load``)."""
-    rows = [[t.path, t.name, t.param, t.level, t.source, list(t.entries)] for t in tests]
+    rows = [[t.path, t.name, t.param, t.level, t.source, list(t.entries), t.gpu] for t in tests]
     return json.dumps({"tests": rows, "skipped_files": sorted(skipped_files)})
 
 
 def load(text: str) -> tuple[list[Resolved], set[str]]:
     """The tests and skipped files that ``dump`` wrote."""
     data = json.loads(text)
-    tests = [Resolved(*row[:5], tuple(row[5])) for row in data["tests"]]
+    tests = [Resolved(*row[:5], tuple(row[5]), bool(row[6])) for row in data["tests"]]
     return tests, set(data["skipped_files"])
 
 

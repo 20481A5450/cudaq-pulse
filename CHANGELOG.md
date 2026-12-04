@@ -31,10 +31,62 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `schedule=` is refused as `load` is without it, in its own words: "load()
   does not schedule a function on a control system with line delays yet;
   load on a control system without line delays".
+- **`OscillatorModel`: a simulation model that is not named for one device.**
+  `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
+  nonlinear oscillators coupled by exchange, the physics `TransmonModel`
+  simulates, and `TransmonModel` is now its subclass. A qudit that gives no
+  `anharmonicity_hz` is a linear mode (a resonator, a storage cavity) with as
+  many levels as the model gives it, where `TransmonModel` refuses it above two
+  levels. `OscillatorModel` is immutable, as `SimulationModel` and
+  `TransmonModel` are. Systems, programs and results on `TransmonModel` are
+  unchanged. A system file names the models `transmon` and `generic` only, so
+  `QuantumSystem.as_dict()` refuses a system on `OscillatorModel`, as it
+  refuses any other model.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
 - **An `if` tests a number that several measurement results chose.** A number the arms of measurement-conditioned ifs or conditional expressions set (`lo = 1 if s0 else 0`, `hi = 2 if s1 else 0`) already took part in arithmetic and in pulse ops, and an `if` on it compiled where one result alone decided it; a test that depends on two or more results, such as `if lo + hi == 2:`, raised `CompilationError` ("would depend on more than one measurement"). It now compiles: the test is evaluated while the kernel traces for each combination of outcomes, and the `if` is traced as the nested ifs on the results that the same condition written on them gives (`if not s0 and s1:`), with the same IR, schedule and export for a single test. A result is not tested where the test comes out the same whichever way it went, given the results tested before it (`lo + hi >= 2` tests `s1` alone). An `if` / `elif` chain or a `match` on such a number tests each result once on the way to an arm: eight arms on a register of three results are eight conditional arms of three tests each. The controller export gains no term: every condition is `is_set` of one readout, as before. What such a number takes is what Python computes on each of its values: `+`, `-`, `*`, `/`, `//`, `%`, `**`, unary minus, `abs`, `min`, `max`, `int`, `float`, `round`, `divmod`, `str`, `isinstance`, pure functions such as `math.sqrt`, methods of the values, the six comparisons and `is`, on ints and floats; `&`, `|`, `^`, `~`, `<<` and `>>` on ints and bools (`if (lo + hi) & 2:`), which raised `CompilationError` or a `TypeError`; `in` and `not in` against a tuple, list, set, frozenset, dict or range of numbers known when the kernel traces (`if lo + hi in (1, 2):`), which raised a `CompilationError` that printed internal names; `and`, `or` and conditional expressions of such numbers; and a test kept in a name, negated, or combined with `and`, `or` and `not`. What Python raises for, for any combination of outcomes, is a `CompilationError` that names the kernel line and the combination by the readouts' numbers, where a bare `ZeroDivisionError`, `OverflowError` or `ValueError` escaped: a division by zero, an overflow, `int()` of a NaN; so are a float in a bitwise operation, a negative shift count, `~` of a bool, and an integer of more than 4,194,304 bits from `**`, `pow()` or `<<`. Such a number has no hash and no text while the kernel traces: as a member of a set or a key of a dict, in a lookup in one, in an f-string or under `%s`, and under `type()`, it gave a constant answer about the tracer's own value (`1 in {lo, hi}` and `str(n) == "2"` were always false) and is now a `CompilationError`, except `str(n)` and `format(n)`, which are the text of each value. The limit of 64 combinations of outcomes per number is unchanged (six results where every combination counts), one operation on three or more such numbers is evaluated for at most 4,096 combinations of their values, and a test that also depends on the answer of a classical call is refused as before. Numbers chosen in two loops that are not one inside the other do not combine, also where a tuple, a list or a conditional expression holds them: that is a `CompilationError`, where an amplitude made from both failed in lowering with a `RuntimeError`.
+- **`summary(program)` and `summary(compiled, *args)`: what a schedule
+  takes of each resource, as plain data.** `from cudaq_pulse.summary import
+  summary`; `summary(program)` of a scheduled kernel returns a `dict` with the
+  program's length in clock cycles, its pulses, the most drives and readouts
+  at once by kind against the control system's (`lanes`), and per resource a
+  tuple of small dicts: `lines` (ordered by qudit and role, each with its
+  `line` number: pulses, busy and idle cycles, tones, waveform samples),
+  `detectors`, `links` (calls, slots held at once, least slack of an answer)
+  and `loops` (trips, period, and each line's period and busy cycles in a
+  round; a loop stays one entry however often it runs). Two schedules of a
+  kernel compare with `==` or a comprehension. The length, whether the timing
+  can move, and the links' figures are read from `duration`, `timing`,
+  `controller_usage` and `classical_report()`. `summary(compiled, *args)` is
+  `summary(compiled.lower(*args))`, and where the control system refuses the
+  schedule and `lower` raises `ControllerLimitError`, it is the refused
+  schedule's summary; `lower` raises as before.
+- **`ControllerLimitError.exceeded`: the limits a schedule is past, as
+  data.** One dict per limit, place and line (`where`, `limit`, `line`), with
+  how many violations it has (`count`), the `value` furthest past its `bound`
+  in `unit`, and the first `cycle`; a rolled loop's entries are counted from
+  its body, so there are as many however many rounds it plays. The entries
+  are read from the texts of the violations the first time `exceeded` is
+  asked for, and kept: a `lower()` that refuses a program makes none, and an
+  error pickled before that read reads the same entries; entries set on
+  `exceeded` are kept in place of those read. `where` is `controllers[i]`
+  for a controller's limit, and `controllers[i] (model)` for a controller
+  with a model in a control system of several, as its violations name it
+  (the one controller of a system is `controllers[0]`, with or without a
+  model); `line` and `cycle` are those the texts name (`None` for a
+  detector's, a shared line's or a clock's line; a line off its
+  controller's clock steps is named by qudit only, so its entry has `where`
+  `None`, one entry per line). A text no entry reads, such as one made by
+  hand, still counts, in an entry whose fields are `None` but `count`. The
+  summary's `exceeded` is the same, and its `violation_count` the number of
+  violations, the sum of the counts (of a refused schedule, the length of
+  `ControllerLimitError.violations`). The texts of
+  `ControllerLimitError.violations`, `UsageReport.violations` and
+  `controller.check()` are plain strings, as before. Importing the package,
+  and compiling, lowering, exporting or checking a program, within its limits
+  or refused, load neither `cudaq_pulse.summary` nor the module that reads
+  the entries.
 - **`scheduled.timing`: where a compiled program's timing is exact and where
   it can move.** A wait whose length is the answer of a classical call, and
   an answer of a `latency_mode="blocking"` function, let what follows them
@@ -512,6 +564,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulation library. With an older one the other three calls work as
   before, and a logical read, or a mapped enqueue with a mapping id other
   than 0, says it needs cudaq-qec 0.9.0.
+- **A qudit of many levels with no anharmonicity is checked as an
+  oscillator.** Physics tests compare such a qudit with closed forms: a
+  resonant drive takes the vacuum to a coherent state, `t1_us` is the loss
+  of one photon at a time, an exchange coupling to a transmon gives the
+  dispersive shift, a `residual_zz` entry with a two-level qudit reads the
+  photon-number parity, and a resonant coupling to a qubit gives the vacuum
+  Rabi oscillation of each photon number. The simulation page says what is
+  checked, and what the library does not do for such oscillators. The
+  simulator is unchanged.
 
 ### Changed
 
@@ -558,6 +619,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   refuse a function that holds a call: "the schedule pass was run on this
   function alone and places no pulse.call (@x); run it on the module, which
   holds the function the call runs".
+- **A shared line names its controller's model, as the controller's own
+  violations do.** In a control system of several controllers, the texts
+  that name a line several qudits share named its controller by its place
+  only, `the readout line of qudits 2..3 (controllers[1].readout_lines[0])`,
+  where the same controller's own violations say `controllers[1] (B): ...`.
+  They now say `(controllers[1] (B).readout_lines[0])` where the controller
+  has a model: the violations of its tone frequencies, waveform memory and
+  tones at once, and the `UnsupportedError` of a format /1 export that finds
+  no tone slots of the line for every path. A controller without a model,
+  and the one controller of a system, are named as before. On a system of
+  one controller with a model, a capability the controller lacks
+  (`supports`) is worded `controllers[0]: ... needs 'sync', ...`, where it
+  was `controllers[0] (model): ...`: the controller's other violations there
+  name no model.
 - **The guide says what a line's `native_frequency_hz` is on a system with
   couplings.** The backend program page called it the qudit's 0-1 frequency.
   It is the frequency the qudit's 0-1 drive tone plays at, the qudit's
@@ -615,6 +690,137 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `int` of zero or more is accepted without a call, and a program compiled
   already is simulated without importing the kernel classes it is not
   compared with. Seeds are accepted and refused as before.
+- **Breaking: a controller that plays after another controller's run-time
+  wait starts once it can know the wait ended, and the waiting controller
+  must state its `peer_latency_cycles`.** A wait whose end only a run
+  tells (an answer taken when it comes, `latency_mode="blocking"`, or a
+  wait whose length is an answer, `wait(line, value, bounds=...)`) holds
+  the lines of its timeline; what follows on them moves with it in a run.
+  When a pulse or a readout of another controller follows it there, that
+  controller has to learn when the wait ended. The schedule did not count
+  that: the pulse was placed at the cycle the lines were free, whatever
+  the system said of the time between the controllers. It is now placed
+  no earlier than the wait's end plus the waiting controller's
+  `peer_latency_cycles` to it and both controllers' start uncertainty
+  (the time a readout outcome already takes between them), under every
+  schedule, in loops kept and written out, over a shared link and over a
+  link with an instance per controller. The lines of a `sync` after the
+  wait leave it together, at the latest of those times. Under `alap` and
+  `alap_rcp` the late schedule is kept only where it holds these
+  distances, and a pulse of another controller that follows a run-time
+  wait is no longer started before the wait ends: such a program keeps
+  the early schedule.
+
+  `Controller.peer_latency_cycles` now defaults to `None`: not stated. A
+  readout outcome that crosses controllers counts it as 0, as before. A
+  program in which a controller plays a pulse or a readout after a
+  run-time wait on a controller that states no latency to it no longer
+  compiles. For example, on two controllers that state none:
+
+  ```python
+  m = readout(ra, square(40, 0.1))  # first controller
+  wait(da, 100.0 * length.submit([m]).result(), bounds=(0, 100))
+  sync(da, db)
+  drive(db, square(8, 0.1))  # second controller
+  ```
+
+  fails with a `CompilationError` (`code` `control_system`):
+  "controllers[1] plays after a wait on controllers[0] whose end only a
+  run tells (a wait whose length is computed, placed to end at cycle
+  460), and controllers[0] states no peer_latency_cycles to
+  controllers[1]; state it (Controller(peer_latency_cycles=...), 0 if
+  controllers[1] learns the end at once), or keep its lines apart from
+  the lines that wait: a sync, a value computed on them or a branch on
+  the answer joins them here". The fix is one argument on the waiting
+  controller: `Controller(..., peer_latency_cycles=0)` where the other
+  controller learns of the wait at once (with a shared reference clock
+  and no clock skew the program then compiles to the schedule it had,
+  but for the `alap` case above), or the number of the controller's
+  cycles it takes. The error names why the two controllers share a
+  timeline and what else keeps them apart: lines joined by a `sync`, a
+  value or a branch; calls that share a slot of a link (give the link a
+  slot for each line that calls over it); more lines than lanes under
+  `rcp` and `alap_rcp` (`asap` and `alap` keep the lines apart); an
+  answer taken when it comes that nothing uses, or a controller that
+  blocks on calls. A loop kept as a loop joins its lines to the wait's
+  through a value it carries from before it (a name bound before the
+  loop on the waiting line and bound again in it), where the loop
+  written out does not: it then needs the latency stated, and the error
+  says so. A `sync` with another controller's line, or a wait on it, that
+  no pulse or readout of that controller follows needs no latency.
+  Programs on one controller and programs without a run-time wait are
+  scheduled as before; so are programs in which no other controller
+  plays after a run-time wait on its timeline.
+
+  A mapping states the latency to the receivers it lists only. A
+  receiver it does not list is not stated: `{1: 4}` on the first of three
+  controllers compiles a program in which the second plays after its
+  wait and refuses one in which the third does, naming `controllers[2]`.
+  An empty mapping states nothing: `Controller(peer_latency_cycles={})`
+  has `peer_latency_cycles` `None`.
+
+  The `limits` of a controller export are listed as before: they list
+  `"peer_latency_cycles": 0` for a controller that states none, the
+  latency an outcome counts, so a program's export is the same on a
+  system that states none and on one that states 0.
+  `Controller.as_dict()` and system files hold `peer_latency_cycles`
+  only when it is stated, 0 included, so a controller and a system read
+  back as they were built, and a controller read back from its data
+  still refuses a program that needs the latency; they
+  held `0` for a controller that stated none. The module attribute prints
+  the latency only when it is stated
+  (`#pulse.controller<peer_latency_cycles = 0>` for a stated 0,
+  `#pulse.controller<>` for none).
+  A module in assembly records nothing about its writer, so in one
+  written before this change, which printed `#pulse.controller<>` for a
+  stated 0 too, an absent latency is not stated: scheduling it again with
+  `cudaq-pulse-opt` refuses a program that needs the latency, and the fix
+  is `peer_latency_cycles = 0` in its `#pulse.controller<...>`. Loading a
+  scheduled module does not schedule it again and gives the same export.
+
+  A system file written by a release before this one holds
+  `"peer_latency_cycles": 0` for a controller that stated none, which
+  cannot be told from a stated 0, so that 0 is read as not stated: the
+  system loads as the one built in code, and a program that needs the
+  latency is refused with the same error, which adds "the system file
+  was written before a peer latency could be left unstated, so its 0 for
+  this controller is read as not stated: state it and save the system
+  again". The file's `written_by` tells: a release below 0.1.1 wrote
+  every latency. A development build records the release it leads to
+  (`0.1.1.dev40+g1a2b3c4`) and its files are taken as written, as are
+  those of a build without a version (`0.0.0+unknown`) and files without
+  `written_by`. The format stays `cudaq-pulse.system/1`.
+
+  A request over a shared link that carries no readout outcome is on no
+  controller: the first controller to play after its answer took it, and
+  the others wait for that one. Over a link with an instance per
+  controller the controller that runs the call waits.
+
+  An answer taken with a timeout (`result(timeout=...)`,
+  `latency_mode="timeout"`) is placed at the end of its timeout, a cycle
+  known when compiling, so nothing has to be learned: over a link with an
+  instance per controller it now counts as an answer due at a known
+  cycle, and a `sync` of its line with another controller's compiles. An
+  answer taken when it comes over such a link, followed by such a `sync`
+  after which the other controller plays, compiles too, with the call on
+  the controller its answer decides a pulse on; it was refused as a call
+  of two controllers (with nothing of the other controller after the
+  `sync` it compiled before, and does). The budget of an answer taken
+  when it comes that decides a pulse counts the start uncertainty
+  between the sending controller and the controllers it decides pulses
+  on, no longer a controller that only waited for it, so on controllers
+  with clock skew the `due_cycles` of such a call can be earlier by the
+  start uncertainties of the sender and of that controller together, or
+  by the difference of two such pairs. An answer that decides no pulse
+  (an arm that only syncs, or shifts a tone nothing drives afterwards) is
+  budgeted over a shared link with the lines that waited for it, as
+  before; over a link with an instance per controller it reaches only the
+  controller that runs its call, so its budget counts no controller that
+  only waited for it. Over such a link a call that sends no measurement
+  and decides no pulse runs on the controller whose lines waited for it,
+  when they are of one, as before; a call that sends a measurement runs
+  on the controller that sends it.
+
 - **A readout resonator without a stated frequency sits at the tone its
   line starts at.** The IQ points of a readout whose `DispersiveReadout`
   gives no `frequency_hz` were drawn with the resonator at whatever tone the
@@ -1072,6 +1278,61 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A branch on what an earlier branch gave is simulated.** A measurement
+  result read again in an arm of an `if` on a result (`if m: m =
+  readout(...)`, in one arm or both), one of two results picked by an `if`
+  (`c = n`, `if m: c = m`), or a result a loop in an arm reads, and then
+  tested (`if m:`) or sent to a classical function (`f.submit([m])`), made
+  `pulse.simulate` stop with `RuntimeError: cannot evaluate this branch
+  condition from measurement outcomes` (or `an argument of a classical
+  call is neither a measurement nor a number known on this path`), kept as
+  a loop and written out alike. So did a loop that is left when the
+  program runs (`loop_exit="run_out"`) with a classical call in its round,
+  at a budget of two rounds or more, in `pulse.simulate` and in
+  `emulation.emulate`: a request sent each round, or `if
+  stop.submit([s]).result(): break`. The simulation follows a program one
+  measurement at a time and skips a branch whose measurement has no outcome
+  yet; what such a branch gives is now undecided until then too, wherever
+  it is read, where before that held only after a loop that carries a bit.
+  A call that takes such a result, or the answer of a call that is not
+  made yet, is made once the result has its outcome. These programs now
+  simulate, with the branches, state and shots of the same source run as
+  Python, and a left loop makes one call per round it starts. A branch
+  condition the simulation cannot compute along the outcomes it follows
+  (it divides by zero there, or a program read from MLIR text computes it
+  with an operation outside the simulation's arithmetic) raises
+  `cudaq_pulse.ExecutionError` (a `RuntimeError`, as before) from
+  `pulse.simulate` and from `emulation.emulate`; the message names the
+  operation the simulation does not compute (or the loop whose counter,
+  or a number it carries from round to round, the condition reads), the
+  loop or branch that hands such a bit on, or the division by zero, and
+  for a program read from MLIR text the line and column of the branch. Such a condition
+  stops the simulation also where a branch or a loop hands its value on
+  before it is tested; after a loop it was skipped, with the pulses of
+  its arms left out.
+- **`controller_usage` counts a link's slot until the answer is due.** The
+  link rows of `ScheduledKernel.controller_usage` counted a request in its
+  slot until the kernel took the answer. The schedule and its check hold a
+  slot from the submission until the answer is due, so where an answer was
+  taken after it was due (under `alap` and `alap_rcp`, which take an answer
+  as late as its first use allows, and under `asap` and `rcp` when its
+  first use has to wait, for example behind a blocking wait), the report
+  said `over limits` (`link 'service' holds 2 requests at once; it has 1
+  slots`) for a program whose link never held more than one request.
+  `LinkUsage.peak_slots_used` is now the most requests between their
+  submission and the cycle their answer is due, under every schedule. Rows
+  of programs that take each answer when it is due are unchanged. A
+  control system with a processor of a link checks the rows of every link
+  when a kernel is compiled or called, unless it is one controller that
+  drives and reads every line (none listed), supports everything
+  (`supports=None`) and has no link with `controllers` or `per_controller`
+  set. On a system that checks them, a program whose old count exceeded a
+  link's slots was refused (`does not fit the control system`), or, where
+  the control system limits the drives or readouts at once, placed as
+  `alap_rcp` when asked for `alap`, or refused when that limit refused its
+  `alap` placement and the old count its `alap_rcp` placement. It now
+  compiles as asked, or in the last case as `alap_rcp`, unless another
+  limit refuses it.
 - **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
   rounds of a branch in a loop inside a loop.** The bound the check takes
   first treated the arms of a measured `if` in an inner rolled loop as the
@@ -1134,7 +1395,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   about the backend instead. A count that is not an int and a tolerance
   that is not a number now raise `InvalidTypeError`, and an infinite
   tolerance `InvalidValueError`, before the backend is looked up (#476).
-
+- **Threads that first lower programs on one new quantum system get the
+  frequencies of every carrier they lower for.** A quantum system keeps the
+  0-1 and readout frequency tables its compiled programs record, and makes
+  them larger when a program needs more carriers. With two threads at the
+  first lowerings of a kernel on qudits 0 and 2 of a quantum system whose
+  controllers run at different clocks, the thread for qudit 0 could keep
+  its one-carrier tables over the three-carrier tables the other thread had
+  just kept, and the thread for qudit 2 then used the smaller ones and
+  raised `ValueError: specialize: carrier 2 has no frequency`. On
+  free-threaded Python with the GIL off, a thread that asked for the tables
+  of three carriers got a table of one in a few of many thousands of first
+  uses. The tables are now looked at again and kept under a lock, only
+  when they are too small, so they only grow; a program on carriers the
+  tables already have does exactly the work it did before, also on a
+  quantum system that lacks a carrier below them. A process forked while
+  another thread makes tables makes its own lock and tables and does not
+  wait for that thread.
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
@@ -1180,6 +1457,42 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   three ops of a loop of no iterations (`scf.for` with `ub` 0, `scf.yield`,
   `scf.for_end`) before such a loop. The program that is compiled is built
   from the packed records and is the same with or without them.
+- **A loop kept rolled leaves a second holder of a condition's bit the
+  value it had before the loop.** The truth of a condition on the answer of
+  a classical call is a value a name can hold: `nx = not (n == 5)` and
+  `x = not nx` (on Python 3.12 also `x = not not (n == 5)`). After `y = x`,
+  a loop whose body binds `x` to a new such bit and tests `y` tested, from
+  its second iteration on, the bit of the iteration before, also with the
+  default options: where the answers are 5, then 7, 7 and 7, Python drives
+  in each of three iterations and the program drove once. The same happened
+  where the second holder was `not x`, `x and x`, a list, a tuple or a dict
+  that the body reads, a third name, or the argument of a helper; where the
+  bit is the truth of a bool answer and the other holder is the answer
+  itself, its negation or a second bit made from it; where the loop was
+  inside another loop, inside an arm of an `if`, or in a helper; and with a
+  readout before the bit. A body that rebound two names of one bit to
+  different bits did not compile (`ValueError: packed: one loop value
+  carried to two different values`). Where the body leaves a name of such a
+  bit on another value, the name now enters the loop on a value of its own,
+  as a name of a measurement result with a second holder does, so the other
+  holder keeps the bit it had and the loop stays a loop. In a kernel that
+  has settled a test, or tested a number that results chose, a loop whose
+  body reads another holder of such a bit may be written out instead, as
+  one that a result enters that way is; its program drives the same. A
+  loop whose body leaves every name of the bit on the bit (it binds none
+  of them, or only moves the bit between them) is compiled as it was. In a
+  kernel that has read nothing out, the loops are looked at from the first
+  such bit on; a kernel without one is traced as before. A loop whose body
+  assigns to a slot of a list is not covered, as for a result: none of its
+  names is given a value of its own.
+- **A value made in one iteration of a loop kept rolled, read after the
+  loop, is refused in every case.** A kernel that keeps `c = not m` of a
+  result of the loop's body, or `not` of a condition on an answer taken
+  there, and tests `c` after the loop is refused with a message that says
+  so. Where the schedule wrote the loop out (one that holds a classical
+  call, for one), the process could end with a segmentation fault instead:
+  the loop was erased with the value still read. The read is now left for
+  the refusal.
 - **The controller cost model does not take a loop bound one path rebinds
   as fixed.** It kept the last integer a name was assigned, whatever the
   control flow: after `k = 8` and `if bits[0]: k = 2`, `range(k)` counted 2
@@ -1713,11 +2026,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   decides: a pulse in a branch on it, a pulse whose amplitude, waveform or
   length it sets, and the pulses of a tone whose phase or frequency it
   shifts. What a branch on it hands on carries it further: a tone an arm
-  shifts, an outcome an arm reads out, a number an arm sets. A `sync`
-  inside an arm holds its lines only when the arm is taken, so the
-  controllers of all its lines use the answer. A line that only waited for
-  an answer due at a cycle known when
-  compiling is no use of it, so a `sync` of that line with another
+  shifts, an outcome an arm reads out, a number an arm sets. A line that
+  only waited for an answer is no use of it, so a `sync` of that line
+  with another
   controller's lines no longer makes the call one of two controllers: such
   a program was refused when its loop was written out and ran its calls
   one after the other, with no controller, when the loop was kept. Now
@@ -1725,11 +2036,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   on, and the calls of two controllers in one round go out together. A
   call whose answer decides a pulse of another controller than the one
   that reads its measurements, directly or through what a branch on it
-  hands on, or whose branch syncs another controller's line in an arm, is
-  refused in both forms, as is one taken
-  when it comes (`latency_mode="blocking"` or `"timeout"`, or
-  `result(timeout=...)`) whose line is then synced with another
-  controller's. The answer's budget counts no second controller's start
+  hands on, is refused in both forms. A `sync` inside an arm of a branch
+  on the answer compiles: every line leaves a branch at the later of its
+  arms' ends, so the other controller's line goes on at one cycle
+  whichever arm is taken, and that controller's export lists the sync
+  with no condition (a wait whose end only a run tells cannot be in an
+  arm). That holds for the one such program that compiled before too, an
+  answer taken when it comes with nothing of the other controller after
+  the `sync`: its export listed the sync under a condition on an answer
+  that controller's instance of the link never receives, and now lists
+  it with none. The answer's budget counts no second controller's start
   uncertainty. Programs on one controller, calls over a shared link, and
   loops whose answers set an amplitude only, compile as before.
 - **A long rolled loop with a run-time wait is counted against

@@ -168,7 +168,7 @@ def _target_attributes(
         attrs.append(f"pulse.thermal_populations = {_f64_array(thermal)}")
     active = set(qudits)
     # pulse.coupling_* is the exchange, the operator of the couplings of the
-    # one model that simulates (quantum_systems.base._COUPLING_OPERATORS).
+    # models that simulate (quantum_systems.base._COUPLING_OPERATORS).
     couplings = target.couplings
     if couplings:
         # The drive tones are at the whole system's dressed frequencies: a

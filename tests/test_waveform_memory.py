@@ -188,7 +188,9 @@ def test_the_memory_reaches_the_export_only_when_shared():
     assert program["controller"]["waveform_memory_samples"] == 4096
     assert program["controller"]["waveform_memory"] == "shared"
     assert lowered.export_to_controller()["limits"]["waveform_memory"] == "shared"
-    assert unroll(program)["limits"] == shared.as_dict()
+    # The limits of an export are the controller's data, with a peer latency
+    # of 0 where the controller states none.
+    assert unroll(program)["limits"] == {**shared.as_dict(), "peer_latency_cycles": 0}
     json.dumps(program)
     per_line = Controller(waveform_memory_samples=4096)
     assert "waveform_memory" not in per_line.as_dict()
@@ -196,7 +198,10 @@ def test_the_memory_reaches_the_export_only_when_shared():
         Q[0], Q[1]
     )
     assert "waveform_memory" not in plain.export_to_controller(version=2)["controller"]
-    assert unroll(plain.export_to_controller(version=2))["limits"] == per_line.as_dict()
+    assert unroll(plain.export_to_controller(version=2))["limits"] == {
+        **per_line.as_dict(),
+        "peer_latency_cycles": 0,
+    }
 
 
 def test_the_memory_takes_its_strings_or_its_members():
@@ -270,7 +275,8 @@ def test_the_structured_format_writes_the_controller_and_names_its_links_anew():
         pulse.compile(feedback, control_system=plain).lower(Q[0]).export_to_controller(version=2)
     )
     assert program["controller"]["processors"] == []
-    assert unroll(program)["limits"] == Controller().as_dict()
+    # As the controller's data, with the 0 of a peer latency that is not stated.
+    assert unroll(program)["limits"] == {**Controller().as_dict(), "peer_latency_cycles": 0}
 
 
 def test_values_no_limit_depends_on_are_bound_without_a_check(monkeypatch):

@@ -5,10 +5,16 @@
 from __future__ import annotations
 
 import math
+import pickle
 
 import cudaq_pulse as pulse
+import numpy as np
 import pytest
+from cudaq_pulse import _native
 from cudaq_pulse.quantum_systems import (
+    Coupling,
+    MicrowaveDrive,
+    OscillatorModel,
     PhysicalQudit,
     SimulationModel,
     TransmonModel,
@@ -193,3 +199,155 @@ def test_transmon_energies_without_anharmonicity():
     assert model.energies_hz(q, 2) == pytest.approx([0.0, f01])
     with pytest.raises(pulse.InvalidValueError, match="gives no anharmonicity_hz"):
         model.energies_hz(q, 3)
+
+
+# ── OscillatorModel: the physics TransmonModel is one case of ───────────────
+
+
+def test_a_transmon_model_is_an_oscillator_model():
+    assert TransmonModel.__mro__ == (TransmonModel, OscillatorModel, SimulationModel, object)
+    assert OscillatorModel.levels == 3 == OscillatorModel().levels_of(7)
+    assert repr(OscillatorModel(levels={1: 12})) == "OscillatorModel(levels={1: 12})"
+    assert OscillatorModel() != TransmonModel() and OscillatorModel() == OscillatorModel()
+    assert hash(OscillatorModel(levels={0: 4})) != hash(TransmonModel(levels={0: 4}))
+    assert _target(OscillatorModel) != _target(TransmonModel)
+    assert _target(OscillatorModel).model == OscillatorModel()
+    for model in (OscillatorModel(), OscillatorModel(levels={0: 12, 2: 2})):
+        moved = pickle.loads(pickle.dumps(model))
+        assert type(moved) is OscillatorModel and moved == model
+    with pytest.raises(pulse.InvalidValueError, match="OscillatorModel is neither"):
+        _target(OscillatorModel).as_dict()
+
+
+def test_the_oscillator_model_is_a_public_name_of_quantum_systems():
+    from cudaq_pulse import quantum_systems
+
+    assert "OscillatorModel" in quantum_systems.__all__
+    names: dict[str, object] = {}
+    exec("from cudaq_pulse.quantum_systems import *", names)
+    assert names["OscillatorModel"] is OscillatorModel
+
+
+def test_the_oscillator_model_is_immutable_and_its_subclasses_are_not():
+    for change in (
+        lambda: setattr(OscillatorModel, "levels", 5),
+        lambda: setattr(OscillatorModel, "energies_hz", lambda self, qudit, levels: []),
+        lambda: delattr(OscillatorModel, "_simulate"),
+    ):
+        with pytest.raises(TypeError, match="immutable type"):
+            change()
+
+    class Mode(OscillatorModel):
+        pass
+
+    Mode.levels = 20
+    assert Mode().levels_of(0) == 20
+
+
+def test_freezing_a_class_freezes_its_mutable_bases_first():
+    class Base:
+        pass
+
+    class Middle(Base):
+        pass
+
+    class Leaf(Middle):
+        pass
+
+    _native.freeze_type(Leaf)
+    for cls in (Base, Middle, Leaf):
+        with pytest.raises(TypeError, match="immutable type"):
+            cls.x = 1  # type: ignore[attr-defined]
+
+
+def test_an_oscillator_without_an_anharmonicity_is_a_linear_mode():
+    f01 = 5.0e9
+    qs = pulse.quantum_system(
+        name="mode", qudits={0: PhysicalQudit(0, f01, 50.0, 30.0, anharmonicity_hz=None)}
+    )
+    q = qs.physical_qudits[0]
+    assert OscillatorModel().energies_hz(q, 5) == pytest.approx([k * f01 for k in range(5)])
+    with pytest.raises(pulse.InvalidValueError, match="gives no anharmonicity_hz"):
+        TransmonModel().energies_hz(q, 5)
+    alpha = -2.0e8
+    q = q.replace(anharmonicity_hz=alpha)
+    assert OscillatorModel().energies_hz(q, 4) == TransmonModel().energies_hz(q, 4)
+
+
+@pulse.kernel
+def _displace(q):
+    drive(get_drive_line(q), square(40, 0.1))
+
+
+def _mode(model, anharmonicity_hz):
+    return pulse.quantum_system(
+        name="mode",
+        qudits={
+            0: PhysicalQudit(
+                0,
+                5.0e9,
+                0.0,
+                0.0,
+                anharmonicity_hz=anharmonicity_hz,
+                drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+            )
+        },
+        model=model,
+    )
+
+
+def test_a_linear_mode_is_displaced_into_a_coherent_state():
+    # A resonant drive of amplitude A rad/ns for T ns displaces a linear mode
+    # by |alpha| = A T / 2, so P(n) is Poisson of mean |alpha|^2.
+    qs = _mode(OscillatorModel(levels={0: 24}), None)
+    result = pulse.simulate(pulse.compile(_displace, quantum_system=qs).lower(qs.qudits[0]))
+    assert result.dims == (24,)
+    mean = (0.1 * (result.times_ns[1] - result.times_ns[0]) / 2) ** 2
+    assert mean == pytest.approx(1.0)
+    poisson = np.array([math.exp(-mean) * mean**k / math.factorial(k) for k in range(24)])
+    assert np.max(np.abs(np.asarray(result.level_populations()) - poisson)) < 1e-6
+    # The same mode written as a transmon of anharmonicity 0 is the same program.
+    same = _mode(TransmonModel(levels={0: 24}), 0.0)
+    again = pulse.simulate(pulse.compile(_displace, quantum_system=same).lower(same.qudits[0]))
+    assert np.array_equal(np.asarray(again.density_matrix), np.asarray(result.density_matrix))
+
+
+@pulse.kernel
+def _swap_half(q, r):
+    drive(get_drive_line(q), square(20, 0.5 * math.pi / 20))
+    wait(get_drive_line(q), 40)
+    sync(get_drive_line(q), get_drive_line(r))
+
+
+def test_coupled_oscillators_exchange_as_coupled_transmons_do():
+    def system(model):
+        return pulse.quantum_system(
+            name="pair",
+            qudits={
+                i: PhysicalQudit(
+                    i,
+                    5.0e9,
+                    0.0,
+                    0.0,
+                    anharmonicity_hz=-2.0e8,
+                    drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                )
+                for i in range(2)
+            },
+            couplings=[Coupling((0, 1), 5.0e6)],
+            model=model,
+        )
+
+    results = []
+    for model in (OscillatorModel, TransmonModel):
+        qs = system(model)
+        lowered = pulse.compile(_swap_half, quantum_system=qs).lower(qs.qudits[0], qs.qudits[1])
+        results.append(pulse.simulate(lowered))
+        assert [q.dressed_frequency_hz for q in qs.qudits] == [
+            q.dressed_frequency_hz for q in system(TransmonModel).qudits
+        ]
+        assert qs.qudits[0].dressed_frequency_hz != 5.0e9
+    assert results[0].level_populations(1)[1] > 0.05
+    assert np.array_equal(
+        np.asarray(results[0].density_matrix), np.asarray(results[1].density_matrix)
+    )

@@ -1739,6 +1739,24 @@ def build(
                 called = next((f.base_name for f in builder.classical if f.name == symbol), symbol)
                 line = line.replace(f"'{symbol}'", f"'{called}'", 1)
                 raise CompilationError(f"{name}(): {line}", code="control_system") from None
+        # A wait whose end only a run tells, which another controller cannot
+        # learn of: with any values too.
+        for line in text.splitlines():
+            at = line.find(" plays after a wait on ")
+            if at >= 0 and " states no peer_latency_cycles to " in line:
+                line = line[line.rfind(": ", 0, at) + 2 :]
+                for function in builder.classical:
+                    line = line.replace(f"'{function.name}'", f"'{function.base_name}'", 1)
+                # A system read from a file whose writer wrote 0 for a
+                # controller that stated none: say so.
+                older = getattr(options.machine, "_file_wrote_every_peer_latency", ())
+                if any(f" wait on controllers[{index}] " in line for index in older):
+                    line += (
+                        "; the system file was written before a peer latency could be "
+                        "left unstated, so its 0 for this controller is read as not stated: "
+                        "state it and save the system again"
+                    )
+                raise CompilationError(f"{name}(): {line}", code="control_system") from None
         # A limit the program declares and its schedule cannot hold: a
         # timing, which counts every wait at its highest length, or the
         # size of a link's slots. It fails the same way with any values.

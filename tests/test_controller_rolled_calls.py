@@ -684,7 +684,9 @@ def test_a_long_rolled_loop_with_calls_on_a_control_system_is_checked_as_every_i
 ):
     from cudaq_pulse import _system
 
-    qpu = ladder_target(4, control_system=_systems()[system])
+    # "before" waits on one controller for a length an answer sets and then
+    # plays on the other: that one has to learn when the wait ended.
+    qpu = ladder_target(4, control_system=_systems(learns_waits=name == "before")[system])
     # Loops whose lines all move by one period are summarized on a system,
     # their answers' values and capabilities checked once. The scheduler may
     # run up to 16 iterations in each of the loop's, so that one is longer.

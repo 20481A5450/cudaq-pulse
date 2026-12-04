@@ -22,6 +22,7 @@ from cudaq_pulse.quantum_systems import (
     DispersiveReadout,
     FluxCZ,
     MicrowaveDrive,
+    OscillatorModel,
     PhysicalQudit,
     Readout,
     ResidualZZ,
@@ -86,7 +87,9 @@ def test_a_system_gives_no_hamiltonian_term_dicts():
 
 
 def test_the_model_decides_the_coupling_operator():
-    assert dict(_COUPLING_OPERATORS) == {TransmonModel: "exchange"}
+    assert dict(_COUPLING_OPERATORS) == {TransmonModel: "exchange", OscillatorModel: "exchange"}
+    assert next(iter(_COUPLING_OPERATORS)) is TransmonModel
+    assert _coupling_operator(OscillatorModel()) == "exchange"
     assert _coupling_operator(TransmonModel()) == "exchange"
     assert _coupling_operator(TransmonModel(levels={0: 4})) == "exchange"
 
