@@ -147,6 +147,10 @@ On the cat-qubit target, in development (:doc:`targets/cat_qubits/target`):
 
 .. include:: targets/cat_qubits/status.inc
 
+On the neutral-atom target, in development (:doc:`targets/neutral_atoms/target`):
+
+.. include:: targets/neutral_atoms/status.inc
+
 Stability
 ---------
 
