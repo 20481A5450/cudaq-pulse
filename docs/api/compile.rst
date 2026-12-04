@@ -8,7 +8,7 @@ Compilation API
 This page documents ``pulse.compile`` and ``pulse.load`` and the objects
 they produce: the compiled and scheduled kernels, the passes that
 transform them, the idle windows and exposure a scheduled kernel reports,
-and the compile metrics. See :doc:`../user_guide/compilation`
+the compile metrics, and the summary of a schedule. See :doc:`../user_guide/compilation`
 for how calling a kernel compiles it and reuses the compilation.
 
 .. autofunction:: cudaq_pulse.compile
@@ -60,3 +60,6 @@ for how calling a kernel compiles it and reuses the compilation.
    :no-value:
 
    The passes ``pulse.compile`` runs when ``passes`` is not given, in order.
+
+.. automodule:: cudaq_pulse.summary
+   :members: summary

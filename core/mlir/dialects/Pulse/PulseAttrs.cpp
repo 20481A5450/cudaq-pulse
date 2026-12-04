@@ -414,8 +414,8 @@ LogicalResult ControllerAttr::verify(
     int64_t clockRatioNumerator, int64_t clockRatioDenominator,
     int64_t feedbackLatencyCycles, int64_t peerLatencyCycles,
     ArrayRef<std::pair<int64_t, int64_t>> peerLatencyByController,
-    int64_t startUncertaintyCycles, bool persistentFrames, bool blocksOnCalls,
-    int64_t maxDurationCycles) {
+    bool peerLatencyStated, int64_t startUncertaintyCycles,
+    bool persistentFrames, bool blocksOnCalls, int64_t maxDurationCycles) {
   if (gridCycles < 1)
     return emitError() << "grid_cycles is 1 or more, got " << gridCycles;
   if (clockRatioNumerator < 1 || clockRatioDenominator < 1)
@@ -432,9 +432,13 @@ LogicalResult ControllerAttr::verify(
         {"max_duration_cycles", maxDurationCycles}})
     if (cycles < 0)
       return emitError() << name << " is 0 or more, got " << cycles;
-  if (!peerLatencyByController.empty() && peerLatencyCycles != 0)
+  if (!peerLatencyByController.empty() &&
+      (peerLatencyCycles != 0 || peerLatencyStated))
     return emitError()
            << "peer_latency_cycles is one value or one by controller, not both";
+  if (!peerLatencyStated && peerLatencyCycles != 0)
+    return emitError() << "peer_latency_cycles " << peerLatencyCycles
+                       << " is not marked as stated";
   int64_t previous = -1;
   for (auto [controller, cycles] : peerLatencyByController) {
     if (controller <= previous)
@@ -453,13 +457,16 @@ Attribute ControllerAttr::parse(AsmParser &parser, Type) {
   int64_t grid = 1, numerator = 1, denominator = 1, feedback = 0, peer = 0,
           uncertainty = 0, budget = 0;
   SmallVector<std::pair<int64_t, int64_t>> peers;
-  bool persistent = false, blocks = false;
+  bool persistent = false, blocks = false, stated = false;
   FieldParser fields{parser, "controller"};
   // `N`, or `{index = N, ...}`. An unreachable peer (`index = none`) is kept
   // for later.
   auto peerLatency = [&]() -> ParseResult {
-    if (failed(parser.parseOptionalLBrace()))
+    if (failed(parser.parseOptionalLBrace())) {
+      // One value, 0 too, is stated for every other controller.
+      stated = true;
       return parser.parseInteger(peer);
+    }
     if (succeeded(parser.parseOptionalRBrace()))
       return success();
     do {
@@ -497,7 +504,7 @@ Attribute ControllerAttr::parse(AsmParser &parser, Type) {
     return {};
   return parser.getChecked<ControllerAttr>(
       parser.getContext(), grid, numerator, denominator, feedback, peer, peers,
-      uncertainty, persistent, blocks, budget);
+      stated, uncertainty, persistent, blocks, budget);
 }
 
 void ControllerAttr::print(AsmPrinter &printer) const {
@@ -519,7 +526,7 @@ void ControllerAttr::print(AsmPrinter &printer) const {
                             printer << entry.first << " = " << entry.second;
                           });
     printer << '}';
-  } else if (getPeerLatencyCycles() != 0) {
+  } else if (getPeerLatencyStated()) {
     fields.integer("peer_latency_cycles", getPeerLatencyCycles());
   }
   if (getStartUncertaintyCycles() != 0)

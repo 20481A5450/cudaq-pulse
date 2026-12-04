@@ -1090,6 +1090,9 @@ public:
   }
 
   mlir::LogicalResult backward() {
+    if constexpr (Gridded)
+      if (!waitEnds.empty())
+        earliestAfter.assign(waitEnds.size(), kNever);
     if (classical) {
       // Eager submissions and unused answers keep their forward times.
       for (auto &[op, list] : samples)
@@ -1262,7 +1265,9 @@ public:
   /// An iteration the backward pass did not simulate starts an op before
   /// zero.
   bool skippedNegative = false;
-  /// The backward pass takes an answer before it is due.
+  /// The backward pass takes an answer before it is due, or starts a pulse
+  /// of one controller before it can know that a run-time wait on another
+  /// ended (checkAfterWait).
   bool answeredEarly = false;
   /// The backward pass keeps a request at its forward start where its link
   /// has no slot free for it, as slots handed out in reverse program order
@@ -1352,6 +1357,23 @@ public:
   std::optional<Regroup> headPeel;
 
 private:
+  /// What a Track keeps by controller on several controllers, where a
+  /// controller starts in an arm by the ops and syncs it has there.
+  struct Owned {
+    /// The loop the track is of.
+    mlir::Operation *loop = nullptr;
+    /// Each group's earliest start by the controller of its ops and syncs
+    /// (below 0: of no one controller), as (controller, start) pairs.
+    llvm::SmallVector<llvm::SmallVector<std::pair<int64_t, int64_t>, 2>, 4>
+        byGroup;
+    /// Without groups yet, every start recorded with its controller, for
+    /// them once built (in place of Track::starts).
+    llvm::SmallVector<std::tuple<mlir::Operation *, int64_t, int64_t>, 8>
+        starts;
+  };
+  /// Without line tracing, a Track keeps nothing by controller.
+  struct NoOwned {};
+
   /// The earliest start of each group's ops in the iteration being
   /// simulated, for a loop whose groups move by periods of their own.
   struct Track {
@@ -1359,6 +1381,109 @@ private:
     llvm::SmallVector<int64_t, 4> earliest;
     /// Without groups yet, every start recorded, for them once built.
     llvm::SmallVector<std::pair<mlir::Operation *, int64_t>, 8> starts;
+    /// What it keeps by controller, on several controllers.
+    [[no_unique_address]] std::conditional_t<Gridded, Owned, NoOwned> owned;
+
+    // On several controllers only. Out of line, so that what the pass does
+    // for lines on one controller compiles as it does without them.
+
+    /// `op` starts at `start` on controller `owner` (Scheduler::record).
+    LLVM_ATTRIBUTE_NOINLINE void noteOwned(mlir::Operation *op, int64_t start,
+                                           int64_t owner) {
+      if (!groups)
+        owned.starts.push_back({op, start, owner});
+      else if (std::optional<unsigned> group = groupOf(op))
+        note(*group, start, owner);
+    }
+
+    /// `sync` joins a line of controller `owner` at `time`.
+    LLVM_ATTRIBUTE_NOINLINE void noteOwnedSync(pulse::SyncOp sync, int64_t time,
+                                               int64_t owner) {
+      if (!groups)
+        owned.starts.push_back({sync.getOperation(), time, owner});
+      else
+        noteSync(sync, time, owner);
+    }
+
+    /// The groups of `loop` are built: the starts recorded before them.
+    LLVM_ATTRIBUTE_NOINLINE void ownStarts(mlir::Operation *loop) {
+      owned.loop = loop;
+      owned.byGroup.assign(groups->count, {});
+      for (auto [op, start, owner] : owned.starts)
+        if (std::optional<unsigned> group = groupOf(op))
+          note(*group, start, owner);
+        else if (auto sync = mlir::dyn_cast<pulse::SyncOp>(op))
+          noteSync(sync, start, owner);
+    }
+
+  private:
+    /// LoopGroups::groupOf backward, for an op of a group. Looked up by a
+    /// const key (`find_as`): lookups of their own, so that the pass's
+    /// other lookups in these maps compile as without them.
+    std::optional<unsigned> groupOf(const mlir::Operation *op) const {
+      auto in = groups->ofOp.find_as(op);
+      if (in == groups->ofOp.end())
+        return std::nullopt;
+      if (auto it = groups->ofWaitBackward.find_as(op);
+          it != groups->ofWaitBackward.end())
+        return it->second;
+      return in->second;
+    }
+
+    /// An op of `group` starts at `start` on controller `owner`.
+    void note(unsigned group, int64_t start, int64_t owner) {
+      earliest[group] = std::min(earliest[group], start);
+      own(group, start, owner);
+    }
+
+    /// `sync` joins a line of controller `owner` at `time`: that controller
+    /// starts in the arm then, with the lines of the sync's group. A sync is
+    /// no op of its group (`earliest`).
+    void noteSync(pulse::SyncOp sync, int64_t time, int64_t owner) {
+      if (std::optional<unsigned> group = groupOfLine(sync.getLines()[0]))
+        own(*group, time, owner);
+    }
+
+    /// The group of `line`, a line in the body of the loop: that of the op
+    /// or carried value it comes from. A sync joins the groups of its lines
+    /// (loopGroups), so this is its group for any of them.
+    std::optional<unsigned> groupOfLine(mlir::Value line) const {
+      while (true) {
+        if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(line)) {
+          auto loop =
+              mlir::dyn_cast<mlir::scf::ForOp>(arg.getOwner()->getParentOp());
+          if (!loop || arg.getArgNumber() == 0)
+            return std::nullopt;
+          if (loop.getOperation() == owned.loop)
+            return groups->ofArg[arg.getArgNumber() - 1];
+          line = loop.getInitArgs()[arg.getArgNumber() - 1];
+          continue;
+        }
+        mlir::Operation *from = line.getDefiningOp();
+        if (auto it = groups->ofOp.find_as(
+                static_cast<const mlir::Operation *>(from));
+            it != groups->ofOp.end())
+          return it->second;
+        unsigned index = mlir::cast<mlir::OpResult>(line).getResultNumber();
+        if (auto sync = mlir::dyn_cast<pulse::SyncOp>(from))
+          line = sync.getLines()[index];
+        else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(from))
+          line = loop.getInitArgs()[index];
+        else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(from))
+          line = branch.thenYield().getOperand(index);
+        else
+          return std::nullopt;
+      }
+    }
+
+    void own(unsigned group, int64_t start, int64_t owner) {
+      for (auto &[c, at] : owned.byGroup[group])
+        if (c == owner) {
+          at = std::min(at, start);
+          return;
+        }
+      owned.byGroup[group].push_back({owner, start});
+    }
   };
 
   /// The carried times before and after an iteration whose values moved by
@@ -2106,6 +2231,182 @@ private:
         now += distance;
   }
 
+  // ── Run-time waits another controller has to learn of ─────────────────
+
+  /// The controller a wait for an answer ends on: the one whose instance
+  /// of a per-controller link runs the call, else the one that read the
+  /// measurements its request carries; -1 if that is not one controller.
+  LLVM_ATTRIBUTE_NOINLINE int64_t waiterOf(classical::WaitOp wait) {
+    int64_t instance = classical::intAttr(wait, classical::kInstanceAttr, -1);
+    if (instance >= 0)
+      return instance;
+    int64_t reader = kNoOwner;
+    if (auto submit = wait.getFuture().getDefiningOp<classical::SubmitOp>())
+      for (mlir::Value operand : submit->getOperands())
+        if (mlir::isa<pulse::MeasurementType>(operand.getType())) {
+          int64_t c = readerOf(operand);
+          reader = reader == kNoOwner || reader == c ? c : kAnyOwner;
+        }
+    return reader == kNoOwner ? kAnyOwner : reader;
+  }
+
+  /// A wait of a length only a run tells (a blocking wait for an answer, a
+  /// wait whose length is computed) ended at `end` on controller `waiter`
+  /// (-1: not known) of timeline `t`. Only on two controllers or more: what
+  /// another controller plays after it on the timeline starts once that
+  /// controller can know the wait ended (learnedFloorOf).
+  LLVM_ATTRIBUTE_NOINLINE void noteWaitEnd(mlir::Operation *wait, int64_t t,
+                                           int64_t waiter, int64_t end) {
+    size_t width = static_cast<size_t>(controllers.count()) + 1;
+    if (waitEnds.empty()) {
+      waitEnds.assign(floors.size() * width, -1);
+      waitOps.assign(floors.size() * width, nullptr);
+    }
+    size_t at =
+        static_cast<size_t>(t) * width + static_cast<size_t>(waiter + 1);
+    if (end >= waitEnds[at]) {
+      waitEnds[at] = end;
+      waitOps[at] = wait;
+      waiters[wait] = waiter;
+    }
+  }
+
+  /// No op of controller `c` on timeline `t` starts before `c` can know
+  /// that the run-time waits on the timeline's other controllers ended:
+  /// their ends, later by what an outcome takes from that controller to
+  /// `c`. Placed times are those of the shortest waits, and what follows a
+  /// wait moves with it in a run, so the distance holds in every run.
+  ///
+  /// `plays`: the op is a pulse or a readout. A wait of a controller not
+  /// known (an answer over a shared link whose request carries no outcome)
+  /// is then taken by `c`, the first to play after it. And a wait on a
+  /// controller that states no peer latency to `c` cannot be learned of:
+  /// the first such is kept for the error (refuseUnlearned).
+  LLVM_ATTRIBUTE_NOINLINE int64_t learnedFloorOf(int64_t t, int64_t c,
+                                                 mlir::Operation *op,
+                                                 bool plays) {
+    int64_t count = controllers.count();
+    size_t row = static_cast<size_t>(t) * static_cast<size_t>(count + 1);
+    if (plays && c >= 0 && waitEnds[row] >= 0) {
+      size_t own = row + static_cast<size_t>(c + 1);
+      if (waitEnds[row] >= waitEnds[own]) {
+        waitEnds[own] = waitEnds[row];
+        waitOps[own] = waitOps[row];
+      }
+      waiters[waitOps[row]] = c;
+      waitEnds[row] = -1;
+      waitOps[row] = nullptr;
+    }
+    int64_t latest = 0;
+    for (int64_t x = 0; x < count; ++x) {
+      size_t at = row + static_cast<size_t>(x + 1);
+      int64_t end = waitEnds[at];
+      if (end < 0 || x == c)
+        continue;
+      latest = std::max(latest, end + controllers.extra(x, c));
+      if (plays && !unlearned.wait)
+        for (int64_t to = c < 0 ? 0 : c; to < (c < 0 ? count : c + 1); ++to)
+          if (to != x && !controllers.peerStated(x, to)) {
+            unlearned = {waitOps[at], op, x, to, end};
+            break;
+          }
+    }
+    return latest;
+  }
+
+  /// The error for a run-time wait that a controller that plays after it
+  /// cannot learn of. It names why the two share a timeline, and what
+  /// keeps them apart.
+  LLVM_ATTRIBUTE_NOINLINE mlir::LogicalResult refuseUnlearned() {
+    auto name = [](int64_t c) {
+      return "controllers[" + std::to_string(c) + "]";
+    };
+    std::string waiter = name(unlearned.waiter),
+                learner = name(unlearned.learner);
+    auto diagnostic = unlearned.wait->emitError();
+    diagnostic << learner << " plays after a wait on " << waiter
+               << " whose end only a run tells (";
+    if (auto answer = mlir::dyn_cast<classical::WaitOp>(unlearned.wait))
+      diagnostic << "the answer of '" << answer.getCallee()
+                 << "' taken when it comes, placed at cycle " << unlearned.end;
+    else
+      diagnostic << "a wait whose length is computed, placed to end at cycle "
+                 << unlearned.end;
+    diagnostic << "), and " << waiter << " states no peer_latency_cycles to "
+               << learner << "; state it (Controller(peer_latency_cycles=...), "
+               << "0 if " << learner << " learns the end at once), or ";
+    using Held = TimelineAnalysis::Held;
+    Held held = Held::Joined;
+    mlir::Operation *wait = unlearned.wait;
+    if (auto function = wait->getParentOfType<mlir::func::FuncOp>())
+      held =
+          TimelineAnalysis(function, resources).whyHeld(wait, unlearned.after);
+    switch (held) {
+    case Held::Joined:
+      diagnostic << "keep its lines apart from the lines that wait: a sync, "
+                    "a value computed on them or a branch on the answer "
+                    "joins them here";
+      break;
+    case Held::Blocks:
+      diagnostic << "use controllers that do not block on calls: here every "
+                    "line waits for every call";
+      break;
+    case Held::Unused:
+      diagnostic << "use the answer: an answer taken when it comes that "
+                    "nothing uses holds every line";
+      break;
+    case Held::Lanes:
+      diagnostic << "schedule with asap or alap: rcp and alap_rcp have "
+                    "fewer lanes than this kernel has lines, so every line "
+                    "waits behind the wait";
+      break;
+    case Held::Link:
+      diagnostic << "give the link a slot for each line that calls over "
+                    "it: calls that share a slot are sent in turn, so their "
+                    "lines wait for each other";
+      break;
+    }
+    mlir::Operation *loop = unlearned.after->getParentOp();
+    while (loop && !mlir::isa<mlir::scf::ForOp>(loop))
+      loop = loop->getParentOp();
+    if (held == Held::Joined && loop && !loop->isAncestor(unlearned.wait))
+      diagnostic << " (the pulse is in a loop kept as a loop: a value the "
+                    "loop carries from before it, such as a name bound "
+                    "before the loop and bound again in it, joins the "
+                    "loop's lines to the lines that wait; written out, or "
+                    "under another name, it does not)";
+    return mlir::failure();
+  }
+
+  /// The backward pass placed a pulse or a readout of controller `c` on
+  /// timeline `t` at `start`: the earliest so far after the run-time waits
+  /// still to come (in reverse). The rounds of a loop that are not placed
+  /// one by one need no move: the earliest round is always placed.
+  LLVM_ATTRIBUTE_NOINLINE void noteAfterWaits(int64_t t, int64_t c,
+                                              int64_t start) {
+    size_t at =
+        static_cast<size_t>(t) * static_cast<size_t>(controllers.count() + 1) +
+        static_cast<size_t>(c + 1);
+    earliestAfter[at] = std::min(earliestAfter[at], start);
+  }
+
+  /// The backward pass reached a run-time wait, kept at its forward time:
+  /// whether what it placed after it on another controller starts before
+  /// that controller can know the wait ended (answeredEarly). Lanes handed
+  /// out in reverse can move a pulse earlier than the forward pass did.
+  LLVM_ATTRIBUTE_NOINLINE void checkAfterWait(mlir::Operation *wait, int64_t t,
+                                              int64_t end) {
+    auto found = waiters.find(wait);
+    if (found == waiters.end() || found->second < 0)
+      return;
+    int64_t x = found->second, count = controllers.count();
+    size_t row = static_cast<size_t>(t) * static_cast<size_t>(count + 1);
+    for (int64_t c = -1; c < count; ++c)
+      if (c != x && earliestAfter[row + static_cast<size_t>(c + 1)] <
+                        end + controllers.extra(x, c))
+        answeredEarly = true;
+  }
+
   void noteHeldEnd(mlir::Operation *op, int64_t end) {
     int64_t c = heldOwnerOf(op);
     if (c >= 0) {
@@ -2304,7 +2605,9 @@ private:
     return isolated() || submit->hasAttr(classical::kInstanceAttr);
   }
 
-  void record(mlir::Operation *op, int64_t start) {
+  void record(mlir::Operation *op, int64_t start)
+    requires(!Gridded)
+  {
     samples[op].push_back({iteration, start});
     // Only the backward pass tracks the earliest starts.
     for (Track *track : tracks)
@@ -2315,6 +2618,60 @@ private:
             track->earliest[track->groups->groupOf(op, /*backward=*/true)];
         earliest = std::min(earliest, start);
       }
+  }
+
+  /// With line tracing: on several controllers `op` is on controller
+  /// `owner` (-1: of no one controller), and the loops around it that
+  /// extrapolate group by group lower that controller's start in the arm
+  /// for the iterations they skip.
+  void record(mlir::Operation *op, int64_t start, int64_t owner = kAnyOwner)
+    requires Gridded
+  {
+    samples[op].push_back({iteration, start});
+    for (Track *track : tracks)
+      if (several())
+        track->noteOwned(op, start, owner);
+      else if (!track->groups)
+        track->starts.push_back({op, start});
+      else if (track->groups->ofOp.contains(op)) {
+        int64_t &earliest =
+            track->earliest[track->groups->groupOf(op, /*backward=*/true)];
+        earliest = std::min(earliest, start);
+      }
+  }
+
+  /// `sync` joins a line of controller `owner` at `time`, in the backward
+  /// pass on several controllers: as for an op (record).
+  void recordSync(pulse::SyncOp sync, int64_t time, int64_t owner) {
+    for (Track *track : tracks)
+      track->noteOwnedSync(sync, time, owner);
+  }
+
+  /// The starts in the arm that the iterations of `loop` the backward pass
+  /// extrapolates lower, each group's by its distance `distances`, with
+  /// line tracing: on several controllers, the start of each controller
+  /// that has ops or syncs in the group. A loop inside this one skips
+  /// iterations of its own, whose starts are in no group's: the arm then
+  /// starts where the earliest op of any group does, for every controller,
+  /// as on one controller.
+  void lowerArmStarts(const Track &track, mlir::scf::ForOp loop,
+                      llvm::ArrayRef<int64_t> distances)
+    requires Gridded
+  {
+    bool lowered = false;
+    if (several()) {
+      for (auto [byOwner, distance] : llvm::zip(track.owned.byGroup, distances))
+        for (auto [owner, earliest] : byOwner) {
+          int64_t start = kNever;
+          lowerArmStart(start, earliest, distance);
+          noteArmStart(owner, start);
+        }
+      lowered = true;
+      loop->walk([&](mlir::scf::ForOp inner) { lowered &= inner == loop; });
+    }
+    if (!lowered)
+      for (auto [earliest, distance] : llvm::zip(track.earliest, distances))
+        lowerArmStart(armStart, earliest, distance);
   }
 
   /// Lower the earliest start `arm` of a branch's arm to `simulated`, a
@@ -3990,8 +4347,12 @@ private:
     record(wait, start);
     for (mlir::Value value : wait.getValues())
       readyAt[value] = start;
-    if (wait->hasAttr("classical.blocking"))
+    if (wait->hasAttr("classical.blocking")) {
       floors[t] = std::max(floors[t], start);
+      if constexpr (Gridded)
+        if (controllers.count() > 1)
+          noteWaitEnd(wait, t, waiterOf(wait), start);
+    }
     opsEnd = std::max(opsEnd, start);
     noteEnd(start, t);
   }
@@ -4063,11 +4424,21 @@ private:
         start = std::max(start, operandsReady(op));
         // An outcome it computes with reaches its controller later than the
         // reader's.
-        if (several())
+        if (several()) {
           for (mlir::Value measurement : valueMeasurements(op))
             start = std::max(
                 start, ready(measurement) +
                            controllers.extra(readerOf(measurement), owner));
+          // And it starts once its controller can know that the run-time
+          // waits of the others on its timeline ended.
+          if (!waitEnds.empty()) {
+            start =
+                std::max(start, learnedFloorOf(t, owner, op,
+                                               !mlir::isa<pulse::WaitOp>(op)));
+            if (unlearned.wait)
+              return refuseUnlearned();
+          }
+        }
         // A variable wait is a barrier: every line of its timeline is done
         // before it.
         if (op->hasAttr("classical.variable"))
@@ -4107,14 +4478,16 @@ private:
       if (step > 1)
         start = pulse::LineGrid::roundUp(start, step);
       place(op, start, t, *duration);
-      if (classical && op->hasAttr("classical.variable"))
+      if (classical && op->hasAttr("classical.variable")) {
         floors[t] = std::max(floors[t], start + *duration);
+        if constexpr (Gridded)
+          if (controllers.count() > 1)
+            noteWaitEnd(op, t, owner, start + *duration);
+      }
       return mlir::success();
     }
-    if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
-      forwardScheduleBlock(block);
-      return mlir::success();
-    }
+    if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op))
+      return forwardScheduleBlock(block);
     if (auto sync = mlir::dyn_cast<pulse::SyncOp>(op)) {
       int64_t t = timelineOf(op);
       int64_t time = floorOf(t);
@@ -4124,6 +4497,13 @@ private:
           if (!armFloors.empty())
             time = std::max(time, armFloorOf(controllerOfLine(line)));
       }
+      // The lines leave a sync together: no earlier than the last of their
+      // controllers can know that a run-time wait on another ended.
+      if constexpr (Gridded)
+        if (!waitEnds.empty())
+          for (mlir::Value line : sync.getLines())
+            time = std::max(time, learnedFloorOf(t, controllerOfLine(line), op,
+                                                 /*plays=*/false));
       if constexpr (Gridded)
         time = pulse::LineGrid::roundUp(time, syncGrid(sync));
       for (mlir::Value result : sync.getResults())
@@ -4165,7 +4545,7 @@ private:
   }
 
   /// Start the block once every operand is there when the block needs it.
-  void forwardScheduleBlock(pulse::ScheduleBlockOp block) {
+  mlir::LogicalResult forwardScheduleBlock(pulse::ScheduleBlockOp block) {
     BlockShape shape = shapeOf(block);
     auto inputs = block.getInputs();
     int64_t t = timelineOf(block);
@@ -4180,6 +4560,16 @@ private:
     // A block placed whole is held on every controller.
     if (holding())
       start = std::max(start, *llvm::max_element(heldFloors));
+    // A block placed whole plays on the controllers of its lines.
+    if constexpr (Gridded)
+      if (!waitEnds.empty()) {
+        for (mlir::Value input : inputs)
+          if (isLineType(input.getType()))
+            start = std::max(start, learnedFloorOf(t, controllerOfLine(input),
+                                                   block, /*plays=*/true));
+        if (unlearned.wait)
+          return refuseUnlearned();
+      }
     if constexpr (Gridded)
       start = pulse::LineGrid::roundUp(start, grid.lcm());
     if (classical)
@@ -4191,6 +4581,7 @@ private:
     for (int64_t &at : heldEnds)
       at = std::max(at, start + shape.length);
     noteEnd(start + shape.length, t);
+    return mlir::success();
   }
 
   mlir::LogicalResult forwardLoop(mlir::scf::ForOp loop) {
@@ -4253,6 +4644,7 @@ private:
       auto savedEnds = iterationEnds;
       std::fill(iterationEnds.begin(), iterationEnds.end(), -1);
       auto floorsBefore = floors;
+      auto waitEndsBefore = waitEnds;
       auto heldFloorsBefore = heldFloors, heldEndsBefore = heldEnds;
       auto linksBefore = linkReady;
       // Only an iteration moving as the one before can be steady.
@@ -4419,6 +4811,10 @@ private:
             now += distance;
         moveChanged(heldFloors, heldFloorsBefore, distance);
         moveChanged(heldEnds, heldEndsBefore, distance);
+        // So do the ends of its run-time waits (a first one in the loop
+        // made the table).
+        waitEndsBefore.resize(waitEnds.size(), -1);
+        moveChanged(waitEnds, waitEndsBefore, distance);
         if (cycle && cycle->found(k))
           cycle->move(remaining);
         else if (resources.enabled)
@@ -4726,8 +5122,12 @@ private:
     record(wait, start);
     armStart = std::min(armStart, start);
     bound(wait.getFuture(), start);
-    if (wait->hasAttr("classical.blocking"))
+    if (wait->hasAttr("classical.blocking")) {
       ceilings[t] = std::min(ceilings[t], start);
+      if constexpr (Gridded)
+        if (!earliestAfter.empty())
+          checkAfterWait(wait, t, start);
+    }
   }
 
   void bound(mlir::Value value, int64_t time) {
@@ -4763,6 +5163,9 @@ private:
       bound(op->getOperand(0), start);
       int64_t &ceiling = ceilings[timelineOf(op)];
       ceiling = std::min(ceiling, start);
+      if constexpr (Gridded)
+        if (!earliestAfter.empty())
+          checkAfterWait(op, timelineOf(op), start + durationOf(op));
       return mlir::success();
     }
     if (isTimedOp(op)) {
@@ -4818,7 +5221,10 @@ private:
       int64_t start = end - duration;
       if (step > 1)
         start = pulse::LineGrid::roundDown(start, step);
-      record(op, start);
+      if constexpr (Gridded)
+        record(op, start, owner);
+      else
+        record(op, start);
       noteArmStart(owner, start);
       bound(op->getOperand(0), start - holdOf(op));
       if (mlir::Value tone = toneOperand(op))
@@ -4826,10 +5232,13 @@ private:
       if (classical) {
         for (mlir::Value operand : op->getOperands())
           bound(operand, start);
-        if (several())
+        if (several()) {
           for (mlir::Value measurement : valueMeasurements(op))
             bound(measurement,
                   start - controllers.extra(readerOf(measurement), owner));
+          if (!earliestAfter.empty() && !mlir::isa<pulse::WaitOp>(op))
+            noteAfterWaits(t, owner, start);
+        }
       }
       return mlir::success();
     }
@@ -4848,8 +5257,12 @@ private:
       if (!several() || sync.getLines().empty())
         armStart = std::min(armStart, time);
       else
-        for (mlir::Value line : sync.getLines())
-          noteArmStart(controllerOfLine(line), time);
+        for (mlir::Value line : sync.getLines()) {
+          int64_t owner = controllerOfLine(line);
+          noteArmStart(owner, time);
+          if constexpr (Gridded)
+            recordSync(sync, time, owner);
+        }
       return mlir::success();
     }
     if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
@@ -4894,6 +5307,11 @@ private:
       start = takeBlockSlots(block, start, /*backward=*/true);
     record(block, start);
     armStart = std::min(armStart, start);
+    if constexpr (Gridded)
+      if (!earliestAfter.empty())
+        for (mlir::Value input : inputs)
+          if (isLineType(input.getType()))
+            noteAfterWaits(t, controllerOfLine(input), start);
     for (auto [input, offset] : llvm::zip(inputs, shape.in))
       if (offset >= 0) {
         bound(input, start + offset);
@@ -4980,9 +5398,14 @@ private:
         groupLanes = laneState();
       if (groups) {
         track.earliest.assign(groups->count, kNever);
+        if constexpr (Gridded)
+          if (several())
+            track.owned.byGroup.assign(groups->count, {});
         tracks.push_back(&track);
       } else if (unshifted) {
         track.starts.clear();
+        if constexpr (Gridded)
+          track.owned.starts.clear();
         tracks.push_back(&track);
       }
       bool tracked = groups || unshifted;
@@ -5051,8 +5474,13 @@ private:
                     track.earliest[groups->groupOf(op, /*backward=*/true)];
                 earliest = std::min(earliest, start);
               }
+            if constexpr (Gridded)
+              if (several())
+                track.ownStarts(loop);
           }
           track.starts.clear();
+          if constexpr (Gridded)
+            track.owned.starts.clear();
           unshifted.reset();
         }
         if (groups)
@@ -5124,9 +5552,12 @@ private:
           });
           // The iterations not simulated start their ops earlier, by
           // their group's distance in the first, and so the arm it is in.
-          for (auto [earliest, distance] :
-               llvm::zip(track.earliest, *distances))
-            lowerArmStart(armStart, earliest, distance);
+          if constexpr (Gridded)
+            lowerArmStarts(track, loop, *distances);
+          else
+            for (auto [earliest, distance] :
+                 llvm::zip(track.earliest, *distances))
+              lowerArmStart(armStart, earliest, distance);
           extrapolations.push_back(
               {loop, 0, opPeriods(*groups, *lastGroups, -1)});
           if (first) {
@@ -5369,6 +5800,23 @@ private:
   /// where its ops end (in the current loop iteration: -1 for none), and
   /// under ALAP nothing before a run-time wait ends after it.
   llvm::SmallVector<int64_t, 1> floors, ends, iterationEnds, ceilings;
+  /// On several controllers, by timeline and by controller (first: not
+  /// known): where its latest run-time wait ended, -1 for none, and the
+  /// wait. Empty until the forward pass places one (noteWaitEnd).
+  llvm::SmallVector<int64_t, 0> waitEnds;
+  llvm::SmallVector<mlir::Operation *, 0> waitOps;
+  /// The controller each of those waits ended on, as the forward pass
+  /// found it, and in the backward pass, by timeline and controller as
+  /// `waitEnds`, the earliest pulse placed so far (noteAfterWaits).
+  llvm::DenseMap<mlir::Operation *, int64_t> waiters;
+  llvm::SmallVector<int64_t, 0> earliestAfter;
+  /// The first run-time wait on a controller that states no peer latency
+  /// to a controller that plays after it: the wait, the op that plays,
+  /// the two controllers and where the wait ended.
+  struct Unlearned {
+    mlir::Operation *wait = nullptr, *after = nullptr;
+    int64_t waiter = -1, learner = -1, end = 0;
+  } unlearned;
   /// For submissions with their own order (`ownOrder`), when their link is
   /// free (forward) or must be free from (backward), in that order.
   std::map<LinkKey, int64_t> linkReady, linkLate;
@@ -5807,6 +6255,57 @@ static void remapReadouts(llvm::ArrayRef<mlir::Operation *> readouts,
   }
 }
 
+/// Reads, outside a loop that is about to be erased, of values made in its
+/// body. Each is reported in the verifier's words and given a value made
+/// after it, which the verifier rejects as it would have the read.
+[[gnu::cold, gnu::noinline]] static void
+refuseReadsOutside(llvm::ArrayRef<mlir::OpOperand *> reads) {
+  for (mlir::OpOperand *read : reads) {
+    mlir::Operation *user = read->getOwner();
+    user->emitError() << "operand #" << read->getOperandNumber()
+                      << " does not dominate this use";
+    mlir::Operation *after = user;
+    while (after->hasTrait<mlir::OpTrait::IsTerminator>() &&
+           after->getParentOp())
+      after = after->getParentOp();
+    mlir::OpBuilder builder(after->getContext());
+    builder.setInsertionPointAfter(after);
+    mlir::Type type = read->get().getType();
+    read->set(mlir::UnrealizedConversionCastOp::create(
+                  builder, user->getLoc(),
+                  mlir::TypeRange(llvm::ArrayRef<mlir::Type>(type)),
+                  mlir::ValueRange())
+                  .getResult(0));
+  }
+}
+
+/// Erase `loop`, whose rounds have all been written out before or after it
+/// and whose results nothing reads any more.
+///
+/// A program can read, outside a loop, a value made in the loop's body. The
+/// verifier rejects it ("does not dominate this use"), but only once the
+/// passes have run, and until then they walk it. Erasing the loop would
+/// leave such a read a value that is freed, and the next walk would follow
+/// it. So the reads are looked for first.
+static void eraseSpent(mlir::scf::ForOp loop) {
+  llvm::SmallVector<mlir::OpOperand *, 4> outside;
+  auto note = [&](mlir::Value value) {
+    for (mlir::OpOperand &use : value.getUses())
+      if (!loop->isAncestor(use.getOwner()))
+        outside.push_back(&use);
+  };
+  loop->walk([&](mlir::Block *block) {
+    for (mlir::Value argument : block->getArguments())
+      note(argument);
+    for (mlir::Operation &op : *block)
+      for (mlir::Value result : op.getResults())
+        note(result);
+  });
+  if (!outside.empty()) [[unlikely]]
+    refuseReadsOutside(outside);
+  loop.erase();
+}
+
 /// Execute the first iteration of `loop` before it.
 static void peelFront(mlir::scf::ForOp loop) {
   int64_t lb = *pulse::constantIndex(loop.getLowerBound());
@@ -5837,7 +6336,7 @@ static void peelFront(mlir::scf::ForOp loop) {
   loop.setLowerBound(indexConstant(builder, loop.getLoc(), lb + step));
   if (pulse::constantTripCount(loop) == 0) {
     loop.replaceAllUsesWith(next);
-    loop.erase();
+    eraseSpent(loop);
   }
 }
 
@@ -5885,7 +6384,7 @@ static void peelBack(mlir::scf::ForOp loop) {
       indexConstant(bounds, loop.getLoc(), lb + (trips - 1) * step));
   if (trips - 1 == 0) {
     loop.replaceAllUsesWith(loop.getInitArgs());
-    loop.erase();
+    eraseSpent(loop);
   }
 }
 
@@ -5955,7 +6454,7 @@ static void unrollFully(mlir::scf::ForOp loop) {
   while (auto trips = pulse::constantTripCount(loop)) {
     if (*trips == 0) {
       loop.replaceAllUsesWith(loop.getInitArgs());
-      loop.erase();
+      eraseSpent(loop);
       return;
     }
     bool last = *trips == 1;

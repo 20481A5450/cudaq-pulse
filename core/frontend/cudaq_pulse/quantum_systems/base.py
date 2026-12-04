@@ -30,7 +30,7 @@ from .._errors import (
     UnsupportedError,
     _count,
 )
-from .models import SimulationModel, TransmonModel
+from .models import OscillatorModel, SimulationModel, TransmonModel
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -1129,9 +1129,10 @@ class Coupling:
     release, by the system's qudit index, in the order the coupling names
     them (``transmon_surface17``'s are (auxiliary, data)).
 
-    The system's ``model`` decides the operator; a ``TransmonModel``
-    coupling is the exchange g (a^dagger b + a b^dagger), in the
-    rotating-wave approximation, and ``strength_hz`` is g / 2 pi. A
+    The system's ``model`` decides the operator; an ``OscillatorModel``
+    coupling, a ``TransmonModel`` one among them, is the exchange
+    g (a^dagger b + a b^dagger), in the rotating-wave approximation, and
+    ``strength_hz`` is g / 2 pi. A
     ``strength_hz`` of ``None`` is one not measured yet: the system
     compiles, schedules and exports, and ``simulate`` refuses it.
     ``calibrations=`` gives the gates it is tuned for, ``{pulse.gates.CZ:
@@ -1293,8 +1294,9 @@ def _as_float(value: Any) -> Any:
 
 # The operator a coupling stands for, by the simulation model of its system:
 # the entry of the model's class or of its nearest base class here.
+# TransmonModel has its own entry, so a transmon system finds it first.
 _COUPLING_OPERATORS: Mapping[type[SimulationModel], str] = MappingProxyType(
-    {TransmonModel: "exchange"}
+    {TransmonModel: "exchange", OscillatorModel: "exchange"}
 )
 
 
@@ -1847,8 +1849,9 @@ class _Description:
     of its keywords, read-only (``qudits`` a read-only mapping, ``couplings``
     and ``residual_zz`` tuples). ``clock_ghz`` is the clock that converts
     nanoseconds to cycles. The model also decides the operator of the
-    couplings: the exchange for ``TransmonModel``. Descriptions compare by
-    content, so one unpickled is equal to the one pickled.
+    couplings: the exchange for ``OscillatorModel`` and ``TransmonModel``.
+    Descriptions compare by content, so one unpickled is equal to the one
+    pickled.
 
     The couplings and residual ZZ entries are checked when it is built, and
     a ``QuantumSystemDefinitionError`` lists every problem, each at its path

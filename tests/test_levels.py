@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -17,9 +18,22 @@ from tests import _levels, _sources
 _TESTS = Path(__file__).resolve().parent
 _TABLE = _TESTS / "levels.toml"
 #: The most cases level 0 may hold. Raising it is a decision, not a fix.
-#: The four guards below are at level 0 themselves, so that a run of level 0
+#: The five guards below are at level 0 themselves, so that a run of level 0
 #: alone checks the table it selects by.
 _MAX_LEVEL0_CASES = 600
+#: The most cases one test may have at level 0. A sweep (one contract under
+#: each schedule policy or control system, a corpus, a grid of values) keeps
+#: one to four representative cases there, as [level0.tests] rows with their
+#: parameters, and the rest at level 1.
+_MAX_LEVEL0_CASES_PER_TEST = 4
+#: The tests whose every case is a written promise of level 0 (the header of
+#: tests/levels.toml), so a sweep of them stays whole.
+_WHOLE_SWEEPS_AT_LEVEL0 = {
+    # A shipped example runs: one case per example.
+    "tests/test_examples.py::test_example_runs",
+    # Every Python version traces to the same IR: one case per corpus kernel.
+    "tests/kernel/test_ir_golden.py::test_ir_matches_golden",
+}
 
 
 def _pytest(cwd, *args):
@@ -92,11 +106,36 @@ def test_a_test_has_its_level_from_a_marker_or_from_the_table(suite):
 def test_level_0_is_explicit_and_small(suite):
     tests, _ = suite
     assert _levels.DEFAULT_LEVEL == 1
-    level0 = [test for test in tests if test.level == 0]
+    level0 = [test for test in tests if test.level == 0 and not test.gpu]
     assert all(test.source != "default" for test in level0)
     assert 0 < len(level0) <= _MAX_LEVEL0_CASES, (
         f"level 0 holds {len(level0)} cases, more than {_MAX_LEVEL0_CASES}: move tests "
         "to level 1 rather than raise the cap"
+    )
+
+
+@pytest.mark.level0
+def test_no_one_test_fills_level_0(suite):
+    tests, _ = suite
+    per_test = Counter(f"{t.path}::{t.name}" for t in tests if t.level == 0 and not t.gpu)
+    wide = {
+        name: count
+        for name, count in per_test.items()
+        if count > _MAX_LEVEL0_CASES_PER_TEST and name not in _WHOLE_SWEEPS_AT_LEVEL0
+    }
+    assert not wide, "\n".join(
+        [
+            f"these tests have more than {_MAX_LEVEL0_CASES_PER_TEST} cases at level 0: "
+            + ", ".join(f"{name} ({count})" for name, count in sorted(wide.items())),
+            "Keep at most four representative cases of each at level 0 and the rest at level 1. "
+            "With a level0 marker on the test, mark the cases that leave level 0 with "
+            "pytest.param(..., marks=pytest.mark.level1), or move the level0 marker from the "
+            "test to the kept cases' pytest.param. Without a marker (the test is in "
+            "tests/levels.toml), add the test to [level1.tests] and one [level0.tests] row per "
+            'kept case with its parameter id: "tests/test_x.py::test_y[asap]" = "why this case". '
+            "Of a sweep over schedule policies or control systems, one or two are usually "
+            "enough. CONTRIBUTING.md, Test levels.",
+        ]
     )
 
 

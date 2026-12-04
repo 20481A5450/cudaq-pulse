@@ -241,6 +241,41 @@ struct NotSupportedYet : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+/// A program the walk along a measurement path cannot follow (simulation
+/// and emulation); ExecutionError in Python.
+struct WalkError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kErrorsModule[] = "cudaq_pulse._errors";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kExecutionError[] = "ExecutionError";
+
+/// Set `what` as the frontend's ExecutionError, which is a RuntimeError too;
+/// as the built-in one where the extension is loaded without the frontend.
+[[gnu::cold]] inline void setExecutionError(const char *what) {
+  PyObject *errors = PyImport_ImportModule(kErrorsModule);
+  PyObject *type =
+      errors ? PyObject_GetAttrString(errors, kExecutionError) : nullptr;
+  if (!type)
+    PyErr_Clear();
+  PyErr_SetString(type ? type : PyExc_RuntimeError, what);
+  Py_XDECREF(type);
+  Py_XDECREF(errors);
+}
+
+/// Raise `what`, which stopped a walk at `op`, with the place of the
+/// operation where the module was read from text.
+[[noreturn, gnu::cold, gnu::noinline]] void walkStopped(std::string what,
+                                                        mlir::Operation *op) {
+  throw WalkError(pulse::walkFailure(std::move(what), op));
+}
+
+/// Raise what stopped `walker`.
+template <typename Walker>
+[[noreturn, gnu::cold, gnu::noinline]] void walkFailed(const Walker &walker) {
+  walkStopped(walker.error, walker.errorOp);
+}
+
 /// Refuse a readout whose mode the exports do not support yet: only iq.
 inline void requireExportedMode(mlir::Operation *op) {
   if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op);
@@ -5057,10 +5092,15 @@ public:
           args.emplace_back(0, index, key->iteration, 0.0);
         } else if (auto value = pulse::ExecutionWalker::number(operand)) {
           args.emplace_back(1, -1, std::vector<int64_t>{}, *value);
+        } else if (walker.waitsForOutcome(operand)) {
+          // Read from a branch the path has not decided, or the answer of a
+          // call that has none yet: the call is made after the measurement
+          // that decides it, or after that answer.
+          return false;
         } else {
-          throw std::runtime_error(
-              "simulation: an argument of a classical call is neither a "
-              "measurement nor a number known on this path");
+          walkStopped("simulation: an argument of a classical call is "
+                      "neither a measurement nor a number known on this path",
+                      op);
         }
       }
       bool answered = false;
@@ -5078,7 +5118,7 @@ public:
     if (!function)
       throw std::runtime_error("no 'main' func in module");
     if (!walker.run(function))
-      throw std::runtime_error(walker.error);
+      walkFailed(walker);
     return next;
   }
 
@@ -5240,7 +5280,7 @@ public:
     if (!function)
       throw std::runtime_error("no 'main' func in module");
     if (!walker.run(function))
-      throw std::runtime_error(walker.error);
+      walkFailed(walker);
     return next;
   }
 
@@ -5276,7 +5316,7 @@ public:
     if (!function)
       throw std::runtime_error("no 'main' func in module");
     if (!walker.run(function))
-      throw std::runtime_error(walker.error);
+      walkFailed(walker);
     return result;
   }
 
@@ -5333,7 +5373,7 @@ public:
     if (!function)
       throw std::runtime_error("no 'main' func in module");
     if (!walker.run(function))
-      throw std::runtime_error(walker.error);
+      walkFailed(walker);
     std::vector<FinalTone> finals;
     for (auto &[root, tone] : walker.toneStates()) {
       if (!mlir::isa_and_nonnull<pulse::GetDriveLineOp,
@@ -6016,6 +6056,12 @@ private:
     } catch (const std::runtime_error &error) {
       if (lowered->getOperation()->hasAttr(pulse::kNeedsValuesAttr))
         throw NeedsValues(error.what());
+      // Where the walk along the path stopped the lowering, it left what
+      // stopped it on the module.
+      if (auto failure =
+              lowered->getOperation()->getAttrOfType<mlir::StringAttr>(
+                  pulse::kWalkFailureAttr))
+        throw WalkError(failure.getValue().str());
       throw;
     }
 
@@ -9030,13 +9076,8 @@ private:
 
 namespace {
 
-/// Make `cls` immutable, as built-in types are: setting or deleting an
-/// attribute of the class raises TypeError. Its bases must be immutable
-/// already; its subclasses are not made immutable.
-void freezeType(nb::handle cls) {
-  if (!PyType_Check(cls.ptr()))
-    throw nb::type_error("freeze_type takes a class");
-  auto *type = reinterpret_cast<PyTypeObject *>(cls.ptr());
+/// Make `type` immutable, whose bases are immutable already.
+void freezeOne(PyTypeObject *type) {
 #if !defined(Py_LIMITED_API) && PY_VERSION_HEX >= 0x030E0000
   if (PyType_Freeze(type) < 0)
     throw nb::python_error();
@@ -9055,12 +9096,6 @@ void freezeType(nb::handle cls) {
     return;
   }
 #endif
-  // What PyType_Freeze does, before 3.14.
-  nb::tuple mro = nb::borrow<nb::tuple>(cls.attr("__mro__"));
-  for (size_t i = 1; i < mro.size(); ++i)
-    if (!(PyType_GetFlags(reinterpret_cast<PyTypeObject *>(mro[i].ptr())) &
-          Py_TPFLAGS_IMMUTABLETYPE))
-      throw nb::type_error("freeze_type: a base of the class is mutable");
 #if defined(Py_LIMITED_API)
   // The stable ABI hides PyTypeObject. tp_flags follows the object header
   // and 18 pointer-sized slots in every CPython 3.12 and 3.13 (no stable
@@ -9078,6 +9113,22 @@ void freezeType(nb::handle cls) {
   // method cache as it was. Invalidating it would retag the class from the
   // built-in types' counter.
 #endif
+}
+
+/// Make `cls` immutable, as built-in types are: setting or deleting an
+/// attribute of the class raises TypeError. Its mutable bases are made
+/// immutable first, the most basic first (the reverse of its MRO, in which
+/// every class comes before its bases); its subclasses are not.
+void freezeType(nb::handle cls) {
+  if (!PyType_Check(cls.ptr()))
+    throw nb::type_error("freeze_type takes a class");
+  nb::tuple mro = nb::borrow<nb::tuple>(cls.attr("__mro__"));
+  for (size_t i = mro.size(); i-- > 1;) {
+    auto *base = reinterpret_cast<PyTypeObject *>(mro[i].ptr());
+    if (!(PyType_GetFlags(base) & Py_TPFLAGS_IMMUTABLETYPE))
+      freezeOne(base);
+  }
+  freezeOne(reinterpret_cast<PyTypeObject *>(cls.ptr()));
 }
 
 // The span CUDA-Q passes a std::vector<bool> to a device function as.
@@ -9127,6 +9178,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
           PyErr_SetObject(packedValueError, args.ptr());
         } catch (const NotSupportedYet &e) {
           PyErr_SetString(PyExc_NotImplementedError, e.what());
+        } catch (const WalkError &e) {
+          setExecutionError(e.what());
         }
       });
 
@@ -9660,7 +9713,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
   m.def("freeze_type", &freezeType,
         nb::sig("def freeze_type(cls: type) -> None"),
         "Make cls immutable, as built-in types are: setting or deleting its "
-        "attributes raises TypeError. Its bases must be immutable already",
+        "attributes raises TypeError. Its mutable bases are made immutable "
+        "first",
         nb::arg("cls"));
 
   nb::class_<JITModule>(m, "JITModule")

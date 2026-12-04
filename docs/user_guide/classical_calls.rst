@@ -310,7 +310,9 @@ same way:
   (0.5 ns on a 2 GHz clock, for a link that declares neither), and a link
   holds ``slots``
   requests at once: one more waits until a slot is free, so a program never
-  fails for having too many requests in flight.
+  fails for having too many requests in flight. A request holds its slot
+  from its submission until its answer is due, whenever the kernel takes
+  the answer.
 - Its answer is due after the budget: the maximum latency (or the timeout),
   plus the link's feedback time.
 - An operation whose amplitude, phase, frequency, duration or branch

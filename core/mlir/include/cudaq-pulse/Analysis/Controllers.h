@@ -70,6 +70,7 @@ public:
     if (size < 2)
       return;
     n = size;
+    system = attrs.system;
     drive = attrs.driveOwner;
     readout = attrs.readoutOwner;
     tabulated = n <= kTabulated;
@@ -114,6 +115,24 @@ public:
   bool enabled() const { return n > 0; }
 
   int64_t count() const { return n; }
+
+  /// Whether controller `from` states how long controller `to` takes to
+  /// learn what happens on it (its peer latency): one value for every
+  /// other controller, or one for `to` by index. A controller that states
+  /// none is taken to pass an outcome on at once, and cannot be asked when
+  /// a wait of a length only a run tells ended. Read from the attribute:
+  /// only a program with such a wait asks.
+  bool peerStated(int64_t from, int64_t to) const {
+    ControllerAttr controller = system.getControllers()[from];
+    if (controller.getPeerLatencyStated())
+      return true;
+    // A controller a mapping does not name is not stated: the one place
+    // to change if it should count as 0, as it does for an outcome.
+    for (auto [index, cycles] : controller.getPeerLatencyByController())
+      if (index == to)
+        return true;
+    return false;
+  }
 
   /// The controller that plays the line `line` is a version of, or -1.
   int64_t of(mlir::Value line, AllocationTracer &trace) const {
@@ -578,6 +597,7 @@ private:
   }
 
   int64_t n = 0;
+  ControlSystemAttr system;
   /// With no controllers too: the queries read the empty tables.
   bool tabulated = true;
   /// The clock ratios' common numerator; 0 if too large to keep.
