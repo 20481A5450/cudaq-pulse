@@ -633,6 +633,7 @@ def _step(
     checked, or the default step; kept in ``_STEPS`` unless it warns, its
     model may change or a coupling states its own operator."""
     _simulation_model(target)
+    _FOUND.groups = {}
     given = as_nanoseconds(dt_ns)
     step: float
     if given is None:
@@ -716,6 +717,12 @@ def _read_only_models() -> tuple[type, ...]:
 # write is one dict operation on an immutable key and float, atomic in the
 # free-threaded build too: a race recomputes a step, never returns another's.
 _MAX_STEPS = 256
+# The groups of each coupling operator (_operator_terms.groups) that this
+# thread's latest step found, by coupling and levels, which the terms of the
+# same simulation take (_operator_terms.operator_attributes): the operator is
+# called once per simulation. Emptied at each step; a simulation that takes
+# its step from _STEPS has no coupling operator.
+_FOUND = threading.local()
 _STEPS: dict[tuple[Any, ...], float] = {}
 # A weak reference to each target with steps in _STEPS, by id.
 _WATCHED: dict[int, Any] = {}
@@ -1982,7 +1989,7 @@ class _GpuBackend(_Backend):
         lock: Any,
         integrator: str,
     ) -> None:
-        if "pulse.operator_terms" in base:
+        if "pulse.operator_terms = array<f64:" in base:
             raise UnsupportedError(
                 "this system has a coupling that states its own operator (Coupling(..., "
                 "operator=...)), whose terms the GPU path has not been run with yet: it needs a "

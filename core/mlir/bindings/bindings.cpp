@@ -5534,8 +5534,13 @@ public:
       auto entries = mlir::dyn_cast_or_null<mlir::DictionaryAttr>(attr);
       if (!entries)
         throw std::invalid_argument("expected an MLIR dictionary attribute");
+      // An attribute is uniqued: one the module holds already is not set
+      // again, which would rebuild the module's attributes for nothing (a
+      // simulation writes every attribute it may write at each interval).
+      mlir::Operation *op = module_->getOperation();
       for (mlir::NamedAttribute entry : entries)
-        module_->getOperation()->setAttr(entry.getName(), entry.getValue());
+        if (op->getAttr(entry.getName()) != entry.getValue())
+          op->setAttr(entry.getName(), entry.getValue());
     };
     merge(dictionary);
     if (!then.empty())

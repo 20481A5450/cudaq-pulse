@@ -1499,9 +1499,11 @@ struct PulseToQOpPass
       }
     }
 
-    // Readout crosstalk, only for a module that declares some.
+    // Readout crosstalk, only for a module that declares some (the
+    // simulator writes an empty list for none).
     if (auto pairs =
-            module->getAttrOfType<DenseI64ArrayAttr>("pulse.crosstalk_pairs"))
+            module->getAttrOfType<DenseI64ArrayAttr>("pulse.crosstalk_pairs");
+        pairs && !pairs.empty())
       if (failed(appendReadoutCrosstalk(module, mainFunc, pairs, path, clockGHz,
                                         windowStart, windowEnd, ops,
                                         allProducts)))

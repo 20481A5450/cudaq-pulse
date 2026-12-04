@@ -161,7 +161,7 @@ def test_residual_zz_is_a_static_zz_term():
 
     system = _system(residual_zz=[ResidualZZ((2, 0), -4.5e4), ResidualZZ((1, 2), 1.0e3)])
     attrs = _target_attributes(system._description, (0, 2), integrator="rk4")
-    assert "crosstalk" not in attrs
+    assert "pulse.crosstalk_pairs = array<i64>, " in attrs
     assert attrs.endswith(
         "static_terms = [#pulse.static_term<zz, qudits = [2, 0], "
         "rate_hz = -4.50000000000000000e+04>]>"

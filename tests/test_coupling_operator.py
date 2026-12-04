@@ -274,6 +274,8 @@ def test_the_operator_is_called_at_each_simulation():
         pulse.simulate(lowered, levels=levels)
         seen.append(set(calls))
     assert seen == [{((12, 12), (12, 12))}, {((15, 15), (15, 15))}, {((12, 12), (12, 12))}]
+    # Once per simulation: the step and the terms take the same matrix.
+    assert len(calls) == 1
 
 
 class _Scaled:
@@ -302,6 +304,61 @@ def test_a_parameter_the_operator_reads_is_read_at_each_simulation():
     scaled.scale = 0.0
     assert kept(qs) == pytest.approx(1.0, abs=1e-12)
     assert kept(_system(scaled)) == pytest.approx(1.0, abs=1e-12)
+
+
+def _kept_in_two(program, levels):
+    psi0 = np.zeros(int(np.prod(list(levels.values()))), dtype=complex)
+    psi0[2] = 1.0  # storage in |2>, buffer in vacuum (storage the fastest digit)
+    rho = pulse.simulate(program, levels=levels, initial_state=psi0).density_matrix
+    return float(np.real(rho[2, 2]))
+
+
+def test_a_reused_program_keeps_no_terms_an_operator_no_longer_gives():
+    scaled = _Scaled()
+    qs = _system(scaled)
+    program = _lowered(qs, idle_pair, 0, 1)
+    levels = {0: 4, 1: 3}
+    assert _kept_in_two(program, levels) < 0.95
+    scaled.scale = 0.0
+    assert _kept_in_two(program, levels) == pytest.approx(1.0, abs=1e-12)
+    scaled.scale = 0.5
+    assert _kept_in_two(program, levels) == _kept_in_two(_lowered(qs, idle_pair, 0, 1), levels)
+
+
+def test_a_reused_program_at_fewer_levels_keeps_no_terms_of_more():
+    qs = _system()
+    program = _lowered(qs, idle_pair, 0, 1)
+    pulse.simulate(program, levels={0: 4, 1: 3})
+    # At two levels a^2 is zero: the operator gives no term.
+    np.testing.assert_allclose(
+        pulse.simulate(program, levels=2).density_matrix,
+        pulse.simulate(_lowered(qs, idle_pair, 0, 1), levels=2).density_matrix,
+        rtol=0,
+        atol=1e-12,
+    )
+
+
+class _EveryOtherCall:
+    """An operator with state: two-photon exchange at its odd calls, none at
+    its even ones."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, a, b):
+        self.calls += 1
+        return (self.calls % 2) * (a @ a @ b.conj().T)
+
+
+def test_the_step_and_the_terms_take_one_call_of_the_operator():
+    stateful = _EveryOtherCall()
+    stateful_program = _lowered(_system(stateful), idle_pair, 0, 1)
+    levels = {0: 4, 1: 3}
+    first = _kept_in_two(stateful_program, levels)
+    assert stateful.calls == 1
+    assert first == _kept_in_two(_lowered(_system(), idle_pair, 0, 1), levels) < 0.95
+    assert _kept_in_two(stateful_program, levels) == pytest.approx(1.0, abs=1e-12)
+    assert stateful.calls == 2
 
 
 def test_a_step_taken_from_an_operator_is_not_kept():
@@ -366,14 +423,16 @@ def test_a_plain_coupling_lowers_as_before():
         return _target_attributes(qs._description, (0, 1), integrator="rk4", levels=levels)
 
     text = attributes(_system(couplings=[Coupling((0, 1), 2.0e6)]))
-    assert "pulse.operator_terms" not in text
+    assert "pulse.operator_terms = array<f64>," in text
     assert "pulse.coupling_pairs = array<i64: 0, 1>" in text
     operated = attributes(_system())
     assert "pulse.operator_terms = array<f64: 0.0" in operated
-    assert "pulse.coupling_pairs = array<i64>" in operated
-    # At two levels a^2 is zero: nothing to add.
+    assert "pulse.coupling_pairs = array<i64>," in operated
+    # At two levels a^2 is zero: nothing to add, and the terms of an earlier
+    # simulation of the same module are replaced by none.
     two = _target_attributes(_system()._description, (0, 1), integrator="rk4")
-    assert "pulse.operator_terms" not in two and "pulse.coupling" not in two
+    assert "pulse.operator_terms = array<f64>," in two
+    assert "pulse.coupling_pairs = array<i64>," in two
 
 
 def test_simulations_from_several_threads_agree():

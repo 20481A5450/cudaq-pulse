@@ -410,10 +410,11 @@ class StatedDecay:
         operators = collapse_operators(target, qudits, by_index, dephasing)
         if not operators:
             return base
-        from ..runtime._attributes import _f64_literal
+        from ..runtime._attributes import _NO_COLLAPSE, _f64_literal
 
         values = ", ".join(map(_f64_literal, operators))
-        return f"{base}, pulse.collapse_operators = array<f64: {values}>"
+        # In place of the empty list every simulation writes.
+        return base.replace(_NO_COLLAPSE, f"pulse.collapse_operators = array<f64: {values}>", 1)
 
     def __reduce__(self) -> tuple[Any, ...]:
         made: Any = super().__reduce__()

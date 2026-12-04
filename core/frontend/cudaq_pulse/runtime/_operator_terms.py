@@ -127,9 +127,15 @@ def coupling_hz(coupling: Any, qudits: Any, model: Any, levels: Any) -> float:
     """The fastest frequency, in Hz, at which a group of *coupling*'s
     operator turns in its qudits' rotating references, *qudits* the system's qudits by
     index and *levels* as ``simulate(levels=...)`` gives them."""
+    from .simulate import _FOUND
+
     a, b = coupling.qudits
     fa, fb = qudits[a]._frame_hz, qudits[b]._frame_hz
-    found = groups(coupling, levels_of(model, a, levels), levels_of(model, b, levels))
+    da, db = levels_of(model, a, levels), levels_of(model, b, levels)
+    found = groups(coupling, da, db)
+    # The terms of this simulation take the same groups: the operator is
+    # called once.
+    _FOUND.__dict__.setdefault("groups", {})[coupling, da, db] = found
     return max((abs(p * fa + q * fb) for p, q in found), default=0.0)
 
 
@@ -147,13 +153,13 @@ def operator_attributes(
     active: set[int],
     levels: str,
     frequencies: list[str],
-    attrs: list[str],
-) -> list[Any]:
+) -> tuple[list[Any], str]:
     """The couplings of *target* between simulated qudits (*active*) that
-    have the model's operator, after adding to *attrs* the terms of those
-    that state their own (``pulse.operator_terms``), at the levels of the
-    ``level_counts`` in *levels* and the carrier frequencies *frequencies*
-    (by qudit, as ``_target_attributes`` writes them).
+    have the model's operator, and the attribute of the terms of those that
+    state their own (``pulse.operator_terms``, empty if none gives one), at
+    the levels of the ``level_counts`` in *levels* and the carrier
+    frequencies *frequencies* (by qudit, as ``_target_attributes`` writes
+    them).
 
     A record of ``pulse.operator_terms`` is: qudit a, qudit b, 0 for a
     static term (coefficient ``amplitude``) or 1 for one that turns
@@ -163,6 +169,7 @@ def operator_attributes(
     levels of a and of b, then the matrix of a and the matrix of b."""
     from ..quantum_systems.base import _unmeasured
     from ._attributes import _f64_array
+    from .simulate import _FOUND
 
     listed = _LEVEL_COUNTS.search(levels)
     counts = [int(c) for c in listed.group(1).split(",")] if listed else []
@@ -195,7 +202,11 @@ def operator_attributes(
         db = counts[b] if b < len(counts) else 2
         g = 2.0 * math.pi * float(c.strength_hz) * 1.0e-9
         fa, fb = float(frequencies[a]), float(frequencies[b])
-        found = groups(c, da, db)
+        # The groups this simulation's step found (coupling_hz), else
+        # found now.
+        found = _FOUND.__dict__.get("groups", {}).pop((c, da, db), None)
+        if found is None:
+            found = groups(c, da, db)
         if target._frame == "shared_reference" and any(p + q for p, q in found):
             # A part that changes the qudits' total level turns also at the
             # reference times that change, which offsets do not give.
@@ -225,10 +236,7 @@ def operator_attributes(
                     records += (a, b, kind, quadrature, rate, amplitude, da, db)
                     records += _matrix_data(mx)
                     records += _matrix_data(my)
-    if records:
-        attrs.append("pulse.operator_terms = " + _f64_array(records))
-        if not exchange:
-            # The lowering reads the terms beside the exchange couplings.
-            attrs.append("pulse.coupling_pairs = array<i64>")
-            attrs.append("pulse.coupling_strength_hz = array<f64>")
-    return exchange
+    # Also when empty: a module keeps the attributes of its last simulation,
+    # and an operator that gives no term now must not keep the terms it gave
+    # then.
+    return exchange, "pulse.operator_terms = " + (_f64_array(records) if records else "array<f64>")

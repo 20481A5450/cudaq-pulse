@@ -137,6 +137,26 @@ def test_two_decays_and_a_driven_transition():
     assert abs(idle_rho[2, 2].real - math.exp(-300 / 200)) < TOLERANCE
 
 
+def test_a_program_simulated_without_stated_decay_keeps_none_of_an_earlier_one():
+    # A module keeps the attributes of its last simulation: the collapse
+    # operators of a system that states decay are not left for one that
+    # states none.
+    stated, plain = _system({(2, 1): 0.2, (1, 0): 0.1}, {}), _system({}, {})
+    lowered = pulse.compile(idle, quantum_system=stated).lower(stated.qudits[0], 300)
+    state = np.array([0, 0, 1], complex)
+
+    def level_2(system):
+        return (
+            pulse.simulate(lowered, initial_state=state, dt_ns=DT_NS, quantum_system=system)
+            .density_matrix[2, 2]
+            .real
+        )
+
+    assert abs(level_2(stated) - math.exp(-300 / 200)) < TOLERANCE
+    assert abs(level_2(plain) - 1.0) < TOLERANCE
+    assert abs(level_2(stated) - math.exp(-300 / 200)) < TOLERANCE
+
+
 def test_dephasing_stated_on_one_pair_only():
     rate = 1 / 0.05  # 1/us, pure: no decay stated
     qs = _system({}, {(0, 1): 0.05})

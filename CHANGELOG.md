@@ -1324,6 +1324,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A program simulated again keeps nothing of its last system.** A program
+  simulated with `quantum_system=` a system without couplings, thermal
+  populations or readout crosstalk, after a simulation on a system with
+  them, kept them: a program on a resonant pair coupled at 5 MHz, simulated
+  for 25 ns on the same pair uncoupled, still swapped half its excitation
+  (0.5 left where a program simulated only on the uncoupled pair keeps
+  1.0). Each simulation now writes all it describes, empty where there is
+  nothing.
 - **A branch on what an earlier branch gave is simulated.** A measurement
   result read again in an arm of an `if` on a result (`if m: m =
   readout(...)`, in one arm or both), one of two results picked by an `if`
