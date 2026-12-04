@@ -259,6 +259,28 @@ def test_what_trajectories_do_not_take_yet_is_refused_by_name():
         _run(qs, displace_and_wait, initial_state=_fock(0), shots_count=4, backend="gpu")
 
 
+def _hopping(a, b):
+    return a.conj().T @ b
+
+
+def test_a_coupling_that_states_its_own_operator_is_refused_by_name():
+    qs = _pair(0, 0.0, 0.0).replace(couplings=[Coupling((0, 1), 2.0e6, operator=_hopping)])
+    with pytest.raises(
+        pulse.UnsupportedError,
+        match=r"^this register is simulated by trajectories, which do not take a coupling that "
+        r"states its own operator yet: couplings\[0\] \(qudits 0 and 1\) of 'pair' gives "
+        r"operator=<function _hopping at .*>; simulate it on a register small enough for the "
+        r"density matrix$",
+    ):
+        _run(qs, two_pulses_and_wait, shots_count=4)
+    # The same coupling without its operator runs there.
+    plain = qs.replace(couplings=[Coupling((0, 1), 2.0e6)])
+    assert type(_run(plain, two_pulses_and_wait, shots_count=4)) is _TrajectoryResult
+    # A density-matrix register takes it.
+    dense = qs.replace(model=_TrajectoryOscillatorModel(dense_up_to=DENSE))
+    assert type(_run(dense, two_pulses_and_wait)) is pulse.SimulationResult
+
+
 def _storage_and_buffer(dense_up_to):
     """A storage mode and a fast-decaying buffer, as a cat qubit has."""
     qudits = {
