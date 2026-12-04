@@ -11,6 +11,7 @@ import json
 import pickle
 import subprocess
 import sys
+from pathlib import Path
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -597,7 +598,12 @@ def test_a_program_on_a_system_without_them_never_loads_the_check():
         "print('_line_limits' in str(sorted(sys.modules)))\n"
     )
     out = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=300
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=300,
     )
     assert out.stdout.strip() == "False"
 
