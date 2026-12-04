@@ -1,0 +1,180 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""The statement ``expectation(qudit, operator)``, traced.
+
+Loaded when a kernel first makes the statement. It emits one
+``pulse.expectation`` that takes the qudit's lines and gives them back, and
+gives the kernel a handle (``Expected``): a value only a simulation has,
+which the kernel returns and does not compute with. The handle holds the
+statement's number and its operator, so what a kernel returns holds the
+operators a simulation needs (``runtime._expectations``).
+
+Not built yet, and refused by name: a statement in a loop, in an arm of an
+if, in a kernel called with a schedule of its own, in a program whose idle
+windows are replaced, of several qudits, or of a qudit none of whose lines
+the program has fetched before it.
+"""
+
+from __future__ import annotations
+
+import struct
+from typing import Any, NoReturn
+
+from .._errors import CompilationError
+from .ir_builder import IRValue
+
+__all__: list[str] = []
+
+# OpCodes
+# [lines n, (in, out, line type) per line, number, the operator's name: its
+# length in bytes, then the bytes eight to a word]
+_EXPECTATION = 49
+
+_LINE_TYPE_CODES = {"drive_line": 0, "readout_line": 1}
+_WORD = struct.Struct("=q")
+
+_ONLY_SIMULATED = (
+    "an expectation gives a value only a simulation has; return it from the kernel and "
+    "read it in pulse.simulate(...).returned, do not compute with it"
+)
+
+
+def _refuse(*_: Any) -> NoReturn:
+    raise CompilationError(_ONLY_SIMULATED, code="runtime_value")
+
+
+class Expected:
+    """What ``expectation(...)`` gives a kernel: statement *number* of the
+    kernel (from 0, in program order) and its *operator*."""
+
+    __slots__ = ("number", "operator")
+
+    def __init__(self, number: int, operator: Any) -> None:
+        self.number = number
+        self.operator = operator
+
+    def __repr__(self) -> str:
+        return f"<expectation {self.number}>"
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (Expected, (self.number, self.operator))
+
+    # A call of the kernel copies what it returns; it has no simulation.
+    __deepcopy__ = __copy__ = _refuse
+    __bool__ = __float__ = __int__ = __complex__ = __index__ = _refuse
+    __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = _refuse
+    __truediv__ = __rtruediv__ = __floordiv__ = __rfloordiv__ = _refuse
+    __mod__ = __rmod__ = __pow__ = __rpow__ = __matmul__ = __rmatmul__ = _refuse
+    __neg__ = __pos__ = __abs__ = __round__ = _refuse
+    __lt__ = __le__ = __gt__ = __ge__ = __eq__ = __ne__ = _refuse
+    __hash__ = object.__hash__
+
+
+def _not_yet(what: str) -> CompilationError:
+    return CompilationError(
+        f"expectation {what} is not built yet; take it at the top level of the kernel, "
+        "outside loops and ifs",
+        code="unsupported_construct",
+    )
+
+
+def traced(emitter: Any, call_args: list[Any]) -> Expected:
+    """Emit the statement for *call_args* (qudit, operator) and give its
+    handle."""
+    if len(call_args) != 2:
+        raise CompilationError(
+            f"expectation() takes a qudit and an operator, got {len(call_args)} arguments",
+            code="wrong_argument",
+        )
+    qudit, operator = call_args
+    if isinstance(qudit, (tuple, list)):
+        raise _not_yet("of several qudits")
+    if qudit.__class__ is not IRValue or qudit.vtype != "qref":
+        raise CompilationError(
+            f"expectation() takes a qudit first, got {type(qudit).__name__}",
+            code="wrong_argument",
+        )
+    if not callable(operator) or isinstance(operator, type):
+        raise CompilationError(
+            "expectation() takes the operator as a function of the qudit's lowering "
+            "operator, as lambda a: a.conj().T @ a (the photon number); got "
+            f"{type(operator).__name__}",
+            code="wrong_argument",
+        )
+    builder = emitter.b
+    if getattr(builder, "_regions", None):
+        raise _not_yet("in a loop kept as a loop or in an arm of an if")
+    if getattr(builder, "_block_marks", None):
+        raise _not_yet("in a kernel called with a schedule of its own")
+    if "emit" in vars(builder):
+        # Idle replacement records what the builder is given.
+        raise _not_yet("in a program whose idle windows are replaced (replace_idle)")
+    from ._emitter import _unrolled_loops
+
+    if _unrolled_loops():
+        raise _not_yet("in a loop")
+    lines = emitter._lines
+    values = []
+    for fetch in ("get_drive_line", "get_readout_line"):
+        held = lines.held.get((qudit.vid, fetch))
+        if held is not None:
+            values.append(held.cells[0].value)
+    if not values:
+        raise CompilationError(
+            "expectation() of a qudit none of whose lines the program has fetched before "
+            "it: the statement stands where the qudit's lines are; fetch one first, as "
+            "get_drive_line(q)",
+            code="unsupported_construct",
+        )
+    number = getattr(builder, "expectation_count", 0)
+    builder.expectation_count = number + 1
+    name = getattr(operator, "__name__", None) or type(operator).__name__
+    symbol = "".join(c if c.isalnum() else "_" for c in name).strip("_") or "operator"
+    operands = tuple(values)
+    results = _emitted(builder, operands, number, f"{symbol}__{number}")
+    lines.rebind_linear(emitter, "expectation", list(operands), results)
+    return Expected(number, operator)
+
+
+def _emitted(builder: Any, operands: tuple[IRValue, ...], number: int, name: str) -> Any:
+    """The op's results, its record written by *builder*: here for a packed
+    builder, which has no case for the op, so that a program without one
+    loads none of this."""
+    types = tuple(v.vtype for v in operands)
+    if not hasattr(builder, "_record"):
+        # The in-memory builder of the tests keeps every op as data.
+        return builder.emit(
+            "pulse.expectation", operands, types, {"number": number, "operator": name}
+        )
+    vid = builder._next_id
+    results = tuple(IRValue(vid + i, vtype) for i, vtype in enumerate(types))
+    builder._next_id = vid + len(results)
+    encoded = name.encode("utf-8")
+    padded = encoded + b"\0" * ((8 - len(encoded) % 8) % 8)
+    words = [len(operands)]
+    for value, result in zip(operands, results, strict=True):
+        words += (value.vid, result.vid, _LINE_TYPE_CODES[value.vtype])
+    words += (number, len(encoded))
+    words += [_WORD.unpack(padded[i : i + 8])[0] for i in range(0, len(padded), 8)]
+    builder._record(_EXPECTATION, words)
+    return results
+
+
+def called(qudit: Any, operator: Any) -> Expected:
+    """``expectation(qudit, operator)`` called: in a kernel being traced,
+    the statement emitted by the trace that runs the call (the innermost);
+    anywhere else, the error any kernel op raises outside a kernel."""
+    import sys
+
+    from ._emitter import PulseIREmitter
+
+    loop = PulseIREmitter._loop.__code__
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code is loop:
+            return traced(frame.f_locals["self"], [qudit, operator])
+        frame = frame.f_back
+    raise CompilationError(
+        "expectation() must be called inside a @cudaq_pulse.kernel function",
+        code="unsupported_construct",
+    )

@@ -2,21 +2,25 @@
 # SPDX-License-Identifier: Apache-2.0
 
 set(LLVM_TARGET_DEFINITIONS PulseOps.td)
-# pulse.call and pulse.leave_if are each generated on their own
-# (PulseCallOp.*.inc, compiled in PulseCallOp.cpp; PulseLeaveIfOp.*.inc,
-# compiled in PulseLeaveIfOp.cpp), so the other ops' generated code is as it
-# was. The patterns have no `$` anchor: tablegen's command is not VERBATIM,
-# so a `$` would reach the build tool. No other op's name starts with
-# pulse.call or pulse.leave_if, and of the names only those two match the
-# pattern that leaves both out (c or l, then a or e, then l or a, then l or
-# v: "call", "leav"), written without the `(`, `|` and `)` a shell would
-# take.
-mlir_tablegen(PulseOps.h.inc -gen-op-decls -op-exclude-regex=^pulse[.][cl][ae][la][lv])
-mlir_tablegen(PulseOps.cpp.inc -gen-op-defs -op-exclude-regex=^pulse[.][cl][ae][la][lv])
+# pulse.call, pulse.leave_if and pulse.expectation are each generated on
+# their own (PulseCallOp.*.inc, compiled in PulseCallOp.cpp;
+# PulseLeaveIfOp.*.inc, compiled in PulseLeaveIfOp.cpp;
+# PulseExpectationOp.*.inc, compiled in PulseExpectationOp.cpp), so the other
+# ops' generated code is as it was. The patterns have no `$` anchor:
+# tablegen's command is not VERBATIM, so a `$` would reach the build tool. No
+# other op's name starts with pulse.call, pulse.leave_if or
+# pulse.expectation, and of the names only those three match the pattern
+# that leaves them out (c, l or e, then a, e or x, then l, a or p, then l, v
+# or e: "call", "leav", "expe"; pulse.extract_iq has a t third), written
+# without the `(`, `|` and `)` a shell would take.
+mlir_tablegen(PulseOps.h.inc -gen-op-decls -op-exclude-regex=^pulse[.][cle][aex][lap][lve])
+mlir_tablegen(PulseOps.cpp.inc -gen-op-defs -op-exclude-regex=^pulse[.][cle][aex][lap][lve])
 mlir_tablegen(PulseCallOp.h.inc -gen-op-decls -op-include-regex=^pulse[.]call)
 mlir_tablegen(PulseCallOp.cpp.inc -gen-op-defs -op-include-regex=^pulse[.]call)
 mlir_tablegen(PulseLeaveIfOp.h.inc -gen-op-decls -op-include-regex=^pulse[.]leave_if)
 mlir_tablegen(PulseLeaveIfOp.cpp.inc -gen-op-defs -op-include-regex=^pulse[.]leave_if)
+mlir_tablegen(PulseExpectationOp.h.inc -gen-op-decls -op-include-regex=^pulse[.]expectation)
+mlir_tablegen(PulseExpectationOp.cpp.inc -gen-op-defs -op-include-regex=^pulse[.]expectation)
 mlir_tablegen(PulseDialect.h.inc -gen-dialect-decls)
 mlir_tablegen(PulseDialect.cpp.inc -gen-dialect-defs)
 

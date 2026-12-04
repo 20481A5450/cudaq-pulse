@@ -91,6 +91,11 @@ def returned(self: SimulationResult) -> Any:
     ``(shots, len(list))``; any other list is a list. A value that is not a
     number (a str, ``None`` among other values) is held as it is.
 
+    An expectation the kernel returned (``expectation(q, operator)``) is
+    its value at the time the program takes it, a float (a complex number
+    where the operator is not Hermitian at the simulated levels), with or
+    without ``shots_count``.
+
     ``None`` for a kernel that returns nothing, without ``shots_count``,
     and for a program that was not compiled from a kernel. A kernel that
     returns the answer of a classical call raises here the
@@ -102,12 +107,20 @@ def returned(self: SimulationResult) -> Any:
     records = self.records
     qudits: Any = self.qudits
     if records is None or qudits.__class__ is tuple:
+        if qudits.__class__ is not tuple and "_expected" in vars(self):
+            from ._expectations import returned_means
+
+            return returned_means(self, None)
         return None
     spec = getattr(qudits, "returns", None)
     if spec is None:
         return None
     if isinstance(spec, CompilationError):
         raise CompilationError(*spec.args, code=spec.code)
+    if "_expected" in vars(self):
+        from ._expectations import returned_means
+
+        return returned_means(self, len(records))
     column = {m.readout: i for i, m in enumerate(self.measurements) if not m.iteration}
     shots = len(records)
 

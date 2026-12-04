@@ -82,6 +82,9 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIfOp.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseExpectation.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseExpectationOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
 #define GET_TYPEDEF_CLASSES
@@ -205,6 +208,7 @@ constexpr int kOpSite = 43;
 constexpr int kOpStandIn = 46;
 constexpr int kOpLeavePoint = 47;
 constexpr int kOpLeaveValues = 48;
+constexpr int kOpExpectation = 49;
 // A payload length of 0xFF means the length is in the next word.
 constexpr int kExtendedPayload = 0xFF;
 
@@ -250,6 +254,14 @@ struct WalkError : std::runtime_error {
 /// A value the simulation call gave that the program cannot run with (its
 /// levels, its quantum system); InvalidValueError in Python.
 struct InvalidValue : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+/// A program that takes expectations, met by a walk that does not take
+/// them: the simulation takes such a program on a path of its own
+/// (runtime/_expectations.py). `_ExpectationsHeldError` of the simulation
+/// module in Python.
+struct ExpectationsHeld : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
@@ -4226,6 +4238,7 @@ public:
   nb::tuple controller_events(nb::handle parameters, nb::handle amplitudes,
                               nb::object slots, nb::object repeats,
                               nb::object periods, nb::object segments) {
+    refuseExpectations();
     ControllerObjects objects(parameters, amplitudes);
     std::unique_ptr<ControllerEventWalk> walk;
     std::vector<ControllerLine> lines;
@@ -4361,6 +4374,7 @@ public:
   /// are computed from; a qref argument stands for its qudit's native
   /// frequency (see nativeOffset).
   std::vector<ControllerWalk::Dependencies> controller_dependencies() {
+    refuseExpectations();
     return std::move(trackedWalk()->dependencies);
   }
 
@@ -4373,6 +4387,7 @@ public:
   /// if each copy plays the natives of the first: (natives, repeats, line
   /// periods).
   nb::object controller_native_tones(bool summarize, bool unsynced) {
+    refuseExpectations();
     if (!summarize)
       return nb::cast(std::move(trackedWalk()->natives));
     std::lock_guard<std::recursive_mutex> guard(*lock_);
@@ -4396,6 +4411,7 @@ public:
   /// the module of a call's values, the events match where loops roll alike.
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
   controller_rolled_dependencies() {
+    refuseExpectations();
     ControllerWalk walk(clock(), ControllerWalk::Walk::Rolled);
     walk.runTime = runTime_;
     walk.track = true;
@@ -4476,6 +4492,7 @@ public:
                      bool segments, bool rolled, nb::object waveform,
                      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
                      nb::object slots, bool exportable, nb::object ids) {
+    refuseExpectations();
     if (own && (rolled || std::get<0>(*own) < 1 || std::get<1>(*own) < 1 ||
                 std::get<2>(*own) < 1))
       throw std::invalid_argument("controller_program: a controller's ratio "
@@ -4574,6 +4591,7 @@ public:
                                  int64_t num, int64_t den, int64_t grid,
                                  nb::object slots, nb::object repeats,
                                  nb::object periods) {
+    refuseExpectations();
     if (num < 1 || den < 1 || grid < 1)
       throw std::invalid_argument("controller_events_on: the ratio and grid "
                                   "must be positive");
@@ -4676,6 +4694,7 @@ public:
       const std::map<int64_t, int64_t> &detectors, int64_t detectorRecovery,
       int64_t feedbackLatency, bool answerTimeouts,
       const std::vector<std::string> &timeoutFunctions, bool resolve) {
+    refuseExpectations();
     ControllerWalk walk(clock(), ControllerWalk::Walk::Sampled);
     std::vector<ControllerLine> lines;
     walkController(walk, lines, nullptr);
@@ -5280,6 +5299,22 @@ public:
     return result;
   }
 
+  /// Refuse a program that takes expectations: only a simulation runs one,
+  /// and nothing on a controller stands for it.
+  void refuseExpectations() {
+    if (pulse::expectationVerified()) [[unlikely]]
+      if (module_
+              ->walk([](pulse::ExpectationOp) {
+                return mlir::WalkResult::interrupt();
+              })
+              .wasInterrupted())
+        throw NotSupportedYet(
+            "the program takes an expectation (expectation()), which only a "
+            "simulation runs, and the export to controllers has nothing to "
+            "stand for it; simulate it, or compile the kernel without the "
+            "statement");
+  }
+
   using Measurement =
       std::tuple<int64_t, std::vector<int64_t>, int64_t, double, double>;
 
@@ -5289,6 +5324,10 @@ public:
   std::optional<Measurement>
   next_measurement(const std::vector<std::vector<int64_t>> &path) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    // A program that takes expectations is simulated on a path of its own.
+    if (pulse::expectationVerified()) [[unlikely]]
+      if (!expectations().empty())
+        throw ExpectationsHeld("the program takes expectations");
     auto readouts = readoutOps();
     pulse::Path chosen = toPath(path, readouts);
     double clockGHz = clock();
@@ -5319,6 +5358,29 @@ public:
     if (!walker.run(function))
       walkFailed(walker);
     return next;
+  }
+
+  /// (number, operator name, qudit, start cycles) of each expectation the
+  /// program takes, in program order: the qudit is the one whose lines it
+  /// takes, -1 for a qudit not bound yet; the start is -1 where it is not
+  /// placed. Each one stands directly in the function: the schedule passes
+  /// take no other yet.
+  using ExpectationStop = std::tuple<int64_t, std::string, int64_t, int64_t>;
+  std::vector<ExpectationStop> expectations() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    std::vector<ExpectationStop> found;
+    pulse::AllocationTracer trace;
+    module_->walk([&](pulse::ExpectationOp op) {
+      int64_t qudit = -1;
+      if (auto *allocation = trace(op->getOperand(0)))
+        qudit = pulse::quditOf(allocation);
+      found.emplace_back(
+          op->getAttrOfType<mlir::IntegerAttr>("pulse.expectation_number")
+              .getInt(),
+          op->getAttrOfType<mlir::StringAttr>("pulse.operator").str(), qudit,
+          op.getStartCycles().value_or(-1));
+    });
+    return found;
   }
 
   /// The loops that run out their budget (pulse.run_out), in program order.
@@ -8537,6 +8599,40 @@ public:
         break;
       }
 
+      case kOpExpectation: {
+        // [n, (in, out, line type) per line, number, name bytes, name words]
+        if (plen < 1 || p[0] < 1 || 3 + 3 * p[0] > plen)
+          throw std::invalid_argument("packed: malformed expectation");
+        int64_t n = p[0];
+        int64_t number = p[1 + 3 * n], bytes = p[2 + 3 * n];
+        if (number < 0 || bytes < 0 || plen != 3 + 3 * n + (bytes + 7) / 8)
+          throw std::invalid_argument("packed: malformed expectation");
+        llvm::SmallVector<mlir::Value> lines;
+        llvm::SmallVector<mlir::Type> types;
+        for (int64_t j = 0; j < n; ++j) {
+          lines.push_back(look(p[1 + 3 * j]));
+          types.push_back(p[3 + 3 * j] == 1 ? mlir::Type(readoutTy)
+                                            : mlir::Type(driveTy));
+        }
+        // A module built here is not verified before the passes run.
+        pulse::detail::expectationVerified.store(true,
+                                                 std::memory_order_relaxed);
+        auto expectation =
+            pulse::ExpectationOp::create(*builder_, loc, types, lines,
+                                         /*start_cycles=*/{},
+                                         /*duration_cycles=*/{},
+                                         /*period_cycles=*/{});
+        expectation->setAttr("pulse.expectation_number",
+                             builder_->getI64IntegerAttr(number));
+        expectation->setAttr("pulse.operator",
+                             builder_->getStringAttr(llvm::StringRef(
+                                 reinterpret_cast<const char *>(p + 3 + 3 * n),
+                                 static_cast<size_t>(bytes))));
+        for (int64_t j = 0; j < n; ++j)
+          bind(p[2 + 3 * j], expectation.getResult(j));
+        break;
+      }
+
       case kOpWait: {
         requirePayload(3);
         mlir::Value lineVal = look(p[0]);
@@ -9398,6 +9494,18 @@ NB_MODULE(_cudaq_pulse_native, m) {
           setFrontendError(kExecutionError, PyExc_RuntimeError, e.what());
         } catch (const InvalidValue &e) {
           setFrontendError(kInvalidValueError, PyExc_ValueError, e.what());
+        } catch (const ExpectationsHeld &e) {
+          PyObject *simulation =
+              PyImport_ImportModule("cudaq_pulse.runtime.simulate");
+          PyObject *type =
+              simulation
+                  ? PyObject_GetAttrString(simulation, "_ExpectationsHeldError")
+                  : nullptr;
+          if (!type)
+            PyErr_Clear();
+          PyErr_SetString(type ? type : PyExc_RuntimeError, e.what());
+          Py_XDECREF(type);
+          Py_XDECREF(simulation);
         }
       });
 
@@ -9566,6 +9674,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("outcome") = -1, nb::call_guard<nb::gil_scoped_release>(),
            "Every drive on a path with the frame it plays with, and the "
            "frame each line's tone ends in")
+      .def("expectations", &PulseModule::expectations,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "(number, operator name, qudit, start cycles) of each expectation")
       .def("next_measurement", &PulseModule::next_measurement,
            nb::call_guard<nb::gil_scoped_release>(),
            "The next measurement without an outcome on a path", nb::arg("path"))

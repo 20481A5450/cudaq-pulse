@@ -66,6 +66,9 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseExpectation.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseExpectationOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
 #define GET_TYPEDEF_CLASSES
@@ -4514,6 +4517,20 @@ private:
       noteEnd(time, t);
       return mlir::success();
     }
+    if (pulse::expectationVerified()) [[unlikely]]
+      if (auto expectation = mlir::dyn_cast<pulse::ExpectationOp>(op)) {
+        // Each line leaves at the time it came in; the op stands at the
+        // latest of them. Nothing waits for it, and it ends nothing.
+        int64_t time = 0;
+        for (auto [line, result] :
+             llvm::zip(expectation.getLines(), expectation.getUpdatedLines())) {
+          int64_t at = ready(line);
+          readyAt[result] = at;
+          time = std::max(time, at);
+        }
+        record(op, time);
+        return mlir::success();
+      }
     if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
       return forwardLoop(loop);
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
@@ -5266,6 +5283,27 @@ private:
         }
       return mlir::success();
     }
+    if (pulse::expectationVerified()) [[unlikely]]
+      if (auto expectation = mlir::dyn_cast<pulse::ExpectationOp>(op)) {
+        // Each line comes in at the time it is needed after the op; the op
+        // stands at the latest of them, and needs no line earlier. A line
+        // nothing needs after it does not place it, as a line nothing used
+        // before it does not under asap; where no line is needed after it,
+        // it stands at the end of its timeline.
+        int64_t time = -1;
+        for (auto [line, result] :
+             llvm::zip(expectation.getLines(), expectation.getUpdatedLines())) {
+          if (result.use_empty())
+            continue;
+          int64_t needed = late(result);
+          if (needed >= kNever)
+            continue;
+          bound(line, needed);
+          time = std::max(time, needed);
+        }
+        record(op, time < 0 ? endOf(timelineOf(op)) : time);
+        return mlir::success();
+      }
     if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
       return backwardLoop(loop);
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
@@ -7407,6 +7445,17 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       while (around && aroundProblems.insert(around).second)
         around = around->getParentOp();
     });
+    // An expectation stands where the passes placed it, though it plays
+    // nothing. The passes take one only at the top level of the function
+    // (schedule() refuses any other), so it is placed once.
+    if (pulse::expectationVerified()) [[unlikely]]
+      region.walk([&](pulse::ExpectationOp expectation) {
+        auto it = scheduler.samples.find(expectation);
+        if (it == scheduler.samples.end() || it->second.size() != 1)
+          return;
+        expectation.setStartCycles(it->second.front().start);
+        expectation.setDurationCycles(int64_t{0});
+      });
     if (problems.empty())
       if (auto problem = periodMismatch(region, root))
         problems.push_back(*problem);
@@ -7494,6 +7543,19 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
       mlir::failed(pulse::refuseLeaveIf(function, "the schedule passes")))
       [[unlikely]]
     return mlir::failure();
+  // Nor, yet, an expectation anywhere but directly in the function.
+  if (pulse::expectationVerified()) [[unlikely]] {
+    mlir::WalkResult nested = function.walk([&](pulse::ExpectationOp op) {
+      if (op->getParentOp() == function.getOperation())
+        return mlir::WalkResult::advance();
+      op.emitError("an expectation in a loop, an arm of an if or a schedule "
+                   "block is not scheduled yet; the schedule passes take one "
+                   "at the top level of the kernel");
+      return mlir::WalkResult::interrupt();
+    });
+    if (nested.wasInterrupted())
+      return mlir::failure();
+  }
   // The passes time the ops of one block, in their order.
   if (!function.getBody().hasOneBlock())
     return function.emitError(

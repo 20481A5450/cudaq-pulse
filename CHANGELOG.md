@@ -71,6 +71,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line under its controller's limit has none; `as_dict()` and system files
   write it `"inf"`, which stays JSON. A control system that states
   neither runs no new check, also in a process where another one does.
+- **`expectation(q, operator)`: a kernel statement a simulation answers (first part).**
+  `n = expectation(q, number)`, with `number` a function such as
+  `def number(a): return a.conj().T @ a` defined outside the kernel, takes the
+  expectation value of an operator on a qudit at that point of the program, and
+  `pulse.simulate(...).returned` gives it where the kernel returns it: a float,
+  or a complex number where the operator is not Hermitian. The operator is a
+  function of the qudit's lowering operator, so one program is simulated at any
+  number of levels. The statement takes no time: no pulse moves, and the value
+  is taken at the latest of the times the qudit's lines have reached. In the
+  Pulse dialect it is `pulse.expectation`, which takes the qudit's lines and
+  gives them back. This first part takes the statement at the top level of a
+  kernel, of one qudit, in a program the density matrix simulates on the CPU
+  without measurements; a statement in a loop or an arm of an if, of several
+  qudits, in a program that measures, on the GPU, and the exports of a program
+  that holds one are refused by name. The name is not yet in `ops.__all__`: a
+  kernel imports it (`from cudaq_pulse.ops import expectation`).
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`

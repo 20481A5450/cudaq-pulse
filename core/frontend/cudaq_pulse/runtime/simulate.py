@@ -642,6 +642,29 @@ def _simulate_lowered(
         )
     except _DivergedError as e:
         raise _diverged_error(lowered, target, levels, as_nanoseconds(dt_ns), e.step_ns) from None
+    except _ExpectationsHeldError:
+        # A program that takes expectations: the walk of a program without
+        # them refused it before anything was evolved.
+        from ._expectations import simulated
+
+        return simulated(
+            lowered,
+            target,
+            levels=levels,
+            initial_state=initial_state,
+            shots_count=shots_count,
+            seed=seed,
+            backend=backend,
+            t_start=t_start,
+            t_end=t_end,
+            dt_ns=step,
+            integrator=integrator,
+            clock_ghz=compiled_for.clock_ghz,
+            dephasing=dephasing,
+            handlers=handlers,
+            readout=readout,
+            branches=branches,
+        )
 
 
 def _step(
@@ -959,6 +982,12 @@ def _warn_coarse_step(
         _CoarseStepWarning,
         skip_file_prefixes=(_package_dir(),),
     )
+
+
+class _ExpectationsHeldError(Exception):
+    """Raised by the walk of a program without expectations when the
+    program takes one: ``_simulate_lowered`` then simulates it as
+    ``runtime._expectations`` does."""
 
 
 class _DivergedError(Exception):
