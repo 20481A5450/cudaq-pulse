@@ -281,6 +281,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   pulse that drives such a coupling (it is on at `strength_hz` throughout),
   and so no pumped process and no cat-qubit target. Couplings given no
   operator, and every system, program and result without one, are unchanged.
+- **A kernel names a qudit it was not given.** A qudit handle a kernel reads
+  from a global or a closure (`qs.qudits[2]`) is that qudit, and a dict keyed
+  by qudit handles may be read with one of the kernel's qudits
+  (`BUFFER[q]`). A kernel whose qudits are runtime (annotated `Qudit` or
+  `Register`) still names qudits by its parameters only. Programs that compiled
+  before compile as they did.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
