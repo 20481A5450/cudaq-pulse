@@ -1142,6 +1142,38 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A branch on what an earlier branch gave is simulated.** A measurement
+  result read again in an arm of an `if` on a result (`if m: m =
+  readout(...)`, in one arm or both), one of two results picked by an `if`
+  (`c = n`, `if m: c = m`), or a result a loop in an arm reads, and then
+  tested (`if m:`) or sent to a classical function (`f.submit([m])`), made
+  `pulse.simulate` stop with `RuntimeError: cannot evaluate this branch
+  condition from measurement outcomes` (or `an argument of a classical
+  call is neither a measurement nor a number known on this path`), kept as
+  a loop and written out alike. So did a loop that is left when the
+  program runs (`loop_exit="run_out"`) with a classical call in its round,
+  at a budget of two rounds or more, in `pulse.simulate` and in
+  `emulation.emulate`: a request sent each round, or `if
+  stop.submit([s]).result(): break`. The simulation follows a program one
+  measurement at a time and skips a branch whose measurement has no outcome
+  yet; what such a branch gives is now undecided until then too, wherever
+  it is read, where before that held only after a loop that carries a bit.
+  A call that takes such a result, or the answer of a call that is not
+  made yet, is made once the result has its outcome. These programs now
+  simulate, with the branches, state and shots of the same source run as
+  Python, and a left loop makes one call per round it starts. A branch
+  condition the simulation cannot compute along the outcomes it follows
+  (it divides by zero there, or a program read from MLIR text computes it
+  with an operation outside the simulation's arithmetic) raises
+  `cudaq_pulse.ExecutionError` (a `RuntimeError`, as before) from
+  `pulse.simulate` and from `emulation.emulate`; the message names the
+  operation the simulation does not compute (or the loop whose counter,
+  or a number it carries from round to round, the condition reads), the
+  loop or branch that hands such a bit on, or the division by zero, and
+  for a program read from MLIR text the line and column of the branch. Such a condition
+  stops the simulation also where a branch or a loop hands its value on
+  before it is tested; after a loop it was skipped, with the pulses of
+  its arms left out.
 - **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
   rounds of a branch in a loop inside a loop.** The bound the check takes
   first treated the arms of a measured `if` in an inner rolled loop as the
