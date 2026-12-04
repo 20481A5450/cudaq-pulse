@@ -44,13 +44,13 @@ import threading
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from ._errors import InvalidTypeError, InvalidValueError, NotFoundError, PulseError
+from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, PulseError
 
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
 
-    from ._system import Controller, ControlSystem
-    from ._validation import _Report
+    from .._system import Controller, ControlSystem
+    from .._validation import _Report
 
 __all__ = [
     "GROUP",
@@ -169,7 +169,7 @@ def _instance(name: str, loaded: Any) -> Backend:
         )
     formats = getattr(backend, "formats", None)
     if formats is not None:
-        from .controller import _FORMATS
+        from ..controller import _FORMATS
 
         example = '("cudaq-pulse.controller/1",)'
         if isinstance(formats, str):
@@ -316,6 +316,6 @@ def validate(
             f"{found!r} is not a cudaq_pulse.backends.Backend: it needs a name, "
             "control_system(), emit() and run()"
         )
-    from . import _validation
+    from .. import _validation
 
     return _validation.validate(found, controller, shots_count, tolerance)

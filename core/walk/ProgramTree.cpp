@@ -1,0 +1,371 @@
+//===- ProgramTree.cpp - A scheduled program as one tree ------------------===//
+//
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+//===----------------------------------------------------------------------===//
+
+#include "ProgramTree.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Location.h"
+#include "mlir/IR/SymbolTable.h"
+#include "mlir/IR/Visitors.h"
+
+// The dialects' generated classes, in the order their definitions need,
+// and after them the headers that read a program's lines and times.
+// clang-format off
+#include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
+#include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
+
+#define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
+
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseCallOp.h.inc"
+
+#include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
+#define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Classical/ClassicalTypes.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
+
+#include "cudaq-pulse/Analysis/LineTrace.h"
+#include "cudaq-pulse/Analysis/Timing.h"
+// clang-format on
+
+#include <cstdint>
+#include <optional>
+#include <utility>
+
+namespace {
+
+/// Python failed while the tree was made; its exception is set.
+struct PythonFailed {};
+
+/// A reference this scope owns. One made from null is a Python failure.
+class Ref {
+public:
+  explicit Ref(PyObject *object) : object(object) {
+    if (!object)
+      throw PythonFailed();
+  }
+  Ref(Ref &&other) noexcept : object(other.object) { other.object = nullptr; }
+  Ref(const Ref &) = delete;
+  Ref &operator=(const Ref &) = delete;
+  ~Ref() { Py_XDECREF(object); }
+  PyObject *get() const { return object; }
+  PyObject *release() {
+    PyObject *given = object;
+    object = nullptr;
+    return given;
+  }
+
+private:
+  PyObject *object;
+};
+
+Ref number(int64_t value) { return Ref(PyLong_FromLongLong(value)); }
+
+Ref none() {
+  Py_INCREF(Py_None);
+  return Ref(Py_None);
+}
+
+Ref number(std::optional<int64_t> value) {
+  return value ? number(*value) : none();
+}
+
+Ref truth(bool value) {
+  PyObject *object = value ? Py_True : Py_False;
+  Py_INCREF(object);
+  return Ref(object);
+}
+
+Ref text(llvm::StringRef value) {
+  return Ref(PyUnicode_FromStringAndSize(
+      value.data(), static_cast<Py_ssize_t>(value.size())));
+}
+
+Ref list() { return Ref(PyList_New(0)); }
+
+void append(Ref &to, Ref item) {
+  if (PyList_Append(to.get(), item.get()) != 0)
+    throw PythonFailed();
+}
+
+/// A new tuple of `items`, which it takes.
+template <typename... Items>
+Ref tuple(Items... items) {
+  Ref made(PyTuple_New(static_cast<Py_ssize_t>(sizeof...(Items))));
+  Py_ssize_t index = 0;
+  // PyTuple_SetItem takes the reference, also when it fails.
+  bool set =
+      ((PyTuple_SetItem(made.get(), index++, items.release()) == 0) && ...);
+  if (!set)
+    throw PythonFailed();
+  return made;
+}
+
+/// A number kept per op or value. A type of this file's own: the maps
+/// below are then instances that nothing else in the extension shares.
+struct Number {
+  int64_t at = 0;
+};
+
+/// The number of the operation `op` that a packed site record (a
+/// "pulse.site" location) gave it, if any, as PulseModule::siteOf reads it.
+Ref opNumberOf(mlir::Operation &op) {
+  auto loc = mlir::dyn_cast<mlir::FileLineColLoc>(op.getLoc());
+  if (!loc || loc.getFilename().getValue() != "pulse.site")
+    return none();
+  int64_t line = loc.getLine();
+  return number(loc.getColumn() ? -line - 1 : line);
+}
+
+bool isLine(mlir::Type type) {
+  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(type);
+}
+
+bool isTone(mlir::Type type) { return mlir::isa<pulse::ToneType>(type); }
+
+class Tree {
+public:
+  Tree(mlir::ModuleOp module, bool calls)
+      : module(module), variable(mlir::StringAttr::get(module->getContext(),
+                                                       "classical.variable")),
+        device(
+            mlir::StringAttr::get(module->getContext(), "classical.device")) {
+    if (calls)
+      module.walk([&](pulse::CallOp call) {
+        if (auto target =
+                module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr()))
+          called.try_emplace(target.getOperation());
+      });
+  }
+
+  Ref read() {
+    // The lines, in allocation order. Python is asked for nothing inside
+    // a walk: a failure there would be thrown through the walk.
+    llvm::SmallVector<mlir::Operation *, 8> acquired;
+    for (mlir::Operation &top : *module.getBody())
+      if (!called.contains(&top))
+        top.walk([&](mlir::Operation *op) {
+          if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
+            acquired.push_back(op);
+        });
+    Ref lines = list();
+    for (mlir::Operation *op : acquired) {
+      lineIndex.try_emplace(op, Number{static_cast<int64_t>(lineIndex.size())});
+      append(lines,
+             tuple(text(mlir::isa<pulse::GetDriveLineOp>(op) ? "drive"
+                                                             : "readout"),
+                   number(pulse::quditOf(op))));
+    }
+    Ref root = list();
+    Ref definitions(PyDict_New());
+    for (mlir::Operation &top : *module.getBody()) {
+      if (!called.contains(&top)) {
+        for (mlir::Region &region : top.getRegions())
+          for (mlir::Block &block : region)
+            build(block, root);
+        continue;
+      }
+      auto function = mlir::cast<mlir::func::FuncOp>(top);
+      if (function.isExternal())
+        continue;
+      Ref nodes = list();
+      inside = &top;
+      for (mlir::Block &block : function.getBody())
+        build(block, nodes);
+      inside = nullptr;
+      Ref name = text(function.getSymName());
+      if (PyDict_SetItem(definitions.get(), name.get(), nodes.get()) != 0)
+        throw PythonFailed();
+    }
+    return tuple(std::move(lines), std::move(root), std::move(definitions));
+  }
+
+private:
+  /// In `inside`: the place of the argument a line or tone value is a
+  /// version of, among the function's arguments of its kind, or -1. Each
+  /// value is traced once.
+  int64_t placeOf(mlir::Value value) {
+    llvm::SmallVector<mlir::Value, 16> chain;
+    int64_t place = -1;
+    for (;;) {
+      auto known = places.find(value);
+      if (known != places.end()) {
+        place = known->second.at;
+        break;
+      }
+      chain.push_back(value);
+      if (mlir::Value before = pulse::linearPredecessor(value)) {
+        value = before;
+        continue;
+      }
+      auto function = mlir::cast<mlir::func::FuncOp>(inside);
+      auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+      if (!argument || argument.getOwner() != &function.getBody().front())
+        break;
+      bool line = isLine(argument.getType());
+      if (!line && !isTone(argument.getType()))
+        break;
+      place = 0;
+      for (mlir::BlockArgument earlier :
+           function.getArguments().take_front(argument.getArgNumber()))
+        place += line ? isLine(earlier.getType()) : isTone(earlier.getType());
+      break;
+    }
+    for (mlir::Value traced : chain)
+      places[traced] = Number{place};
+    return place;
+  }
+
+  /// The number of the line a line or tone value is a version of: where
+  /// it was acquired, or in a function a call runs its place (placeOf);
+  /// -1 for neither.
+  int64_t indexOf(mlir::Value value) {
+    if (inside)
+      return placeOf(value);
+    mlir::Operation *allocation = trace(value);
+    if (!allocation)
+      return -1;
+    auto found = lineIndex.find(allocation);
+    return found == lineIndex.end() ? -1 : found->second.at;
+  }
+
+  /// An op's start at the first iteration of the loops around it and that
+  /// start's shift per iteration of each, outermost first.
+  std::pair<Ref, Ref> timing(mlir::Operation &op) {
+    std::optional<int64_t> start = pulse::scheduledStart(&op, iteration);
+    Ref shifts = list();
+    if (start)
+      for (int64_t &k : iteration) {
+        k = 1;
+        std::optional<int64_t> next = pulse::scheduledStart(&op, iteration);
+        k = 0;
+        append(shifts, next ? number(*next - *start) : none());
+      }
+    return {number(start), std::move(shifts)};
+  }
+
+  /// How a classical wait takes its answer, as the controller export
+  /// names it: "blocking"; "timeout" with a timeout of its own or of its
+  /// function in timeout mode; else "bounded".
+  llvm::StringRef waitMode(mlir::Operation &op) {
+    if (op.hasAttr("classical.blocking"))
+      return "blocking";
+    if (op.getAttrOfType<mlir::FloatAttr>("timeout_ns"))
+      return "timeout";
+    auto callee = op.getAttrOfType<mlir::FlatSymbolRefAttr>("callee");
+    if (!callee)
+      return "bounded";
+    auto callable =
+        mlir::SymbolTable::lookupNearestSymbolFrom<classical::CallableOp>(
+            &op, callee);
+    if (callable && callable.getMode() == "timeout" && callable.getTimeoutNs())
+      return "timeout";
+    return "bounded";
+  }
+
+  int64_t linkOf(mlir::Operation &op) {
+    auto link = mlir::dyn_cast_or_null<mlir::IntegerAttr>(
+        op.getDiscardableAttr(device));
+    return link ? link.getInt() : 0;
+  }
+
+  void build(mlir::Block &block, Ref &out) {
+    for (mlir::Operation &op : block) {
+      bool pulsed = mlir::isa<pulse::DriveOp, pulse::ReadoutOp>(op);
+      bool wait = mlir::isa<pulse::WaitOp>(op);
+      if (pulsed || wait ||
+          mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                    pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op)) {
+        auto [start, shifts] = timing(op);
+        append(
+            out,
+            tuple(text(op.getName().stripDialect()), opNumberOf(op),
+                  number(pulsed || wait ? indexOf(op.getOperand(0))
+                                        : int64_t{-1}),
+                  number(wait ? int64_t{-1}
+                              : indexOf(op.getOperand(pulsed ? 2 : 0))),
+                  std::move(start), number(pulse::scheduledDuration(&op)),
+                  std::move(shifts),
+                  truth(static_cast<bool>(op.getDiscardableAttr(variable)))));
+      } else if (mlir::isa<pulse::SyncOp>(op)) {
+        Ref joined = list();
+        for (mlir::Value line : op.getOperands())
+          append(joined, number(indexOf(line)));
+        append(out, tuple(text("sync"), opNumberOf(op), std::move(joined)));
+      } else if (mlir::isa<classical::SubmitOp>(op)) {
+        auto [start, shifts] = timing(op);
+        append(out,
+               tuple(text("submit"), opNumberOf(op), number(linkOf(op)),
+                     std::move(start), number(pulse::scheduledDuration(&op)),
+                     std::move(shifts)));
+      } else if (mlir::isa<classical::WaitOp>(op)) {
+        auto [start, shifts] = timing(op);
+        append(out,
+               tuple(text("answer"), opNumberOf(op), number(linkOf(op)),
+                     std::move(start), std::move(shifts), text(waitMode(op))));
+      } else if (auto call = mlir::dyn_cast<pulse::CallOp>(op)) {
+        Ref taken = list(), shifts = list();
+        for (mlir::Value argument : call.getArgs())
+          if (isLine(argument.getType()))
+            append(taken, number(indexOf(argument)));
+        llvm::ArrayRef<int64_t> periods = call.getPeriodCycles();
+        for (size_t k = 0; k < iteration.size(); ++k)
+          append(shifts, k < periods.size() ? number(periods[k]) : none());
+        append(out, tuple(text("call"), text(call.getCallee()),
+                          number(call.getStartCycles()), std::move(shifts),
+                          Ref(PyList_AsTuple(taken.get()))));
+      } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+        // None for a number of rounds known only when the program runs.
+        std::optional<int64_t> trips = pulse::constantTripCount(loop);
+        Ref body = list();
+        iteration.push_back(0);
+        build(*loop.getBody(), body);
+        iteration.pop_back();
+        append(out, tuple(text("for"), number(trips), std::move(body)));
+      } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+        Ref then = list(), other = list();
+        build(branch.getThenRegion().front(), then);
+        if (!branch.getElseRegion().empty())
+          build(branch.getElseRegion().front(), other);
+        append(out, tuple(text("if"), std::move(then), std::move(other)));
+      } else {
+        for (mlir::Region &region : op.getRegions())
+          for (mlir::Block &nested : region)
+            build(nested, out);
+      }
+    }
+  }
+
+  mlir::ModuleOp module;
+  mlir::StringAttr variable, device;
+  /// The functions a call runs.
+  llvm::DenseMap<mlir::Operation *, Number> called;
+  llvm::DenseMap<mlir::Operation *, Number> lineIndex;
+  llvm::DenseMap<mlir::Value, Number> places;
+  llvm::SmallVector<int64_t, 2> iteration;
+  pulse::AllocationTracer trace;
+  /// The function a call runs whose nodes are being made, or null.
+  mlir::Operation *inside = nullptr;
+};
+
+} // namespace
+
+PyObject *cudaq_pulse::programTree(mlir::ModuleOp module, bool calls) {
+  try {
+    return Tree(module, calls).read().release();
+  } catch (const PythonFailed &) {
+    return nullptr;
+  }
+}
