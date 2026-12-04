@@ -1065,9 +1065,9 @@ def test_a_bit_of_an_answer_that_a_branch_hands_on_waits_for_the_answer():
     assert m is not None
     pad, bit = m.group(1), m.group(2)
     give = (
-        f"{pad}%kyes = arith.constant true\n{pad}%kno = arith.constant false\n"
+        f"{pad}%kyes = arith.constant true\n{pad}%kfalse = arith.constant false\n"
         f"{pad}%kb = scf.if %kyes -> (i1) {{\n{pad}  scf.yield {bit} : i1\n"
-        f"{pad}}} else {{\n{pad}  scf.yield %kno : i1\n{pad}}}\n"
+        f"{pad}}} else {{\n{pad}  scf.yield %kfalse : i1\n{pad}}}\n"
     )
     text = text[: m.end()] + give + text[m.end() :]
     assert text.count(f"scf.if {bit} ") == 1
