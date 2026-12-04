@@ -998,3 +998,30 @@ def test_a_line_s_offset_is_from_its_own_tone():
     with pytest.raises(ControllerLimitError, match=r"line 0 .* from the line's"):
         _lower(qs, ef_on_ge)
 
+
+def test_a_named_line_states_limits_too():
+    from cudaq_pulse.controller import ControllerLimitError
+
+    line = DriveLine(0, name="ef", transition=(1, 2), max_slew_per_ns=0.05)
+    assert (line.name, line.transition, line.max_slew_per_ns) == ("ef", (1, 2), 0.05)
+    assert line.max_frequency_offset_hz is None
+    assert line == DriveLine(0, name="ef", transition=(1, 2), max_slew_per_ns=0.05)
+    assert line != DriveLine(0, name="ef", transition=(1, 2))
+    assert line != DriveLine(0, name="ef", transition=(1, 2), max_slew_per_ns=0.06)
+    assert line != DriveLine(0, name="fe", transition=(1, 2), max_slew_per_ns=0.05)
+    assert line != DriveLine(0, max_slew_per_ns=0.05)
+    assert repr(line) == "DriveLine(0, name='ef', transition=(1, 2), max_slew_per_ns=0.05)"
+    copied = pickle.loads(pickle.dumps(line))
+    assert copied == line and hash(copied) == hash(line) and copied.name == "ef"
+    qs = _limited(0, line)
+    data = qs.as_dict()
+    assert data["control_system"]["controllers"][0]["drive_lines"][1] == {
+        "qudit": 0,
+        "name": "ef",
+        "transition": [1, 2],
+        "max_slew_per_ns": 0.05,
+    }
+    assert pulse.QuantumSystem.from_dict(data) == qs
+    _lower(qs, on_ge)
+    with pytest.raises(ControllerLimitError, match=r"\(DriveLine.max_slew_per_ns\)"):
+        _lower(qs, on_ef)

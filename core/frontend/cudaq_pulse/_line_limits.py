@@ -153,21 +153,33 @@ class _Limited(tuple[Any, ...]):
         return self._limits[1]
 
     def _plain(self) -> Any:
-        """The line without its limits."""
-        return tuple.__new__(self._base, tuple(self))
+        """The line without its limits (with its name, transition, Rabi
+        scale and calibrations, where it has them: ``_named_lines``)."""
+        plain: Any = tuple.__new__(self._base, tuple(self))
+        extras = getattr(self, "_extras", None)
+        if extras is not None:
+            plain._extras = extras
+        return plain
 
     def __eq__(self, other: object) -> bool:
         if other.__class__ is not self.__class__:
             return NotImplemented
         assert isinstance(other, _Limited)
-        return tuple.__eq__(self, other) and self._limits == other._limits
+        return (
+            tuple.__eq__(self, other)
+            and self._limits == other._limits
+            and getattr(self, "_extras", None) == getattr(other, "_extras", None)
+        )
 
     def __ne__(self, other: object) -> bool:
         equal = self.__eq__(other)
         return equal if equal is NotImplemented else not equal
 
     def __hash__(self) -> int:
-        return hash((tuple.__hash__(self), self._limits))
+        extras = getattr(self, "_extras", None)
+        if extras is None:
+            return hash((tuple.__hash__(self), self._limits))
+        return hash((tuple.__hash__(self), self._limits, extras))
 
     def __repr__(self) -> str:
         text = repr(self._plain())
@@ -229,6 +241,11 @@ def limited(line: _Line, slew: Any, offset: Any) -> Any:
         _checked(offset, "max_frequency_offset_hz", owner, zero=True),
     )
     plain = tuple.__new__(base, tuple(line))
+    # A line with a name, transition, Rabi scale or calibrations: its base
+    # is of the class _named_lines made, and it keeps them.
+    extras = getattr(line, "_extras", None)
+    if extras is not None:
+        plain._extras = extras
     if limits == (None, None):
         return plain
     cls = _CLASSES.get(base)
@@ -239,11 +256,17 @@ def limited(line: _Line, slew: Any, offset: Any) -> Any:
             {"__module__": base.__module__, "__qualname__": base.__qualname__, "_base": base},
         )
         _CLASSES[base] = cls
+        if extras is not None:
+            from ._named_lines import _BASES
+
+            _BASES[cls] = _BASES[base]
         from ._system import _LIMITED
 
         _LIMITED.add(cls)
     made: Any = tuple.__new__(cls, tuple(plain))
     made._limits = limits
+    if extras is not None:
+        made._extras = extras
     return made
 
 

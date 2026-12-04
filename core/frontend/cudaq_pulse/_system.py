@@ -353,21 +353,19 @@ class _Line(tuple[Any, ...]):
                         **extras,
                     )
                     return made if flag is False else reaching_line(made, flag)
-                if max_slew_per_ns is not None or max_frequency_offset_hz is not None:
-                    from ._errors import UnsupportedError
-
-                    raise UnsupportedError(
-                        f"{cls.__name__} states {', '.join(extras)} and a limit of its output "
-                        "together, which one line does not hold; state the limit on its "
-                        "controller"
-                    )
                 # A name, transition, Rabi scale or calibrations: a line of a
-                # class made on first use (_named_lines).
+                # class made on first use (_named_lines), and of one made
+                # from that where it states a limit as well (_line_limits).
                 from ._named_lines import line
 
-                return line(
+                named: Self = line(
                     cls, qudits, delay_ns, max_concurrent_tones, broadcast, frequency_hz, extras
                 )
+                if max_slew_per_ns is not None or max_frequency_offset_hz is not None:
+                    from ._line_limits import limited
+
+                    named = limited(named, max_slew_per_ns, max_frequency_offset_hz)
+                return named
             name = cls.__name__
             if qudits.__class__ is not int:
                 if (
