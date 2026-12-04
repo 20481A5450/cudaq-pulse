@@ -535,7 +535,12 @@ _FIRST_COMPILE = {
     # CPython the package supports. The handler names nothing the tracer's
     # loop did not name, and no jump of that loop takes a second instruction
     # it did not take (the tests of the loop below).
-    "cudaq_pulse.kernel._emitter": 31_190,
+    # And 20 nodes (31,190 -> 31,210): line.tones' first read of a
+    # transition's tone gives the tone its transition where the qudit has a
+    # carrier per transition (the class attribute per_transition of
+    # quantum_systems._carriers.Carriers, read with getattr: no import);
+    # a program that reads no such tone runs none of it.
+    "cudaq_pulse.kernel._emitter": 31_210,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
@@ -549,7 +554,11 @@ _FIRST_COMPILE = {
     # the call with the record's five values, and the return.
     # Less 317 nodes (12,522 -> 12,205): the watch on a kernel traced again
     # for a rejected value's line is in kernel/_retrace.py, loaded there.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_205,
+    # And 62 nodes (12,205 -> 12,267): the record of a tone of a transition
+    # (a qudit with a carrier per transition) carries the transition's levels
+    # after its frequency and phase, in a branch of its own, so that a tone
+    # of a qudit with a ladder writes its three words as before.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_267,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}

@@ -82,7 +82,11 @@ def QuantumSystemAttr : AttrDef<PulseDialect, "QuantumSystem"> {
 
     - `qudit_frequency_hz`: each qudit's 0-1 transition frequency, in Hz.
     - `level_counts`: the levels each qudit is simulated with, 2 or more.
-    - `anharmonicity_hz`: each qudit's anharmonicity, in Hz.
+    - `anharmonicity_hz`: each qudit's anharmonicity, in Hz. NaN: a qudit
+      with no ladder, whose transitions each have a carrier of their own;
+      every level sits at 0 Hz rotating with its carriers, and a drive
+      drives the one transition its tone is of (`pulse.transition` on its
+      `pulse.tone`, else (0, 1)) with matrix element 1.
     - `t1_ns`, `t2_ns`: each qudit's relaxation and dephasing times, in ns
       (0: none).
     - `drive_scale_rad_per_ns`: the Rabi rate of a unit drive amplitude.

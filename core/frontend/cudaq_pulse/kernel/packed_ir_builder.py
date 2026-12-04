@@ -889,6 +889,21 @@ class PackedIRBuilder:
             return results
 
         if kind == "pulse.tone":
+            if a["transition"]:
+                # The levels of its transition, for a qudit with a carrier
+                # per transition: two more words.
+                lower, upper = a["transition"]
+                self._put(
+                    (
+                        _header(_ALLOC_TONE, 5),
+                        results[0].vid,
+                        _f2i(a["frequency_hz"]),
+                        _f2i(a["phase_rad"]),
+                        lower,
+                        upper,
+                    )
+                )
+                return results
             self._put(
                 (
                     _header(_ALLOC_TONE, 3),

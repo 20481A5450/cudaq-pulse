@@ -794,7 +794,10 @@ class PhysicalQudit(_QuditFields):
     offsets. A system's qudits give their frequencies all one way.
     ``anharmonicity_hz`` is where a level above the first sits off evenly
     spaced levels; ``None`` (the default) is a qudit that gives none, which
-    a ``TransmonModel`` of more than two levels refuses, naming the qudit.
+    a ``TransmonModel`` of more than two levels refuses, naming the qudit,
+    unless the qudit gives no frequency either: it then has no ladder, and
+    each of its transitions is driven on a carrier of its own
+    (``TransmonModel``).
     ``drive`` and ``readout`` are its physics: how it is driven and read
     out, each by the component of its modality (``MicrowaveDrive``,
     ``DispersiveReadout``), or ``None`` when not given. ``calibrations=``

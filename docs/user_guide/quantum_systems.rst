@@ -64,7 +64,8 @@ g (a^dagger b + a b^dagger):
 A ``PhysicalQudit`` takes its index, 0-1 frequency (Hz), T1 and T2* (us) in
 that order, and the rest by keyword. ``anharmonicity_hz`` is left out where
 a qudit has none to give; a transmon of more than two levels needs it, and
-compiling or simulating one without it is an error naming the qudit.
+compiling or simulating one without it is an error naming the qudit, unless
+the qudit gives no frequency either (below: a carrier per transition).
 
 A system that does not state its qudits' frequencies gives them in one of
 two other ways, and ``qs.frequency_frame`` says which (``"absolute"`` for a
@@ -87,7 +88,21 @@ system with frequencies):
   Such a system declares no ``couplings`` (a coupling acts by the
   difference of its qudits' frequencies; an interaction is given as a
   number, ``residual_zz``), and a drive at another qudit's tone is an
-  error naming the two qudits.
+  error naming the two qudits. A qudit there of three or more levels that
+  gives no ``anharmonicity_hz`` either has no ladder: each transition has a
+  carrier of its own, as on a control stack with one source per transition
+  (a ``TransmonModel`` takes it so; an ``OscillatorModel`` keeps the
+  harmonic ladder). ``line.tones[(i, j)]`` starts at 0 Hz from transition
+  (i, j)'s carrier and drives that transition alone, with matrix element 1
+  at the qudit's drive scale, so a pi pulse calibrated on (0, 1) is a pi
+  pulse on (1, 2) too; every level sits at 0 Hz rotating with its
+  carriers, and ``qs.transition_freq`` gives 0 for each transition. What
+  would count its levels as a ladder's excitations is refused when it is
+  simulated with more than two levels (T1, T2, a thermal population, a
+  ``residual_zz`` entry, a ``readout_crosstalk`` entry that shifts it), and
+  a program that plays a tone other than ``line.tone`` on it does not
+  export, since an exported tone has its frequency alone and not the
+  transition whose carrier it is an offset from.
 
 A system's qudits give their frequencies all one way; 0 Hz is not a
 frequency. A system file holds an offset as ``{"offset_hz": 1.5e8}`` and a

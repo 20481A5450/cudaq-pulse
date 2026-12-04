@@ -125,6 +125,9 @@
 "tests/physics/test_drag.py::test_leakage_and_transfer_against_beta[0.637ns]" = "DRAG near its optimum"
 "tests/physics/test_single_qudit.py::test_ramsey_and_echo_keep_the_tone_phase_across_waits[ramsey-ramsey_echo_delta1.0MHz_tau100]" = "a Ramsey fringe"
 "tests/physics/test_single_qudit.py::test_ramsey_and_echo_keep_the_tone_phase_across_waits[echo-ramsey_echo_delta2.5MHz_tau250]" = "an echo"
+"tests/physics/test_transition_carriers.py::test_each_transition_rabis_alone_at_the_drive_scale[50-12]" = "a carrier per transition: the 1-2 tone drives 1-2 alone at matrix element 1"
+"tests/physics/test_transition_carriers.py::test_a_qudit_with_a_ladder_is_as_before" = "a qudit with a frequency or an anharmonicity, and an oscillator, keep their ladder"
+"tests/physics/test_transition_carriers.py::test_the_export_refuses_a_transition_tone_and_takes_the_line_tone" = "a tone of a transition with its own carrier is not exported as a bare frequency"
 
 [level1.tests]
 "tests/runtime/test_simulate.py::test_levels_that_are_not_ints_are_refused" = "the other refused kinds of levels"

@@ -42,6 +42,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   its system's fingerprint is unchanged. On two-level qudits `levels=(1, 1)`
   lowers to the same operator as the entry without `levels`. Example
   `31_pair_level_shift.py`.
+- **A qudit without a ladder has a carrier per transition.** On
+  `TransmonModel`, a qudit of three or more levels that gives neither a
+  frequency nor an anharmonicity (`PhysicalQudit(i, None, t1, t2)`) was refused
+  ("gives no anharmonicity_hz, which a transmon of 3 levels needs"). It is now a
+  qudit whose transitions each have a carrier of their own, as on a control stack
+  with a source per transition: `line.tones[(i, j)]` starts at 0 Hz from
+  transition (i, j)'s carrier and drives that transition alone, with matrix
+  element 1 at the qudit's drive scale (no sqrt(j) of a ladder, no drive of
+  another transition), so a calibration's derived amplitude is the same pi on
+  every transition; every level sits at 0 Hz rotating with its carriers and
+  `qs.transition_freq` gives 0 for each transition. No keyword is added. On such
+  a qudit simulated with more than two levels, T1, T2, a thermal population, a
+  `residual_zz` entry and a `readout_crosstalk` entry that shifts it are refused
+  (each counts levels as a ladder's excitations), and `export_to_controller`
+  refuses a program that plays a tone other than `line.tone` on it, since an
+  exported tone carries its frequency alone. A qudit that gives a frequency or
+  an anharmonicity, a qudit of two levels, and `OscillatorModel` are unchanged.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.

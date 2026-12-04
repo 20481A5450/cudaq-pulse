@@ -469,10 +469,62 @@ public:
     return timed({{qudit, kind}}, callbackName, callback);
   }
 
+  /// A drive of transition (`lower`, `upper`) alone of `qudit`, a qudit with
+  /// a carrier per transition: |lower><upper| + |upper><lower| (`y` false)
+  /// or i (|upper><lower| - |lower><upper|) (`y` true), matrix element 1,
+  /// as spin_x and spin_y are on two levels, with the coefficient of
+  /// `callback`.
+  Value driveTransition(int64_t qudit, int64_t lower, int64_t upper, bool y,
+                        StringRef callbackName,
+                        const WaveformCallbackData &callback) {
+    Value scalar = callbackScalar(callbackName, callback);
+    const int64_t d = levelsOf(qudit);
+    int64_t mode = qudit;
+    if (!modeOf.empty()) {
+      auto it = modeOf.find(qudit);
+      mode = it == modeOf.end() ? 0 : it->second;
+      if (it == modeOf.end())
+        outside = qudit;
+    }
+    // Column-major, interleaved real and imaginary parts, as leaf's.
+    SmallVector<double> data(2 * d * d, 0.0);
+    auto set = [&](int64_t row, int64_t column, double re, double im) {
+      data[2 * (column * d + row)] = re;
+      data[2 * (column * d + row) + 1] = im;
+    };
+    if (y) {
+      set(upper, lower, 0.0, 1.0);
+      set(lower, upper, 0.0, -1.0);
+    } else {
+      set(upper, lower, 1.0, 0.0);
+      set(lower, upper, 1.0, 0.0);
+    }
+    auto type = RankedTensorType::get({d, d, 2}, b.getF64Type());
+    auto tensor = arith::ConstantOp::create(
+        b, loc, DenseFPElementsAttr::get(type, ArrayRef<double>(data)));
+    Value leaf = qop::MatrixLeafOp::create(
+        b, loc, qop::HandlerType::get(b.getContext()),
+        b.getDenseI64ArrayAttr({mode}), tensor, b.getDenseI64ArrayAttr({d}));
+    return qop::MakeProductOp::create(b, loc,
+                                      qop::ProductType::get(b.getContext()),
+                                      scalar, ValueRange{leaf});
+  }
+
   /// The product of `factors` with the time-dependent coefficient of
   /// `callback`.
   Value timed(ArrayRef<std::pair<int64_t, StringRef>> factors,
               StringRef callbackName, const WaveformCallbackData &callback) {
+    Value scalar = callbackScalar(callbackName, callback);
+    SmallVector<Value> leaves;
+    for (auto [qudit, kind] : factors)
+      leaves.push_back(leaf(qudit, kind));
+    return qop::MakeProductOp::create(
+        b, loc, qop::ProductType::get(b.getContext()), scalar, leaves);
+  }
+
+  /// The time-dependent coefficient of `callback`, named `callbackName`.
+  Value callbackScalar(StringRef callbackName,
+                       const WaveformCallbackData &callback) {
     auto scalar = qop::CallbackScalarOp::create(
         b, loc, qop::ScalarType::get(b.getContext()),
         FlatSymbolRefAttr::get(b.getContext(), callbackName));
@@ -496,11 +548,7 @@ public:
       scalar->setAttr("cudm.callback_param_coefficients",
                       b.getDenseF64ArrayAttr(coefficients));
     }
-    SmallVector<Value> leaves;
-    for (auto [qudit, kind] : factors)
-      leaves.push_back(leaf(qudit, kind));
-    return qop::MakeProductOp::create(
-        b, loc, qop::ProductType::get(b.getContext()), scalar, leaves);
+    return scalar;
   }
 
   /// The projector |level><level| of `ancilla` times the number operator
@@ -562,6 +610,45 @@ private:
   const DenseMap<int64_t, int64_t> &modeOf;
   std::optional<int64_t> outside;
 };
+
+/// The transition that drive `op` on qudit `qudit` (of `levels` simulated
+/// levels) drives: the one its tone's `pulse.tone` names, else (0, 1), that
+/// of the line's own tone. A tone that names one drives only a qudit with a
+/// carrier per transition (in `carriers`) that has its upper level. None,
+/// with an error on `op` and its text as the module's `kInvalidValueAttr`,
+/// otherwise.
+LLVM_ATTRIBUTE_NOINLINE static std::optional<std::pair<int64_t, int64_t>>
+driveTransitionOf(Operation *op, int64_t qudit, pulse::ToneRoots &toneRoots,
+                  const llvm::SmallDenseSet<int64_t, 4> &carriers,
+                  int64_t levels) {
+  Operation *root = toneRoots(op->getOperand(2));
+  auto named =
+      root ? root->getAttrOfType<DenseI64ArrayAttr>(pulse::kTransitionAttr)
+           : DenseI64ArrayAttr();
+  if (!named || named.size() != 2)
+    return std::make_pair(int64_t(0), int64_t(1));
+  const int64_t lower = named[0], upper = named[1];
+  if (upper < levels && carriers.count(qudit))
+    return std::make_pair(lower, upper);
+  std::string text = "the tone of transition (" + std::to_string(lower) + ", " +
+                     std::to_string(upper) +
+                     ") of a qudit with a carrier per transition drives "
+                     "qudit " +
+                     std::to_string(qudit);
+  if (upper >= levels)
+    text += ", simulated with " + std::to_string(levels) +
+            " levels; simulate it with the levels of that transition";
+  else
+    text += ", which has a ladder in the system simulated; simulate the "
+            "program with the system it was compiled for";
+  op->emitError(text);
+  // A value the simulation call gave (its levels or its quantum system):
+  // for a caller that raises it as its own error.
+  if (auto module = op->getParentOfType<ModuleOp>())
+    module->setAttr(pulse::kInvalidValueAttr,
+                    StringAttr::get(op->getContext(), text));
+  return std::nullopt;
+}
 
 /// The readout crosstalk terms of the program's readouts on this path
 /// (module attributes `pulse.crosstalk_pairs`, `pulse.crosstalk_chi_hz` and
@@ -1234,14 +1321,25 @@ struct PulseToQOpPass
                                         allProducts)))
         return signalPassFailure();
 
-    // A multilevel transmon's anharmonicity, (alpha / 2) n (n - 1).
+    // A multilevel transmon's anharmonicity, (alpha / 2) n (n - 1). A NaN
+    // one is a qudit with no ladder, a carrier per transition: each level at
+    // 0 Hz rotating with its carriers, so no static term.
+    llvm::SmallDenseSet<int64_t, 4> carriers;
     if (auto anharmonicity =
             field([](auto qs) { return qs.getAnharmonicityHz(); }))
-      for (auto [index, alpha] : llvm::enumerate(anharmonicity.asArrayRef()))
-        if (alpha != 0.0 && ops.levelsOf(index) > 2 && ops.simulated(index))
+      for (auto [index, alpha] : llvm::enumerate(anharmonicity.asArrayRef())) {
+        if (std::isnan(alpha))
+          carriers.insert(static_cast<int64_t>(index));
+        else if (alpha != 0.0 && ops.levelsOf(index) > 2 &&
+                 ops.simulated(index))
           allProducts.push_back(
               ops.product({{static_cast<int64_t>(index), "anharmonic"}},
                           0.5 * alpha * 2.0 * M_PI * 1.0e-9));
+      }
+    // The transition each drive's tone is of, where a qudit has a carrier
+    // per transition or a tone says its transition.
+    const bool transitionTones = module->hasAttr(pulse::kTransitionTonesAttr);
+    pulse::ToneRoots toneRoots;
 
     // 2. Time-dependent drive terms
     int driveIdx = 0;
@@ -1283,6 +1381,17 @@ struct PulseToQOpPass
           return signalPassFailure();
         }
         driveScale = scales.asArrayRef()[qubitIdx];
+      }
+      // (lower, upper) of the transition a qudit with a carrier per
+      // transition is driven on; none for a qudit with a ladder.
+      std::optional<std::pair<int64_t, int64_t>> transition;
+      if (transitionTones || (!carriers.empty() && carriers.count(qubitIdx))) {
+        transition = driveTransitionOf(op, qubitIdx, toneRoots, carriers,
+                                       ops.levelsOf(qubitIdx));
+        if (!transition)
+          return signalPassFailure();
+        if (!carriers.count(qubitIdx))
+          transition.reset();
       }
 
       const int64_t grid =
@@ -1336,7 +1445,11 @@ struct PulseToQOpPass
                              (callbacks.size() > 1 ? "_" + std::to_string(index)
                                                    : std::string()) +
                              (quadrature ? "_y" : "_x");
-          allProducts.push_back(ops.drive(qubitIdx, kind, name, callback));
+          allProducts.push_back(
+              transition ? ops.driveTransition(qubitIdx, transition->first,
+                                               transition->second,
+                                               quadrature != 0, name, callback)
+                         : ops.drive(qubitIdx, kind, name, callback));
         }
       }
       driveIdx++;

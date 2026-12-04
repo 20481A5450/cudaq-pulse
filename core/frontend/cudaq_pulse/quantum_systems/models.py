@@ -103,11 +103,17 @@ class SimulationModel:
         """The frequency in Hz of each transition between *qudit*'s first
         *levels* levels, by ``(lower, upper)`` level, ordered by level."""
         energies = self.energies_hz(qudit, levels)
-        return {
+        found = {
             (lower, upper): energies[upper] - energies[lower]
             for lower in range(levels)
             for upper in range(lower + 1, levels)
         }
+        if qudit.anharmonicity_hz is None and qudit.frequency_hz is None and levels > 2:
+            # Perhaps a carrier per transition (TransmonModel).
+            from ._carriers import transitions
+
+            return transitions(self, qudit, levels, found)
+        return found
 
     def _simulate(self, *args: Any, **options: Any) -> SimulationResult:
         raise UnsupportedError(
@@ -152,7 +158,18 @@ class TransmonModel(OscillatorModel):
     """Transmons: anharmonic oscillators, each level ``k`` at
     ``k f01 + k (k - 1) / 2 alpha`` with ``alpha`` the qubit's anharmonicity,
     coupled by exchange. A transmon of three or more levels gives its
-    anharmonicity."""
+    anharmonicity.
+
+    A qudit of three or more levels that gives neither a frequency nor an
+    anharmonicity (``PhysicalQudit(i, None, ...)``) has no ladder: each of
+    its transitions has a carrier of its own, which the system does not
+    state. Every frequency of a tone of transition ``(i, j)``
+    (``line.tones[(i, j)]``, ``line.tone`` for (0, 1)) is an offset from
+    that transition's carrier, and the tone drives that transition alone,
+    ``|i><j|`` and its conjugate with matrix element 1, at the qudit's
+    drive scale: the carriers are taken far apart, so a tone drives no
+    other transition. Rotating with its carriers, every level of such a
+    qudit sits at 0 Hz (``energies_hz``)."""
 
     levels: ClassVar[int] = 3
 
@@ -162,6 +179,9 @@ class TransmonModel(OscillatorModel):
         f01, alpha = qudit._frame_hz, qudit.anharmonicity_hz
         if alpha is None:
             if levels > 2:
+                if qudit.frequency_hz is None:
+                    # A carrier per transition: each level at 0 Hz, rotating with them.
+                    return [0.0] * levels
                 raise InvalidValueError(
                     f"qudit {qudit.index} gives no anharmonicity_hz, which a transmon of "
                     f"{levels} levels needs: give PhysicalQudit(..., anharmonicity_hz=...), "

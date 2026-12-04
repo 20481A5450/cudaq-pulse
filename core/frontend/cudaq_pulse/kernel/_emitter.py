@@ -1487,8 +1487,14 @@ class _Tones(Mapping[tuple[int, int], IRValue]):
             lines.share(tone)
             return tone.cells[0].value
         value: IRValue
+        # A qudit with a carrier per transition (quantum_systems._carriers.
+        # Carriers): the tone says which it is of.
+        levels = transition if getattr(self._frequencies, "per_transition", False) else ()
         (value,) = self._emitter.b.emit(
-            "pulse.tone", (), ("tone",), {"frequency_hz": frequency, "phase_rad": 0.0}
+            "pulse.tone",
+            (),
+            ("tone",),
+            {"frequency_hz": frequency, "phase_rad": 0.0, "transition": levels},
         )
         # Made once for the whole program, like a line: a rolled loop body
         # that makes one is unrolled.

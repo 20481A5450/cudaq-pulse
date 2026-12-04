@@ -84,6 +84,10 @@ def _level_attributes(
             if qudit.anharmonicity_hz is None:
                 # The model refuses the levels if they need the anharmonicity.
                 model.energies_hz(qudit, d)
+                if d > 2 and qudit.frequency_hz is None:
+                    from ..quantum_systems._carriers import mark
+
+                    mark(model, target, q, d, qudits, alphas)
                 continue
             alphas[q] = float(qudit.anharmonicity_hz)
         if target.couplings:
