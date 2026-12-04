@@ -323,11 +323,18 @@ class _MachineModel:
         _emulation: ClassVar[Any]
         _emulation_part: ClassVar[Any]
 
+        # Whether the control system states a limit of a line's analog
+        # output (_line_limits): set on the instance by ControlSystem.
+        _analog: ClassVar[bool]
+
         def _clocked_builder(self, builder: Any, target: QuantumSystem) -> Any: ...
 
         def _clocked_module(
             self, module: Any, target: QuantumSystem, clocks: Any, max_duration_cycles: int | None
         ) -> Mapping[tuple[str, int], float] | None: ...
+
+    else:
+        _analog = False
 
     def __post_init__(self) -> None:
         drives, readouts = self.max_concurrent_drives, self.max_concurrent_readouts
@@ -2222,14 +2229,29 @@ def _spaced(
 
 
 # The drives and readouts *lowered* plays at once past the limits its
-# control system gives (``_concurrency``), and whether that is exact.
-def _over_concurrency(lowered: ScheduledKernel) -> tuple[list[str], bool]:
+# control system gives (``_concurrency``), and the drives past the limits of
+# its lines' analog output (``_line_limits``), and whether that is exact.
+def _over_concurrency(lowered: ScheduledKernel) -> tuple[Sequence[str], bool]:
     machine = lowered.options.machine
     if machine.max_concurrent_drives is None and machine.max_concurrent_readouts is None:
-        return [], True
+        if not machine._analog:
+            return [], True
+        from ._line_limits import violations as analog
+
+        return analog(lowered, None)
     from ._concurrency import violations
 
-    return violations(lowered)
+    found, exact = violations(lowered)
+    if machine._analog:
+        from ._line_limits import violations as analog
+
+        more, known = analog(lowered, None)
+        if type(more) is not list:
+            from ._loops import joined
+
+            return joined(found, more), exact and known
+        return [*found, *more], exact and known
+    return found, exact
 
 
 # *lowered*, checked against its controller limits: those it exceeds
@@ -2250,7 +2272,12 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
         violations, exact = _compile_check(lowered, limits, system)
         over, known = _over_concurrency(lowered)
         if over:
-            violations = [*violations, *over]
+            if type(over) is list:
+                violations = [*violations, *over]
+            else:
+                from ._loops import joined
+
+                violations = joined(violations, over)
         exact = exact and known
         if violations:
             raise _limit_error(lowered, violations)

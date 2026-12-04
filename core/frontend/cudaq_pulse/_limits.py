@@ -253,6 +253,39 @@ _FORMS: list[tuple[_Form, Callable[[re.Match[str]], Record]]] = [
     ),
     (
         _Form(
+            (".max_slew_per_ns)",),
+            r"line (\d+) \(.+? of qudit .+?\): the .+? at (\d+) (?:changes by (\S+) per ns .+?|"
+            r"has an envelope .+?); the line plays at most (\S+) per ns \(\w+\.max_slew_per_ns\)",
+        ),
+        lambda m: (
+            None,
+            "max_slew_per_ns",
+            None if m[3] is None else float(m[3]),
+            float(m[4]),
+            "per ns",
+            int(m[1]),
+            int(m[2]),
+        ),
+    ),
+    (
+        _Form(
+            (".max_frequency_offset_hz)",),
+            r"line (\d+) \(.+? of qudit .+?\): the .+? at (\d+) plays (?:its tone at \S+ Hz, "
+            r"(\S+) Hz from .+?|a tone whose .+?); the line plays at most (\S+) Hz from it "
+            r"\(\w+\.max_frequency_offset_hz\)",
+        ),
+        lambda m: (
+            None,
+            "max_frequency_offset_hz",
+            None if m[3] is None else float(m[3]),
+            float(m[4]),
+            "Hz",
+            int(m[1]),
+            int(m[2]),
+        ),
+    ),
+    (
+        _Form(
             (" drives and readouts",),
             r"(\d+) drives and readouts(?:, a rolled loop's body counted once)?; the controller "
             r"(?:holds|plays) at most (\d+)",

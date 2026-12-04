@@ -498,6 +498,19 @@ class _Budget:
             )
 
 
+def joined(first: Sequence[str], then: Sequence[str]) -> Sequence[str]:
+    """The violations *first*, then *then*: a list when both are, else
+    built when read."""
+    if type(first) is list and type(then) is list:
+        return [*first, *then]
+    return Violations(
+        [
+            *(first._parts if isinstance(first, Violations) else first),
+            *(then._parts if isinstance(then, Violations) else then),
+        ]
+    )
+
+
 def walked_copies(
     events: Sequence[Mapping[str, Any]],
     repeats: Sequence[Sequence[int]],

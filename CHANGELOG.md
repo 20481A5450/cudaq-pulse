@@ -36,6 +36,39 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   prose they share written once. The QPU picked on one tutorial is kept on the
   others, and `?target=cat-qubits` in a link picks it. Each tab's code runs
   and prints what the page shows, and downloads as a script of its own.
+- **A drive line states how fast its output may change and how far its tone
+  may move.** `DriveLine(0, max_slew_per_ns=0.2)` lets a drive's envelope
+  change by at most 0.2 of full scale per ns on that line, and
+  `max_frequency_offset_hz=2.0e7` keeps every tone it plays within 20 MHz of
+  the line's frequency (its qudit's 0-1 drive frequency, or a broadcast
+  line's `frequency_hz`). `Controller(max_slew_per_ns=...,
+  max_frequency_offset_hz=...)` states them for each of its drive lines that
+  states none. The slew is read from the samples the line plays, at the
+  controller's `sample_rate_ghz` (else one per cycle of its clock), for every
+  kind of waveform alike, the steps from idle into a drive and back to idle
+  included (a square of amplitude A steps by A times the sample rate);
+  drives that touch on one tone at one phase (or a phase turned by whole
+  turns) are read as one envelope, and where the tone or its phase changes
+  between them the step counts the sum of the two samples. On a line that
+  several qudits share, whose output is the sum of their tones, drives of
+  two or more of them that step at one instant step it by the sum of their
+  steps' sizes: exact for tones in phase, the most it can be otherwise. Each
+  arm of a branch and each round of a loop, rolled or written out, meets
+  what plays beside it; a kept loop is read from five of its rounds,
+  whatever its count, unless its rounds change a tone or a branch in it
+  reads its own measurement. A drive past a limit is a
+  `ControllerLimitError` naming the line, the limit, whether the line or its
+  controller states it, the drive and its time, and `exceeded` lists it
+  under `"max_slew_per_ns"` or `"max_frequency_offset_hz"`; an amplitude, a
+  scale or a frequency that is a float argument of the kernel is checked
+  with each call's values, and an envelope or frequency computed while the
+  program runs is refused on a line with the limit, since it cannot be read
+  before it plays. `as_dict()` and system files hold the limits where they
+  are stated; no export lists them, so exports are unchanged, and the
+  quantum system's fingerprint does not depend on them. A `ReadoutLine`
+  states neither, and `DriveLine(0, max_slew_per_ns=math.inf)` states that a
+  line under its controller's limit has none. A control system that states
+  neither runs no new check, also in a process where another one does.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`

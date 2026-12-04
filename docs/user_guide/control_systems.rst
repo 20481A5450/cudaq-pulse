@@ -167,6 +167,17 @@ limit is in its own clock cycles.
      - ``()``
      - Its classical processors (``Processor``): the classical functions
        it computes itself, and their limits.
+   * - ``max_slew_per_ns``
+     - ``None``
+     - The most a drive's envelope may change in one ns on each of its
+       drive lines that states no limit of its own, in units of full scale
+       (an amplitude of 1); ``None`` is no limit. See
+       :ref:`control-systems-line-output`.
+   * - ``max_frequency_offset_hz``
+     - ``None``
+     - The farthest, in Hz, a tone may be from the frequency of its drive
+       line, on each of its drive lines that states no limit of its own;
+       ``None`` is no limit.
 
 pulse.ControlSystem
 ~~~~~~~~~~~~~~~~~~~
@@ -285,6 +296,87 @@ there is an undelayed line.
      - The frequency a broadcast line states for its tone; it may be left
        out when the line's qudits share one frequency. Only with
        ``broadcast=True``.
+   * - ``max_slew_per_ns``
+     - ``None``
+     - For a ``DriveLine``: the most a drive's envelope may change in one ns
+       on this line, in place of its controller's; ``None`` takes the
+       controller's, ``math.inf`` is no limit.
+   * - ``max_frequency_offset_hz``
+     - ``None``
+     - For a ``DriveLine``: the farthest, in Hz, a tone it plays may be
+       from the line's frequency, in place of its controller's; ``None``
+       takes the controller's, ``math.inf`` is no limit.
+
+.. _control-systems-line-output:
+
+How fast a line's output may change
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An output stage limits how fast its output can change (an acousto-optic
+modulator's rise, a filter's bandwidth) and how far from its frequency a
+tone can sit. A drive line states both, or its controller states them for
+every drive line that states none:
+
+.. code-block:: python
+
+   import cudaq_pulse as pulse
+   from cudaq_pulse.controller import DriveLine
+
+   box = pulse.Controller(
+       max_slew_per_ns=0.05,
+       drive_lines=[DriveLine(0, max_slew_per_ns=0.2), 1],
+       readout_lines=[0, 1],
+   )
+
+The line of qudit 0 changes by at most 0.2 of full scale per ns, the line of
+qudit 1 by at most 0.05. The slew of a drive is read from the samples its
+line plays, at the controller's ``sample_rate_ghz`` (else one per cycle of
+its clock): the largest change from one sample to the next, divided by the
+time between them, for every kind of waveform alike, and with the steps at
+its ends: from idle (0) into its first sample and from its last sample back
+to idle. A square of amplitude 0.1 played at one sample per ns so steps by
+0.1 per ns at each edge; a ramp or a Gaussian whose ends are near 0 steps
+less. Where a drive starts as another on the same tone ends, at the same
+phase, the step between them is the difference of their samples, so a
+pulse built from a rising edge, a flat top and a falling edge played back
+to back is read as one; where the tone or its phase changes there, the step
+is counted as the sum of the two samples' magnitudes, the most it can be
+(a phase turned by a whole number of turns is no change). Each arm of a
+branch, and each round of a loop, rolled or not, is read with what plays
+before and after it; a kept loop is read from five of its rounds whatever
+its count (the first, the second, which stands for every round but the
+first and the last, and the last, with the rounds beside them), unless its
+rounds change a tone's phase or frequency, or a branch in it reads a
+measurement of the loop: those are read round by round.
+
+A line that several qudits share (``DriveLine([0, 1],
+max_concurrent_tones=2, max_slew_per_ns=0.15)``) plays the sum of their
+tones. Where drives of two or more of them step at one instant (they start
+or stop together, or one starts where another ends), the step of the
+output is taken as the sum of the sizes of their steps. That is the step
+when their tones are in phase at that instant, and the most it can be when
+they are not, so two squares of 0.1 that start together on such a line are
+refused under 0.15 whatever their frequencies and phases.
+
+A line under its controller's limit that has none of its own states it
+with ``math.inf``: ``DriveLine(0, max_slew_per_ns=math.inf)`` plays without a
+slew limit beside lines that keep the controller's.
+
+``max_frequency_offset_hz`` bounds the tone of every drive on the line: its
+frequency, after any ``set_frequency`` or ``shift_frequency``, may be at
+most that far from the line's frequency (its qudit's 0-1 drive frequency,
+or a broadcast line's ``frequency_hz``).
+
+A drive past a limit fails to compile with a ``ControllerLimitError`` that
+names the line, the limit and the class that states it, the drive and its
+time; ``exceeded`` lists it with ``limit`` ``"max_slew_per_ns"`` or
+``"max_frequency_offset_hz"``. A drive whose amplitude or frequency is a
+float argument of the kernel is checked when a call gives it its value; one
+whose envelope or frequency is computed while the program runs (from a
+measurement or a classical call's answer) cannot be read in advance, and on
+a line with the limit it is refused. These limits belong to the control
+system: ``as_dict()`` and a system file hold them where they are stated,
+and no export lists them.
 
 UpdateBus
 ~~~~~~~~~
