@@ -1259,7 +1259,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   about the backend instead. A count that is not an int and a tolerance
   that is not a number now raise `InvalidTypeError`, and an infinite
   tolerance `InvalidValueError`, before the backend is looked up (#476).
-
+- **Threads that first lower programs on one new quantum system get the
+  frequencies of every carrier they lower for.** A quantum system keeps the
+  0-1 and readout frequency tables its compiled programs record, and makes
+  them larger when a program needs more carriers. With two threads at the
+  first lowerings of a kernel on qudits 0 and 2 of a quantum system whose
+  controllers run at different clocks, the thread for qudit 0 could keep
+  its one-carrier tables over the three-carrier tables the other thread had
+  just kept, and the thread for qudit 2 then used the smaller ones and
+  raised `ValueError: specialize: carrier 2 has no frequency`. On
+  free-threaded Python with the GIL off, a thread that asked for the tables
+  of three carriers got a table of one in a few of many thousands of first
+  uses. The tables are now looked at again and kept under a lock, only
+  when they are too small, so they only grow; a program on carriers the
+  tables already have does exactly the work it did before, also on a
+  quantum system that lacks a carrier below them. A process forked while
+  another thread makes tables makes its own lock and tables and does not
+  wait for that thread.
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
