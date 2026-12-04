@@ -548,6 +548,62 @@ def test_a_further_name_of_a_list_of_lines_costs_an_if_what_one_of_a_list_of_num
         assert added["lines"][count] <= added["numbers"][count] * 1.5, (count, added)
 
 
+def _called_long_line(n: int) -> str:
+    """Pulse MLIR of a function of *n* 8-cycle drives on one line, scheduled
+    one after the other, and a kernel that calls it once."""
+    types = "!pulse.drive_line, !pulse.tone"
+    lines = [
+        "module {",
+        f"  func.func private @long(%d0: !pulse.drive_line, %t0: !pulse.tone) -> ({types})"
+        f" attributes {{pulse.length_cycles = {8 * n} : i64,"
+        " pulse.schedule_state = #pulse.schedule_state<timed>} {",
+        "    %c8 = arith.constant 8 : i64",
+        "    %amp = arith.constant 0.1 : f64",
+        "    %zero = arith.constant 0.0 : f64",
+        "    %w = pulse.square %c8, %amp, %zero : i64, f64, f64 -> !pulse.waveform",
+    ]
+    lines += [
+        f"    %d{i}, %t{i} = pulse.drive %d{i - 1}, %w, %t{i - 1} <{{duration_cycles = 8 : i64,"
+        f" start_cycles = {8 * (i - 1)} : i64}}> : !pulse.drive_line, !pulse.waveform,"
+        f" !pulse.tone -> {types}"
+        for i in range(1, n + 1)
+    ]
+    lines += [
+        f"    return %d{n}, %t{n} : {types}",
+        "  }",
+        "  func.func @kernel(%q: !pulse.qudit) {",
+        f"    %a, %at = pulse.get_drive_line %q : (!pulse.qudit) -> ({types})",
+        f"    %x:2 = pulse.call @long(%a, %at) : ({types}) -> ({types})",
+        "    return",
+        "  }",
+        "}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+@pytest.mark.scaling
+def test_the_events_of_a_called_function_with_a_long_line_are_listed_in_linear_time():
+    # The tree of a module with calls numbers the line of each operation of
+    # a called function by the argument its line comes from. Following the
+    # line back to the argument for every operation is the square of the
+    # operations on the line: 10,000 times the time for 100 times the
+    # operations.
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    def module(n: int):
+        scheduled = native.MLIRPipeline().parse_to_module(_called_long_line(n))
+        scheduled.schedule("asap")
+        nodes, definitions, qudits = scheduled.event_tree(0)
+        assert len(nodes) == 1 and nodes[0][0] == "call" and len(qudits) == 1
+        assert len(definitions["long"]) == n
+        assert {node[1] for node in definitions["long"]} == {0}
+        return scheduled
+
+    runs = {n: lambda m=module(n): m.event_tree(0) for n in (1000, 100_000)}  # noqa: B008
+    _assert_linear("event_tree", runs, 100 * TOLERANCE)
+
+
 @pytest.mark.scaling
 def test_the_events_of_a_long_line_are_listed_in_linear_time():
     def program(n: int):

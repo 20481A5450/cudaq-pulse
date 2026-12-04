@@ -70,6 +70,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
@@ -97,6 +98,14 @@
 
 #include <array>
 #include <optional>
+
+namespace pulse {
+/// Whether a pulse.call has been verified in this process
+/// (PulseCallOp.cpp), and what stands in for the placed calls of a copy of
+/// a module (ScheduleCalls.cpp).
+bool callsVerified();
+mlir::LogicalResult standInForCalls(mlir::ModuleOp standing);
+} // namespace pulse
 
 namespace {
 
@@ -1130,9 +1139,51 @@ struct PulseFrameChangesPass
   }
 
   void runOnOperation() override {
+    mlir::ModuleOp module = getOperation();
+    if (pulse::callsVerified() && pulse::moduleHasCalls(module)) [[unlikely]]
+      if (placeAroundCalls(module))
+        return;
     // An unchanged module needs no verifying again.
-    if (!placeAndMark<true>(getOperation()))
+    if (!placeAndMark<true>(module))
       markAllAnalysesPreserved();
+  }
+
+  /// A module with calls. The frame changes of a function a call runs have
+  /// the places its own schedule gave them. Those of the functions that
+  /// call are placed on a copy in which each placed call is stood in for by
+  /// a drive where its definition drives (its tone is free where that
+  /// ends), and the places are written on the module's own frame changes,
+  /// in their order. Which changes no pulse takes is not marked here: what
+  /// follows a call's return decides that for the changes its definition
+  /// leaves. False, with the module as it was, where a call cannot be stood
+  /// in for.
+  bool placeAroundCalls(mlir::ModuleOp module) {
+    mlir::OwningOpRef<mlir::ModuleOp> standing = module.clone();
+    if (mlir::failed(pulse::standInForCalls(*standing)))
+      return false;
+    placeAndMark<true>(*standing);
+    for (auto copy : standing->getOps<mlir::func::FuncOp>()) {
+      auto function =
+          module.lookupSymbol<mlir::func::FuncOp>(copy.getSymName());
+      if (!function)
+        continue;
+      llvm::SmallVector<mlir::Operation *> placed, own;
+      copy.walk([&](mlir::Operation *op) {
+        if (isFrameChange(op))
+          placed.push_back(op);
+      });
+      function.walk([&](mlir::Operation *op) {
+        if (isFrameChange(op))
+          own.push_back(op);
+      });
+      if (placed.size() != own.size())
+        continue;
+      for (auto [from, to] : llvm::zip(placed, own))
+        pulse::setTiming(to, pulse::startCycles(from),
+                         pulse::durationCycles(from),
+                         pulse::periodCycles(from));
+    }
+    return true;
   }
 };
 

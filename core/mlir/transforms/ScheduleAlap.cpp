@@ -47,6 +47,7 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/Threading.h"
 #include "mlir/Pass/Pass.h"
 
 #include "llvm/ADT/SmallBitVector.h"
@@ -89,9 +90,26 @@
 #include <tuple>
 
 namespace pulse {
-/// Refuses each pulse.call of `function`: the schedule passes do not place
-/// one yet (PulseCallCheck.cpp).
+/// Refuses each pulse.call of `function`, which the schedule pass was run
+/// on alone: calls are placed when it runs on the module
+/// (PulseCallCheck.cpp).
 mlir::LogicalResult refuseCalls(mlir::func::FuncOp function);
+/// How a pulse.call is placed and kept (ScheduleCalls.cpp): for the rounds
+/// of a schedule each call of a function is wrapped in a schedule block
+/// that states its definition's footprint, and the wrapper is taken away
+/// once it has its start. The functions the calls of a module run.
+extern const char kCallProxyAttr[];
+extern const char kCallPulsesAttr[];
+mlir::LogicalResult
+wrapCalls(mlir::func::FuncOp function,
+          llvm::function_ref<void(pulse::ScheduleBlockOp)> writeShape);
+void unwrapCall(pulse::ScheduleBlockOp block);
+llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module);
+/// Whether `module` holds a pulse.call (PulseCallCheck.cpp).
+bool moduleHasCalls(mlir::ModuleOp module);
+/// Whether a pulse.call was verified in this process (PulseCallOp.cpp):
+/// where none was, no function holds a call's wrapper.
+bool callsVerified();
 } // namespace pulse
 
 namespace {
@@ -680,9 +698,13 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
     return llvm::all_of(line.getUsers(), [](mlir::Operation *user) {
       return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
                        pulse::SyncOp, mlir::scf::YieldOp, mlir::scf::ForOp>(
-          user);
+                 user) ||
+             user->hasAttr(pulse::kCallProxyAttr);
     });
   };
+  // The wrappers of calls in the body: each is placed whole, so it relates
+  // the lines and tones it takes as one timed op does.
+  llvm::SmallVector<mlir::Operation *, 0> wrappers;
   // The ops that relate the values they read: timed ops and syncs.
   llvm::SmallVector<std::pair<mlir::Operation *, llvm::SmallBitVector>> related;
   // What each branch's condition and what it decides read, whether the
@@ -815,8 +837,28 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
             continue;
           }
           if (op.getNumRegions()) {
-            ok = false;
-            return;
+            if (!op.hasAttr(pulse::kCallProxyAttr)) {
+              ok = false;
+              return;
+            }
+            // What the function waits for moves with the call; a line or
+            // tone it hands on untouched keeps to what it was.
+            BlockShape shape = shapeOf(mlir::cast<pulse::ScheduleBlockOp>(op));
+            llvm::SmallBitVector taken =
+                directed ? llvm::SmallBitVector(n) : ambient;
+            for (auto [operand, offset] : llvm::zip(op.getOperands(), shape.in))
+              if (offset >= 0)
+                taken |= directed ? rootsOf(operand) : readsOf(operand);
+            for (auto [result, offset, source] :
+                 llvm::zip(op.getResults(), shape.out, shape.source))
+              roots[result] =
+                  offset >= 0
+                      ? taken
+                      : readsOf(op.getOperand(static_cast<unsigned>(source)));
+            wrappers.push_back(&op);
+            if (taken.any())
+              related.emplace_back(&op, std::move(taken));
+            continue;
           }
           llvm::SmallBitVector bits =
               directed ? llvm::SmallBitVector(n) : ambient;
@@ -891,6 +933,11 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
     if (isTimedOp(op))
       groups->ofOp[op] =
           index.lookup(find(static_cast<unsigned>(bits.find_first())));
+  if (!wrappers.empty()) [[unlikely]]
+    for (auto &[op, bits] : related)
+      if (llvm::is_contained(wrappers, op))
+        groups->ofOp[op] =
+            index.lookup(find(static_cast<unsigned>(bits.find_first())));
   // A branch holds each group its condition reads to each group it decides.
   // The lines of a condition, and of what is decided, lie in few groups
   // (in one, where the body's syncs join every line), so the groups of each
@@ -942,6 +989,15 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
     else if (mlir::isa<pulse::ReadoutOp>(op))
       groups->readoutGroups.set(group);
   }
+  // A call takes lanes for the drives and readouts of the function it runs.
+  for (mlir::Operation *wrapper : wrappers)
+    if (auto pulses = wrapper->getAttrOfType<mlir::DenseI64ArrayAttr>(
+            pulse::kCallPulsesAttr)) {
+      llvm::ArrayRef<int64_t> each = pulses.asArrayRef();
+      for (size_t i = 0; i + 2 < each.size(); i += 3)
+        (each[i] ? groups->readoutGroups : groups->driveGroups)
+            .set(groups->ofOp.lookup(wrapper));
+    }
   for (auto &[wait, decided] : waitDecides) {
     std::optional<unsigned> only;
     for (unsigned d : decided.set_bits()) {
@@ -1086,7 +1142,7 @@ public:
     resetLanes(0, /*backward=*/false);
     if (mlir::failed(forwardBlock(region->front())))
       return mlir::failure();
-    return mlir::success();
+    return mlir::failure(lanesRefused);
   }
 
   mlir::LogicalResult backward() {
@@ -1145,6 +1201,14 @@ public:
       if (llvm::StringRef(shrink).getAsInteger(10, cycles) || cycles < 0)
         cycles = 0;
     return cycles;
+  }
+
+  /// Test only: with CUDAQ_PULSE_TEST_FORGET_SKIPPED_STARTS set, a loop
+  /// that leaves iterations out does not tell the loops around it where
+  /// its ops start in them (tellSkippedStarts), to show that the pass then
+  /// fails rather than write a start before time zero.
+  static bool testForgetSkippedStarts() {
+    return std::getenv("CUDAQ_PULSE_TEST_FORGET_SKIPPED_STARTS") != nullptr;
   }
 
   /// The end of the last operation of the forward schedule as it is
@@ -1409,6 +1473,11 @@ private:
           note(*group, start, owner);
         else if (auto sync = mlir::dyn_cast<pulse::SyncOp>(op))
           noteSync(sync, start, owner);
+    }
+
+    /// The group of `sync`, a sync in the body of the loop (noteSync).
+    std::optional<unsigned> groupOfSync(pulse::SyncOp sync) const {
+      return groupOfLine(sync.getLines()[0]);
     }
 
   private:
@@ -2459,25 +2528,35 @@ private:
       }
   }
 
+  /// `track` keeps the start of `op` (record).
+  LLVM_ATTRIBUTE_ALWAYS_INLINE static void
+  keep(Track &track, mlir::Operation *op, int64_t start) {
+    if (!track.groups)
+      track.starts.push_back({op, start});
+    else if (track.groups->ofOp.contains(op)) {
+      int64_t &earliest =
+          track.earliest[track.groups->groupOf(op, /*backward=*/true)];
+      earliest = std::min(earliest, start);
+    }
+  }
+
   /// `sync` joins a line of controller `owner` at `time`, in the backward
   /// pass on several controllers: as for an op (record).
   void recordSync(pulse::SyncOp sync, int64_t time, int64_t owner) {
+    if (!tracks.empty())
+      syncSamples[sync.getOperation()].push_back({iteration, time, owner});
     for (Track *track : tracks)
       track->noteOwnedSync(sync, time, owner);
   }
 
-  /// The starts in the arm that the iterations of `loop` the backward pass
+  /// The starts in the arm that the iterations of a loop the backward pass
   /// extrapolates lower, each group's by its distance `distances`, with
   /// line tracing: on several controllers, the start of each controller
-  /// that has ops or syncs in the group. A loop inside this one skips
-  /// iterations of its own, whose starts are in no group's: the arm then
-  /// starts where the earliest op of any group does, for every controller,
-  /// as on one controller.
-  void lowerArmStarts(const Track &track, mlir::scf::ForOp loop,
-                      llvm::ArrayRef<int64_t> distances)
+  /// that has ops or syncs in the group, also in the iterations a loop
+  /// inside this one leaves out (tellSkippedStarts).
+  void lowerArmStarts(const Track &track, llvm::ArrayRef<int64_t> distances)
     requires Gridded
   {
-    bool lowered = false;
     if (several()) {
       for (auto [byOwner, distance] : llvm::zip(track.owned.byGroup, distances))
         for (auto [owner, earliest] : byOwner) {
@@ -2485,12 +2564,10 @@ private:
           lowerArmStart(start, earliest, distance);
           noteArmStart(owner, start);
         }
-      lowered = true;
-      loop->walk([&](mlir::scf::ForOp inner) { lowered &= inner == loop; });
+      return;
     }
-    if (!lowered)
-      for (auto [earliest, distance] : llvm::zip(track.earliest, distances))
-        lowerArmStart(armStart, earliest, distance);
+    for (auto [earliest, distance] : llvm::zip(track.earliest, distances))
+      lowerArmStart(armStart, earliest, distance);
   }
 
   /// Lower the earliest start `arm` of a branch's arm to `simulated`, a
@@ -2507,6 +2584,112 @@ private:
     if (start < 0)
       skippedNegative = true;
     arm = std::min(arm, start);
+  }
+
+  /// A start of an op in an iteration the backward pass did not simulate,
+  /// in the iterations `outer` of the loops around the one that left it out;
+  /// on several controllers, of controller `owner` (-1: of no one), and
+  /// `sync` if the op is a sync joining a line of that controller then.
+  struct SkippedStart {
+    mlir::Operation *op;
+    llvm::SmallVector<int64_t, 2> outer;
+    int64_t start;
+    int64_t owner = kAnyOwner;
+    bool sync = false;
+  };
+
+  /// The controller whose start in an arm `op`'s start was recorded for
+  /// (record): a drive's, readout's or wait's on its line; -1 for a block,
+  /// a request, an answer and a wait of a variable time.
+  int64_t ownerOfRecorded(mlir::Operation *op) {
+    if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op) ||
+        (classical && op->hasAttr("classical.variable")))
+      return kAnyOwner;
+    return controllerOf(op);
+  }
+
+  /// `track` is told that `op` (a sync if `sync`) of controller `owner`
+  /// starts at `start` in an iteration a loop inside it left out.
+  void tell(Track &track, mlir::Operation *op, int64_t start, int64_t owner,
+            bool sync) {
+    if constexpr (Gridded)
+      if (several()) {
+        if (sync)
+          track.noteOwnedSync(mlir::cast<pulse::SyncOp>(op), start, owner);
+        else
+          track.noteOwned(op, start, owner);
+        return;
+      }
+    keep(track, op, start);
+  }
+
+  /// Tell the loops around `loop` that track the earliest start of each of
+  /// their groups (Track) where the ops of `loop` start in the iterations
+  /// it leaves to the last one simulated: each start of that iteration,
+  /// those the loops in it left out too, moved by `distanceOf` its op to
+  /// the first iteration left out. A loop around then moves, by its own
+  /// distance, the starts of every iteration of this one, not only of the
+  /// ones simulated. On several controllers each start is told with its
+  /// controller, and so is each sync's time on the controllers of its
+  /// lines, as the iterations simulated record them (record, recordSync).
+  template <typename DistanceOf>
+  LLVM_ATTRIBUTE_NOINLINE void tellSkippedStarts(mlir::scf::ForOp loop,
+                                                 DistanceOf &&distanceOf) {
+    if (testForgetSkippedStarts())
+      return;
+    llvm::ArrayRef<int64_t> now(iteration);
+    auto inIteration = [&](llvm::ArrayRef<int64_t> at) {
+      return at.size() >= now.size() && at.take_front(now.size()) == now;
+    };
+    llvm::SmallVector<SkippedStart, 8> moved;
+    auto move = [&](mlir::Operation *op, int64_t start, int64_t owner,
+                    bool sync) {
+      std::optional<int64_t> distance = distanceOf(op);
+      if (!distance)
+        return;
+      int64_t skipped;
+      if (__builtin_add_overflow(start, *distance, &skipped))
+        skippedNegative = true;
+      else
+        moved.push_back({op, {}, skipped, owner, sync});
+    };
+    bool owned = false;
+    if constexpr (Gridded)
+      owned = several();
+    // The samples of the iteration last simulated are the op's last.
+    loop.getBody()->walk([&](mlir::Operation *op) {
+      if constexpr (Gridded)
+        if (owned && mlir::isa<pulse::SyncOp>(op)) {
+          auto found = syncSamples.find(op);
+          if (found == syncSamples.end())
+            return;
+          for (const SyncSample &sample : llvm::reverse(found->second)) {
+            if (!inIteration(sample.iteration))
+              break;
+            move(op, sample.time, sample.owner, true);
+          }
+          return;
+        }
+      auto found = samples.find(op);
+      if (found == samples.end())
+        return;
+      int64_t owner = owned ? ownerOfRecorded(op) : kAnyOwner;
+      for (const Sample &sample : llvm::reverse(found->second)) {
+        if (!inIteration(sample.iteration))
+          break;
+        move(op, sample.start, owner, false);
+      }
+    });
+    for (const SkippedStart &inner : skippedStarts)
+      if (inIteration(inner.outer))
+        move(inner.op, inner.start, inner.owner, inner.sync);
+    llvm::ArrayRef<int64_t> outer = now.drop_back();
+    for (SkippedStart &skipped : moved) {
+      for (Track *track : tracks)
+        tell(*track, skipped.op, skipped.start, skipped.owner, skipped.sync);
+      skipped.outer.assign(outer.begin(), outer.end());
+      skippedStarts.push_back(std::move(skipped));
+    }
   }
 
   // ── Lanes over a loop's iterations ─────────────────────────────────────
@@ -4340,6 +4523,125 @@ private:
     return mlir::success();
   }
 
+  /// Under resource limits, the lanes the drives and readouts of a call
+  /// take: its wrapper `block` lists each as (0 for a drive or 1 for a
+  /// readout, local start, cycles). The call is one unit and takes its
+  /// lanes at one start: the earliest at or after `start` (the latest at or
+  /// before it, backward) at which every pulse of it finds a lane free,
+  /// each pulse in the order of its start (of its end, backward) on the
+  /// lane that is free first, as a pulse written in place takes one. No
+  /// lane is given a time before that start is found. The call's start. A
+  /// call whose own pulses outnumber the lanes at some instant has no such
+  /// start: an error, and the pass fails (lanesRefused).
+  int64_t takeCallLanes(pulse::ScheduleBlockOp block, int64_t t, int64_t start,
+                        bool backward) {
+    auto stated =
+        block->getAttrOfType<mlir::DenseI64ArrayAttr>(pulse::kCallPulsesAttr);
+    if (!stated)
+      return start;
+    llvm::ArrayRef<int64_t> pulses = stated.asArrayRef();
+    size_t count = pulses.size() / 3;
+    if (count == 0)
+      return start;
+    const int64_t penalty = resources.switchPenalty;
+    // The order the pulses take lanes in.
+    llvm::SmallVector<size_t, 8> order(count);
+    std::iota(order.begin(), order.end(), size_t(0));
+    llvm::stable_sort(order, [&](size_t a, size_t b) {
+      return backward ? pulses[3 * a + 1] + pulses[3 * a + 2] >
+                            pulses[3 * b + 1] + pulses[3 * b + 2]
+                      : pulses[3 * a + 1] < pulses[3 * b + 1];
+    });
+    llvm::SmallVector<int64_t, 8> trial[2];
+    // The lanes a pulse of this call has taken in the trial: they move
+    // with the call, so only a lane held from before can come free.
+    llvm::SmallVector<bool, 8> own[2];
+    llvm::SmallVector<size_t, 8> taken(count);
+    llvm::SmallVector<int64_t, 8> found(count);
+    const int64_t asked = start;
+    auto refuse = [&](bool readout) {
+      // The most pulses of that kind the function has at one instant, each
+      // lasting to the end of its switch penalty.
+      int64_t most = 0;
+      for (size_t i = 0; i < count; ++i) {
+        int64_t at = pulses[3 * i + 1], together = 0;
+        for (size_t j = 0; j < count; ++j)
+          together += (pulses[3 * j] != 0) == readout &&
+                      (pulses[3 * i] != 0) == readout &&
+                      pulses[3 * j + 1] <= at &&
+                      at < pulses[3 * j + 1] + pulses[3 * j + 2] + penalty;
+        most = std::max(most, together);
+      }
+      if (!lanesRefused)
+        block.getBody().front().front().emitError(
+            "the function this call runs has ")
+            << most << (readout ? " readouts" : " drives") << " at once, and "
+            << (readout ? readoutLanes : driveLanes)[t].size()
+            << " may run at once; a function a call runs keeps the "
+               "resource limits by itself";
+      lanesRefused = true;
+      return asked;
+    };
+    // Each new start passes a time some lane was held to before the call.
+    size_t tries =
+        (driveLanes[t].size() + readoutLanes[t].size() + 1) * (count + 1);
+    while (true) {
+      trial[0].assign(driveLanes[t].begin(), driveLanes[t].end());
+      trial[1].assign(readoutLanes[t].begin(), readoutLanes[t].end());
+      own[0].assign(trial[0].size(), false);
+      own[1].assign(trial[1].size(), false);
+      int64_t shift = 0;
+      for (size_t i : order) {
+        bool readout = pulses[3 * i] != 0;
+        auto &lanes = trial[readout];
+        auto earlier = [&](size_t a, size_t b) {
+          return backward ? lanes[a] > lanes[b] : lanes[a] < lanes[b];
+        };
+        size_t best = 0;
+        for (size_t lane = 1; lane < lanes.size(); ++lane)
+          if (earlier(lane, best))
+            best = lane;
+        int64_t from = start + pulses[3 * i + 1];
+        int64_t to = from + pulses[3 * i + 2];
+        shift = backward ? to - lanes[best] : lanes[best] - from;
+        if (shift > 0) {
+          // Not free: the call moves to where the first lane held from
+          // before is; its own pulses hold the others wherever it is.
+          size_t before = lanes.size();
+          for (size_t lane = 0; lane < lanes.size(); ++lane)
+            if (!own[readout][lane] &&
+                (before == lanes.size() || earlier(lane, before)))
+              before = lane;
+          if (before == lanes.size())
+            return refuse(readout);
+          shift = backward ? to - lanes[before] : lanes[before] - from;
+          break;
+        }
+        taken[i] = best;
+        found[i] = lanes[best];
+        lanes[best] = backward ? from - penalty : to + penalty;
+        own[readout][best] = true;
+      }
+      if (shift <= 0)
+        break;
+      if (tries-- == 0)
+        return refuse(pulses[3 * order.front()] != 0);
+      start += backward ? -shift : shift;
+    }
+    for (size_t i : order) {
+      bool isDrive = pulses[3 * i] == 0;
+      ++(isDrive ? driveUses : readoutUses)[t];
+      notePick(isDrive, found[i], start != asked);
+      int64_t from = start + pulses[3 * i + 1];
+      setLane(!isDrive, t, taken[i],
+              backward ? from - penalty : from + pulses[3 * i + 2] + penalty,
+              kAnyOwner);
+    }
+    return start;
+  }
+  /// Set by takeCallLanes where a call cannot keep the resource limits.
+  bool lanesRefused = false;
+
   /// Start the block once every operand is there when the block needs it.
   void forwardScheduleBlock(pulse::ScheduleBlockOp block) {
     BlockShape shape = shapeOf(block);
@@ -4356,6 +4658,9 @@ private:
     // A block placed whole is held on every controller.
     if (holding())
       start = std::max(start, *llvm::max_element(heldFloors));
+    // Only a call's wrapper is a block under resource limits.
+    if (resources.enabled) [[unlikely]]
+      start = takeCallLanes(block, t, start, /*backward=*/false);
     if constexpr (Gridded)
       start = pulse::LineGrid::roundUp(start, grid.lcm());
     if (classical)
@@ -5071,6 +5376,8 @@ private:
       else
         bound(inputs[source], needed);
     }
+    if (resources.enabled) [[unlikely]]
+      start = takeCallLanes(block, t, start, /*backward=*/true);
     if constexpr (Gridded)
       start = pulse::LineGrid::roundDown(start, grid.lcm());
     if (classical)
@@ -5318,11 +5625,24 @@ private:
           // The iterations not simulated start their ops earlier, by
           // their group's distance in the first, and so the arm it is in.
           if constexpr (Gridded)
-            lowerArmStarts(track, loop, *distances);
+            lowerArmStarts(track, *distances);
           else
             for (auto [earliest, distance] :
                  llvm::zip(track.earliest, *distances))
               lowerArmStart(armStart, earliest, distance);
+          if (!tracks.empty())
+            tellSkippedStarts(
+                loop, [&](mlir::Operation *op) -> std::optional<int64_t> {
+                  if (groups->ofOp.contains(op))
+                    return (*distances)[groups->groupOf(op, /*backward=*/true)];
+                  if constexpr (Gridded)
+                    if (several())
+                      if (auto sync = mlir::dyn_cast<pulse::SyncOp>(op))
+                        if (std::optional<unsigned> group =
+                                track.groupOfSync(sync))
+                          return (*distances)[*group];
+                  return std::nullopt;
+                });
           extrapolations.push_back(
               {loop, 0, opPeriods(*groups, *lastGroups, -1)});
           if (first) {
@@ -5350,6 +5670,11 @@ private:
         int64_t distance = (readsOutside ? k - 1 : k) * shift;
         // The first iteration skipped starts the arm earliest.
         lowerArmStart(armStart, iterationArmStart, distance);
+        // And the groups of a loop around that tracks them.
+        if (!tracks.empty()) [[unlikely]]
+          tellSkippedStarts(loop, [&](mlir::Operation *) {
+            return std::optional<int64_t>(distance);
+          });
         for (auto [c, inIteration] : iterationArmStarts) {
           int64_t start = kNever;
           lowerArmStart(start, inIteration, distance);
@@ -5420,6 +5745,12 @@ private:
                    outer) {
           if (list.back().start < 0)
             skippedNegative = true;
+          // A loop around that leaves iterations out moves this start too.
+          if (!tracks.empty())
+            skippedStarts.push_back(
+                {op, llvm::SmallVector<int64_t, 2>(outer.begin(), outer.end()),
+                 list.back().start,
+                 several() ? ownerOfRecorded(op) : kAnyOwner});
           list.pop_back();
         }
       });
@@ -5582,6 +5913,19 @@ private:
   /// The loops whose ops `record` notes the earliest start of, innermost
   /// last.
   llvm::SmallVector<Track *, 2> tracks;
+  /// The starts the loops in a tracked loop left out (tellSkippedStarts).
+  llvm::SmallVector<SkippedStart, 0> skippedStarts;
+  /// A sync's time on a controller of its lines in an iteration, inside a
+  /// tracked loop, on several controllers (recordSync).
+  struct SyncSample {
+    llvm::SmallVector<int64_t, 2> iteration;
+    int64_t time;
+    int64_t owner;
+  };
+  /// The times of each sync inside a tracked loop, for the loops around it
+  /// (tellSkippedStarts), as `samples` holds the starts of ops.
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<SyncSample, 1>>
+      syncSamples;
   /// The requests of each block, by local start and by local end.
   llvm::DenseMap<mlir::Operation *, std::pair<llvm::SmallVector<BlockRequest>,
                                               llvm::SmallVector<BlockRequest>>>
@@ -5668,6 +6012,8 @@ private:
 
 /// Why an op's samples are not affine in its iterations: the iterations of
 /// `loop` to peel off its front and back, or none to unroll it fully.
+/// Without a loop, the samples are affine and the op starts before time zero
+/// at an iteration no round simulated (writeTiming).
 struct NotAffine {
   mlir::scf::ForOp loop;
   int64_t peelFront = 0;
@@ -5801,6 +6147,9 @@ static void markCovered(llvm::ArrayRef<std::pair<int64_t, int64_t>> line,
         covered[i] = true;
 }
 
+/// Writes the timing of `op` from its samples, or tells why they are not
+/// affine; or, with no loop, that its samples are affine and its start at
+/// the first iteration, which no round simulated, is before time zero.
 static std::optional<NotAffine>
 writeTiming(mlir::Operation *op, mlir::Operation *root,
             llvm::ArrayRef<Sample> samples,
@@ -5907,10 +6256,19 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
   }
   for (const Extrapolation &e : extrapolations)
     for (auto [level, loop] : llvm::enumerate(loops))
-      if (e.loop == loop && periods[level] != e.periodOf(op))
+      if (e.loop == loop && periods[level] != e.periodOf(op)) {
+        // A call that waits only for values the loop's rounds do not move
+        // (a tone its function changes, on a line the loop leaves alone)
+        // starts where it did in every round simulated, and so in the
+        // rounds that were not: they move what the simulated ones moved.
+        if (periods[level] == 0 && op->hasAttr(pulse::kCallProxyAttr))
+          continue;
         return NotAffine{loop};
+      }
 
   write(base, periods);
+  if (base < 0) [[unlikely]]
+    return NotAffine{mlir::scf::ForOp(nullptr)};
   return std::nullopt;
 }
 
@@ -6205,6 +6563,17 @@ static std::optional<NotAffine> periodMismatch(mlir::Region &region,
         return;
       if (!mlir::isa<pulse::ScheduleBlockOp>(timed))
         return check(timed, timed->getOperand(0), periods[level]);
+      // A call's wrapper hands on the lines its function does not wait
+      // for: they are free to repeat apart from it.
+      if (pulse::callsVerified() && timed->hasAttr(pulse::kCallProxyAttr))
+          [[unlikely]] {
+        BlockShape shape = shapeOf(mlir::cast<pulse::ScheduleBlockOp>(timed));
+        for (auto [index, input] : llvm::enumerate(timed->getOperands()))
+          if (isLineType(input.getType()) &&
+              (index >= shape.in.size() || shape.in[index] >= 0))
+            check(timed, input, periods[level]);
+        return;
+      }
       for (mlir::Value input : timed->getOperands())
         if (isLineType(input.getType()))
           check(timed, input, periods[level]);
@@ -6996,6 +7365,21 @@ checkProgramLimits(mlir::func::FuncOp function,
 
 // ── Driver ───────────────────────────────────────────────────────────────
 
+/// The error for a schedule that would start `op` before time zero, at the
+/// call where `op` is the wrapper of one.
+LLVM_ATTRIBUTE_NOINLINE static mlir::LogicalResult
+refuseBeforeZero(mlir::Operation *op) {
+  auto start = static_cast<int64_t>(pulse::startCycles(op).value_or(0));
+  if (op->hasAttr(pulse::kCallProxyAttr))
+    op = &mlir::cast<pulse::ScheduleBlockOp>(op).getBody().front().front();
+  return op->emitError("the schedule pass placed this operation before time "
+                       "zero: start ")
+         << start
+         << "; the schedule that starts every operation as late as possible "
+            "does not fit here, and the pass did not keep the one that "
+            "starts each as soon as possible, which does";
+}
+
 /// Rounds of a region's scheduling that may peel several iterations at once.
 constexpr int64_t kWidePeelRounds = 8;
 
@@ -7088,6 +7472,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
           return false;
       return true;
     };
+    mlir::Operation *beforeZero = nullptr;
     forEachScheduled(region, [&](mlir::Operation *op) {
       auto it = scheduler.samples.find(op);
       llvm::ArrayRef<Sample> samples;
@@ -7095,7 +7480,14 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         samples = it->second;
       auto problem = writeTiming(op, root, samples, scheduler.extrapolations,
                                  scheduler.covers);
-      if (!problem || !apart(problem->loop))
+      if (!problem)
+        return;
+      if (!problem->loop) [[unlikely]] {
+        if (!beforeZero)
+          beforeZero = op;
+        return;
+      }
+      if (!apart(problem->loop))
         return;
       problems.push_back(*problem);
       problemLoops.insert(problem->loop);
@@ -7106,8 +7498,15 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     if (problems.empty())
       if (auto problem = periodMismatch(region, root))
         problems.push_back(*problem);
-    if (problems.empty())
+    if (problems.empty()) {
+      // The schedule that stands starts no operation before time zero: a
+      // backward round that would gave way to the forward schedule above
+      // (backwardFits). Where one still does, the pass fails rather than
+      // write it.
+      if (beforeZero) [[unlikely]]
+        return refuseBeforeZero(beforeZero);
       break;
+    }
     // Each round schedules the whole region again: a few may peel several
     // iterations of a loop, the rest at most one or unroll.
     bool wide = llvm::any_of(problems, [](const NotAffine &problem) {
@@ -7141,6 +7540,10 @@ static bool holdsControllers(mlir::Operation *op) {
          pulse::blocksOnCalls(module);
 }
 
+/// `Calls` where the region's function holds wrappers of pulse.call ops
+/// (pulse::wrapCalls); a function without calls is scheduled by the code
+/// that knows of none.
+template <bool Calls>
 static mlir::LogicalResult
 scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
@@ -7150,10 +7553,13 @@ scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
   if (mlir::failed(blocks))
     return mlir::failure();
   for (pulse::ScheduleBlockOp block : *blocks) {
-    if (mlir::failed(
-            scheduleRegion(block.getBody(), block, latencyOf(resources),
-                           block.getPolicy() == pulse::SchedulePolicy::ALAP,
-                           classical, timelines, grid, controllers)))
+    // A call's wrapper states its definition's shape already.
+    if (Calls && block->hasAttr(pulse::kCallProxyAttr)) [[unlikely]]
+      continue;
+    if (mlir::failed(scheduleRegion<Calls>(
+            block.getBody(), block, latencyOf(resources),
+            block.getPolicy() == pulse::SchedulePolicy::ALAP, classical,
+            timelines, grid, controllers)))
       return mlir::failure();
     writeShape(block, classical, readinessOf(resources, controllers));
     if (mlir::failed(
@@ -7172,24 +7578,33 @@ scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
     return mlir::failure();
 
   // Peeling may have copied blocks, so collect them again.
-  for (pulse::ScheduleBlockOp block : outermostBlocks(region))
-    inlineScheduleBlock(block);
+  for (pulse::ScheduleBlockOp block : outermostBlocks(region)) {
+    if (Calls && block->hasAttr(pulse::kCallProxyAttr)) [[unlikely]]
+      pulse::unwrapCall(block);
+    else
+      inlineScheduleBlock(block);
+  }
   return mlir::success();
 }
 
-static mlir::LogicalResult schedule(mlir::func::FuncOp function,
-                                    Resources resources, bool isAlap) {
-  // A declaration has no body to schedule.
-  if (function.isExternal())
-    return mlir::success();
-  // Nor do the passes place a pulse.call yet.
-  if (mlir::failed(pulse::refuseCalls(function))) [[unlikely]]
-    return mlir::failure();
-  // Nor a loop that is left at run time.
-  if (pulse::leaveIfVerified() &&
-      mlir::failed(pulse::refuseLeaveIf(function, "the schedule passes")))
-      [[unlikely]]
-    return mlir::failure();
+/// Whether `function` holds a pulse.call.
+static bool holdsCall(mlir::func::FuncOp function) {
+  return function
+      .walk([](mlir::Operation *op) {
+        return op->getName().getStringRef() == "pulse.call"
+                   ? mlir::WalkResult::interrupt()
+                   : mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+/// schedule() of a function with a body; `Calls` where its pulse.call ops
+/// are to be placed. Without, it is part of schedule(), which is all a
+/// module without calls runs.
+template <bool Calls>
+[[gnu::always_inline]] static inline mlir::LogicalResult
+scheduleFunction(mlir::func::FuncOp function, Resources &resources,
+                 bool isAlap) {
   // The passes time the ops of one block, in their order.
   if (!function.getBody().hasOneBlock())
     return function.emitError(
@@ -7245,11 +7660,39 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
   // An outcome waits for its readout to end on the delayed line, its fine
   // delay rounded up.
   resources.readoutDelays = clocks.readoutReady;
+  bool calls = Calls && holdsCall(function);
+  if (calls) [[unlikely]] {
+    const pulse::Controllers controllers(clocks);
+    auto module = function->getParentOfType<mlir::ModuleOp>();
+    const char *refused = controllers.enabled()
+                              ? "on a control system of several controllers"
+                          : clocks.delayed() ? "on lines with a delay"
+                          : module && (pulse::programBudget(module) ||
+                                       module->hasAttr(kProgramLimitsAttr))
+                              ? "in a program with a longest duration"
+                              : nullptr;
+    if (refused)
+      return function.emitError(
+                 "the schedule passes do not place a pulse.call ")
+             << refused << " yet";
+    Readiness readiness = readinessOf(resources, controllers);
+    if (mlir::failed(
+            pulse::wrapCalls(function, [&](pulse::ScheduleBlockOp block) {
+              writeShape(block, data, readiness);
+            })))
+      return mlir::failure();
+  }
   int64_t waited = waitedLatency(
       function, readoutLatencyOf(resources, pulse::Controllers(clocks)));
-  if (mlir::failed(scheduleRegion(
-          function.getBody(), function, resources, isAlap, data, timelines,
-          pulse::LineGrid(clocks), pulse::Controllers(clocks))) ||
+  // A function without calls is scheduled as in a module without any.
+  if (mlir::failed(calls ? scheduleRegion<true>(
+                               function.getBody(), function, resources, isAlap,
+                               data, timelines, pulse::LineGrid(clocks),
+                               pulse::Controllers(clocks))
+                         : scheduleRegion<false>(
+                               function.getBody(), function, resources, isAlap,
+                               data, timelines, pulse::LineGrid(clocks),
+                               pulse::Controllers(clocks))) ||
       mlir::failed(checkProgramBudget(function, waited)) ||
       mlir::failed(checkDelayedLength(function, clocks)) ||
       mlir::failed(checkProgramLimits(function, clocks, waited)))
@@ -7262,6 +7705,117 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
                                            : pulse::ScheduleState::Timed));
   return mlir::success();
 }
+
+static mlir::LogicalResult schedule(mlir::func::FuncOp function,
+                                    Resources resources, bool isAlap) {
+  // A declaration has no body to schedule.
+  if (function.isExternal())
+    return mlir::success();
+  // A pass on one function reads no other function, so it places no
+  // pulse.call: the pass on the module does (scheduleModule).
+  if (mlir::failed(pulse::refuseCalls(function))) [[unlikely]]
+    return mlir::failure();
+  // Nor a loop that is left at run time.
+  if (pulse::leaveIfVerified() &&
+      mlir::failed(pulse::refuseLeaveIf(function, "the schedule passes")))
+      [[unlikely]]
+    return mlir::failure();
+  return scheduleFunction<false>(function, resources, isAlap);
+}
+
+/// A module that holds pulse.call ops. A function some call of the module
+/// runs is a definition: it keeps the schedule it has and is not touched,
+/// and a call of one that has none is refused where it is. Every other
+/// function is scheduled, one after another, its calls placed by their
+/// definitions. Nothing else runs on the module meanwhile, so a function
+/// may read the definitions it calls.
+static mlir::LogicalResult scheduleWithCalls(mlir::ModuleOp module,
+                                             const Resources &resources,
+                                             bool isAlap) {
+  llvm::SmallPtrSet<mlir::Operation *, 8> called =
+      pulse::calledFunctions(module);
+  for (auto function : module.getOps<mlir::func::FuncOp>()) {
+    if (function.isExternal() || called.contains(function))
+      continue;
+    // As the pass on one function: no loop that is left at run time.
+    if (pulse::leaveIfVerified() &&
+        mlir::failed(pulse::refuseLeaveIf(function, "the schedule passes")))
+        [[unlikely]]
+      return mlir::failure();
+    Resources own = resources;
+    if (mlir::failed(scheduleFunction<true>(function, own, isAlap)))
+      return mlir::failure();
+  }
+  return mlir::success();
+}
+
+/// The schedule pass on a module: each function scheduled, on the
+/// context's threads, as the pass on each function is; a module that holds
+/// pulse.call ops as scheduleWithCalls does.
+static mlir::LogicalResult
+scheduleModule(mlir::ModuleOp module, const Resources &resources, bool isAlap) {
+  if (pulse::moduleHasCalls(module)) [[unlikely]]
+    return scheduleWithCalls(module, resources, isAlap);
+  llvm::SmallVector<mlir::func::FuncOp> functions(
+      module.getOps<mlir::func::FuncOp>());
+  mlir::MLIRContext *context = module.getContext();
+  // Each function's errors in the functions' order, whichever thread is
+  // first.
+  mlir::ParallelDiagnosticHandler handler(context);
+  return mlir::failableParallelForEachN(
+      context, 0, functions.size(), [&](size_t index) {
+        handler.setOrderIDForThread(index);
+        mlir::LogicalResult result =
+            schedule(functions[index], resources, isAlap);
+        handler.eraseOrderIDForThread();
+        return result;
+      });
+}
+
+/// The schedule pass as cudaq-pulse-opt runs it: on a module, or on one
+/// function of one.
+static mlir::LogicalResult scheduleOperation(mlir::Operation *op,
+                                             const Resources &resources,
+                                             bool isAlap) {
+  if (auto function = mlir::dyn_cast<mlir::func::FuncOp>(op))
+    return schedule(function, resources, isAlap);
+  if (auto module = mlir::dyn_cast<mlir::ModuleOp>(op))
+    return scheduleModule(module, resources, isAlap);
+  return mlir::success();
+}
+
+/// Whether the schedule passes of cudaq-pulse-opt run on an operation
+/// named `name`: a module or a function.
+static bool schedulesOn(mlir::RegisteredOperationName name) {
+  return name.getStringRef() == mlir::ModuleOp::getOperationName() ||
+         name.getStringRef() == mlir::func::FuncOp::getOperationName();
+}
+
+/// The schedule pass on a module that holds pulse.call ops, as the
+/// extension runs it (scheduleModule).
+struct PulseScheduleModulePass
+    : public mlir::PassWrapper<PulseScheduleModulePass,
+                               mlir::OperationPass<mlir::ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PulseScheduleModulePass)
+
+  PulseScheduleModulePass(Resources resources, bool isAlap)
+      : resources(resources), isAlap(isAlap) {}
+
+  llvm::StringRef getDescription() const override {
+    return "Assign a pulse schedule to a module whose functions call";
+  }
+  void getDependentDialects(mlir::DialectRegistry &registry) const override {
+    registry.insert<mlir::arith::ArithDialect>();
+    registry.insert<pulse::PulseDialect>();
+  }
+  void runOnOperation() override {
+    if (mlir::failed(scheduleModule(getOperation(), resources, isAlap)))
+      signalPassFailure();
+  }
+
+  Resources resources;
+  bool isAlap;
+};
 
 template <bool IsAlap>
 struct PulseSchedulePass
@@ -7300,18 +7854,25 @@ struct PulseSchedulePass
 };
 
 /// pulse-schedule-asap and pulse-schedule-alap as cudaq-pulse-opt runs
-/// them, with the feedback latency as an option. The extension builds
-/// PulseSchedulePass instead: options cost a command-line parser per pass.
+/// them, with the feedback latency as an option: on a module, whose
+/// functions they schedule and whose pulse.call ops they place, or, nested
+/// under func.func, on one function, which then holds no call. The
+/// extension builds PulseSchedulePass instead: options cost a command-line
+/// parser per pass.
 template <bool IsAlap>
 struct PulseScheduleOptionsPass
     : public mlir::PassWrapper<PulseScheduleOptionsPass<IsAlap>,
-                               mlir::OperationPass<mlir::func::FuncOp>> {
+                               mlir::OperationPass<>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PulseScheduleOptionsPass<IsAlap>)
 
   PulseScheduleOptionsPass() = default;
   PulseScheduleOptionsPass(const PulseScheduleOptionsPass &other)
       : mlir::PassWrapper<PulseScheduleOptionsPass<IsAlap>,
-                          mlir::OperationPass<mlir::func::FuncOp>>(other) {}
+                          mlir::OperationPass<>>(other) {}
+
+  bool canScheduleOn(mlir::RegisteredOperationName name) const override {
+    return schedulesOn(name);
+  }
 
   llvm::StringRef getArgument() const override {
     return IsAlap ? "pulse-schedule-alap" : "pulse-schedule-asap";
@@ -7327,7 +7888,8 @@ struct PulseScheduleOptionsPass
   void runOnOperation() override {
     Resources resources;
     resources.readoutLatency = readoutLatency;
-    if (mlir::failed(schedule(this->getOperation(), resources, IsAlap)))
+    if (mlir::failed(
+            scheduleOperation(this->getOperation(), resources, IsAlap)))
       this->signalPassFailure();
   }
 
@@ -7370,16 +7932,21 @@ struct PulseScheduleRcpPass
 };
 
 /// pulse-schedule-rcp as cudaq-pulse-opt runs it, with the machine model as
-/// options. The extension builds PulseScheduleRcpPass instead: options cost
-/// a command-line parser per pass.
+/// options: on a module or on one function, as PulseScheduleOptionsPass.
+/// The extension builds PulseScheduleRcpPass instead: options cost a
+/// command-line parser per pass.
 struct PulseScheduleRcpOptionsPass
     : public mlir::PassWrapper<PulseScheduleRcpOptionsPass,
-                               mlir::OperationPass<mlir::func::FuncOp>> {
+                               mlir::OperationPass<>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PulseScheduleRcpOptionsPass)
 
   PulseScheduleRcpOptionsPass() = default;
   PulseScheduleRcpOptionsPass(const PulseScheduleRcpOptionsPass &other)
       : PassWrapper(other) {}
+
+  bool canScheduleOn(mlir::RegisteredOperationName name) const override {
+    return schedulesOn(name);
+  }
 
   llvm::StringRef getArgument() const override { return "pulse-schedule-rcp"; }
   llvm::StringRef getDescription() const override {
@@ -7394,7 +7961,7 @@ struct PulseScheduleRcpOptionsPass
   void runOnOperation() override {
     Resources resources{true,           maxDrives,     maxReadouts,
                         readoutLatency, switchPenalty, {}};
-    if (mlir::failed(schedule(getOperation(), resources, alap)))
+    if (mlir::failed(scheduleOperation(getOperation(), resources, alap)))
       signalPassFailure();
   }
 
@@ -7639,6 +8206,20 @@ std::unique_ptr<mlir::Pass> createPulseScheduleRcpPass(int64_t maxDrives,
                                                        bool isAlap) {
   return std::make_unique<PulseScheduleRcpPass>(
       maxDrives, maxReadouts, readoutLatency, switchPenalty, isAlap);
+}
+
+std::unique_ptr<mlir::Pass>
+createPulseScheduleModulePass(bool limits, int64_t maxDrives,
+                              int64_t maxReadouts, int64_t readoutLatency,
+                              int64_t switchPenalty, bool isAlap) {
+  return std::make_unique<PulseScheduleModulePass>(
+      Resources{limits,
+                limits ? maxDrives : 0,
+                limits ? maxReadouts : 0,
+                readoutLatency,
+                limits ? switchPenalty : 0,
+                {}},
+      isAlap);
 }
 
 std::unique_ptr<mlir::Pass> createPulseScheduleRcpOptionsPass() {

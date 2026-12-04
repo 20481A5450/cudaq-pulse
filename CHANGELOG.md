@@ -13,6 +13,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`pulse.load` schedules a function that is not scheduled, when asked.**
+  `pulse.load(module, entry="shot", qudits=qudits, schedule="asap")` schedules
+  the entry under one of `compile`'s policies (`"asap"`, `"alap"`, `"rcp"`,
+  `"alap_rcp"`; the two with resource limits take them from the control
+  system), where a compiled program is scheduled: on its qudits, with the
+  control system's clocks on it. The module is assembly or bytecode. Only
+  the entry is scheduled: a function it calls is kept as it is, a call in
+  the entry that states no start is placed by the function it runs, and a
+  call of a function that is not scheduled is refused. Without `schedule=`
+  a function that is not scheduled is refused as before, and the error now
+  names the argument. The classical functions the entry calls are scheduled
+  as a compiled kernel's are, with the latencies, links and controllers of
+  the control system. `schedule=` for a function that is scheduled already
+  is refused, and a `pulse.call` on a control system of several controllers
+  is refused by the schedule passes. On a control system with line delays
+  `schedule=` is refused as `load` is without it, in its own words: "load()
+  does not schedule a function on a control system with line delays yet;
+  load on a control system without line delays".
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
@@ -497,6 +515,49 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **The schedule passes place a `pulse.call`.** A call that states no start
+  was refused by `cudaq-pulse-opt --pulse-schedule-asap`, `-alap` and `-rcp`.
+  It is now placed by the schedule of the function it runs, on each line: a
+  line that function first uses at its cycle 40 is free for the caller until
+  then, so two calls may overlap where their lines do not. The call stays a
+  call and lasts the function's length. The function it runs is scheduled
+  already and records its length (`pulse.length_cycles`), takes lines, tones,
+  `f64` and `i64`, returns the lines and tones it takes, and holds drives,
+  readouts, waits of a fixed length, syncs and changes of a tone's phase or
+  frequency; any other is refused where it is called, as is every call on a
+  control system of several controllers, on lines with a delay, or in a
+  program with a longest duration. In a module with calls the passes leave
+  a function that a call of the module runs as it is; a module without
+  calls is scheduled as before. Under `-rcp` a call takes a lane for every
+  pulse of the function it runs at one start, and a function with more
+  drives or readouts at once than may run at once is refused where it is
+  called: "the function this call runs has 2 drives at once, and 1 may run
+  at once; a function a call runs keeps the resource limits by itself".
+  Under `-rcp` with `alap` the schedule placed from the end may need time
+  before zero, and the pass then keeps the schedule placed from the start.
+  A loop inside a loop now tells the outer loop where its operations start
+  in the rounds the pass does not simulate, so that such a start before
+  zero is seen in the outer loop's rounds too: a call in rounds of rounds
+  was written with a start of -8 cycles. Should a round the pass did not
+  simulate still come out before time zero, the pass fails instead of
+  writing it: "the schedule pass placed this operation before time zero:
+  start -8; the schedule that starts every operation as late as possible
+  does not fit here, and the pass did not keep the one that starts each as
+  soon as possible, which does".
+  The same telling, each start told with its controller on several
+  controllers, places a loop of loops in a measured arm under `alap`,
+  without calls or limits, as its rounds written out, where an outer round
+  also holds a line the inner loop leaves alone; on one controller the
+  readout was placed later than written out (8 cycles in the program that
+  shows it), and on a controller with a feedback latency the kept form was
+  refused: "the drive at 36 depends on the readout ending at 24".
+  To place calls the pass reads the functions they run, so
+  `--pulse-schedule-asap`, `-alap` and `-rcp` now run on the module (they
+  schedule its functions on the tool's threads as before). Nested under
+  `func.func` in a `--pass-pipeline` they run on one function as before and
+  refuse a function that holds a call: "the schedule pass was run on this
+  function alone and places no pulse.call (@x); run it on the module, which
+  holds the function the call runs".
 - **The guide says what a line's `native_frequency_hz` is on a system with
   couplings.** The backend program page called it the qudit's 0-1 frequency.
   It is the frequency the qudit's 0-1 drive tone plays at, the qudit's
@@ -1435,8 +1496,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   schedule stood (three rounds of a 5-cycle and an 8-cycle drive after a
   40-cycle readout, with a 4-cycle drive on the first line after them,
   started the first line at cycles 40, 45 and 50 rolled and 45, 50 and 55
-  unrolled). A loop that holds another loop starts its arm as before, where
-  its earliest pulse does for every controller. A few such loops that
+  unrolled). A loop that holds another loop moves each controller's start
+  too, also by the starts of the iterations the inner loop leaves out. A
+  few such loops that
   compiled rolled only because their `alap` schedule gave way to the asap
   one are now refused, as their unrolled form already was: a `sync` in them
   lines up pulses of controllers that share no `reference_clock_ghz`, which

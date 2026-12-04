@@ -3253,6 +3253,158 @@ module {{
     assert "the drive line of qudit 0 and the drive line of qudit 1" in str(refused.value)
 
 
+# A function that is not scheduled, and the functions its calls run, which
+# are: load(schedule=) schedules the first and places its calls.
+UNSCHEDULED = f"""
+module {{
+  func.func private @x(%d: !pulse.drive_line, %t: !pulse.tone) -> ({T}) {_long(40)} {{
+    %n = arith.constant 40 : i64
+    %amp = arith.constant 0.25 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t <{{duration_cycles = 40 : i64, start_cycles = 0 : i64}}> :
+          !pulse.drive_line, !pulse.waveform, !pulse.tone -> {T}
+    return %d1, %t1 : {T}
+  }}
+  func.func @shot(%qa: !pulse.qudit, %qb: !pulse.qudit) {{
+    %a, %at = pulse.get_drive_line %qa : (!pulse.qudit) -> ({T})
+    %b, %bt = pulse.get_drive_line %qb : (!pulse.qudit) -> ({T})
+    %a1, %at1 = pulse.call @x(%a, %at) : ({T}) -> ({T})
+    %b1, %bt1 = pulse.call @x(%b, %bt) : ({T}) -> ({T})
+    %b2, %bt2 = pulse.call @x(%b1, %bt1) : ({T}) -> ({T})
+    %n = arith.constant 16 : i64
+    %amp = arith.constant 0.5 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %a2, %at2 = pulse.drive %a1, %w, %at1 : !pulse.drive_line, !pulse.waveform, !pulse.tone -> {T}
+    return
+  }}
+}}
+"""
+
+
+@pytest.mark.parametrize(
+    ("schedule", "expected"),
+    [
+        ("asap", [(0, 0, 40), (0, 40, 16), (1, 0, 40), (1, 40, 40)]),
+        ("alap", [(0, 24, 40), (0, 64, 16), (1, 0, 40), (1, 40, 40)]),
+        ("rcp", [(0, 0, 40), (0, 40, 16), (1, 0, 40), (1, 40, 40)]),
+        ("alap_rcp", [(0, 24, 40), (0, 64, 16), (1, 0, 40), (1, 40, 40)]),
+    ],
+)
+def test_a_function_that_is_not_scheduled_is_scheduled_when_asked(system, schedule, expected):
+    program = pulse.load(UNSCHEDULED, entry="shot", qudits=system.qudits[:2], schedule=schedule)
+    assert isinstance(program, pulse.ScheduledKernel)
+    assert program.options.schedule == schedule
+    assert sorted((e.qudit, e.start, e.duration_cycles) for e in program.schedule) == expected
+    assert sorted((q, s, d) for _, q, s, d in events(program)) == expected
+
+
+def test_resource_limits_of_a_requested_schedule_are_the_control_systems(system):
+    one = pulse.ControlSystem(max_concurrent_drives=1)
+    program = pulse.load(
+        UNSCHEDULED, entry="shot", qudits=system.qudits[:2], schedule="rcp", control_system=one
+    )
+    spans = sorted((e.start, e.end) for e in program.schedule)
+    assert all(end <= start for (_, end), (start, _) in zip(spans, spans[1:], strict=False))
+    assert len(spans) == 4
+
+
+def test_a_function_that_is_not_scheduled_is_refused_naming_the_argument(system):
+    with pytest.raises(
+        pulse.CompilationError,
+        match=r'load: shot is not scheduled; give schedule= \("asap", "alap", "rcp" or '
+        r'"alap_rcp"\) to schedule it, or a function whose operations all have their start '
+        "and duration",
+    ):
+        pulse.load(UNSCHEDULED, entry="shot", qudits=system.qudits[:2])
+
+
+def test_a_schedule_for_a_function_that_has_one_is_refused(system):
+    with pytest.raises(
+        pulse.CompilationError,
+        match='load: round is scheduled already and schedule="asap" was given; drop schedule=, '
+        "or give a function that is not scheduled",
+    ):
+        pulse.load(MODULE, entry="round", qudits=system.qudits[:2], schedule="asap")
+
+
+def test_a_requested_schedule_is_one_of_compiles(system):
+    with pytest.raises(pulse.InvalidValueError, match="Unknown schedule policy 'soon'"):
+        pulse.load(UNSCHEDULED, entry="shot", qudits=system.qudits[:2], schedule="soon")
+
+
+def test_line_delays_are_refused_in_the_words_of_what_was_asked(system):
+    """A control system with line delays is refused with or without
+    *schedule*: without, because the schedule as written would move; with,
+    because the function is not scheduled on delayed lines yet."""
+    from cudaq_pulse.controller import DriveLine, ReadoutLine
+
+    delayed = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(
+                drive_lines=[DriveLine(q, delay_ns=1.5 if q == 0 else 0.0) for q in range(2)],
+                readout_lines=[ReadoutLine(q) for q in range(2)],
+            )
+        ]
+    )
+    with pytest.raises(
+        pulse.UnsupportedError,
+        match=r"load\(\) does not schedule a function on a control system with line delays yet; "
+        "load on a control system without line delays",
+    ):
+        pulse.load(
+            UNSCHEDULED,
+            entry="shot",
+            qudits=system.qudits[:2],
+            schedule="asap",
+            control_system=delayed,
+        )
+    with pytest.raises(
+        pulse.UnsupportedError,
+        match=r"load\(\) keeps the function's schedule, and this control system has line delays",
+    ):
+        pulse.load(MODULE, entry="round", qudits=system.qudits[:2], control_system=delayed)
+
+
+def test_a_module_given_as_bytecode_is_scheduled_as_its_assembly_is(system):
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    bytecode = native.MLIRPipeline().parse_to_module(UNSCHEDULED).serialize()[0]
+    assert bytecode[:4] == b"ML\xefR"
+    for schedule in ("asap", "alap", "rcp", "alap_rcp"):
+        loaded = [
+            pulse.load(module, entry="shot", qudits=system.qudits[:2], schedule=schedule)
+            for module in (UNSCHEDULED, bytecode)
+        ]
+        assert loaded[0].mlir() == loaded[1].mlir()
+        assert events(loaded[0]) == events(loaded[1])
+    with pytest.raises(pulse.CompilationError, match="shot is not scheduled; give schedule="):
+        pulse.load(bytecode, entry="shot", qudits=system.qudits[:2])
+
+
+def test_only_the_entry_is_scheduled(system):
+    """A function the entry does not call stays as it is, scheduled or not,
+    and is not part of the program."""
+    beside = UNSCHEDULED.replace(
+        "  func.func @shot(",
+        "  func.func private @beside(%q: !pulse.qudit) {\n    return\n  }\n  func.func @shot(",
+    )
+    program = pulse.load(beside, entry="shot", qudits=system.qudits[:2], schedule="asap")
+    assert events(program) == events(
+        pulse.load(UNSCHEDULED, entry="shot", qudits=system.qudits[:2], schedule="asap")
+    )
+    assert "beside" not in program.mlir() and "pulse.call" not in program.mlir()
+
+
+def test_a_call_of_a_function_without_a_schedule_is_refused_where_it_is(system):
+    text = UNSCHEDULED.replace(_long(40), "")
+    with pytest.raises(
+        pulse.CompilationError, match=r"calls @x, which is not scheduled \(pulse.schedule_state\)"
+    ):
+        pulse.load(text, entry="shot", qudits=system.qudits[:2], schedule="asap")
+
+
 LEFT_AT_RUN_TIME = """
 module {
   func.func @reset(%q: !pulse.qudit) attributes {pulse.schedule_state =
