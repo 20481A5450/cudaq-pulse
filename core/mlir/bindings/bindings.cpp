@@ -2346,10 +2346,9 @@ struct ControllerEventWalk : ControllerExpressions {
     return segmentWalk ? segmentWalk->mark() : SegmentWalk::Mark{};
   }
 
-  /// With `summarize` (for a check, which tracks no tone's frame changes): a
-  /// rolled loop of more than kSummarizeAfter iterations whose third
-  /// iteration plays its second again one period later, computing at run
-  /// time what it computes (sameRunTime), is walked three times, and
+  /// With `summarize`: a rolled loop of more than kSummarizeAfter iterations
+  /// whose third iteration plays its second again one period later, computing
+  /// at run time what it computes (sameRunTime), is walked three times, and
   /// `repeats` records that the third stands for every later one. Each tone
   /// leaves such a loop as if every iteration had been walked
   /// (advanceTones).

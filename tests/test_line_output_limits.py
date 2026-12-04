@@ -1174,6 +1174,36 @@ def test_a_kept_loop_of_many_rounds_that_turns_phases_is_checked_in_the_work_of_
     assert len(made) == 8 * (len(fitting) + 1)
 
 
+@pytest.mark.level0
+def test_lines_of_their_own_periods_leave_a_summarized_loop_at_the_phases_of_every_round():
+    from cudaq_pulse.controller import _walk
+
+    @pulse.kernel(unroll_threshold=0)
+    def apart(x, y):
+        a, b = get_drive_line(x), get_drive_line(y)
+        shift_frequency(b.tone, 3e6)
+        for _ in range(_ROUNDS_TURNED):
+            shift_phase(a.tone, 0.5)
+            drive(a, square(8, 0.1))
+            shift_phase(b.tone, 0.2)
+            drive(b, square(12, 0.1))
+        drive(a, square(8, 0.1))
+        drive(b, square(12, 0.1))
+
+    lowered = pulse.compile(apart).lower(Q[0], Q[1])
+    repeats, periods = [], []
+    _, summarized, *_ = _walk(lowered, True, None, True, summary=(repeats, periods))
+    _, every, *_ = _walk(lowered, True, None, True)
+    # One loop, whose lines repeat at periods of their own.
+    assert len(repeats) == 1 and periods
+    phase = {(e["line"], e["start_cycles"]): e["phase_rad"] for e in every if e["kind"] == "drive"}
+    drives = [e for e in summarized if e["kind"] == "drive"]
+    for e in drives:
+        assert e["phase_rad"] == pytest.approx(phase[e["line"], e["start_cycles"]], abs=1e-9)
+    after = [e for e in drives if e["line"] == 0][-1]
+    assert after["phase_rad"] == pytest.approx(35.0)
+
+
 def test_a_set_phase_after_a_kept_loop_that_turns_phases_is_checked_in_the_work_of_a_few(
     monkeypatch,
 ):
