@@ -366,6 +366,67 @@ def test_a_sync_a_call_runs_after_an_answer_waited_for_is_listed_as_the_sync_in_
     assert [event["start_cycles"] for event in syncs[1::3]] == starts[1:]
 
 
+@pulse.classical(max_latency_ns=400, link="host")
+def taken_late(bits: pulse.Bits) -> pulse.Length[pulse.Bits, 1]:
+    return pulse.Bits([bits[0]])
+
+
+@pulse.kernel(unroll_threshold=0)
+def drives_in_a_loop_after_an_answer_waited_for(a, c):
+    ro = get_readout_line(a)
+    da = get_drive_line(a)
+    dc = get_drive_line(c)
+    late = taken_late.submit([readout(ro, square(100, 0.05))])
+    sync(da, ro)
+    fix = waited_for.submit([readout(ro, square(100, 0.05))]).result()
+    for _ in range(6):
+        drive(da, square(16, 0.5))
+        drive(dc, square(16, 0.5))
+    if late.result()[0]:
+        drive(dc, square(16, 0.5))
+    if fix[0]:
+        drive(da, square(16, 0.5))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_in_a_kept_loop_after_an_answer_waited_for_are_placed_as_their_drives_are(policy):
+    """A loop kept rolled after an answer waited for as long as it takes,
+    its drives applied as calls, on a link of one slot that also holds a
+    request whose answer is taken after the loop. The calls are placed where
+    the drives are: the same schedule, the same classical calls, and the
+    same link rows, each request counted in the slot until its answer is
+    due."""
+    from cudaq_pulse.classical import Link
+
+    system = pulse.quantum_system("transmon_surface17")
+    machine = pulse.ControlSystem(links={"host": Link(fixed_ns=50, feedback_ns=100, slots=1)})
+    compiled = pulse.compile(
+        drives_in_a_loop_after_an_answer_waited_for,
+        quantum_system=system,
+        control_system=machine,
+        schedule=policy,
+    ).lower(system.qudits[0], system.qudits[2])
+    text, indices = module_of(compiled, "host")
+    assert text.count("scf.for") == 1
+    calls = with_calls(unscheduled(text))
+    assert calls.count("pulse.call @gate16") == 4
+    loaded = pulse.load(
+        calls,
+        entry="main",
+        qudits=[system.qudits[i] for i in indices],
+        control_system=machine,
+        schedule=policy,
+    )
+    assert "pulse.call" not in loaded.mlir() and loaded.mlir().count("scf.for") == 1
+    assert seen(loaded, ()) == seen(compiled, ())
+    assert loaded.classical_report() == compiled.classical_report()
+    usage = loaded.controller_usage
+    assert usage == compiled.controller_usage
+    (link,) = usage.links
+    assert (link.calls_per_shot, link.peak_slots_used, link.slots) == (2, 1, 1)
+    assert usage.within_limits
+
+
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("outer", (3, 4, 40))
 def test_calls_in_rounds_of_rounds_load_under_resource_limits(outer, policy):

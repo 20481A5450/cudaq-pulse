@@ -1001,3 +1001,49 @@ def test_the_first_round_of_a_loop_simulated_apart_starts_its_controller_in_the_
     readouts = sorted(start for kind, _, start, _ in events[0] if kind == "readout")
     assert readouts[:5] == [0, 16, 96, 176, 256]
     assert events[0] == events[1]
+
+
+def _loops_in_an_arm_after_a_wait(unroll_threshold: int):
+    from tests.test_run_time_waits_across_controllers import when_it_comes
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def loops_in_an_arm_after_a_wait(a, b):
+        ra, da = get_readout_line(a), get_drive_line(a)
+        rb, db = get_readout_line(b), get_drive_line(b)
+        m = readout(ra, square(40, 0.1))
+        if when_it_comes.submit([m]).result()[0]:
+            drive(da, square(8, 0.1))
+        n = readout(rb, square(40, 0.1))
+        if n:
+            for _ in range(3):
+                for _ in range(4):
+                    drive(db, square(8, 0.1))
+                drive(da, square(8, 0.1))
+
+    return loops_in_an_arm_after_a_wait
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_loops_in_an_arm_after_a_run_time_wait_on_another_controller_are_scheduled_as_written_out(
+    policy,
+):
+    """An answer taken when it comes on the first of two controllers, then a
+    loop of loops in an arm on the second controller's readout that drives on
+    both: kept, its rounds start where the same rounds written out start, and
+    the second controller's pulses start once it can know the wait ended
+    (its peer latency and both start uncertainties: 11 cycles)."""
+    from tests.test_run_time_waits_across_controllers import _SLOW, _device
+
+    qpu = _device(False, **_SLOW)
+    schedules = []
+    for threshold in (0, 10**6):
+        lowered = pulse.compile(
+            _loops_in_an_arm_after_a_wait(threshold), quantum_system=qpu, schedule=policy, passes=()
+        ).lower(qpu.qudits[0], qpu.qudits[2])
+        assert ("scf.for" in lowered.mlir()) == (threshold == 0)
+        schedules.append(lowered.schedule)
+    assert schedules[0] == schedules[1]
+    (answer,) = [e for e in schedules[0] if e.kind == "answer"]
+    other = [e.start_cycles for e in schedules[0] if e.kind in ("drive", "readout") and e.line >= 2]
+    assert len(other) == 1 + 12
+    assert min(other) - (answer.start_cycles + answer.duration_cycles) >= 11
