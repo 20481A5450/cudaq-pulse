@@ -1214,6 +1214,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   its entry, and shapes with different hashes are told apart without
   being compared. Every exported program, in format /1 and /2, with and
   without samples, is as before.
+- **A qudit's dressed levels above the first are found from its own
+  couplings.** On a system with couplings, a drive line's tones above the
+  0-1 one (the 1-2 and 0-2 tones) are differences of the qudit's dressed
+  levels, each worked out among the qudits within three couplings of it.
+  Finding those qudits, and the couplings among them, read every coupling
+  of the system for each qudit, so asking every qudit's tones grew with
+  the square of the qudit count: on a chain of 1,921 qudits, the first
+  lowering of a program that drives every qudit's 1-2 tone ran about 312
+  million bytecodes. A quantum system now lists, the first time one of
+  these levels is asked, the couplings that touch each qudit, and each
+  level reads only the couplings of its own qudits: the same lowering runs
+  about 55 million bytecodes, in proportion to the qudit count, and on a
+  distance-31 surface code of 1,921 qudits a fifth fewer than before.
+  Simulating part of such a system reads the same list. Every dressed
+  level, tone, frequency, fingerprint, pickle and export is as before, and
+  a system that never asks for such a level does no new work.
 
 ### Fixed
 
