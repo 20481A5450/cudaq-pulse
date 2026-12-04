@@ -463,3 +463,19 @@ def test_programs_with_and_without_one_compile_side_by_side_in_threads():
         assert list(pool.map(one, range(16))) == serial
     assert all("simulation." in text for text, _ in serial[1::2])
     assert not any("simulation." in text for text, _ in serial[0::2])
+
+
+def test_the_statement_stands_at_the_latest_of_its_lines():
+    @pulse.kernel
+    def k(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, 0.1))
+        readout(r, square(64, 0.05))
+        n = expectation(q, number)
+        drive(d, square(20, 0.1))
+        return n
+
+    text = pulse.compile(k, schedule="asap").lower(QUBIT.qudits[0]).mlir()
+    line = next(x for x in text.splitlines() if "simulation.expectation" in x)
+    # The drive line comes free at 40, the readout line at 64.
+    assert "start_cycles = 64" in line
