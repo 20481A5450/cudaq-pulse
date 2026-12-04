@@ -14,6 +14,7 @@ level sits at 0 Hz rotating with its carriers.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -64,10 +65,11 @@ def refuse_ladder_terms(target: Any, q: int, levels: int, qudits: tuple[int, ...
     """Raise if qudit *q*, which has a carrier per transition at *levels*
     levels, is simulated with a term that counts its levels as a ladder's
     excitations: T1 (a ladder's lowering), dephasing (by its number
-    operator), a thermal population, a ``residual_zz`` entry
-    (``V n_a n_b``) or a ``readout_crosstalk`` entry that shifts it (by its
-    number operator). Nothing states which of its levels such a term
-    moves."""
+    operator) or a thermal population given as numbers, a ``residual_zz``
+    entry (``V n_a n_b``) or a ``readout_crosstalk`` entry that shifts it
+    (by its number operator). Nothing states which of its levels such a
+    term moves; decay and dephasing stated per transition (mappings,
+    ``_decay``) do."""
     from .._errors import UnsupportedError
 
     qudit = target.qudits[q]
@@ -79,7 +81,8 @@ def refuse_ladder_terms(target: Any, q: int, levels: int, qudits: tuple[int, ...
             ("t2_echo_us", qudit.t2_echo_us),
             ("thermal_population", qudit.thermal_population),
         )
-        if value is not None and 0.0 < value < math.inf
+        # Decay stated per transition (a mapping) has its law (_decay).
+        if value is not None and not isinstance(value, Mapping) and 0.0 < value < math.inf
     ]
     active = set(qudits)
     found += [
@@ -96,8 +99,8 @@ def refuse_ladder_terms(target: Any, q: int, levels: int, qudits: tuple[int, ...
     ]
     if found:
         decay = (
-            "; state its decay per transition instead, as t1_us={(1, 0): 20.0, (2, 1): "
-            "15.0} (from, to) and t2_star_us={(0, 1): 30.0, (1, 2): 20.0} (lower, upper)"
+            "; state its decay per transition instead, as t1_us={(1, 0): 50.0, (2, 1): "
+            "100.0} (from, to) and t2_star_us={(0, 1): 30.0, (1, 2): 20.0} (lower, upper)"
             if any(name.startswith(("t1_us=", "t2_")) for name in found)
             else ""
         )

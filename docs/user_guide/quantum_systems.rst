@@ -98,8 +98,9 @@ system with frequencies):
   pulse on (1, 2) too; every level sits at 0 Hz rotating with its
   carriers, and ``qs.transition_freq`` gives 0 for each transition. What
   would count its levels as a ladder's excitations is refused when it is
-  simulated with more than two levels (T1, T2, a thermal population, a
-  ``residual_zz`` entry, a ``readout_crosstalk`` entry that shifts it), and
+  simulated with more than two levels (T1, T2 and a thermal population
+  given as numbers, a ``residual_zz`` entry, a ``readout_crosstalk`` entry
+  that shifts it): such a qudit states its decay per transition (below), and
   a program that plays a tone other than ``line.tone`` on it does not
   export, since an exported tone has its frequency alone and not the
   transition whose carrier it is an offset from.
@@ -211,6 +212,79 @@ the offending value and a fix; for a file, the line and column too:
 ``python -m cudaq_pulse.doctor --system lab.json`` runs the same checks
 without a script, one problem per line; ``--json`` prints them as JSON, and
 it exits 1 when the file has a problem.
+
+Stating decay per transition
+----------------------------
+
+T1 and T2* given as numbers decay a qudit by the law of a ladder: level n
+decays to n - 1 at n / T1, and the coherence of levels j and k dephases at
+(j - k)^2 times the rate that T2* leaves after T1. A qudit whose levels are
+not a ladder, or whose transitions were measured one by one, states its
+decay per transition instead, with both fields as mappings:
+
+.. code-block:: python
+
+   PhysicalQudit(
+       0,
+       None,
+       t1_us={(1, 0): 50.0, (2, 1): 100.0},
+       t2_star_us={(0, 1): 30.0, (1, 2): 20.0},
+   )
+
+- ``t1_us`` gives each transition ``(from, to)`` its time in microseconds:
+  population moves from ``from`` to ``to`` at 1 / T, the collapse operator
+  ``sqrt(1 / T) |to><from|``. An upward rate, such as thermal excitation, is
+  an entry like any other, ``(0, 1)``; such a qudit leaves
+  ``thermal_population`` 0 and starts in level 0. A transition that does not
+  decay is left out; ``{}`` states none.
+- ``t2_star_us`` gives each level pair ``(lower, upper)`` the T2* of its
+  coherence, as a Ramsey on that transition measures it: its pure part is
+  1 / T2* less half the decay rates out of its two levels, and a T2* longer
+  than those decays allow is an error. Each stated pair is noise in the
+  energy of its upper level, and of the levels joined to it through the
+  other stated pairs, independent of the other pairs: a pair that is not
+  stated dephases at the sum of the pure rates of the stated pairs that set
+  its two levels apart. With ``(0, 1)`` and ``(1, 2)`` stated, ``(0, 2)``
+  dephases at both rates together; with ``(0, 1)`` alone, level 2 keeps its
+  phase with level 0.
+- A group of levels whose noise is shared states every pair among them, as
+  a ladder's flux noise does: ``t2_star_us={(0, 1): 0.1, (1, 2): 0.1,
+  (0, 2): 0.025}`` with no decay dephases ``(0, 2)`` four times as fast as
+  ``(0, 1)``. Each pair of the group dephases at its own T2*; the simulator
+  decomposes the group into diagonal collapse operators. Such rates must be
+  those of noise in the levels' energies: twice the pure rate of each pair
+  is the squared distance between two points, so on three levels the square
+  root of one pure rate is at most the sum of the other two, and a group
+  that no noise gives is an error naming the pair or the levels. A level
+  joined to a group through other pairs moves with the group's level it is
+  joined to; a level joined to none keeps its phase with the lowest level
+  of the pair or group.
+- Pairs that join two levels more than once without stating every pair
+  among them (``(0, 1)``, ``(1, 2)``, ``(2, 3)`` and ``(0, 3)``) are an
+  error: each chain of single pairs sets the levels apart, and only a group
+  that states every pair says how its noise is shared.
+- ``t2_echo_us`` may be such a mapping too, used by
+  ``simulate(dephasing="t2_echo")``.
+
+The simulator applies exactly what is stated and nothing of a ladder, on
+any qudit: on two levels, ``t1_us={(1, 0): 50.0}`` and
+``t2_star_us={(0, 1): 30.0}`` are ``t1_us=50.0`` and ``t2_star_us=30.0``. A
+qudit gives both fields as mappings or both as numbers. A decay from a level
+that is not simulated changes nothing (no population is ever there); a decay
+from a simulated level to one that is not is an error naming the levels to
+simulate, where that level holds the population that leaves. Decay is
+simulation data: no export carries it. A system file holds a mapping as
+``{"(1, 0)": 50.0}``.
+
+What reads a qudit's T1 as one number reads the stated transitions: the
+readout model's decay window and IQ points take the decay ``(1, 0)``, the
+idle exposure report takes what leaves level 1 and the dephasing of the
+0-1 coherence, and the default reset wait is five times the slowest time in
+which the populations settle (T1 for a ladder). The readout readers take
+``(1, 0)`` alone because a 1 that decays to 2 is not read as 0, while the
+exposure report counts every decay out of level 1, since each one loses the
+qubit's state. A drift of T1 (``TelegraphT1``) switches one number and is
+refused on such a qudit.
 
 Qudit handles
 -------------

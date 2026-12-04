@@ -510,6 +510,40 @@ public:
                                       scalar, ValueRange{leaf});
   }
 
+  /// The d x d matrix of `qudit` with the (row, column, value) `entries`,
+  /// as a product with coefficient 1; nothing if an entry is outside it.
+  std::optional<Value>
+  entries(int64_t qudit,
+          ArrayRef<std::tuple<int64_t, int64_t, double>> entries) {
+    const int64_t d = levelsOf(qudit);
+    int64_t mode = qudit;
+    if (!modeOf.empty()) {
+      auto it = modeOf.find(qudit);
+      mode = it == modeOf.end() ? 0 : it->second;
+      if (it == modeOf.end())
+        outside = qudit;
+    }
+    // Column-major, interleaved real and imaginary parts, as leaf's.
+    SmallVector<double> data(2 * d * d, 0.0);
+    for (auto [row, column, value] : entries) {
+      if (row < 0 || column < 0 || row >= d || column >= d)
+        return std::nullopt;
+      data[2 * (column * d + row)] += value;
+    }
+    auto type = RankedTensorType::get({d, d, 2}, b.getF64Type());
+    auto tensor = arith::ConstantOp::create(
+        b, loc, DenseFPElementsAttr::get(type, ArrayRef<double>(data)));
+    Value leaf = qop::MatrixLeafOp::create(
+        b, loc, qop::HandlerType::get(b.getContext()),
+        b.getDenseI64ArrayAttr({mode}), tensor, b.getDenseI64ArrayAttr({d}));
+    auto scalar = qop::ConstScalarOp::create(
+        b, loc, qop::ScalarType::get(b.getContext()), b.getF64FloatAttr(1.0),
+        b.getF64FloatAttr(0.0));
+    return qop::MakeProductOp::create(b, loc,
+                                      qop::ProductType::get(b.getContext()),
+                                      scalar, ValueRange{leaf});
+  }
+
   /// The product of `factors` with the time-dependent coefficient of
   /// `callback`.
   Value timed(ArrayRef<std::pair<int64_t, StringRef>> factors,
@@ -648,6 +682,47 @@ driveTransitionOf(Operation *op, int64_t qudit, pulse::ToneRoots &toneRoots,
     module->setAttr(pulse::kInvalidValueAttr,
                     StringAttr::get(op->getContext(), text));
   return std::nullopt;
+}
+
+/// The collapse operators of the qudits that state their decay per
+/// transition (module attribute `pulse.collapse_operators`): for each, the
+/// qudit, its number of entries, then each entry's row, column and
+/// amplitude, one matrix leaf on that qudit. Out of line, so that a program
+/// without them lowers as before.
+LLVM_ATTRIBUTE_NOINLINE static LogicalResult
+appendStatedCollapseOperators(ModuleOp module, DenseF64ArrayAttr data,
+                              QuditOperators &ops, OpBuilder &b, Location loc,
+                              Type opTy, SmallVector<Value> &collapseOps) {
+  ArrayRef<double> values = data.asArrayRef();
+  size_t at = 0;
+  while (at < values.size()) {
+    if (at + 2 > values.size()) {
+      module.emitError("pulse.collapse_operators ends inside an operator");
+      return failure();
+    }
+    const auto qudit = static_cast<int64_t>(values[at]);
+    const auto count = static_cast<int64_t>(values[at + 1]);
+    at += 2;
+    if (count < 1 || at + 3 * static_cast<size_t>(count) > values.size()) {
+      module.emitError("pulse.collapse_operators ends inside an operator");
+      return failure();
+    }
+    SmallVector<std::tuple<int64_t, int64_t, double>> entries;
+    for (int64_t k = 0; k < count; ++k, at += 3)
+      entries.emplace_back(static_cast<int64_t>(values[at]),
+                           static_cast<int64_t>(values[at + 1]),
+                           values[at + 2]);
+    auto product = ops.entries(qudit, entries);
+    if (!product) {
+      module.emitError("pulse.collapse_operators gives qudit ")
+          << qudit << " an entry outside its " << ops.levelsOf(qudit)
+          << " levels";
+      return failure();
+    }
+    collapseOps.push_back(
+        qop::MakeSumOp::create(b, loc, opTy, ValueRange{*product}));
+  }
+  return success();
 }
 
 /// The readout crosstalk terms of the program's readouts on this path
@@ -1521,6 +1596,11 @@ struct PulseToQOpPass
         }
       }
     }
+    if (auto stated = module->getAttrOfType<DenseF64ArrayAttr>(
+            "pulse.collapse_operators"))
+      if (failed(appendStatedCollapseOperators(module, stated, ops, b, loc,
+                                               opTy, collapseOps)))
+        return signalPassFailure();
 
     // 5. Construct Lindblad super-operator and evolve the state under it
     auto lindblad =

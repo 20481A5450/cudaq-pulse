@@ -208,7 +208,13 @@ class IQModel:
                 "photons": float(photons),
                 "eta": float(eta),
                 "tau": nan if tau is None else float(tau),
-                "t1": float(q.t1_us) * 1e3,
+                # Stated per transition: a 1 decays towards the point of 0 by 1 -> 0.
+                "t1": float(
+                    q.t1_us.get((1, 0), 0.0)
+                    if q.t1_us.__class__ is types.MappingProxyType
+                    else q.t1_us
+                )
+                * 1e3,
                 "depletion": nan if depletion is None else float(depletion),
             }
 

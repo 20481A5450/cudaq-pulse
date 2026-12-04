@@ -53,12 +53,37 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   another transition), so a calibration's derived amplitude is the same pi on
   every transition; every level sits at 0 Hz rotating with its carriers and
   `qs.transition_freq` gives 0 for each transition. No keyword is added. On such
-  a qudit simulated with more than two levels, T1, T2, a thermal population, a
-  `residual_zz` entry and a `readout_crosstalk` entry that shifts it are refused
-  (each counts levels as a ladder's excitations), and `export_to_controller`
+  a qudit simulated with more than two levels, T1 and T2 given as numbers (the
+  refusal points to stating them per transition, below), a thermal population,
+  a `residual_zz` entry and a `readout_crosstalk` entry that shifts it are
+  refused (each counts levels as a ladder's excitations), and `export_to_controller`
   refuses a program that plays a tone other than `line.tone` on it, since an
   exported tone carries its frequency alone. A qudit that gives a frequency or
   an anharmonicity, a qudit of two levels, and `OscillatorModel` are unchanged.
+- **Decay stated per transition.** A qudit may give `t1_us` and `t2_star_us`
+  (and `t2_echo_us`) as mappings instead of numbers:
+  `t1_us={(1, 0): 50.0, (2, 1): 100.0}` gives each transition `(from, to)` its
+  time (the collapse operator `sqrt(1 / T) |to><from|`; an upward rate is an
+  entry like any other), and `t2_star_us={(0, 1): 30.0, (1, 2): 20.0}` gives each
+  level pair `(lower, upper)` the T2* of its coherence, its pure part being
+  1 / T2* less half the decay rates out of its two levels. Each stated pair is
+  independent noise in its splitting, so a pair that is not stated dephases at
+  the sum of the stated pairs that set its levels apart. A group of levels
+  that states every pair among them is shared noise (a ladder's flux noise:
+  `(0, 2)` at four times `(0, 1)`), which the simulator decomposes into
+  diagonal operators; rates that no noise in the levels' energies gives are
+  refused, naming the pair that breaks the square-root triangle or the
+  levels. The idle exposure report, the readout model's decay window, IQ
+  points and the default reset wait read the stated transitions; a T1 drift
+  is refused on such a qudit. The simulator applies
+  exactly what is stated, on any qudit, and nothing of a ladder; this is how a
+  qudit with a carrier per transition states its decay, whose numbers are
+  refused as before. Refused by name: a field given one way and the other as
+  the other, a T2* longer than its levels' decays allow, a set of pairs that
+  joins two levels twice without stating every pair among them, a thermal population beside the mappings, and a decay
+  from a simulated level to one that is not simulated (simulate that level).
+  System files hold a mapping as `{"(1, 0)": 50.0}`. Qudits with numbers are
+  unchanged.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.

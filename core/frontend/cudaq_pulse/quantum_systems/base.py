@@ -798,6 +798,18 @@ class PhysicalQudit(_QuditFields):
     unless the qudit gives no frequency either: it then has no ladder, and
     each of its transitions is driven on a carrier of its own
     (``TransmonModel``).
+    ``t1_us`` and ``t2_star_us`` are its T1 and Ramsey T2* in microseconds
+    (0 is no decay), which the simulator applies by the law of a ladder
+    (level n decays to n - 1 at n / T1). A qudit may instead state them per
+    transition, both as mappings: ``t1_us={(1, 0): 50.0, (2, 1): 100.0}``
+    gives each transition ``(from, to)`` its time (population moves from
+    ``from`` to ``to`` at 1 / T; an upward rate is an entry like any other),
+    and ``t2_star_us={(0, 1): 30.0, (1, 2): 20.0}`` gives each level pair
+    ``(lower, upper)`` the T2* of its coherence; ``t2_echo_us`` may be such
+    a mapping too. The simulator then applies exactly what is stated, a
+    group of levels that states every pair among them shares its noise, and
+    a pair not stated dephases through the stated pairs that join its
+    levels (the quantum systems guide, "Stating decay per transition").
     ``drive`` and ``readout`` are its physics: how it is driven and read
     out, each by the component of its modality (``MicrowaveDrive``,
     ``DispersiveReadout``), or ``None`` when not given. ``calibrations=``
@@ -818,14 +830,14 @@ class PhysicalQudit(_QuditFields):
         self,
         index: int,
         frequency_hz: float | None,
-        t1_us: float,
-        t2_star_us: float,
+        t1_us: float | Mapping[tuple[int, int], float],
+        t2_star_us: float | Mapping[tuple[int, int], float],
         *,
         anharmonicity_hz: float | None = None,
         label: str = "",
         drive: Drive | None = None,
         readout: Readout | None = None,
-        t2_echo_us: float | None = None,
+        t2_echo_us: float | Mapping[tuple[int, int], float] | None = None,
         thermal_population: float = 0.0,
         calibrations: Mapping[Any, DragPulse | VirtualZ | ReadoutPulse] = _NO_CALIBRATIONS,
         metadata: Mapping[str, Any] = _EMPTY,
@@ -838,13 +850,13 @@ class PhysicalQudit(_QuditFields):
         object.__setattr__(self, "__class__", _QuditFields)
         self.index = index
         self.frequency_hz = frequency_hz  # type: ignore[assignment]
-        self.t1_us = t1_us
-        self.t2_star_us = t2_star_us
+        self.t1_us = t1_us  # type: ignore[assignment]
+        self.t2_star_us = t2_star_us  # type: ignore[assignment]
         self.anharmonicity_hz = anharmonicity_hz
         self.label = label
         self.drive = drive
         self.readout = readout
-        self.t2_echo_us = t2_echo_us
+        self.t2_echo_us = t2_echo_us  # type: ignore[assignment]
         self.thermal_population = thermal_population
         self._calibrations = calibrations
         self.metadata = metadata
@@ -873,6 +885,13 @@ class PhysicalQudit(_QuditFields):
     def __reduce__(self) -> tuple[Any, ...]:
         # Most fields are keyword-only: a new instance takes them as state.
         state = _QUDIT_STATE(self)
+        if self.t1_us.__class__ is MappingProxyType:  # type: ignore[comparison-overlap]
+            # Held per transition, read-only (t1_us and t2_star_us both, so
+            # t1_us tells): pickled as plain mappings.
+            state = tuple(
+                dict(v) if v.__class__ is MappingProxyType and i in (2, 3, 8) else v
+                for i, v in enumerate(state)
+            )
         if self.metadata:
             state = (*state, dict(self.metadata))
         return (object.__new__, (type(self),), state)
@@ -2072,18 +2091,23 @@ class _Description:
         return {q.index: q.anharmonicity_hz for q in self.qudits.values()}
 
     @property
-    def t1_times(self) -> dict[int, float]:
-        """T1 in microseconds, keyed by qudit index."""
+    def t1_times(self) -> dict[int, float | Mapping[tuple[int, int], float]]:
+        """T1 in microseconds, keyed by qudit index; for a qudit that states
+        its decay per transition, its read-only mapping ``{(from, to): us}``."""
         return {q.index: q.t1_us for q in self.qudits.values()}
 
     @property
-    def t2_times(self) -> dict[int, float]:
-        """T2* in microseconds, keyed by qudit index."""
+    def t2_times(self) -> dict[int, float | Mapping[tuple[int, int], float]]:
+        """T2* in microseconds, keyed by qudit index; for a qudit that states
+        its dephasing per level pair, its read-only mapping
+        ``{(lower, upper): us}``."""
         return {q.index: q.t2_star_us for q in self.qudits.values()}
 
     @property
-    def t2_echo_times(self) -> dict[int, float | None]:
-        """Hahn-echo T2 in microseconds, keyed by qudit index (None if unknown)."""
+    def t2_echo_times(self) -> dict[int, float | Mapping[tuple[int, int], float] | None]:
+        """Hahn-echo T2 in microseconds, keyed by qudit index (None if
+        unknown); for a qudit that states it per level pair, its read-only
+        mapping ``{(lower, upper): us}``."""
         return {q.index: q.t2_echo_us for q in self.qudits.values()}
 
     @property
@@ -2536,18 +2560,54 @@ def _frequency_frame(frequency: Any) -> str:
     return "absolute" if _offset_hz(frequency) is None else "shared_reference"
 
 
+# Where the checks report a qudit's decay or dephasing time.
+_DECAY_PATHS = (".t1_us", ".t2_star_us", ".t2_echo_us")
+
+
+# The qudits of *description* that state their decay per transition
+# (mappings), which the checks report as any value that is not a time in
+# microseconds, read from *problems*; and *problems* without the numeric
+# problems of the mappings and with theirs (_decay.held).
+def _stated(description: _Description, problems: list[Problem]) -> tuple[list[int], list[Problem]]:
+    at = {p.path.rpartition(".")[0] for p in problems if p.path.endswith(_DECAY_PATHS)}
+    stated = [
+        index
+        for index, qudit in description.qudits.items()
+        if f"qudits[{index}]" in at
+        and isinstance(qudit, PhysicalQudit)
+        and (
+            isinstance(qudit.t1_us, Mapping)
+            or isinstance(qudit.t2_star_us, Mapping)
+            or isinstance(qudit.t2_echo_us, Mapping)
+        )
+    ]
+    if stated:
+        from . import _decay
+
+        problems = _decay.held(description, problems, stated)
+    return stated, problems
+
+
 # The *problems* of *description*, whose checks found some, without
 # those that are a qudit's frequency given as an ``Offset`` (or as a system
 # file holds one) or left out, and with what such a system may not be:
 # its qudits give their frequencies all one way, and declare nothing that
 # needs a frequency they do not state. Without problems, *description*
-# holds its qudits as such a system does and has its class.
+# holds its qudits as such a system does and has its class. A qudit that
+# states its decay per transition is told by a problem at its decay, so
+# that a system of Offsets or of own carriers with numbers looks for none.
 def _unstated(description: _Description, problems: list[Problem]) -> list[Problem]:
     ways: dict[str, list[int]] = {}
     for index, qudit in description.qudits.items():
         if isinstance(qudit, PhysicalQudit):
             ways.setdefault(_frequency_frame(qudit.frequency_hz), []).append(index)
     if ways.keys() <= {"absolute"}:
+        stated, problems = _stated(description, problems)
+        if stated and not problems:
+            from . import _decay
+
+            set_ = object.__setattr__
+            set_(description, "__class__", _decay.stated_class(type(description)))
         return problems
     # A frequency of another form is not a problem of its qudit.
     unstated = {
@@ -2559,6 +2619,8 @@ def _unstated(description: _Description, problems: list[Problem]) -> list[Proble
     problems = [p for p in problems if p.path not in unstated]
     if len(ways) > 1:
         from .._errors import _ranges
+
+        problems = _stated(description, problems)[1]
 
         said = "; ".join(
             f"{_FRAMES[way]} (qudits {_ranges(found)})" for way, found in sorted(ways.items())
@@ -2577,6 +2639,9 @@ def _unstated(description: _Description, problems: list[Problem]) -> list[Proble
         return problems
     own_carrier = "own_carrier" in ways
     problems = [p for p in problems if not p.path.endswith(".readout.frequency_hz")]
+    stated = []
+    if problems:
+        stated, problems = _stated(description, problems)
     problems += _readout_frequency_problems(description, own_carrier)
     if own_carrier:
         problems += _own_carrier_problems(description)
@@ -2596,6 +2661,11 @@ def _unstated(description: _Description, problems: list[Problem]) -> list[Proble
             from ._levels import levels_class
 
             cls = levels_class(cls)
+        # Stated decay over levels, as a system with frequencies is made.
+        if stated:
+            from . import _decay
+
+            cls = _decay.stated_class(cls)
         set_(description, "__class__", cls)
     return problems
 

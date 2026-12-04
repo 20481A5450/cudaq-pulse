@@ -11,10 +11,12 @@ two-level Rabi problem at the qudit's drive scale, and a sequence of them is
 a product of two-level rotations.
 """
 
+import ast
 import copy
 import json
 import math
 import pickle
+import re
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -324,7 +326,7 @@ def test_the_export_refuses_a_transition_tone_and_takes_the_line_tone():
 
 
 _POINTER = (
-    "state its decay per transition instead, as t1_us={(1, 0): 20.0, (2, 1): 15.0} "
+    "state its decay per transition instead, as t1_us={(1, 0): 50.0, (2, 1): 100.0} "
     "(from, to) and t2_star_us={(0, 1): 30.0, (1, 2): 20.0} (lower, upper)"
 )
 
@@ -356,6 +358,29 @@ def test_decay_on_a_carrier_qudit_is_refused_and_points_to_its_transitions(qudit
     # Two simulated levels: the 0-1 pair the values are measured on.
     p, _ = _populations(_system(**qudit), _rabi((0, 1)), 10, 1.0, levels=2)
     assert p.shape == (2,)
+
+
+def test_the_pointer_s_decay_is_taken_as_copied():
+    with pytest.raises(pulse.UnsupportedError) as raised:
+        _populations(_system(t1_us=20.0), _rabi((0, 1)), 10, 1.0)
+    pointer = str(raised.value).split("; state its decay per transition instead, as ")[1]
+    t1 = ast.literal_eval(re.search(r"t1_us=(\{[^}]*\})", pointer).group(1))
+    t2 = ast.literal_eval(re.search(r"t2_star_us=(\{[^}]*\})", pointer).group(1))
+    qs = _system(t1_us=t1, t2_star_us=t2)
+
+    @pulse.kernel
+    def rest(q, t: int):
+        wait(get_drive_line(q), t)
+
+    t = 1000
+    state = np.array([1.0, 1.0, 1.0], dtype=complex) / math.sqrt(3)
+    lowered = pulse.compile(rest, quantum_system=qs).lower(qs.qudits[0], t)
+    rho = pulse.simulate(lowered, initial_state=state, dt_ns=DT_NS).density_matrix
+    # Level 2 decays to 1 alone at 1 / T(2, 1); each stated pair's
+    # coherence at 1 / T2*, the levels rotating at 0 Hz with their carriers.
+    assert abs(rho[2, 2].real - math.exp(-t / (t1[(2, 1)] * 1e3)) / 3) < TOLERANCE
+    for pair, t2_us in t2.items():
+        assert abs(abs(rho[pair]) - math.exp(-t / (t2_us * 1e3)) / 3) < TOLERANCE
 
 
 def test_terms_that_count_a_ladder_are_refused():
@@ -477,11 +502,14 @@ def _blockade_reference(rate_hz, t_ns, t1_us=()):
     return np.real(np.diag(rho))
 
 
-def test_a_pair_term_that_names_levels_blocks_a_pair_of_carrier_qudits():
+@pytest.mark.parametrize("t1_us", [{}, {(1, 0): 0.3, (2, 1): 0.25}], ids=["closed", "decay"])
+def test_a_pair_term_that_names_levels_blocks_a_pair_of_carrier_qudits(t1_us):
     # A Rydberg-style blockade: |2, 2> shifted by 200 MHz, both 1-2 tones
     # driven from |1, 1>. A term that names its levels is a product of
-    # projectors, which has a law on a qudit with a carrier per transition.
-    pair = _pair([ResidualZZ((0, 1), rate_hz=2e8, levels=(2, 2))])
+    # projectors, which has a law on a qudit with a carrier per transition,
+    # also beside decay stated per transition.
+    decay = {"t1_us": t1_us, "t2_star_us": {}} if t1_us else {}
+    pair = _pair([ResidualZZ((0, 1), rate_hz=2e8, levels=(2, 2))], **decay)
     lowered = pulse.compile(_both_upper, quantum_system=pair).lower(
         pair.qudits[0], pair.qudits[1], 50
     )
@@ -489,19 +517,19 @@ def test_a_pair_term_that_names_levels_blocks_a_pair_of_carrier_qudits():
     state[4] = 1.0
     rho = pulse.simulate(lowered, initial_state=state, dt_ns=DT_NS).density_matrix
     p = np.real(np.diag(rho))
-    np.testing.assert_allclose(p, _blockade_reference(2e8, 50), atol=TOLERANCE)
+    np.testing.assert_allclose(p, _blockade_reference(2e8, 50, t1_us), atol=TOLERANCE)
     # Blocked: without the term both qudits reach level 2.
     assert p[8] < 0.01
-    free = _pair()
+    free = _pair(**decay)
     lowered = pulse.compile(_both_upper, quantum_system=free).lower(
         free.qudits[0], free.qudits[1], 50
     )
     p_free = np.real(
         np.diag(pulse.simulate(lowered, initial_state=state, dt_ns=DT_NS).density_matrix)
     )
-    np.testing.assert_allclose(p_free, _blockade_reference(0.0, 50), atol=TOLERANCE)
+    np.testing.assert_allclose(p_free, _blockade_reference(0.0, 50, t1_us), atol=TOLERANCE)
     # The entry without levels still counts a ladder there.
-    plain = _pair([ResidualZZ((0, 1), rate_hz=2e8)])
+    plain = _pair([ResidualZZ((0, 1), rate_hz=2e8)], **decay)
     lowered = pulse.compile(_both_upper, quantum_system=plain).lower(
         plain.qudits[0], plain.qudits[1], 50
     )
@@ -509,16 +537,22 @@ def test_a_pair_term_that_names_levels_blocks_a_pair_of_carrier_qudits():
         pulse.simulate(lowered, initial_state=state)
 
 
-def test_a_system_whose_carrier_qudits_name_levels_keeps_them_through_copies():
+@pytest.mark.parametrize("stated", [False, True], ids=["levels", "levels_and_decay"])
+def test_a_system_whose_carrier_qudits_name_levels_keeps_them_through_copies(stated):
+    decay = (
+        {"t1_us": {(1, 0): 50.0, (2, 1): 100.0}, "t2_star_us": {(0, 1): 30.0, (1, 2): 20.0}}
+        if stated
+        else {}
+    )
     named = [ResidualZZ((0, 1), rate_hz=2e8, levels=(2, 2))]
-    for qs in (
-        _pair(named),
-        _pair(named).replace(readout_crosstalk=[ReadoutCrosstalk(1, 0, -2e4)]),
-    ):
+    crosstalk = [ReadoutCrosstalk(1, 0, -2e4)]
+    for qs in (_pair(named, **decay), _pair(named, **decay).replace(readout_crosstalk=crosstalk)):
         assert qs.fingerprint not in {
-            _pair().fingerprint,
-            _pair([ResidualZZ((0, 1), rate_hz=2e8, levels=(1, 2))]).fingerprint,
+            _pair(**decay).fingerprint,
+            _pair([ResidualZZ((0, 1), rate_hz=2e8, levels=(1, 2))], **decay).fingerprint,
         }
+        if stated:
+            assert qs.fingerprint != _pair(named).fingerprint
         for again in (
             pickle.loads(pickle.dumps(qs)),
             copy.deepcopy(qs),
@@ -528,6 +562,8 @@ def test_a_system_whose_carrier_qudits_name_levels_keeps_them_through_copies():
             assert again == qs and again.fingerprint == qs.fingerprint
             assert type(again) is type(qs)
             assert again.residual_zz[0].levels == (2, 2)
+            if stated:
+                assert again.t1_times[0] == decay["t1_us"]
 
 
 def test_a_tone_above_the_simulated_levels_is_an_invalid_value():

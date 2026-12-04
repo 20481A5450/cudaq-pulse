@@ -97,7 +97,9 @@ class LevelsDescription:
     def _fingerprint_extra(self, value: tuple[Any, ...]) -> None:
         # A description with readout crosstalk writes its own extra once it
         # is built, into its slot: the levels are added when it is read.
-        for klass in type(self).__mro__[2:]:
+        # The classes after this one: another mixin may come before it.
+        mro = type(self).__mro__
+        for klass in mro[mro.index(LevelsDescription) + 1 :]:
             found = klass.__dict__.get("_fingerprint_extra")
             if found is not None:
                 found.__set__(self, value)

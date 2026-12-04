@@ -12,7 +12,12 @@ from operator import attrgetter
 from typing import Any, NoReturn
 
 from .._errors import InvalidTypeError, InvalidValueError
-from ..quantum_systems.base import _unmeasured, layout_anharmonicities, layout_frequencies
+from ..quantum_systems.base import (
+    _Description,
+    _unmeasured,
+    layout_anharmonicities,
+    layout_frequencies,
+)
 
 _QUDITS = attrgetter("qudits")
 
@@ -249,6 +254,11 @@ def _levels_terms(target: Any, residual: list[Any], levels: str) -> str:
             f"#pulse.static_term<zz, qudits = [{a}, {b}], levels = [{i}, {j}], rate_hz = {rate}>"
         )
     return ", ".join(terms)
+
+
+# What simulate asks a description for: a description whose qudits state
+# their decay per transition has its own (quantum_systems._decay).
+_Description._simulation_attributes = _target_attributes  # type: ignore[attr-defined]
 
 
 def _crosstalk_attributes(target: Any, active: set[int], module: Any = None) -> list[str]:

@@ -47,7 +47,6 @@ from ._attributes import (
     _check_levels,
     _f64,
     _level_attributes,
-    _target_attributes,
 )
 
 try:
@@ -490,7 +489,7 @@ def simulate(
             return system._simulated(_simulate_lowered, lowered, reset_time, options)  # type: ignore[no-any-return]
         from ..quantum_systems.drift import _reset_ns
 
-        _reset_ns(reset_time, lowered, system)
+        _reset_ns(reset_time, lowered, system, levels)
         return _simulate_lowered(lowered, quantum_system=quantum_system, **options)
     return _simulate_lowered(
         lowered,
@@ -1041,8 +1040,7 @@ def _simulate_compiled(
         raise InvalidValueError("the program uses no qudits; there is nothing to simulate")
     mode = {q: i for i, q in enumerate(qudits)}
     dims, level_fields = _level_attributes(target, qudits, levels)
-    base = _target_attributes(
-        target,
+    base = target._simulation_attributes(
         qudits,
         integrator=integrator,
         dephasing=dephasing,
