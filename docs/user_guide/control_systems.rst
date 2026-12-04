@@ -1105,7 +1105,9 @@ change into the drive after it, as a call of a fresh compile does, so its
 module text differs and its export can list two drives where a fresh
 compile lists one, or a phase change as an event of its own; under
 ``rcp`` and ``alap_rcp``, which place a program by its drives and readouts,
-other operations can then start at other cycles. Updates in the two
+drives and other operations can then start at other cycles, and a call of
+a fresh compile can be refused where the compile again is accepted and
+checks clean. Updates in the two
 arms of a branch stay independent. The export, the simulator and the controller checks all
 read the spaced program, so feedback latency, syncs and every other limit
 hold on it; a program with nothing to space keeps its schedule. Spacing

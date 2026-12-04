@@ -746,6 +746,32 @@ def test_a_program_with_a_float_wait_length_compiled_again_is_spaced_the_same(po
 
 
 @pulse.kernel
+def three_turned_waiting_then_called(a, b, c, length: float):
+    three_turned_waiting(a, b, c, length)
+    _first_bit.submit([readout(get_readout_line(a), square(40, 0.05))])
+
+
+# A classical call's simulation schedules the module again whatever its
+# float values set, so a kernel with both is not spaced from its end: under
+# the late schedules its compile raises as before, for every length, and no
+# call is checked against the bus.
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_program_with_a_float_wait_length_and_a_classical_call_is_not_spaced_from_its_end(
+    policy,
+):
+    machine = ControlSystem(controllers=[THREE])
+    compiled = pulse.compile(
+        three_turned_waiting_then_called, schedule=policy, control_system=machine
+    )
+    for length in (0.0, 4.0, 20.0):
+        if policy.startswith("alap"):
+            with pytest.raises(pulse.CompilationError, match="did not settle"):
+                compiled.lower(*Q[:3], length)
+            continue
+        assert check(compiled.lower(*Q[:3], length), THREE) == []
+
+
+@pulse.kernel
 def three_turned_after_a_block(a, b, c):
     _turned_block(a)
     three_turned(a, b, c)

@@ -1391,8 +1391,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   call of a fresh compile does. Its module text then differs, and its
   controller export can list two drives where a fresh compile lists one,
   or a phase change as an event of its own; under `rcp` and `alap_rcp`,
-  which place a program by its drives and readouts, other operations can then
-  start at other cycles.
+  which place a program by its drives and readouts, drives and other
+  operations can then start at other cycles, and a call of a fresh compile
+  can be refused where the compile again is accepted and checks clean.
 - **`max_concurrent_drives` and `max_concurrent_readouts` tell apart the
   rounds of a branch in a loop inside a loop.** The bound the check takes
   first treated the arms of a measured `if` in an inner rolled loop as the
