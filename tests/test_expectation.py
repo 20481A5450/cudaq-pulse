@@ -172,9 +172,9 @@ def test_the_statement_is_an_op_that_takes_and_gives_back_the_lines():
         return n
 
     text = pulse.compile(k).lower(QUBIT.qudits[0]).mlir()
-    line = next(x for x in text.splitlines() if "pulse.expectation" in x)
-    assert "pulse.expectation_number = 0" in line
-    assert 'pulse.operator = "number__0"' in line
+    line = next(x for x in text.splitlines() if "simulation.expectation" in x)
+    assert "number = 0" in line
+    assert 'operator_name = "number__0"' in line
     assert "duration_cycles = 0" in line
     assert "start_cycles = 40" in line
 
@@ -378,3 +378,88 @@ def test_a_program_that_measures_is_refused_by_the_simulation():
 
     with pytest.raises(pulse.UnsupportedError, match="in a program that measures"):
         pulse.simulate(k, QUBIT.qudits[0], levels=2)
+
+
+# ── A dialect of its own, loaded where a program holds one ───────────
+
+
+def _photons():
+    @pulse.kernel
+    def photons(q):
+        d = get_drive_line(q)
+        drive(d, square(40, 0.05))
+        return expectation(q, number)
+
+    return photons
+
+
+def _plain():
+    @pulse.kernel
+    def plain(q):
+        drive(get_drive_line(q), square(40, 0.05))
+
+    return plain
+
+
+_TAKEN = """
+module {
+  func.func @taken(%q: !pulse.qudit) attributes {
+      pulse.schedule_state = #pulse.schedule_state<timed>} {
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+    %n = arith.constant 40 : i64
+    %amp = arith.constant 0.05 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t <{duration_cycles = 40 : i64, start_cycles = 0 : i64}>
+        : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+    %d2 = simulation.expectation %d1 <{duration_cycles = 0 : i64, start_cycles = 40 : i64}>
+        {number = 0 : i64, operator_name = "number__0"} : !pulse.drive_line -> !pulse.drive_line
+    return
+  }
+}
+"""
+
+
+@pytest.mark.level0
+def test_every_reader_reads_a_program_that_takes_an_expectation():
+    from cudaq_pulse._native._cudaq_pulse_native import MLIRPipeline
+
+    q = OSCILLATOR.qudits[0]
+    lowered = pulse.compile(_photons()).lower(q)
+    want = pulse.simulate(lowered, levels=6).returned
+    # Bytecode: a pickle holds the module so.
+    again = pickle.loads(pickle.dumps(lowered))
+    assert pulse.simulate(again, levels=6).returned == pytest.approx(want)
+    # Text, parsed on its own.
+    text = lowered.mlir()
+    assert "simulation.expectation" in MLIRPipeline().parse_to_module(text).print()
+    # Text loaded as another compiler's module (a function of its qudits):
+    # the program holds the op, but not the operator, which only a kernel
+    # gives.
+    loaded = pulse.load(_TAKEN, entry="taken", qudits=[q])
+    assert "simulation.expectation" in loaded.mlir()
+    with pytest.raises(pulse.UnsupportedError, match="does not hold its operator"):
+        pulse.simulate(loaded, levels=6)
+
+
+def test_the_lowerings_to_the_simulators_dialects_refuse_it_by_name():
+    lowered = pulse.compile(_photons()).lower(OSCILLATOR.qudits[0])
+    for level in ("qop", "cudm", "llvm"):
+        with pytest.raises(RuntimeError, match="takes an expectation .*not built yet"):
+            lowered.mlir(level)
+
+
+def test_programs_with_and_without_one_compile_side_by_side_in_threads():
+    import concurrent.futures
+
+    q = OSCILLATOR.qudits[0]
+
+    def one(i):
+        lowered = pulse.compile(_photons() if i % 2 else _plain()).lower(q)
+        return lowered.mlir(), [(e.kind, e.start_cycles) for e in lowered.schedule]
+
+    serial = [one(i) for i in range(16)]
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(one, range(16))) == serial
+    assert all("simulation." in text for text, _ in serial[1::2])
+    assert not any("simulation." in text for text, _ in serial[0::2])

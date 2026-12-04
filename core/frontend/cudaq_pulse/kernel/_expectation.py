@@ -3,7 +3,7 @@
 """The statement ``expectation(qudit, operator)``, traced.
 
 Loaded when a kernel first makes the statement. It emits one
-``pulse.expectation`` that takes the qudit's lines and gives them back, and
+``simulation.expectation`` that takes the qudit's lines and gives them back, and
 gives the kernel a handle (``Expected``): a value only a simulation has,
 which the kernel returns and does not compute with. The handle holds the
 statement's number and its operator, so what a kernel returns holds the
@@ -144,7 +144,7 @@ def _emitted(builder: Any, operands: tuple[IRValue, ...], number: int, name: str
     if not hasattr(builder, "_record"):
         # The in-memory builder of the tests keeps every op as data.
         return builder.emit(
-            "pulse.expectation", operands, types, {"number": number, "operator": name}
+            "simulation.expectation", operands, types, {"number": number, "operator_name": name}
         )
     vid = builder._next_id
     results = tuple(IRValue(vid + i, vtype) for i, vtype in enumerate(types))

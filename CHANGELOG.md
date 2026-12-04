@@ -79,9 +79,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   or a complex number where the operator is not Hermitian. The operator is a
   function of the qudit's lowering operator, so one program is simulated at any
   number of levels. The statement takes no time: no pulse moves, and the value
-  is taken at the latest of the times the qudit's lines have reached. In the
-  Pulse dialect it is `pulse.expectation`, which takes the qudit's lines and
-  gives them back. This first part takes the statement at the top level of a
+  is taken at the latest of the times the qudit's lines have reached. In MLIR
+  it is `simulation.expectation`, which takes the qudit's lines and gives them
+  back, in a dialect of its own that is loaded only for a program that holds
+  one. This first part takes the statement at the top level of a
   kernel, of one qudit, in a program the density matrix simulates on the CPU
   without measurements; a statement in a loop or an arm of an if, of several
   qudits, in a program that measures, on the GPU, and the exports of a program

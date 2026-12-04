@@ -19,8 +19,6 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseCallOp.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIfOp.h.inc"
-#define GET_OP_CLASSES
-#include "cudaq-pulse/Dialect/Pulse/PulseExpectationOp.h.inc"
 
 using namespace mlir;
 
@@ -45,7 +43,6 @@ void PulseDialect::initialize() {
       >();
   addOperations<CallOp>();
   addOperations<LeaveIfOp>();
-  addOperations<ExpectationOp>();
 }
 
 } // namespace pulse

@@ -82,15 +82,14 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIfOp.h.inc"
-#define GET_OP_CLASSES
-#include "cudaq-pulse/Dialect/Pulse/PulseExpectation.h"
-#include "cudaq-pulse/Dialect/Pulse/PulseExpectationOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
 #define GET_TYPEDEF_CLASSES
 #include "cudaq-pulse/Dialect/Classical/ClassicalTypes.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
+
+#include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 
 #include "ContextDialects.h"
 #include "DetectorLeases.h"
@@ -654,8 +653,10 @@ mlir::OwningOpRef<mlir::ModuleOp> parseModule(const std::string &text,
                                               const std::string &what) {
   DiagnosticCollector diagnostics(ctx);
   auto module = mlir::parseSourceString<mlir::ModuleOp>(text, ctx);
-  if (!module)
+  if (!module) {
+    cudaq_pulse::requireSimulationDialect(text, ctx);
     diagnostics.fail(what);
+  }
   return module;
 }
 
@@ -5302,9 +5303,9 @@ public:
   /// Refuse a program that takes expectations: only a simulation runs one,
   /// and nothing on a controller stands for it.
   void refuseExpectations() {
-    if (pulse::expectationVerified()) [[unlikely]]
+    if (simulation::loaded()) [[unlikely]]
       if (module_
-              ->walk([](pulse::ExpectationOp) {
+              ->walk([](simulation::ExpectationOp) {
                 return mlir::WalkResult::interrupt();
               })
               .wasInterrupted())
@@ -5325,7 +5326,7 @@ public:
   next_measurement(const std::vector<std::vector<int64_t>> &path) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     // A program that takes expectations is simulated on a path of its own.
-    if (pulse::expectationVerified()) [[unlikely]]
+    if (simulation::loaded()) [[unlikely]]
       if (!expectations().empty())
         throw ExpectationsHeld("the program takes expectations");
     auto readouts = readoutOps();
@@ -5370,15 +5371,13 @@ public:
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     std::vector<ExpectationStop> found;
     pulse::AllocationTracer trace;
-    module_->walk([&](pulse::ExpectationOp op) {
+    module_->walk([&](simulation::ExpectationOp op) {
       int64_t qudit = -1;
       if (auto *allocation = trace(op->getOperand(0)))
         qudit = pulse::quditOf(allocation);
-      found.emplace_back(
-          op->getAttrOfType<mlir::IntegerAttr>("pulse.expectation_number")
-              .getInt(),
-          op->getAttrOfType<mlir::StringAttr>("pulse.operator").str(), qudit,
-          op.getStartCycles().value_or(-1));
+      found.emplace_back(static_cast<int64_t>(op.getNumber()),
+                         op.getOperatorName().str(), qudit,
+                         op.getStartCycles().value_or(-1));
     });
     return found;
   }
@@ -7302,6 +7301,61 @@ private:
   }
 };
 
+/// The shared contexts of the programs that take expectations: made as
+/// SharedContextPool's, with the simulation dialect loaded as well, and
+/// retired at the same limits. A builder takes one when the program it
+/// builds or reads turns out to hold an expectation; no other program
+/// reaches one, so the contexts every other program is built in never load
+/// the dialect. Made on first use, as is its handling of forks (that of
+/// SharedContextPool::handleForks).
+class SimulationContextPool {
+public:
+  /// A context with the simulation dialect, charged `words` packed words.
+  static std::shared_ptr<mlir::MLIRContext> acquire(int64_t words) {
+    const SharedContextPool::Budget limits = SharedContextPool::budget();
+    static std::once_flag forks;
+    std::call_once(forks, [] {
+      pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
+                     [] {
+                       State &pool = state();
+                       if (pool.current)
+                         new std::shared_ptr<mlir::MLIRContext>(
+                             std::move(pool.current));
+                       pool.uses = 0;
+                       pool.words = 0;
+                       lock().unlock();
+                     });
+    });
+    std::lock_guard<std::mutex> guard(lock());
+    State &pool = state();
+    if (!pool.current || ++pool.uses > limits.modules ||
+        pool.words >= limits.words) {
+      pool.current = makeContext(cudaq_pulse::simulationContextDialects());
+      pool.current->loadAllAvailableDialects();
+      pool.uses = 1;
+      pool.words = 0;
+    }
+    pool.words += words;
+    return pool.current;
+  }
+
+private:
+  struct State {
+    std::shared_ptr<mlir::MLIRContext> current;
+    int64_t uses = 0;
+    int64_t words = 0;
+  };
+  static std::mutex &lock() {
+    static std::mutex mutex;
+    return mutex;
+  }
+  // Never destroyed, as SharedContextPool's.
+  static State &state() {
+    static auto *pool = new State();
+    return *pool;
+  }
+};
+
 bool isTimedPulseType(mlir::Type type) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
                    pulse::ToneType, pulse::MeasurementType>(type) ||
@@ -7520,6 +7574,9 @@ public:
     const int64_t *d = stream.data();
     const size_t len = stream.shape(0);
     SharedContextPool::charge(ctx_.get(), static_cast<int64_t>(len));
+  // Where the decoding starts again in a context with the simulation dialect
+  // (kOpExpectation): everything below is made anew.
+  decode:
     auto loc = builder_->getUnknownLoc();
 
     if (clock_ghz <= 0.0)
@@ -8607,6 +8664,13 @@ public:
         int64_t number = p[1 + 3 * n], bytes = p[2 + 3 * n];
         if (number < 0 || bytes < 0 || plen != 3 + 3 * n + (bytes + 7) / 8)
           throw std::invalid_argument("packed: malformed expectation");
+        // Only a context of a program that takes expectations has the
+        // simulation dialect: the program is built again from its first
+        // record in one (SimulationContextPool).
+        if (!ctx_->getLoadedDialect<simulation::SimulationDialect>()) {
+          takeSimulationContext(static_cast<int64_t>(len));
+          goto decode;
+        }
         llvm::SmallVector<mlir::Value> lines;
         llvm::SmallVector<mlir::Type> types;
         for (int64_t j = 0; j < n; ++j) {
@@ -8614,20 +8678,12 @@ public:
           types.push_back(p[3 + 3 * j] == 1 ? mlir::Type(readoutTy)
                                             : mlir::Type(driveTy));
         }
-        // A module built here is not verified before the passes run.
-        pulse::detail::expectationVerified.store(true,
-                                                 std::memory_order_relaxed);
-        auto expectation =
-            pulse::ExpectationOp::create(*builder_, loc, types, lines,
-                                         /*start_cycles=*/{},
-                                         /*duration_cycles=*/{},
-                                         /*period_cycles=*/{});
-        expectation->setAttr("pulse.expectation_number",
-                             builder_->getI64IntegerAttr(number));
-        expectation->setAttr("pulse.operator",
-                             builder_->getStringAttr(llvm::StringRef(
-                                 reinterpret_cast<const char *>(p + 3 + 3 * n),
-                                 static_cast<size_t>(bytes))));
+        auto expectation = simulation::ExpectationOp::create(
+            *builder_, loc, types, lines, static_cast<uint64_t>(number),
+            llvm::StringRef(reinterpret_cast<const char *>(p + 3 + 3 * n),
+                            static_cast<size_t>(bytes)),
+            /*start_cycles=*/{}, /*duration_cycles=*/{},
+            /*period_cycles=*/{});
         for (int64_t j = 0; j < n; ++j)
           bind(p[2 + 3 * j], expectation.getResult(j));
         break;
@@ -9119,8 +9175,19 @@ public:
   PulseModule load(const std::string &module, const std::string &source,
                    bool runTime, const std::vector<std::string> &rewrites) {
     std::lock_guard<std::mutex> guard(lock_);
-    SharedContextPool::charge(
-        ctx_.get(), static_cast<int64_t>((module.size() + source.size()) / 8));
+    const auto words = static_cast<int64_t>((module.size() + source.size()) / 8);
+    SharedContextPool::charge(ctx_.get(), words);
+    try {
+      return read(module, source, runTime, rewrites);
+    } catch (const cudaq_pulse::NeedsSimulationDialect &) {
+      takeSimulationContext(words);
+    }
+    return read(module, source, runTime, rewrites);
+  }
+
+  /// The module of load(), read into this builder's context.
+  PulseModule read(const std::string &module, const std::string &source,
+                   bool runTime, const std::vector<std::string> &rewrites) {
     PulseModule result(
         ctx_, parseModule(module, ctx_.get(), "cannot read a pickled module"));
     if (!source.empty())
@@ -9146,14 +9213,33 @@ public:
       throw nb::python_error();
     return nb::steal(made);
   }
+  /// `read()`, again in a context with the simulation dialect where the
+  /// module holds an expectation and this builder's context does not have
+  /// the dialect.
+  template <typename Read> static auto reading(PulseModuleBuilder &self,
+                                               Read read) {
+    try {
+      return read();
+    } catch (const cudaq_pulse::NeedsSimulationDialect &) {
+      self.takeSimulationContext(0);
+    }
+    return read();
+  }
   nb::object load_callables(nb::handle module) {
-    return loaded(cudaq_pulse::loader::callables(ctx_.get(), module.ptr()));
+    return reading(*this, [&] {
+      return loaded(cudaq_pulse::loader::callables(ctx_.get(), module.ptr()));
+    });
   }
   nb::object load_link_names(nb::handle module) {
-    return loaded(cudaq_pulse::loader::linkNames(ctx_.get(), module.ptr()));
+    return reading(*this, [&] {
+      return loaded(cudaq_pulse::loader::linkNames(ctx_.get(), module.ptr()));
+    });
   }
   nb::object load_submissions(nb::handle module) {
-    return loaded(cudaq_pulse::loader::submissions(ctx_.get(), module.ptr()));
+    return reading(*this, [&] {
+      return loaded(
+          cudaq_pulse::loader::submissions(ctx_.get(), module.ptr()));
+    });
   }
   PulseModule load_function(nb::handle module, nb::handle entry,
                             double clock_ghz, int64_t qudits,
@@ -9162,13 +9248,22 @@ public:
     Py_ssize_t size =
         PyBytes_Check(module.ptr()) ? PyBytes_Size(module.ptr()) : 0;
     SharedContextPool::charge(ctx_.get(), static_cast<int64_t>(size / 8));
-    return PulseModule(ctx_,
-                       cudaq_pulse::loader::function(
-                           ctx_.get(), module.ptr(), entry.ptr(), clock_ghz,
-                           qudits, latencies.ptr(), keys.ptr(), devices.ptr()));
+    return reading(*this, [&] {
+      return PulseModule(
+          ctx_, cudaq_pulse::loader::function(
+                    ctx_.get(), module.ptr(), entry.ptr(), clock_ghz, qudits,
+                    latencies.ptr(), keys.ptr(), devices.ptr()));
+    });
   }
 
 private:
+  /// Builds and reads from now on in a context of SimulationContextPool,
+  /// charged `words` packed words: the program holds an expectation.
+  [[gnu::cold, gnu::noinline]] void takeSimulationContext(int64_t words) {
+    ctx_ = SimulationContextPool::acquire(words);
+    builder_ = std::make_unique<mlir::OpBuilder>(ctx_.get());
+  }
+
   std::shared_ptr<mlir::MLIRContext> ctx_;
   std::unique_ptr<mlir::OpBuilder> builder_;
   std::mutex lock_;
@@ -9375,8 +9470,15 @@ public:
   PulseModule parse_to_module(const std::string &mlir_text) {
     auto ctx = makeContext(registry_);
     ctx->loadAllAvailableDialects();
-    auto module =
-        parseModule(mlir_text, ctx.get(), "Failed to parse MLIR text");
+    mlir::OwningOpRef<mlir::ModuleOp> module;
+    try {
+      module = parseModule(mlir_text, ctx.get(), "Failed to parse MLIR text");
+    } catch (const cudaq_pulse::NeedsSimulationDialect &) {
+      // A text that takes expectations: the context is this call's own, so
+      // it loads the dialect before any other thread can reach it.
+      ctx->getOrLoadDialect<simulation::SimulationDialect>();
+      module = parseModule(mlir_text, ctx.get(), "Failed to parse MLIR text");
+    }
     return PulseModule(ctx, std::move(module));
   }
 

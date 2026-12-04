@@ -431,33 +431,6 @@ def SyncOp : PulseOp<"sync", []> {
   let hasFolder = 1;
 }
 
-def ExpectationOp : PulseOp<"expectation", []> {
-  let summary = "Where a simulation takes an expectation value";
-  let description = [{
-    The point of the program where a simulation takes the expectation
-    value of an operator on a qudit: the kernel statement
-    `expectation(q, operator)`. It takes the qudit's lines and gives each
-    back at the time it came in, so it takes no time and no line waits for
-    it; it stands at the latest of those times. Its number among the
-    kernel's expectations, counted from 0 in program order, is
-    `pulse.expectation_number`; `pulse.operator` names the operator, a
-    function of the qudit's lowering operator that the program holds by
-    that name. Hardware runs nothing for it: the exports refuse a program
-    that holds one.
-
-    ```mlir
-    %d1, %r1 = pulse.expectation %d0, %r0 <{start_cycles = 40 : i64}>
-        {pulse.expectation_number = 0 : i64, pulse.operator = "number__0"}
-        : !pulse.drive_line, !pulse.readout_line
-        -> !pulse.drive_line, !pulse.readout_line
-    ```
-  }];
-  let arguments = !con((ins Variadic<AnyLineType>:$lines), PulseTimingArgs);
-  let results = (outs Variadic<AnyLineType>:$updated_lines);
-  let assemblyFormat = "$lines `` custom<Timing>(\"getOperationName()\", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` qualified(type($lines)) `->` qualified(type($updated_lines))";
-  let hasVerifier = 1;
-}
-
 def GetCurrentTimeOp : PulseOp<"get_current_time", [Pure]> {
   let summary = "Get the current time of a line as a timepoint";
   let description = [{

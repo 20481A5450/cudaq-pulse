@@ -66,9 +66,6 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
-#define GET_OP_CLASSES
-#include "cudaq-pulse/Dialect/Pulse/PulseExpectation.h"
-#include "cudaq-pulse/Dialect/Pulse/PulseExpectationOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
 #define GET_TYPEDEF_CLASSES
@@ -4517,8 +4514,8 @@ private:
       noteEnd(time, t);
       return mlir::success();
     }
-    if (pulse::expectationVerified()) [[unlikely]]
-      if (auto expectation = mlir::dyn_cast<pulse::ExpectationOp>(op)) {
+    if (simulation::loaded()) [[unlikely]]
+      if (auto expectation = mlir::dyn_cast<simulation::ExpectationOp>(op)) {
         // Each line leaves at the time it came in; the op stands at the
         // latest of them. Nothing waits for it, and it ends nothing.
         int64_t time = 0;
@@ -5283,8 +5280,8 @@ private:
         }
       return mlir::success();
     }
-    if (pulse::expectationVerified()) [[unlikely]]
-      if (auto expectation = mlir::dyn_cast<pulse::ExpectationOp>(op)) {
+    if (simulation::loaded()) [[unlikely]]
+      if (auto expectation = mlir::dyn_cast<simulation::ExpectationOp>(op)) {
         // Each line comes in at the time it is needed after the op; the op
         // stands at the latest of them, and needs no line earlier. A line
         // nothing needs after it does not place it, as a line nothing used
@@ -7448,8 +7445,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     // An expectation stands where the passes placed it, though it plays
     // nothing. The passes take one only at the top level of the function
     // (schedule() refuses any other), so it is placed once.
-    if (pulse::expectationVerified()) [[unlikely]]
-      region.walk([&](pulse::ExpectationOp expectation) {
+    if (simulation::loaded()) [[unlikely]]
+      region.walk([&](simulation::ExpectationOp expectation) {
         auto it = scheduler.samples.find(expectation);
         if (it == scheduler.samples.end() || it->second.size() != 1)
           return;
@@ -7544,8 +7541,8 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
       [[unlikely]]
     return mlir::failure();
   // Nor, yet, an expectation anywhere but directly in the function.
-  if (pulse::expectationVerified()) [[unlikely]] {
-    mlir::WalkResult nested = function.walk([&](pulse::ExpectationOp op) {
+  if (simulation::loaded()) [[unlikely]] {
+    mlir::WalkResult nested = function.walk([&](simulation::ExpectationOp op) {
       if (op->getParentOp() == function.getOperation())
         return mlir::WalkResult::advance();
       op.emitError("an expectation in a loop, an arm of an if or a schedule "

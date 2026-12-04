@@ -1,33 +1,38 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// pulse.expectation: generated on its own (PulseExpectationOp.*.inc), so the
-// other ops' generated code is as it was before it.
-
-#include "mlir/Bytecode/BytecodeOpInterface.h"
-#include "mlir/IR/Builders.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/OpImplementation.h"
 
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
-#include "cudaq-pulse/Dialect/Pulse/PulseExpectation.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseTimingFormat.h"
-
 #define GET_TYPEDEF_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 
-#define GET_OP_CLASSES
-#include "cudaq-pulse/Dialect/Pulse/PulseExpectationOp.h.inc"
+#include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 
 using namespace mlir;
 
-namespace pulse {
+#include "cudaq-pulse/Dialect/Simulation/SimulationDialect.cpp.inc"
 
-std::atomic<bool> detail::expectationVerified{false};
+namespace simulation {
+
+std::atomic<bool> detail::loaded{false};
+
+void SimulationDialect::initialize() {
+  detail::loaded.store(true, std::memory_order_relaxed);
+  addOperations<
+#define GET_OP_LIST
+#include "cudaq-pulse/Dialect/Simulation/SimulationOps.cpp.inc"
+      >();
+}
+
+// The timing of the generated printer and parser (custom<Timing>).
+using pulse::parseTiming;
+using pulse::printTiming;
 
 LogicalResult ExpectationOp::verify() {
-  detail::expectationVerified.store(true, std::memory_order_relaxed);
   Operation *op = getOperation();
   if (getLines().empty())
     return emitOpError("takes at least one line of its qudit");
@@ -40,10 +45,6 @@ LogicalResult ExpectationOp::verify() {
       return emitOpError("line ")
              << index << " is a " << op->getOperand(index).getType()
              << ", but its result is a " << op->getResult(index).getType();
-  if (!op->getAttrOfType<IntegerAttr>("pulse.expectation_number") ||
-      !op->getAttrOfType<StringAttr>("pulse.operator"))
-    return emitOpError("needs pulse.expectation_number (an integer) and "
-                       "pulse.operator (a string)");
   // Placed, it takes no time.
   if (getStartCycles().has_value() != getDurationCycles().has_value())
     return emitOpError("is placed with start_cycles and duration_cycles "
@@ -57,15 +58,15 @@ LogicalResult ExpectationOp::verify() {
 
 LogicalResult refuseExpectation(Operation *scope, StringRef who) {
   WalkResult found = scope->walk([&](ExpectationOp expectation) {
-    expectation.emitError("an expectation (pulse.expectation) is taken only "
-                          "by a simulation; ")
+    expectation.emitError("an expectation (simulation.expectation) is taken "
+                          "only by a simulation; ")
         << who << " cannot take it";
     return WalkResult::interrupt();
   });
   return failure(found.wasInterrupted());
 }
 
-} // namespace pulse
+} // namespace simulation
 
 #define GET_OP_CLASSES
-#include "cudaq-pulse/Dialect/Pulse/PulseExpectationOp.cpp.inc"
+#include "cudaq-pulse/Dialect/Simulation/SimulationOps.cpp.inc"

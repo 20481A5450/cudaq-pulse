@@ -16,7 +16,7 @@ func.func @in_a_loop() {
   %c3 = arith.constant 3 : index
   %d9 = scf.for %i = %c0 to %c3 step %c1 iter_args(%d = %d0) -> (!pulse.drive_line) {
     // expected-error @+1 {{an expectation in a loop, an arm of an if or a schedule block is not scheduled yet}}
-    %d1 = pulse.expectation %d {pulse.expectation_number = 0 : i64, pulse.operator = "z__0"} : !pulse.drive_line -> !pulse.drive_line
+    %d1 = simulation.expectation %d {number = 0 : i64, operator_name = "z__0"} : !pulse.drive_line -> !pulse.drive_line
     scf.yield %d1 : !pulse.drive_line
   }
   return
