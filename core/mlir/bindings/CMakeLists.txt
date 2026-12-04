@@ -59,6 +59,7 @@ nanobind_add_module(
   "${_build_stamp}"
   ContextDialects.cpp
   DetectorLeases.cpp
+  HoldWaits.cpp
   LengthInference.cpp
   ModuleLoader.cpp
   ProgramLimitError.cpp

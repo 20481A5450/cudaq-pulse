@@ -1087,6 +1087,41 @@ def test_a_long_program_is_exported_and_checked_in_linear_time():
     _assert_linear("export", runs, 8 * TOLERANCE)
 
 
+@pytest.mark.scaling
+def test_every_qudits_dressed_level_2_is_found_in_linear_time():
+    from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+    from cudaq_pulse.quantum_systems.base import dressed_frequencies, dressed_level_energy
+
+    # Chains of eight qudits side by side: each qudit's level 2 is worked
+    # out among its own chain, so eight times the qudits is eight times the
+    # work, unless finding a qudit's group reads every coupling.
+    def systems(n: int):
+        qudits = {
+            q: PhysicalQudit(q, 5.0e9 + 60e6 * (q % 8), 30.0, 20.0, anharmonicity_hz=-250e6)
+            for q in range(n)
+        }
+        couplings = [Coupling((q, q + 1), 5e6) for q in range(n - 1) if q % 8 != 7]
+        made = []
+        # One for python_work's first call, one for the call it counts: a
+        # system of its own each, whose 0-1 table is made beforehand.
+        for k in range(2):
+            qs = pulse.quantum_system(name=f"chains-{n}-{k}", qudits=qudits, couplings=couplings)
+            assert dressed_frequencies(qs._description) is not None
+            made.append(qs._description)
+
+        def run() -> None:
+            description = made.pop(0)
+            for q in range(n):
+                dressed_level_energy(description, q, 2)
+
+        return run
+
+    small, large = 64, 512
+    work = {n: python_work(systems(n)) for n in (small, large)}
+    for count in work[small]:
+        assert work[large][count] <= work[small][count] * large / small, work
+
+
 def _sweep(compiled, sweep: list[float], monkeypatch) -> None:
     """Lower *compiled* at each length of *sweep*: after the first, none may
     trace the kernel or build a native module, and each shares the first's.

@@ -91,6 +91,7 @@
 
 #include "ContextDialects.h"
 #include "DetectorLeases.h"
+#include "HoldWaits.h"
 #include "LengthInference.h"
 #include "ModuleLoader.h"
 #include "SegmentBoundaries.h"
@@ -5021,7 +5022,10 @@ public:
   /// drive, readout and frame change numbered in walk order
   /// (`pulse.op_id`, which controller_program() gives with `ids`) and held
   /// back as `holds` gives by number (`pulse.hold_cycles`: the cycles its
-  /// line stays idle before it), every other hold removed.
+  /// line stays idle before it), every other hold removed. A negative
+  /// number moves a drive or a readout ahead instead: a wait after it
+  /// places it (waitAfterHeld) and is removed once the module is scheduled
+  /// (dropSpacingWaits).
   PulseModule with_holds(const std::map<int64_t, int64_t> &holds,
                          const std::string &policy, int64_t maxDrives,
                          int64_t maxReadouts, int64_t readoutLatency,
@@ -5044,12 +5048,18 @@ public:
       else
         op->removeAttr("pulse.hold_cycles");
     });
+    bool ahead = cudaq_pulse::waitAfterHeld(*copy, holds);
     PulseModule result(ctx_, std::move(copy));
     result.loops_ = loops_;
     result.runTime_ = runTime_;
     result.keepSource();
     runSchedule(*result.module_, true, policy, maxDrives, maxReadouts,
                 readoutLatency, switchPenalty, "pulse scheduling failed");
+    if (ahead) {
+      cudaq_pulse::dropSpacingWaits(*result.module_);
+      if (result.source_)
+        cudaq_pulse::dropSpacingWaits(*result.source_);
+    }
     result.verified();
     return result;
   }
@@ -9299,8 +9309,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("switch_penalty") = 0)
       .def("with_holds", &PulseModule::with_holds,
            nb::call_guard<nb::gil_scoped_release>(),
-           "This module with its ops held back as `holds` gives by op "
-           "number, scheduled again",
+           "This module with its ops held back, or moved ahead, as `holds` "
+           "gives by op number, scheduled again",
            nb::arg("holds"), nb::arg("policy"), nb::arg("max_drives") = 4,
            nb::arg("max_readouts") = 2, nb::arg("readout_latency") = 0,
            nb::arg("switch_penalty") = 0)

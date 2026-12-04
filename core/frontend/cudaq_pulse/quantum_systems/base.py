@@ -1554,18 +1554,43 @@ _ANHARMONICITIES: weakref.WeakKeyDictionary[
 ] = weakref.WeakKeyDictionary()
 
 
-# The qudits the couplings *pairs* join to *qudit*, it among them.
-def _group_of(
-    description: Any, qudit: int, pairs: list[Any], hops: int | None = _HOPS
-) -> list[int]:
-    group, edge = {qudit}, set([qudit])
+# Per description: its exchange couplings (_exchange_pairs) and, by qudit,
+# the positions in them of the couplings that touch it, in order; made at
+# the first dressed level above the first, so that each later one reads
+# its own qudits' couplings, not every coupling of the system. Made whole
+# before it is kept: two threads that make it at once keep equal ones.
+_NEIGHBOURS: weakref.WeakKeyDictionary[Any, tuple[list[Any], dict[int, list[int]]]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _neighbours(description: Any) -> tuple[list[Any], dict[int, list[int]]]:
+    made = _NEIGHBOURS.get(description)
+    if made is None:
+        pairs = _exchange_pairs(description)
+        touching: dict[int, list[int]] = {}
+        for i, ((a, b), _) in enumerate(pairs):
+            touching.setdefault(a, []).append(i)
+            if b != a:
+                touching.setdefault(b, []).append(i)
+        made = (pairs, touching)
+        _NEIGHBOURS[description] = made
+    return made
+
+
+# The qudits the exchange couplings of *description* join to *qudit*
+# within *hops* couplings (all of them for None), it among them.
+def _group_of(description: Any, qudit: int, hops: int | None = _HOPS) -> list[int]:
+    pairs, touching = _neighbours(description)
+    group, edge = {qudit}, {qudit}
     while edge and (hops is None or hops > 0):
         reached = set()
-        for (a, b), _ in pairs:
-            if a in edge and b not in group:
-                reached.add(b)
-            elif b in edge and a not in group:
-                reached.add(a)
+        for q in edge:
+            for i in touching.get(q, ()):
+                a, b = pairs[i][0]
+                other = b if a == q else a
+                if other not in group:
+                    reached.add(other)
         group |= reached
         edge = reached
         if hops is not None:
@@ -1647,8 +1672,8 @@ def _group_level(description: Any, qudit: int, level: int) -> float:
     known = _LEVELS.setdefault(description, {})
     found = known.get((qudit, level))
     if found is None:
-        pairs = _exchange_pairs(description)
-        group = _group_of(description, qudit, pairs)
+        pairs, touching = _neighbours(description)
+        group = _group_of(description, qudit)
         model = description.model
         energies = {
             q: model.energies_hz(
@@ -1657,7 +1682,13 @@ def _group_level(description: Any, qudit: int, level: int) -> float:
             )
             for q in group
         }
-        within = [(q, s) for q, s in pairs if set(q) <= set(group)]
+        # The couplings among the group, in the order of the system's.
+        inside = set(group)
+        within = [
+            pairs[i]
+            for i in sorted({i for q in group for i in touching.get(q, ())})
+            if inside.issuperset(pairs[i][0])
+        ]
         found = _level(energies, within, qudit, level)[0]
         known[qudit, level] = found
     return found
@@ -1727,9 +1758,7 @@ def layout_anharmonicities(
     # that qudit's share.
     simulated = dict(zip(kept, shape, strict=True))
     marked = [
-        q
-        for q in kept
-        if simulated[q] > 2 and not inside.issuperset(_group_of(description, q, pairs))
+        q for q in kept if simulated[q] > 2 and not inside.issuperset(_group_of(description, q))
     ]
     if not marked:
         known[tuple(kept), shape] = _NOTHING_MOVED
