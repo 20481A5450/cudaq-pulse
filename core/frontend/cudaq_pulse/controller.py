@@ -219,12 +219,16 @@ _IDS = ("id", "shape_id")
 class ControllerLimitError(CompilationError):
     """A scheduled program exceeds a limit of the controller it is for.
 
-    ``violations`` has every limit exceeded: a tuple, or past 10,000 of
-    them in rolled loops a sequence that builds each one when read, with an
-    exact ``len()``. For a control system with processors, ``usage`` is the
-    program's ``UsageReport``: what each processor holds against its limits,
-    and each limit exceeded with by how much (``usage.exceeded``); the
-    message ends with its table.
+    ``violations`` has every limit exceeded, as text: a tuple, or past
+    10,000 of them in rolled loops a sequence that builds each one when
+    read, with an exact ``len()``. ``exceeded`` has them as data, a tuple
+    of dicts: one per limit, place and line (``where``, ``limit``,
+    ``line``), with how many violations it has (``count``), the ``value``
+    furthest past its ``bound`` in ``unit``, and the first ``cycle``; a
+    rolled loop's entries stay as many whatever its rounds. For a control
+    system with processors, ``usage`` is the program's ``UsageReport``:
+    what each processor holds against its limits, and each limit exceeded
+    with by how much (``usage.exceeded``); the message ends with its table.
     """
 
     def __init__(
@@ -246,6 +250,22 @@ class ControllerLimitError(CompilationError):
 
             table = "\n" + _format_usage(usage, exceeds=False)
         super().__init__(f"the program {what}:\n  {shown}{tail}{table}", code="controller_limit")
+
+    @property
+    def exceeded(self):  # type: () -> tuple[dict[str, Any], ...]
+        """The limits exceeded as data (see the class): read from the texts
+        of ``violations`` the first time it is asked for, and kept. Setting
+        it keeps the entries set in its place."""
+        entries = self.__dict__.get("_exceeded")
+        if entries is None:
+            from ._limits import exceeded
+
+            entries = self._exceeded = exceeded(self.violations, self.usage)
+        return entries
+
+    @exceeded.setter
+    def exceeded(self, entries):  # type: (tuple[dict[str, Any], ...]) -> None
+        self._exceeded = entries
 
 
 def _listed(violations: Sequence[str]) -> bool:

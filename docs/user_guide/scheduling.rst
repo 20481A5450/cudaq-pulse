@@ -441,6 +441,245 @@ past them is then placed as ``"rcp"`` places it, for ``"asap"``, or as
 ``"alap_rcp"`` does, for ``"alap"``, and its ``options.schedule`` names
 that policy.
 
+.. _schedule-summary:
+
+Summarize a schedule
+--------------------
+
+``summary(program)`` says what one schedule takes of each resource, as
+plain data: a ``dict`` of numbers and, per resource, a tuple of small
+dicts. Two schedules of a kernel then compare with ``==``, a comprehension
+or a loop; nothing else is needed. The function is in its own module,
+loaded when it is first imported:
+
+.. code-block:: python
+   :class: fragment
+
+   from cudaq_pulse.summary import summary
+
+   @pulse.kernel
+   def three(a, b, c):
+       da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+       drive(da, da.get_calibration(pulse.gates.X))
+       drive(db, db.get_calibration(pulse.gates.X))
+       drive(dc, dc.get_calibration(pulse.gates.X))
+       drive(dc, dc.get_calibration(pulse.gates.X))
+       sync(da, db, dc)
+
+   lanes = pulse.ControlSystem(max_concurrent_drives=2)
+   rows = {
+       policy: summary(
+           pulse.compile(three, quantum_system=qs, control_system=lanes, schedule=policy).lower(a, b, c)
+       )
+       for policy in ("asap", "alap", "rcp", "alap_rcp")
+   }
+   pprint.pprint(rows["rcp"], sort_dicts=False, width=88)
+
+.. code-block:: text
+
+   {'duration_cycles': 240,
+    'clock_ghz': 2.0,
+    'exact': True,
+    'pulses': 4,
+    'min_feedback_cycles': None,
+    'lanes': {'drive': {'peak': 2, 'most': 2}, 'readout': {'peak': 0, 'most': None}},
+    'lines': ({'line': 0,
+               'role': 'drive',
+               'qudit': 0,
+               'controller': None,
+               'pulses': 1,
+               'busy_cycles': 80,
+               'idle_cycles': 160,
+               'tones': 1,
+               'waveform_samples': 80},
+              {'line': 1,
+               'role': 'drive',
+               'qudit': 1,
+               'controller': None,
+               'pulses': 1,
+               'busy_cycles': 80,
+               'idle_cycles': 160,
+               'tones': 1,
+               'waveform_samples': 80},
+              {'line': 2,
+               'role': 'drive',
+               'qudit': 2,
+               'controller': None,
+               'pulses': 2,
+               'busy_cycles': 160,
+               'idle_cycles': 80,
+               'tones': 1,
+               'waveform_samples': 80}),
+    'detectors': (),
+    'links': (),
+    'loops': (),
+    'exceeded': (),
+    'violation_count': 0}
+
+Times are clock cycles of the program (keys that end in ``_cycles``);
+``clock_ghz`` is there once, so ``cycles / clock_ghz`` is nanoseconds.
+
+``lanes``
+   By kind, the most drives and the most readouts at once (``peak``)
+   against what the control system plays at once (``most``, ``None`` where
+   it states none).
+
+``lines``
+   One entry per control line, ordered by qudit and role, each with its
+   ``line`` number as ``ScheduledEvent.line`` gives it: two spellings of a
+   kernel that fetch their lines in another order list them alike. An
+   entry has the controller that drives the line, its pulses, the cycles it is busy
+   and idle, its distinct tones and the samples of its distinct waveforms.
+
+``detectors``
+   Per detector of a controller: its readouts, the cycles they take and
+   the cycles it is held for, with its recovery time.
+
+``links``
+   Per link of a classical call, and per controller for a link with an
+   instance on each: its calls, the cycles its requests take to send, the
+   most slots held at once against its slots, and the least slack of an
+   answer. They are the figures of ``controller_usage`` and
+   ``classical_report()``, read from them.
+
+``loops``
+   One entry per rolled loop, however often it runs: its trips, the loop
+   it is in (``parent``), where its first round starts, its period, and
+   per line, in the order of ``lines``, the line's own period, the cycles
+   it is busy in a round and whether its last pulse ends the round.
+
+``exact`` is false where the schedule does not fix the figures: timing
+that can move while the program runs (``program.timing`` says where; the
+figures are those of the schedule as placed), a module that still waits
+for its float values (``program.generic``, summarized at its lowest wait
+lengths), or pulses that can slide against one another, whose ``peak`` is
+then ``None``. A branch counts as its busier arm. A program whose schedule
+depends on its arguments' values has no summary (``UnsupportedError``).
+
+The rows of the four policies, side by side, and the lines of two of them:
+
+.. code-block:: python
+   :class: fragment
+
+   for policy, row in rows.items():
+       limits = [found["limit"] for found in row["exceeded"]]
+       print(policy, row["duration_cycles"], row["lanes"]["drive"]["peak"], limits)
+
+   x, y = rows["asap"], rows["rcp"]
+   print([{k: (p[k], q[k]) for k in p if p[k] != q[k]} for p, q in zip(x["lines"], y["lines"])])
+
+.. code-block:: text
+
+   asap 160 3 ['max_concurrent_drives']
+   alap 160 3 ['max_concurrent_drives']
+   rcp 240 2 []
+   alap_rcp 240 2 []
+   [{'idle_cycles': (80, 160)}, {'idle_cycles': (80, 160)}, {'idle_cycles': (0, 80)}]
+
+``"asap"`` and ``"alap"`` end 80 cycles sooner and drive three lines at
+once, one more than the two lanes: without a controller nothing holds
+them to the lanes, and the summary says they are past them.
+
+``exceeded`` has one dict per limit, place and line the schedule is past:
+what exceeds it (``where``: the control system, a controller as
+``controllers[i]``, a link, a processor or a classical function; in a
+control system of several controllers, a controller with a model is
+``controllers[i] (model)``, as its violations name it, those of its shared
+lines too, and the one controller of a system is ``controllers[0]``, with or
+without a model); the limit's name (a field of
+``ControlSystem``, ``Controller``, ``Link`` or ``Processor`` where it is
+one) and the control line its violations name by number (``None`` where
+they name none: a limit not of one line, a detector, a line several qudits
+share, a controller's clock); how many violations it has (``count``); the
+``value`` furthest past its ``bound``, in ``unit`` (for a detector, the
+cycle a readout starts at against the cycle the detector is free); and the
+first ``cycle`` it is found at (``None`` where its violations name none).
+A line that does not start or last whole steps of its controller's own
+clock is named in its violations by qudit (``line d3 moves in timesteps of
+4 cycles; ...``), not by controller or number: its entry has ``where`` and
+``line`` ``None``, and there is one such entry per line. A violation whose
+text no entry reads, such as one made by hand, still counts, in an entry
+whose fields are ``None`` but ``count``. ``violation_count`` is the number
+of violations, the sum of the counts.
+
+A schedule that is refused
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A program past a limit of its controller does not lower:
+``compiled.lower(*args)`` raises ``ControllerLimitError``, whose
+``violations`` word each limit exceeded and whose ``exceeded`` has the
+same entries as a summary, read from those texts the first time it is
+asked for. ``summary(compiled, *args)`` takes the
+arguments of the call and gives the summary of the schedule that was
+refused, with every limit it is past; for a schedule within its limits it
+is ``summary(compiled.lower(*args))``.
+
+.. code-block:: python
+   :class: fragment
+
+   small = pulse.ControlSystem(controllers=[pulse.Controller(max_pulses=3)], max_concurrent_drives=2)
+   compiled = pulse.compile(three, quantum_system=qs, control_system=small, schedule="asap")
+   row = summary(compiled, a, b, c)
+   print(row["duration_cycles"], row["violation_count"])
+   pprint.pprint(row["exceeded"], sort_dicts=False, width=88)
+
+.. code-block:: text
+
+   160 2
+   ({'where': 'controllers[0]',
+     'limit': 'max_pulses',
+     'line': None,
+     'count': 1,
+     'value': 4,
+     'bound': 3,
+     'unit': 'pulses',
+     'cycle': None},
+    {'where': 'control system',
+     'limit': 'max_concurrent_drives',
+     'line': None,
+     'count': 1,
+     'value': 3,
+     'bound': 2,
+     'unit': 'drives',
+     'cycle': 0})
+
+A violation inside a rolled loop is one in every round, and
+``ControllerLimitError.violations`` lists each; its entry counts them, so
+``exceeded`` has as many entries however many rounds the loop plays:
+
+.. code-block:: python
+   :class: fragment
+
+   @pulse.kernel(unroll_threshold=0)
+   def rounds(a, n: int):
+       d = get_drive_line(a)
+       for _ in range(n):
+           drive(d, square(16, 0.1))
+
+   short = pulse.ControlSystem(controllers=[pulse.Controller(min_pulse_cycles=64)])
+   compiled = pulse.compile(rounds, quantum_system=qs, control_system=short, schedule="asap")
+   try:
+       compiled.lower(a, 100_000)
+   except pulse.controller.ControllerLimitError as error:
+       print(len(error.violations), error.violations[1])
+       pprint.pprint(error.exceeded, sort_dicts=False, width=88)
+
+.. code-block:: text
+
+   100000 line 0 (drive of qudit 0): the drive at 16 lasts 16 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)
+   ({'where': 'controllers[0]',
+     'limit': 'min_pulse_cycles',
+     'line': 0,
+     'count': 100000,
+     'value': 16,
+     'bound': 64,
+     'unit': 'cycles',
+     'cycle': 0},)
+
+A program that asks for no summary pays nothing for it: the summary loads
+when first used, and the entries are read only when ``exceeded`` or a
+summary asks for them, so a ``lower()`` that refuses a program makes none.
+
 Schedules inside schedules
 --------------------------
 

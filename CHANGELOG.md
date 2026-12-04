@@ -17,6 +17,47 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
 - **An `if` tests a number that several measurement results chose.** A number the arms of measurement-conditioned ifs or conditional expressions set (`lo = 1 if s0 else 0`, `hi = 2 if s1 else 0`) already took part in arithmetic and in pulse ops, and an `if` on it compiled where one result alone decided it; a test that depends on two or more results, such as `if lo + hi == 2:`, raised `CompilationError` ("would depend on more than one measurement"). It now compiles: the test is evaluated while the kernel traces for each combination of outcomes, and the `if` is traced as the nested ifs on the results that the same condition written on them gives (`if not s0 and s1:`), with the same IR, schedule and export for a single test. A result is not tested where the test comes out the same whichever way it went, given the results tested before it (`lo + hi >= 2` tests `s1` alone). An `if` / `elif` chain or a `match` on such a number tests each result once on the way to an arm: eight arms on a register of three results are eight conditional arms of three tests each. The controller export gains no term: every condition is `is_set` of one readout, as before. What such a number takes is what Python computes on each of its values: `+`, `-`, `*`, `/`, `//`, `%`, `**`, unary minus, `abs`, `min`, `max`, `int`, `float`, `round`, `divmod`, `str`, `isinstance`, pure functions such as `math.sqrt`, methods of the values, the six comparisons and `is`, on ints and floats; `&`, `|`, `^`, `~`, `<<` and `>>` on ints and bools (`if (lo + hi) & 2:`), which raised `CompilationError` or a `TypeError`; `in` and `not in` against a tuple, list, set, frozenset, dict or range of numbers known when the kernel traces (`if lo + hi in (1, 2):`), which raised a `CompilationError` that printed internal names; `and`, `or` and conditional expressions of such numbers; and a test kept in a name, negated, or combined with `and`, `or` and `not`. What Python raises for, for any combination of outcomes, is a `CompilationError` that names the kernel line and the combination by the readouts' numbers, where a bare `ZeroDivisionError`, `OverflowError` or `ValueError` escaped: a division by zero, an overflow, `int()` of a NaN; so are a float in a bitwise operation, a negative shift count, `~` of a bool, and an integer of more than 4,194,304 bits from `**`, `pow()` or `<<`. Such a number has no hash and no text while the kernel traces: as a member of a set or a key of a dict, in a lookup in one, in an f-string or under `%s`, and under `type()`, it gave a constant answer about the tracer's own value (`1 in {lo, hi}` and `str(n) == "2"` were always false) and is now a `CompilationError`, except `str(n)` and `format(n)`, which are the text of each value. The limit of 64 combinations of outcomes per number is unchanged (six results where every combination counts), one operation on three or more such numbers is evaluated for at most 4,096 combinations of their values, and a test that also depends on the answer of a classical call is refused as before. Numbers chosen in two loops that are not one inside the other do not combine, also where a tuple, a list or a conditional expression holds them: that is a `CompilationError`, where an amplitude made from both failed in lowering with a `RuntimeError`.
+- **`summary(program)` and `summary(compiled, *args)`: what a schedule
+  takes of each resource, as plain data.** `from cudaq_pulse.summary import
+  summary`; `summary(program)` of a scheduled kernel returns a `dict` with the
+  program's length in clock cycles, its pulses, the most drives and readouts
+  at once by kind against the control system's (`lanes`), and per resource a
+  tuple of small dicts: `lines` (ordered by qudit and role, each with its
+  `line` number: pulses, busy and idle cycles, tones, waveform samples),
+  `detectors`, `links` (calls, slots held at once, least slack of an answer)
+  and `loops` (trips, period, and each line's period and busy cycles in a
+  round; a loop stays one entry however often it runs). Two schedules of a
+  kernel compare with `==` or a comprehension. The length, whether the timing
+  can move, and the links' figures are read from `duration`, `timing`,
+  `controller_usage` and `classical_report()`. `summary(compiled, *args)` is
+  `summary(compiled.lower(*args))`, and where the control system refuses the
+  schedule and `lower` raises `ControllerLimitError`, it is the refused
+  schedule's summary; `lower` raises as before.
+- **`ControllerLimitError.exceeded`: the limits a schedule is past, as
+  data.** One dict per limit, place and line (`where`, `limit`, `line`), with
+  how many violations it has (`count`), the `value` furthest past its `bound`
+  in `unit`, and the first `cycle`; a rolled loop's entries are counted from
+  its body, so there are as many however many rounds it plays. The entries
+  are read from the texts of the violations the first time `exceeded` is
+  asked for, and kept: a `lower()` that refuses a program makes none, and an
+  error pickled before that read reads the same entries; entries set on
+  `exceeded` are kept in place of those read. `where` is `controllers[i]`
+  for a controller's limit, and `controllers[i] (model)` for a controller
+  with a model in a control system of several, as its violations name it
+  (the one controller of a system is `controllers[0]`, with or without a
+  model); `line` and `cycle` are those the texts name (`None` for a
+  detector's, a shared line's or a clock's line; a line off its
+  controller's clock steps is named by qudit only, so its entry has `where`
+  `None`, one entry per line). A text no entry reads, such as one made by
+  hand, still counts, in an entry whose fields are `None` but `count`. The
+  summary's `exceeded` is the same, and its `violation_count` the number of
+  violations, the sum of the counts (of a refused schedule, the length of
+  `ControllerLimitError.violations`). The texts of
+  `ControllerLimitError.violations`, `UsageReport.violations` and
+  `controller.check()` are plain strings, as before. Importing the package,
+  and compiling, lowering, exporting or checking a program, within its limits
+  or refused, load neither `cudaq_pulse.summary` nor the module that reads
+  the entries.
 - **`scheduled.timing`: where a compiled program's timing is exact and where
   it can move.** A wait whose length is the answer of a classical call, and
   an answer of a `latency_mode="blocking"` function, let what follows them
@@ -506,6 +547,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A shared line names its controller's model, as the controller's own
+  violations do.** In a control system of several controllers, the texts
+  that name a line several qudits share named its controller by its place
+  only, `the readout line of qudits 2..3 (controllers[1].readout_lines[0])`,
+  where the same controller's own violations say `controllers[1] (B): ...`.
+  They now say `(controllers[1] (B).readout_lines[0])` where the controller
+  has a model: the violations of its tone frequencies, waveform memory and
+  tones at once, and the `UnsupportedError` of a format /1 export that finds
+  no tone slots of the line for every path. A controller without a model,
+  and the one controller of a system, are named as before. On a system of
+  one controller with a model, a capability the controller lacks
+  (`supports`) is worded `controllers[0]: ... needs 'sync', ...`, where it
+  was `controllers[0] (model): ...`: the controller's other violations there
+  name no model.
 - **The guide says what a line's `native_frequency_hz` is on a system with
   couplings.** The backend program page called it the qudit's 0-1 frequency.
   It is the frequency the qudit's 0-1 drive tone plays at, the qudit's

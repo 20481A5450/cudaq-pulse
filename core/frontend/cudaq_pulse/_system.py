@@ -2560,7 +2560,10 @@ class ControlSystem:
             controller = self.controllers[index]
             if controller.supports is None or capability in controller.supports:
                 return
-            needs = f"{_label(index, controller)}: {where(event)} needs {capability!r}"
+            label = (
+                _label(index, controller) if len(self.controllers) > 1 else f"controllers[{index}]"
+            )
+            needs = f"{label}: {where(event)} needs {capability!r}"
             lacks = (
                 f"{needs}, which the one Controller compile() was given does not support; "
                 f"write that part of the program without {capability!r}, or {_DESCRIBE}"

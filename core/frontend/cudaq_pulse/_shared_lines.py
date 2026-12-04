@@ -260,19 +260,22 @@ def undelayed(controllers: Sequence[Controller]) -> list[Controller]:
 
 class Physical:
     """A shared line of a control system: its line, its controller's index
-    and the label checks name it by."""
+    and the label checks name it by: its place, which names the controller
+    as the controller's own violations do, with the *model* they show
+    (``None`` for none)."""
 
     __slots__ = ("line", "owner", "label", "role", "qudits", "tones")
 
-    def __init__(self, found: _Line, owner: int, position: int) -> None:
+    def __init__(self, found: _Line, owner: int, position: int, model: str | None) -> None:
         self.line = found
         self.owner = owner
         self.role = found._role
         self.qudits = found.qudits
         self.tones = found.max_concurrent_tones
+        named = f"controllers[{owner}] ({model})" if model else f"controllers[{owner}]"
         self.label = (
             f"the {self.role} line of qudits {_ranges(list(self.qudits))} "
-            f"(controllers[{owner}].{self.role}_lines[{position}])"
+            f"({named}.{self.role}_lines[{position}])"
         )
 
 
@@ -290,7 +293,11 @@ def physical(system: ControlSystem) -> Mapping[tuple[str, int], Physical] | None
             for position, each in enumerate(cast("Sequence[_Line]", lines)):
                 # A broadcast line (four items) has one tone: nothing is shared.
                 if len(each) == 3:
-                    shared = Physical(each, owner, position)
+                    # Its controller's own violations show the model where
+                    # the system has several controllers.
+                    several = len(system.controllers) > 1
+                    model = controller.model if several else None
+                    shared = Physical(each, owner, position, model)
                     for qudit in shared.qudits:
                         found[(shared.role, qudit)] = shared
     result = found or None
