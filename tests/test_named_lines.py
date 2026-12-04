@@ -913,3 +913,88 @@ def test_a_model_may_drive_a_lines_transition_alone():
     # The line's 1-2 drive leaves |0> alone on such a model; the qudit's own
     # operator also turns 0-1, off resonance by the anharmonicity.
     assert p_alone < 1e-9 < 1e-5 < p_ladder
+
+
+# ── With the limits of a line's output ──────────────────────────────────────
+
+
+def _limited(*lines, **limits):
+    control = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=list(lines), readout_lines=[0], **limits)]
+    )
+    return pulse.quantum_system("transmon_surface17", layout=[0], control_system=control)
+
+
+def _lower(qs, kernel):
+    return pulse.compile(kernel, quantum_system=qs).lower(qs.qudits[0])
+
+
+@pulse.kernel
+def on_ge(q):
+    drive(get_drive_line(q), square(40, 0.1))
+
+
+@pulse.kernel
+def on_ef(q):
+    drive(get_drive_line(q, line="ef"), square(40, 0.1))
+
+
+@pulse.kernel
+def small_on_both(q):
+    ge = get_drive_line(q)
+    ef = get_drive_line(q, line="ef")
+    drive(ge, square(40, 0.05))
+    drive(ef, square(40, 0.05))
+
+
+@pulse.kernel
+def large_on_both(q):
+    ge = get_drive_line(q)
+    ef = get_drive_line(q, line="ef")
+    drive(ge, square(40, 0.2))
+    drive(ef, square(40, 0.2))
+
+
+def test_a_line_s_slew_limit_is_its_own_not_its_qudit_s():
+    from cudaq_pulse.controller import ControllerLimitError
+
+    qs = _limited(DriveLine(0, max_slew_per_ns=0.05), DriveLine(0, name="ef", transition=(1, 2)))
+    _lower(qs, on_ef)
+    with pytest.raises(ControllerLimitError, match=r"line 0 .*DriveLine.max_slew_per_ns"):
+        _lower(qs, on_ge)
+
+
+def test_two_lines_of_one_qudit_are_two_outputs():
+    from cudaq_pulse.controller import ControllerLimitError
+
+    qs = _limited(0, DriveLine(0, name="ef", transition=(1, 2)), max_slew_per_ns=0.15)
+    _lower(qs, small_on_both)
+    with pytest.raises(ControllerLimitError) as error:
+        _lower(qs, large_on_both)
+    assert "on its output" not in str(error.value)
+
+
+def test_a_refusal_names_a_named_line_by_its_name():
+    from cudaq_pulse.controller import ControllerLimitError
+
+    qs = _limited(0, DriveLine(0, name="ef", transition=(1, 2)), max_slew_per_ns=0.05)
+    with pytest.raises(ControllerLimitError, match=r"drive line 'ef' of qudit 0 \(line 0\): "):
+        _lower(qs, on_ef)
+    with pytest.raises(ControllerLimitError, match=r"line 0 \(drive of qudit 0\): "):
+        _lower(qs, on_ge)
+
+
+def test_a_line_s_offset_is_from_its_own_tone():
+    from cudaq_pulse.controller import ControllerLimitError
+
+    qs = _limited(0, DriveLine(0, name="ef", transition=(1, 2)), max_frequency_offset_hz=5e7)
+    _lower(qs, on_ef)
+
+    @pulse.kernel
+    def ef_on_ge(q):
+        d = get_drive_line(q)
+        drive(d, square(40, 0.1), tone=d.tones[(1, 2)])
+
+    with pytest.raises(ControllerLimitError, match=r"line 0 .* from the line's"):
+        _lower(qs, ef_on_ge)
+
