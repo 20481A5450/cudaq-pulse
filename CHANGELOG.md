@@ -281,6 +281,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   pulse that drives such a coupling (it is on at `strength_hz` throughout),
   and so no pumped process and no cat-qubit target. Couplings given no
   operator, and every system, program and result without one, are unchanged.
+- **A fill drives other qudits' idle drive lines.** An `IdleReplacement` fill
+  may drive and wait on other qudits' drive lines, each at its own tone, when
+  each of those lines is idle over the whole window: every line it plays on
+  starts and ends the window with the qudit's own. A window is left alone,
+  and its `result` says why, when such a line is busy in it, when the fills
+  of two windows drive one line in one of its idle stretches, or when it is
+  that line's own window. Programs without idle replacement compile as they
+  did.
 - **A kernel names a qudit it was not given.** A qudit handle a kernel reads
   from a global or a closure (`qs.qudits[2]`) is that qudit, and a dict keyed
   by qudit handles may be read with one of the kernel's qudits

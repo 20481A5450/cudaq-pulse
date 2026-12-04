@@ -354,10 +354,37 @@ A fill shorter than its window is completed with
 waits: centred by default, or at the window's start or end with
 ``align="start"`` or ``align="end"``. A fill longer than its window is a
 ``CompilationError`` that gives both lengths; shorten the fill or raise the
-threshold. In this version a fill drives and waits on its own qudit's drive
-line, at that line's tone, and may shift the tone's phase by constants that
-add up to zero; a readout, a ``sync``, a change of frequency, another line
-or a classical call in a fill is a ``CompilationError``.
+threshold. In this version a fill drives and waits on drive lines, each at
+that line's tone, and may shift those tones' phases by constants that add up
+to zero on each; a readout, a ``sync``, a change of frequency, a readout
+line, a coupling line or a classical call in a fill is a
+``CompilationError``.
+
+**Other qudits' lines.** A fill may drive the drive lines of other qudits,
+which it names as a kernel does (see :doc:`kernels`), when each of those lines
+is idle over the whole window:
+
+.. code-block:: python
+
+   BUFFER = {qs.qudits[0]: qs.qudits[1]}
+
+   @pulse.kernel
+   def hold(q, window):
+       drive(get_drive_line(q), square(window, 0.05))
+       drive(get_drive_line(BUFFER[q]), square(window, 0.2))
+
+   held = compiled.replace_idle(
+       pulse.IdleReplacement(hold, threshold=40, qudits=[qs.qudits[0]])
+   )
+
+Every line the fill plays on starts the window where the qudit's own line
+does, and ends it there too (the lines meet in a ``sync`` at both ends). The
+window is left alone, and its ``result`` says why, when one of those lines is
+busy in it (an operation on it, its qudit's readout, or a coupling line
+that reaches its qudit: ``qudit 1 is busy from 120 to 160``), when the
+fills of two windows drive one line in one of its idle stretches, or when
+it is that line's own window: a window whose line another window's fill
+drives is not filled again.
 
 **Loops.** A window in a loop is written once, in the loop's body, and the
 loop stays rolled: a thousand rounds compile as nine do. A ``sync`` of the
