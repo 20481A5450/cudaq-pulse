@@ -37,8 +37,8 @@ extern std::atomic<bool> loaded;
 inline bool loaded() { return detail::loaded.load(std::memory_order_relaxed); }
 
 /// Whether `text`, MLIR text or bytecode that a context without the
-/// dialect could not read, names it: the readers then read it again in a
-/// context that has it.
+/// dialect could not parse, names it: it is then parsed again in a context
+/// that has it.
 inline bool named(llvm::StringRef text) {
   return text.contains("simulation.expectation") ||
          (text.starts_with("ML\xefR") && text.contains(kDialectName));

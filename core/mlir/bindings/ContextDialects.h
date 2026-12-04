@@ -49,10 +49,10 @@ mlir::DialectRegistry sharedContextDialects();
 /// such programs. A shared context of any other program never loads it.
 mlir::DialectRegistry simulationContextDialects();
 
-/// Thrown by a reader that fails on text or bytecode that names the
-/// simulation dialect, in a context without it: a reader that can reads it
-/// again in a context with the dialect; to any other caller it is the
-/// refusal of a program that takes an expectation.
+/// Thrown where parsing text or bytecode that names the simulation dialect
+/// fails in a context without it: a caller that can parses it again in a
+/// context with the dialect; to any other caller it is the refusal of a
+/// program that takes an expectation.
 struct NeedsSimulationDialect : std::runtime_error {
   NeedsSimulationDialect();
 };

@@ -421,7 +421,7 @@ module {
 
 
 @pytest.mark.level0
-def test_every_reader_reads_a_program_that_takes_an_expectation():
+def test_a_program_that_takes_an_expectation_is_read_back_on_every_path():
     from cudaq_pulse._native._cudaq_pulse_native import MLIRPipeline
 
     q = OSCILLATOR.qudits[0]
