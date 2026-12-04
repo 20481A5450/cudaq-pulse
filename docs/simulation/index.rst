@@ -212,9 +212,12 @@ What is not modeled
 - With two levels a qudit's anharmonicity is calibration metadata only.
 - Emulation runs timing and classical calls without physics.
 
-The simulation lowering fails explicitly for observables, systems with no
-simulation model, arbitrary Python waveform callbacks, and waveform-algebra
-nodes. "Unsupported Execution Features" in
+The simulation lowering fails explicitly for observables and for systems
+with no simulation model. Built-in waveforms, ``custom`` and
+``custom_samples`` waveforms and their arithmetic (``wf_add``, ``wf_sub``,
+``wf_mul``, ``wf_scale``, ``wf_neg``) simulate on both backends, also with
+float kernel arguments in them, affine or not. "Unsupported Execution
+Features" in
 :doc:`../user_guide/gpu_execution` has the whole list, and "Calibrated
 gates" in :doc:`../user_guide/transmon_surface17` says what the built-in
 system's simulation includes.
