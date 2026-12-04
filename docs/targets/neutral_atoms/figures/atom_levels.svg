@@ -1,0 +1,121 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="524.16pt" height="221.76pt" viewBox="0 0 524.16 221.76" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">The levels of one atom and its tones</title>
+ <desc id="desc">A level diagram of one atom. Levels 0 and 1, low and close together, are the qubit; level 2, far above, is its Rydberg level. A solid two-headed arrow joins levels 0 and 1, labelled line.tone, the 0-1 carrier, and another joins levels 1 and 2, labelled line.tones[(1, 2)], the 1-2 carrier. Two dashed arrows go down from level 2 to level 0 and to level 1, labelled (2, 0) and (2, 1), the decays stated by t1_us entry. A note says there is no ladder: each transition has a carrier of its own.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 221.76
+L 524.16 221.76
+L 524.16 0
+L 0 0
+L 0 221.76
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="line2d_1">
+    <path d="M 96.48 186.48
+L 175.68 186.48
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #3d6fa3; stroke-width: 2.2"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 197.28 157.68
+L 276.48 157.68
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #3d6fa3; stroke-width: 2.2"/>
+   </g>
+   <g id="line2d_3">
+    <path d="M 139.68 35.28
+L 240.48 35.28
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #c2185b; stroke-width: 2.2"/>
+   </g>
+   <g id="text_1">
+    <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="89.28" y="188.81" transform="rotate(-0 89.28 188.81)">level 0</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="190.08" y="160.01" transform="rotate(-0 190.08 160.01)">level 1</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="132.48" y="37.61" transform="rotate(-0 132.48 37.61)">level 2 (Rydberg)</text>
+   </g>
+   <g id="patch_2">
+    <path d="M 144.63 185.96
+Q 181.08 172.08 217.52 158.19
+" style="fill: none; stroke: #5b8c00; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 148.64 186.36
+L 144.63 185.96
+L 147.36 182.99
+z
+" style="fill: #5b8c00; stroke: #5b8c00; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 213.51 157.79
+L 217.52 158.19
+L 214.79 161.16
+z
+" style="fill: #5b8c00; stroke: #5b8c00; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5b8c00" x="186.48" y="200.26" transform="rotate(-0 186.48 200.26)">line.tone: the 0-1 carrier</text>
+   </g>
+   <g id="patch_3">
+    <path d="M 240.18 156.25
+Q 227.88 96.48 215.57 36.70
+" style="fill: none; stroke: #5b8c00; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 241.22 152.36
+L 240.18 156.25
+L 237.69 153.09
+z
+" style="fill: #5b8c00; stroke: #5b8c00; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 214.53 40.59
+L 215.57 36.70
+L 218.06 39.86
+z
+" style="fill: #5b8c00; stroke: #5b8c00; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5b8c00" x="236.88" y="95.39" transform="rotate(-0 236.88 95.39)">line.tones[(1, 2)]: the 1-2 carrier</text>
+   </g>
+   <g id="patch_4">
+    <path d="M 157.68 35.28
+Q 136.08 110.88 114.87 185.08
+" style="fill: none; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #5c636a; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 117.59 182.11
+L 114.87 185.08
+L 114.13 181.12
+z
+" style="fill: #5c636a; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #5c636a; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 179.28 35.28
+Q 193.68 94.68 207.73 152.66
+" style="fill: none; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #5c636a; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 208.63 148.74
+L 207.73 152.66
+L 205.14 149.59
+z
+" style="fill: #5c636a; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #5c636a; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="132.48" y="113.38" transform="rotate(-0 132.48 113.38)">(2, 0)</text>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="200.16" y="113.38" transform="rotate(-0 200.16 113.38)">(2, 1)</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #5c636a" transform="translate(330.48 158.68)">levels 0 and 1: the qubit</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #5c636a" transform="translate(330.48 169.86)">no ladder: each transition</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #5c636a" transform="translate(330.48 180.26)">has a carrier of its own</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #5c636a" transform="translate(330.48 189.77)">dashed: decays, by t1_us entry</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p0eb2b633b2">
+   <rect x="2.88" y="2.88" width="518.4" height="216"/>
+  </clipPath>
+ </defs>
+</svg>

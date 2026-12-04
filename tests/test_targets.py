@@ -14,7 +14,9 @@ case's page under ``docs/tutorials/by_use_case/``; the index links every
 example of the folders of ``examples/`` it names; and a test of ``tests/``
 runs the target page's code. A new target is a new folder of the same form,
 a line in the table of contents of ``docs/targets/index.rst`` and a card
-there under the target's title.
+there under the target's title. A target in development that has no shipped
+system yet says so on its index and has no system page, and one with no
+use-case tutorial yet is named in ``_NO_TUTORIAL_YET``.
 
 A use-case tutorial of ``docs/tutorials/`` shows a step's code for each
 target that runs it, in a tab of a ``tab-set`` with ``:sync-group: target``.
@@ -45,6 +47,9 @@ _ROOT = Path(__file__).resolve().parents[1]
 _DOCS = _ROOT / "docs"
 _TARGETS = _DOCS / "targets"
 _FOLDERS = sorted(p.parent for p in _TARGETS.glob("*/index.rst"))
+# Targets in development with no tab on a use-case tutorial yet.
+_NO_TUTORIAL_YET = {"neutral_atoms"}
+_NO_SYSTEM = "It has no shipped system yet."
 
 pytestmark = pytest.mark.skipif(not _TARGETS.is_dir(), reason="needs the source tree's docs/")
 
@@ -151,7 +156,12 @@ def test_a_target_has_every_part(folder):
     for part in ("index.rst", "target.rst", "status.inc", "figures/target.py"):
         assert (folder / part).is_file(), f"{folder.name} has no {part}"
     systems = [p for p in folder.glob("*.rst") if p.name not in ("index.rst", "target.rst")]
-    assert systems, f"{folder.name} has no page for a shipped system"
+    without = _NO_SYSTEM in " ".join((folder / "index.rst").read_text().split())
+    assert bool(systems) != without, (
+        f"{folder.name} has no page for a shipped system"
+        if not systems
+        else f"{folder.name}/index.rst says it has no shipped system, but has a page for one"
+    )
 
 
 @pytest.mark.parametrize("folder", _FOLDERS, ids=lambda p: p.name)
@@ -217,6 +227,9 @@ def test_a_test_runs_the_target_page(folder):
 def test_a_target_has_a_tab_on_a_use_case_tutorial(folder):
     tests = _tutorial_test()
     pages = [page.name for page in _tabbed_pages() if _target_id(folder) in tests.targets(page)]
+    if folder.name in _NO_TUTORIAL_YET:
+        assert not pages, f"{folder.name} has a tab now: take it out of _NO_TUTORIAL_YET"
+        return
     assert pages, f"no tutorial of docs/tutorials/ has a tab for {folder.name}"
 
 
