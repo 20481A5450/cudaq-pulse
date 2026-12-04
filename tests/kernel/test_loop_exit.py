@@ -720,8 +720,7 @@ def _amplitudes(ir) -> list[float]:
     return [op.attrs["amplitude"] for op in ir.ops if op.kind == "pulse.square"]
 
 
-@pytest.mark.level0
-@pytest.mark.parametrize("budget", [1, 2, 16])
+@pytest.mark.parametrize("budget", [1, pytest.param(2, marks=pytest.mark.level0), 16])
 @pytest.mark.parametrize("leave", ["break", "continue"])
 def test_host_code_before_the_loop_runs_once(budget, leave):
     """An iterator read before the loop gives the trace its first value and
@@ -1026,9 +1025,25 @@ def _shape(body: str):
     return pulse.kernel(scope["k"])
 
 
-# Level 0 holds each shape once.
-@pytest.mark.parametrize("rounds", [pytest.param(100, marks=pytest.mark.level0), 2])
-@pytest.mark.parametrize("shape", SHAPES)
+# Level 0 holds four shapes once, level 1 the rest.
+_LEVEL0_SHAPES = {
+    "the reset last in the round",
+    "in the else arm of its if, code after the loop",
+    "a loop over a list after the if",
+    "a condition kept before the loop, its result bound again",
+}
+
+
+@pytest.mark.parametrize(
+    ("shape", "rounds"),
+    [
+        pytest.param(shape, rounds, marks=pytest.mark.level0)
+        if rounds == 100 and shape in _LEVEL0_SHAPES
+        else pytest.param(shape, rounds)
+        for shape in SHAPES
+        for rounds in (100, 2)
+    ],
+)
 def test_a_break_leaves_its_loop_wherever_the_interpreter_sends_it(shape, rounds):
     # The loops and ops it traces to, and the ifs after the loop, if any.
     body, (loops, ops, *ifs) = SHAPES[shape]
@@ -1047,8 +1062,13 @@ def test_a_loop_is_left_on_a_condition_of_two_results_kept_in_a_name(shape):
     assert text.count("pulse.leave_if") == 1 and text.count("scf.for") == 1
 
 
-@pytest.mark.level0
-@pytest.mark.parametrize("shape", REFUSED_SHAPES)
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param(shape, marks=pytest.mark.level0) if i < 2 else shape
+        for i, shape in enumerate(REFUSED_SHAPES)
+    ],
+)
 def test_a_break_that_is_not_taken_is_refused_for_what_it_is(shape):
     body, message = REFUSED_SHAPES[shape]
     with pytest.raises(CompilationError, match=message) as refused:

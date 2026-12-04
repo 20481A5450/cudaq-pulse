@@ -227,7 +227,16 @@ To choose the level of a new test, ask in this order:
 1. Would a failure mean a wrong result for a user, or a broken written
    promise, and does each case take under a second, without a child process?
    Level 0. Say so in the pull request: level 0 is kept small, and
-   `tests/test_levels.py` fails when it holds more than 600 cases.
+   `tests/test_levels.py` fails when it holds more than 600 cases, or when
+   one test has more than 4 cases there. A sweep (the same contract under
+   each schedule policy or control system, a corpus, a grid of values)
+   keeps one to four representative cases at level 0 and the rest at
+   level 1: mark the cases that stay with
+   `pytest.param(..., marks=pytest.mark.level0)`, or those that leave with
+   `marks=pytest.mark.level1` under a `level0` marker on the test. Only the
+   shipped examples and the IR goldens of every Python version keep every
+   case at level 0. GPU cases do not count: the CPU jobs of a pull request
+   never run them.
 2. Does it check exact wording, a repr, an internal table, a pin or the
    docs, or take more than 20 s? Level 3.
 3. Is it a sweep of more than about 50 generated cases, a property test, a

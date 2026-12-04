@@ -144,7 +144,11 @@ def test_a_stated_peer_latency_of_none_adds_nothing(kind, per_controller):
     assert list(pulse.controller.check(lowered)) == []
 
 
-@pytest.mark.parametrize("schedule", SCHEDULES)
+# Level 0 holds each kind of wait under asap; the other schedules are at level 1.
+@pytest.mark.parametrize(
+    "schedule",
+    [s if s == "asap" else pytest.param(s, marks=pytest.mark.level1) for s in SCHEDULES],
+)
 @pytest.mark.parametrize("per_controller", [False, True])
 @pytest.mark.parametrize("kind", RUN_TIME)
 @pytest.mark.level0

@@ -5,8 +5,9 @@ tools/ci-changed-tests.py selects from the changed paths and how far it lets
 them run, what ``--changed-paths`` then selects in a small project of its
 own, and how the workflow passes the paths (source tree only).
 
-The tests of the rule itself are at level 0: a pull request that changes the
-rule runs them whatever else it selects."""
+The tests of the rule itself are at level 0, with one case of each table of
+paths: a selector that breaks may not select its own tests. A pull request
+that changes the rule runs this file up to level 2 (WATCHES)."""
 
 import importlib.util
 import os
@@ -50,12 +51,14 @@ def _select(*paths, tree=_TREE):
     return _tool().select(paths, lambda path: path in tree)
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(
     ("paths", "tests", "removed", "shared"),
     [
         # A test file the change adds or edits: git lists both the same way.
-        (["tests/test_frames.py"], ["tests/test_frames.py"], [], []),
+        # The first case is at level 0, the rest at level 1.
+        pytest.param(
+            ["tests/test_frames.py"], ["tests/test_frames.py"], [], [], marks=pytest.mark.level0
+        ),
         (["tests/kernel/test_new.py"], ["tests/kernel/test_new.py"], [], []),
         # One it removes; one it moves is listed under both names.
         (["tests/test_gone.py"], [], ["tests/test_gone.py"], []),
@@ -134,7 +137,6 @@ def test_a_path_is_selected_only_as_the_plain_name_of_a_test_file():
         assert not selection.tests and not selection.removed, path
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(
     ("path", "tests"),
     [
@@ -148,7 +150,12 @@ def test_a_path_is_selected_only_as_the_plain_name_of_a_test_file():
         ),
         ("tools/ci-changes.py", ["test_ci_changes", "test_release_tools"]),
         ("tools/ci-ok.py", ["test_ci_changes", "test_release_tools"]),
-        ("tools/ci-changed-tests.py", ["test_ci_changed_tests", "test_release_tools"]),
+        # At level 0: a change of the rule runs the rule's tests.
+        pytest.param(
+            "tools/ci-changed-tests.py",
+            ["test_ci_changed_tests", "test_release_tools"],
+            marks=pytest.mark.level0,
+        ),
         ("tools/perf-gate.py", ["test_perf_gate", "test_release_tools"]),
         ("benchmarks/perf_gate/cases.py", ["test_perf_gate"]),
         ("tools/check-packed-schema.py", ["test_packed_schema", "test_release_tools"]),
@@ -183,12 +190,15 @@ def test_every_test_that_reads_the_workflows_runs_when_they_change():
     assert all((_ROOT / name).exists() for names in watches.values() for name in names)
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(
     ("counts", "reached"),
     [
-        # Everything fits: level 1 and level 2 of each file.
-        ({"a": {0: 3, 1: 80, 2: 3, 3: 9}, "b": {1: 42}}, {"a": 2, "b": 2}),
+        # Everything fits: level 1 and level 2 of each file. At level 0.
+        pytest.param(
+            {"a": {0: 3, 1: 80, 2: 3, 3: 9}, "b": {1: 42}},
+            {"a": 2, "b": 2},
+            marks=pytest.mark.level0,
+        ),
         ({"a": {}}, {"a": 2}),
         ({}, {}),
         # A sweep over the budget stays at the level it reached.
