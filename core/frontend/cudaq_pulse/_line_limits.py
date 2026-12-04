@@ -386,16 +386,14 @@ _TONE_CHANGES = (
     "pulse.set_phase",
     "pulse.shift_frequency",
     "pulse.set_frequency",
-    # A phase turn right before a drive, folded into the drive.
-    "frame_phase_offset",
 )
 
 
 def _tones_change_in_loops(lowered: ScheduledKernel) -> bool:
     """Whether a kept loop of *lowered*'s module changes a tone's phase or
-    frequency, by an op or by a turn folded into a drive: the walk that
-    lists a loop's rounds once gives the drives after such a loop the
-    phases of its third round."""
+    frequency by an op. A turn right before a drive is folded into the
+    drive (its ``frame_phase_offset`` attribute), not an op: such a loop is
+    read from five rounds."""
     regions: list[bool] = []
     for line in lowered.mlir().splitlines():
         text = line.strip()
