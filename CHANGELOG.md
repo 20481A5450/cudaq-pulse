@@ -373,11 +373,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   are what `line.get_calibration(gate)` gives, also on a broadcast line,
   where it was refused; the qudit's calibrations are the fallback, and on a
   broadcast line its qudits' when they all publish the same one. A readout
-  line's `transition=` says which levels its probe distinguishes. Lines with
-  none of these are the objects they were; the controller exports gain no
-  key, and a system file writes what a line states. Example
-  `32_qutrit_second_line.py`.
-
+  line's `transition=` says which levels its probe distinguishes. Each drive
+  line has its own output limits: a limit one line states is not its
+  qudit's other line's, two lines of one qudit are two outputs, a line's
+  tone offset is measured from its own transition's frequency, and a named
+  line may state `max_slew_per_ns=` and `max_frequency_offset_hz=` too. On a
+  qudit with a carrier per transition, a tone that names no transition
+  drives the one its line states, at the line's Rabi rate with matrix
+  element 1. Lines with none of these are the objects they were; the
+  controller exports gain no key, and a system file writes what a line
+  states. Example `32_qutrit_second_line.py`.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
