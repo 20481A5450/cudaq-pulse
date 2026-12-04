@@ -730,21 +730,25 @@ private:
 };
 
 /// The transition that drive `op` on qudit `qudit` (of `levels` simulated
-/// levels) drives: the one its tone's `pulse.tone` names, else (0, 1), that
-/// of the line's own tone. A tone that names one drives only a qudit with a
-/// carrier per transition (in `carriers`) that has its upper level. None,
-/// with an error on `op` and its text as the module's `kInvalidValueAttr`,
-/// otherwise.
+/// levels) drives: the one its tone's `pulse.tone` names, else that of the
+/// line's own tone: on a qudit with a carrier per transition, the
+/// transition its line states (`lineTransition`, a named line's), else
+/// (0, 1). A tone that names one drives only a qudit with a carrier per
+/// transition (in `carriers`) that has its upper level. None, with an error
+/// on `op` and its text as the module's `kInvalidValueAttr`, otherwise.
 LLVM_ATTRIBUTE_NOINLINE static std::optional<std::pair<int64_t, int64_t>>
 driveTransitionOf(Operation *op, int64_t qudit, pulse::ToneRoots &toneRoots,
                   const llvm::SmallDenseSet<int64_t, 4> &carriers,
-                  int64_t levels) {
+                  int64_t levels, DenseI64ArrayAttr lineTransition) {
   Operation *root = toneRoots(op->getOperand(2));
   auto named =
       root ? root->getAttrOfType<DenseI64ArrayAttr>(pulse::kTransitionAttr)
            : DenseI64ArrayAttr();
-  if (!named || named.size() != 2)
-    return std::make_pair(int64_t(0), int64_t(1));
+  if (!named || named.size() != 2) {
+    if (!lineTransition || lineTransition.size() != 2 || !carriers.count(qudit))
+      return std::make_pair(int64_t(0), int64_t(1));
+    named = lineTransition;
+  }
   const int64_t lower = named[0], upper = named[1];
   if (upper < levels && carriers.count(qudit))
     return std::make_pair(lower, upper);
@@ -2074,8 +2078,11 @@ struct PulseToQOpPass
       // transition is driven on; none for a qudit with a ladder.
       std::optional<std::pair<int64_t, int64_t>> transition;
       if (transitionTones || (!carriers.empty() && carriers.count(qubitIdx))) {
-        transition = driveTransitionOf(op, qubitIdx, toneRoots, carriers,
-                                       ops.levelsOf(qubitIdx));
+        transition = driveTransitionOf(
+            op, qubitIdx, toneRoots, carriers, ops.levelsOf(qubitIdx),
+            allocation
+                ? allocation->getAttrOfType<DenseI64ArrayAttr>("transition")
+                : DenseI64ArrayAttr());
         if (!transition)
           return signalPassFailure();
         if (!carriers.count(qubitIdx))
@@ -2083,7 +2090,8 @@ struct PulseToQOpPass
       }
       // A line that states its transition or its own Rabi scale: the Rabi
       // rate of its transition at amplitude 1, which the drive operator
-      // a + a^dagger reaches through its element sqrt(upper).
+      // a + a^dagger reaches through its element sqrt(upper); a carrier's
+      // transition, and one a model drives alone, through element 1.
       if (allocation) {
         int64_t lower = 0, upper = 1;
         if (auto transition =
@@ -2107,7 +2115,8 @@ struct PulseToQOpPass
                    "a + a^dagger, does not reach it";
             return signalPassFailure();
           }
-          driveScale = allocation->hasAttr("drives_one_transition")
+          driveScale = allocation->hasAttr("drives_one_transition") ||
+                               carriers.count(qubitIdx)
                            ? own.getValueAsDouble()
                            : own.getValueAsDouble() /
                                  std::sqrt(static_cast<double>(upper));
@@ -2176,15 +2185,14 @@ struct PulseToQOpPass
                                                    : std::string()) +
                              (quadrature ? "_y" : "_x");
           allProducts.push_back(
-              transition
-                  ? ops.driveTransition(qubitIdx, transition->first,
-                                        transition->second, quadrature != 0,
-                                        name, callback)
-                  : ops.drive(qubitIdx,
-                              oneTransition[quadrature].empty()
-                                  ? StringRef(kind)
-                                  : StringRef(oneTransition[quadrature]),
-                              name, callback));
+              transition ? ops.driveTransition(qubitIdx, transition->first,
+                                               transition->second,
+                                               quadrature != 0, name, callback)
+                         : ops.drive(qubitIdx,
+                                     oneTransition[quadrature].empty()
+                                         ? StringRef(kind)
+                                         : StringRef(oneTransition[quadrature]),
+                                     name, callback));
         }
       }
       driveIdx++;
