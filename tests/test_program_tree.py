@@ -688,6 +688,42 @@ def test_an_answer_that_does_not_block_is_a_node_with_its_link_and_start(kernel)
     assert ("answer",) not in module.site_tree()[1]
 
 
+def test_a_wait_that_blocks_and_has_a_timeout_of_its_own_is_read_as_blocking():
+    """A wait for an answer written by hand with both ``classical.blocking``
+    and a ``timeout_ns`` of its own: the verifier takes it, and the export
+    reads it as blocking. So does the tree, and ``site_tree()`` lists it with
+    the answers that block."""
+    from collections import Counter
+
+    program = _lowered(three_modes)
+    text = program.mlir()
+    (timed,) = [
+        line
+        for line in text.splitlines()
+        if "classical.wait" in line and "timeout_ns" in line and "classical.blocking" not in line
+    ]
+    assert "{classical.device" in timed
+    edited = timed.replace("{classical.device", "{classical.blocking, classical.device", 1)
+    module = native.MLIRPipeline().parse_to_module(text.replace(timed, edited, 1))
+    module.run_passes(["pulse-verify"])
+    _, nodes, _ = read(module).tree()
+    # The export of the same program with the edited module.
+    edited_program = program._with_values(())
+    edited_program._module = module
+    exported = [
+        (e["line"], e["start_cycles"], e["wait"])
+        for e in edited_program.export_to_controller()["events"]
+        if e["kind"] == "answer"
+    ]
+    assert sorted(answers(nodes)) == sorted(exported)
+    # The edited wait blocks in each of the loop's three rounds.
+    before = Counter(mode for *_, mode in answers(read(program._module).tree()[1]))
+    after = Counter(mode for *_, mode in answers(nodes))
+    assert after["blocking"] == before["blocking"] + 3
+    assert after["timeout"] == before["timeout"] - 3
+    assert as_sites(nodes) == module.site_tree()[1]
+
+
 @pulse.kernel
 def echo(qudit, window):
     line = get_drive_line(qudit)
