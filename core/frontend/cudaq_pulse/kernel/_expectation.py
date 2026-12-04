@@ -169,7 +169,7 @@ def called(qudit: Any, operator: Any) -> Expected:
     from ._emitter import PulseIREmitter
 
     loop = PulseIREmitter._loop.__code__
-    frame = sys._getframe(1)
+    frame: Any = sys._getframe(1)
     while frame is not None:
         if frame.f_code is loop:
             return traced(frame.f_locals["self"], [qudit, operator])

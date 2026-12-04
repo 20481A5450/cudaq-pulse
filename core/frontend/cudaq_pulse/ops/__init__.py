@@ -300,7 +300,8 @@ def _expectation(qudit: Any, operator: Callable[..., Any]) -> float:
     """
     from ..kernel._expectation import called
 
-    return called(qudit, operator)
+    # A float in what a simulation gives; the kernel holds a handle for it.
+    return called(qudit, operator)  # type: ignore[return-value]
 
 
 # In a kernel the tracer runs ``expectation`` as it runs a plain Python call

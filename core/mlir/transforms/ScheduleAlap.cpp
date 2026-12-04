@@ -84,6 +84,7 @@
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Analysis/Untimed.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
+#include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 
 #include <map>
 #include <tuple>
@@ -1196,6 +1197,9 @@ public:
   int64_t opsEnd = 0, tailsEnd = 0;
   /// Schedule without the last end, as before it (see cappedHolds).
   bool uncapped = false;
+  /// Whether the forward pass met an expectation (simulation.expectation):
+  /// only then does the backward pass look for one (backwardBlock).
+  bool expectations = false;
 
   /// Whether the backward round can be written. Handing out resources in
   /// reverse program order can need time before zero, take an answer
@@ -4396,6 +4400,22 @@ private:
     return mlir::success();
   }
 
+  /// Each line of `expectation` leaves at the time it came in; the op stands
+  /// at the latest of them. Nothing waits for it, and it ends nothing.
+  [[gnu::cold, gnu::noinline]] mlir::LogicalResult
+  forwardExpectation(simulation::ExpectationOp expectation) {
+    expectations = true;
+    int64_t time = 0;
+    for (auto [line, result] :
+         llvm::zip(expectation.getLines(), expectation.getUpdatedLines())) {
+      int64_t at = ready(line);
+      readyAt[result] = at;
+      time = std::max(time, at);
+    }
+    record(expectation, time);
+    return mlir::success();
+  }
+
   mlir::LogicalResult forwardOp(mlir::Operation *op) {
     if (classical) {
       if (auto submit = mlir::dyn_cast<classical::SubmitOp>(op)) {
@@ -4514,20 +4534,6 @@ private:
       noteEnd(time, t);
       return mlir::success();
     }
-    if (simulation::loaded()) [[unlikely]]
-      if (auto expectation = mlir::dyn_cast<simulation::ExpectationOp>(op)) {
-        // Each line leaves at the time it came in; the op stands at the
-        // latest of them. Nothing waits for it, and it ends nothing.
-        int64_t time = 0;
-        for (auto [line, result] :
-             llvm::zip(expectation.getLines(), expectation.getUpdatedLines())) {
-          int64_t at = ready(line);
-          readyAt[result] = at;
-          time = std::max(time, at);
-        }
-        record(op, time);
-        return mlir::success();
-      }
     if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
       return forwardLoop(loop);
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
@@ -4535,8 +4541,13 @@ private:
     // Any other op releases its timed results when its timed operands are;
     // with calls, every result is released when all its operands are. That
     // is wrong for an op that could itself play (Untimed.h).
-    if (pulse::untimed(op))
+    if (pulse::untimed(op)) {
+      // An expectation is of no dialect the generic rule takes, so it comes
+      // here, where no op of a program without one does.
+      if (auto expectation = mlir::dyn_cast<simulation::ExpectationOp>(op))
+        return forwardExpectation(expectation);
       return pulse::emitUntimed(op);
+    }
     // Nor does the pass go into the regions of an op that comes here.
     if (op->getNumRegions())
       return op->emitError("'")
@@ -5152,10 +5163,46 @@ private:
   }
 
   mlir::LogicalResult backwardBlock(mlir::Block &block) {
+    if (expectations) [[unlikely]]
+      return backwardBlockWithExpectations(block);
     for (mlir::Operation &op : llvm::reverse(block.without_terminator()))
       if (mlir::failed(backwardOp(&op)))
         return mlir::failure();
     return mlir::success();
+  }
+
+  /// backwardBlock() of a region whose forward pass met an expectation.
+  [[gnu::cold, gnu::noinline]] mlir::LogicalResult
+  backwardBlockWithExpectations(mlir::Block &block) {
+    for (mlir::Operation &op : llvm::reverse(block.without_terminator())) {
+      if (auto expectation = mlir::dyn_cast<simulation::ExpectationOp>(&op)) {
+        backwardExpectation(expectation);
+        continue;
+      }
+      if (mlir::failed(backwardOp(&op)))
+        return mlir::failure();
+    }
+    return mlir::success();
+  }
+
+  /// Each line of `expectation` comes in at the time it is needed after the
+  /// op; the op stands at the latest of them, and needs no line earlier. A
+  /// line nothing needs after it does not place it, as a line nothing used
+  /// before it does not under asap; where no line is needed after it, it
+  /// stands at the end of its timeline.
+  void backwardExpectation(simulation::ExpectationOp expectation) {
+    int64_t time = -1;
+    for (auto [line, result] :
+         llvm::zip(expectation.getLines(), expectation.getUpdatedLines())) {
+      if (result.use_empty())
+        continue;
+      int64_t needed = late(result);
+      if (needed >= kNever)
+        continue;
+      bound(line, needed);
+      time = std::max(time, needed);
+    }
+    record(expectation, time < 0 ? endOf(timelineOf(expectation)) : time);
   }
 
   mlir::LogicalResult backwardOp(mlir::Operation *op) {
@@ -5280,27 +5327,6 @@ private:
         }
       return mlir::success();
     }
-    if (simulation::loaded()) [[unlikely]]
-      if (auto expectation = mlir::dyn_cast<simulation::ExpectationOp>(op)) {
-        // Each line comes in at the time it is needed after the op; the op
-        // stands at the latest of them, and needs no line earlier. A line
-        // nothing needs after it does not place it, as a line nothing used
-        // before it does not under asap; where no line is needed after it,
-        // it stands at the end of its timeline.
-        int64_t time = -1;
-        for (auto [line, result] :
-             llvm::zip(expectation.getLines(), expectation.getUpdatedLines())) {
-          if (result.use_empty())
-            continue;
-          int64_t needed = late(result);
-          if (needed >= kNever)
-            continue;
-          bound(line, needed);
-          time = std::max(time, needed);
-        }
-        record(op, time < 0 ? endOf(timelineOf(op)) : time);
-        return mlir::success();
-      }
     if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
       return backwardLoop(loop);
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))

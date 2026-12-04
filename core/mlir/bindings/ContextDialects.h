@@ -59,8 +59,7 @@ struct NeedsSimulationDialect : std::runtime_error {
 
 /// Throws NeedsSimulationDialect if `text`, which did not parse in
 /// `context`, names the simulation dialect and `context` has not loaded it.
-void requireSimulationDialect(llvm::StringRef text,
-                              mlir::MLIRContext *context);
+void requireSimulationDialect(llvm::StringRef text, mlir::MLIRContext *context);
 
 /// The producer string of the bytecode this extension writes, a pickled
 /// module's and a copy's: it states the source of the Pulse, Classical and

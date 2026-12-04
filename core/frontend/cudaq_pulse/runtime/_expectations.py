@@ -24,10 +24,10 @@ from typing import Any
 import numpy as np
 
 from .._errors import ExecutionError, InvalidValueError, UnsupportedError
+from ..compiler import _LISTED_EVENTS
 from ..kernel._expectation import Expected
 from ._attributes import _level_attributes, _target_attributes
 from .simulate import (
-    _LISTED_EVENTS,
     Branch,
     SimulationResult,
     _CpuBackend,
@@ -87,7 +87,7 @@ def matrix(operator: Any, levels: int, number: int) -> Any:
 def _on_register(single: Any, mode: int, dims: tuple[int, ...]) -> Any:
     """*single*, an operator on mode *mode*, on the whole register (mode 0
     the least significant digit)."""
-    full = np.ones((1, 1), dtype=np.complex128)
+    full: Any = np.ones((1, 1), dtype=np.complex128)
     for m in reversed(range(len(dims))):
         full = np.kron(full, single if m == mode else np.eye(dims[m]))
     return full

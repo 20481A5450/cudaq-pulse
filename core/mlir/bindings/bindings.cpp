@@ -9175,7 +9175,8 @@ public:
   PulseModule load(const std::string &module, const std::string &source,
                    bool runTime, const std::vector<std::string> &rewrites) {
     std::lock_guard<std::mutex> guard(lock_);
-    const auto words = static_cast<int64_t>((module.size() + source.size()) / 8);
+    const auto words =
+        static_cast<int64_t>((module.size() + source.size()) / 8);
     SharedContextPool::charge(ctx_.get(), words);
     try {
       return read(module, source, runTime, rewrites);
@@ -9216,8 +9217,8 @@ public:
   /// `read()`, again in a context with the simulation dialect where the
   /// module holds an expectation and this builder's context does not have
   /// the dialect.
-  template <typename Read> static auto reading(PulseModuleBuilder &self,
-                                               Read read) {
+  template <typename Read>
+  static auto reading(PulseModuleBuilder &self, Read read) {
     try {
       return read();
     } catch (const cudaq_pulse::NeedsSimulationDialect &) {
@@ -9237,8 +9238,7 @@ public:
   }
   nb::object load_submissions(nb::handle module) {
     return reading(*this, [&] {
-      return loaded(
-          cudaq_pulse::loader::submissions(ctx_.get(), module.ptr()));
+      return loaded(cudaq_pulse::loader::submissions(ctx_.get(), module.ptr()));
     });
   }
   PulseModule load_function(nb::handle module, nb::handle entry,
@@ -9249,10 +9249,10 @@ public:
         PyBytes_Check(module.ptr()) ? PyBytes_Size(module.ptr()) : 0;
     SharedContextPool::charge(ctx_.get(), static_cast<int64_t>(size / 8));
     return reading(*this, [&] {
-      return PulseModule(
-          ctx_, cudaq_pulse::loader::function(
-                    ctx_.get(), module.ptr(), entry.ptr(), clock_ghz, qudits,
-                    latencies.ptr(), keys.ptr(), devices.ptr()));
+      return PulseModule(ctx_, cudaq_pulse::loader::function(
+                                   ctx_.get(), module.ptr(), entry.ptr(),
+                                   clock_ghz, qudits, latencies.ptr(),
+                                   keys.ptr(), devices.ptr()));
     });
   }
 

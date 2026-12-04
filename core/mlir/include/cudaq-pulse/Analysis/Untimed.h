@@ -13,8 +13,6 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/Operation.h"
 
-#include "cudaq-pulse/Dialect/Simulation/Simulation.h"
-
 namespace pulse {
 
 /// Whether the schedule passes cannot time `op`. They time the ops of the
@@ -27,8 +25,7 @@ namespace pulse {
 /// one), would hide what it does to the line. So would an op of a dialect
 /// that is not loaded. An op that holds a region and takes or gives none of
 /// these is not untimed by this test: the schedule passes refuse it where
-/// they come to it. An expectation (simulation.expectation) gives its lines
-/// back at the time they came in, and the schedule passes place it.
+/// they come to it.
 ///
 /// The schedule passes and pulse-verify ask this of every op in walks they
 /// make anyway, so it is inlined and asks the common dialects first.
@@ -47,10 +44,8 @@ LLVM_ATTRIBUTE_ALWAYS_INLINE bool untimed(mlir::Operation *op) {
     return isLinearPulseType(type) ||
            mlir::isa<MeasurementType, QuditType>(type);
   };
-  if (!llvm::any_of(op->getOperandTypes(), held) &&
-      !llvm::any_of(op->getResultTypes(), held))
-    return false;
-  return !(simulation::loaded() && mlir::isa<simulation::ExpectationOp>(op));
+  return llvm::any_of(op->getOperandTypes(), held) ||
+         llvm::any_of(op->getResultTypes(), held);
 }
 
 /// The error for an op that is `untimed`.
