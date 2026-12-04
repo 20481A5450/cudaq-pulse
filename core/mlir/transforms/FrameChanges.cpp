@@ -98,6 +98,18 @@
 #include <array>
 #include <optional>
 
+#if PULSE_COUPLED == 0
+namespace pulse {
+namespace coupled {
+/// The frame changes of a module that holds a coupling line: this file
+/// compiled as the variant that knows its ops (Variant.h). Whether it
+/// changed the module. With `place` each frame change gets its place;
+/// either way the marks are set again from the code.
+bool placeFrameChanges(mlir::ModuleOp module, bool place);
+} // namespace coupled
+} // namespace pulse
+#endif
+
 namespace {
 
 bool isFrameChange(mlir::Operation *op) {
@@ -647,7 +659,12 @@ private:
       return outside;
     }
     mlir::Operation *def = tone.getDefiningOp();
+#if PULSE_COUPLED
+    if (isPulse(def) || mlir::isa<pulse::WaitOp>(def) ||
+        (pulse::kCoupled && mlir::isa<pulse::DriveBasebandOp>(def))) {
+#else
     if (isPulse(def) || mlir::isa<pulse::WaitOp>(def)) {
+#endif
       if (!pulse::hasStart(def))
         return std::nullopt;
       return timeOf(def, pulse::scheduledDuration(def).value_or(0));
@@ -721,7 +738,12 @@ private:
       return latest;
     }
     if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp,
+#if PULSE_COUPLED
+                  pulse::ToneOp>(def) ||
+        (pulse::kCoupled && mlir::isa<pulse::GetCouplingLineOp>(def)))
+#else
                   pulse::ToneOp>(def))
+#endif
       return Time{};
     return std::nullopt;
   }
@@ -1043,6 +1065,12 @@ private:
 /// from the code. Returns whether the module may have changed.
 template <bool Place>
 bool placeAndMark(mlir::ModuleOp module) {
+#if PULSE_COUPLED == 0
+  // A module that holds a coupling line is placed by the variant of this
+  // file that knows its ops (Variant.h).
+  if (module->hasAttr(pulse::kCouplingLinesAttr)) [[unlikely]]
+    return pulse::coupled::placeFrameChanges(module, Place);
+#endif
   mlir::MLIRContext *context = module.getContext();
   bool persistent = pulse::persistentFrames(module);
   auto mark = mlir::UnitAttr::get(context);
@@ -1118,6 +1146,7 @@ bool placeAndMark(mlir::ModuleOp module) {
   return changed;
 }
 
+#if PULSE_COUPLED == 0
 struct PulseFrameChangesPass
     : public mlir::PassWrapper<PulseFrameChangesPass,
                                mlir::OperationPass<mlir::ModuleOp>> {
@@ -1135,9 +1164,11 @@ struct PulseFrameChangesPass
       markAllAnalysesPreserved();
   }
 };
+#endif
 
 } // namespace
 
+#if PULSE_COUPLED == 0
 std::unique_ptr<mlir::Pass> pulse::createPulseFrameChangesPass() {
   return std::make_unique<PulseFrameChangesPass>();
 }
@@ -1162,3 +1193,12 @@ bool pulse::hasFrameChangeWork(mlir::Operation *op) {
       })
       .wasInterrupted();
 }
+#else
+namespace pulse {
+inline namespace coupled {
+bool placeFrameChanges(mlir::ModuleOp module, bool place) {
+  return place ? ::placeAndMark<true>(module) : ::placeAndMark<false>(module);
+}
+} // namespace coupled
+} // namespace pulse
+#endif

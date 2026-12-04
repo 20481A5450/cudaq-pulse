@@ -12,7 +12,7 @@ qudits=..., couplings=..., model=...)`` builds a quantum system
 components of their drive and readout, their gate calibrations and the
 simulation models, and the shipped quantum systems.
 
-.. autoclass:: cudaq_pulse.quantum_systems.PhysicalQudit
+.. autoclass:: cudaq_pulse.quantum_systems.PhysicalQudit(index, frequency_hz, t1_us, t2_star_us, tuning=None, *, anharmonicity_hz=None, label='', drive=None, readout=None, t2_echo_us=None, thermal_population=0.0, calibrations={}, metadata={})
    :members:
    :undoc-members:
 
@@ -49,7 +49,7 @@ and its fields.
 Couplings
 ---------
 
-.. autoclass:: cudaq_pulse.quantum_systems.Coupling(qudits, strength_hz, calibrations={}, operator=None)
+.. autoclass:: cudaq_pulse.quantum_systems.Coupling(qudits, strength_hz, calibrations={}, operator=None, control=None, charge_coupling_hz=None)
    :members:
    :undoc-members:
 
@@ -60,6 +60,58 @@ Couplings
 .. autoclass:: cudaq_pulse.quantum_systems.ReadoutCrosstalk
    :members:
    :undoc-members:
+
+Tunings and coupling controls
+-----------------------------
+
+A qudit's ``tuning`` (``PhysicalQudit(..., tuning=...)``) and a coupling's
+``control`` (``Coupling(..., control=...)``) say what a pulse on their
+coupling line does: any callable of the amplitude, an offset from the idle
+point. A tuning gives the 0-1 frequency in Hz, or the frequency and the
+anharmonicity as a pair; a control gives the exchange in Hz, and at
+amplitude 0 the coupling's ``strength_hz``. ``Coupling(...,
+charge_coupling_hz=...)`` is a pair coupled through charge, whose exchange
+its qudits' tunings make. All may be left out (a qudit at a fixed
+frequency, a coupling that is always on). The ready-made callables, in
+``cudaq_pulse.quantum_systems.tuning``, are what a system file holds:
+
+.. code-block:: python
+
+   import cudaq_pulse as pulse
+   from cudaq_pulse.quantum_systems.tuning import FluxTuning
+
+   qs = pulse.quantum_system("transmon_surface17")
+   tuning = qs.physical_qudits[qs.qudit("D4").index].tuning
+   assert isinstance(tuning, FluxTuning)     # its calibrated circuit
+   tuning(-0.3)                              # (frequency, anharmonicity) in Hz, 0.3 flux quanta off idle
+   tuning.amplitude_for(5.276e9)             # -0.3015
+
+Each records where its values come from in ``source``: on the shipped
+system, the calibration entries they are read from, which
+``Calibration.entry`` gives with their kind, source and method. A system
+file lists them under ``"tunings"`` (entries ``{"qudit": 3, "kind":
+"flux", ...}``), ``"controls"`` (entries ``{"qudits": [1, 2], "kind":
+"exchange", ...}``) and ``"interactions"`` (``"kind": "charge"``), each
+with its fields, written only where a qudit or a coupling has one; a
+function is refused at its path. What a calibration gave a system's
+qudits and couplings is listed under ``"calibrated"`` when the file does
+not name that calibration (a variant, a system built from the qudits), with
+the calibration's fingerprint, so the system reads back equal without it.
+
+.. autoclass:: cudaq_pulse.quantum_systems.tuning.FluxTuning
+   :members:
+   :special-members: __call__
+
+.. autoclass:: cudaq_pulse.quantum_systems.tuning.ExchangeControl
+   :members:
+   :special-members: __call__
+
+.. autoclass:: cudaq_pulse.quantum_systems.tuning.Table
+   :members:
+   :special-members: __call__
+
+.. autoclass:: cudaq_pulse.quantum_systems.tuning.CouplingPoint
+   :members:
 
 Gate calibrations
 -----------------

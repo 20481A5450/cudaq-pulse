@@ -551,7 +551,14 @@ _FIRST_COMPILE = {
     # first rounds when they move qudits elsewhere (_sites.peel); where it
     # is kept and its rounds moved qudits, the call that keeps the outcomes
     # of the results it carries out (Sites.carried).
-    "cudaq_pulse.kernel._emitter": 31_435,
+    # And 27 nodes (31,435 -> 31,462) for get_coupling_line, which a kernel
+    # may call by its bare name before kernel._coupling is loaded: the name
+    # among the ops a kernel calls (KERNEL_OPS, 1), its function in the map
+    # of the functions that are ops (10), and the hand-over of its call to
+    # kernel._coupling (16). What traces a coupling line is in
+    # kernel._coupling, which also writes what the tracer's tables and its
+    # sync say of one when it loads.
+    "cudaq_pulse.kernel._emitter": 31_462,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

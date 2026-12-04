@@ -44,6 +44,15 @@ Channel Access
    whole program, with its tone in ``line.tone``. A readout line has only
    its own tone, so its ``line.tones`` holds that one entry.
 
+.. function:: get_coupling_line(*qudits) -> Line
+
+   Obtain the coupling line of a control of the quantum system: of one
+   qudit, the line that tunes it; of two, the line of the control of their
+   coupling. The qudits name the line as a set, in any order (the IR lists
+   them by ascending index), and it is the same one value for the whole
+   program, as the other lines are. See
+   :ref:`coupling-line-pulses`.
+
 Scheduling Operations
 ---------------------
 
@@ -51,7 +60,8 @@ Scheduling Operations
 
    Play a waveform envelope on a drive line, at the line's own tone or, given
    ``tone=``, at another one, such as ``drive(control, cr, tone=target.tone)``
-   for a cross-resonance pulse.
+   for a cross-resonance pulse. On a coupling line it plays the waveform
+   itself, at baseband, and takes no tone.
 
 .. function:: readout(line, waveform, *, tone=None)
 
@@ -71,6 +81,132 @@ Scheduling Operations
 
    Synchronize two or more lines to a common time point.
    All lines are padded to the latest time among them.
+
+.. _coupling-line-pulses:
+
+Pulses on a coupling line
+-------------------------
+
+A two-qudit gate made by a baseband control, such as a flux pulse that
+tunes a transmon or a tunable coupler, plays on a coupling line. The
+amplitude is what the control receives, in the unit of the quantum
+system's component (flux quanta from the idle point for a ``FluxTuning``),
+real and signed; the values come in as kernel arguments, as any
+calibration value does:
+
+.. code-block:: python
+
+   import cudaq_pulse as pulse
+   from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+   from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
+
+   qs = pulse.quantum_system(
+       name="pair",
+       qudits={
+           0: PhysicalQudit(
+               0, 5.0e9, 50.0, 30.0, anharmonicity_hz=-2.0e8,
+               tuning=FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.5),
+           ),
+           1: PhysicalQudit(1, 5.1e9, 50.0, 30.0, anharmonicity_hz=-2.0e8),
+       },
+       couplings=[
+           Coupling(
+               (0, 1),
+               strength_hz=4.0e6,
+               control=ExchangeControl(
+                   unit="volt", amplitudes=(0.0, 0.2), exchange_hz=(4.0e6, 2.4e7)
+               ),
+           )
+       ],
+   )
+
+   @pulse.kernel
+   def detune(a, d, amplitude: float, length: int):
+       tuning = get_coupling_line(a)         # the line that tunes a
+       pair = get_coupling_line(a, d)        # the control of the pair's coupling
+       drive(tuning, square(length, amplitude))
+       drive(tuning, square(length, -amplitude))   # back, with no net amplitude
+       sync(tuning, pair, get_drive_line(a))
+       wait(pair, 20 * pulse.ns)
+
+   lowered = detune.lower(qs.qudits[0], qs.qudits[1], 0.31, 60)
+
+A coupling line has no tone: ``line.tone`` and ``line.tones`` are errors on
+it, ``drive`` on it takes no ``tone=``, and the phase and frequency ops,
+which take a tone, do not apply. The phase a detuned qudit gains is not
+tracked for it: a calibration corrects it with ``shift_phase`` on the
+qudit's drive tone. Its waveform is real: a complex amplitude or a DRAG
+pulse with a nonzero ``beta`` on it is a ``CompilationError``, at the
+kernel's line where the kernel says so and when the program is verified
+otherwise (a ``beta`` that is a kernel argument is not known to be 0). A
+calibrated pulse (a ``DragPulse``, a ``ReadoutPulse``, a ``FluxCZ``) does
+not play on it: a coupling line has no calibrated gates yet. ``wait`` and
+``sync`` take it as any line, and it schedules as a line of its own, so a pulse on
+it plays while the qudit's drive and readout lines play theirs. In
+``lowered.schedule`` an event on a coupling line has the lowest of the
+line's qudits as its ``qudit``. ``lowered.lines`` lists the program's lines, drive,
+readout and coupling, in the order ``event.line`` numbers them: each with
+its ``role`` and ``qudits``, and a coupling line with the ``component`` it
+reaches, the qudit's ``tuning`` or the coupling's ``control``. With a
+control system a line also has the ``controller`` that plays it, its
+``delay_ns`` and its ``output_qudits``, every qudit that output reaches: the
+lines of the qudits that share a drive or readout line have the same.
+
+The line must exist. Without a control system, the quantum system must
+have the control of exactly those qudits: the one qudit's tuning
+(``PhysicalQudit(..., tuning=...)``), or the control of the coupling of the
+two (``Coupling(..., control=...)``); a pair coupled through charge
+(``charge_coupling_hz``) has no line of its own, and the error names the
+qudits' lines. With a control system, one of its ``CouplingLine``\ s
+must act on exactly those qudits, and the error names the lines that reach
+them. The line of a qudit that a call binds (a parameter annotated
+``Qudit``) can only be checked when the qudit is bound, which is the
+control system's check of each call; a kernel with no control system has
+none, so the line is a ``CompilationError`` there: pass the qudit as a
+static argument (leave its parameter unannotated).
+
+A coupling line first fetched inside a loop is fetched once per program as
+well, but that loop is unrolled; fetch the line before the loop to keep the
+loop rolled. A program that holds a coupling line compiles and simulates
+without a control system only: a controller's limits are not checked on
+a coupling line yet, and the formats of ``export_to_controller`` and
+``export_to_emulator`` hold no pulse on one. Both
+raise ``UnsupportedError``, and so does compiling the kernel for a quantum
+system that has a control system (where the limits are checked: for a
+kernel whose check runs at each call, at the call); the error says to
+compile it for a quantum system with no control system and to simulate it
+there. ``classical.emulation.emulate`` does not
+play a pulse on a coupling line yet either, and raises ``UnsupportedError``
+too, as do the program's operator forms (``lowered.mlir("qop")``,
+``"cudm"``, ``"llvm"``), which ``simulate`` does not need for it, and its
+``summary()`` (``cudaq_pulse.summary``), which counts the lines a
+controller plays; so does a program that holds
+a coupling line beside a classical call, a kernel with its own
+``schedule=`` (compile with ``flatten_schedules=True``) or a value a
+measurement selects while the program runs, even when the line is never
+used. ``pulse.load`` does not load a function that holds a coupling line
+yet (an ``UnsupportedError``). Idle replacement (``replace_idle``) counts a
+pulse on a coupling line as each qudit the line reaches being busy, as the
+qudit's own readout is: an idle window ends where the pulse starts, and the
+rest is filled. A fill plays on its qudit's drive line only. Beside none of those, a coupling line that is fetched and never
+used is dropped, as any unused line: the program exports and simulates. The calibrated two-qudit gate of a
+coupling, played as one call, comes with a later release.
+
+``simulate`` plays a pulse on a coupling line with what the quantum system
+it simulates says of the control. On the line of one qudit, the pulse's
+amplitude at each program cycle moves the qudit's levels by its tuning's
+change from amplitude 0: its frequency, and its anharmonicity where the
+tuning gives one (for a ``FluxTuning``, the transmon circuit at that
+flux); on the line of a pair, it changes the pair's exchange by its
+control's. A tuning or a control is called with the pulse's samples as an
+array, or at each sample where it does not take one. The step of the
+integrator is shortened where a pulse moves a frequency faster than the
+step given follows. The CPU backend simulates such a program; the GPU
+backend and a qudit that a call binds are ``UnsupportedError`` for now,
+and a qudit with no tuning on the simulated system is a ``NotFoundError``
+that names it. A pair coupled through charge acts through the static
+exchange of the two qudits as their frequencies move; the change of its
+matrix elements with the flux is not modelled yet.
 
 Phase and Frequency Control
 ---------------------------

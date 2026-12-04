@@ -21,3 +21,11 @@ cudaq_pulse(\._device)?\.QuantumSystem\.(physical_qudits|true_qudits|parameter_d
 # A slot set when an op first reads the choice, not in __init__, and read
 # with getattr; declaring it in the class body would run at every import.
 cudaq_pulse\.kernel\._emitter\._Choice\.program_cycles
+# A component reads its fields through _Field descriptors (quantum_systems.base),
+# ints with a __get__, which stubtest accepts as a property only where an int
+# fits the property's type, as a float; these fields are strings and tuples.
+cudaq_pulse\.quantum_systems\.tuning\.(FluxTuning\.source|Table\.(amplitudes|values|source)|ExchangeControl\.(unit|amplitudes|exchange_hz|source))
+# PhysicalQudit's tuning= shares metadata='s default and Coupling's control= and
+# charge_coupling_hz= default to the classes its checks compare with, so a qudit
+# or a coupling given none passes the checks it passed before; typed as None.
+cudaq_pulse(\.quantum_systems(\.base)?)?\.(PhysicalQudit|Coupling)\.__init__

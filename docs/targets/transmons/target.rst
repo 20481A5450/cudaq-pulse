@@ -45,8 +45,10 @@ One transmon is one qudit of the quantum system:
   in the model: |t-exchange| across the |t-couplings| couplings of
   |t-system|;
 - its **flux line** moves its frequency, which is how the chip makes a
-  ``CZ``. Flux lines are not modeled: a ``CZ`` holds its slot in a schedule
-  and sends no pulse.
+  ``CZ``. A kernel drives it as the qudit's coupling line
+  (``get_coupling_line(q)``), and the CPU simulation moves the qudit's
+  frequency with the pulse; the calibrated ``CZ`` sends no pulse yet and
+  holds its slot in a schedule.
 
 ``pulse.quantum_system`` loads the shipped system, and its model says how
 each qudit is simulated:
@@ -303,8 +305,9 @@ How it maps onto the library
      - ``Coupling``, its exchange ``strength_hz``; a ``FluxCZ`` calibration
      - Built
    * - The flux line
-     - None: a ``CZ`` is a wait of its slot
-     - Not modeled
+     - ``tuning`` of the qudit (a ``FluxTuning`` from the calibration);
+       ``get_coupling_line(q)``; a ``CZ`` is still a wait of its slot
+     - Built, simulated on the CPU
    * - The shipped systems
      - ``pulse.quantum_system("transmon_surface17")``, and
        ``transmon_lattice:N``, a lattice made when its name is looked up

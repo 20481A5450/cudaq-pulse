@@ -352,7 +352,10 @@ def _checked(qudit: Any, carrier: int, method: str) -> PhysicalQudit:
     if it is that qudit's ``PhysicalQudit`` with values a quantum system can
     have: checked here, so the error names the model's method and not the
     system's definition at the next ``simulate``."""
-    if qudit.__class__ is not PhysicalQudit or qudit.index != carrier:
+    if (qudit.__class__ is not PhysicalQudit or qudit.index != carrier) and not (
+        # A qudit with a tuning, of the class made for it from PhysicalQudit.
+        getattr(type(qudit), "_untuned", None) is PhysicalQudit and qudit.index == carrier
+    ):
         if isinstance(qudit, _HeldQudit):
             raise UnsupportedError(
                 f"qudit {carrier} gives no absolute frequency_hz (it is {qudit.frequency_hz!r}), "
@@ -380,7 +383,7 @@ def _checked(qudit: Any, carrier: int, method: str) -> PhysicalQudit:
             f"cannot have{drifts}",
             problems=problems,
         )
-    return qudit
+    return qudit  # type: ignore[no-any-return]
 
 
 def _replaced(system: QuantumSystem, changes: dict[str, Any]) -> QuantumSystem:

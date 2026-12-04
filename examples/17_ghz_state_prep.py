@@ -10,7 +10,7 @@ Demonstrates multi-qubit pulse programming with qudit handles, sync
 barriers, and the cross-resonance gate primitive.
 
 Why cross-resonance on ``transmon_surface17``: that quantum system's own
-two-qubit gate is a flux-pulsed CZ, and flux lines are not modeled yet (its
+two-qubit gate is a flux-pulsed CZ, whose calibration sends no pulse yet (its
 ``FluxCZ`` calibrations do not play). Cross-resonance needs only drive lines,
 so it shows a CNOT chain as pulses on the shipped quantum system. The
 amplitudes and durations here are illustrative, not calibrated for it.

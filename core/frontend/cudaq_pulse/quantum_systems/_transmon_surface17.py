@@ -14,8 +14,9 @@ frequencies are digitized from line positions (about +-10 MHz).
 
 Only published values are here; per-pair couplings, pulse amplitudes and
 anything else that has to be fitted belong in a calibration, not in this
-module. Not published, and not modeled yet: the flux-tuning curves (only
-one sweet spot per qubit is given), the Purcell-filter parameters, the
+module. Not published: the flux-tuning curves (only one sweet spot per
+qubit is given; a qudit's tuning is the curve of its calibrated circuit).
+Not published, and not modeled yet: the Purcell-filter parameters, the
 feed-line membership (Fig. 1b, drawing only) and the crosstalk matrices
 (Figs. 10-12, color maps only).
 """

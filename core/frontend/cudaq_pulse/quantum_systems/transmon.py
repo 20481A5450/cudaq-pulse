@@ -143,7 +143,10 @@ def _published_surface17() -> _Description:
 
 # The published values with *calibration* applied, built once: what
 # ``calibration._apply`` of the published description gives, without
-# building the published qudits and couplings first.
+# building the published qudits and couplings first, and without their
+# tunings and charge couplings: the qudits and couplings of the description
+# ``_calibrated_surface17`` keeps read those when first asked
+# (``tuning._calibrated_tuning``).
 def _build_surface17(calibration: Calibration | None) -> _Description:
     qudits = {}
     drive = MicrowaveDrive()

@@ -243,6 +243,43 @@ def _index_entry(name):
     )
 
 
+def _tuning_entry(name):
+    """What ``SHIPPED_TUNINGS`` holds of the shipped calibration *name*."""
+    data = json.loads(Path(_SHIPPED, f"{name}.json").read_text())
+    return (
+        data["coupling"]["charge_coupling_g_c"]["used"],
+        data["coupling"]["charge_coupling_g_c"][data["coupling"]["charge_coupling_g_c"]["used"]][
+            "value"
+        ],
+        tuple(
+            (
+                q,
+                (
+                    v["ec"]["value"],
+                    v["ej_max"]["value"],
+                    v["asymmetry_d"]["value"],
+                    {"upper": 0.0, "lower": 0.5}[v["sweet_spot_idle"]],
+                ),
+            )
+            for q, v in data["qudits"].items()
+            if v.get("flux_quanta_capable")
+        ),
+    )
+
+
+def test_the_shipped_tunings_are_of_the_shipped_files():
+    from cudaq_pulse.quantum_systems._shipped_calibrations import SHIPPED
+    from cudaq_pulse.quantum_systems._shipped_tunings import SHIPPED_TUNINGS
+
+    assert set(SHIPPED_TUNINGS) <= set(SHIPPED)
+    for name, entry in SHIPPED_TUNINGS.items():
+        expected = _tuning_entry(name)
+        assert entry == expected, (
+            f"quantum_systems/_shipped_tunings.py is stale for {name}; its tunings are\n"
+            f"{expected!r}"
+        )
+
+
 def test_the_shipped_calibration_index_is_of_the_shipped_files():
     from cudaq_pulse._source_stamp import CALIBRATIONS
     from cudaq_pulse.quantum_systems._shipped_calibrations import SHIPPED
@@ -357,15 +394,45 @@ def test_the_calibrated_pulses_and_readout_errors_reach_the_quantum_system(cal):
 def test_the_shipped_quantum_system_is_the_published_one_calibrated(cal):
     """transmon_surface17 builds its qudits and couplings once, with the
     shipped values in place: as the calibration applied to the published
-    quantum system gives them, equal pulses shared alike."""
+    quantum system gives them, of equal values. The calibration
+    gives the published qudits their tunings and the pairs their charge
+    coupling, read from it when first asked; the shipped system's own
+    qudits and couplings read the same ones."""
     import pickle
 
     from cudaq_pulse.quantum_systems import transmon
+    from cudaq_pulse.quantum_systems.base import Coupling, _Calibrations
 
     applied = cal._apply(transmon._build_surface17(None))
     built = transmon._build_surface17(cal)
     assert built == applied
-    assert pickle.dumps(built) == pickle.dumps(applied)
+    # What the calibration gives the qudits and pairs it made, they read from
+    # it; the shipped system's own read the same from its values.
+    for i, q in built.qudits.items():
+        assert applied.qudits[i].tuning == q.tuning is not None
+    for made, own in zip(applied.couplings, built.couplings, strict=True):
+        assert made.charge_coupling_hz == own.charge_coupling_hz is not None
+    # Without the calibration they came from, the same values. (A qudit the
+    # calibration made holds calibrations of its own, which say which circuit
+    # is its, so qudits of equal pulses do not share them as the shipped
+    # system's do.)
+    plain: dict[int, object] = {}
+
+    def unmarked(calibrations):
+        return plain.setdefault(id(calibrations), _Calibrations(dict(calibrations)))
+
+    without = applied.replace(
+        qudits={
+            i: q.replace(calibrations=unmarked(q._calibrations)) for i, q in applied.qudits.items()
+        },
+        couplings=[
+            Coupling(c.qudits, c.strength_hz, unmarked(c._calibrations)) for c in applied.couplings
+        ],
+    )
+    assert pickle.loads(pickle.dumps(without)) == built == without
+    assert [dict(q._calibrations) for q in without.qudits.values()] == [
+        dict(q._calibrations) for q in built.qudits.values()
+    ]
 
 
 @pulse.kernel
