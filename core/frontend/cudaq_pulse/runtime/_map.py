@@ -267,9 +267,9 @@ def _outcome_paths(module: Any) -> list[list[list[int]]]:
             continue
         if len(done) + len(waiting) + 2 > _PATHS:
             raise UnsupportedError(
-                f"the program has more than {_PATHS} paths of measurement outcomes and changes a "
-                "drive line's tone on a branch of one, so its tones at the end are not read "
-                "path by path; simulate_map takes programs whose tones end one way"
+                f"the program has more than {_PATHS} paths of measurement outcomes, more than "
+                "simulate_map walks to check that its drive lines' tones end one way, and a tone "
+                "change of one of those lines lies where an outcome decides"
             )
         index, iteration = found[0], found[1]
         waiting.extend(entries + [[index, *iteration, k]] for k in (1, 0))
@@ -285,7 +285,6 @@ def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, tuple[
     ends in a way known only at run time, or one way on one path of
     outcomes and another on another."""
     exported = lowered.export_to_controller()
-    clock_ghz = float(exported["clock_ghz"])
     # Each drive line: the qudit the walk names it by, the qudits it reaches
     # and the frequency its tone starts at.
     lines: dict[int, tuple[int, tuple[int, ...], float]] = {}
@@ -301,15 +300,23 @@ def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, tuple[
         for e in exported["events"]
         if e.get("line") in lines and e.get("kind") in ("drive", "frame_update")
     ]
-    # Outcomes change a tone only where a drive line's event is conditioned
-    # or carries a value the export cannot give; then every path is walked.
-    branched = any(
-        e.get("conditions") or e.get("frequency_hz", 0.0) is None or e.get("phase_rad", 0.0) is None
-        for e in events
-    )
+    # Outcomes change a tone only through a tone change where an outcome
+    # decides (a conditioned change, or a conditioned drive that takes one),
+    # or a value the export cannot give; then every path is walked. A drive
+    # on a branch alone changes no tone.
+    branched = any(_outcome_changes(e) for e in events)
     answered = bool(getattr(lowered, "classical", ()))
     # The module of this call, its values bound.
     module = lowered._concrete()
+    if answered:
+        # The walk gives a value known only at run time no number and no
+        # time, so the export decides: the last event on each line's own
+        # tone must carry its values.
+        _, finals = module.drive_frames([], 0)
+        own = {f[0]: f[2] for f in reversed(finals) if f[1] == "drive"}
+        for index, (root, _, native) in lines.items():
+            if by_root[root] == index and _last_unknown(events, index, own.get(root, native)):
+                raise UnsupportedError(_RUN_TIME.format(root))
     ends: dict[int, float] | None = None
     with lowered._lock:
         paths = _outcome_paths(module) if branched else [[]]
@@ -322,8 +329,6 @@ def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, tuple[
                     continue
                 _, _, frequency, phase, at_ns = last.get(root, (root, "drive", native, 0.0, 0.0))
                 if not (math.isfinite(frequency) and math.isfinite(phase)):
-                    raise UnsupportedError(_RUN_TIME.format(root))
-                if answered and root in last and _run_time_at(events, index, at_ns, clock_ghz):
                     raise UnsupportedError(_RUN_TIME.format(root))
                 # Its phase at the end, from its last phase at the rate it is
                 # off the native frequency.
@@ -344,16 +349,38 @@ def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, tuple[
     return tones
 
 
-def _run_time_at(events: list[dict[str, Any]], line: int, at_ns: float, clock_ghz: float) -> bool:
-    """Whether the last event on *line* that ends at *at_ns* (the last on its
-    own tone, as the walk times it) has a value known only at run time."""
-    found = None
-    for event in events:
-        if event["line"] == line and abs(event["end_cycles"] / clock_ghz - at_ns) < 1e-6:
-            found = event
-    if found is None:
+def _outcome_changes(event: dict[str, Any]) -> bool:
+    """Whether *event* (a drive line's drive or tone change) is a tone change
+    an outcome decides, takes one, or carries a value the export cannot give."""
+    if event.get("frequency_hz", 0.0) is None or event.get("phase_rad", 0.0) is None:
+        return True
+    updates = event.get("frame_updates") or ()
+    if any(update.get("conditions") for update in updates):
+        return True
+    if not event.get("conditions"):
         return False
-    return found.get("frequency_hz", 0.0) is None or found.get("phase_rad", 0.0) is None
+    return event["kind"] == "frame_update" or bool(updates)
+
+
+def _last_unknown(events: list[dict[str, Any]], line: int, frequency: float) -> bool:
+    """Whether the last event on *line*'s own tone, by its end, carries a
+    value known only at run time. The line's own tone takes its tone changes
+    and its drives at *frequency*, or at one not known; a drive at another
+    frequency is on another transition's tone."""
+    last = None
+    for order, event in enumerate(events):
+        if event["line"] != line:
+            continue
+        at_hz = event.get("frequency_hz")
+        if event["kind"] == "drive" and at_hz is not None and at_hz != frequency:
+            continue
+        key = (event["end_cycles"], order)
+        if last is None or key >= last[0]:
+            last = (key, event)
+    if last is None:
+        return False
+    event = last[1]
+    return event.get("frequency_hz", 0.0) is None or event.get("phase_rad", 0.0) is None
 
 
 def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: float) -> list[float]:
@@ -443,6 +470,9 @@ def simulate_map(
     from ._attributes import _level_attributes
 
     dims, _ = _level_attributes(simulated._description, tuple(lowered.qudits), levels)
+    # The tones first: a program whose tones do not end one way is refused
+    # before any simulation.
+    turns = _reference_turns(lowered, simulated, float(lowered.duration))
     dim = math.prod(dims)
     basis = np.eye(dim, dtype=complex)
     columns = np.zeros((dim * dim, dim * dim), dtype=complex)
@@ -455,7 +485,6 @@ def simulate_map(
             off = plus + 1j * turned - 0.5 * (1 + 1j) * (diagonal[i] + diagonal[j])
             columns[:, i * dim + j] = off.reshape(-1)
             columns[:, j * dim + i] = off.conj().T.reshape(-1)
-    turns = _reference_turns(lowered, simulated, float(lowered.duration))
     phase = np.zeros(dim)
     for flat in range(dim):
         rest = flat

@@ -593,3 +593,62 @@ def test_a_change_on_a_branch_that_a_later_drive_takes_gets_the_branch_message()
 
     with pytest.raises(pulse.UnsupportedError, match="on a branch of a measurement"):
         pulse.simulate_map(branch_then_drive, _target().qudits[0], levels=2)
+
+
+@pulse.classical(max_latency_ns=200)
+def _big_turn(bits: pulse.Bits) -> float:
+    return 1.5 if bits[0] else 0.0
+
+
+@pulse.kernel
+def answer_on_both_tones(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    v = _big_turn.submit([m]).result()
+    drive(d, square(40, PI_AMP / 4))
+    shift_phase(d.tones[(1, 2)], v)
+    drive(d, square(40, PI_AMP / 4), tone=d.tones[(1, 2)])
+    shift_phase(d.tone, v)
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+def test_an_answer_that_is_the_last_change_of_the_lines_own_tone_is_refused():
+    with pytest.raises(pulse.UnsupportedError, match="known only at run time"):
+        pulse.simulate_map(answer_on_both_tones, _target(t1_us=30.0).qudits[0], False, levels=3)
+
+
+@pulse.kernel
+def reset_rounds(q, rounds: int, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    for _ in range(rounds):
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        m = readout(r, square(40, 0.05))
+        sync(d, r)
+        if m:
+            drive(d, square(40, PI_AMP))
+        shift_phase(d.tone, 0.2)
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+def test_a_measured_reset_in_every_round_keeps_one_tone():
+    # 11 rounds are 2048 paths of outcomes: a drive on a branch changes no
+    # tone, so the tone is read once and the map is exact.
+    qs = _target()
+    assert _probe_check(reset_rounds, qs, 0, args=(11,)) < 1e-9
+
+
+def test_a_refusal_comes_before_the_simulations():
+    import time
+
+    started = time.perf_counter()
+    with pytest.raises(pulse.UnsupportedError, match="more than 1024 paths"):
+        pulse.simulate_map(many_outcomes, _target().qudits[0], levels=2)
+    assert time.perf_counter() - started < 2.0
