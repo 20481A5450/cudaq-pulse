@@ -53,34 +53,33 @@ if TYPE_CHECKING:
 # A change this much past a limit is past it; less is rounding.
 _ROUNDING = 1e-9
 
-# 2 pi * 2**189, rounded down (Turns.h): the turn a phase turned by many
-# rounds is reduced by, in integers.
+# 2 pi * 2**189, rounded down (Turns.h): radians of a phase counted in
+# turns, in integers.
 _TWO_PI = 0xC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74
 _TWO_PI_BITS = 189
-# How far a phase the walk lists may be from the walk's own, which it counts
-# exactly (Turns.h) and lists rounded once in (-pi, pi]: half of 2**-51, the
-# spacing of floats from 2 to 4. A drive of a late round is the listed one
-# turned by its rounds times the difference of two listed phases, so it is
-# at most rounds * 2**-51 off, besides the rounding of the sum.
-_LISTED = 2.0**-51
 
 
-def _turned(rounds: int, now: float, before: float) -> float:
-    """*rounds* times ``now - before`` radians, in [-pi, pi]: the product is
-    reduced by whole turns in integers and rounded once. As a float the
-    product of 1e8 rounds would be some 1e-8 rad off, more than ``_join``
-    lets a turn be off and still be none."""
-    a, b = now.as_integer_ratio(), before.as_integer_ratio()
-    # Both over the larger power of two: a whole number over `denominator`.
-    denominator = max(a[1], b[1])
-    numerator = a[0] * (denominator // a[1]) - b[0] * (denominator // b[1])
-    if numerator == 0 or rounds == 0:
-        return 0.0
-    # rounds * numerator / denominator less k whole turns, over 2**189 * denominator.
-    scaled = rounds * numerator << _TWO_PI_BITS
-    turn = _TWO_PI * denominator
-    k = (2 * scaled + turn) // (2 * turn)
-    return (scaled - k * turn) / (denominator << _TWO_PI_BITS)
+def _exact(phases: list[Any]) -> tuple[int, dict[int, int]]:
+    """The phases a check walk counts (``controller_events(phases=)``): the
+    turns of a whole turn, and by event the drive's phase in those turns, in
+    [0, that). The walk counts a phase as time / (b * 2**64) + value /
+    2**128 turns (Turns.h): over b * 2**128 both are whole."""
+    b = phases[0]
+    whole = b << 128
+    exact = {}
+    for index, time_high, time_low, value_high, value_low in phases[1:]:
+        time = time_high << 64 | time_low
+        value = value_high << 64 | value_low
+        exact[index] = ((time << 64) + value * b) % whole
+    return whole, exact
+
+
+def _radians(turns: int, whole: int) -> float:
+    """*turns* of a turn of *whole* in radians, in [-pi, pi], rounded once."""
+    turns %= whole
+    if 2 * turns > whole:
+        turns -= whole
+    return (turns * _TWO_PI) / (whole << _TWO_PI_BITS)
 
 
 # By line class, the class of its lines that state a limit.
@@ -321,26 +320,29 @@ class _Played:
     outermost first, (loop, round, role, rounds, period), the role one of
     ``all``, ``first``, ``mid``, ``aux``, ``last``)."""
 
-    __slots__ = ("event", "start", "end", "ctx", "phase", "slack", "texts", "offsets")
+    __slots__ = ("event", "start", "end", "ctx", "phase", "exact", "texts", "offsets")
 
     def __init__(
         self,
         event: Mapping[str, Any],
         shift: int,
         ctx: tuple[Any, ...],
-        turned: float = 0.0,
-        slack: float = 0.0,
+        exact: tuple[int, int] | None = None,
+        late: bool = False,
     ) -> None:
         self.event = event
         self.start: int = event["start_cycles"] + shift
         self.end: int = event["end_cycles"] + shift
         self.ctx = ctx
-        # Its tone's phase, the walk's turned by *turned* in later rounds.
+        # Its tone's phase in turns, exactly, where the walk counted it:
+        # (turns, a whole turn).
+        self.exact = exact
+        # Its tone's phase in radians: the walk's, or for a later round of a
+        # kept loop (*late*) its exact one, unknown without it.
         phase = event["phase_rad"]
-        self.phase: float | None = None if phase is None else phase + turned
-        # How far that phase may be off for the rounding of listed phases
-        # (_LISTED per round): 0 for a drive the walk lists.
-        self.slack = slack
+        if late:
+            phase = None if exact is None else _radians(*exact)
+        self.phase: float | None = phase
         # Its violations of the slew limit and of the offset limit, each a
         # tuple of text and times (ints), in order.
         self.texts: list[tuple[str | int, ...]] = []
@@ -359,31 +361,42 @@ def _materialized(
     shift: int,
     ctx: tuple[Any, ...],
     out: list[_Played],
+    exact: tuple[int, dict[int, int]],
     loops: tuple[tuple[int, int], ...] = (),
 ) -> bool:
     """The drives of *nodes* (``_loops._tree``), each loop read from the
-    rounds ``_rounds`` names, in program order, onto *out*; *loops*: (the
-    events of one round, the round) of each loop around them. A drive's
-    phase turns by as much each round as from the round the walk lists
-    before the loop's first copy to that copy. ``False`` where that does
-    not hold: a tone whose frequency changes from round to round, or a
-    phase known in one round and not the other."""
+    rounds ``_rounds`` names, in program order, onto *out*; *exact*: the
+    walk's phases in turns (``_exact``); *loops*: (the events of one round,
+    the round) of each loop around them. A drive's phase turns by as much
+    each round as from the round the walk lists before the loop's first
+    copy to that copy, counted in whole turns of *exact*: a later round's
+    phase is exact at any count, and unknown where the walk has no exact
+    phase for it. ``False`` where that does not hold: a tone whose
+    frequency changes from round to round, or a phase known in one round and
+    not the other."""
+    whole, phases = exact
     for node in nodes:
         if type(node) is int:
             event = events[node]
             if event["kind"] != "drive" or event["end_cycles"] is None:
                 continue
-            turned = slack = 0.0
+            turns = phases.get(node)
+            late = False
             for size, j in loops:
                 before = events[node - size]
                 if before["frequency_hz"] != event["frequency_hz"]:
                     return False
                 if (before["phase_rad"] is None) != (event["phase_rad"] is None):
                     return False
-                if j and event["phase_rad"] is not None:
-                    turned += _turned(j, event["phase_rad"], before["phase_rad"])
-                    slack += j * _LISTED
-            out.append(_Played(event, shift, ctx, turned, slack))
+                if j:
+                    late = True
+                    was = phases.get(node - size)
+                    if turns is not None and was is not None:
+                        turns += j * (phases[node] - was)
+                    else:
+                        turns = None
+            played = (turns % whole, whole) if turns is not None else None
+            out.append(_Played(event, shift, ctx, played, late))
             continue
         size = node.end - node.begin
         if node.begin < size:
@@ -391,7 +404,13 @@ def _materialized(
         for j, role in _rounds(node.copies):
             inner = (*ctx, (id(node), j, role, node.copies, node.period))
             if not _materialized(
-                node.body, events, shift + j * node.period, inner, out, (*loops, (size, j))
+                node.body,
+                events,
+                shift + j * node.period,
+                inner,
+                out,
+                exact,
+                (*loops, (size, j)),
             ):
                 return False
     return True
@@ -512,7 +531,10 @@ def violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple
     played: list[_Played] = []
     if _SUMMARIZE:
         repeats: list[Any] = []
-        lines, events, *_ = _walk(lowered, values, None, True, summary=(repeats, None))
+        phases: list[Any] = []
+        lines, events, *_ = _walk(
+            lowered, values, None, True, summary=(repeats, None), phases=phases
+        )
         if repeats:
             from ._loops import _tree
 
@@ -521,7 +543,7 @@ def violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple
                 not _tones_change_in_loops(lowered)
                 and _summable(tree, events, None)
                 and _apart_outputs(tree, events, lines, by_qudit, every)
-                and _materialized(tree, events, 0, (), played)
+                and _materialized(tree, events, 0, (), played, _exact(phases))
             ):
                 lines, events, *_ = _walk(lowered, values, None, True)
                 played = []
@@ -908,11 +930,10 @@ def _join(
     program_ghz: float,
 ) -> float:
     """The step from *previous*'s last sample to *p*'s first, which starts
-    where it ends: on one tone whose phase turns between them by no more
-    than 1e-9 rad and the rounding of phases read for late rounds (a whole
-    number of turns aside), their difference and the most the turn left and
-    that rounding may add to it; else, or where that is more, the most it
-    can be."""
+    where it ends: on one tone whose phase does not change between them (a
+    turn by a whole number of turns included, to 1e-9 rad), their
+    difference and the most that turn may add to it; else the most it can
+    be. Phases the walk counted exactly are compared exactly."""
     a, b = previous.event, p.event
     frequency = b["frequency_hz"]
     if (
@@ -921,18 +942,20 @@ def _join(
         and previous.phase is not None
         and p.phase is not None
     ):
-        turn = p.phase - previous.phase
+        if previous.exact is not None and p.exact is not None:
+            turns, whole = p.exact
+            turn = _radians(turns - previous.exact[0], whole)
+        else:
+            turn = p.phase - previous.phase
         if native is not None and frequency != native:
             # The phases are given against the line's frequency: the tone
             # turns by its offset from it while the earlier drive plays.
             ns = (p.start - previous.start) / program_ghz
             turn -= 2 * math.pi * (frequency - native) * ns * 1e-9
         left = abs(math.remainder(turn, 2 * math.pi))
-        slack = previous.slack + p.slack
-        if left <= 1e-9 + slack:
-            # The tone may be turned by up to left + slack: *first* moves by
-            # at most |first| times that, as |e^(i t) - 1| <= |t|.
-            return min(abs(first - last) + abs(first) * (left + slack), abs(first) + abs(last))
+        if left <= 1e-9:
+            # *first* turns by at most |first| * left, as |e^(i t) - 1| <= |t|.
+            return min(abs(first - last) + abs(first) * left, abs(first) + abs(last))
     return abs(first) + abs(last)
 
 

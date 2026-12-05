@@ -917,6 +917,7 @@ def _walk(
     slots: list[int] | None = None,
     summary: tuple[list[tuple[int, ...]], list[tuple[int, int, int]] | None] | None = None,
     segments: list[Any] | None = None,
+    phases: list[Any] | None = None,
 ) -> tuple[
     list[Any],
     list[dict[str, Any]],
@@ -943,7 +944,9 @@ def _walk(
     (``_clocks.own_run_time``), and the line events off its grid are
     returned as (index, start, duration) in program cycles, with the
     violations of what they compute at run time. *slots* gets the
-    runtime-qudit slot of each line (-1 for none)."""
+    runtime-qudit slot of each line (-1 for none). With *summary* and no
+    *own*, a list *phases* gets each drive's phase in exact turns
+    (``_line_limits._exact``)."""
     if values:
         if lowered.parameters:
             raise ValueError(
@@ -962,7 +965,7 @@ def _walk(
         with lowered._lock:
             if own is None:
                 lines, events = module.controller_events(
-                    _PARAMETERS, _AMPLITUDES, slots, repeats, periods, segments
+                    _PARAMETERS, _AMPLITUDES, slots, repeats, periods, segments, phases
                 )
             else:
                 ratio = own.ratio

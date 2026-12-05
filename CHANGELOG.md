@@ -1467,12 +1467,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   after 10**8 rounds. A drive after such a loop that turns the tone by a
   whole turn (`shift_phase(d.tone, 2 * math.pi)` after 10**8 rounds of
   `shift_phase(d.tone, 0.5)`) was taken as a step and refused, though it
-  plays on as one envelope. The turn is now reduced by whole turns in
-  integers and rounded once. The step at such a turn is the envelopes'
-  difference and the most the turn and the rounding of the listed phases
-  (2**-51 rad per round) may add to it, at most the step at any turn: after
-  10**16 rounds a turn by 0.5 rad is refused, which the check had let
-  through.
+  plays on as one envelope, and after 10**16 rounds a turn by 0.5 rad was
+  taken as none. The check now counts a late round's phase in the exact
+  turns the walk counts phases in, so its verdict is the same at any number
+  of rounds; a drive whose phase is known only at run time takes the
+  largest step.
 - **Early validation of control-system scheduling limits.** Invalid types and
   out-of-range values for `max_concurrent_drives`, `max_concurrent_readouts`
   and `line_switch_penalty_cycles` now raise a focused error when a

@@ -1438,6 +1438,12 @@ struct ControllerEventWalk : ControllerExpressions {
       return 0.0;
     return turns().radians(phase);
   }
+  /// radiansAt's phase in turns, not rounded.
+  LLVM_ATTRIBUTE_NOINLINE pulse::Turns turnsAt(const Frame &tone, int64_t at,
+                                               double offset) const {
+    pulse::Turns phase = phaseAt(tone, at);
+    return offset != 0.0 ? turns().plus(phase, turns().value(offset)) : phase;
+  }
   /// The tone at a change at `start` cycles, if that is later: it runs at
   /// its old frequency until then.
   void advanceTo(Frame &tone, std::optional<int64_t> start) const {
@@ -1463,6 +1469,11 @@ struct ControllerEventWalk : ControllerExpressions {
   const AttrNames &names;
   llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
   std::vector<Event> result;
+  /// With `exactPhases`, each drive's phase in turns, as `result` lists it
+  /// rounded: (its event, the phase), for a check that reads a kept loop's
+  /// later rounds from the rounds it lists (PulseModule::controller_events).
+  bool exactPhases = false;
+  std::vector<std::pair<size_t, pulse::Turns>> exact;
 
   /// With `track`, the arguments of `main` each event's tone frequency,
   /// frame phase and waveform depend on, parallel to `result`. A qref
@@ -2062,8 +2073,11 @@ struct ControllerEventWalk : ControllerExpressions {
           offset = own.getValueAsDouble();
       }
       frequency = frame.frequencyHz;
-      if (start)
+      if (start) {
         phase = radiansAt(frame, *start, offset);
+        if (drive && exactPhases) [[unlikely]]
+          exact.emplace_back(result.size(), turnsAt(frame, *start, offset));
+      }
       if (drive) {
         if (start && duration) {
           int64_t end = *start + *duration;
@@ -4271,7 +4285,8 @@ public:
   /// then SegmentWalk::skips, the iterations it did not visit.
   nb::tuple controller_events(nb::handle parameters, nb::handle amplitudes,
                               nb::object slots, nb::object repeats,
-                              nb::object periods, nb::object segments) {
+                              nb::object periods, nb::object segments,
+                              nb::object phases) {
     ControllerObjects objects(parameters, amplitudes);
     std::unique_ptr<ControllerEventWalk> walk;
     std::vector<ControllerLine> lines;
@@ -4280,16 +4295,35 @@ public:
     {
       nb::gil_scoped_release release;
       walk = controllerWalk(lines, slots.is_none() ? nullptr : &found, once,
-                            once && !periods.is_none(), repeats.is_none());
+                            once && !periods.is_none(), repeats.is_none(),
+                            !phases.is_none());
     }
     lineSlots(found, slots);
     appendRepeats(*walk, repeats, periods);
+    if (!phases.is_none())
+      appendPhases(*walk, phases);
     if (!segments.is_none() && walk->segmentWalk) {
       auto out = nb::borrow<nb::list>(segments);
       out.append(nb::cast(walk->segmentWalk->boundaries));
       out.append(nb::cast(walk->segmentWalk->skips));
     }
     return nb::make_tuple(objects.lines(lines), objects.events(*walk));
+  }
+
+  /// `walk`'s exact phases into the list `phases`: the b of the grid whose
+  /// turns they count (Turns.h), then (event, time, value) for each drive
+  /// whose phase is known, the turns being time / (b * 2^64) + value /
+  /// 2^128, each of time and value as its high and low 64 bits.
+  static void appendPhases(const ControllerEventWalk &walk, nb::handle phases) {
+    auto out = nb::borrow<nb::list>(phases);
+    out.append(nb::cast(walk.turns().b));
+    for (const auto &[index, turns] : walk.exact)
+      if (turns.known())
+        out.append(nb::make_tuple(index,
+                                  static_cast<uint64_t>(turns.time >> 64),
+                                  static_cast<uint64_t>(turns.time),
+                                  static_cast<uint64_t>(turns.value >> 64),
+                                  static_cast<uint64_t>(turns.value)));
   }
 
   /// `walk`'s repeats into the list `repeats` and its line periods into the
@@ -4338,10 +4372,12 @@ public:
   std::unique_ptr<ControllerEventWalk>
   controllerWalk(std::vector<ControllerLine> &lines,
                  std::vector<int64_t> *slots, bool summarize = false,
-                 bool unsynced = false, bool trackFrames = true) {
+                 bool unsynced = false, bool trackFrames = true,
+                 bool exactPhases = false) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto walk = std::make_unique<ControllerEventWalk>(ctx_.get(), *module_);
     walk->summarize = summarize;
+    walk->exactPhases = exactPhases;
     walk->unsynced = unsynced;
     walk->trackFrames = trackFrames;
     if (classical::declaresClassicalCalls(*module_)) {
@@ -9521,9 +9557,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("repeats").none() = nb::none(),
            nb::arg("periods").none() = nb::none(),
            nb::arg("segments").none() = nb::none(),
+           nb::arg("phases").none() = nb::none(),
            "The lines and events of the export for a controller, as "
            "controller.export() gives them; a list `slots` gets each line's "
-           "runtime-qudit slot")
+           "runtime-qudit slot, a list `phases` each drive's phase in turns")
       .def("controller_events_on", &PulseModule::controller_events_on,
            nb::arg("parameters"), nb::arg("amplitudes"), nb::arg("num"),
            nb::arg("den"), nb::arg("grid"),
