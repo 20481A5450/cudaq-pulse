@@ -10,13 +10,14 @@
 // program, which the checks of a module that holds a coupling line accept.
 
 // The schedule passes, in the variant of a module that holds a coupling
-// line, refuse the call as they refuse any.
+// line, refuse the call, run on the function or on the module.
 // RUN: not cudaq-pulse-opt %s --pulse-schedule-asap 2>&1 | FileCheck %s --check-prefix=PLACE
+// RUN: not cudaq-pulse-opt %s --pass-pipeline='builtin.module(pulse-schedule-asap)' 2>&1 | FileCheck %s --check-prefix=PLACE
 
 // KEEP: module attributes {pulse.coupling_lines}
 // KEEP: pulse.call @x90
 
-// PLACE: the schedule passes do not place a pulse.call yet; write the ops of @x90 in its place before scheduling
+// PLACE: the schedule passes do not place a pulse.call in a program that holds a coupling line yet; write the ops of @x90 in its place before scheduling
 
 // CHECK: module attributes {pulse.coupling_lines}
 // CHECK-NOT: func.func private @x90

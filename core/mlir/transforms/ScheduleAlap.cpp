@@ -108,6 +108,9 @@ namespace pulse {
 /// on alone: calls are placed when it runs on the module
 /// (PulseCallCheck.cpp).
 mlir::LogicalResult refuseCalls(mlir::func::FuncOp function);
+/// Refuses each pulse.call of `function` in a module that holds a coupling
+/// line (PulseCallCheck.cpp).
+mlir::LogicalResult refuseCoupledCalls(mlir::func::FuncOp function);
 /// How a pulse.call is placed and kept (ScheduleCalls.cpp): for the rounds
 /// of a schedule each call of a function is wrapped in a schedule block
 /// that states its definition's footprint, and the wrapper is taken away
@@ -8683,6 +8686,9 @@ mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function, bool enabled,
                                      int64_t maxDrives, int64_t maxReadouts,
                                      int64_t readoutLatency,
                                      int64_t switchPenalty, bool isAlap) {
+  // Nor do the passes place a pulse.call beside a coupling line yet.
+  if (mlir::failed(pulse::refuseCoupledCalls(function))) [[unlikely]]
+    return mlir::failure();
   return schedule(
       function,
       Resources{
