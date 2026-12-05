@@ -115,7 +115,7 @@ class _Operated:
         # coupling given a control compares by its control too.
         if isinstance(other, Coupling) and other.operator is not self.operator:
             return False
-        return super().__eq__(other)  # type: ignore[no-any-return]
+        return super().__eq__(other)
 
     __hash__ = Coupling.__hash__
 
@@ -274,7 +274,7 @@ def operator_coupling(
         )
     if calibrations.__class__ is not _Calibrations:
         calibrations = _calibrations(calibrations, where, _COUPLING_GATES)
-    base = type(coupling)
+    base: Any = type(coupling)
     if issubclass(base, _Operated):
         base = base.__mro__[2]
     if control is not None or (given is not _Calibrations and given is not None):
@@ -303,7 +303,7 @@ def operator_coupling(
     content = _Calibrations(dict(calibrations))
     held = calibrations._content
     # The control's part of the content stays (and its kind of tuple).
-    content._content = held.__class__((*held, ("operator", fingerprint_of(operator))))  # type: ignore[assignment]
+    content._content = held.__class__((*held, ("operator", fingerprint_of(operator))))
     set_(coupling, "_calibrations", content)
     set_(coupling, "__class__", _operated_class(base, operator))
 

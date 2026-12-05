@@ -30,6 +30,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `SimulationResult` docstring and the simulation page now say which
   reference `density_matrix` is in: an idle on a moved qudit shows no phase
   there.
+- **A pump at a coupling line's tone.** The coupling line of two qudits
+  whose coupling's operator turns in their references (`operator=`, or the
+  model's exchange) has a tone, `line.tone`, at `|p f_a + q f_b|`;
+  `drive(line, waveform, tone=line.tone)` plays at it (`pulse.drive` on a
+  `!pulse.coupling_line`, at a `pulse.tone` marked `pulse.coupling_tone`),
+  any complex waveform, and `shift_phase` / `shift_frequency` change it. A
+  phase or frequency change of either qudit's drive tone is copied onto the
+  pump's, scaled by the level change the operator makes of the qudit (for
+  `a^2 b^dagger`, `2 x` for the storage and `-x` for the buffer); `set_phase`
+  and `set_frequency` on such a drive tone are refused by name. `drive(line,
+  waveform)` stays at baseband. Such a program compiles; simulating it is
+  not available yet, and export stays refused for coupling lines.
 - **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
   (`cudaq_pulse.quantum_systems.drift`) holds laws on named parameters and a
   seed, apart from any system; `drift(qs, age)` is `qs` at that age, which

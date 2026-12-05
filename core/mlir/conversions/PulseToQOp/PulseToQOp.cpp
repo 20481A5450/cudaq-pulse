@@ -1394,6 +1394,10 @@ struct PulseToQOpPass
     std::map<pulse::MeasurementKey, double> measurementEndNs;
     SmallVector<Operation *> driveOrder;
     DenseMap<Operation *, SmallVector<pulse::Occurrence>> drives;
+    // The drives at a coupling line's tone (a pump), with their tone's
+    // frame as they start.
+    std::conditional_t<Coupled, SmallVector<pulse::Occurrence>, std::monostate>
+        pumped;
     pulse::ExecutionWalker walker(clockGHz, path);
     walker.onTimed = [&](const pulse::Occurrence &occurrence) {
       endCycles = std::max(endCycles,
@@ -1406,6 +1410,12 @@ struct PulseToQOpPass
       if ((windowEnd && startNs >= *windowEnd) ||
           (windowStart && endNs <= *windowStart))
         return;
+      if constexpr (Coupled)
+        if (isa<pulse::CouplingLineType>(
+                occurrence.op->getOperand(0).getType())) {
+          pumped.push_back(occurrence);
+          return;
+        }
       auto &list = drives[occurrence.op];
       if (list.empty())
         driveOrder.push_back(occurrence.op);
@@ -1750,6 +1760,111 @@ struct PulseToQOpPass
                         unmapped(2.0, signs[term], detuning * startNs,
                                  static_cast<int32_t>(term / 2), detuning)));
         }
+      }
+    }
+
+    // Each drive at a coupling line's tone as the terms a pulse at
+    // baseband on that line takes, unmapped, with the tone's frequency and
+    // phase and the complex samples (what 4 and 5 of kMappedSamples:
+    // exec/CAT-step5.INTERFACE.md).
+    if constexpr (Coupled) {
+      pulse::coupled::AllocationTracer lines;
+      int index = 0;
+      for (const pulse::Occurrence &o : pumped) {
+        Operation *allocation = lines(o.op->getOperand(0));
+        if (!allocation || !isa<pulse::GetCouplingLineOp>(allocation)) {
+          o.op->emitError("the coupling line of this pulse is not known");
+          return signalPassFailure();
+        }
+        auto qudits = pulse::coupled::couplingQudits(allocation);
+        if (qudits.size() != 2 || llvm::is_contained(qudits, -1)) {
+          o.op->emitError("a drive at a coupling line's tone plays on the "
+                          "line of two bound qudits");
+          return signalPassFailure();
+        }
+        int64_t a = qudits[0], c = qudits[1];
+        if (!ops.simulated(a) || !ops.simulated(c))
+          continue;
+        const pulse::ToneState &tone = o.tone;
+        if (!tone.frequencyHz.isConstant() ||
+            !tone.frameFrequencyHz.isConstant() || !tone.phase.isConstant()) {
+          o.op->emitError("the tone of a drive on a coupling line is simulated "
+                          "from its values: give the kernel's float arguments");
+          return signalPassFailure();
+        }
+        const double startNs = o.startCycles / clockGHz;
+        const double durationNs = o.durationCycles / clockGHz;
+        SmallVector<double> samples;
+        for (int64_t k = 0; k < o.durationCycles; ++k) {
+          auto value = envelopeAt(o.op->getOperand(1), (k + 0.5) / clockGHz,
+                                  durationNs, clockGHz);
+          if (!value) {
+            o.op->emitError(
+                "the waveform of a pulse on a coupling line is simulated "
+                "from its values: give the kernel's float arguments");
+            return signalPassFailure();
+          }
+          samples.push_back(value->real());
+          samples.push_back(value->imag());
+        }
+        // The tone's phase at the pulse's start, in the lab: its frame phase,
+        // what it gained off its frame frequency since its last change, and
+        // its frame frequency's turn since t = 0 (driveTiming, without the
+        // qudit's frame), with a folded phase change.
+        const double toneHz = tone.frequencyHz.constant;
+        const double frameHz = tone.frameFrequencyHz.constant;
+        const double phase = tone.phase.constant +
+                             (toneHz - frameHz) * (2.0 * M_PI) * 1.0e-9 *
+                                 (startNs - tone.timeNs) +
+                             frameHz * (2.0 * M_PI) * 1.0e-9 * startNs +
+                             phaseOffsetOf(o.op);
+        auto unmapped = [&](double what, double sign, double rate,
+                            int32_t quadrature) {
+          WaveformCallbackData callback{
+              kMappedSamples,
+              {startNs, durationNs, 0.0, 0.0, 0.0, 0.0, 0.0, rate * startNs,
+               static_cast<double>(quadrature), rate}};
+          llvm::append_range(
+              callback.parameters,
+              ArrayRef<double>{what, sign, 2.0, static_cast<double>(a),
+                               static_cast<double>(c),
+                               toneHz * (2.0 * M_PI) * 1.0e-9, phase});
+          llvm::append_range(callback.parameters, samples);
+          return callback;
+        };
+        const std::string name = "coupling_tone_" + std::to_string(index++);
+        if (SmallVector<OperatorRecord> records =
+                operatorRecordsOf(module, a, c);
+            !records.empty()) {
+          for (auto [term, record] : llvm::enumerate(records)) {
+            SmallVector<Value, 2> leaves{ops.matrix(record.a, record.matrixA),
+                                         ops.matrix(record.b, record.matrixB)};
+            WaveformCallbackData callback = unmapped(
+                4.0, 1.0, record.rate, static_cast<int32_t>(record.quadrature));
+            allProducts.push_back(ops.matrixProduct(
+                leaves, 0.0, &callback, name + "_" + std::to_string(term)));
+          }
+          continue;
+        }
+        if (!quditFreqHz.count(a) || !quditFreqHz.count(c)) {
+          o.op->emitError("a pulse on a coupling line reaches a qudit the "
+                          "simulated system gives no frequency for");
+          return signalPassFailure();
+        }
+        // The exchange, as a pulse at baseband on its line takes it.
+        const double detuning =
+            (quditFreqHz[a] - quditFreqHz[c]) * 2.0 * M_PI * 1.0e-9;
+        const std::pair<int64_t, StringRef> terms[][2] = {
+            {{a, "spin_x"}, {c, "spin_x"}},
+            {{a, "spin_y"}, {c, "spin_y"}},
+            {{a, "spin_y"}, {c, "spin_x"}},
+            {{a, "spin_x"}, {c, "spin_y"}}};
+        const double signs[] = {1.0, 1.0, 1.0, -1.0};
+        for (auto [term, factors] : llvm::enumerate(terms))
+          allProducts.push_back(
+              ops.timed(factors, name + "_" + std::to_string(term),
+                        unmapped(5.0, signs[term], detuning,
+                                 static_cast<int32_t>(term / 2))));
       }
     }
 

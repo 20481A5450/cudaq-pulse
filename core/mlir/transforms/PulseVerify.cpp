@@ -632,11 +632,49 @@ public:
 #if PULSE_COUPLED
     if (auto drive = mlir::dyn_cast<pulse::DriveBasebandOp>(op))
       return checkReal(drive);
+    if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op))
+      if (mlir::isa<pulse::CouplingLineType>(drive.getLine().getType()) ||
+          mlir::isa<pulse::CouplingLineType>(drive.getUpdatedLine().getType()))
+        return checkPumped(drive);
 #endif
   }
 
 private:
 #if PULSE_COUPLED
+  /// The value `value` descends from through the ops that give a line or a
+  /// tone back.
+  static mlir::Value rootOf(mlir::Value value) {
+    while (mlir::Value previous = pulse::linearPredecessor(value))
+      value = previous;
+    return value;
+  }
+
+  /// A drive on a coupling line plays at the line's own tone: a pulse.tone
+  /// marked for the line's two qudits (pulse.coupling_tone).
+  void checkPumped(pulse::DriveOp drive) {
+    auto fail = [&](llvm::StringRef why) {
+      drive.emitOpError(why);
+      hadError = true;
+    };
+    if (drive.getLine().getType() != drive.getUpdatedLine().getType())
+      return fail("gives back a line of another type than it plays on");
+    auto line =
+        rootOf(drive.getLine()).getDefiningOp<pulse::GetCouplingLineOp>();
+    if (!line)
+      return fail("plays on a coupling line no pulse.get_coupling_line gives");
+    auto tone = rootOf(drive.getTone()).getDefiningOp<pulse::ToneOp>();
+    auto said = tone ? tone->getAttrOfType<mlir::DenseI64ArrayAttr>(
+                           pulse::kCouplingToneAttr)
+                     : nullptr;
+    llvm::SmallVector<int64_t, 2> qudits = pulse::couplingQudits(line);
+    if (!said || said.size() != 4 || qudits.size() != 2 ||
+        !((said[0] == qudits[0] && said[2] == qudits[1]) ||
+          (said[0] == qudits[1] && said[2] == qudits[0])))
+      return fail("on a coupling line plays at the line's own tone, a "
+                  "pulse.tone marked pulse.coupling_tone for the line's two "
+                  "qudits");
+  }
+
   /// A coupling line plays at baseband, so its waveform has no imaginary
   /// part: one that is not known to be zero is refused, naming the op that
   /// may give it one.

@@ -236,6 +236,8 @@ constexpr int kOpStandIn = 46;
 constexpr int kOpLeavePoint = 47;
 constexpr int kOpLeaveValues = 48;
 constexpr int kOpExpectation = 49;
+constexpr int kOpCouplingTone = 50;
+constexpr int kOpDriveCouplingToned = 51;
 // A payload length of 0xFF means the length is in the next word.
 constexpr int kExtendedPayload = 0xFF;
 
@@ -369,6 +371,7 @@ struct Unsupported : std::runtime_error {
 /// The module attribute of a program that holds a coupling line, set where
 /// one is made (the packed decoder), so that asking costs nothing per op.
 using pulse::kCouplingLinesAttr;
+using pulse::kCouplingToneAttr;
 
 /// What a kernel asks that the compiler refuses; CompilationError
 /// (cudaq_pulse) in Python.
@@ -9352,6 +9355,32 @@ public:
       }
 #endif
 
+      case kOpDriveCouplingToned:
+#if PULSE_BINDINGS_COUPLED
+      {
+        // (line, waveform, tone, result line, result tone, start,
+        // duration): a pulse on a coupling line at the line's tone, the
+        // regular pulse.drive.
+        requirePayload(7);
+        if (!mlir::isa<pulse::CouplingLineType>(look(p[0]).getType()))
+          throw std::invalid_argument("packed: a drive at a coupling line's "
+                                      "tone plays on a coupling line");
+        // -1: not scheduled yet.
+        std::optional<int64_t> start, duration;
+        if (p[5] != -1)
+          start = p[5];
+        if (p[6] != -1)
+          duration = p[6];
+        auto pumped = pulse::DriveOp::create(
+            *builder_, loc, look(p[0]).getType(), toneTy, look(p[0]),
+            look(p[1]), look(p[2]), start, duration, /*period_cycles=*/{});
+        bind(p[3], pumped.getUpdatedLine());
+        bind(p[4], pumped.getUpdatedTone());
+        lengthen(waveformCycles(pumped.getPulse()), cur);
+        break;
+      }
+#endif
+
       case kOpDriveCoupling:
 #if PULSE_BINDINGS_COUPLED
       {
@@ -9368,6 +9397,27 @@ public:
             /*period_cycles=*/{});
         bind(p[2], driveOp.getUpdatedLine());
         lengthen(waveformCycles(driveOp.getPulse()), cur);
+        break;
+      }
+#endif
+
+      case kOpCouplingTone:
+#if PULSE_BINDINGS_COUPLED
+      {
+        // (result, frequency, phase, qudit a, scale a, qudit b, scale b):
+        // the tone of the coupling line of qudits a and b, at the frequency
+        // their coupling's operator turns at, which follows each qudit's
+        // drive tone scaled by the level change the operator makes of it.
+        requirePayload(7);
+        auto fc = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, builder_->getF64Type(), llvm::APFloat(i2f(p[1])));
+        auto pc = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, builder_->getF64Type(), llvm::APFloat(i2f(p[2])));
+        auto t = pulse::ToneOp::create(*builder_, loc, toneTy, fc.getResult(),
+                                       pc.getResult());
+        t->setAttr(kCouplingToneAttr,
+                   builder_->getDenseI64ArrayAttr({p[3], p[4], p[5], p[6]}));
+        bind(p[0], t.getResult());
         break;
       }
 #else
@@ -10872,6 +10922,392 @@ void runCoupled(cudaq_pulse::CoupledFailure &failure, Run &&run) {
 
 #if PULSE_BINDINGS_COUPLED
 
+namespace {
+
+/// The automatic following of a coupling line's tone (decision 1779): each
+/// phase or frequency change of a qudit's drive tone is copied onto the tone
+/// of every coupling line whose operator changes that qudit's level, scaled
+/// by the change (`pulse.coupling_tone`, the frontend's kernel/_coupling.py):
+/// a virtual Z on the qudit turns the pump with it. The copies are ordinary
+/// `pulse.shift_phase` / `pulse.shift_frequency` ops on the pump tone, right
+/// after the change they copy; the pump tone is made at the start of the
+/// program and carried through each loop and branch that changes a qudit it
+/// follows. An absolute `set_phase` or `set_frequency` on a followed drive
+/// tone, and a followed drive tone handed to a pulse.call, are refused by
+/// name.
+class ToneFollowing {
+public:
+  /// Empty, or why the program is refused.
+  std::string run(mlir::func::FuncOp main) {
+    mlir::Block &entry = main.getBody().front();
+    main.walk([&](pulse::ToneOp tone) {
+      auto said = tone->getAttrOfType<mlir::DenseI64ArrayAttr>(
+          pulse::kCouplingToneAttr);
+      if (said && said.size() == 4)
+        pumps.push_back({tone, {said[0], said[2]}, {said[1], said[3]}});
+    });
+    if (pumps.empty())
+      return {};
+    // Each pump tone is made where the program starts, so that a change
+    // made before the kernel fetched it is followed too.
+    mlir::OpBuilder top(&entry, entry.begin());
+    for (Pump &pump : pumps) {
+      pulse::ToneOp tone = pump.tone;
+      mlir::Value operands[2];
+      for (unsigned k = 0; k < 2; ++k) {
+        auto constant =
+            tone->getOperand(k).getDefiningOp<mlir::arith::ConstantOp>();
+        if (!constant)
+          return "the tone of a coupling line is made with a constant "
+                 "frequency and phase";
+        operands[k] = top.clone(*constant)->getResult(0);
+      }
+      tone->setOperands(operands);
+      tone->moveBefore(&entry, entry.begin());
+      top.setInsertionPointAfter(tone);
+      for (unsigned k = 0; k < 2; ++k)
+        operands[k].getDefiningOp()->moveBefore(tone);
+    }
+    // The changes to copy, and the ops (loops, branches) around each.
+    std::string refused;
+    main.walk([&](mlir::Operation *op) {
+      if (!refused.empty())
+        return;
+      llvm::StringRef name = op->getName().getStringRef();
+      if (name == "pulse.call") {
+        for (mlir::Value operand : op->getOperands())
+          if (mlir::isa<pulse::ToneType>(operand.getType()) &&
+              !followers(operand).empty())
+            refused = "a pulse.call is handed the drive tone of a qudit the "
+                      "tone of a coupling line follows; a phase change in the "
+                      "call would not turn the coupling line's tone: write "
+                      "the call's ops in the kernel";
+        return;
+      }
+      bool shift = mlir::isa<pulse::ShiftPhaseOp, pulse::ShiftFrequencyOp>(op);
+      bool set = mlir::isa<pulse::SetPhaseOp, pulse::SetFrequencyOp>(op);
+      if (!shift && !set)
+        return;
+      llvm::SmallVector<std::pair<unsigned, int64_t>, 2> found =
+          followers(op->getOperand(0));
+      if (found.empty())
+        return;
+      if (set) {
+        bool phase = mlir::isa<pulse::SetPhaseOp>(op);
+        refused = std::string(phase ? "set_phase()" : "set_frequency()") +
+                  " on the drive tone of qudit " + std::to_string(qudit) +
+                  ", which the tone of the coupling line of qudits " +
+                  std::to_string(pumps[found[0].first].qudits[0]) + " and " +
+                  std::to_string(pumps[found[0].first].qudits[1]) +
+                  " follows; write it as " +
+                  (phase ? "shift_phase(tone, phase - current)"
+                         : "shift_frequency(tone, frequency - current)");
+        return;
+      }
+      changes[op] = found;
+      for (auto [index, scale] : found)
+        for (mlir::Operation *around = op->getParentOp();
+             around && around != main.getOperation();
+             around = around->getParentOp())
+          needs[around].insert(index);
+    });
+    if (!refused.empty())
+      return refused;
+    llvm::SmallVector<mlir::Value> current;
+    for (Pump &pump : pumps)
+      current.push_back(pump.tone.getResult());
+    return block(entry, current);
+  }
+
+private:
+  struct Pump {
+    pulse::ToneOp tone;
+    int64_t qudits[2];
+    int64_t scales[2];
+  };
+  llvm::SmallVector<Pump, 2> pumps;
+  /// The pumps each change is copied onto, with the scale.
+  llvm::DenseMap<mlir::Operation *,
+                 llvm::SmallVector<std::pair<unsigned, int64_t>, 2>>
+      changes;
+  /// The pumps a change inside each loop or branch is copied onto.
+  llvm::DenseMap<mlir::Operation *, llvm::SmallDenseSet<unsigned, 2>> needs;
+  /// The qudit of the last followed drive tone found (for a message).
+  int64_t qudit = -1;
+
+  /// The pumps that follow the tone `tone` descends from, with the scale:
+  /// none unless it is the tone of a drive line of a qudit they follow.
+  llvm::SmallVector<std::pair<unsigned, int64_t>, 2>
+  followers(mlir::Value tone) {
+    llvm::SmallVector<std::pair<unsigned, int64_t>, 2> found;
+    mlir::Value root = tone;
+    for (int guard = 0; guard < 1000000; ++guard) {
+      mlir::Value previous = pulse::coupled::linearPredecessor(root);
+      if (!previous)
+        break;
+      root = previous;
+    }
+    auto line = root.getDefiningOp<pulse::GetDriveLineOp>();
+    if (!line || root != line.getTone())
+      return found;
+    for (auto [index, pump] : llvm::enumerate(pumps)) {
+      int64_t scale = 0;
+      for (mlir::Value operand : line->getOperands()) {
+        auto alloc = operand.getDefiningOp<pulse::QuditAllocOp>();
+        if (!alloc)
+          continue;
+        int64_t q = alloc.getQuditAttr().getInt();
+        for (unsigned k = 0; k < 2; ++k)
+          if (pump.qudits[k] == q) {
+            scale += pump.scales[k];
+            qudit = q;
+          }
+      }
+      if (scale != 0)
+        found.push_back({static_cast<unsigned>(index), scale});
+    }
+    return found;
+  }
+
+  /// Uses of `old` in `block` after `after` (or nested in ops after it) now
+  /// use `made`.
+  static void replaceAfter(mlir::Value old, mlir::Value made,
+                           mlir::Operation *after, mlir::Block &block) {
+    old.replaceUsesWithIf(made, [&](mlir::OpOperand &use) {
+      mlir::Operation *owner = block.findAncestorOpInBlock(*use.getOwner());
+      return owner && owner != made.getDefiningOp() &&
+             after->isBeforeInBlock(owner);
+    });
+  }
+
+  /// The copy of `change` onto `pump`'s tone `tone`, right after it.
+  mlir::Value copy(mlir::Operation *change, mlir::Value tone, int64_t scale) {
+    mlir::OpBuilder b(change->getContext());
+    b.setInsertionPointAfter(change);
+    mlir::Location loc = change->getLoc();
+    mlir::Value amount = change->getOperand(1);
+    if (scale != 1) {
+      auto factor = mlir::arith::ConstantFloatOp::create(
+          b, loc, b.getF64Type(), llvm::APFloat(static_cast<double>(scale)));
+      amount = mlir::arith::MulFOp::create(b, loc, amount, factor);
+    }
+    mlir::Operation *made =
+        mlir::isa<pulse::ShiftPhaseOp>(change)
+            ? pulse::ShiftPhaseOp::create(b, loc, tone.getType(), tone, amount,
+                                          std::nullopt, std::nullopt,
+                                          /*period_cycles=*/{})
+                  .getOperation()
+            : pulse::ShiftFrequencyOp::create(b, loc, tone.getType(), tone,
+                                              amount, std::nullopt,
+                                              std::nullopt,
+                                              /*period_cycles=*/{})
+                  .getOperation();
+    return made->getResult(0);
+  }
+
+  /// Walks `body` with `current`, each pump tone's value where the walk is;
+  /// on return `current` holds them where the block ends.
+  std::string block(mlir::Block &body,
+                    llvm::SmallVectorImpl<mlir::Value> &current) {
+    llvm::SmallVector<mlir::Operation *> ops;
+    for (mlir::Operation &op : body)
+      ops.push_back(&op);
+    for (mlir::Operation *op : ops) {
+      // An op that consumes a pump tone gives its next version.
+      for (mlir::Value &value : current) {
+        if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op)) {
+          if (drive.getTone() == value)
+            value = drive.getUpdatedTone();
+        } else if (mlir::isa<pulse::ShiftPhaseOp, pulse::ShiftFrequencyOp,
+                             pulse::SetPhaseOp, pulse::SetFrequencyOp>(op) &&
+                   op->getOperand(0) == value) {
+          value = op->getResult(0);
+        }
+      }
+      if (auto found = changes.find(op); found != changes.end()) {
+        for (auto [index, scale] : found->second) {
+          mlir::Value old = current[index];
+          mlir::Value made = copy(op, old, scale);
+          replaceAfter(old, made, op, body);
+          current[index] = made;
+        }
+        continue;
+      }
+      auto needed = needs.find(op);
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+        if (std::string why =
+                forLoop(loop, current,
+                        needed == needs.end() ? nullptr : &needed->second);
+            !why.empty())
+          return why;
+        continue;
+      }
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+        if (std::string why =
+                ifOp(branch, current,
+                     needed == needs.end() ? nullptr : &needed->second);
+            !why.empty())
+          return why;
+        continue;
+      }
+      if (needed != needs.end())
+        return "a phase or frequency change of a qudit's drive tone inside a " +
+               op->getName().getStringRef().str() +
+               ", which the tone of a coupling line follows, is not followed "
+               "there yet; write it outside it";
+    }
+    return {};
+  }
+
+  std::string forLoop(mlir::scf::ForOp &loop,
+                      llvm::SmallVectorImpl<mlir::Value> &current,
+                      const llvm::SmallDenseSet<unsigned, 2> *needed) {
+    // A pump the body changes and the loop does not carry: carried now.
+    llvm::SmallVector<unsigned> added;
+    if (needed)
+      for (unsigned index : *needed)
+        if (!llvm::is_contained(loop.getInitArgs(), current[index]))
+          added.push_back(index);
+    if (!added.empty()) {
+      llvm::SmallVector<mlir::Value> inits;
+      for (unsigned index : added)
+        inits.push_back(current[index]);
+      mlir::OpBuilder b(loop);
+      mlir::OperationState state(loop.getLoc(), loop->getName());
+      state.addOperands(loop->getOperands());
+      state.addOperands(inits);
+      state.addAttributes(loop->getAttrs());
+      state.addTypes(loop->getResultTypes());
+      for (mlir::Value init : inits)
+        state.addTypes(init.getType());
+      state.addRegion();
+      auto made = mlir::cast<mlir::scf::ForOp>(b.create(state));
+      made.getRegion().takeBody(loop.getRegion());
+      mlir::Block &body = made.getRegion().front();
+      auto yield = mlir::cast<mlir::scf::YieldOp>(body.getTerminator());
+      llvm::SmallVector<mlir::Value> yielded(yield.getOperands());
+      for (mlir::Value init : inits)
+        yielded.push_back(body.addArgument(init.getType(), loop.getLoc()));
+      yield->setOperands(yielded);
+      for (auto [old, now] : llvm::zip(loop.getResults(), made.getResults()))
+        old.replaceAllUsesWith(now);
+      // The analysis maps keyed by the old loop.
+      if (auto it = needs.find(loop.getOperation()); it != needs.end()) {
+        auto set = it->second;
+        needs.erase(it);
+        needs[made.getOperation()] = set;
+      }
+      loop->erase();
+      loop = made;
+      // Uses of a newly carried tone after the loop take its result.
+      unsigned first = loop.getNumResults() - added.size();
+      for (auto [k, index] : llvm::enumerate(added))
+        replaceAfter(current[index], loop.getResult(first + k), loop,
+                     *loop->getBlock());
+    }
+    llvm::SmallVector<mlir::Value> inside(current.begin(), current.end());
+    llvm::SmallVector<int> carried(current.size(), -1);
+    for (unsigned index = 0; index < current.size(); ++index)
+      for (auto [k, init] : llvm::enumerate(loop.getInitArgs()))
+        if (init == current[index]) {
+          carried[index] = static_cast<int>(k);
+          inside[index] = loop.getRegionIterArgs()[k];
+        }
+    if (std::string why = block(*loop.getBody(), inside); !why.empty())
+      return why;
+    for (auto [index, k] : llvm::enumerate(carried))
+      if (k >= 0)
+        current[index] = loop.getResult(k);
+    return {};
+  }
+
+  std::string ifOp(mlir::scf::IfOp &branch,
+                   llvm::SmallVectorImpl<mlir::Value> &current,
+                   const llvm::SmallDenseSet<unsigned, 2> *needed) {
+    // Each arm walked from the pump tones as they are before the if.
+    llvm::SmallVector<mlir::Value> before(current.begin(), current.end());
+    llvm::SmallVector<mlir::Value> thenEnd(before), elseEnd(before);
+    if (std::string why = block(branch.getThenRegion().front(), thenEnd);
+        !why.empty())
+      return why;
+    if (!branch.getElseRegion().empty())
+      if (std::string why = block(branch.getElseRegion().front(), elseEnd);
+          !why.empty())
+        return why;
+    llvm::SmallVector<unsigned> added;
+    for (unsigned index = 0; index < before.size(); ++index) {
+      mlir::Value value = before[index];
+      // Carried already: the if gives its next version.
+      bool yielded = false;
+      if (branch.getNumResults())
+        for (auto [k, operand] :
+             llvm::enumerate(branch.thenYield().getOperands()))
+          if (operand == thenEnd[index]) {
+            current[index] = branch.getResult(k);
+            yielded = true;
+          }
+      if (!yielded && (thenEnd[index] != value || elseEnd[index] != value))
+        added.push_back(index);
+    }
+    if (added.empty())
+      return {};
+    (void)needed;
+    // An if whose arms change a pump tone it does not give back: it gives
+    // it back now.
+    mlir::OpBuilder b(branch);
+    llvm::SmallVector<mlir::Type> types(branch.getResultTypes());
+    for (unsigned index : added)
+      types.push_back(before[index].getType());
+    if (branch.getElseRegion().empty()) {
+      mlir::Block *arm = b.createBlock(&branch.getElseRegion());
+      b.setInsertionPointToEnd(arm);
+      mlir::scf::YieldOp::create(b, branch.getLoc());
+      b.setInsertionPoint(branch);
+    }
+    auto grown = mlir::scf::IfOp::create(b, branch.getLoc(), types,
+                                         branch.getCondition(),
+                                         /*withElseRegion=*/true);
+    for (unsigned r = 0; r < 2; ++r) {
+      mlir::Region &from = r ? branch.getElseRegion() : branch.getThenRegion();
+      mlir::Region &to = r ? grown.getElseRegion() : grown.getThenRegion();
+      to.getBlocks().clear();
+      to.takeBody(from);
+      auto yield = mlir::cast<mlir::scf::YieldOp>(to.front().getTerminator());
+      llvm::SmallVector<mlir::Value> values(yield.getOperands());
+      for (unsigned index : added)
+        values.push_back(r ? elseEnd[index] : thenEnd[index]);
+      yield->setOperands(values);
+    }
+    for (auto [old, made] : llvm::zip(branch.getResults(), grown.getResults()))
+      old.replaceAllUsesWith(made);
+    unsigned first = branch.getNumResults();
+    for (auto [k, index] : llvm::enumerate(added)) {
+      mlir::Value result = grown.getResult(first + k);
+      replaceAfter(before[index], result, grown, *grown->getBlock());
+      current[index] = result;
+    }
+    // The attributes the if carried (marks of passes, places).
+    grown->setAttrs(branch->getAttrDictionary());
+    branch->erase();
+    branch = grown;
+    return {};
+  }
+};
+
+} // namespace
+
+/// The following of the coupling lines' tones in `module`, which the
+/// decoder made (ToneFollowing); a refusal is a KernelRefused.
+static void followCouplingTones(mlir::ModuleOp module) {
+  mlir::func::FuncOp main = module.lookupSymbol<mlir::func::FuncOp>("main");
+  if (!main || main.getBody().empty())
+    return;
+  ToneFollowing following;
+  std::string why = following.run(main);
+  if (!why.empty())
+    throw KernelRefused(why);
+}
+
 cudaq_pulse::DecodedModule cudaq_pulse::decodeCoupled(
     const std::shared_ptr<mlir::MLIRContext> &context,
     const std::vector<int64_t> &lost,
@@ -10893,6 +11329,8 @@ cudaq_pulse::DecodedModule cudaq_pulse::decodeCoupled(
                                      paramNames, paramTypes, name, slotCount,
                                      readoutFreqs)
                   .decoded();
+    if (decoded.module)
+      followCouplingTones(*decoded.module);
   });
   return decoded;
 }

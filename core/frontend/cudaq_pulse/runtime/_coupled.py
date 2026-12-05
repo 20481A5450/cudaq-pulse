@@ -46,6 +46,8 @@ _SAMPLES = 7
 # A callback that adds callbacks (WaveformCallback.h, kSumKind): the number
 # of them, then each one's kind, size and parameters.
 _SUM = 0x200
+# The first ``what`` of a drive at a coupling line's tone (PulseToQOp.cpp).
+_PUMPED = 4
 _HEADER = 10
 # Hz to rad/ns.
 _RADIANS = 2.0 * math.pi * 1.0e-9
@@ -209,6 +211,8 @@ class _Mapping:
         """The parameters of an unmapped pulse as samples: its header and
         the coefficient at each cycle."""
         what, sign, count = int(params[_HEADER]), params[_HEADER + 1], int(params[_HEADER + 2])
+        if what >= _PUMPED:
+            return self._pumped(params)
         first = _HEADER + 3 + count
         qudits = tuple(int(q) for q in params[_HEADER + 3 : first])
         amplitudes = np.asarray(params[first:], dtype=float)
@@ -225,6 +229,17 @@ class _Mapping:
         self.fastest = max(self.fastest, float(np.max(np.abs(values), initial=0.0)))
         mapped = [*params[:_HEADER], *values.tolist()]
         return mapped if params.__class__ is list else tuple(mapped)
+
+    def _pumped(self, params: Any) -> Any:
+        """The parameters of a drive at a coupling line's tone (what 4: a
+        term of a stated operator; 5: of the exchange), mapped: after the
+        header, what, sign, 2, the qudits, the tone's rate (rad/ns) and its
+        phase at the pulse's start, then the complex samples as (real,
+        imaginary) pairs (exec/CAT-step5.INTERFACE.md)."""
+        raise UnsupportedError(
+            "simulate(): a drive at a coupling line's tone, drive(line, waveform, "
+            "tone=line.tone), is not simulated yet; compile it, or drive the line at baseband"
+        )
 
     def _shift(self, what: int, qudits: tuple[int, ...], amplitudes: Any) -> Any:
         """In Hz, at each of *amplitudes*: the frequency shift of the qudit

@@ -244,7 +244,7 @@ def test_get_coupling_line_names_what_is_wrong():
     assert "argument 1 must be a qudit, got a drive line" in _raises(a_line, A)
 
 
-def test_a_coupling_line_has_no_tone_and_no_tone_state():
+def test_a_tuning_line_has_no_tone_and_takes_no_other_tone():
     @pulse.kernel
     def toned(a):
         drive(get_coupling_line(a), square(20, 0.1), tone=get_drive_line(a).tone)
@@ -274,9 +274,9 @@ def test_a_coupling_line_has_no_tone_and_no_tone_state():
     def not_a_waveform(a):
         drive(get_coupling_line(a), 0.3)
 
-    assert "drive() on a coupling line takes no tone" in _raises(toned, A)
-    assert "a coupling line has no attribute 'tone'" in _raises(tone_read, A)
-    assert "it has no tone, so no phase or frequency to change" in _raises(tones_read, A)
+    assert "or at the line's own tone: a coupling line takes no other tone" in _raises(toned, A)
+    assert "a coupling line of one qudit (its tuning) has no tone" in _raises(tone_read, A)
+    assert "a coupling line of one qudit (its tuning) has no tone" in _raises(tones_read, A)
     assert "shift_phase(): argument 1 must be a tone, got a coupling line" in _raises(shifted, A)
     assert "readout() takes a readout line, got a coupling line" in _raises(read, A)
     assert "the calibrated gates of a coupling line are not available yet" in _raises(calibrated, A)

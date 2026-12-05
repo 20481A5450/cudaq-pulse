@@ -754,6 +754,7 @@ class _Controlled:
     __slots__ = ()
     if TYPE_CHECKING:
         control: Any
+        operator: Any
         charge_coupling_hz: Any
         qudits: tuple[int, ...]
         strength_hz: Any

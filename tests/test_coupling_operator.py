@@ -201,9 +201,7 @@ def test_an_operator_and_a_control_make_one_coupling_of_both():
     with pytest.raises(pickle.PicklingError, match=r"control of the coupling of qudits 0 and 1"):
         pickle.dumps(Coupling((0, 1), 2.0e6, operator=two_photon, control=lambda a: 2.0e6))
     made = type(both)
-    assert made((0, 1), 2.0e6, operator=two_photon) == Coupling(
-        (0, 1), 2.0e6, operator=two_photon
-    )
+    assert made((0, 1), 2.0e6, operator=two_photon) == Coupling((0, 1), 2.0e6, operator=two_photon)
 
 
 def test_a_coupling_of_both_has_a_fingerprint_of_both():
