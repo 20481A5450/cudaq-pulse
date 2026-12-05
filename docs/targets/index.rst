@@ -40,10 +40,6 @@ systems, exports, simulation options) is written once, in
 
       Superconducting transmon qudits, driven by microwave pulses and read out through resonators. The shipped system transmon_surface17 is the one most tutorials run on.
 
-      .. card-footer::
-
-         Runs today
-
    .. grid-item-card:: Cat Qubits
       :link: cat_qubits/index
       :link-type: doc
@@ -51,20 +47,12 @@ systems, exports, simulation options) is written once, in
 
       A qubit stored in two coherent states of a resonator, held by an engineered loss of photon pairs. Its storage mode and ancilla run today; the rest is planned.
 
-      .. card-footer::
-
-         In development
-
    .. grid-item-card:: Neutral Atoms
       :link: neutral_atoms/index
       :link-type: doc
       :link-alt: Neutral Atoms
 
       Atoms held one by one in laser beams, a qubit in two ground levels and a Rydberg level through which two atoms interact. An atom's carriers, its decay, the blockade and the drive lines' limits run today; the rest is coming next.
-
-      .. card-footer::
-
-         In development
 
 .. toctree::
    :hidden:
