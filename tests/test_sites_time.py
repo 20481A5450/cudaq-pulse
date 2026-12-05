@@ -39,9 +39,13 @@ LINES = [
     ("drive", (0, 1, 2), "rydberg"),
     ("readout", 0),
     ("move", 1, "slm"),
+    ("readout", (0, 1, 2), "camera"),
 ]
-AOD, RYDBERG, READOUT, SLM = 3, 4, 5, 6
-ZONES = {RYDBERG: ZoneLine("entangling", range(16, 19), (0, 1, 2))}
+AOD, RYDBERG, READOUT, SLM, CAMERA = 3, 4, 5, 6, 7
+ZONES = {
+    RYDBERG: ZoneLine("entangling", range(16, 19), (0, 1, 2)),
+    CAMERA: ZoneLine("entangling", range(16, 19), (0, 1, 2)),
+}
 
 
 def mv(start, duration, qudits, frm, to, line=AOD, shifts=()):
@@ -108,7 +112,7 @@ def test_waits_and_tone_changes_may_overlap_a_transit_and_a_line_may_reach_movin
     runs(tree, reaches_moving={0})
 
 
-def test_a_readout_or_a_tone_played_from_another_line_reaches_the_qudit():
+def test_a_readout_or_a_tone_from_another_line_reaches_the_qudit():
     message = refused([mv(0, 1000, (0,), (0,), (16,)), op("readout", READOUT, 900, 400)])
     assert "the readout on the readout line of qudit 0 at 900 ns reaches qudit 0" in message
     # Line 1 plays qudit 0's tone.
@@ -182,6 +186,55 @@ def test_a_zone_drive_runs_on_the_side_of_each_move_into_or_out_of_its_zone_it_i
     runs([into, dr(RYDBERG, 1000, 200, reach=((0, 1),))])
 
 
+def test_a_zone_drive_does_not_overlap_a_move_from_a_zone_site_back_to_it():
+    into = mv(0, 10, (0,), (0,), (16,))
+    tree = [into, dr(RYDBERG, 20, 30, reach=((0,),)), mv(30, 10, (0,), (16,), (16,))]
+    assert refused(tree) == (
+        "qudit 0 is carried 30 ns..40 ns by 'aod', and the drive on 'rydberg' at 20 ns reaches "
+        "qudit 0 meanwhile; a line reaches no qudit in transit; sync 'aod' after 'rydberg'"
+    )
+    runs([into, dr(RYDBERG, 20, 10, reach=((0,),)), mv(30, 10, (0,), (16,), (16,))])
+    # Outside the drive's reach, such a move is no concern of it.
+    runs([into, dr(RYDBERG, 20, 30, reach=((0,),)), mv(30, 10, (1,), (1,), (1,))])
+
+
+def test_a_zone_readout_reaches_what_it_reached_as_written():
+    # Written while the zone is empty, run after qudit 0 enters it.
+    tree = [op("readout", CAMERA, 100, 10, reach=((),)), mv(0, 10, (0,), (0,), (16,))]
+    assert refused(tree) == (
+        "the readout on 'camera' at 100 ns..110 ns reaches the qudits in zone 'entangling' as "
+        "written, but the move of qudit 0 from site 0 to site 16 by 'aod', written after it, "
+        "runs 0 ns..10 ns; sync 'aod' after 'camera'"
+    )
+    runs([op("readout", CAMERA, 0, 10, reach=((),)), mv(10, 10, (0,), (0,), (16,))])
+
+
+def test_a_move_whose_time_the_schedule_does_not_give_is_refused_by_name():
+    unknown = ("move", None, AOD, -1, 0, 10, [None], False, (0,), (0,), (16,))
+    with pytest.raises(UnsupportedError, match="a move whose time the schedule does not give"):
+        confirm(LINES, [("for", 3, [unknown]), dr(0, 0, 10)])
+
+
+def test_rule_1_on_a_program_written_out_compares_each_op_with_its_neighbours(monkeypatch):
+    # 4000 rounds written out: move qudit 0 into the zone, drive it, move it
+    # back; each drive may only meet the moves next to it in time.
+    tree = []
+    for j in range(4000):
+        t = 100 * j
+        tree += [
+            mv(t, 30, (0,), (0,), (16,)),
+            dr(0, t + 40, 10),
+            mv(t + 60, 30, (0,), (16,), (0,), line=SLM),
+        ]
+    calls = []
+    plain = _sites_time._clash
+    monkeypatch.setattr(_sites_time, "_clash", lambda a, b: calls.append(1) or plain(a, b))
+    runs(tree)
+    assert len(calls) <= 4000
+    tree[-2] = dr(0, 100 * 3999 + 70, 10)
+    assert "carried 399.96 us..399.99 us by 'slm'" in refused(tree)
+
+
 # Kept loops: the body is walked once; every round is compared.
 
 
@@ -203,8 +256,9 @@ def test_a_kept_loop_is_checked_for_every_round_from_its_first():
         dr(RYDBERG, 100, 20, shifts=(200,), reach=((0,),)),
         mv(120, 100, (0,), (16,), (0,), line=SLM, shifts=(200,)),
     ]
-    assert "qudit 0 is moved by 'aod' from 0 ns, before its move by 'slm'" in refused(
-        [loop(10**8, *short)]
+    assert (
+        "qudit 0 is moved by 'aod' from 200 ns, before its move by 'slm', written before it, "
+        "ends (220 ns)" in refused([loop(10**8, *short)])
     )
     # One round only: nothing follows it.
     runs([loop(1, *short)])
@@ -215,7 +269,7 @@ def test_a_kept_loop_is_checked_for_every_round_from_its_first():
         dr(0, 230, 20, shifts=(240,)),
     ]
     assert (
-        "carried 0 ns..100 ns by 'aod', and the drive on the drive line of qudit 0 at 230 ns"
+        "carried 240 ns..340 ns by 'aod', and the drive on the drive line of qudit 0 at 230 ns"
         in (refused([loop(1000, *late)]))
     )
     runs([loop(1, *late)])
@@ -259,14 +313,21 @@ def test_nested_loops_are_compared_round_by_round_at_each_depth():
         mv(0, 100, (0,), (0,), (16,), shifts=(700, 200)),
         mv(100, 100, (0,), (16,), (0,), line=SLM, shifts=(700, 200)),
     )
-    assert "qudit 0 is moved by 'aod' from 0 ns" in refused([loop(3, inner)])
+    assert (
+        "qudit 0 is moved by 'aod' from 700 ns, before its move by 'slm', written before it, "
+        "ends (800 ns)" in refused([loop(3, inner)])
+    )
     runs([loop(1, inner)])
 
 
 def test_a_move_is_compared_with_itself_a_round_later():
     # Each round carries qudit 0 for 300 cycles; the rounds start 200 apart.
     tree = [loop(1000, mv(0, 300, (0,), (16,), (16,), shifts=(200,)))]
-    assert "qudit 0 is moved by 'aod' from 0 ns, before its move by 'aod'" in refused(tree)
+    assert refused(tree) == (
+        "qudit 0 is moved by 'aod' from 200 ns, before its move by 'aod', written before it, "
+        "ends (300 ns); a qudit's moves run in the order written; start the later move on "
+        "'aod' after the earlier one ends"
+    )
     runs([loop(1000, mv(0, 300, (0,), (16,), (16,), shifts=(300,)))])
 
 
@@ -285,8 +346,9 @@ def test_an_inner_loop_keeps_what_the_outer_rounds_carry_past_it():
     ]
     runs([loop(3, *body)])
     body[2] = mv(400, 900, (0,), (16,), (0,), line=SLM, shifts=(1000,))
-    assert "qudit 0 is moved by 'aod' from 200 ns, before its move by 'slm'" in refused(
-        [loop(3, *body)]
+    assert (
+        "qudit 0 is moved by 'aod' from 1.2 us, before its move by 'slm', written before it, "
+        "ends (1.3 us)" in refused([loop(3, *body)])
     )
 
 
@@ -321,7 +383,10 @@ def test_arms_of_an_if_in_a_loop_run_together_in_different_rounds():
             branch([mv(10, 100, (0,), (0,), (16,), shifts=(50,))], [dr(0, 60, 10, shifts=(50,))]),
         )
     ]
-    assert "qudit 0 is carried 10 ns..110 ns by 'aod'" in refused(tree)
+    assert (
+        "qudit 0 is carried 60 ns..160 ns by 'aod', and the drive on the drive line of qudit 0 "
+        "at 60 ns" in refused(tree)
+    )
     runs([loop(1, *tree[0][2])])
 
 
@@ -577,6 +642,28 @@ def test_segments_wait_for_moves_written_later_that_start_sooner():
     tree = [loop(2, mv(0, 100, (0,), (16,), (16,), shifts=(50,)), dr(1, 0, 10, shifts=(50,)))]
     found = list(_sites_time.segments(tree, {0: 16}, then_arm))
     assert [(t0, t1) for t0, t1, _, _ in found] == [(0, 50), (50, 100), (100, 150)]
+
+
+def test_a_move_of_no_length_lands_as_it_leaves():
+    found = list(
+        _sites_time.segments([mv(10, 0, (0,), (0,), (16,)), dr(0, 0, 20)], {0: 0}, then_arm)
+    )
+    assert found == [(0, 10, {0: 0}, {}), (10, 20, {0: 16}, {})]
+
+
+def test_segments_bound_the_moves_ahead_once(monkeypatch):
+    # A loop of many rounds, and moves written after it: the bounds of what
+    # is ahead are found once per list of ops, not per move run.
+    tree = [
+        loop(10_000, mv(0, 10, (0,), (16,), (16,), shifts=(20,))),
+        *(mv(200_000 + 20 * k, 10, (1,), (1,), (1,), line=SLM) for k in range(200)),
+    ]
+    calls = []
+    plain = _sites_time._bounds
+    monkeypatch.setattr(_sites_time, "_bounds", lambda *args: calls.append(1) or plain(*args))
+    found = list(_sites_time.segments(tree, {0: 16, 1: 1}, then_arm))
+    assert len(found) == 2 * 10_000 + 2 * 200 - 1
+    assert len(calls) == 2
 
 
 def _choices(seed):
@@ -909,6 +996,42 @@ def test_a_qudits_transit_is_not_an_idle_window_of_its_drive_line():
     # A drive line that reaches moving qudits idles through the transit.
     found = _idle_windows.gaps(read_lines, items, reaches_moving={0})
     assert [g.idle() for g in found[0]][1] == [(100, 1000)]
+
+
+def test_a_transit_written_after_the_qudits_next_drive_is_laid_by_time():
+    # The move of qudit 2 is written last and runs at 20..23, in the
+    # window 9..51 between its two drives.
+    lines = [("drive", 0), ("drive", 1), ("drive", 2), ("move", 0)]
+    tree = [
+        ("drive", 0, 2, 2, 7, 2, [], False),
+        ("drive", 1, 2, 2, 51, 5, [], False),
+        ("move", 2, 3, -1, 20, 3, [], False, (2,), (2,), (3,)),
+    ]
+    read_lines, items = _idle_windows.read(_Tree(lines, tree))
+    gap = _idle_windows.gaps(read_lines, items)[2][1]
+    assert (gap.start, gap.end, gap.idle()) == (9, 51, [(9, 20), (23, 51)])
+
+
+def test_the_last_check_of_an_idle_fill_looks_at_moves():
+    lines = [("drive", 0), ("move", 0, "aod")]
+    tree = [
+        ("move", 1, 1, -1, 0, 100, [], False, (0,), (0,), (16,)),
+        ("drive", -1, 0, 0, 50, 10, [], False),
+    ]
+    read_lines, items = _idle_windows.read(_Tree(lines, tree))
+    with pytest.raises(pulse.InternalError, match="a move carries it"):
+        _idle_windows._clear_of_the_qudit(read_lines, items, "k")
+    _idle_windows._clear_of_the_qudit(read_lines, items, "k", reaches_moving={0})
+
+
+def test_idle_windows_read_lines_in_the_walks_form():
+    lines = [("drive", (0,)), ("move", 0, "aod"), ("drive", (0, 1), "rydberg"), ("readout", 1)]
+    assert _idle_windows.read(_Tree(lines, []))[0] == [
+        ("drive", 0),
+        ("move", -1),
+        ("drive", -1),
+        ("readout", 1),
+    ]
 
 
 def test_the_check_reads_a_module_through_its_site_tree():

@@ -16,9 +16,11 @@ scheduled program once and confirms that it runs as written:
    sooner than the departure of the qudit that sat there before.
 3. One qudit's moves run in the order they are written: each ends before
    the next one of the same qudit starts.
-4. A zone line's drive reaches what it reached as written: a move of one of
-   the line's candidates into or out of the zone runs, in time, on the side
-   of the drive it is written on.
+4. A zone line's drive or readout reaches what it reached as written: a
+   move of one of the line's candidates into or out of the zone runs, in
+   time, on the side of it it is written on; and a move that carries a
+   qudit it reaches from a site back to the same site does not overlap it
+   (rule 1).
 
 ``segments`` then gives, for one run (the arm each measured if takes),
 where the qudits rest and which are carried over time, read lazily.
@@ -28,7 +30,15 @@ the tracer keeps a loop rolled only when each round begins where the first
 one does, so the rounds differ only in their times, which every check here
 takes into account (an op's start in the first round and its shift per
 round). Ops in the two arms of a measured ``if`` never run together and
-are not compared.
+are not compared. A message gives the times of the first two executions
+found that break the rule, which may be in a later round than the first.
+
+Two refusals are conservative: a move that leaves a site that depends on
+the path (``ANY_SITE``) is taken to leave every site some move arrives at
+(rule 2) and to leave the zone of every zone line (rule 4), even where it
+is outside them on every path; and a zone line's reach, given per path
+without the outcomes that select each, makes rule 4 order every move of a
+candidate into or out of the zone.
 
 The scheduled program is read as ``PulseModule.site_tree`` gives it, with
 the moves in it:
@@ -46,9 +56,11 @@ program that moves qudits; nothing else reads it.
 
 from __future__ import annotations
 
+import bisect
 import heapq
+import itertools
 import math
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from ._errors import CompilationError, UnsupportedError
@@ -159,24 +171,19 @@ def _apart(a: _Op, b: _Op) -> int:
     return 0
 
 
-def _overlaps(a: _Op, b: _Op) -> bool:
-    """Whether some execution of *a* overlaps some execution of *b* that
-    can run with it, over every round of the loops around them."""
-    from ._idle_windows import _meets
-    from ._idle_windows import _overlap as overlap_of
-
-    # An _Op has the fields of an _Event that _overlap reads.
-    _overlap: Callable[[Any, Any], bool] = overlap_of
-
+def _clash(a: _Op, b: _Op) -> tuple[int, int, int, int] | None:
+    """An execution of *a* and one of *b* that overlap and can run
+    together, over every round of the loops around them: their (start,
+    end, start, end); None when there is none. Where the rounds are too
+    many to search, the first rounds' times stand for them."""
     apart = _apart(a, b) - 1
-    if apart < 0:
-        return _overlap(a, b)
     if apart == 0:
         # Both arms of a branch outside every loop: never both.
-        return False
-    # Per loop, outermost first: the terms of _overlap. In the loops around
-    # the branch the two run in rounds that differ in one loop at least.
-    per: list[list[tuple[int, int, int]]] = []
+        return None
+    # Per loop, outermost first, the terms (shift, least, most, depth, of)
+    # of a's start less b's start: "both", the difference of their rounds
+    # in a loop that holds both with one shift; "a" or "b", one's round.
+    terms: list[tuple[int, int, int, int, str]] = []
     shared = True
     for depth in range(max(len(a.path), len(b.path))):
         mine = a.path[depth] if depth < len(a.path) else None
@@ -184,28 +191,75 @@ def _overlaps(a: _Op, b: _Op) -> bool:
         shared = shared and mine is not None and other is not None and mine[0] == other[0]
         if shared and a.shifts[depth] == b.shifts[depth]:
             assert mine is not None
-            per.append([(a.shifts[depth], 1 - mine[2], mine[2] - 1)])
+            terms.append((a.shifts[depth], 1 - mine[2], mine[2] - 1, depth, "both"))
             continue
         if depth < apart:
             # Rounds that cannot be told apart: as if any could meet.
-            return _overlap(a, b)
-        terms = []
+            apart = -1
         if mine is not None:
-            terms.append((a.shifts[depth], 0, mine[2] - 1))
+            terms.append((a.shifts[depth], 0, mine[2] - 1, depth, "a"))
         if other is not None:
-            terms.append((b.shifts[depth], 1 - other[2], 0))
-        per.append(terms)
-    for depth in range(apart):
-        ((shift, least, most),) = per[depth]
-        for low, high in ((least, -1), (1, most)):
-            if low > high:
-                continue
-            terms = [term for later in per[depth + 1 :] for term in later]
-            terms.append((shift, low, high))
-            terms = sorted((term for term in terms if term[0] > 0), reverse=True)
-            if _meets(a.start - b.start, terms, a.start - a.end, b.end - b.start):
-                return True
-    return False
+            terms.append((b.shifts[depth], 1 - other[2], 0, depth, "b"))
+    low, high = a.start - a.end, b.end - b.start
+    tries: list[list[tuple[int, int, int, int, str]]] = []
+    if apart < 0:
+        tries.append(terms)
+    else:
+        # In the loops around the branch, the rounds differ in one at least.
+        # (The loops outside the one they differ in: the same round, 0.)
+        for depth in range(apart):
+            shift, least, most, _, _ = next(t for t in terms if t[3] == depth)
+            rest = [t for t in terms if t[3] > depth]
+            for lo, hi in ((least, -1), (1, most)):
+                if lo <= hi:
+                    tries.append([*rest, (shift, lo, hi, depth, "both")])
+    for chosen in tries:
+        found = _search(a.start - b.start, sorted(chosen, reverse=True), low, high)
+        if found is None:
+            continue
+        rounds_a = [0] * len(a.path)
+        rounds_b = [0] * len(b.path)
+        for (_, _, _, depth, of), m in found:
+            if of == "both":
+                rounds_b[depth] = max(0, -m)
+                rounds_a[depth] = rounds_b[depth] + m
+            elif of == "a":
+                rounds_a[depth] = m
+            else:
+                rounds_b[depth] = -m
+        at_a = a.start + sum(k * x for k, x in zip(rounds_a, a.shifts, strict=True))
+        at_b = b.start + sum(k * x for k, x in zip(rounds_b, b.shifts, strict=True))
+        return at_a, at_a + a.end - a.start, at_b, at_b + b.end - b.start
+    return None
+
+
+def _search(
+    offset: int, terms: list[tuple[int, int, int, int, str]], low: int, high: int
+) -> list[Any] | None:
+    """Whole m per term (shift, least, most, ...) with ``offset + sum(m *
+    shift)`` strictly between *low* and *high*: the terms with their m, or
+    None. Terms of no shift take their least m. Past 4096 choices of one
+    term, its first choice stands for the rest (a clash is assumed)."""
+    if not terms:
+        return [] if low < offset < high else None
+    term, rest = terms[0], terms[1:]
+    step, least, most = term[0], term[1], term[2]
+    if step <= 0:
+        found = _search(offset, rest, low, high)
+        return None if found is None else [(term, least), *found]
+    under = sum(min(t[0] * t[1], t[0] * t[2]) for t in rest)
+    over = sum(max(t[0] * t[1], t[0] * t[2]) for t in rest)
+    first = max(least, (low - over - offset) // step + 1)
+    last = min(most, -((offset + under - high) // step) - 1)
+    if first > last:
+        return None
+    if last - first > 4096:
+        return [(term, first), *((t, t[1]) for t in rest)]
+    for m in range(first, last + 1):
+        found = _search(offset + m * step, rest, low, high)
+        if found is not None:
+            return [(term, m), *found]
+    return None
 
 
 def _shared(a: _Op, b: _Op) -> int:
@@ -218,32 +272,36 @@ def _shared(a: _Op, b: _Op) -> int:
     return n
 
 
-def _slack(a: _Op, b: _Op, carried: int | None, at_end: bool) -> int:
+def _slack(a: _Op, b: _Op, carried: int | None, at_end: bool) -> tuple[int, int, int]:
     """The least, over the executions of *a* and *b* in which *a* comes
     just before *b* as written, of the time from *a*'s end to *b*'s start
-    (or to *b*'s end with *at_end*). With *carried* None they run in the
-    same round of every loop that holds both; with *carried* = d, *b* runs
-    in the round after *a*'s of the loop at depth d (and in the same round
-    of the loops outside it). An execution of *a* in a loop that does not
-    hold *b* comes before *b* in its last round; one of *b* in a loop that
-    does not hold *a*, in its first."""
-    total = (b.end if at_end else b.start) - a.end
+    (or to *b*'s end with *at_end*), with those two times: (least, a's end,
+    b's start or end). With *carried* None they run in the same round of
+    every loop that holds both; with *carried* = d, *b* runs in the round
+    after *a*'s of the loop at depth d (and in the same round of the loops
+    outside it). An execution of *a* in a loop that does not hold *b*
+    comes before *b* in its last round; one of *b* in a loop that does not
+    hold *a*, in its first."""
+    at_a = a.end
+    at_b = b.end if at_end else b.start
     shared = _shared(a, b)
     for depth, (_, _, rounds) in enumerate(a.path):
         sa = a.shifts[depth]
         last = rounds - 1
-        if depth >= shared:
-            total -= sa * last
+        if depth >= shared or (carried is not None and depth > carried):
+            at_a += sa * last
             continue
         sb = b.shifts[depth]
-        if carried is not None and depth > carried:
-            total -= sa * last
-        elif carried is not None and depth == carried:
+        if carried is not None and depth == carried:
             # b in round i + 1, a in round i, for i in 0 .. rounds - 2.
-            total += sb + min(0, (rounds - 2) * (sb - sa))
+            i = rounds - 2 if sb < sa else 0
+            at_a += sa * i
+            at_b += sb * (i + 1)
         else:
-            total += min(0, last * (sb - sa))
-    return total
+            i = last if sb < sa else 0
+            at_a += sa * i
+            at_b += sb * i
+    return at_b - at_a, at_a, at_b
 
 
 def _flatten(tree: list[Any]) -> tuple[list[_Op], list[Any]]:
@@ -251,10 +309,11 @@ def _flatten(tree: list[Any]) -> tuple[list[_Op], list[Any]]:
     program order, and the tree again with each replaced by its ``_Op``
     (loops and branches kept), for the walk in program order. Ops in a loop
     of no round never run and are left out. A program that moves qudits
-    and has an op whose time is known only when it runs is refused."""
+    and has an op whose time is known only when it runs (a move itself
+    among them) is refused."""
     ops: list[_Op] = []
     counter = [0]
-    unknown = [False]
+    unknown: list[str] = []
 
     def walk(
         nodes: list[Any],
@@ -282,7 +341,7 @@ def _flatten(tree: list[Any]) -> tuple[list[_Op], list[Any]]:
             else:
                 start, duration, shifts, variable = node[4], node[5], node[6], node[7]
                 if start is None or duration is None or None in shifts or variable:
-                    unknown[0] = True
+                    unknown.append(kind)
                     continue
                 if kind not in ("drive", "readout", "move"):
                     continue
@@ -308,11 +367,17 @@ def _flatten(tree: list[Any]) -> tuple[list[_Op], list[Any]]:
         return out
 
     ordered = walk(tree, (), ())
-    if unknown[0] and any(op.kind == "move" for op in ops):
+    if "move" in unknown:
+        raise UnsupportedError(
+            "a move whose time the schedule does not give (its start, length, or start "
+            "in each round of the loops around it is not known): a move needs them known "
+            "when the program is compiled, in every round"
+        )
+    if unknown and any(op.kind == "move" for op in ops):
         raise UnsupportedError(
             "a program that moves qudits needs the time of each of its ops known when it "
             "is compiled; this one has an op whose time or length is known only when the "
-            "program runs (a wait of run-time length)"
+            "program runs"
         )
     return ops, ordered
 
@@ -341,8 +406,9 @@ class _Key:
 _RULES: dict[str, dict[tuple[str, str], str]] = {
     # 3: one qudit's moves in the order written.
     "qudit": {("move", "move"): "start"},
-    # 4: a zone drive and the moves into or out of its zone.
-    "zone": {("drive", "move"): "start", ("move", "drive"): "start"},
+    # 4: a zone line's drive or readout and the moves into or out of its
+    # zone.
+    "zone": {("reach", "move"): "start", ("move", "reach"): "start"},
     # 2: an arrival ends no sooner than the departure before it.
     "site": {("leave", "arrive"): "end"},
 }
@@ -489,33 +555,39 @@ def confirm(
             held.update(named[op.tone].qudits)
         return frozenset(held)
 
-    # Rule 1: nothing reaches a qudit in transit.
-    carried_by: dict[int, list[_Op]] = {}
+    # Rule 1: nothing reaches a qudit in transit. A zone line's drive or
+    # readout is held to rule 4 for the moves into or out of its zone; here
+    # only to the moves that carry a qudit it reaches from a site back to
+    # the same site.
+    carried_by: dict[tuple[int, bool], _Carried] = {}
     for op in moves:
-        for q in op.qudits:
-            carried_by.setdefault(q, []).append(op)
+        for q, f, t in zip(op.qudits, op.from_sites, op.to_sites, strict=True):
+            carried_by.setdefault((q, False), _Carried()).add(op)
+            if f == t and f != ANY_SITE:
+                carried_by.setdefault((q, True), _Carried()).add(op)
     for op in ops:
         if op.kind == "move" or op.line in moving_ok:
             continue
-        if op.kind == "drive" and op.line in zones:
-            # Rule 4 holds a zone drive to the moves of its candidates.
-            continue
-        for q in sorted(reach(op)):
-            for move in carried_by.get(q, ()):
-                if not _overlaps(op, move):
-                    continue
-                with_it = [p for p in move.qudits if p in reach(op)]
-                first, then = (op, move) if op.order < move.order else (move, op)
-                raise CompilationError(
-                    f"{_qudits_named(move.qudits)} "
-                    f"{'is' if len(move.qudits) == 1 else 'are'} carried "
-                    f"{_when(move.start, clock_ghz)}..{_when(move.end, clock_ghz)} by "
-                    f"{name(move.line)}, and the {op.kind} on {name(op.line)} at "
-                    f"{_when(op.start, clock_ghz)} reaches {_qudits_named(with_it)} meanwhile; "
-                    "a line reaches no qudit in transit",
-                    code="other",
-                    fix=f"sync {name(then.line)} after {name(first.line)}",
-                )
+        zoned = op.line in zones
+        reached = reach(op)
+        for q in sorted(reached):
+            held = carried_by.get((q, zoned))
+            found = None if held is None else held.clash(op)
+            if found is None:
+                continue
+            move, (p0, _, m0, m1) = found
+            with_it = [x for x in move.qudits if x in reached]
+            first, then = (op, move) if op.order < move.order else (move, op)
+            raise CompilationError(
+                f"{_qudits_named(move.qudits)} "
+                f"{'is' if len(move.qudits) == 1 else 'are'} carried "
+                f"{_when(m0, clock_ghz)}..{_when(m1, clock_ghz)} by "
+                f"{name(move.line)}, and the {op.kind} on {name(op.line)} at "
+                f"{_when(p0, clock_ghz)} reaches {_qudits_named(with_it)} meanwhile; "
+                "a line reaches no qudit in transit",
+                code="other",
+                fix=f"sync {name(then.line)} after {name(first.line)}",
+            )
 
     # Rules 2-4: what must run in the order written.
     arrivals = {s for op in moves for s in op.to_sites}
@@ -539,23 +611,27 @@ def confirm(
                     for q, s, t in zip(op.qudits, op.from_sites, op.to_sites, strict=True)
                 ):
                     found.append((("zone", index), "move"))
-        elif op.line in zones and op.kind == "drive":
-            found.append((("zone", op.line), "drive"))
+        elif op.line in zones:
+            found.append((("zone", op.line), "reach"))
         return found
 
     for a, b, carried, need, key in sorted(
         _pairs(ordered, keys_of), key=lambda found: (found[1].order, found[0].order)
     ):
-        if _slack(a, b, carried, need == "end") >= 0:
+        least, a_end, b_at = _slack(a, b, carried, need == "end")
+        if least >= 0:
             continue
         kind = key[0]
+        fix = f"sync {name(b.line)} after {name(a.line)}"
         if kind == "qudit":
             q = key[1]
             message = (
-                f"qudit {q} is moved by {name(b.line)} from {_when(b.start, clock_ghz)}, "
+                f"qudit {q} is moved by {name(b.line)} from {_when(b_at, clock_ghz)}, "
                 f"before its move by {name(a.line)}, written before it, ends "
-                f"({_when(a.end, clock_ghz)}); a qudit's moves run in the order written"
+                f"({_when(a_end, clock_ghz)}); a qudit's moves run in the order written"
             )
+            if a.line == b.line:
+                fix = f"start the later move on {name(b.line)} after the earlier one ends"
         elif kind == "site":
             s = key[1]
             here = [q for q, t in zip(b.qudits, b.to_sites, strict=True) if t == s]
@@ -565,13 +641,20 @@ def confirm(
                 if f in (s, ANY_SITE) and f != t
             ]
             message = (
-                f"{_qudits_named(here)} arrives at site {s} at {_when(b.end, clock_ghz)}, "
-                f"before {_qudits_named(gone)} has left it ({_when(a.end, clock_ghz)}); "
+                f"{_qudits_named(here)} arrives at site {s} at {_when(b_at, clock_ghz)}, "
+                f"before {_qudits_named(gone)} has left it ({_when(a_end, clock_ghz)}); "
                 "a site holds one qudit"
             )
         else:
             zone = zones[key[1]]
-            drive, move = (a, b) if a.kind == "drive" else (b, a)
+            if a.kind == "move":
+                move, other = a, b
+                m1, o0 = a_end, b_at
+                m0, o1 = m1 - (a.end - a.start), o0 + (b.end - b.start)
+            else:
+                other, move = a, b
+                o1, m0 = a_end, b_at
+                o0, m1 = o1 - (a.end - a.start), m0 + (b.end - b.start)
             side = "after" if move is b else "before"
             moved = [
                 (q, f, t)
@@ -581,15 +664,62 @@ def confirm(
             q, f, t = moved[0]
             where = "a site that depends on the path" if f == ANY_SITE else f"site {f}"
             message = (
-                f"the drive on {name(drive.line)} at {_when(drive.start, clock_ghz)}.."
-                f"{_when(drive.end, clock_ghz)} reaches the qudits in zone {zone.name!r} as "
+                f"the {other.kind} on {name(other.line)} at {_when(o0, clock_ghz)}.."
+                f"{_when(o1, clock_ghz)} reaches the qudits in zone {zone.name!r} as "
                 f"written, but the move of qudit {q} from {where} to site {t} by "
                 f"{name(move.line)}, written {side} it, runs "
-                f"{_when(move.start, clock_ghz)}..{_when(move.end, clock_ghz)}"
+                f"{_when(m0, clock_ghz)}..{_when(m1, clock_ghz)}"
             )
-        raise CompilationError(
-            message, code="other", fix=f"sync {name(b.line)} after {name(a.line)}"
-        )
+        raise CompilationError(message, code="other", fix=fix)
+
+
+class _Carried:
+    """The moves that carry one qudit, for rule 1: those outside every loop
+    sorted by start (with the latest end so far), so that an op outside
+    every loop finds the moves it may overlap by bisection; those in loops
+    compared with each op."""
+
+    __slots__ = ("ends", "flat", "looped", "starts")
+
+    def __init__(self) -> None:
+        self.flat: list[_Op] = []
+        self.looped: list[_Op] = []
+        self.starts: list[int] = []
+        self.ends: list[int] = []
+
+    def add(self, move: _Op) -> None:
+        (self.looped if move.path else self.flat).append(move)
+        self.starts = []
+
+    def clash(self, op: _Op) -> tuple[_Op, tuple[int, int, int, int]] | None:
+        """A move of these that overlaps *op* in a round both run in, with
+        the two executions' times, or None."""
+        flat = self.flat
+        if op.path or len(flat) < 8:
+            candidates: Iterable[_Op] = flat
+        else:
+            if not self.starts and flat:
+                flat.sort(key=lambda m: m.start)
+                self.starts = [m.start for m in flat]
+                latest = -math.inf
+                ends = []
+                for m in flat:
+                    latest = max(latest, m.end)
+                    ends.append(latest)
+                self.ends = ends
+            # Moves that start before op ends, back to the last whose
+            # latest end so far is past op's start.
+            k = bisect.bisect_left(self.starts, op.end)
+            ends = self.ends
+            candidates = (
+                flat[i]
+                for i in itertools.takewhile(lambda i: ends[i] > op.start, range(k - 1, -1, -1))
+            )
+        for move in (*candidates, *self.looped):
+            found = _clash(op, move)
+            if found is not None:
+                return move, found
+        return None
 
 
 def check(
@@ -635,20 +765,44 @@ def _numbered(tree: list[Any]) -> list[Any]:
     return walk(tree)
 
 
-def _earliest(nodes: list[Any], rounds: tuple[int, ...]) -> float:
-    """The earliest a move among *nodes* (and the loops and arms in them)
-    can start, the loops around them in *rounds*; inf without one. Shifts
-    per round are not negative, so a loop's first round starts first."""
-    found = math.inf
-    for node in nodes:
+def _bounds(nodes: list[Any], depth: int, into: dict[int, list[Any]]) -> Any:
+    """For each index i of *nodes* (at *depth* loops), a bound below the
+    start of every move in ``nodes[i:]`` (the loops and arms in them
+    included), kept in *into* by ``id(nodes)``: ``(least start, least shift
+    per round of each loop around)``, or None without a move. Shifts per
+    round are not negative, so a loop's first round starts first and the
+    bound at rounds r is ``least start + sum(r[d] * least shift[d])``.
+    Returns the bound of the whole list."""
+    found: list[Any] = [None] * (len(nodes) + 1)
+    for i in range(len(nodes) - 1, -1, -1):
+        node = nodes[i]
         kind = node[0]
         if kind == "for":
-            found = min(found, _earliest(node[2], (*rounds, 0)))
+            here = _bounds(node[2], depth + 1, into)
+            here = None if here is None else (here[0], here[1][:depth])
         elif kind == "if":
-            found = min(found, _earliest(node[2], rounds), _earliest(node[3], rounds))
+            here = _lower(_bounds(node[2], depth, into), _bounds(node[3], depth, into))
         elif kind == "move":
-            found = min(found, node[4] + sum(k * s for k, s in zip(rounds, node[6], strict=False)))
-    return found
+            here = (node[4], tuple(node[6][:depth]))
+        else:
+            here = None
+        found[i] = _lower(here, found[i + 1])
+    into[id(nodes)] = found
+    return found[0]
+
+
+def _lower(a: Any, b: Any) -> Any:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return (min(a[0], b[0]), tuple(min(x, y) for x, y in zip(a[1], b[1], strict=True)))
+
+
+def _at(bound: Any, rounds: tuple[int, ...]) -> float:
+    if bound is None:
+        return math.inf
+    return float(bound[0] + sum(k * s for k, s in zip(rounds, bound[1], strict=False)))
 
 
 def segments(
@@ -668,9 +822,15 @@ def segments(
     each loop around it, outermost first. The last stretch ends where the
     run's last op does. Without a move there is one stretch.
 
-    The run is read lazily, a round at a time: a loop of many rounds costs
-    time in proportion to its rounds and memory in proportion to its body."""
+    The run is read in the order it is written, a round at a time, and a
+    move is given out once no move not read yet can start sooner. Time
+    grows with the rounds run. Memory holds the moves read but not given
+    out: those that run, in time, after a move written later; a move
+    written after a long loop but run early holds back every move of the
+    loop that runs after it."""
     numbered = _numbered(tree)
+    bounds: dict[int, list[Any]] = {}
+    _bounds(numbered, 0, bounds)
     pending: list[tuple[int, int, int, Any]] = []
     order = [0]
     end = [0]
@@ -678,41 +838,42 @@ def segments(
     carried: dict[int, tuple[int, int, int, int, int]] = {}
     now = 0
 
-    # The frames of the walk, innermost last: (nodes, next index, rounds,
-    # loop) where loop is (its rounds, the round run now) or None.
-    def floor(frames: list[Any]) -> float:
-        """The earliest a move not met yet can start."""
+    # The levels of the walk, innermost last: [nodes, next index, rounds,
+    # loop], loop (its rounds, the round run now) or None.
+    def floor(stack: list[Any]) -> float:
+        """A bound below the start of every move not read yet."""
         found = math.inf
-        for nodes, index, rounds, loop in frames:
-            found = min(found, _earliest(nodes[index:], rounds))
+        for nodes, index, rounds, loop in stack:
+            mine = bounds[id(nodes)]
+            found = min(found, _at(mine[index], rounds))
             if loop is not None and loop[1] + 1 < loop[0]:
-                found = min(found, _earliest(nodes, (*rounds[:-1], loop[1] + 1)))
+                found = min(found, _at(mine[0], (*rounds[:-1], loop[1] + 1)))
         return found
 
     def executions() -> Iterator[tuple[Any, int, list[Any]]]:
-        frames: list[Any] = [[numbered, 0, (), None]]
-        while frames:
-            frame = frames[-1]
-            nodes, index, rounds, loop = frame
+        stack: list[Any] = [[numbered, 0, (), None]]
+        while stack:
+            level = stack[-1]
+            nodes, index, rounds, loop = level
             if index >= len(nodes):
                 if loop is not None and loop[1] + 1 < loop[0]:
-                    frame[1] = 0
-                    frame[2] = (*rounds[:-1], loop[1] + 1)
-                    frame[3] = (loop[0], loop[1] + 1)
+                    level[1] = 0
+                    level[2] = (*rounds[:-1], loop[1] + 1)
+                    level[3] = (loop[0], loop[1] + 1)
                 else:
-                    frames.pop()
+                    stack.pop()
                 continue
             node = nodes[index]
-            frame[1] = index + 1
+            level[1] = index + 1
             kind = node[0]
             if kind == "for":
-                frames.append([node[2], 0, (*rounds, 0), (node[1], 0)])
+                stack.append([node[2], 0, (*rounds, 0), (node[1], 0)])
             elif kind == "if":
                 arm = node[2] if choose(node[1], rounds) else node[3]
-                frames.append([arm, 0, rounds, None])
+                stack.append([arm, 0, rounds, None])
             else:
                 t0 = node[4] + sum(k * s for k, s in zip(rounds, node[6], strict=False))
-                yield node, t0, frames
+                yield node, t0, stack
 
     def emit(t: int) -> Iterator[Any]:
         nonlocal now
@@ -720,15 +881,16 @@ def segments(
             yield now, t, dict(at), dict(carried)
             now = t
 
-    for node, t0, frames in executions():
+    for node, t0, stack in executions():
         t1 = t0 + node[5]
         end[0] = max(end[0], t1)
         if node[0] != "move":
             continue
         order[0] += 1
         heapq.heappush(pending, (t0, 1, order[0], ("start", node, t0, t1)))
-        heapq.heappush(pending, (t1, 0, order[0], ("end", node, t0, t1)))
-        low = floor(frames)
+        # A move of no length lands after it leaves.
+        heapq.heappush(pending, (t1, 0 if t1 > t0 else 2, order[0], ("end", node, t0, t1)))
+        low = floor(stack)
         while pending and pending[0][0] < low:
             yield from _land(pending, at, carried, emit)
     while pending:
