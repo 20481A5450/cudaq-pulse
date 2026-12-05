@@ -23,9 +23,14 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
 
+#include "cudaq-pulse/Analysis/Variant.h"
+
 namespace pulse {
 
+std::atomic<bool> couplingLinesRegistered{false};
+
 void PulseDialect::addCouplingLines() {
+  couplingLinesRegistered.store(true, std::memory_order_relaxed);
   addTypes<CouplingLineType>();
   addOperations<GetCouplingLineOp, DriveBasebandOp>();
 }

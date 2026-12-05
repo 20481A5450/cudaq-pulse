@@ -29,6 +29,8 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Support/StorageUniquer.h"
 
+#include <atomic>
+
 #ifndef PULSE_COUPLED
 #define PULSE_COUPLED 0
 #endif
@@ -64,11 +66,19 @@ inline constexpr char kNoOperatorProgram[] =
 inline constexpr llvm::StringLiteral kCouplingLinesAttr =
     "pulse.coupling_lines";
 
+/// Whether a context of the process has registered the type and ops of
+/// coupling lines (PulseDialect::addCouplingLines, CouplingLinesDialect.cpp).
+/// Until one has, no module holds one, and saysCouplingLines asks nothing of
+/// the module or its context.
+extern std::atomic<bool> couplingLinesRegistered;
+
 /// Whether the module `module` says that it holds a coupling line. Only a
 /// context that registers their type can hold one (CouplingLines.h), which a
 /// look-up by type id answers without searching the module's attributes
 /// by name.
 inline bool saysCouplingLines(mlir::ModuleOp module) {
+  if (!couplingLinesRegistered.load(std::memory_order_relaxed)) [[likely]]
+    return false;
   if (!module->getContext()->getTypeUniquer().isSingletonStorageInitialized(
           mlir::TypeID::get<CouplingLineType>())) [[likely]]
     return false;
@@ -77,6 +87,8 @@ inline bool saysCouplingLines(mlir::ModuleOp module) {
 
 /// Whether the module `op` is in says that it holds a coupling line.
 inline bool saysCouplingLines(mlir::Operation *op) {
+  if (!couplingLinesRegistered.load(std::memory_order_relaxed)) [[likely]]
+    return false;
   auto module = mlir::dyn_cast<mlir::ModuleOp>(op);
   if (!module)
     module = op->getParentOfType<mlir::ModuleOp>();
