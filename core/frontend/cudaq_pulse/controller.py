@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import copy
 import math
+import numbers
 import operator
 import os
 import sys
@@ -1106,10 +1107,21 @@ def export(
     ``ValueError``. Without runtime qudits, each line has the frequency of
     its own tone (``_native_frequencies``).
     """
+    if sample_rate_ghz is not None:
+        _check_sample_rate(sample_rate_ghz)
     program = _export(lowered, sample_rate_ghz, controller, version)
     if lowered._role is None or lowered._role.slots == 0:
         _native_frequencies(program, lowered.quantum_system)
     return program
+
+
+def _check_sample_rate(rate: Any) -> None:
+    """Refuse an export's *rate*, its ``sample_rate_ghz``, that is not a
+    positive, finite number."""
+    if type(rate) is not float and (isinstance(rate, bool) or not isinstance(rate, numbers.Real)):
+        raise InvalidTypeError(f"sample_rate_ghz must be a positive number, got {rate!r}")
+    if not 0 < float(rate) < math.inf:
+        raise InvalidValueError(f"sample_rate_ghz must be a positive number, got {rate!r}")
 
 
 def _native_frequencies(program: dict[str, Any], quantum_system: Any) -> None:
@@ -1348,8 +1360,6 @@ def _export_structured(
     own_rate = None if limits is None else limits.sample_rate_ghz
     rate = clock if own_rate is None else own_rate
     if sample_rate_ghz is not None:
-        if not sample_rate_ghz > 0:
-            raise InvalidValueError(f"sample_rate_ghz must be positive, got {sample_rate_ghz}")
         if own_rate is not None and sample_rate_ghz != own_rate:
             raise InvalidValueError(
                 f"sample_rate_ghz={sample_rate_ghz}; the controller samples at {own_rate} GHz"
@@ -1925,7 +1935,7 @@ def _add_samples(
     if ratio is None:
         per_cycles = round(sample_rate_ghz / clock)
         if per_cycles < 1 or abs(sample_rate_ghz / clock - per_cycles) > 1e-9:
-            raise ValueError(
+            raise InvalidValueError(
                 f"sample_rate_ghz={sample_rate_ghz} is not a whole multiple of the "
                 f"{clock} GHz clock"
             )
