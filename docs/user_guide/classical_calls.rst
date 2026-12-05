@@ -637,72 +637,77 @@ when it is known.
        ...
        store.set("wait_ns", next_wait, iteration=i)
 
-**A drifting quantum system.** ``pulse.quantum_system(...,
-parameter_drift=True)`` builds a simulated quantum system whose qudit
-parameters drift as a chip's do. It holds two sets of values:
-``qs.physical_qudits``, the calibrated ones, which are all that compiling
-reads, and ``qs.true_qudits``, the same ``PhysicalQudit`` type, which
-``pulse.simulate`` plays. So a drifting system has the fingerprint, the
-compiled programs and the exports of its non-drifting twin, and a program
-compiled for it plays its calibration against the truth. The truth starts at
-the calibrated values and moves with drift time:
+**A drifting quantum system.** A ``Drift``
+(``cudaq_pulse.quantum_systems.drift``) is a function from time to quantum
+system: laws on named parameters and a seed, a value of its own apart from
+any system. ``drift(qs, age)`` is *qs* at that age, which holds two sets of
+values: ``physical_qudits`` and ``couplings``, the calibrated ones, which are
+all that compiling reads, and ``true_qudits`` and ``true_couplings``, the
+same types, which ``pulse.simulate`` plays. So the system at an age has the
+fingerprint, the compiled programs and the exports of *qs*, and a program
+compiled for it plays its calibration against the truth.
 
-- each ``simulate`` call advances drift time by its shots: ``shots_count``
-  (or one) times the program's duration plus ``reset_time``, the time
-  between shots (by default five times the longest calibrated T1 of the
-  program's qudits, a passive reset). The true values are held for the call;
-  a call longer than the shortest correlation time of the drift is split
-  into chunks of whole shots, each at least that long and each played at the
-  true values at its start.
-- ``qs.advance(20 * pulse.ms)`` moves time on between experiments. It takes
-  a time, not a bare number, and raises on a system without drift.
-  ``qs.parameter_drift_time`` is the drift time so far.
+There is no clock. ``(seed, parameter, age)`` fixes a true value: each
+parameter has one history, read at any age in any order, in any process,
+and ``simulate`` moves no time. A loop that follows a drifting chip keeps
+the age as a name of its own:
 
 .. code-block:: python
    :class: fragment
 
-   from cudaq_pulse.quantum_systems.drift import OrnsteinUhlenbeck, ParameterDrift
+   from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck, RandomWalk
 
-   # Qudit 0's frequency wanders by 200 kHz with a 10 s correlation time.
-   fast = ParameterDrift(frequency=OrnsteinUhlenbeck(200e3, 10 * pulse.s), t1=None, amplitude=None)
-   qs = pulse.quantum_system("transmon_surface17", parameter_drift={0: fast}, parameter_drift_seed=5)
-   scheduled = fringe.lower(qs.qudits[0])               # the calibrated values
-   result = pulse.simulate(scheduled, shots_count=400)  # the true values; time moves on
-   offset_hz = qs.true_qudits[0].frequency_hz - qs.physical_qudits[0].frequency_hz
-   qs.advance(20 * pulse.ms)
+   hour = 3600 * pulse.s
+   drift = Drift(
+       {
+           0: {"frequency_hz": OrnsteinUhlenbeck(200e3, 10 * pulse.s)},
+           3: {"readout": {"dispersive_shift_hz": RandomWalk(20e3, per=hour)}},
+           (14, 4): {"strength_hz": OrnsteinUhlenbeck(5e4, hour)},
+       },
+       seed=5,
+   )
+   age = 0 * pulse.s
+   for batch in range(100):
+       qpu = drift(qs, age)                                  # the chip at this batch
+       result = pulse.simulate(scheduled, shots_count=400, quantum_system=qpu)
+       offset_hz = qpu.true_qudits[0].frequency_hz - qs.physical_qudits[0].frequency_hz
+       age += 20 * pulse.ms                                  # the batch's shots and resets
 
-``parameter_drift`` takes ``True`` (the default ``ParameterDrift()`` on every
-qudit), one model for every qudit, or ``{qudit: model}``; ``qs.replace(
-parameter_drift=True)`` gives drift to a system a factory built.
-``parameter_drift_seed`` repeats a run, with each qudit on its own random
-stream. A drifting system pickles with its truth and random state, so a
-worker continues where it was. The default ``ParameterDrift()`` moves the
-frequency by about 20 kHz with an hour's correlation time, halves T1 and back
-with a ten-minute dwell time, and moves the drive amplitude by about 0.2% over
-an hour: slow drift, of the size reported for transmons in P. V. Klimov et
-al., Phys. Rev. Lett. 121, 090502 (2018), J. J. Burnett et al., npj Quantum
-Information 5, 54 (2019) and S. Schlör et al., Phys. Rev. Lett. 123, 190502
-(2019). Examples that want visible drift in seconds pass faster parts.
+Laws are keyed as ``replace`` names the values: a qudit by its index, then
+its fields (``"frequency_hz"``, ``"t1_us"``, ``"t2_star_us"``,
+``"t2_echo_us"``, ``"thermal_population"``, ...), its drive's and readout's
+fields in a dict of their own (``"drive": {"amplitude_scale_rad_per_ns":
+law}``, which starts from the scale the system derives when it states
+none), and a coupling's ``"strength_hz"`` by the pair of qudits it names.
+A law's size is in the parameter's own unit, except where the law is a
+ratio:
 
-A model of your own is any object with ``start(calibrated, rng)`` and
-``advance(true, calibrated, seconds, rng)``, each returning the qudit's
-``PhysicalQudit`` (``true.replace(...)`` of any field the simulator reads),
-and optionally a ``correlation_time``:
+- ``OrnsteinUhlenbeck(sigma, correlation_time)``: an offset that wanders and
+  returns, variance ``sigma**2 * (1 - exp(-2 t / correlation_time))`` at age t;
+- ``Telegraph(low_fraction, dwell_time)``: the calibrated value and
+  ``low_fraction`` of it in turn, a mean ``dwell_time`` in each, as T1 does
+  beside a two-level defect;
+- ``RandomWalk(sigma, per)``: variance ``sigma**2 * t / per``;
+- ``ConstantRate(sigma, per)``: a rate drawn once, ``sigma`` per ``per``;
+- ``LogWalk(sigma, per)``: the calibrated value times ``exp`` of a random
+  walk, mean ``exp(sigma**2 * t / per / 2)`` times it;
+- a plain function ``law(calibrated, seconds, w)`` of one's own, where
+  ``w(seconds)`` is the parameter's own standard Brownian path (the same at
+  every read): ``lambda v, s, w: v / (1 + (s / 3600) ** 1.5)`` is a power
+  law, ``lambda v, s, w: v + 50.0 * s`` a frequency rising 50 Hz a second.
 
-.. code-block:: python
-   :class: fragment
-
-   @dataclasses.dataclass(frozen=True)
-   class LinearFrequencyDrift:
-       hz_per_s: float
-
-       def start(self, calibrated, rng):
-           return calibrated
-
-       def advance(self, true, calibrated, seconds, rng):
-           return true.replace(frequency_hz=true.frequency_hz + self.hz_per_s * seconds)
-
-   qs = pulse.quantum_system("transmon_surface17", parameter_drift={3: LinearFrequencyDrift(50.0)})
+``ParameterDrift()`` gives one qudit typical transmon laws:
+``Drift({i: ParameterDrift() for i in qs.physical_qudits})`` moves every
+frequency by about 20 kHz with an hour's correlation time, halves T1 and
+back with a ten-minute dwell time, and moves the drive amplitude by about
+0.2% over an hour: slow drift, of the size reported for transmons in P. V.
+Klimov et al., Phys. Rev. Lett. 121, 090502 (2018), J. J. Burnett et al.,
+npj Quantum Information 5, 54 (2019) and S. Schlör et al., Phys. Rev. Lett.
+123, 190502 (2019). Examples that want visible drift in seconds pass faster
+laws. Without a seed a ``Drift`` draws one and keeps it (``drift.seed``). A
+``Drift`` and a system at an age pickle, so a worker gets the same chip; a
+law of one's own pickles when it is a function defined at the top level of a
+module.
 
 Loops of many iterations draw shots without simulating them from
 ``cal.survival_probability``, ``cal.ramsey_probability`` and

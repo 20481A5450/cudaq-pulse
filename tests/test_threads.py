@@ -1837,7 +1837,10 @@ def test_the_key_with_the_lines_is_the_key_without_them_and_the_lines(drifting):
 
     qpu = _two_timesteps()
     if drifting:
-        qpu = qpu.replace(parameter_drift=True, parameter_drift_seed=0)
+        from cudaq_pulse.quantum_systems.drift import Drift, ParameterDrift
+
+        drift = Drift({q: ParameterDrift() for q in qpu.physical_qudits}, seed=0)
+        qpu = drift(qpu, 1 * pulse.s)
     for body, held in ((_rounded_each, int), (_rounded_by, _Cycles)):
         kernel = pulse.kernel(body)
         compiled = pulse.compile(kernel, schedule="asap", quantum_system=qpu)

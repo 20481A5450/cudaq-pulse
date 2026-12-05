@@ -1,43 +1,60 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Parameter drift of a simulated quantum system.
+"""Drift: a function from time to quantum system.
 
-``pulse.quantum_system(..., parameter_drift=True)`` builds a quantum system
-whose qudit parameters drift while it runs, as a real chip's do. It holds
-two sets of values:
+A ``Drift`` is a value of its own, apart from any system: laws on named
+parameters and a seed. Called with a quantum system and an age, it gives
+the system at that age::
 
-- the calibrated values (``qs.physical_qudits``), which are all that
-  compiling reads: a drifting system compiles, caches, fingerprints and
-  exports exactly as its non-drifting twin does;
-- the true values (``qs.true_qudits``, each the same ``PhysicalQudit`` type),
-  which ``pulse.simulate`` plays. They start at the calibrated values (a
-  freshly calibrated chip) and move as drift time passes.
+    drift = Drift({4: {"frequency_hz": RandomWalk(20e3, per=3600 * pulse.s)}}, seed=5)
+    aged = drift(qs, 4 * 3600 * pulse.s)
+    pulse.simulate(program, quantum_system=aged)
 
-Drift time follows the run clock of what the system runs. Each
-``simulate`` call advances it by its shots: ``shots_count`` times the
-program's duration plus ``reset_time`` (without ``shots_count``, one shot).
-The true values are held for the call, except that a call whose shots take
-longer than the shortest correlation time of the system's drift models is
-split, by whole shots, into chunks each at least that long, and each chunk
-plays the true values at its start. ``qs.advance(20 * pulse.ms)`` moves
-time on outside ``simulate``: the idle time between experiments.
+The system at an age holds two sets of values:
 
-``parameter_drift`` takes ``True`` (the default model, ``ParameterDrift()``,
-on every qudit), a model (on every qudit) or ``{qudit: model}`` (only those
-qudits, keyed as ``physical_qudits`` is). A model is a ``ParameterDrift``
-or any object with the two methods of ``ParameterDriftModel``.
-``parameter_drift_seed`` seeds every qudit's own random stream.
+- the calibrated values (``aged.physical_qudits``, ``aged.couplings``), which
+  are all that compiling reads: it compiles, caches, fingerprints and
+  exports exactly as *qs* does;
+- the true values (``aged.true_qudits``, ``aged.true_couplings``), which
+  ``pulse.simulate`` plays: each law's value at that age.
+
+There is no clock. ``(seed, parameter, age)`` fixes a true value: each
+parameter has one history, read at any age in any order, so the system at
+4 h is the same whether 1 h was asked first or not, and the same in every
+process. ``simulate`` moves no time; a program that wants the system later
+asks for it at a later age.
+
+Laws are keyed as ``replace`` names the values: a qudit by its index, then
+the names of its fields (``"frequency_hz"``, ``"t1_us"``, ``"t2_star_us"``,
+...), its drive's and readout's fields in a dict of their own
+(``"drive": {"amplitude_scale_rad_per_ns": law}``, ``"readout":
+{"dispersive_shift_hz": law}``); a coupling by the pair of qudits it names
+(``(14, 4): {"strength_hz": law}``). ``ParameterDrift()`` gives a qudit
+typical transmon laws. A law's size is in the parameter's own unit
+(``OrnsteinUhlenbeck(20e3, ...)`` on a frequency is 20 kHz), except where
+the law is a ratio (``Telegraph``'s ``low_fraction``, ``LogWalk``).
+
+A law of one's own is a plain function ``law(calibrated, seconds, w)``
+returning the value at that age: *calibrated* is the parameter's calibrated
+value, *seconds* the age and ``w(seconds)`` the parameter's own standard
+Brownian path (``w(0) == 0``, variance *seconds*), the same path at every
+read. A function defined at the top level of a module pickles; a lambda
+does not. A ``Drift`` keeps dicts of its own, so a later change to the dicts
+it was given changes nothing; each law is held as given: the named laws are
+frozen, and a law of one's own that changes, or reads something that does,
+changes the drift.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import math
 import numbers
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -45,6 +62,7 @@ from .._device import QuantumSystem, Qudit, _Handles
 from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError
 from .._units import Time
 from .base import (
+    Coupling,
     MicrowaveDrive,
     PhysicalQudit,
     _frequency_frame,
@@ -53,13 +71,18 @@ from .base import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from ..compiler import ScheduledKernel
     from ..kernel._kernel import _Entry
-    from ..runtime.simulate import SimulationResult
 
-__all__ = ["OrnsteinUhlenbeck", "ParameterDrift", "ParameterDriftModel", "TelegraphT1"]
+__all__ = [
+    "ConstantRate",
+    "Drift",
+    "LogWalk",
+    "OrnsteinUhlenbeck",
+    "ParameterDrift",
+    "RandomWalk",
+    "Telegraph",
+]
 
 _SECOND_NS = 1e9
 
@@ -75,93 +98,372 @@ def _seconds(value: Any, what: str) -> float:
     return float(value) / _SECOND_NS
 
 
-@runtime_checkable
-class ParameterDriftModel(Protocol):
-    """How one qudit's true parameters drift: any object with these two
-    methods. The state is the true qudit itself, so a model needs no state
-    of its own; randomness must come from *rng* for ``parameter_drift_seed``
-    to repeat a run. A model may also have ``correlation_time`` (a
-    ``Time``): ``simulate`` then splits calls longer than it. Models reach
-    worker processes pickled."""
+# A bool is a numbers.Real, but not a drift parameter.
+def _is_number(value: object) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
 
-    def start(self, calibrated: PhysicalQudit, rng: np.random.Generator) -> PhysicalQudit:
-        """The true qudit when the system is built, from its *calibrated* one."""
-        ...
 
-    def advance(
-        self,
-        true: PhysicalQudit,
-        calibrated: PhysicalQudit,
-        seconds: float,
-        rng: np.random.Generator,
-    ) -> PhysicalQudit:
-        """The true qudit *seconds* after *true*: a changed copy
-        (``true.replace(...)``) of any of the fields the simulator reads."""
-        ...
+def _size(law: str, name: str, value: Any) -> None:
+    """Check *value*, a law's size *name*: a finite number, 0 or more."""
+    # A float is a number; anything else is looked at.
+    if value.__class__ is not float and not _is_number(value):
+        raise InvalidTypeError(f"{law} {name} is a number, got {value!r}")
+    if not math.isfinite(value):
+        raise InvalidValueError(f"{law} {name} must be a finite number, 0 or more, got {value!r}")
+    if not value >= 0:
+        raise InvalidValueError(f"{law} {name} must not be negative, got {value!r}")
+
+
+def _positive_time(law: str, name: str, value: Any) -> float:
+    seconds = _seconds(value, f"{law} {name}")
+    if not seconds > 0:
+        raise InvalidValueError(f"{law} {name} must be positive, got {value!r}")
+    return seconds
+
+
+# ── The random source: one history per parameter, read at any age ─────────
+#
+# A parameter's numbers come from a counter-based generator (Philox) keyed
+# by (seed, the parameter's name): the number at a counter is the same
+# whatever else was drawn before, so a path is a function of age. A
+# Gauss-Markov path has exact values on a coarse grid (its step 2^_COARSE
+# times the law's fine step; blocks of _BLOCK steps, each block from its own
+# counter), and between two grid points an exact bridge, refined by halving
+# down to 2^-_FINE of the fine step; past that the path is the straight line
+# between the two ends, whose spread is far below anything a simulation
+# resolves. The coarse grid keeps an age far past the law's time scale
+# quick: an hour of a millisecond process is a few hundred coarse steps.
+
+_BLOCK = 256
+_COARSE = 20
+_FINE = 24
+_DEPTH = _COARSE + _FINE
+# A telegraph's tree of windows: children of a node, and levels below a top node.
+_WINDOWS = 1024
+_LEVELS = 3
+# Counter words: what a number is for.
+_GRID, _BRIDGE, _SWITCHES, _RATE, _POSITIONS, _SPLIT = 1, 2, 3, 4, 5, 6
+# Bridge values kept per path, for reads close in age; past this, forgotten.
+_KEPT = 1 << 16
+
+
+def _key(seed: int, name: tuple[Any, ...]) -> int:
+    digest = hashlib.blake2b(repr((seed, name)).encode(), digest_size=16).digest()
+    return int.from_bytes(digest, "little")
+
+
+def _generator(key: int, *counter: int) -> np.random.Generator:
+    return np.random.Generator(np.random.Philox(key=key, counter=[*counter, 0, 0, 0][:4]))
+
+
+def _age(seconds: float) -> float:
+    """*seconds*, an age a path is read at: 0 or more."""
+    if not seconds >= 0 or seconds == math.inf:
+        raise InvalidValueError(
+            f"w(t) is the path at an age of 0 or more (finite, in seconds), got {seconds!r}"
+        )
+    return seconds
+
+
+class _GaussMarkov:
+    """A path from 0 at age 0, read at any age in seconds: a Brownian path
+    (*theta* 0) or an Ornstein-Uhlenbeck one ``dx = -theta x dt + dW``;
+    *step* is the law's fine step."""
+
+    __slots__ = ("grid", "key", "kept", "lock", "size", "step", "theta")
+
+    def __init__(self, key: int, step: float, theta: float = 0.0) -> None:
+        self.key = key
+        self.step = step * 2.0**_COARSE
+        self.theta = theta
+        self.grid = np.zeros(_BLOCK + 1)
+        self.size = 1
+        self.kept: dict[tuple[int, int, int], float] = {}
+        self.lock = threading.Lock()
+
+    def _extend(self, upto: int) -> np.ndarray:
+        with self.lock:
+            grid, size = self.grid, self.size
+            if upto + _BLOCK >= len(grid):
+                # Grown by doubling, with room for the whole blocks written
+                # below: each value is copied a bounded number of times.
+                grown = np.zeros(max(2 * len(grid), upto + _BLOCK + 1))
+                grown[:size] = grid[:size]
+                grid = grown
+            h = self.step
+            while size <= upto:
+                block = (size - 1) // _BLOCK
+                z = _generator(self.key, _GRID, block).standard_normal(_BLOCK)
+                x = float(grid[size - 1])
+                if self.theta == 0.0:
+                    grid[size : size + _BLOCK] = x + np.cumsum(math.sqrt(h) * z)
+                else:
+                    r = math.exp(-self.theta * h)
+                    s = math.sqrt((1 - r * r) / (2 * self.theta))
+                    for i in range(_BLOCK):
+                        x = x * r + s * z[i]
+                        grid[size + i] = x
+                size += _BLOCK
+            self.grid, self.size = grid, size
+            return grid
+
+    def _bridge(self, a: float, b: float, xa: float, xb: float, z: float) -> float:
+        """The value at the middle of [a, b] given the ends, for a normal *z*."""
+        m = (a + b) / 2
+        if self.theta == 0.0:
+            mean = (xa + xb) / 2
+            var = (b - a) / 4
+        else:
+            r1 = math.exp(-self.theta * (m - a))
+            r = r1 * r1
+            mean = r1 * (1 - r1 * r1) * (xa + xb) / (1 - r * r)
+            var = (1 - r1 * r1) ** 2 / (1 - r * r) / (2 * self.theta)
+        return mean + math.sqrt(var) * z
+
+    def __call__(self, seconds: float) -> float:
+        seconds = _age(seconds)
+        k = int(seconds // self.step)
+        grid = self.grid
+        if self.size <= k + 1:
+            grid = self._extend(k + 1)
+        a, b = k * self.step, (k + 1) * self.step
+        xa, xb = float(grid[k]), float(grid[k + 1])
+        kept = self.kept
+        index = 0
+        for level in range(_DEPTH):
+            if seconds == a:
+                return xa
+            m = (a + b) / 2
+            node = (k, level, index)
+            xm = kept.get(node)
+            if xm is None:
+                z = float(_generator(self.key, _BRIDGE, k, level, index).standard_normal())
+                xm = self._bridge(a, b, xa, xb, z)
+                if len(kept) >= _KEPT:
+                    kept.clear()
+                kept[node] = xm
+            if seconds < m:
+                b, xb, index = m, xm, 2 * index
+            else:
+                a, xa, index = m, xm, 2 * index + 1
+        return xa + (seconds - a) / (b - a) * (xb - xa)
+
+
+class _Switches:
+    """Whether a telegraph is switched at an age: the parity of a Poisson
+    process of rate 1 / *dwell*. Its switches are counted in a tree of
+    windows of length *dwell*: a top node of _WINDOWS**_LEVELS windows draws
+    its count, and each node splits its count among its _WINDOWS children
+    (a multinomial, from a generator of its own), so a read at any age
+    draws a few nodes; each window places its switches by a generator of
+    its own."""
+
+    __slots__ = ("before", "dwell", "key", "kept", "lock")
+
+    def __init__(self, key: int, dwell: float) -> None:
+        self.key = key
+        self.dwell = dwell
+        # The switches before each top node.
+        self.before = [0]
+        # Each split node's switches before each child.
+        self.kept: dict[tuple[int, int], np.ndarray] = {}
+        self.lock = threading.Lock()
+
+    def _top(self, node: int) -> int:
+        return int(_generator(self.key, _SWITCHES, node).poisson(float(_WINDOWS**_LEVELS)))
+
+    def _split(self, level: int, node: int, count: int) -> np.ndarray:
+        """The switches before each child of *node* at *level* (top 0), of
+        its *count*."""
+        kept = self.kept.get((level, node))
+        if kept is None:
+            rng = _generator(self.key, _SPLIT, level, node)
+            children = rng.multinomial(count, np.full(_WINDOWS, 1.0 / _WINDOWS))
+            kept = np.concatenate(([0], np.cumsum(children)))
+            if len(self.kept) >= _KEPT // 64:
+                self.kept.clear()
+            self.kept[(level, node)] = kept
+        return kept
+
+    def __call__(self, seconds: float) -> bool:
+        k = int(_age(seconds) // self.dwell)
+        top, inside_top = divmod(k, _WINDOWS**_LEVELS)
+        before = self.before
+        if len(before) <= top + 1:
+            with self.lock:
+                before = self.before
+                while len(before) <= top + 1:
+                    before.append(before[-1] + self._top(len(before) - 1))
+        count = before[top + 1] - before[top]
+        switched = before[top]
+        node = top
+        for level in range(_LEVELS):
+            span = _WINDOWS ** (_LEVELS - 1 - level)
+            child, inside_top = divmod(inside_top, span)
+            starts = self._split(level, node, count)
+            switched += int(starts[child])
+            count = int(starts[child + 1] - starts[child])
+            node = node * _WINDOWS + child
+        inside = 0
+        if count:
+            places = _generator(self.key, _POSITIONS, k).random(count)
+            inside = int(np.count_nonzero(places < seconds / self.dwell - k))
+        return bool((switched + inside) % 2)
+
+
+# ── The laws ──────────────────────────────────────────────────────────────
 
 
 @dataclasses.dataclass(frozen=True)
 class OrnsteinUhlenbeck:
-    """A stationary Gaussian process around zero, with standard deviation
-    ``sigma`` and correlation time ``correlation_time``: an offset that
-    wanders and returns. ``ParameterDrift`` uses it for a qudit's frequency
-    offset (``sigma`` in Hz) and its drive amplitude (``sigma`` relative to
-    the calibrated amplitude)."""
+    """An offset that wanders and returns: a stationary Gaussian process of
+    standard deviation ``sigma`` (in the parameter's unit) and correlation
+    time ``correlation_time``, at 0 at age 0 (a freshly calibrated chip).
+    Its variance at age t is ``sigma**2 * (1 - exp(-2 t / correlation_time))``."""
 
     sigma: float
     correlation_time: Time
 
     def __post_init__(self) -> None:
-        # A float is a number; anything else is looked at.
-        if self.sigma.__class__ is not float and not _is_number(self.sigma):
-            raise InvalidTypeError(f"OrnsteinUhlenbeck sigma is a number, got {self.sigma!r}")
-        if not math.isfinite(self.sigma):
-            raise InvalidValueError(
-                f"OrnsteinUhlenbeck sigma must be a finite number, 0 or more, got {self.sigma!r}"
-            )
-        if not self.sigma >= 0:
-            raise InvalidValueError(
-                f"OrnsteinUhlenbeck sigma must not be negative, got {self.sigma!r}"
-            )
-        if not _seconds(self.correlation_time, "OrnsteinUhlenbeck correlation_time") > 0:
-            raise InvalidValueError(
-                "OrnsteinUhlenbeck correlation_time must be positive, "
-                f"got {self.correlation_time!r}"
-            )
+        _size("OrnsteinUhlenbeck", "sigma", self.sigma)
+        _positive_time("OrnsteinUhlenbeck", "correlation_time", self.correlation_time)
 
-    def _step(self, x: float, seconds: float, rng: np.random.Generator) -> float:
-        """The exact update of *x* over *seconds*."""
-        decay = math.exp(-seconds * _SECOND_NS / float(self.correlation_time))
-        return x * decay + self.sigma * math.sqrt(1 - decay * decay) * rng.standard_normal()
+    def _path(self, key: int) -> _GaussMarkov:
+        tau = float(self.correlation_time) / _SECOND_NS
+        return _GaussMarkov(key, tau / 64, theta=1 / tau)
+
+    def _offset(self, seconds: float, path: Any) -> float:
+        tau = float(self.correlation_time) / _SECOND_NS
+        return self.sigma * math.sqrt(2 / tau) * float(path(seconds))
+
+    def _value(self, calibrated: float, seconds: float, path: Any) -> float:
+        return calibrated + self._offset(seconds, path)
 
 
 @dataclasses.dataclass(frozen=True)
-class TelegraphT1:
-    """T1 switching at random between the calibrated value and
-    ``low_fraction`` of it, staying a mean ``dwell_time`` in each, as when
-    a two-level defect near the qudit switches in and out of resonance."""
+class Telegraph:
+    """A value switching at random between its calibrated value and
+    ``low_fraction`` of it, staying a mean ``dwell_time`` in each and
+    starting at the calibrated value, as T1 does when a two-level defect
+    near the qudit switches in and out of resonance. The chance it is low
+    at age t is ``(1 - exp(-2 t / dwell_time)) / 2``."""
 
     low_fraction: float
     dwell_time: Time
 
     def __post_init__(self) -> None:
         if self.low_fraction.__class__ is not float and not _is_number(self.low_fraction):
-            raise InvalidTypeError(
-                f"TelegraphT1 low_fraction is a number, got {self.low_fraction!r}"
-            )
+            raise InvalidTypeError(f"Telegraph low_fraction is a number, got {self.low_fraction!r}")
         if not 0 < self.low_fraction <= 1:
             raise InvalidValueError(
-                f"TelegraphT1 low_fraction is in (0, 1], got {self.low_fraction!r}"
+                f"Telegraph low_fraction is in (0, 1], got {self.low_fraction!r}"
             )
-        if not _seconds(self.dwell_time, "TelegraphT1 dwell_time") > 0:
-            raise InvalidValueError(
-                f"TelegraphT1 dwell_time must be positive, got {self.dwell_time!r}"
-            )
+        _positive_time("Telegraph", "dwell_time", self.dwell_time)
+
+    def _path(self, key: int) -> _Switches:
+        return _Switches(key, float(self.dwell_time) / _SECOND_NS)
+
+    def _value(self, calibrated: float, seconds: float, path: Any) -> float:
+        return calibrated * self.low_fraction if path(seconds) else calibrated
 
 
-# A bool is a numbers.Real, but not a drift parameter.
-def _is_number(value: object) -> bool:
-    return isinstance(value, numbers.Real) and not isinstance(value, bool)
+@dataclasses.dataclass(frozen=True)
+class RandomWalk:
+    """A random walk from the calibrated value: ``sigma`` (in the
+    parameter's unit) per square root of ``per``, so its variance at age t
+    is ``sigma**2 * t / per``."""
+
+    sigma: float
+    per: Time
+
+    def __post_init__(self) -> None:
+        _size("RandomWalk", "sigma", self.sigma)
+        _positive_time("RandomWalk", "per", self.per)
+
+    def _path(self, key: int) -> _GaussMarkov:
+        return _GaussMarkov(key, float(self.per) / _SECOND_NS / 16)
+
+    def _value(self, calibrated: float, seconds: float, path: Any) -> float:
+        return calibrated + self.sigma * float(path(seconds)) / math.sqrt(
+            float(self.per) / _SECOND_NS
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class ConstantRate:
+    """A drift at a constant rate, drawn once per parameter: normal with
+    standard deviation ``sigma`` (in the parameter's unit) per ``per``, so
+    the value at age t is the calibrated one plus ``rate * t / per``."""
+
+    sigma: float
+    per: Time
+
+    def __post_init__(self) -> None:
+        _size("ConstantRate", "sigma", self.sigma)
+        _positive_time("ConstantRate", "per", self.per)
+
+    def _path(self, key: int) -> float:
+        return float(_generator(key, _RATE).standard_normal())
+
+    def _value(self, calibrated: float, seconds: float, path: Any) -> float:
+        return calibrated + self.sigma * float(path) * seconds / (float(self.per) / _SECOND_NS)
+
+
+@dataclasses.dataclass(frozen=True)
+class LogWalk:
+    """The calibrated value times ``exp`` of a random walk of ``sigma`` per
+    square root of ``per``: a value that stays positive and whose spread
+    grows with age, with mean ``exp(sigma**2 * t / per / 2)`` times the
+    calibrated one at age t."""
+
+    sigma: float
+    per: Time
+
+    def __post_init__(self) -> None:
+        _size("LogWalk", "sigma", self.sigma)
+        _positive_time("LogWalk", "per", self.per)
+
+    def _path(self, key: int) -> _GaussMarkov:
+        return _GaussMarkov(key, float(self.per) / _SECOND_NS / 16)
+
+    def _value(self, calibrated: float, seconds: float, path: Any) -> float:
+        walk = float(path(seconds)) / math.sqrt(float(self.per) / _SECOND_NS)
+        return calibrated * math.exp(self.sigma * walk)
+
+
+_LAWS = (OrnsteinUhlenbeck, Telegraph, RandomWalk, ConstantRate, LogWalk)
+
+
+class _OwnLaw:
+    """A plain function ``law(calibrated, seconds, w)``, *w* the parameter's
+    own Brownian path."""
+
+    __slots__ = ("function",)
+
+    def __init__(self, function: Callable[..., Any]) -> None:
+        self.function = function
+
+    def _path(self, key: int) -> _GaussMarkov:
+        return _GaussMarkov(key, 1.0)
+
+    def _value(self, calibrated: Any, seconds: float, path: Any) -> Any:
+        return self.function(calibrated, seconds, path)
+
+
+class _Relative:
+    """*law*, an ``OrnsteinUhlenbeck`` of a relative size: the calibrated
+    value times one plus its offset."""
+
+    __slots__ = ("law",)
+
+    def __init__(self, law: OrnsteinUhlenbeck) -> None:
+        self.law = law
+
+    def _path(self, key: int) -> _GaussMarkov:
+        return self.law._path(key)
+
+    def _value(self, calibrated: float, seconds: float, path: Any) -> float:
+        return calibrated * (1.0 + self.law._offset(seconds, path))
 
 
 def _hour() -> Time:
@@ -170,23 +472,26 @@ def _hour() -> Time:
 
 @dataclasses.dataclass(frozen=True)
 class ParameterDrift:
-    """The built-in drift model: a qudit's frequency, T1 and drive
+    """Typical transmon laws for one qudit: its frequency, T1 and drive
     amplitude drift independently, each part ``None`` to leave it fixed.
+    ``Drift({4: ParameterDrift()})`` gives them to qudit 4, and
+    ``Drift({i: ParameterDrift() for i in qs.physical_qudits})`` to every
+    qudit.
 
     The defaults are of the size measured on superconducting transmons
     (see the user guide): the frequency wanders by about 20 kHz over an
-    hour (``OrnsteinUhlenbeck(20e3, 3600 * pulse.s)``), T1 drops to half
-    its calibrated value and back, staying about ten minutes in each
-    (``TelegraphT1(0.5, 600 * pulse.s)``), and the drive amplitude wanders
-    by about 0.2% over an hour (``OrnsteinUhlenbeck(0.002, 3600 * pulse.s)``).
-    They are slow: a run of seconds barely drifts, so an example that
-    wants visible drift passes faster parts."""
+    hour (``frequency=OrnsteinUhlenbeck(20e3, 3600 * pulse.s)``, in Hz), T1
+    drops to half its calibrated value and back, staying about ten minutes
+    in each (``t1=Telegraph(0.5, 600 * pulse.s)``), and the drive amplitude
+    wanders by about 0.2% over an hour (``amplitude=OrnsteinUhlenbeck(0.002,
+    3600 * pulse.s)``, relative to the calibrated amplitude). They are slow:
+    an example that wants visible drift in seconds passes faster parts."""
 
     frequency: OrnsteinUhlenbeck | None = dataclasses.field(
         default_factory=lambda: OrnsteinUhlenbeck(20e3, _hour())
     )
-    t1: TelegraphT1 | None = dataclasses.field(
-        default_factory=lambda: TelegraphT1(0.5, Time(600 * _SECOND_NS))
+    t1: Telegraph | None = dataclasses.field(
+        default_factory=lambda: Telegraph(0.5, Time(600 * _SECOND_NS))
     )
     amplitude: OrnsteinUhlenbeck | None = dataclasses.field(
         default_factory=lambda: OrnsteinUhlenbeck(0.002, _hour())
@@ -195,7 +500,7 @@ class ParameterDrift:
     def __post_init__(self) -> None:
         for name, kind in (
             ("frequency", OrnsteinUhlenbeck),
-            ("t1", TelegraphT1),
+            ("t1", Telegraph),
             ("amplitude", OrnsteinUhlenbeck),
         ):
             value = getattr(self, name)
@@ -206,58 +511,269 @@ class ParameterDrift:
         if self.frequency is None and self.t1 is None and self.amplitude is None:
             raise InvalidValueError(
                 "ParameterDrift(frequency=None, t1=None, amplitude=None) drifts nothing; "
-                "leave parameter_drift out for a system without drift"
+                "leave the qudit out of the Drift"
             )
+
+    def _laws(self) -> dict[str, Any]:
+        """Its laws, keyed as a qudit's are."""
+        laws: dict[str, Any] = {}
+        if self.frequency is not None:
+            laws["frequency_hz"] = self.frequency
+        if self.t1 is not None:
+            laws["t1_us"] = self.t1
+        if self.amplitude is not None:
+            laws["drive"] = {"amplitude_scale_rad_per_ns": _Relative(self.amplitude)}
+        return laws
+
+
+# ── Drift ─────────────────────────────────────────────────────────────────
+
+
+def _law(value: Any, where: str) -> Any:
+    """*value*, a law at *where*: a named law or a plain function."""
+    if isinstance(value, _LAWS) or value.__class__ is _Relative:
+        return value
+    if callable(value) and not isinstance(value, type):
+        return _OwnLaw(value)
+    raise InvalidTypeError(
+        f"Drift law at {where} is an OrnsteinUhlenbeck, Telegraph, RandomWalk, ConstantRate, "
+        f"LogWalk or a function (calibrated, seconds, w) -> value; got {value!r}"
+    )
+
+
+def _laws_of(fields: Any, where: str) -> dict[str, Any]:
+    """The laws *fields* gives one qudit, coupling, drive or readout."""
+    if isinstance(fields, ParameterDrift):
+        fields = fields._laws()
+    if not isinstance(fields, Mapping):
+        raise InvalidTypeError(
+            f"Drift's laws at {where} are a dict of laws by the names replace() takes, as "
+            f'{{"frequency_hz": law}}, or a ParameterDrift; got {fields!r}'
+        )
+    laws: dict[str, Any] = {}
+    for name, value in fields.items():
+        if name.__class__ is not str:
+            raise InvalidTypeError(f"Drift names a parameter at {where} by a str, got {name!r}")
+        inner = f"{where}[{name!r}]"
+        laws[name] = _laws_of(value, inner) if isinstance(value, Mapping) else _law(value, inner)
+    return laws
+
+
+def _target_name(target: Any) -> str:
+    return f"qudit {target}" if target.__class__ is int else f"the coupling {target}"
+
+
+class Drift:
+    """A function from time to quantum system: laws on named parameters
+    and a seed (see the module docstring). ``drift(qs, age)`` is *qs* at
+    *age*, a ``Time`` of 0 or more: it compiles as *qs* and ``simulate``
+    plays the laws' values at that age.
+
+    *laws* is a dict: a qudit index, or the pair of qudits of a coupling
+    (as ``Coupling.qudits`` names them), to a dict of laws by the names
+    ``replace`` takes (or, for a qudit, a ``ParameterDrift``). *seed* (an
+    int) fixes every history; ``None`` (the default) draws one, which the
+    value keeps, so one ``Drift`` gives the same system at the same age."""
+
+    __slots__ = ("_given", "_laws", "_lock", "_paths", "_seed")
+
+    def __init__(self, laws: Mapping[Any, Any], *, seed: int | None = None) -> None:
+        if not isinstance(laws, Mapping):
+            raise InvalidTypeError(
+                "Drift takes a dict of laws by qudit index or coupling pair, as "
+                f'{{4: {{"frequency_hz": law}}}}; got {type(laws).__name__}'
+            )
+        if seed is None:
+            seed = int(np.random.SeedSequence().entropy)  # type: ignore[arg-type]
+        elif seed.__class__ is not int or seed < 0:
+            raise InvalidTypeError(f"Drift's seed is a non-negative int or None, got {seed!r}")
+        # Dicts of its own, so that a change to the caller's dicts changes
+        # nothing here, in a copy or in a pickle; the laws themselves are
+        # held as given (the named ones are frozen).
+        laws = _own_dicts(laws)
+        checked: dict[Any, dict[str, Any]] = {}
+        pairs: set[frozenset[int]] = set()
+        for target, fields in laws.items():
+            if target.__class__ is int:
+                pass
+            elif (
+                target.__class__ is tuple
+                and len(target) == 2
+                and all(q.__class__ is int for q in target)
+            ):
+                if isinstance(fields, ParameterDrift):
+                    raise InvalidTypeError(
+                        f"a ParameterDrift gives a qudit its laws, not the coupling {target}"
+                    )
+                pair = frozenset(target)
+                if pair in pairs:
+                    a, b = sorted(target)
+                    raise InvalidValueError(
+                        f"Drift names the coupling of qudits {a} and {b} twice, as {target} and "
+                        f"{target[::-1]}; give its laws once"
+                    )
+                pairs.add(pair)
+            else:
+                raise InvalidTypeError(
+                    "Drift's laws are keyed by a qudit index or a pair of qudit indices "
+                    f"(a coupling), got {target!r}"
+                )
+            checked[target] = _laws_of(fields, f"{_target_name(target)}")
+        self._given = laws
+        self._laws = checked
+        self._seed = seed
+        self._paths: dict[tuple[Any, ...], Any] = {}
+        self._lock = threading.Lock()
 
     @property
-    def correlation_time(self) -> Time:
-        """The shortest time scale of its parts: a correlation time or a
-        T1 dwell time."""
-        parts = (self.frequency, self.amplitude)
-        times = [float(p.correlation_time) for p in parts if p is not None]
-        if self.t1 is not None:
-            times.append(float(self.t1.dwell_time))
-        return Time(min(times))
+    def seed(self) -> int:
+        """The seed every history is drawn from."""
+        return self._seed
 
-    def start(self, calibrated: PhysicalQudit, rng: np.random.Generator) -> PhysicalQudit:
-        """The calibrated qudit: drift starts from a freshly calibrated chip."""
-        t1: Any = calibrated.t1_us
-        if self.t1 is not None and t1.__class__ is MappingProxyType:
-            raise UnsupportedError(
-                f"ParameterDrift(t1=TelegraphT1(...)) switches one T1, and qudit "
-                f"{calibrated.index} states its decay per transition "
-                f"(t1_us={t1!r}), whose T2* times a lower T1 would not keep: "
-                "drift its frequency or amplitude only, or give it T1 and T2* as numbers"
-            )
-        return calibrated
+    @property
+    def laws(self) -> Mapping[Any, Any]:
+        """The laws as given, by qudit index or coupling pair; read-only."""
+        return _read_only(self._given)
 
-    def advance(
-        self,
-        true: PhysicalQudit,
-        calibrated: PhysicalQudit,
-        seconds: float,
-        rng: np.random.Generator,
-    ) -> PhysicalQudit:
+    def _path(self, name: tuple[Any, ...], law: Any) -> Any:
+        path = self._paths.get(name)
+        if path is None:
+            with self._lock:
+                path = self._paths.get(name)
+                if path is None:
+                    path = self._paths[name] = law._path(_key(self._seed, name))
+        return path
+
+    def _moved(
+        self, value: Any, laws: dict[str, Any], seconds: float, name: tuple[Any, ...], qudit: Any
+    ) -> Any:
+        """*value* (a qudit, coupling, drive or readout) with its *laws* at
+        *seconds*."""
         changes: dict[str, Any] = {}
-        if self.frequency is not None:
-            calibrated_hz = calibrated._frame_hz
-            offset = true._frame_hz - calibrated_hz
-            changes["frequency_hz"] = calibrated_hz + self.frequency._step(offset, seconds, rng)
-        if self.t1 is not None:
-            low = calibrated.t1_us * self.t1.low_fraction
-            high = true.t1_us != low or low == calibrated.t1_us
-            # Switches in *seconds*: Poisson at 1 / dwell_time; an odd number flips it.
-            rate = _SECOND_NS / float(self.t1.dwell_time)
-            if int(rng.poisson(rate * seconds)) % 2:
-                high = not high
-            changes["t1_us"] = calibrated.t1_us if high else low
-        if self.amplitude is not None:
-            nominal = _drive_scale(calibrated)
-            relative = _drive_scale(true) / nominal - 1.0
-            scale = nominal * (1.0 + self.amplitude._step(relative, seconds, rng))
-            drive = true.drive if true.drive is not None else MicrowaveDrive()
-            changes["drive"] = drive.replace(amplitude_scale_rad_per_ns=scale)
-        return true.replace(**changes)
+        for field, law in laws.items():
+            here = (*name, field)
+            try:
+                current = getattr(value, field)
+            except AttributeError:
+                raise InvalidValueError(
+                    f"Drift names {_where(here)}, which {type(value).__name__} does not have"
+                ) from None
+            stated = current
+            if current is None and field == "drive" and value.__class__ is not Coupling:
+                current = MicrowaveDrive()
+            if current is None and field == "amplitude_scale_rad_per_ns":
+                # Derived by the system from the qudit's frequency.
+                current = _drive_scale(qudit)
+            if isinstance(law, dict):
+                if current is None:
+                    raise InvalidValueError(
+                        f"Drift has laws for {_where(here)}, which the quantum system does not "
+                        "state"
+                    )
+                moved = self._moved(current, law, seconds, here, qudit)
+                if moved is not current:
+                    changes[field] = moved
+                continue
+            if current.__class__ is MappingProxyType:
+                raise UnsupportedError(
+                    f"{_where(here)} is stated per transition ({current!r}), and a law moves "
+                    "one number: give it as a number to drift it"
+                )
+            if current is None or not _is_number(current):
+                raise InvalidValueError(
+                    f"Drift has a law for {_where(here)}, whose calibrated value is {current!r}: "
+                    "a law moves a number the quantum system states"
+                )
+            new = law._value(float(current), seconds, self._path(here, law))
+            # A derived value the law leaves as it was stays unstated.
+            if stated is not None or new != current:
+                changes[field] = new
+        return value.replace(**changes) if changes else value
+
+    def __call__(self, quantum_system: QuantumSystem, age: Time) -> QuantumSystem:
+        if not isinstance(quantum_system, QuantumSystem):
+            raise InvalidTypeError(
+                f"a Drift is called with a QuantumSystem and an age, as drift(qs, 4 * pulse.s); "
+                f"got {type(quantum_system).__name__}"
+            )
+        seconds = _seconds(age, "the drift's age")
+        twin = (
+            quantum_system._twin
+            if quantum_system.__class__ is _DriftingQuantumSystem
+            else quantum_system
+        )
+        if twin.model is None:
+            raise UnsupportedError(
+                f"quantum system {twin.name!r} has no simulation model (its model is None), so "
+                "nothing would play its true values; drift needs a model"
+            )
+        calibrated = twin.physical_qudits
+        true = dict(calibrated)
+        couplings = list(twin.couplings)
+        for target, laws in self._laws.items():
+            if target.__class__ is int:
+                if target not in calibrated:
+                    raise InvalidValueError(
+                        f"Drift names qudit {target}, which quantum system {twin.name!r} does "
+                        f"not define (it defines qudits {', '.join(map(str, calibrated))})"
+                    )
+                qudit = calibrated[target]
+                if isinstance(qudit, _HeldQudit):
+                    raise UnsupportedError(
+                        f"qudit {target} gives no absolute frequency_hz (it is "
+                        f"{qudit.frequency_hz!r}), so its true value has no frequency to drift "
+                        "from; drift needs qudits with frequencies"
+                    )
+                moved = self._moved(qudit, laws, seconds, (target,), qudit)
+                true[target] = _checked(moved, target, seconds)
+                continue
+            found = [i for i, c in enumerate(couplings) if set(c.qudits) == set(target)]
+            if not found:
+                pairs = ", ".join(str(c.qudits) for c in couplings) or "none"
+                raise InvalidValueError(
+                    f"Drift names the coupling {target}, which quantum system {twin.name!r} does "
+                    f"not define (its couplings: {pairs})"
+                )
+            i = found[0]
+            # Its history is the coupling's, whichever order the pair is named in.
+            own = (tuple(couplings[i].qudits),)
+            couplings[i] = self._moved(couplings[i], laws, seconds, own, None)
+        return _DriftingQuantumSystem._made(twin, true, tuple(couplings), float(age))
+
+    def __eq__(self, other: object) -> bool:
+        if other.__class__ is not Drift:
+            return NotImplemented
+        return (self.seed, self._given) == (other.seed, other._given)
+
+    def __hash__(self) -> int:
+        return hash(self.seed)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (_drift_rebuilt, (self._given, self.seed))
+
+    def __repr__(self) -> str:
+        return f"Drift({self._given!r}, seed={self._seed})"
+
+
+def _own_dicts(laws: Mapping[Any, Any]) -> dict[Any, Any]:
+    """*laws* with every nested dict copied and each law as given."""
+    return {k: _own_dicts(v) if isinstance(v, Mapping) else v for k, v in laws.items()}
+
+
+def _read_only(laws: Mapping[Any, Any]) -> Mapping[Any, Any]:
+    """*laws* as nested read-only mappings."""
+    return MappingProxyType(
+        {k: _read_only(v) if isinstance(v, Mapping) else v for k, v in laws.items()}
+    )
+
+
+def _drift_rebuilt(laws: dict[Any, Any], seed: int) -> Drift:
+    return Drift(laws, seed=seed)
+
+
+def _where(name: tuple[Any, ...]) -> str:
+    target, *fields = name
+    return f"{_target_name(target)}'s {'.'.join(fields)}"
 
 
 class _OneQudit:
@@ -278,154 +794,47 @@ def _drive_scale(qudit: PhysicalQudit) -> float:
     return _Description.drive_amplitude_scale(one, qudit.index)
 
 
-# ── Building a drifting system ──────────────────────────────────────────────
-
-
-def _models(system: QuantumSystem, parameter_drift: Any) -> dict[int, Any]:
-    """The model of each drifting qudit of *system*, by carrier index."""
-    carriers = system.physical_qudits
-    if parameter_drift is True:
-        default = ParameterDrift()
-        return dict.fromkeys(carriers, default)
-    if isinstance(parameter_drift, Mapping):
-        unknown = [k for k in parameter_drift if k.__class__ is not int or k not in carriers]
-        if unknown:
-            raise InvalidValueError(
-                f"parameter_drift names qudit {unknown[0]!r}, which quantum system "
-                f"{system.name!r} does not define (it defines qudits "
-                f"{', '.join(map(str, carriers))})"
-            )
-        models = {k: parameter_drift[k] for k in carriers if k in parameter_drift}
-    else:
-        models = dict.fromkeys(carriers, parameter_drift)
-    for model in models.values():
-        if not isinstance(model, ParameterDriftModel):
-            raise InvalidTypeError(
-                "parameter_drift is True, a drift model (a ParameterDrift, or an object with "
-                "start(calibrated, rng) and advance(true, calibrated, seconds, rng)) or a "
-                f"dict of them by qudit; got {type(model).__name__}"
-            )
-    return models
-
-
-def _correlation_ns(models: Mapping[int, Any]) -> float | None:
-    """The shortest correlation time of *models*, in ns; ``None`` when no
-    model has one."""
-    times = []
-    for model in models.values():
-        time = getattr(model, "correlation_time", None)
-        if time is not None:
-            times.append(float(time))
-    return min(times, default=None)
-
-
-def _drifting(system: QuantumSystem, parameter_drift: Any, seed: int | None) -> QuantumSystem:
-    """*system* with *parameter_drift*: the same calibrated values, its own
-    true values. ``None`` or ``False`` is *system* without drift."""
-    if parameter_drift is None or parameter_drift is False:
-        return system if system.__class__ is QuantumSystem else system._twin
-    if system.model is None:
-        raise UnsupportedError(
-            f"quantum system {system.name!r} has no simulation model (its model is None), so "
-            "nothing would play its true values; parameter_drift needs a model"
-        )
-    if seed is not None and (seed.__class__ is not int or seed < 0):
-        raise InvalidTypeError(f"parameter_drift_seed is a non-negative int or None, got {seed!r}")
-    twin = system if system.__class__ is QuantumSystem else system._twin
-    models = _models(twin, parameter_drift)
-    streams = np.random.SeedSequence(seed)
-    rngs = {
-        carrier: np.random.default_rng(
-            np.random.SeedSequence(streams.entropy, spawn_key=(carrier,))
-        )
-        for carrier in models
-    }
-    calibrated = twin.physical_qudits
-    true = dict(calibrated)
-    for carrier, model in models.items():
-        true[carrier] = _checked(model.start(calibrated[carrier], rngs[carrier]), carrier, "start")
-    return _DriftingQuantumSystem._made(twin, models, rngs, true, 0.0)
-
-
-def _checked(qudit: Any, carrier: int, method: str) -> PhysicalQudit:
-    """*qudit*, what a drift model's *method* returned for qudit *carrier*,
-    if it is that qudit's ``PhysicalQudit`` with values a quantum system can
-    have: checked here, so the error names the model's method and not the
-    system's definition at the next ``simulate``."""
-    if qudit.__class__ is not PhysicalQudit or qudit.index != carrier:
-        if isinstance(qudit, _HeldQudit):
-            raise UnsupportedError(
-                f"qudit {carrier} gives no absolute frequency_hz (it is {qudit.frequency_hz!r}), "
-                "so its true value has no frequency to drift from; parameter_drift needs qudits "
-                "with frequencies"
-            )
-        raise InvalidTypeError(
-            f"a drift model's {method}() returns the qudit's PhysicalQudit (index {carrier}), "
-            f"as true.replace(...) makes; got {qudit!r}"
-        )
-    problems = _qudit_value_problems(qudit, f"{method}()")
+def _checked(qudit: PhysicalQudit, carrier: int, seconds: float) -> PhysicalQudit:
+    """*qudit*, qudit *carrier*'s true value at *seconds*, if it is one a
+    quantum system can have: checked here, so the error names the drift
+    and the age and not the system's definition at the next ``simulate``."""
+    problems = _qudit_value_problems(qudit, f"qudit {carrier} at drift age {seconds:g} s")
     if problems:
         frequency = qudit.frequency_hz
-        # Whatever class the model returned: a true value without an
-        # absolute frequency is refused, on a system with frequencies and on
-        # one whose qudits give offsets or none.
         drifts = (
             ""
             if frequency is not None and _frequency_frame(frequency) == "absolute"
-            else f" (its frequency_hz is {frequency!r}: parameter_drift needs qudits with "
+            else f" (its frequency_hz is {frequency!r}: drift needs qudits with "
             "frequencies, and a true value keeps one)"
         )
         raise InvalidValueError(
-            f"a drift model's {method}() returned qudit {carrier} with values a quantum system "
-            f"cannot have{drifts}",
+            f"the drift's laws give qudit {carrier} values a quantum system cannot have at age "
+            f"{seconds:g} s{drifts}",
             problems=problems,
         )
     return qudit
 
 
-def _replaced(system: QuantumSystem, changes: dict[str, Any]) -> QuantumSystem:
-    """``system.replace(**changes)`` where *changes* name ``parameter_drift``
-    or ``parameter_drift_seed``: a variant with that drift (none without
-    ``parameter_drift``). Without other changes it keeps the calibration, so
-    its fingerprint is *system*'s."""
-    changes = dict(changes)
-    parameter_drift = changes.pop("parameter_drift", None)
-    seed = changes.pop("parameter_drift_seed", None)
-    twin = system if system.__class__ is QuantumSystem else system._twin
-    if changes:
-        twin = twin.replace(**changes)
-    if seed is not None and (parameter_drift is None or parameter_drift is False):
-        raise InvalidValueError("parameter_drift_seed seeds parameter_drift, which is not given")
-    return _drifting(twin, parameter_drift, seed)
-
-
 class _DriftingQuantumSystem(QuantumSystem):
-    """A quantum system with parameter drift (see the module docstring):
-    equal to its non-drifting twin, which it compiles as."""
+    """A quantum system at a drift age (see the module docstring): equal to
+    the system it was made from, which it compiles as."""
 
     _drift = True
 
     # Set by _made.
     _twin: QuantumSystem
-    _models: dict[int, Any]
-    _rngs: dict[int, np.random.Generator]
     _true: dict[int, PhysicalQudit]
-    _true_view: Mapping[int, PhysicalQudit]
-    _clock_ns: float
-    _played: QuantumSystem | None
-    # The program simulated last and its duration in ns, which every call reads.
-    _shot: tuple[ScheduledKernel | None, float]
-    _drift_lock: threading.Lock
-    _correlation: float | None
+    _true_couplings: tuple[Coupling, ...]
+    _age_ns: float
+    _truth: QuantumSystem | None
 
     @classmethod
     def _made(
         cls,
         twin: QuantumSystem,
-        models: dict[int, Any],
-        rngs: dict[int, np.random.Generator],
         true: dict[int, PhysicalQudit],
-        clock_ns: float,
+        couplings: tuple[Coupling, ...],
+        age_ns: float,
     ) -> _DriftingQuantumSystem:
         made = cls.__new__(cls)
         state = vars(made)
@@ -433,151 +842,60 @@ class _DriftingQuantumSystem(QuantumSystem):
         state.pop("_pickled", None)
         made.qudits = _Handles(tuple(Qudit(made, p, i) for i, p in enumerate(twin.layout)))
         made._twin = twin
-        made._models = models
-        made._rngs = rngs
         made._true = true
-        made._true_view = MappingProxyType(true)
-        made._clock_ns = clock_ns
-        made._played = None
-        made._shot = (None, 0.0)
-        made._drift_lock = threading.Lock()
-        made._correlation = _correlation_ns(models)
+        made._true_couplings = couplings
+        made._age_ns = age_ns
+        made._truth = None
         return made
 
     @property
     def true_qudits(self) -> Mapping[int, PhysicalQudit]:
-        """The qudits' true parameters now, by carrier index as
+        """The qudits' true parameters at this age, by carrier index as
         ``physical_qudits``: what ``simulate`` plays."""
-        return self._true_view
+        return MappingProxyType(self._true)
 
     @property
-    def parameter_drift(self) -> Mapping[int, Any]:
-        """The drift model of each drifting qudit, by carrier index."""
-        return MappingProxyType(self._models)
+    def true_couplings(self) -> tuple[Coupling, ...]:
+        """The couplings' true values at this age, in the order of
+        ``couplings``: what ``simulate`` plays."""
+        return self._true_couplings
 
-    @property
-    def parameter_drift_time(self) -> Time:
-        """The drift time since the system was built."""
-        return Time(self._clock_ns)
-
-    def advance(self, duration: Time) -> None:
-        """Move drift time on by *duration*, a ``Time`` (``20 * pulse.ms``)."""
-        if duration.__class__ is not Time:
-            raise InvalidTypeError(
-                "advance() takes a time, as 20 * pulse.ms; got "
-                f"{type(duration).__name__} {duration!r}"
-            )
-        if not float(duration) >= 0:
-            raise InvalidValueError(f"drift time only moves forward; got {duration!r}")
-        self._advance_ns(float(duration))
-
-    def _advance_ns(self, ns: float) -> None:
-        if ns <= 0:
-            return
-        seconds = ns / _SECOND_NS
-        calibrated = self._description.qudits
-        with self._drift_lock:
-            true = self._true
-            # Every qudit moves on, or none does: a model's bad value leaves
-            # the true values and the clock as they were (the random streams
-            # of the models up to and including it have still moved on).
-            moved = {}
-            for carrier, model in self._models.items():
-                qudit = model.advance(
-                    true[carrier], calibrated[carrier], seconds, self._rngs[carrier]
-                )
-                # The built-in model returns true.replace(...), which needs no check.
-                if model.__class__ is not ParameterDrift:
-                    qudit = _checked(qudit, carrier, "advance")
-                moved[carrier] = qudit
-            true.update(moved)
-            self._clock_ns += ns
-            self._played = None
-
-    def _playing(self) -> QuantumSystem:
-        """A non-drifting quantum system of the true values now, for
-        ``simulate``: built once per drift time."""
-        with self._drift_lock:
-            played = self._played
-            if played is None:
-                twin = self._twin
-                played = QuantumSystem.__new__(QuantumSystem)
-                vars(played).update(vars(twin))
-                vars(played).pop("_pickled", None)
-                played._description = twin._description.replace(qudits=self._true)
-                self._played = played
-            return played
-
-    @staticmethod
-    def _options(arguments: Mapping[str, Any]) -> dict[str, Any]:
-        """The arguments of ``_simulate_lowered`` in *arguments* (its locals)
-        that ``_simulated`` passes on."""
-        return {name: arguments[name] for name in _OPTIONS}
-
-    def _simulated(
-        self,
-        run: Callable[..., SimulationResult],
-        lowered: ScheduledKernel,
-        reset_time: Time | None,
-        options: dict[str, Any],
-    ) -> SimulationResult:
-        """``simulate`` of *lowered* on this system: *run* is
-        ``_simulate_lowered`` and *options* its other arguments."""
-        reset_ns = _reset_ns(reset_time, lowered, self, options["levels"])
-        shots_count = options["shots_count"]
-        shots = shots_count or 1
-        kept, duration_ns = self._shot
-        if kept is not lowered:
-            duration_ns = float(lowered.duration)
-            self._shot = (lowered, duration_ns)
-        shot_ns = duration_ns + reset_ns
-        correlation = self._correlation
-        chunks = 1
-        if shots_count is not None and correlation is not None and correlation > 0:
-            chunks = max(1, min(shots_count, int(shots * shot_ns // correlation)))
-        if chunks == 1:
-            result = run(lowered, quantum_system=self._playing(), **options)
-            self._advance_ns(shots * shot_ns)
-            return result
-        base, extra = divmod(shots, chunks)
-        sizes = [base + (i < extra) for i in range(chunks)]
-        seed = options["seed"]
-        seeds: list[int | None]
-        if seed is None:
-            seeds = [None] * chunks
-        else:
-            spawned = np.random.SeedSequence(seed).spawn(chunks)
-            seeds = [int(s.generate_state(1)[0]) for s in spawned]
-        results = []
-        for size, chunk_seed in zip(sizes, seeds, strict=True):
-            chunk = dict(options, shots_count=size, seed=chunk_seed)
-            results.append(run(lowered, quantum_system=self._playing(), **chunk))
-            self._advance_ns(size * shot_ns)
-        return _merged(results, sizes)
+    def _true_system(self) -> QuantumSystem:
+        """A quantum system of the true values, for ``simulate``: built at
+        its first use."""
+        truth = self._truth
+        if truth is None:
+            twin = self._twin
+            truth = QuantumSystem.__new__(QuantumSystem)
+            vars(truth).update(vars(twin))
+            vars(truth).pop("_pickled", None)
+            changes: dict[str, Any] = {"qudits": self._true}
+            if self._true_couplings != tuple(twin.couplings):
+                changes["couplings"] = self._true_couplings
+            truth._description = twin._description.replace(**changes)
+            self._truth = truth
+        return truth
 
     def __reduce__(self) -> tuple[Any, ...]:
-        with self._drift_lock:
-            state = (dict(self._true), dict(self._rngs), self._clock_ns)
-        return (_rebuilt, (self._twin, self._models, *state))
+        return (_rebuilt, (self._twin, self._true, self._true_couplings, self._age_ns))
 
     def __repr__(self) -> str:
         return (
-            f"<QuantumSystem {self.name} ({len(self.layout)} qudits, parameter drift on "
-            f"{len(self._models)})>"
+            f"<QuantumSystem {self.name} ({len(self.layout)} qudits) at drift age "
+            f"{Time(self._age_ns)}>"
         )
 
 
 def _rebuilt(
     twin: QuantumSystem,
-    models: dict[int, Any],
     true: dict[int, PhysicalQudit],
-    rngs: dict[int, np.random.Generator],
-    clock_ns: float,
+    couplings: tuple[Coupling, ...],
+    age_ns: float,
 ) -> _DriftingQuantumSystem:
-    return _DriftingQuantumSystem._made(twin, models, rngs, true, clock_ns)
+    return _DriftingQuantumSystem._made(twin, dict(true), tuple(couplings), age_ns)
 
 
-# ── Compiling and simulating ────────────────────────────────────────────────
+# ── Compiling ─────────────────────────────────────────────────────────────
 
 
 def _rebound(lowered: ScheduledKernel, system: QuantumSystem) -> ScheduledKernel:
@@ -612,92 +930,13 @@ def _entry_for(entry: _Entry, system: QuantumSystem) -> _Entry:
 
 def _kept(entry: _Entry, system: QuantumSystem, kernel: Any) -> tuple[_Entry, _Entry]:
     """The entry to keep in *kernel*'s cache for *entry*, compiled for
-    *system* (drifting): its twin's, so no cached program plays drift for
-    another system; and the entry to return. The specializations the kernel
-    keeps to schedule again are made its twin's too."""
+    *system* (at a drift age): its twin's, so no cached program plays
+    another system's true values; and the entry to return. The
+    specializations the kernel keeps to schedule again are made its twin's
+    too."""
     twin = system._twin
     traced = kernel._traced
     for key, kept in list(traced.items()):
         if kept.lowered.quantum_system is system:
             traced[key] = _entry_for(kept, twin)
     return _entry_for(entry, twin), _entry_for(entry, system)
-
-
-def _t1_us(t1: Any, q: int, description: Any, levels: Any) -> float:
-    """Qudit *q*'s T1 for the reset wait: stated per transition, the
-    slowest time its simulated levels settle in."""
-    if t1.__class__ is MappingProxyType:
-        from ._decay import relaxation_us
-
-        if levels is None or levels.__class__ is dict and q not in levels:
-            d = description.model.levels_of(q)
-        else:
-            d = levels[q] if levels.__class__ is dict else int(levels)
-        return relaxation_us(t1, d)
-    return float(t1)
-
-
-def _reset_ns(
-    reset_time: Any, lowered: ScheduledKernel, system: QuantumSystem, levels: Any = None
-) -> float:
-    if reset_time is None:
-        description = system._twin._description
-        qudits = description.qudits
-        return 5e3 * max(
-            (_t1_us(qudits[q].t1_us, q, description, levels) for q in lowered.qudits),
-            default=0.0,
-        )
-    if reset_time.__class__ is not Time:
-        raise InvalidTypeError(
-            "simulate's reset_time is a time, as 100 * pulse.us; got "
-            f"{type(reset_time).__name__} {reset_time!r}"
-        )
-    reset_ns = float(reset_time)
-    if not reset_ns >= 0:
-        raise InvalidValueError(f"simulate's reset_time must not be negative, got {reset_time!r}")
-    return reset_ns
-
-
-_OPTIONS = (
-    "levels",
-    "initial_state",
-    "shots_count",
-    "seed",
-    "backend",
-    "t_start",
-    "t_end",
-    "dt_ns",
-    "integrator",
-    "dephasing",
-    "handlers",
-    "readout",
-    "latency_branching",
-    "branches",
-)
-
-
-def _merged(results: list[SimulationResult], sizes: list[int]) -> SimulationResult:
-    """One result of the chunks *results* of a call, of *sizes* shots each:
-    the state and the branch probabilities weighted by shots, the records
-    in shot order."""
-    from ..runtime.simulate import Branch, SimulationResult
-
-    total = sum(sizes)
-    weights = [size / total for size in sizes]
-    density = sum(w * r.density_matrix for w, r in zip(weights, results, strict=True))
-    merged: dict[tuple[Any, ...], float] = {}
-    for w, r in zip(weights, results, strict=True):
-        for b in r.branches:
-            key = (b.levels, b.calls)
-            merged[key] = merged.get(key, 0.0) + w * b.probability
-    records = [r.records for r in results if r.records is not None]
-    first = results[0]
-    return SimulationResult(
-        density_matrix=np.asarray(density),
-        dims=first.dims,
-        qudits=first.qudits,
-        measurements=first.measurements,
-        branches=[Branch(levels, p, calls) for (levels, calls), p in merged.items()],
-        records=np.concatenate(records) if records else None,
-        times_ns=first.times_ns,
-    )

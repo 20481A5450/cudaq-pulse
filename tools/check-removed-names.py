@@ -47,6 +47,11 @@ _WORDS = {
     "export_emulation": "export_to_emulator",
     "n_qubits": "qudit_count",
     "n_qudits": "qudit_count",
+    "TelegraphT1": "Telegraph",
+    "ParameterDriftModel": "a law that is a plain function (calibrated, seconds, w)",
+    "parameter_drift": "Drift(laws, seed=...) and drift(qs, age)",
+    "parameter_drift_seed": "Drift(laws, seed=...)",
+    "parameter_drift_time": "the age passed to drift(qs, age)",
 }
 _PATTERNS = [
     (re.compile(rf"(?<![\w-]){re.escape(old)}(?![\w-])"), old, new) for old, new in _WORDS.items()
@@ -97,6 +102,9 @@ def _text(path: Path) -> str:
 
 def covered(path: Path) -> bool:
     parts = path.parts
+    # docs/_redirects records the addresses the site has had, old names among them.
+    if parts[:2] == ("docs", "_redirects"):
+        return False
     return path.as_posix() == "README.md" or (bool(parts) and parts[0] in ("docs", "examples"))
 
 
