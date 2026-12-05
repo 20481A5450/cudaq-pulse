@@ -18,10 +18,6 @@ it. Read first: :doc:`../control_electronics`.
 
       Describe a control system, compile for it and lower a program to per-channel sequencer instructions
 
-      .. card-footer::
-
-         :bdg-primary:`Read first` Core
-
    .. grid-item-card:: One QPU, Several Control Systems
       :link: ../../targets/transmons/tutorials/control_systems
       :link-type: doc
@@ -31,7 +27,7 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         Core · Transmons
+         Transmons
 
    .. grid-item-card:: From Kernel to Controller
       :link: ../../targets/transmons/tutorials/kernel_to_controller
@@ -42,7 +38,7 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         Core · Transmons
+         Transmons
 
    .. grid-item-card:: Lowering to Your Controller's Instruction Set
       :link: ../isa_lowering
@@ -51,20 +47,12 @@ it. Read first: :doc:`../control_electronics`.
 
       Lower a program to a toy controller's instruction set, one kind of event at a time (experimental)
 
-      .. card-footer::
-
-         Advanced
-
    .. grid-item-card:: Getting More out of Your Controller's Instruction Set
       :link: ../isa_limits
       :link-type: doc
       :link-alt: Getting More out of Your Controller's Instruction Set
 
       See what the compiler does about six controller limits, so a small instruction set is enough (experimental)
-
-      .. card-footer::
-
-         Advanced · "Lowering to Your Controller's Instruction Set" first
 
 A card whose last line names one target leads to a tutorial of that
 target. A

@@ -20,7 +20,7 @@ decoders and estimators. Read first: :doc:`../measure_and_react`.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
    .. grid-item-card:: Calling Classical Code During Quantum Runtime
       :link: ../../targets/transmons/tutorials/classical_calls
@@ -31,7 +31,7 @@ decoders and estimators. Read first: :doc:`../measure_and_react`.
 
       .. card-footer::
 
-         Core · Transmons
+         Transmons
 
    .. grid-item-card:: Real-Time Decoding with a Deadline
       :link: ../../targets/transmons/tutorials/realtime_decoding
@@ -42,7 +42,7 @@ decoders and estimators. Read first: :doc:`../measure_and_react`.
 
       .. card-footer::
 
-         Advanced · Transmons
+         Transmons
 
    .. grid-item-card:: T-State Injection and a Heralded Repeat-Until-Success Loop
       :link: ../../targets/transmons/tutorials/t_state_injection
@@ -53,7 +53,7 @@ decoders and estimators. Read first: :doc:`../measure_and_react`.
 
       .. card-footer::
 
-         Advanced · "Measure and React" and "Calling Classical Code During Quantum Runtime" first · Transmons
+         Transmons
 
 A card whose last line names one target leads to a tutorial of that
 target. A

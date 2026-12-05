@@ -27,7 +27,7 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · Transmons
+         Transmons
 
    .. grid-item-card:: Idle Replacement: Echoing a Readout's Crosstalk
       :link: ../../targets/transmons/tutorials/idle_replacement
@@ -38,7 +38,7 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         Core · Transmons
+         Transmons
 
    .. grid-item-card:: Adaptive Calibration in One Program
       :link: ../../targets/transmons/tutorials/adaptive_calibration
@@ -49,7 +49,7 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         Advanced · "Calling Classical Code During Quantum Runtime" first · Transmons
+         Transmons
 
 A card whose last line names one target leads to a tutorial of that
 target. A

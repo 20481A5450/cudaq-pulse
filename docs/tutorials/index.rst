@@ -11,8 +11,7 @@ Each page's code is also one Python script you can download from the page.
 
 New here? Start with :doc:`../getting_started`, then
 :doc:`first_pulse_program`. After that, go
-to the group that matches what you are doing. Inside a group the tutorials are in reading order, and each
-card's last line gives the tutorial's level.
+to the group that matches what you are doing. Inside a group the tutorials are in reading order.
 
 The group "Start" comes before the use cases of
 :doc:`the landing page <../index>` and is not one of them. "Extend the
@@ -51,7 +50,7 @@ For everyone, after :doc:`../getting_started`. Read first:
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
    .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
       :link: several_qubits
@@ -62,7 +61,7 @@ For everyone, after :doc:`../getting_started`. Read first:
 
       .. card-footer::
 
-         Core · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
 This group has a page of its own: :doc:`by_use_case/start`.
 
@@ -82,10 +81,6 @@ it. Read first: :doc:`control_electronics`.
 
       Describe a control system, compile for it and lower a program to per-channel sequencer instructions
 
-      .. card-footer::
-
-         :bdg-primary:`Read first` Core
-
    .. grid-item-card:: One QPU, Several Control Systems
       :link: ../targets/transmons/tutorials/control_systems
       :link-type: doc
@@ -95,7 +90,7 @@ it. Read first: :doc:`control_electronics`.
 
       .. card-footer::
 
-         Core · Transmons
+         Transmons
 
    .. grid-item-card:: From Kernel to Controller
       :link: ../targets/transmons/tutorials/kernel_to_controller
@@ -106,7 +101,7 @@ it. Read first: :doc:`control_electronics`.
 
       .. card-footer::
 
-         Core · Transmons
+         Transmons
 
    .. grid-item-card:: Lowering to Your Controller's Instruction Set
       :link: isa_lowering
@@ -115,20 +110,12 @@ it. Read first: :doc:`control_electronics`.
 
       Lower a program to a toy controller's instruction set, one kind of event at a time (experimental)
 
-      .. card-footer::
-
-         Advanced
-
    .. grid-item-card:: Getting More out of Your Controller's Instruction Set
       :link: isa_limits
       :link-type: doc
       :link-alt: Getting More out of Your Controller's Instruction Set
 
       See what the compiler does about six controller limits, so a small instruction set is enough (experimental)
-
-      .. card-footer::
-
-         Advanced · "Lowering to Your Controller's Instruction Set" first
 
 This group has a page of its own: :doc:`by_use_case/control_electronics`.
 
@@ -157,7 +144,7 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · Transmons
+         Transmons
 
    .. grid-item-card:: Idle Replacement: Echoing a Readout's Crosstalk
       :link: ../targets/transmons/tutorials/idle_replacement
@@ -168,7 +155,7 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         Core · Transmons
+         Transmons
 
    .. grid-item-card:: Adaptive Calibration in One Program
       :link: ../targets/transmons/tutorials/adaptive_calibration
@@ -179,7 +166,7 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         Advanced · "Calling Classical Code During Quantum Runtime" first · Transmons
+         Transmons
 
 This group has a page of its own: :doc:`by_use_case/calibration`.
 
@@ -201,7 +188,7 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
    .. grid-item-card:: Calling Classical Code During Quantum Runtime
       :link: ../targets/transmons/tutorials/classical_calls
@@ -212,7 +199,7 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         Core · Transmons
+         Transmons
 
    .. grid-item-card:: Real-Time Decoding with a Deadline
       :link: ../targets/transmons/tutorials/realtime_decoding
@@ -223,7 +210,7 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         Advanced · Transmons
+         Transmons
 
    .. grid-item-card:: T-State Injection and a Heralded Repeat-Until-Success Loop
       :link: ../targets/transmons/tutorials/t_state_injection
@@ -234,7 +221,7 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         Advanced · "Measure and React" and "Calling Classical Code During Quantum Runtime" first · Transmons
+         Transmons
 
 This group has a page of its own: :doc:`by_use_case/feedback_and_error_correction`.
 
@@ -257,7 +244,7 @@ For people with a device of their own. Read first:
 
       .. card-footer::
 
-         :bdg-primary:`Read first` Core · Transmons
+         Transmons
 
 This group has a page of its own: :doc:`by_use_case/describe_a_qpu`.
 
@@ -279,7 +266,7 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · listed under Start · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
    .. grid-item-card:: Simulating on a GPU
       :link: ../targets/transmons/tutorials/gpu_simulation
@@ -290,7 +277,7 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         Core · Transmons
+         Transmons
 
    .. grid-item-card:: A Storage Mode and Its Ancilla
       :link: ../targets/cat_qubits/tutorials/storage_mode
@@ -301,7 +288,7 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         Core · Cat Qubits
+         Cat Qubits
 
 This group has a page of its own: :doc:`by_use_case/simulate`.
 

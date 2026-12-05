@@ -21,7 +21,7 @@ For people with a device of their own. Read first:
 
       .. card-footer::
 
-         :bdg-primary:`Read first` Core · Transmons
+         Transmons
 
 A card whose last line names one target leads to a tutorial of that
 target. A
