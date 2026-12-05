@@ -87,6 +87,13 @@ All of this use case: :doc:`../../tutorials/by_use_case/estimate_resources`.
 
       Read a storage mode's parity round: its length, its pulses, each line's busy and idle time and the drives at once
 
+   .. grid-item-card:: Sizing a Simulation Before It Runs
+      :link: ../../tutorials/simulation_size.html?target=cat-qubits
+      :link-type: url
+      :link-alt: Sizing a Simulation Before It Runs
+
+      Work out the size of a storage mode's simulation against its cut-off, and time a few
+
 Simulation
 ~~~~~~~~~~
 

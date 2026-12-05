@@ -115,6 +115,17 @@ it. Read first: :doc:`control_electronics`.
 
       See what the compiler does about six controller limits, so a small instruction set is enough (experimental)
 
+   .. grid-item-card:: Checking a Program Against Controller Limits
+      :link: ../targets/transmons/tutorials/controller_headroom
+      :link-type: doc
+      :link-alt: Checking a Program Against Controller Limits
+
+      State a controller's limits, read how much of each a round uses, and what a kept loop and the structured export save
+
+      .. card-footer::
+
+         Transmons
+
 This group has a page of its own: :doc:`by_use_case/control_electronics`.
 
 Calibrate a device
@@ -221,6 +232,17 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
          Transmons
 
+   .. grid-item-card:: Breaking a Feedback Round into Its Stages
+      :link: ../targets/transmons/tutorials/round_budget
+      :link-type: doc
+      :link-alt: Breaking a Feedback Round into Its Stages
+
+      Split a round with a decoder call into its stages, and see what feedback latency and a timeout add
+
+      .. card-footer::
+
+         Transmons
+
 This group has a page of its own: :doc:`by_use_case/feedback_and_error_correction`.
 
 Describe a QPU
@@ -262,6 +284,39 @@ first: :doc:`schedule_resources`.
       :link-alt: What a Program Takes: Reading a Schedule's Resources
 
       Read a program's length, its pulses, each line's busy and idle time and the drives at once, before it runs
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
+
+   .. grid-item-card:: Checking a Program Against Controller Limits
+      :link: ../targets/transmons/tutorials/controller_headroom
+      :link-type: doc
+      :link-alt: Checking a Program Against Controller Limits
+
+      State a controller's limits, read how much of each a round uses, and what a kept loop and the structured export save
+
+      .. card-footer::
+
+         Transmons
+
+   .. grid-item-card:: Breaking a Feedback Round into Its Stages
+      :link: ../targets/transmons/tutorials/round_budget
+      :link-type: doc
+      :link-alt: Breaking a Feedback Round into Its Stages
+
+      Split a round with a decoder call into its stages, and see what feedback latency and a timeout add
+
+      .. card-footer::
+
+         Transmons
+
+   .. grid-item-card:: Sizing a Simulation Before It Runs
+      :link: simulation_size
+      :link-type: doc
+      :link-alt: Sizing a Simulation Before It Runs
+
+      Work out a simulation's dimension, memory, steps and branches before it runs, and time a few small ones
 
       .. card-footer::
 
@@ -310,6 +365,17 @@ For people who run programs without control electronics; see also
       .. card-footer::
 
          Cat Qubits
+
+   .. grid-item-card:: Sizing a Simulation Before It Runs
+      :link: simulation_size
+      :link-type: doc
+      :link-alt: Sizing a Simulation Before It Runs
+
+      Work out a simulation's dimension, memory, steps and branches before it runs, and time a few small ones
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
 
 This group has a page of its own: :doc:`by_use_case/simulate`.
 

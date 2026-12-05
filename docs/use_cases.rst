@@ -118,6 +118,11 @@ costs your qubits, and how large its simulation is.
 
 Read first: :doc:`tutorials/schedule_resources`.
 
+- Tutorials: :doc:`targets/transmons/tutorials/controller_headroom` (how
+  much of each controller limit a program uses),
+  :doc:`targets/transmons/tutorials/round_budget` (a feedback round split
+  into its stages), :doc:`tutorials/simulation_size` (a simulation's size,
+  steps, branches and time, before it runs).
 - Guide: "Summarize a schedule" in :doc:`user_guide/scheduling` (every key
   of a summary), "Inspecting a compilation" in :doc:`user_guide/compilation`
   (``metrics`` and ``exposure``), :doc:`performance` (what compiling,

@@ -23,6 +23,39 @@ first: :doc:`../schedule_resources`.
 
          Transmons · Cat Qubits
 
+   .. grid-item-card:: Checking a Program Against Controller Limits
+      :link: ../../targets/transmons/tutorials/controller_headroom
+      :link-type: doc
+      :link-alt: Checking a Program Against Controller Limits
+
+      State a controller's limits, read how much of each a round uses, and what a kept loop and the structured export save
+
+      .. card-footer::
+
+         Transmons
+
+   .. grid-item-card:: Breaking a Feedback Round into Its Stages
+      :link: ../../targets/transmons/tutorials/round_budget
+      :link-type: doc
+      :link-alt: Breaking a Feedback Round into Its Stages
+
+      Split a round with a decoder call into its stages, and see what feedback latency and a timeout add
+
+      .. card-footer::
+
+         Transmons
+
+   .. grid-item-card:: Sizing a Simulation Before It Runs
+      :link: ../simulation_size
+      :link-type: doc
+      :link-alt: Sizing a Simulation Before It Runs
+
+      Work out a simulation's dimension, memory, steps and branches before it runs, and time a few small ones
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
+
 A card whose last line names one target leads to a tutorial of that
 target. A
 card that names several leads to a tutorial with a tab for each: pick the
@@ -33,3 +66,6 @@ All the groups are on :doc:`../index`.
    :hidden:
 
    ../schedule_resources
+   ../../targets/transmons/tutorials/controller_headroom
+   ../../targets/transmons/tutorials/round_budget
+   ../simulation_size

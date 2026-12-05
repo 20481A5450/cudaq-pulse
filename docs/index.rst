@@ -81,7 +81,7 @@ Then pick what you are doing
       :link-type: doc
       :link-alt: Estimate resources
 
-      Read what a program takes before it runs: its length, its pulses, how busy each line is and how many drives run at once.
+      Read what a program takes before it runs: its length and lines, how much of each controller limit it uses, a round's stages, and how large its simulation is.
 
    .. grid-item-card:: Simulate a device
       :link: simulation/index
