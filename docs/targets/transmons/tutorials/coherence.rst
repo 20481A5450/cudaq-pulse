@@ -186,6 +186,14 @@ model's T1.
    Excited-state population after each wait, with the exponential the
    model's T1 predicts and the T1 the log fit gives.
 
+.. themed-figure:: ../../../tutorials/figures/t1_levels.svg
+   :alt: Populations of D1's three levels after the T1 sweep's waits from 0 to 60 microseconds, on a log scale. Level 1 falls from 0.97 to 0.143 and level 0 rises from 0.031 to 0.852. Level 2 rises from 0.0010 to 0.011 at 20 microseconds and comes back down to 0.005; the point marks the 0.011 the page prints after 20 microseconds.
+   :width: 100%
+
+   All three levels of the same sweep. Level 2 fills to its peak at 20 µs
+   and empties again; the part that comes back is why level 1 alone
+   doesn't follow one exponential.
+
 Ramsey fringes
 --------------
 
@@ -388,8 +396,28 @@ with it:
               400    0.681  0.048
              1000    0.919  0.048
 
+.. themed-figure:: ../../../tutorials/figures/echo_detunings.svg
+   :alt: Excited-state population after the detuned kernel with a 2 microsecond wait, at detunings from 0 to 1000 kHz. Without the pi pulse it swings between 0.05 and 0.94, with minima at 240 and 730 kHz. With it, it stays between 0.048 and 0.052. Points mark the page's five detunings, 0, 100, 250, 400 and 1000 kHz.
+   :width: 100%
+
+   The table's two columns at every detuning up to 1 MHz, with the
+   table's five rows marked.
+
 What to notice: without the π pulse the result swings from one end to the
 other with the detuning. With it, every detuning gives the same result.
+
+Inside the wait, each detuning turns the qubit at its own rate. Step
+through the 2 µs:
+
+.. step-figure:: ../../../tutorials/figures/echo_refocus.svg
+   :steps: 10
+   :alt: The end of the 2000 ns wait, before the last pi/2 pulse. Bloch vectors of D1 seen from above the pole, against the drive's tone, for detunings of 0, 100, 250, 400 and 1000 kHz, each 0.90 long. Without the pi pulse they point at -90, -17, 92, -159, -81 degrees from x; with it, at 90, 89, 88, 87, 81 degrees.
+
+   The Bloch vector of each row of the table, seen from above the pole and
+   turning with the drive's tone, from ``pulse.simulate(..., t_end=...)``.
+   All five start along the dotted line. Without the π pulse they fan out;
+   the π pulse mirrors the fan, and in the second half it closes again.
+   1 MHz turns twice in the wait, so it ends near 0 kHz either way.
 
 That is what an echo refocuses on hardware: a qubit frequency that differs
 from shot to shot but holds still during one shot.
@@ -435,6 +463,13 @@ in common, such as the decay during the readout:
    default dephasing:     34.0 µs
    dephasing='t2_echo':   44.6 µs
    the same, two levels:  46.2 µs
+
+.. themed-figure:: ../../../tutorials/figures/echo_contrast.svg
+   :alt: The echo's contrast, ending with -pi/2 minus ending with +pi/2, after waits from 0 to 60 microseconds, on a log scale, with the straight-line fit of each setting. It falls from about 0.94 to between 0.16 and 0.26. The fits give T2: default dephasing, 34.0 microseconds; dephasing='t2_echo', 44.6 microseconds; the same, two levels, 46.2 microseconds.
+   :width: 100%
+
+   The contrast behind each of the three fits, on a log scale, where each
+   decay is a straight line.
 
 What to notice:
 
