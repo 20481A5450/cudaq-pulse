@@ -4,6 +4,7 @@
 survives pickling."""
 
 import pickle
+import re
 import warnings
 
 import cudaq_pulse as pulse
@@ -186,6 +187,50 @@ def test_transmon_lattice_refuses_non_int_qudit_counts(count):
     assert str(caught.value) == f"qudit_count must be an int, got {count!r}"
 
 
+@pytest.mark.parametrize(
+    ("argument", "value"),
+    [
+        ("base_frequency_hz", "5e9"),
+        ("frequency_range_hz", "100e6"),
+        ("frequency_range_hz", None),
+        ("base_frequency_hz", True),
+        ("frequency_range_hz", [100e6]),
+    ],
+)
+def test_transmon_lattice_refuses_frequencies_that_are_not_numbers(argument, value):
+    from cudaq_pulse.quantum_systems import transmon_lattice
+
+    with pytest.raises(pulse.InvalidTypeError) as caught:
+        transmon_lattice(3, **{argument: value})
+    assert str(caught.value) == f"{argument} must be a number of Hz, got {value!r}"
+
+
+def test_transmon_lattice_accepts_int_float_and_numpy_frequencies():
+    import numpy as np
+    from cudaq_pulse.quantum_systems import transmon_lattice
+
+    expected = transmon_lattice(3).frequencies
+    for base, spread in (
+        (5_000_000_000, 100_000_000),
+        (5.0e9, 100e6),
+        (np.float64(5e9), np.float64(1e8)),
+    ):
+        assert (
+            transmon_lattice(3, base_frequency_hz=base, frequency_range_hz=spread).frequencies
+            == expected
+        )
+
+
+def test_transmon_lattice_leaves_a_nan_frequency_to_the_system_checks():
+    from cudaq_pulse.quantum_systems import transmon_lattice
+
+    with pytest.raises(
+        pulse.QuantumSystemDefinitionError,
+        match=r"qudits\[0\]\.frequency_hz: nan is not a positive",
+    ):
+        transmon_lattice(3, base_frequency_hz=float("nan"))
+
+
 def test_transmon_lattice_accepts_numpy_integers():
     import numpy as np
     from cudaq_pulse.quantum_systems import transmon_lattice
@@ -193,14 +238,73 @@ def test_transmon_lattice_accepts_numpy_integers():
     assert transmon_lattice(np.int64(2)).name == transmon_lattice(2).name
 
 
+def _plain(q):
+    pass
+
+
+@pulse.kernel
+def takes_a_float(q, a: float):
+    d = get_drive_line(q)
+    drive(d, square(8, a))
+
+
+def _lower_with_a_str():
+    takes_a_float.lower(pulse.quantum_system("transmon_lattice:1").qudits[0], "x")
+
+
+@pytest.mark.parametrize(
+    ("call", "cache_size_env", "error", "message"),
+    [
+        (
+            lambda: pulse.compile(_plain),
+            None,
+            pulse.InvalidTypeError,
+            "compile() expects a @cudaq_pulse.kernel, got function",
+        ),
+        (
+            lambda: pulse.kernel(3),
+            None,
+            pulse.InvalidTypeError,
+            "@kernel expects a function, got int",
+        ),
+        (
+            lambda: pulse.kernel(cache_size=0)(_plain),
+            None,
+            pulse.InvalidValueError,
+            "cache_size must be a positive integer, got 0",
+        ),
+        (
+            lambda: pulse.kernel(_plain),
+            "abc",
+            pulse.InvalidValueError,
+            "CUDAQ_PULSE_CACHE_SIZE must be a positive integer, got 'abc'",
+        ),
+        (
+            _lower_with_a_str,
+            None,
+            pulse.InvalidTypeError,
+            "takes_a_float(): argument 'a' must be a real number, not str",
+        ),
+    ],
+    ids=["compile-not-a-kernel", "kernel-not-a-function", "cache-size", "cache-size-env", "float"],
+)
+def test_the_kernel_api_raises_pulse_errors_of_the_built_in_class(
+    call, cache_size_env, error, message, monkeypatch
+):
+    if cache_size_env is not None:
+        monkeypatch.setenv("CUDAQ_PULSE_CACHE_SIZE", cache_size_env)
+    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+        call()
+
+
 # The modules that still raise built-in errors, and how many; every other
 # module raises library errors only.
 BUILTIN_RAISES = {
     "_loops.py": 1,
     "_waits.py": 6,
-    "compiler.py": 14,
+    "compiler.py": 13,
     "controller.py": 5,
-    "kernel/_kernel.py": 5,
+    "kernel/_kernel.py": 1,
 }
 
 

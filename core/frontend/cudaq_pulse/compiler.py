@@ -2544,7 +2544,9 @@ def compile[**P](
     from .kernel._kernel import CompiledKernel, Kernel, _check_quantum_system
 
     if not isinstance(kernel, Kernel):
-        raise TypeError(f"compile() expects a @cudaq_pulse.kernel, got {type(kernel).__name__}")
+        raise InvalidTypeError(
+            f"compile() expects a @cudaq_pulse.kernel, got {type(kernel).__name__}"
+        )
     _check_quantum_system(quantum_system)
     if control_system is None and quantum_system is not None:
         control_system = quantum_system.control_system
