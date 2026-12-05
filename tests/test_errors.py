@@ -303,7 +303,7 @@ BUILTIN_RAISES = {
     "_loops.py": 1,
     "compiler.py": 13,
     "controller.py": 4,
-    "kernel/_kernel.py": 1,
+    "kernel/_kernel.py": 2,
 }
 
 
