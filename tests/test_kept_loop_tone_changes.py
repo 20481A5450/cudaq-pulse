@@ -7,6 +7,7 @@ arm of a branch written before the change, not at the start of the round.
 
 from __future__ import annotations
 
+import math
 import random
 
 import cudaq_pulse as pulse
@@ -205,3 +206,120 @@ def test_a_kept_loop_that_retunes_after_a_conditional_drive_simulates_as_written
         pulse.simulate(written_out).density_matrix,
         atol=1e-9,
     )
+
+
+# ── A tone retuned before or in a kept loop ─────────────────────────────────
+#
+# A tone of another transition (``d.tones[(1, 2)]``) has no line of its own:
+# a change of it is made on the line it next plays on, which for a change
+# before a loop is a drive inside the loop. The kept loop places it there as
+# the loop written out does, after the waits before it on that line, so the
+# tone gains no phase before the change in either form.
+
+CLOCKED = ladder_target(4, clock_ghz=1.0)
+PLAIN = pulse.ControlSystem(
+    controllers=[pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1])]
+)
+
+
+def set_before_the_loop(q):
+    d = get_drive_line(q)
+    t = d.tones[(1, 2)]
+    wait(d, 1001)
+    set_frequency(t, 5.3e9)
+    for _ in range(12):
+        drive(d, square(5, 0.1), tone=t)
+        wait(d, 3)
+
+
+def shifted_before_the_loop_and_in_it(q):
+    d = get_drive_line(q)
+    t = d.tones[(1, 2)]
+    wait(d, 777)
+    shift_frequency(t, 3.7e8)
+    for _ in range(9):
+        drive(d, square(5, 0.1), tone=t)
+        wait(d, 11)
+        shift_phase(t, 0.3)
+
+
+def own_tone_and_transition_tone(q):
+    d = get_drive_line(q)
+    t = d.tones[(1, 2)]
+    drive(d, square(4, 0.1))
+    wait(d, 503)
+    set_frequency(d.tone, 5.02e9)
+    shift_frequency(t, -1.3e8)
+    for _ in range(7):
+        drive(d, square(6, 0.1))
+        wait(d, 9)
+        drive(d, square(5, 0.1), tone=t)
+
+
+def retuned_inside_the_loop(q):
+    d = get_drive_line(q)
+    t = d.tones[(1, 2)]
+    wait(d, 301)
+    for _ in range(8):
+        wait(d, 13)
+        set_frequency(t, 4.9e9)
+        drive(d, square(5, 0.1), tone=t)
+        wait(d, 7)
+        set_frequency(d.tone, 5.0e9 + 4.1e6)
+        drive(d, square(5, 0.1))
+        shift_frequency(d.tone, -4.1e6)
+
+
+def retuned_between_two_loops(q):
+    d = get_drive_line(q)
+    t = d.tones[(1, 2)]
+    for _ in range(5):
+        drive(d, square(5, 0.1), tone=t)
+        wait(d, 3)
+    wait(d, 211)
+    set_frequency(t, 5.25e9)
+    for _ in range(6):
+        wait(d, 17)
+        drive(d, square(5, 0.1), tone=t)
+
+
+RETUNED = [
+    set_before_the_loop,
+    shifted_before_the_loop_and_in_it,
+    own_tone_and_transition_tone,
+    retuned_inside_the_loop,
+    retuned_between_two_loops,
+]
+
+
+def _drives(body, threshold):
+    """Each drive's cycle, frequency and phase, with *body*'s loops kept
+    (*threshold* 0) or written out."""
+    kernel = pulse.kernel(body, unroll_threshold=threshold)
+    lowered = pulse.compile(kernel, control_system=PLAIN).lower(CLOCKED.qudits[0])
+    assert ("scf.for" in lowered.mlir()) == (threshold == 0)
+    return [
+        (e["start_cycles"], e["frequency_hz"], e["phase_rad"])
+        for e in lowered.export_to_controller(version=1)["events"]
+        if e["kind"] == "drive"
+    ]
+
+
+@pytest.mark.level0
+def test_a_retuned_tone_drives_at_the_same_phase_kept_or_written_out():
+    for body in RETUNED:
+        kept, written_out = _drives(body, 0), _drives(body, 10**7)
+        assert [row[:2] for row in kept] == [row[:2] for row in written_out], body.__name__
+        for (start, _, a), (_, _, b) in zip(kept, written_out, strict=True):
+            assert abs(math.remainder(a - b, 2 * math.pi)) < 1e-6, (body.__name__, start, a, b)
+
+
+def test_a_transition_tone_gains_no_phase_before_it_is_retuned():
+    # The 1-2 tone, 0.6 GHz above its own frequency from cycle 1001 on, is at
+    # phase 0 at its first drive there and gains 2 pi (0.6 GHz) (8 ns) a round.
+    for threshold in (0, 10**7):
+        drives = _drives(set_before_the_loop, threshold)
+        assert drives[0][:2] == (1001, 5.3e9)
+        step = 2 * math.pi * 0.6e9 * 8e-9
+        for k, (_, _, phase) in enumerate(drives):
+            assert abs(math.remainder(phase - k * step, 2 * math.pi)) < 1e-6, (threshold, k)
