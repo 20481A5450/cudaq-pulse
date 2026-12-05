@@ -92,6 +92,16 @@ PyObject *coupledEventTree(const std::shared_ptr<mlir::MLIRContext> &context,
                            mlir::ModuleOp module, int64_t limit,
                            CoupledFailure &failure);
 
+/// PulseModule::controller_program() of such a module for the check of its
+/// controller's limits (PulseModule::coupled_controller_program), its walk
+/// knowing coupling lines; `runTime` is the module's. A new reference, or
+/// null with `failure` or a Python error set.
+PyObject *coupledControllerProgram(
+    const std::shared_ptr<mlir::MLIRContext> &context, mlir::ModuleOp module,
+    bool runTime, PyObject *parameters, PyObject *amplitudes,
+    const std::optional<std::tuple<int64_t, int64_t, int64_t>> &own,
+    CoupledFailure &failure);
+
 /// Sets the Python error for what a program asks that is not available yet
 /// (cudaq_pulse.UnsupportedError) and for what the compiler refuses of a
 /// kernel (cudaq_pulse.CompilationError): where the bindings' exception

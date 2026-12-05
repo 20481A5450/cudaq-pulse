@@ -127,19 +127,21 @@ def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[An
         return (held.cells[0].value,)
     reached = [indices.get(q.vid) for q in qudits]
     _require_declared(b, reached)
-    owner, delay = _scheduled_on(b, reached)
+    owner, delay, grid = _scheduled_on(b, reached)
     # Counted as an acquisition and not listed among those a rolled loop
     # lifts out: a loop whose body first fetches a coupling line is unrolled.
     emitter._acquired[0] += 1
     results: tuple[IRValue, ...]
     if isinstance(b, PackedIRBuilder):
-        results = (_packed_line(b, qudits, indices, owner, delay),)
+        results = (_packed_line(b, qudits, indices, owner, delay, grid),)
     else:
         said: dict[str, Any] = {}
         if owner >= 0:
             said["controller"] = owner
         if delay:
             said["delay_cycles"] = delay
+        if grid:
+            said["grid_cycles"] = grid
         results = b.emit("pulse.get_coupling_line", tuple(qudits), (_LINE,), said)
     lines.add(key, results)
     return results
@@ -217,12 +219,14 @@ def _watch(emitter: Any) -> None:
     emitter.__class__ = watching
 
 
-def _scheduled_on(b: Any, reached: list[int | None]) -> tuple[int, int]:
+def _scheduled_on(b: Any, reached: list[int | None]) -> tuple[int, int, int]:
     """What the control system says of the coupling line of *reached* (the
     qudits' indices) to the scheduler: the index of the controller that
     drives it among several (-1 with one controller, or where no control
-    system is given) and its delay in program cycles, whole timesteps of
-    that controller as a drive line's are (``_clocks.line_delays``)."""
+    system is given), its delay in program cycles, whole timesteps of the
+    line as a drive line's are (``_clocks.line_delays``), and, for a line
+    that states its own timestep or sample rate, its timestep in program
+    cycles (0: its controller's)."""
     machine: Any = getattr(b, "machine", None)
     system = getattr(machine, "_system", None)
     # One controller of a system is compiled for as the only one, as the
@@ -232,38 +236,76 @@ def _scheduled_on(b: Any, reached: list[int | None]) -> tuple[int, int]:
     elif system is not None:
         controllers = system.controllers
     else:
-        return (-1, 0)
+        return (-1, 0, 0)
     several = len(controllers) > 1
     if any(q is None or q < 0 for q in reached):
         # A qudit a call binds: which line it is, is known when it is bound.
-        if several or any(line.delay_ns for c in controllers for line in c.coupling_lines):
+        if several or any(
+            line.delay_ns or own_grid(line) for c in controllers for line in c.coupling_lines
+        ):
             raise UnsupportedError(
                 "the coupling line of a qudit that a call binds (a parameter annotated Qudit) "
                 "is not scheduled on a control system of several controllers, or one whose "
-                "coupling lines have a delay, yet; pass the qudit as a static argument"
+                "coupling lines have a delay or a timestep of their own, yet; pass the qudit "
+                "as a static argument"
             )
-        return (-1, 0)
+        return (-1, 0, 0)
     acts_on = tuple(sorted(q for q in reached if q is not None))
     for index, controller in enumerate(controllers):
         for line in controller.coupling_lines:
             if line.qudits == acts_on:
-                delay = _delay_cycles(b, line, controller, index) if line.delay_ns else 0
-                return (index if several else -1, delay)
-    return (-1, 0)
+                clock = _clock_of(b, index)
+                grid = (
+                    line_grid(line, controller, clock, float(b.clock_ghz)) if own_grid(line) else 0
+                )
+                delay = _delay_cycles(b, line, controller, clock, grid) if line.delay_ns else 0
+                return (index if several else -1, delay, grid)
+    return (-1, 0, 0)
 
 
-def _delay_cycles(b: Any, line: Any, controller: Any, index: int) -> int:
-    """The delay of *line*, a coupling line of *controller* (the *index*-th
-    of the program's), in program cycles."""
+def own_grid(line: Any) -> bool:
+    """Whether coupling line *line* states a timestep or a sample rate of its own."""
+    return line.cycles_per_timestep is not None or line.sample_rate_ghz is not None
+
+
+def line_grid(line: Any, controller: Any, clock: Any, program_ghz: float) -> int:
+    """The timestep of coupling line *line* of *controller* in program
+    cycles: whole steps of its ``cycles_per_timestep`` (else the
+    controller's) of the controller's clock (*clock*, its ``ControllerClock``,
+    or ``None`` on the program clock) and whole samples of its sample rate
+    (else the controller's), as a controller's grid is made
+    (``_clocks._plan``)."""
+    from fractions import Fraction
+
+    from .. import _clocks
+
+    steps = line.cycles_per_timestep or controller.cycles_per_timestep
+    rate = line.sample_rate_ghz if line.sample_rate_ghz is not None else controller.sample_rate_ghz
+    ratio = Fraction(1) if clock is None else clock.ratio
+    grid = _clocks.timestep(ratio, steps)
+    if rate is not None:
+        grid = math.lcm(grid, _clocks._sample_step(rate, program_ghz))
+    return grid
+
+
+def _clock_of(b: Any, index: int) -> Any:
+    """The ``ControllerClock`` of the *index*-th controller of the program
+    *b* traces, or ``None`` where the program has no clock plan."""
+    plan = getattr(getattr(b, "line_grid", None), "__self__", None)
+    if plan is None:
+        return None
+    clocks = plan.controllers
+    return clocks[index if index < len(clocks) else 0]
+
+
+def _delay_cycles(b: Any, line: Any, controller: Any, clock: Any, own: int) -> int:
+    """The delay of *line*, a coupling line of *controller* (whose clock is
+    *clock*), in program cycles: whole timesteps of the line (*own*, its
+    timestep of its own, else the controller's)."""
     from .._errors import InvalidValueError
 
-    plan = getattr(getattr(b, "line_grid", None), "__self__", None)
     program_ghz = float(b.clock_ghz)
-    clock = None
-    if plan is not None:
-        clocks = plan.controllers
-        clock = clocks[index if index < len(clocks) else 0]
-    grid = 1 if clock is None else clock.grid
+    grid = own or (1 if clock is None else clock.grid)
     own_ghz = program_ghz if clock is None else clock.clock_ghz
     ns = line.delay_ns
     step_ns = grid / program_ghz
@@ -343,12 +385,10 @@ def _require_declared(b: Any, reached: list[int | None]) -> None:
             elif declared:
                 fix = "the control system's coupling lines are " + ", ".join(map(repr, declared))
             else:
-                # A program with a coupling line is not compiled for a
-                # control system yet: giving the controller the line would
-                # meet that refusal.
                 fix = (
-                    "the control system has no coupling line, and a program with a coupling "
-                    "line compiles and simulates without a control system only: compile the "
+                    "the control system has no coupling line: give the controller that plays "
+                    f"it one, as controller.with_coupling_lines([CouplingLine("
+                    f"{acts_on[0] if len(acts_on) == 1 else acts_on!r})]), or compile the "
                     "kernel for the quantum system with no control system "
                     "(quantum_system.replace(control_system=None))"
                 )
@@ -366,21 +406,31 @@ def _require_declared(b: Any, reached: list[int | None]) -> None:
 
 
 def _packed_line(
-    b: Any, qudits: list[IRValue], indices: dict[int, int], owner: int = -1, delay: int = 0
+    b: Any,
+    qudits: list[IRValue],
+    indices: dict[int, int],
+    owner: int = -1,
+    delay: int = 0,
+    grid: int = 0,
 ) -> IRValue:
     """The packed record of a coupling line: its result takes one value id
     and each further qudit one more, unused, so that the builder's table
     of the qudits that lines are on lists every qudit of the line and
     forgets them with the line when a traced loop body is undone. With what
     the control system says of the line (*owner*, the controller that drives
-    it among several; *delay*, in program cycles), the record ends in the
-    two; without, it is the record it was."""
+    it among several; *delay*, in program cycles; *grid*, its own timestep
+    in program cycles), the record ends in the two, or the three with a
+    timestep; without, it is the record it was."""
     count = len(qudits)
-    said = owner >= 0 or delay != 0
-    if count + (4 if said else 2) >= _MAX_PAYLOAD:
+    facts: tuple[int, ...] = ()
+    if grid:
+        facts = (owner, delay, grid)
+    elif owner >= 0 or delay != 0:
+        facts = (owner, delay)
+    if count + len(facts) + 2 >= _MAX_PAYLOAD:
         raise CompilationError(
             f"get_coupling_line() of {count} qudits: a coupling line reaches at most "
-            f"{_MAX_PAYLOAD - (5 if said else 3)}",
+            f"{_MAX_PAYLOAD - len(facts) - 3}",
             code="limit_exceeded",
         )
     vid = b._next_id
@@ -389,10 +439,7 @@ def _packed_line(
     reached = [indices.get(q.vid, 0) for q in qudits]
     for place, qudit in enumerate(reached):
         b._line_qudit[vid + place] = qudit
-    if said:
-        b._put((_header(_ALLOC_COUPLING, count + 4), count, vid, *reached, owner, delay))
-    else:
-        b._put((_header(_ALLOC_COUPLING, count + 2), count, vid, *reached))
+    b._put((_header(_ALLOC_COUPLING, count + 2 + len(facts)), count, vid, *reached, *facts))
     return IRValue(vid, _LINE)
 
 

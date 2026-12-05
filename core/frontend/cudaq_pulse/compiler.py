@@ -1923,6 +1923,28 @@ def build(
             return _placed_by_limits(
                 error, fn, trace_args, parameters, target, options, slots, role, max_duration_cycles
             )
+        except NotImplementedError as refused:
+            # The walks of the check refuse a program that holds a coupling
+            # line (an UnsupportedError); its own check walks it.
+            from ._coupling_limits import checked
+            from ._coupling_limits import refused as coupled
+
+            if not coupled(refused):
+                raise
+            try:
+                lowered = checked(lowered)
+            except CompilationError as error:
+                return _placed_by_limits(
+                    error,
+                    fn,
+                    trace_args,
+                    parameters,
+                    target,
+                    options,
+                    slots,
+                    role,
+                    max_duration_cycles,
+                )
         if scheduled and module is not unspaced and fine_delays is not None and role is None:
             # Kept for a compile with only other line delays.
             lowered._unspaced = unspaced
@@ -2420,16 +2442,25 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
     result.classical = lowered.classical
     result.runtime_selects = lowered.runtime_selects
     result._reused_trace = True
-    if options.schedule not in _PLACED_BY_LIMITS:
-        checked = _check_controller(result)
-    else:
-        from .controller import ControllerLimitError
-
-        try:
+    try:
+        if options.schedule not in _PLACED_BY_LIMITS:
             checked = _check_controller(result)
-        except ControllerLimitError:
-            # Placed past a limit: a full compile places it by the limits.
+        else:
+            from .controller import ControllerLimitError
+
+            try:
+                checked = _check_controller(result)
+            except ControllerLimitError:
+                # Placed past a limit: a full compile places it by the limits.
+                return None
+    except NotImplementedError as refused:
+        # A program that holds a coupling line: its delays are its own
+        # acquisitions', so a full compile schedules it again.
+        from ._coupling_limits import refused as coupled
+
+        if coupled(refused):
             return None
+        raise
     if module is not unspaced:
         checked._unspaced = unspaced
     return checked

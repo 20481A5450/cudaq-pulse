@@ -296,7 +296,14 @@ struct ControllerWalk : ControllerExpressions {
     frame.retuned |= !phase;
   }
 
+#if PULSE_BINDINGS_COUPLED
+  // A program that holds a coupling line, walked for the check of its
+  // controller's limits (PulseModule::coupled_controller_program): its
+  // coupling lines are traced as lines too.
+  LineTracer trace;
+#else
   pulse::AllocationTracer trace;
+#endif
   pulse::ToneRoots toneRoots;
   llvm::SmallVector<int64_t, 2> iteration;
   std::vector<Condition> branches;
@@ -951,8 +958,15 @@ struct ControllerWalk : ControllerExpressions {
       for (auto &[node, index, operand] : operands)
         next.waveform.emplace_back(node, index, expression(operand));
     }
+#if PULSE_BINDINGS_COUPLED
+    // A pulse on a coupling line plays no tone.
+    mlir::Operation *root = tracked.empty() || op->getNumOperands() < 3
+                                ? nullptr
+                                : toneRoots(op->getOperand(2));
+#else
     mlir::Operation *root =
         tracked.empty() ? nullptr : toneRoots(op->getOperand(2));
+#endif
     if (root && tracked.contains(root)) {
       next.tone =
           toneIds.try_emplace(root, static_cast<int64_t>(toneIds.size()))
@@ -1073,12 +1087,40 @@ struct ControllerWalk : ControllerExpressions {
       step(&op);
   }
 
+#if PULSE_BINDINGS_COUPLED
+  /// A pulse on a coupling line: a drive record with no tone, on its line.
+  void baseband(mlir::Operation *op) {
+    mlir::Operation *allocation = trace(op->getOperand(0));
+    auto start = line_timing::scheduledStart(op, iteration);
+    auto duration = line_timing::scheduledDuration(op);
+    auto [line, inserted] = reached.try_emplace(allocation, 0);
+    reachedTo(line, inserted,
+              start && duration && line->second
+                  ? std::optional<int64_t>(
+                        std::max(*line->second, *start + *duration))
+                  : std::nullopt);
+    int32_t knownIndex = runTime && detail ? runTimeOf(op) : -1;
+    ControllerRecord &r = record("drive", op);
+    r.line = lineOf(allocation);
+    r.qudit = allocation ? eventQudit(allocation) : -1;
+    r.start = start;
+    r.duration = duration;
+    r.known = knownIndex;
+  }
+#endif
+
   void timed(mlir::Operation *op) {
     requireExportedMode(op);
     mlir::Operation *allocation = trace(op->getOperand(0));
+#if PULSE_BINDINGS_COUPLED
+    int64_t qubit = allocation ? eventQudit(allocation) : -1;
+    auto start = line_timing::scheduledStart(op, iteration);
+    auto duration = line_timing::scheduledDuration(op);
+#else
     int64_t qubit = allocation ? pulse::quditOf(allocation) : -1;
     auto start = pulse::scheduledStart(op, iteration);
     auto duration = pulse::scheduledDuration(op);
+#endif
     double frequency = kUnknown, phase = kUnknown;
     if (!mlir::isa<pulse::WaitOp>(op)) {
       bool drive = mlir::isa<pulse::DriveOp>(op);
@@ -1195,6 +1237,9 @@ struct ControllerWalk : ControllerExpressions {
       // A tone of its own: the line it last played on.
       for (size_t i = result.size(); i-- > 0;)
         if (result[i].played() &&
+#if PULSE_BINDINGS_COUPLED
+            result[i].op->getNumOperands() > 2 &&
+#endif
             toneRoots(result[i].op->getOperand(2)) == root) {
           line = result[i].line;
           qudit = result[i].qudit;
@@ -1366,6 +1411,12 @@ struct ControllerWalk : ControllerExpressions {
       timed(op);
       return;
     }
+#if PULSE_BINDINGS_COUPLED
+    if (mlir::isa<pulse::DriveBasebandOp>(op)) {
+      baseband(op);
+      return;
+    }
+#endif
     if (auto barrier = mlir::dyn_cast<pulse::SyncOp>(op)) {
       sync(barrier);
       return;

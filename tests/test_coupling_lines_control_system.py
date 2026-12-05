@@ -1,0 +1,327 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""A program that holds a coupling line, compiled for a control system: the
+controller that declares the line schedules it, and its limits are checked
+on it (decisions 343, 344; its slew, 1822). Exports still refuse it."""
+
+from __future__ import annotations
+
+import json
+
+import cudaq_pulse as pulse
+import pytest
+from cudaq_pulse.controller import CouplingLine, DriveLine
+from cudaq_pulse.ops import (
+    drive,
+    gaussian,
+    get_coupling_line,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    square,
+    sync,
+    wait,
+)
+from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
+
+_TUNING = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.0)
+_EXCHANGE = ExchangeControl(
+    unit="flux_quantum", amplitudes=(-0.4, 0.0, 0.4), exchange_hz=(9.0e6, 4.0e6, 9.0e6)
+)
+
+
+def _system(*controllers, clock_ghz=1.0):
+    """Two tunable qudits with a controlled coupling, for *controllers*."""
+    return pulse.quantum_system(
+        name="pair",
+        qudits={
+            i: PhysicalQudit(
+                i, 5.0e9 + 1.0e8 * i, 50.0, 30.0, anharmonicity_hz=-3.0e8, tuning=_TUNING
+            )
+            for i in range(2)
+        },
+        couplings=[Coupling((0, 1), 4.0e6, control=_EXCHANGE)],
+        clock_ghz=clock_ghz,
+        control_system=pulse.ControlSystem(controllers=list(controllers)),
+    )
+
+
+@pulse.kernel
+def flux(a, b):
+    drive(get_coupling_line(a), square(60, 0.31))
+    drive(get_drive_line(b), gaussian(40, 0.1, 10.0))
+
+
+@pulse.kernel
+def net_zero(a, b):
+    c = get_coupling_line(a)
+    drive(c, square(40, 0.2))
+    drive(c, square(40, -0.2))
+
+
+def _lower(kernel, *controllers, **options):
+    qs = _system(*controllers)
+    return pulse.compile(kernel, quantum_system=qs, **options).lower(*qs.qudits)
+
+
+def _refused(kernel, *controllers, **options):
+    with pytest.raises(pulse.controller.ControllerLimitError) as raised:
+        _lower(kernel, *controllers, **options)
+    return list(raised.value.violations)
+
+
+def _box(*lines, **limits):
+    return pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], **limits).with_coupling_lines(
+        list(lines)
+    )
+
+
+@pytest.mark.level0
+def test_a_program_that_fits_compiles_and_shows_its_lines():
+    line = CouplingLine(0, amplitude_per_volt=0.52, max_volts=1.0, delay_ns=2.0)
+    lowered = _lower(flux, _box(line))
+    coupling, drive_line = lowered.lines
+    assert coupling.role == "coupling" and coupling.controller == 0
+    assert (coupling.output_qudits, coupling.delay_ns) == ((0,), 2.0)
+    assert (coupling.amplitude_per_volt, coupling.max_volts) == (0.52, 1.0)
+    assert drive_line.role == "drive" and drive_line.controller == 0
+    # Its pulse starts after its delay, as a drive line's would.
+    assert [(e.kind, e.line, e.start_cycles, e.duration_cycles) for e in lowered.schedule] == [
+        ("drive", 0, 2, 60),
+        ("drive", 1, 20, 40),
+    ]
+    assert pulse.controller.check(lowered) == []
+
+
+def test_on_several_controllers_a_line_is_on_the_one_that_declares_it():
+    first = pulse.Controller(drive_lines=[1])
+    second = pulse.Controller(drive_lines=[0], min_pulse_cycles=80).with_coupling_lines(
+        [CouplingLine(0, delay_ns=4.0)]
+    )
+    violations = _refused(flux, first, second)
+    assert violations == [
+        "controllers[1]: line 0 (coupling of qudit 0): the drive at 4 lasts 60 cycles; the "
+        "controller plays none shorter than 80 (Controller.min_pulse_cycles)"
+    ]
+    second = pulse.Controller(drive_lines=[0]).with_coupling_lines([CouplingLine(0, delay_ns=4.0)])
+    lowered = _lower(flux, first, second)
+    assert [row.controller for row in lowered.lines] == [1, 0]
+
+
+@pytest.mark.level0
+def test_volts_at_the_output_are_checked_through_the_conversion():
+    line = CouplingLine(0, amplitude_per_volt=0.52, max_volts=0.5)
+    assert _refused(flux, _box(line)) == [
+        "line 0 (coupling of qudit 0): the drive at 0 reaches 0.596154 V; the line plays at "
+        "most 0.5 V (CouplingLine(0).max_volts; 0.31 at 0.52 per volt)"
+    ]
+    # A negative conversion: volts either way.
+    _lower(flux, _box(CouplingLine(0, amplitude_per_volt=-0.62, max_volts=0.5)))
+    # The controller's max_amplitude, in a drive's units, never binds a coupling line.
+    _lower(flux, _box(CouplingLine(0), max_amplitude=0.2))
+
+
+def test_how_fast_the_output_changes_is_checked_in_volts_per_ns():
+    line = CouplingLine(0, amplitude_per_volt=0.5, max_volts_per_ns=0.5)
+    assert _refused(flux, _box(line)) == [
+        "line 0 (coupling of qudit 0): the drive at 0 changes by 0.62 V per ns from idle at "
+        "its start; the line plays at most 0.5 V per ns (CouplingLine(0).max_volts_per_ns)",
+        "line 0 (coupling of qudit 0): the drive at 0 changes by 0.62 V per ns into idle at "
+        "its end; the line plays at most 0.5 V per ns (CouplingLine(0).max_volts_per_ns)",
+    ]
+    _lower(flux, _box(CouplingLine(0, amplitude_per_volt=0.5, max_volts_per_ns=0.7)))
+    # Back to back, the step between two pulses is their difference.
+    line = CouplingLine(0, amplitude_per_volt=1.0, max_volts_per_ns=0.3)
+    assert _refused(net_zero, _box(line)) == [
+        "line 0 (coupling of qudit 0): the drive at 40 changes by 0.4 V per ns from the drive "
+        "at 0 it follows; the line plays at most 0.3 V per ns (CouplingLine(0).max_volts_per_ns)"
+    ]
+    # The controller's max_slew_per_ns, in a drive's units, never binds it.
+    _lower(net_zero, _box(CouplingLine(0), max_slew_per_ns=0.01))
+
+
+def test_pulse_lengths_bind_as_on_a_drive_line_unless_the_line_states_its_own():
+    assert _refused(flux, _box(CouplingLine(0), min_pulse_cycles=50)) == [
+        "line 1 (drive of qudit 1): the drive at 20 lasts 40 cycles; the controller plays none "
+        "shorter than 50 (Controller.min_pulse_cycles)"
+    ]
+    assert _refused(flux, _box(CouplingLine(0), min_pulse_cycles=64)) == [
+        "line 1 (drive of qudit 1): the drive at 20 lasts 40 cycles; the controller plays none "
+        "shorter than 64 (Controller.min_pulse_cycles)",
+        "line 0 (coupling of qudit 0): the drive at 0 lasts 60 cycles; the controller plays none "
+        "shorter than 64 (Controller.min_pulse_cycles)",
+    ]
+    assert _refused(net_zero, _box(CouplingLine(0, min_pulse_cycles=50))) == [
+        "line 0 (coupling of qudit 0): the drive at 0 lasts 40 cycles; the line plays none "
+        "shorter than 50 (CouplingLine(0).min_pulse_cycles)",
+        "line 0 (coupling of qudit 0): the drive at 40 lasts 40 cycles; the line plays none "
+        "shorter than 50 (CouplingLine(0).min_pulse_cycles)",
+    ]
+    assert _refused(flux, _box(CouplingLine(0, max_pulse_cycles=50))) == [
+        "line 0 (coupling of qudit 0): the drive at 0 lasts 60 cycles; the line plays none "
+        "longer than 50 (CouplingLine(0).max_pulse_cycles)"
+    ]
+
+
+def test_a_line_may_play_back_to_back_where_its_controller_idles():
+    violations = _refused(net_zero, _box(CouplingLine(0), min_idle_cycles=50))
+    assert violations == [
+        "line 0 (coupling of qudit 0): drive at 40 starts 40 cycles after the drive at 0; the "
+        "controller needs exactly 1 or at least 51"
+    ], violations
+    _lower(net_zero, _box(CouplingLine(0, min_idle_cycles=0), min_idle_cycles=50))
+
+
+def test_a_line_of_its_own_timestep_is_scheduled_and_checked_on_it():
+    # A pulse of a whole number of its timesteps is placed on them.
+    @pulse.kernel
+    def late(a, b):
+        line = get_drive_line(b)
+        c = get_coupling_line(a)
+        wait(line, 3)
+        drive(line, square(6, 0.1))
+        sync(line, c)
+        drive(c, square(64, 0.31))
+
+    lowered = _lower(late, _box(CouplingLine(0, cycles_per_timestep=8)))
+    (index,) = [row.index for row in lowered.lines if row.role == "coupling"]
+    (pulse_on_line,) = [e for e in lowered.schedule if e.line == index and e.kind == "drive"]
+    # After the drive that ends at 9, at its next timestep.
+    assert pulse_on_line.start_cycles == 16
+    assert _refused(flux, _box(CouplingLine(0, cycles_per_timestep=8))) == [
+        "line 0 (coupling of qudit 0) moves in timesteps of 8 cycles; 60 cycles isn't a whole "
+        "number of timesteps (the drive at cycle 0; pulse.round_duration(line, 60) gives 64, "
+        "or 56 rounding down)"
+    ]
+
+
+def test_waveform_memory_of_the_line_or_of_the_controller():
+    assert _refused(flux, _box(CouplingLine(0, waveform_memory_samples=50))) == [
+        "line 0 (coupling of qudit 0): its waveforms take 60 samples; the line's waveform "
+        "memory holds 50"
+    ]
+    # Its own memory at its own sample rate: 60 cycles at 0.5 GHz are 30 samples.
+    _lower(flux, _box(CouplingLine(0, waveform_memory_samples=50, sample_rate_ghz=0.5)))
+    # A memory per line of the controller's, where the line states none.
+    assert _refused(flux, _box(CouplingLine(0), waveform_memory_samples=50)) == [
+        "line 0 (coupling of qudit 0): its waveforms take 60 samples; the controller's "
+        "waveform memory holds 50"
+    ]
+    # A shared memory holds the coupling line's waveforms too.
+    violations = _refused(
+        flux, _box(CouplingLine(0), waveform_memory_samples=90, waveform_memory="shared")
+    )
+    assert violations == [
+        "its waveforms take 100 samples; the controller's shared waveform memory holds 90"
+    ]
+
+
+def test_a_pulse_on_a_coupling_line_counts_toward_the_controllers_pulses():
+    assert _refused(flux, _box(CouplingLine(0), max_pulses=1)) == [
+        "2 drives and readouts, a rolled loop's body counted once; the controller holds at most 1"
+    ]
+    _lower(flux, _box(CouplingLine(0), max_pulses=2))
+
+
+def test_the_programs_duration_counts_its_coupling_pulses():
+    @pulse.kernel
+    def long(a, b):
+        drive(get_coupling_line(a), square(400, 0.1))
+        drive(get_drive_line(b), square(40, 0.1))
+
+    with pytest.raises(pulse.CompilationError, match="max_program_duration"):
+        _lower(long, _box(CouplingLine(0), max_program_duration=200.0))
+    _lower(long, _box(CouplingLine(0), max_program_duration=400.0))
+
+
+def test_a_pulse_that_a_measurement_decides_waits_its_feedback_latency():
+    @pulse.kernel
+    def decided(a, b):
+        m = readout(get_readout_line(b), square(100, 0.05))
+        if m:
+            drive(get_coupling_line(a), square(40, 0.1))
+
+    lowered = _lower(decided, _box(CouplingLine(0), feedback_latency_cycles=30), schedule="rcp")
+    readout_end = lowered.schedule[0].start_cycles + lowered.schedule[0].duration_cycles
+    (flux_pulse,) = [e for e in lowered.schedule if e.line == 1]
+    assert flux_pulse.start_cycles >= readout_end
+    assert pulse.controller.check(lowered) == []
+
+
+def test_a_coupling_pulse_takes_no_drive_of_the_control_system():
+    qs = _system(_box(CouplingLine(0)))
+    qs = qs.replace(
+        control_system=pulse.ControlSystem(
+            controllers=list(qs.control_system.controllers), max_concurrent_drives=1
+        )
+    )
+    lowered = pulse.compile(flux, quantum_system=qs).lower(*qs.qudits)
+    starts = {e.line: e.start_cycles for e in lowered.schedule}
+    # The drive and the coupling pulse play together.
+    assert starts[1] < starts[0] + 60
+
+
+def test_a_run_time_amplitude_is_checked_with_each_call():
+    @pulse.kernel
+    def bias(a, b, amplitude: float):
+        drive(get_coupling_line(a), square(60, amplitude))
+        drive(get_drive_line(b), gaussian(40, 0.1, 10.0))
+
+    qs = _system(_box(CouplingLine(0, amplitude_per_volt=0.5, max_volts=1.0)))
+    compiled = pulse.compile(bias, quantum_system=qs)
+    assert compiled.lower(*qs.qudits, 0.4).lines[0].max_volts == 1.0
+    with pytest.raises(pulse.controller.ControllerLimitError, match="reaches 1.2 V"):
+        compiled.lower(*qs.qudits, 0.6)
+
+
+def test_exports_still_refuse_it_and_a_plain_program_is_unchanged():
+    lowered = _lower(flux, _box(CouplingLine(0)))
+    for export in (
+        lowered.export_to_controller,
+        lambda: lowered.export_to_controller(version=2),
+        lowered.export_to_emulator,
+    ):
+        with pytest.raises(pulse.UnsupportedError, match="which is not exported"):
+            export()
+
+    @pulse.kernel
+    def plain(a, b):
+        drive(get_drive_line(a), gaussian(40, 0.1, 10.0))
+        drive(get_drive_line(b), gaussian(40, 0.1, 10.0))
+
+    # The same program, for a controller with and without a coupling line.
+    texts = []
+    for box in (_box(min_pulse_cycles=8), _box(CouplingLine(0), min_pulse_cycles=8)):
+        program = _lower(plain, box)
+        texts.append(
+            [
+                json.dumps(program.export_to_controller(), sort_keys=True),
+                json.dumps(program.export_to_controller(version=2), sort_keys=True),
+                json.dumps(program.export_to_emulator(), sort_keys=True),
+            ]
+        )
+    assert texts[0] == texts[1]
+
+
+def test_a_qudit_a_call_binds_is_refused_by_name():
+    @pulse.kernel
+    def bound(a: pulse.Qudit, b: pulse.Qudit):
+        drive(get_coupling_line(a), square(60, 0.31))
+
+    qs = _system(_box(CouplingLine(0)))
+    with pytest.raises(pulse.UnsupportedError, match="binds qudits when it is called"):
+        pulse.compile(bound, quantum_system=qs).lower(*qs.qudits)
+
+
+def test_a_program_compiled_again_with_other_line_delays_is_scheduled_again():
+    starts = []
+    for delay in (0.0, 4.0, 0.0):
+        box = pulse.Controller(drive_lines=[0, DriveLine(1, delay_ns=delay)]).with_coupling_lines(
+            [CouplingLine(0, delay_ns=2.0)]
+        )
+        qs = _system(box)
+        lowered = flux.lower(*qs.qudits)
+        starts.append([(e.line, e.start_cycles) for e in lowered.schedule])
+    assert starts[0] == starts[2] == [(0, 2), (1, 20)]
+    assert starts[1] == [(0, 2), (1, 24)]
