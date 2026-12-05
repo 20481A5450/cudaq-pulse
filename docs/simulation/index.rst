@@ -287,9 +287,11 @@ of its own, the GPU backend, ``readout="model"``, ``branches="sampled"`` and
 classical calls are refused by name for now. Two square drives that the
 passes join into one are joined across a statement too, which then reads the
 joined drive where the first one ended. A statement the kernel does not return
-is simulated as well: its values are in each branch's ``values``. An
-expectation of a qudit the program drives nothing on is refused when the
-kernel compiles.
+is simulated as well: its values are in each branch's ``values``. Where a
+qudit's lines are fetched never moves a statement. An expectation of a qudit
+whose lines only statements take (no drive, readout, wait, sync or phase
+change) is refused when the kernel compiles; a qudit the program only waits
+on is left to decay.
 
 What is not modeled
 -------------------

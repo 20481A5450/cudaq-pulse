@@ -7420,34 +7420,54 @@ constexpr int64_t kRegroupRounds = 4;
 
 /// Schedule `region`, its schedule blocks done, in rounds until its schedule
 /// is affine.
-/// The latest start of the first op that takes a line of `expectation`'s
-/// qudits fetched after it in its block (0 for none): under the backward
-/// pass, where that line, taken by the statement, would be needed.
+/// Where `value`, a line, is first used, as placed: the earliest start of
+/// the ops that take it, through the statements and syncs that give it on
+/// (a sync releases all its lines together) and the yields of branches and
+/// loops (to their results); nullopt where nothing placed takes it.
+[[gnu::cold]] static std::optional<int64_t> firstUse(mlir::Value value) {
+  std::optional<int64_t> first;
+  llvm::SmallVector<mlir::Value> work{value};
+  llvm::DenseSet<mlir::Value> seen;
+  while (!work.empty()) {
+    mlir::Value at = work.pop_back_val();
+    if (!seen.insert(at).second)
+      continue;
+    for (mlir::OpOperand &use : at.getUses()) {
+      mlir::Operation *user = use.getOwner();
+      if (mlir::isa<simulation::ExpectationOp>(user)) {
+        work.push_back(user->getResult(use.getOperandNumber()));
+        continue;
+      }
+      if (mlir::isa<pulse::SyncOp>(user)) {
+        llvm::append_range(work, user->getResults());
+        continue;
+      }
+      if (mlir::isa<mlir::scf::YieldOp>(user)) {
+        mlir::Operation *parent = user->getParentOp();
+        if (use.getOperandNumber() < parent->getNumResults())
+          work.push_back(parent->getResult(use.getOperandNumber()));
+        continue;
+      }
+      if (std::optional<int64_t> begins = pulse::scheduledStart(user, {}))
+        first = first ? std::min(*first, *begins) : *begins;
+    }
+  }
+  return first;
+}
+
+/// The latest first use (firstUse) of the lines of `expectation`'s qudits
+/// fetched after it in its block (0 for none): under the backward pass,
+/// where those lines, taken by the statement, would be needed.
 [[gnu::cold, gnu::noinline]] static int64_t
 linesFetchedAfter(simulation::ExpectationOp expectation) {
   llvm::SmallVector<int64_t> qudits = expectationQudits(expectation);
   int64_t latest = 0;
   for (mlir::Operation *op = expectation->getNextNode(); op;
-       op = op->getNextNode()) {
-    if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) ||
-        !llvm::is_contained(qudits, pulse::quditOf(op)))
-      continue;
-    // Its first user that is not a statement, through the statements.
-    mlir::Value line = op->getResult(0);
-    while (!line.use_empty()) {
-      mlir::Operation *user = *line.user_begin();
-      auto statement = mlir::dyn_cast<simulation::ExpectationOp>(user);
-      if (!statement) {
-        if (std::optional<int64_t> begins = pulse::scheduledStart(user, {}))
-          latest = std::max(latest, *begins);
-        break;
-      }
-      unsigned at = 0;
-      while (statement->getOperand(at) != line)
-        ++at;
-      line = statement->getResult(at);
-    }
-  }
+       op = op->getNextNode())
+    if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
+        llvm::is_contained(qudits, pulse::quditOf(op)))
+      if (std::optional<int64_t> first = firstUse(op->getResult(0)))
+        latest = std::max(latest, *first);
   return latest;
 }
 

@@ -246,10 +246,19 @@ _PASSES = [p for p in pulse.compiler.DEFAULT_PASSES if p is not Pass.FUSE_PULSES
 
 def _placed(steps, places):
     """The statements of *places* at a step of *steps*, each of a qudit the
-    program drives or reads out (an expectation of another is refused). A
-    wait, a sync or a phase change of a tone drives nothing."""
-    driven = {int(kind[-1]) for kind, _ in steps if kind[:-1] in ("drive", "readout")}
-    return {i: q for i, q in places if i < len(steps) and q in driven}
+    program uses a line or tone of (an expectation of another is refused)."""
+    return {i: q for i, q in places if i < len(steps) and q in _held(k for k, _ in steps)}
+
+
+def _held(kinds):
+    """The qudits a program of steps of *kinds* takes a line or tone of."""
+    held = set()
+    for kind in kinds:
+        if kind == "sync":
+            held |= {0, 1}
+        elif kind[-1:].isdigit() and kind[:-1] in ("drive", "readout", "wait", "phase"):
+            held.add(int(kind[-1]))
+    return held
 
 
 @given(
@@ -422,7 +431,7 @@ def test_an_expectation_of_a_qudit_the_program_drives_nothing_on_is_refused():
         drive(d, square(40, 0.1))
         return expectation(b, z)
 
-    with pytest.raises(pulse.CompilationError, match="on which the program drives nothing"):
+    with pytest.raises(pulse.CompilationError, match="on which the program does nothing"):
         pulse.compile(taken).lower(*system.qudits)
 
     @pulse.kernel
@@ -430,7 +439,7 @@ def test_an_expectation_of_a_qudit_the_program_drives_nothing_on_is_refused():
         d, e = get_drive_line(a), get_drive_line(b)
         drive(d, square(40, 0.1))
         n = expectation(b, z)
-        drive(e, square(8, 0.0))
+        wait(e, 8)
         return n
 
     assert pulse.simulate(driven, *system.qudits, levels=2).returned == pytest.approx(1.0)
@@ -686,10 +695,9 @@ def _fock(n, levels=8):
 @pulse.kernel
 def _decaying(q):
     d = get_drive_line(q)
-    # Drives of no amplitude: the mode is left to its loss.
-    drive(d, square(200, 0.0))
+    wait(d, 200)
     n1 = expectation(q, number)
-    drive(d, square(200, 0.0))
+    wait(d, 200)
     return {"n1": n1, "n2": expectation(q, number), "a": expectation(q, lowering)}
 
 
@@ -964,9 +972,8 @@ def _sweep_source(steps, with_statements):
 def test_mixed_programs_fuse_schedule_and_export_as_without_their_statements(steps, policy):
     # Statements anywhere (several in a row too), drives of mixed amplitudes,
     # readouts and other lines' ops between a statement and the next drive.
-    # A qudit only waited on, synced or phase-shifted is driven by nothing.
-    driven = {int(s[0][-1]) for s in steps if s[0][:-1] in ("drive", "readout")}
-    steps = [s for s in steps if s[0] != "E" or s[1] in driven]
+    held = _held(s[0] for s in steps if s[0] not in ("E", "late"))
+    steps = [s for s in steps if s[0] != "E" or s[1] in held]
     if not any(s[0] == "E" for s in steps):
         return
     system = _system(-2.0e8, 2)
@@ -1265,15 +1272,110 @@ def test_where_a_line_is_fetched_changes_neither_time_nor_value(statements, poli
     assert n_b == pytest.approx(math.exp(-first / 200.0), abs=2e-3)
 
 
-def test_an_expectation_of_a_qudit_only_waited_on_is_refused():
-    @pulse.kernel
-    def waited(a):
-        d = get_drive_line(a)
-        wait(d, 16)
-        return expectation(a, number)
+@pytest.mark.parametrize("policy", _POLICIES)
+def test_a_qudit_left_to_decay_reads_its_loss(policy):
+    # Ruling 1808: a wait holds the qudit. b starts in level 1 and waits;
+    # <n> = exp(-t / T1) with T1 = 200 ns.
+    system = _lossy_pair()
+    start = np.array([0.0, 1.0])  # the program uses b alone
 
-    with pytest.raises(pulse.CompilationError, match="on which the program drives nothing"):
-        pulse.compile(waited).lower(QUBIT.qudits[0])
+    @pulse.kernel
+    def decay(a, b):
+        e = get_drive_line(b)
+        wait(e, 200)
+        return expectation(b, number)
+
+    lowered = pulse.compile(decay, schedule=policy).lower(*system.qudits)
+    (time,) = [s for s, _ in _starts(lowered)]
+    got = pulse.simulate(lowered, levels=2, initial_state=start).returned
+    assert time == 200
+    assert got == pytest.approx(math.exp(-100.0 / 200.0), abs=2e-3)
+
+
+def test_an_expectation_of_a_qudit_only_statements_use_is_refused():
+    @pulse.kernel
+    def only_statements(a, b):
+        drive(get_drive_line(a), square(16, 0.1))
+        get_drive_line(b)
+        return expectation(b, number)
+
+    with pytest.raises(pulse.CompilationError, match="on which the program does nothing"):
+        pulse.compile(only_statements).lower(*_system(-2.0e8, 2).qudits)
+
+
+def _synced(early):
+    """Read 3, D1: b's drive line fetched before the statement (*early*) or
+    after it, its first use a sync."""
+
+    def k(a, b):
+        d0 = get_drive_line(a)
+        r0, r1 = get_readout_line(a), get_readout_line(b)
+        if early:
+            d1 = get_drive_line(b)
+        n = expectation(b, number)
+        readout(r1, square(24, 0.05))
+        drive(d0, square(80, 0.0))
+        if not early:
+            d1 = get_drive_line(b)
+        sync(d0, d1, r0, r1)
+        drive(d1, square(8, 0.0))
+        return n
+
+    return pulse.kernel(k)
+
+
+@pytest.mark.parametrize("policy", _POLICIES)
+def test_a_line_fetched_late_whose_first_use_is_a_sync_places_the_statement_as_early(policy):
+    system = _lossy_pair()
+    start = np.zeros(4)
+    start[2] = 1.0
+    got = {}
+    for early in (True, False):
+        lowered = pulse.compile(_synced(early), schedule=policy).lower(*system.qudits)
+        got[early] = (
+            [s for s, _ in _starts(lowered)],
+            pulse.simulate(lowered, levels=2, initial_state=start).returned,
+        )
+    assert got[True][0] == got[False][0]
+    assert got[True][1] == pytest.approx(got[False][1], abs=1e-9)
+    first = got[True][0][0] / system.clock_ghz
+    assert got[True][1] == pytest.approx(math.exp(-first / 200.0), abs=2e-3)
+    if policy.startswith("alap"):
+        assert got[True][0] == [80]
+
+
+@pytest.mark.parametrize("policy", _POLICIES)
+def test_a_qudit_driven_only_in_a_measured_if_is_taken(policy):
+    # Read 3, D2: an if without else drives b on a's outcome.
+    system = _system(-2.0e8, 2)
+
+    @pulse.kernel
+    def fed_back(a, b):
+        d1 = get_drive_line(b)
+        r0 = get_readout_line(a)
+        m = readout(r0, square(16, 0.05))
+        sync(d1, r0)
+        if m:
+            drive(d1, square(_cycles(20.0), math.pi / 20.0))
+        return expectation(b, z)
+
+    @pulse.kernel
+    def plain(a, b):
+        d1 = get_drive_line(b)
+        r0 = get_readout_line(a)
+        m = readout(r0, square(16, 0.05))
+        sync(d1, r0)
+        if m:
+            drive(d1, square(_cycles(20.0), math.pi / 20.0))
+
+    a_in_one = np.zeros(4)
+    a_in_one[1] = 1.0  # a reads 1: b is turned to level 1
+    taken = pulse.compile(fed_back, schedule=policy).lower(*system.qudits)
+    without = pulse.compile(plain, schedule=policy).lower(*system.qudits)
+    assert _events(taken) == _events(without)
+    assert _exported(taken) == _exported(without)
+    got = pulse.simulate(taken, levels=2, initial_state=a_in_one).returned
+    assert got == pytest.approx(-1.0, abs=2e-3)
 
 
 def test_a_frame_change_after_a_statement_after_a_wait_stays_where_it_is():

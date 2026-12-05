@@ -93,8 +93,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   too, its values in `branches[i].values` only. Hardware runs nothing for the
   statement: the schedule and the exports are those of the program without it,
   two drives the passes join being joined across it (the statement then reads
-  the joined drive where the first one ended); an expectation of a qudit the
-  program drives nothing on is refused when the kernel compiles. In MLIR it is
+  the joined drive where the first one ended); an expectation of a qudit whose
+  lines only statements take is refused when the kernel compiles. In MLIR it is
   `simulation.expectation`, in a dialect of its own that is loaded only for a
   program that holds one, so programs without it compile, schedule, simulate
   and export as before. A statement in a loop or an arm of an if, the GPU

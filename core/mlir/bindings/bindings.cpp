@@ -9278,37 +9278,27 @@ private:
   /// then holds the lines it would hold without them, which the passes drop
   /// as they drop any line nothing uses. A statement of a qudit that
   /// nothing but statements touches is refused.
-  /// Whether the program drives or reads out `qudit` (its qref) anywhere:
-  /// whether a drive or a readout takes one of its lines, before or after
-  /// any statement. A line only waited on, synced or given to statements
-  /// drives nothing; a line that goes into a loop or a branch is taken as
-  /// driven there.
-  static bool drivenAnywhere(mlir::Value qudit) {
-    for (mlir::Operation *fetch : qudit.getUsers()) {
-      if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(fetch))
+  /// Whether the program holds `qudit` (its qref): whether an op other than
+  /// a statement takes one of its lines or tones anywhere, before or after
+  /// any statement (a drive, a readout, a wait, a sync, a phase change, an
+  /// arm of a branch). Every use of each value is followed, through the
+  /// statements, which give each line back.
+  static bool heldAnywhere(mlir::Value qudit) {
+    llvm::SmallVector<mlir::Value> work;
+    for (mlir::Operation *fetch : qudit.getUsers())
+      if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(fetch))
+        llvm::append_range(work, fetch->getResults());
+    llvm::DenseSet<mlir::Value> seen;
+    while (!work.empty()) {
+      mlir::Value value = work.pop_back_val();
+      if (!seen.insert(value).second)
         continue;
-      mlir::Value line = fetch->getResult(0);
-      while (line && !line.use_empty()) {
-        mlir::Operation *user = *line.user_begin();
-        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp>(user) ||
-            user->getName().getStringRef() == "pulse.iq_acquire" ||
-            user->getNumRegions())
+      for (mlir::OpOperand &use : value.getUses()) {
+        auto statement =
+            mlir::dyn_cast<simulation::ExpectationOp>(use.getOwner());
+        if (!statement)
           return true;
-        // The line it gives back: its result of the line's type, in the
-        // place the line has among its operands of that type.
-        unsigned place = 0;
-        for (mlir::Value operand : user->getOperands()) {
-          if (operand == line)
-            break;
-          place += operand.getType() == line.getType();
-        }
-        mlir::Value next;
-        for (mlir::Value result : user->getResults())
-          if (result.getType() == line.getType() && place-- == 0) {
-            next = result;
-            break;
-          }
-        line = next;
+        work.push_back(statement->getResult(use.getOperandNumber()));
       }
     }
     return false;
@@ -9343,19 +9333,19 @@ private:
         return fetch && fetch->getNumOperands() ? fetch->getOperand(0)
                                                 : mlir::Value();
       };
-      // A qudit the program drives or reads out nowhere is refused: the
-      // program without the statement does not have it.
+      // A qudit whose lines only statements take is refused: the program
+      // without them does not have it.
       for (unsigned i = 0; i < count; ++i) {
         mlir::Operation *fetch = trace(op->getOperand(i));
-        if (!fetch || drivenAnywhere(fetch->getOperand(0)))
+        if (!fetch || heldAnywhere(fetch->getOperand(0)))
           continue;
         int64_t index = pulse::quditOf(fetch);
         std::string which =
             index >= 0 ? "qudit " + std::to_string(index) : "a qudit";
         throw Refused("expectation of " + which +
-                      ", on which the program drives nothing: drive it, "
-                      "or take the expectation of a qudit the program "
-                      "drives");
+                      ", on which the program does nothing: use one of its "
+                      "lines (drive it, read it out, wait on it), or take "
+                      "the expectation of a qudit the program uses");
       }
       llvm::SmallVector<bool> drop(count, false);
       bool any = false;
@@ -9386,7 +9376,7 @@ private:
           kept |= !drop[j] && quditOf(j) && quditOf(j) == qudit;
         if (!kept) {
           mlir::Operation *fetch = trace(op->getOperand(i));
-          if (fetch && drivenAnywhere(fetch->getOperand(0))) {
+          if (fetch && heldAnywhere(fetch->getOperand(0))) {
             // Driven only through lines fetched after the statement: the
             // statement lets go of the lines it took of the qudit, as the
             // program without it drops them, and names the qudit itself.
@@ -9405,9 +9395,9 @@ private:
           std::string which =
               index >= 0 ? "qudit " + std::to_string(index) : "a qudit";
           throw Refused("expectation of " + which +
-                        ", on which the program drives nothing: drive it, "
-                        "or take the expectation of a qudit the program "
-                        "drives");
+                        ", on which the program does nothing: use one of its "
+                        "lines (drive it, read it out, wait on it), or take "
+                        "the expectation of a qudit the program uses");
         }
         any = true;
       }
