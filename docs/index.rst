@@ -166,7 +166,6 @@ Project status
    :caption: Learn
 
    tutorials/index
-   targets/index
    user_guide/index
    simulation/index
 
