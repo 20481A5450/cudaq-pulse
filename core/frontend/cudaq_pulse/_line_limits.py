@@ -63,10 +63,6 @@ _TWO_PI_BITS = 189
 # turned by its rounds times the difference of two listed phases, so it is
 # at most rounds * 2**-51 off, besides the rounding of the sum.
 _LISTED = 2.0**-51
-# The most that rounding (_LISTED, per round) may leave a late round's phase
-# off by and still count: past it, some 2.3e9 rounds, the drive's phase is
-# read as unknown and its steps as the most they can be.
-_SLACK_MOST = 1e-6
 
 
 def _turned(rounds: int, now: float, before: float) -> float:
@@ -339,13 +335,11 @@ class _Played:
         self.start: int = event["start_cycles"] + shift
         self.end: int = event["end_cycles"] + shift
         self.ctx = ctx
-        # Its tone's phase, the walk's turned by *turned* in later rounds;
-        # unknown where the rounding of listed phases (_LISTED) may leave it
-        # off by more than _SLACK_MOST.
+        # Its tone's phase, the walk's turned by *turned* in later rounds.
         phase = event["phase_rad"]
-        self.phase: float | None = None if phase is None or slack > _SLACK_MOST else phase + turned
-        # How far that phase may be off for that rounding: 0 for a drive the
-        # walk lists.
+        self.phase: float | None = None if phase is None else phase + turned
+        # How far that phase may be off for the rounding of listed phases
+        # (_LISTED per round): 0 for a drive the walk lists.
         self.slack = slack
         # Its violations of the slew limit and of the offset limit, each a
         # tuple of text and times (ints), in order.
@@ -914,10 +908,11 @@ def _join(
     program_ghz: float,
 ) -> float:
     """The step from *previous*'s last sample to *p*'s first, which starts
-    where it ends: their difference on one tone whose phase does not change
-    between them (a turn by a whole number of turns included, to 1e-9 rad
-    and the rounding of phases read for late rounds), else the most it can
-    be."""
+    where it ends: on one tone whose phase turns between them by no more
+    than 1e-9 rad and the rounding of phases read for late rounds (a whole
+    number of turns aside), their difference and the most the turn left and
+    that rounding may add to it; else, or where that is more, the most it
+    can be."""
     a, b = previous.event, p.event
     frequency = b["frequency_hz"]
     if (
@@ -932,8 +927,12 @@ def _join(
             # turns by its offset from it while the earlier drive plays.
             ns = (p.start - previous.start) / program_ghz
             turn -= 2 * math.pi * (frequency - native) * ns * 1e-9
-        if abs(math.remainder(turn, 2 * math.pi)) <= 1e-9 + previous.slack + p.slack:
-            return abs(first - last)
+        left = abs(math.remainder(turn, 2 * math.pi))
+        slack = previous.slack + p.slack
+        if left <= 1e-9 + slack:
+            # The tone may be turned by up to left + slack: *first* moves by
+            # at most |first| times that, as |e^(i t) - 1| <= |t|.
+            return min(abs(first - last) + abs(first) * (left + slack), abs(first) + abs(last))
     return abs(first) + abs(last)
 
 

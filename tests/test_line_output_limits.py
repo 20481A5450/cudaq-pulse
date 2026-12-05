@@ -8,6 +8,7 @@ drive line that states none, on its controller."""
 from __future__ import annotations
 
 import json
+import math
 import pickle
 import subprocess
 import sys
@@ -1230,22 +1231,56 @@ def test_a_kept_loop_whose_listed_phases_pass_pi_is_checked_as_if_they_did_not(r
     )
 
 
-@pytest.mark.level0
-def test_a_kept_loop_of_too_many_rounds_to_know_its_late_phases_takes_the_largest_step():
-    import math
+# The verdicts of a drive after a kept loop turned by *after* from the last
+# round's phase (rounds, after, fits). The check reads the last round's
+# phase from two listed phases, so it may be off by rounds * 2**-51 rad (some
+# 4.4e-8 after 10**8 rounds, 1.3e-6 after 3e9, 4.4 after 10**16). A turn
+# within that and 1e-9 rad is taken as the turn and that much again: the
+# step is at most 0.1 times it, besides the envelope's own (none), and at
+# most 0.2. Any other turn is taken as a step of 0.2. The line allows 0.15.
+_LATE_TURNS = [
+    # A real step of at most 1e-8 per ns, each within 4.5e-8 rad, so they
+    # fit; 2 pi is a whole turn and 2e-9 rad a step of 2e-10.
+    pytest.param(10**8, 0.0, True, marks=pytest.mark.level1),
+    pytest.param(10**8, 2 * math.pi, True, marks=pytest.mark.level1),
+    pytest.param(10**8, 2e-9, True, marks=pytest.mark.level1),
+    # Past 4.5e-8 rad: taken as any turn, though its real step is 1e-8.
+    pytest.param(10**8, 1e-7, False, marks=pytest.mark.level1),
+    pytest.param(10**8, 0.5, False, marks=pytest.mark.level1),
+    pytest.param(10**8, math.pi, False, marks=pytest.mark.level1),
+    # Within 1.3e-6 rad: a step of at most 1.5e-7 per ns, so 0, 2 pi, 2e-9
+    # and 1e-7 rad fit.
+    (3 * 10**9, 0.0, True),
+    (3 * 10**9, 2 * math.pi, True),
+    (3 * 10**9, 2e-9, True),
+    (3 * 10**9, 1e-7, True),
+    (3 * 10**9, 0.5, False),
+    (3 * 10**9, math.pi, False),
+    # 4.4 rad of rounding: 0.1 times it is past 0.15, so the last round's
+    # phase cannot tell any of these from a step of 0.2: each is refused,
+    # 0 and 2 pi among them.
+    (10**16, 0.0, False),
+    (10**16, 2 * math.pi, False),
+    (10**16, 2e-9, False),
+    (10**16, 1e-7, False),
+    (10**16, 0.5, False),
+    (10**16, math.pi, False),
+]
 
-    # After 10**16 rounds the rounding of the listed phases may leave the
-    # last round's phase rad off: the drive after the loop, turned by pi
-    # from it, is read as any phase, and its step as the most it can be.
+
+@pytest.mark.parametrize(("rounds", "after", "fits"), _LATE_TURNS)
+def test_a_drive_after_a_kept_loop_steps_by_the_most_its_late_phase_may_turn(rounds, after, fits):
     box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
-    rounds = 10**16
-    (text,) = [
-        str(v) for v in _refused(_turned_across_pi(2.4, math.pi, rounds), box, Q[0]).violations
-    ]
     end = 12 * rounds
-    assert (
-        f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows" in text
-    )
+    for kernel in (_turned_each_round(after, 0, rounds), _turned_across_pi(2.4, after, rounds)):
+        if fits:
+            _fits(kernel, box, Q[0])
+        else:
+            (text,) = [str(v) for v in _refused(kernel, box, Q[0]).violations]
+            assert (
+                f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows"
+                in text
+            )
 
 
 @pytest.mark.level0

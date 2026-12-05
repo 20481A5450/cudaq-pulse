@@ -1468,9 +1468,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   whole turn (`shift_phase(d.tone, 2 * math.pi)` after 10**8 rounds of
   `shift_phase(d.tone, 0.5)`) was taken as a step and refused, though it
   plays on as one envelope. The turn is now reduced by whole turns in
-  integers and rounded once. Past some 2.3e9 rounds, where the rounding of
-  listed phases may leave a late round's phase more than 1e-6 rad off, the
-  check reads that phase as unknown and the step as the most it can be.
+  integers and rounded once. The step at such a turn is the envelopes'
+  difference and the most the turn and the rounding of the listed phases
+  (2**-51 rad per round) may add to it, at most the step at any turn: after
+  10**16 rounds a turn by 0.5 rad is refused, which the check had let
+  through.
 - **Early validation of control-system scheduling limits.** Invalid types and
   out-of-range values for `max_concurrent_drives`, `max_concurrent_readouts`
   and `line_switch_penalty_cycles` now raise a focused error when a
