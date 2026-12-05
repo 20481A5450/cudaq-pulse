@@ -16,9 +16,10 @@ The data a script writes for an animated figure (``<script>.json``) must match
 the committed file too, every number to within 1e-3.
 
 A ``themed-figure`` of a page, the fallback figure of a ``toy-flow``, the
-still of a ``pulse-visual`` and each still of a ``step-figure`` have a
-``-dark`` twin, both have a title and a description, and the page's
-``:alt:`` is the description (of a step figure's key still).
+still of a ``pulse-visual`` and each still of a ``step-figure`` or a
+``choose-figure`` have a ``-dark`` twin, both have a title and a
+description, and the page's ``:alt:`` is the description (of a step or
+choose figure's key still).
 
 The scripts of guide and reference pages listed in ``_PAGE_SCRIPTS`` are
 rerun the same way, against the figures committed beside each script; none
@@ -96,11 +97,14 @@ def _themed_figures(page: Path):
     """(light file, alt text) of each ``themed-figure`` of *page*, of the
     ``:fallback:`` figure of each ``toy-flow``, of each ``pulse-visual``'s
     still, ``<scene>.svg`` next to its JSON, and of each still of a
-    ``step-figure``: the page's ``:alt:`` for its key still, and for the others
-    their own description, which the page shows as the reader steps to them."""
+    ``step-figure`` or a ``choose-figure``: the page's ``:alt:`` for its key
+    still, and for the others their own description, which the page shows as
+    the reader moves to them."""
     lines = page.read_text().splitlines()
     for i, line in enumerate(lines):
-        m = re.match(r"\s*\.\. (themed-figure|toy-flow|pulse-visual|step-figure):: (\S+)", line)
+        m = re.match(
+            r"\s*\.\. (themed-figure|toy-flow|pulse-visual|step-figure|choose-figure):: (\S+)", line
+        )
         if not m:
             continue
         options, key = {}, None
@@ -113,12 +117,18 @@ def _themed_figures(page: Path):
                 options[key] += " " + option.strip()
             else:
                 break
-        if m[1] == "step-figure":
+        if m[1] in ("step-figure", "choose-figure"):
             series = Path(m[2])
-            count = int(options["steps"])
-            key = int(options.get("key", count))
+            if m[1] == "step-figure":
+                word, count = "step", int(options["steps"])
+                key = int(options.get("key", count))
+            else:
+                word = "choice"
+                count = len([c for c in options["choices"].split(";") if c.strip()])
+                key = int(options.get("key", 1))
             for k in range(1, count + 1):
-                still = page.parent / series.with_name(f"{series.stem}-step{k:02d}{series.suffix}")
+                name = f"{series.stem}-{word}{k:02d}{series.suffix}"
+                still = page.parent / series.with_name(name)
                 own = _desc(still)[1] if still.exists() else None
                 yield still, options.get("alt") if k == key else " ".join((own or "").split())
             continue

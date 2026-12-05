@@ -2,10 +2,10 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: Apache-2.0
  *
- * The tutorials' step figures (step-figure.js). Without the script the key
- * still shows alone; with it, the still on show. The controls look like those
- * of the animated figures (pulse-visual.css). Loaded only on a page that has
- * a step figure.
+ * The tutorials' step and choose figures (step-figure.js). Without the script,
+ * and on paper, the key still shows alone; with it, the still on show. The
+ * controls look like those of the animated figures (pulse-visual.css). Loaded
+ * only on a page that has one of these figures.
  */
 
 .step-figure .step-still:not(.step-key),
@@ -65,6 +65,27 @@
   cursor: default;
 }
 
+/* A choose figure's group: its name, then a button per choice. The choice on
+   show is underlined and has its border in the text color, so the mark does
+   not rest on color. */
+.step-figure .sf-label {
+  font-size: max(0.875rem, 14px);
+  font-weight: 600;
+}
+
+.step-figure .sf-choices {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.step-figure .sf-button[aria-checked="true"] {
+  border-color: currentColor;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+
 .step-figure .sf-range {
   flex: 1 1 8rem;
   min-height: 24px;
@@ -79,7 +100,8 @@
 
 /* On paper: the key still, without the controls. */
 @media print {
-  .step-figure.step-live .step-still {
+  /* As specific as the still on show, and later, so it wins over it. */
+  .step-figure.step-live .step-still:not(.step-key) {
     display: none;
   }
 

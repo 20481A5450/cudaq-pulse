@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
-// The tutorials' step figures (docs/_ext/step_figure.py): stills that a
-// figure script drew from the page's own code, one shown at a time. This
-// file draws nothing; it shows one still, says what it shows, and moves to
-// the next. A figure runs once while it is in view, and its buttons pause
-// it and step through it. A reader who asks for reduced motion is shown the
-// key still, the one that stands for the run, and the figure never moves by
-// itself. Without this script the page shows the key still alone. The model
-// functions at the top are pure; tests/test_step_figure.py runs them under
-// Node.
+// The tutorials' step and choose figures (docs/_ext/step_figure.py): stills
+// that a figure script drew from the page's own code, one shown at a time.
+// This file draws nothing; it shows one still, says what it shows, and moves
+// to another. A step figure runs once while it is in view, and its buttons
+// pause it and step through it; a choose figure shows the still the reader
+// picks. A reader who asks for reduced motion is shown the key still, the one
+// that stands for the figure, and nothing moves by itself. Without this
+// script the page shows the key still alone. Only the key still loads with
+// the page: another is fetched just before it is shown, and stays hidden
+// until it has loaded. The model functions at the top are pure;
+// tests/test_step_figure.py runs them under Node.
 "use strict";
 
 (function () {
@@ -21,10 +23,11 @@
     return Math.max(0, Math.min(count - 1, k));
   }
 
-  // The still a figure shows first: the key still under reduced motion,
-  // else the first, from which it runs.
+  // The still a figure shows first: a choose figure's key still; a step
+  // figure's key still under reduced motion, else its first, from which it
+  // runs.
   function firstStep(data, reduced) {
-    return reduced ? data.key : 0;
+    return data.kind === "choose" || reduced ? data.key : 0;
   }
 
   // The still after *k* while the figure runs, or null at the end of the run.
@@ -32,18 +35,37 @@
     return k + 1 < count ? k + 1 : null;
   }
 
-  // What the line under the figure says at still *k*: where the run is and
+  // The stills to fetch when *k* is shown: it, and the one after it.
+  function toFetch(k, count) {
+    return k + 1 < count ? [k, k + 1] : [k];
+  }
+
+  // The choice a key moves to from *k*, round the group as radio buttons do,
+  // or null for a key that moves nothing.
+  function moved(key, k, count) {
+    if (key === "ArrowRight" || key === "ArrowDown") return (k + 1) % count;
+    if (key === "ArrowLeft" || key === "ArrowUp") return (k + count - 1) % count;
+    if (key === "Home") return 0;
+    if (key === "End") return count - 1;
+    return null;
+  }
+
+  // What the line under the figure says at still *k*: where the figure is and
   // the still's description.
   function line(data, k) {
     const step = data.steps[k];
-    return { head: `Step ${k + 1} of ${data.steps.length}: `, text: step.desc || step.title };
+    const head =
+      data.kind === "choose" ? `${data.label}: ${step.choice}. ` : `Step ${k + 1} of ${data.steps.length}: `;
+    return { head, text: step.desc || step.title };
   }
 
-  const api = { STEP_MS, clampStep, firstStep, following, line };
+  const api = { STEP_MS, clampStep, firstStep, following, toFetch, moved, line };
   if (typeof module === "object" && module.exports) module.exports = api;
   if (typeof document === "undefined") return;
 
   // ── Playback ───────────────────────────────────────────────────────────
+
+  let count = 0;
 
   function button(text, onclick) {
     const b = document.createElement("button");
@@ -60,12 +82,20 @@
     else e.setAttribute(name, value);
   }
 
+  // The image of *still* that the page's theme shows.
+  function themed(still) {
+    const dark = document.documentElement.dataset.theme === "dark";
+    return still.querySelector(dark ? "img.only-dark" : "img.only-light") || still.querySelector("img");
+  }
+
   function mount(figure) {
     const data = JSON.parse(figure.querySelector("script.step-figure-data").textContent);
     const stills = Array.from(figure.querySelectorAll(".step-still"));
-    const count = stills.length;
-    if (count !== data.steps.length) return;
+    const total = stills.length;
+    if (total !== data.steps.length) return;
+    const choose = data.kind === "choose";
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const id = `sf${count++}`;
 
     const status = document.createElement("p");
     status.className = "step-figure-status";
@@ -73,50 +103,115 @@
     status.setAttribute("aria-live", "off");
     const bar = document.createElement("div");
     bar.className = "step-figure-controls";
+
+    let at = -1;
+    let want = -1;
+    let timer = 0;
+    let touched = false;
+    let ran = false;
+
+    // Starts fetching the stills *k* needs; calls *then* once still k can show.
+    const fetch = (k, then) => {
+      for (const j of toFetch(k, total)) {
+        const img = themed(stills[j]);
+        if (img) img.loading = "eager";
+      }
+      const img = themed(stills[k]);
+      if (!then) return;
+      if (!img || (img.complete && img.naturalWidth > 0)) then();
+      else {
+        img.addEventListener("load", then, { once: true });
+        img.addEventListener("error", then, { once: true });
+      }
+    };
+
+    let sync = () => {};
+    // Shows still *k* once it has loaded. With *say* the line is spoken: a
+    // step or a choice the reader makes. While a figure runs, the line changes
+    // with the status off.
+    const show = (k, say) => {
+      k = clampStep(k, total);
+      want = k;
+      fetch(k, () => {
+        if (want !== k) return;
+        if (k !== at) stills.forEach((s, i) => s.classList.toggle("step-on", i === k));
+        at = k;
+        const { head, text } = line(data, k);
+        attr(status, "aria-live", say ? "polite" : "off");
+        status.textContent = head + text;
+        sync();
+      });
+    };
+
+    if (choose) {
+      const name = document.createElement("span");
+      name.className = "sf-label";
+      name.id = `${id}-label`;
+      name.textContent = data.label;
+      const group = document.createElement("div");
+      group.className = "sf-choices";
+      group.setAttribute("role", "radiogroup");
+      group.setAttribute("aria-labelledby", name.id);
+      const radios = data.steps.map((step, k) => {
+        const b = button(step.choice, () => show(k, true));
+        b.setAttribute("role", "radio");
+        // Fetch a still the reader points at, so it is there when picked.
+        b.addEventListener("pointerenter", () => fetch(k));
+        b.addEventListener("focus", () => fetch(k));
+        return b;
+      });
+      group.append(...radios);
+      group.addEventListener("keydown", (e) => {
+        const k = moved(e.key, want, total);
+        if (k === null || e.altKey || e.ctrlKey || e.metaKey) return;
+        e.preventDefault();
+        show(k, true);
+        radios[k].focus();
+      });
+      bar.append(name, group);
+      sync = () => {
+        radios.forEach((b, k) => {
+          attr(b, "aria-checked", k === at ? "true" : "false");
+          b.tabIndex = k === at ? 0 : -1;
+        });
+      };
+      stills[total - 1].after(status, bar);
+      figure.classList.add("step-live");
+      at = data.key;
+      stills.forEach((s, i) => s.classList.toggle("step-on", i === at));
+      status.textContent = Object.values(line(data, at)).join("");
+      sync();
+      return;
+    }
+
     const toggle = button("Play", () => {
       touched = true;
       if (timer) pause();
       else run();
     });
     toggle.classList.add("sf-toggle");
-    const prev = button("Previous step", () => go(at - 1));
-    const next = button("Next step", () => go(at + 1));
+    const prev = button("Previous step", () => go(want - 1));
+    const next = button("Next step", () => go(want + 1));
     const range = document.createElement("input");
     range.type = "range";
     range.min = "1";
-    range.max = String(count);
+    range.max = String(total);
     range.step = "1";
     range.className = "sf-range";
     range.setAttribute("aria-label", "Step");
     range.addEventListener("input", () => go(Number(range.value) - 1));
     bar.append(toggle, prev, next, range);
-    figure.querySelector(".step-figure-stills").after(status, bar);
+    stills[total - 1].after(status, bar);
     figure.classList.add("step-live");
 
-    let at = -1;
-    let timer = 0;
-    let touched = false;
-    let ran = false;
-
-    const sync = () => {
-      const name = timer ? "Pause" : at === count - 1 ? "Replay" : "Play";
-      if (toggle.textContent !== name) toggle.textContent = name;
+    sync = () => {
+      const label = timer ? "Pause" : at === total - 1 ? "Replay" : "Play";
+      if (toggle.textContent !== label) toggle.textContent = label;
       attr(toggle, "hidden", reduced.matches ? "" : null);
       attr(prev, "aria-disabled", at > 0 ? null : "true");
-      attr(next, "aria-disabled", at + 1 < count ? null : "true");
-    };
-    // Shows still *k*. With *say* the line is spoken: a step the reader
-    // takes. While the figure runs, the line changes with the status off.
-    const show = (k, say) => {
-      k = clampStep(k, count);
-      if (k !== at) stills.forEach((s, i) => s.classList.toggle("step-on", i === k));
-      at = k;
-      const { head, text } = line(data, k);
-      range.value = String(k + 1);
-      attr(range, "aria-valuetext", `${head}${data.steps[k].title}`);
-      attr(status, "aria-live", say ? "polite" : "off");
-      status.textContent = head + text;
-      sync();
+      attr(next, "aria-disabled", at + 1 < total ? null : "true");
+      range.value = String(at + 1);
+      attr(range, "aria-valuetext", `Step ${at + 1} of ${total}: ${data.steps[at].title}`);
     };
     const stop = () => {
       clearTimeout(timer);
@@ -127,7 +222,7 @@
       sync();
     };
     const tick = () => {
-      const k = following(at, count);
+      const k = following(want, total);
       if (k === null) {
         ran = true;
         pause();
@@ -138,7 +233,7 @@
     };
     const run = () => {
       stop();
-      if (at === count - 1) show(0);
+      if (want === total - 1) show(0);
       timer = setTimeout(tick, STEP_MS);
       sync();
     };
@@ -154,14 +249,21 @@
       const by = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
       if (!by || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
-      go(at + by);
+      go(want + by);
     });
 
-    show(firstStep(data, reduced.matches));
+    // The key still is on show until the figure comes near the window and its
+    // first still has loaded, so a reader who never scrolls to it fetches no
+    // other still.
+    at = want = data.key;
+    stills.forEach((s, i) => s.classList.toggle("step-on", i === at));
+    status.textContent = Object.values(line(data, at)).join("");
+    sync();
 
     // By itself the figure runs once, from when half of it is in the window,
     // never under reduced motion or after the reader has used a control. It
     // waits when it leaves the window or the tab is hidden.
+    let near = false;
     let half = false;
     const auto = () => {
       const away = !half || document.hidden;
@@ -171,10 +273,16 @@
     };
     new IntersectionObserver(
       (entries) => {
-        for (const e of entries) half = e.intersectionRatio >= 0.5;
+        for (const e of entries) {
+          half = e.intersectionRatio >= 0.5;
+          if (e.isIntersecting && !near && !touched) {
+            near = true;
+            show(firstStep(data, reduced.matches));
+          }
+        }
         auto();
       },
-      { threshold: 0.5 }
+      { threshold: [0, 0.5] }
     ).observe(figure);
     document.addEventListener("visibilitychange", auto);
     if (reduced.addEventListener) {
