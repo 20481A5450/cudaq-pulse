@@ -23,7 +23,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   fixes each value: one history per parameter, read at any age in any order
   and in any process. New laws `RandomWalk`, `ConstantRate` and `LogWalk`
   join `OrnsteinUhlenbeck` and `Telegraph`, and a law may be a plain function
-  `(calibrated, seconds, w)`, `w` the parameter's own Brownian path.
+  `(calibrated, seconds, w)`, `w` the parameter's own Brownian path. A
+  `Drift` is frozen (it keeps a copy of its laws; `seed` is read-only), a
+  coupling named in both orders is refused, and an age far past a law's time
+  scale is quick (an hour of a millisecond process in milliseconds).
 - **Targets in the documentation.** A new "Targets" section of Learn holds
   each kind of device the library is built for, with the same pages for each:
   a target page, a page per shipped system, the target's tutorials and its

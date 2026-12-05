@@ -142,9 +142,9 @@ for hours in (0, 1, 2, 1):
 
 # Prints:
 #   0 h: T1  29.1 µs, frequency  +0.0 kHz
-#   1 h: T1   7.3 µs, frequency -24.8 kHz
-#   2 h: T1  29.1 µs, frequency -35.5 kHz
-#   1 h: T1   7.3 µs, frequency -24.8 kHz
+#   1 h: T1   7.3 µs, frequency -16.7 kHz
+#   2 h: T1  29.1 µs, frequency -25.4 kHz
+#   1 h: T1   7.3 µs, frequency -16.7 kHz
 
 
 aged = drift(system, 1 * hour)

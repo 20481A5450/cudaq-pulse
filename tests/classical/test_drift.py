@@ -570,3 +570,68 @@ def test_the_simulated_system_must_define_the_programs_qudits():
         pulse.simulate(lowered, quantum_system=empty, levels=2)
     with pytest.raises(TypeError, match="quantum_system must be a QuantumSystem"):
         pulse.simulate(lowered, quantum_system="transmon_surface17", levels=2)
+
+
+# ── A frozen value, couplings by their pair, long ages ───────────────────────
+
+
+def test_a_coupling_named_in_both_orders_is_refused_and_either_order_is_one_history():
+    law = OrnsteinUhlenbeck(5e4, H)
+    with pytest.raises(ValueError, match=r"names the coupling of qudits 0 and 1 twice"):
+        Drift({(0, 1): {"strength_hz": law}, (1, 0): {"strength_hz": law}})
+    qs = _target(qudit_count=2, coupled=True)
+    one = Drift({(0, 1): {"strength_hz": law}}, seed=3)(qs, H).true_couplings
+    other = Drift({(1, 0): {"strength_hz": law}}, seed=3)(qs, H).true_couplings
+    assert one == other and one[0].strength_hz != 5e6
+
+
+def test_a_drift_is_frozen():
+    inner = {"frequency_hz": RandomWalk(1e3, per=H)}
+    laws = {0: inner}
+    drift = Drift(laws, seed=1)
+    inner["t1_us"] = LogWalk(1.0, per=1 * pulse.s)
+    laws[1] = {"frequency_hz": RandomWalk(1e3, per=H)}
+    qs = _target(qudit_count=2)
+    copy = pickle.loads(pickle.dumps(drift))
+    assert copy == drift and set(drift.laws) == {0} and set(drift.laws[0]) == {"frequency_hz"}
+    for each in (drift, copy):
+        aged = each(qs, 1 * pulse.s)
+        assert aged.true_qudits[0].t1_us == 20.0 and aged.true_qudits[1] == qs.physical_qudits[1]
+    assert copy(qs, H).true_qudits == drift(qs, H).true_qudits
+    with pytest.raises(AttributeError):
+        drift.seed = 99
+    with pytest.raises(TypeError):
+        drift.laws[0]["t1_us"] = LogWalk(1.0, per=H)
+
+
+@pytest.mark.parametrize(
+    ("law", "field", "age"),
+    [
+        (OrnsteinUhlenbeck(1e3, 1 * pulse.ms), "frequency_hz", H),
+        (RandomWalk(1e3, per=1 * pulse.s), "frequency_hz", 24 * H),
+        (Telegraph(0.5, 1 * pulse.ms), "t1_us", H),
+    ],
+    ids=["OrnsteinUhlenbeck", "RandomWalk", "Telegraph"],
+)
+def test_an_age_far_past_a_laws_time_scale_is_quick(law, field, age):
+    import time
+
+    qs = _target()
+    drift = Drift({0: {field: law}}, seed=0)
+    started = time.perf_counter()
+    first = getattr(drift(qs, age).true_qudits[0], field)
+    getattr(drift(qs, age * 1.0001).true_qudits[0], field)
+    # An hour of a millisecond process, or a day of a walk, in well under a second.
+    assert time.perf_counter() - started < 2.0
+    assert first == getattr(Drift({0: {field: law}}, seed=0)(qs, age).true_qudits[0], field)
+
+
+def test_a_law_of_ones_own_cannot_read_its_path_before_age_0():
+    drift = Drift({0: {"frequency_hz": lambda v, s, w: v + 1e3 * w(s - 5)}}, seed=0)
+    qs = _target()
+    for age in (1 * pulse.s, 100 * pulse.s, 1 * pulse.s):
+        if age == 100 * pulse.s:
+            assert drift(qs, age).true_qudits[0].frequency_hz != 5e9
+            continue
+        with pytest.raises(ValueError, match=r"w\(t\) is the path at an age of 0 or more"):
+            drift(qs, age)

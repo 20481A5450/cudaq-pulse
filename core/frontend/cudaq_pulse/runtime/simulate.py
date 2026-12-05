@@ -562,12 +562,12 @@ def _simulate_lowered(
         target = compiled_for._description
         if compiled_for._drift:
             # At a drift age: its true values play.
-            quantum_system = compiled_for._playing()
+            quantum_system = compiled_for._true_system()
             target = _check_quantum_system(lowered, quantum_system)
     else:
         target = _check_quantum_system(lowered, quantum_system)
         if quantum_system._drift:
-            quantum_system = quantum_system._playing()
+            quantum_system = quantum_system._true_system()
             target = _check_quantum_system(lowered, quantum_system)
     try:
         step = _STEPS.get(

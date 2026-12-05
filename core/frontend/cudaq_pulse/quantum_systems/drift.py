@@ -44,6 +44,7 @@ does not.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hashlib
 import math
@@ -123,16 +124,24 @@ def _positive_time(law: str, name: str, value: Any) -> float:
 # A parameter's numbers come from a counter-based generator (Philox) keyed
 # by (seed, the parameter's name): the number at a counter is the same
 # whatever else was drawn before, so a path is a function of age. A
-# Gauss-Markov path has exact values on a grid of steps (blocks of _BLOCK
-# steps, each block from its own counter), and between two grid points an
-# exact bridge, refined by halving _DEPTH times; past that the path is the
-# straight line between the two ends, whose spread (a 2^-_DEPTH part of a
-# step) is far below anything a simulation resolves.
+# Gauss-Markov path has exact values on a coarse grid (its step 2^_COARSE
+# times the law's fine step; blocks of _BLOCK steps, each block from its own
+# counter), and between two grid points an exact bridge, refined by halving
+# down to 2^-_FINE of the fine step; past that the path is the straight line
+# between the two ends, whose spread is far below anything a simulation
+# resolves. The coarse grid keeps an age far past the law's time scale
+# quick: an hour of a millisecond process is a few hundred coarse steps.
 
 _BLOCK = 256
-_DEPTH = 24
+_COARSE = 20
+_FINE = 24
+_DEPTH = _COARSE + _FINE
+# Windows of a telegraph counted by one generator.
+_WINDOWS = 4096
 # Counter words: what a number is for.
-_GRID, _BRIDGE, _SWITCHES, _RATE = 1, 2, 3, 4
+_GRID, _BRIDGE, _SWITCHES, _RATE, _POSITIONS = 1, 2, 3, 4, 5
+# Bridge values kept per path, for reads close in age; past this, forgotten.
+_KEPT = 1 << 16
 
 
 def _key(seed: int, name: tuple[Any, ...]) -> int:
@@ -144,38 +153,54 @@ def _generator(key: int, *counter: int) -> np.random.Generator:
     return np.random.Generator(np.random.Philox(key=key, counter=[*counter, 0, 0, 0][:4]))
 
 
+def _age(seconds: float) -> float:
+    """*seconds*, an age a path is read at: 0 or more."""
+    if not seconds >= 0 or seconds == math.inf:
+        raise InvalidValueError(
+            f"w(t) is the path at an age of 0 or more (finite, in seconds), got {seconds!r}"
+        )
+    return seconds
+
+
 class _GaussMarkov:
     """A path from 0 at age 0, read at any age in seconds: a Brownian path
-    (*theta* 0) or an Ornstein-Uhlenbeck one ``dx = -theta x dt + dW``."""
+    (*theta* 0) or an Ornstein-Uhlenbeck one ``dx = -theta x dt + dW``;
+    *step* is the law's fine step."""
 
-    __slots__ = ("grid", "key", "lock", "step", "theta")
+    __slots__ = ("grid", "key", "kept", "lock", "size", "step", "theta")
 
     def __init__(self, key: int, step: float, theta: float = 0.0) -> None:
         self.key = key
-        self.step = step
+        self.step = step * 2.0**_COARSE
         self.theta = theta
-        self.grid = np.zeros(1)
+        self.grid = np.zeros(_BLOCK + 1)
+        self.size = 1
+        self.kept: dict[tuple[int, int, int], float] = {}
         self.lock = threading.Lock()
 
     def _extend(self, upto: int) -> np.ndarray:
         with self.lock:
-            grid = self.grid
-            while len(grid) <= upto:
-                block = (len(grid) - 1) // _BLOCK
+            grid, size = self.grid, self.size
+            if upto >= len(grid):
+                # Grown by doubling: each value is copied a bounded number of times.
+                grown = np.zeros(max(2 * len(grid), upto + _BLOCK + 1))
+                grown[:size] = grid[:size]
+                grid = grown
+            h = self.step
+            while size <= upto:
+                block = (size - 1) // _BLOCK
                 z = _generator(self.key, _GRID, block).standard_normal(_BLOCK)
-                h = self.step
+                x = float(grid[size - 1])
                 if self.theta == 0.0:
-                    values = grid[-1] + np.cumsum(math.sqrt(h) * z)
+                    grid[size : size + _BLOCK] = x + np.cumsum(math.sqrt(h) * z)
                 else:
                     r = math.exp(-self.theta * h)
                     s = math.sqrt((1 - r * r) / (2 * self.theta))
-                    values = np.empty(_BLOCK)
-                    x = float(grid[-1])
                     for i in range(_BLOCK):
                         x = x * r + s * z[i]
-                        values[i] = x
-                grid = np.concatenate((grid, values))
-            self.grid = grid
+                        grid[size + i] = x
+                size += _BLOCK
+            self.grid, self.size = grid, size
             return grid
 
     def _bridge(self, a: float, b: float, xa: float, xb: float, z: float) -> float:
@@ -192,19 +217,27 @@ class _GaussMarkov:
         return mean + math.sqrt(var) * z
 
     def __call__(self, seconds: float) -> float:
+        seconds = _age(seconds)
         k = int(seconds // self.step)
         grid = self.grid
-        if len(grid) <= k + 1:
+        if self.size <= k + 1:
             grid = self._extend(k + 1)
         a, b = k * self.step, (k + 1) * self.step
         xa, xb = float(grid[k]), float(grid[k + 1])
+        kept = self.kept
         index = 0
         for level in range(_DEPTH):
             if seconds == a:
                 return xa
             m = (a + b) / 2
-            z = float(_generator(self.key, _BRIDGE, k, level, index).standard_normal())
-            xm = self._bridge(a, b, xa, xb, z)
+            node = (k, level, index)
+            xm = kept.get(node)
+            if xm is None:
+                z = float(_generator(self.key, _BRIDGE, k, level, index).standard_normal())
+                xm = self._bridge(a, b, xa, xb, z)
+                if len(kept) >= _KEPT:
+                    kept.clear()
+                kept[node] = xm
             if seconds < m:
                 b, xb, index = m, xm, 2 * index
             else:
@@ -214,30 +247,43 @@ class _GaussMarkov:
 
 class _Switches:
     """Whether a telegraph is switched at an age: the parity of a Poisson
-    process of rate 1 / *dwell*, counted window by window of length *dwell*."""
+    process of rate 1 / *dwell*, counted window by window of length *dwell*
+    (_WINDOWS windows to a generator), with each window's switches placed
+    by a generator of its own."""
 
-    __slots__ = ("counts", "dwell", "key", "lock")
+    __slots__ = ("before", "dwell", "key", "last", "lock")
 
     def __init__(self, key: int, dwell: float) -> None:
         self.key = key
         self.dwell = dwell
-        self.counts = [0]
+        # The switches before each group of windows.
+        self.before = [0]
+        # The last group read: its index and its switches before each window.
+        self.last: tuple[int, np.ndarray] | None = None
         self.lock = threading.Lock()
 
-    def _events(self, window: int) -> np.ndarray:
-        rng = _generator(self.key, _SWITCHES, window)
-        return np.sort(rng.random(int(rng.poisson(1.0))))
+    def _counts(self, group: int) -> np.ndarray:
+        return _generator(self.key, _SWITCHES, group).poisson(1.0, _WINDOWS)
 
     def __call__(self, seconds: float) -> bool:
-        k = int(seconds // self.dwell)
-        counts = self.counts
-        if len(counts) <= k:
+        k = int(_age(seconds) // self.dwell)
+        group, window = divmod(k, _WINDOWS)
+        before = self.before
+        if len(before) <= group:
             with self.lock:
-                counts = self.counts
-                while len(counts) <= k:
-                    counts.append(counts[-1] + len(self._events(len(counts) - 1)))
-        inside = int(np.count_nonzero(self._events(k) < seconds / self.dwell - k))
-        return bool((counts[k] + inside) % 2)
+                before = self.before
+                while len(before) <= group:
+                    before.append(before[-1] + int(self._counts(len(before) - 1).sum()))
+        last = self.last
+        if last is None or last[0] != group:
+            last = self.last = (group, np.concatenate(([0], np.cumsum(self._counts(group)))))
+        starts = last[1]
+        events = int(starts[window + 1] - starts[window])
+        inside = 0
+        if events:
+            places = _generator(self.key, _POSITIONS, k).random(events)
+            inside = int(np.count_nonzero(places < seconds / self.dwell - k))
+        return bool((before[group] + int(starts[window]) + inside) % 2)
 
 
 # ── The laws ──────────────────────────────────────────────────────────────
@@ -504,9 +550,7 @@ class Drift:
     int) fixes every history; ``None`` (the default) draws one, which the
     value keeps, so one ``Drift`` gives the same system at the same age."""
 
-    __slots__ = ("_given", "_laws", "_lock", "_paths", "seed")
-
-    seed: int
+    __slots__ = ("_given", "_laws", "_lock", "_paths", "_seed")
 
     def __init__(self, laws: Mapping[Any, Any], *, seed: int | None = None) -> None:
         if not isinstance(laws, Mapping):
@@ -518,7 +562,11 @@ class Drift:
             seed = int(np.random.SeedSequence().entropy)  # type: ignore[arg-type]
         elif seed.__class__ is not int or seed < 0:
             raise InvalidTypeError(f"Drift's seed is a non-negative int or None, got {seed!r}")
+        # A copy of its own, so that a change to the caller's dicts changes
+        # nothing here, in a copy or in a pickle.
+        laws = copy.deepcopy(dict(laws))
         checked: dict[Any, dict[str, Any]] = {}
+        pairs: set[frozenset[int]] = set()
         for target, fields in laws.items():
             if target.__class__ is int:
                 pass
@@ -531,22 +579,35 @@ class Drift:
                     raise InvalidTypeError(
                         f"a ParameterDrift gives a qudit its laws, not the coupling {target}"
                     )
+                pair = frozenset(target)
+                if pair in pairs:
+                    a, b = sorted(target)
+                    raise InvalidValueError(
+                        f"Drift names the coupling of qudits {a} and {b} twice, as {target} and "
+                        f"{target[::-1]}; give its laws once"
+                    )
+                pairs.add(pair)
             else:
                 raise InvalidTypeError(
                     "Drift's laws are keyed by a qudit index or a pair of qudit indices "
                     f"(a coupling), got {target!r}"
                 )
             checked[target] = _laws_of(fields, f"{_target_name(target)}")
-        self._given = dict(laws)
+        self._given = laws
         self._laws = checked
-        self.seed = seed
+        self._seed = seed
         self._paths: dict[tuple[Any, ...], Any] = {}
         self._lock = threading.Lock()
 
     @property
+    def seed(self) -> int:
+        """The seed every history is drawn from."""
+        return self._seed
+
+    @property
     def laws(self) -> Mapping[Any, Any]:
-        """The laws as given, by qudit index or coupling pair."""
-        return MappingProxyType(self._given)
+        """The laws as given, by qudit index or coupling pair; read-only."""
+        return _read_only(self._given)
 
     def _path(self, name: tuple[Any, ...], law: Any) -> Any:
         path = self._paths.get(name)
@@ -554,7 +615,7 @@ class Drift:
             with self._lock:
                 path = self._paths.get(name)
                 if path is None:
-                    path = self._paths[name] = law._path(_key(self.seed, name))
+                    path = self._paths[name] = law._path(_key(self._seed, name))
         return path
 
     def _moved(
@@ -648,7 +709,9 @@ class Drift:
                     f"not define (its couplings: {pairs})"
                 )
             i = found[0]
-            couplings[i] = self._moved(couplings[i], laws, seconds, (target,), None)
+            # Its history is the coupling's, whichever order the pair is named in.
+            own = (tuple(couplings[i].qudits),)
+            couplings[i] = self._moved(couplings[i], laws, seconds, own, None)
         return _DriftingQuantumSystem._made(twin, true, tuple(couplings), float(age))
 
     def __eq__(self, other: object) -> bool:
@@ -663,7 +726,14 @@ class Drift:
         return (_drift_rebuilt, (self._given, self.seed))
 
     def __repr__(self) -> str:
-        return f"Drift({dict(self.laws)!r}, seed={self.seed})"
+        return f"Drift({self._given!r}, seed={self._seed})"
+
+
+def _read_only(laws: Mapping[Any, Any]) -> Mapping[Any, Any]:
+    """*laws* as nested read-only mappings."""
+    return MappingProxyType(
+        {k: _read_only(v) if isinstance(v, Mapping) else v for k, v in laws.items()}
+    )
 
 
 def _drift_rebuilt(laws: dict[Any, Any], seed: int) -> Drift:
@@ -725,7 +795,7 @@ class _DriftingQuantumSystem(QuantumSystem):
     _true: dict[int, PhysicalQudit]
     _true_couplings: tuple[Coupling, ...]
     _age_ns: float
-    _played: QuantumSystem | None
+    _truth: QuantumSystem | None
 
     @classmethod
     def _made(
@@ -744,7 +814,7 @@ class _DriftingQuantumSystem(QuantumSystem):
         made._true = true
         made._true_couplings = couplings
         made._age_ns = age_ns
-        made._played = None
+        made._truth = None
         return made
 
     @property
@@ -759,21 +829,21 @@ class _DriftingQuantumSystem(QuantumSystem):
         ``couplings``: what ``simulate`` plays."""
         return self._true_couplings
 
-    def _playing(self) -> QuantumSystem:
+    def _true_system(self) -> QuantumSystem:
         """A quantum system of the true values, for ``simulate``: built at
         its first use."""
-        played = self._played
-        if played is None:
+        truth = self._truth
+        if truth is None:
             twin = self._twin
-            played = QuantumSystem.__new__(QuantumSystem)
-            vars(played).update(vars(twin))
-            vars(played).pop("_pickled", None)
+            truth = QuantumSystem.__new__(QuantumSystem)
+            vars(truth).update(vars(twin))
+            vars(truth).pop("_pickled", None)
             changes: dict[str, Any] = {"qudits": self._true}
             if self._true_couplings != tuple(twin.couplings):
                 changes["couplings"] = self._true_couplings
-            played._description = twin._description.replace(**changes)
-            self._played = played
-        return played
+            truth._description = twin._description.replace(**changes)
+            self._truth = truth
+        return truth
 
     def __reduce__(self) -> tuple[Any, ...]:
         return (_rebuilt, (self._twin, self._true, self._true_couplings, self._age_ns))
