@@ -1294,7 +1294,10 @@ class ScheduledKernel:
         each controller in turn walks and checks the whole program once:
         the program keeps that until every controller's part is exported.
         ``version=2`` gives the structured format, which keeps loops
-        rolled."""
+        rolled.
+        *sample_rate_ghz* is a positive, finite number of GHz:
+        a value of another type, or a bool, raises ``InvalidTypeError``,
+        and any other number ``InvalidValueError``."""
         from .controller import export
 
         return export(self, sample_rate_ghz, controller, version)

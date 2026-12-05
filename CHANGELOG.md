@@ -1408,6 +1408,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`export_to_controller` checks `sample_rate_ghz` the same way in both
+  formats.** In format /1, a NaN, an infinity or a string failed inside the
+  arithmetic with a raw `ValueError`, `OverflowError` or `TypeError`, and a
+  rate of zero or `True` was "not a whole multiple of the clock"; format /2
+  let a string through as a raw `TypeError`. Both formats now check the rate
+  before using it: a value that is not a number, or a bool, raises
+  `InvalidTypeError`, and a NaN, an infinity, zero or a negative number
+  `InvalidValueError`, each naming the value. A rate that is not a whole
+  multiple of the clock in format /1 raises `InvalidValueError`, still a
+  `ValueError`.
 - **Close Matplotlib figure when `viz.save_schedule` fails.** `viz.save_schedule`
   now closes its figure in a `finally` block so failed writes (such as an
   unsupported file extension or missing directory) do not leak open figures.

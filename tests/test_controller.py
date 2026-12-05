@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 import cudaq_pulse as pulse
 import cudaq_pulse.controller as controller_module
@@ -256,8 +257,27 @@ def test_export_samples_envelopes_at_a_multiple_of_the_clock():
     t = np.arange(64) / 4 - 8
     np.testing.assert_allclose(samples.real, 0.5 * np.exp(-0.5 * t**2 / 16.0))
     assert "samples" not in program["events"][2]
-    with pytest.raises(ValueError, match="whole multiple"):
+    with pytest.raises(pulse.InvalidValueError, match="whole multiple"):
         _program(sample_rate_ghz=1.5 * pulse.quantum_system().clock_ghz)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize(
+    ("rate", "error"),
+    [
+        ("4.0", pulse.InvalidTypeError),
+        ([4.0], pulse.InvalidTypeError),
+        (True, pulse.InvalidTypeError),
+        (math.nan, pulse.InvalidValueError),
+        (math.inf, pulse.InvalidValueError),
+        (0, pulse.InvalidValueError),
+        (-4.0, pulse.InvalidValueError),
+    ],
+)
+def test_export_refuses_a_sample_rate_that_is_not_a_positive_number(rate, error, version):
+    message = f"sample_rate_ghz must be a positive number, got {rate!r}"
+    with pytest.raises(error, match=re.escape(message)):
+        _program(sample_rate_ghz=rate, version=version)
 
 
 def test_drag_samples_carry_the_derivative_in_quadrature():
