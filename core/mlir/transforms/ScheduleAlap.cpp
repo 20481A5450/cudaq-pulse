@@ -4763,6 +4763,17 @@ private:
     llvm::SmallVector<bool, 8> own[2];
     llvm::SmallVector<size_t, 8> taken(count);
     llvm::SmallVector<int64_t, 8> found(count);
+    // Only a start on the grid can be taken: each start tried is on it
+    // before the lanes are tried, so the round to the grid after them
+    // moves nothing and the lanes are held where the call is.
+    auto onGrid = [&](int64_t at) {
+      if constexpr (Gridded)
+        return backward ? pulse::LineGrid::roundDown(at, grid.lcm())
+                        : pulse::LineGrid::roundUp(at, grid.lcm());
+      else
+        return at;
+    };
+    start = onGrid(start);
     const int64_t asked = start;
     auto refuse = [&](bool readout) {
       // The most pulses of that kind the function has at one instant, each
@@ -4831,7 +4842,7 @@ private:
         break;
       if (tries-- == 0)
         return refuse(pulses[3 * order.front()] != 0);
-      start += backward ? -shift : shift;
+      start = onGrid(start + (backward ? -shift : shift));
     }
     for (size_t i : order) {
       bool isDrive = pulses[3 * i] == 0;

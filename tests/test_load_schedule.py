@@ -13,6 +13,7 @@ the same export for each controller, the same classical calls.
 
 from __future__ import annotations
 
+import itertools
 import re
 
 import cudaq_pulse as pulse
@@ -425,6 +426,54 @@ def test_calls_in_a_kept_loop_after_an_answer_waited_for_are_placed_as_their_dri
     (link,) = usage.links
     assert (link.calls_per_shot, link.peak_slots_used, link.slots) == (2, 1, 1)
     assert usage.within_limits
+
+
+@pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
+@pytest.mark.parametrize("penalty", (1, 2, 3, 5))
+@pytest.mark.parametrize("drives", (1, 2))
+def test_calls_on_a_grid_keep_the_switch_penalty_as_their_drives_do(drives, penalty, policy):
+    """One controller whose clock gives a grid of 4 cycles, a line switch
+    penalty that is not a multiple of it, and one or two drives at once:
+    a loop kept rolled whose drives alternate two lines, its drives applied
+    as calls. A call takes its lanes at a start on the grid, so the calls
+    are placed where the drives are, and no drive starts on a lane sooner
+    than the penalty after a drive on another line ends."""
+    from cudaq_pulse.classical import Link
+
+    system = pulse.quantum_system("transmon_surface17")
+    machine = pulse.ControlSystem(
+        links={"host": Link(fixed_ns=50, feedback_ns=100)},
+        controllers=[pulse.Controller(clock_ghz=0.5)],
+        max_concurrent_drives=drives,
+        line_switch_penalty_cycles=penalty,
+    )
+    compiled = pulse.compile(
+        drives_in_a_loop_after_an_answer_waited_for,
+        quantum_system=system,
+        control_system=machine,
+        schedule=policy,
+    ).lower(system.qudits[0], system.qudits[2])
+    text, indices = module_of(compiled, "host")
+    loaded = pulse.load(
+        with_calls(unscheduled(text)),
+        entry="main",
+        qudits=[system.qudits[i] for i in indices],
+        control_system=machine,
+        schedule=policy,
+    )
+    assert seen(loaded, ()) == seen(compiled, ())
+    assert loaded.controller_usage == compiled.controller_usage
+    if drives == 1:
+        placed = sorted(
+            (event.start_cycles, event.start_cycles + event.duration_cycles, event.line)
+            for event in loaded.schedule
+            if event.kind == "drive"
+        )
+        assert all(
+            later >= end + penalty
+            for (_, end, line), (later, _, other) in itertools.pairwise(placed)
+            if line != other
+        )
 
 
 @pytest.mark.parametrize("policy", POLICIES)
