@@ -9978,6 +9978,28 @@ PyObject *callCouplingLines(const char *name, const char *format,
   return result;
 }
 
+/// Whether `init` is an __init__ the dataclasses module wrote: its code
+/// is the function it defines inside __create_fn__ (3.12 to 3.14). -1 with
+/// an error set.
+int madeByDataclass(PyObject *init) {
+  nb::object code = nb::steal(PyObject_GetAttrString(init, "__code__"));
+  if (!code) {
+    if (!PyErr_ExceptionMatches(PyExc_AttributeError))
+      return -1;
+    PyErr_Clear();
+    return 0;
+  }
+  nb::object name =
+      nb::steal(PyObject_GetAttrString(code.ptr(), "co_qualname"));
+  if (!name)
+    return -1;
+  if (!PyUnicode_Check(name.ptr()))
+    return 0;
+  int equal = PyUnicode_CompareWithASCIIString(
+      name.ptr(), "__create_fn__.<locals>.__init__");
+  return equal == 0 ? 1 : 0;
+}
+
 /// Whether `cls`'s own __init__ is a dataclass's that takes no
 /// coupling_lines: the first class of its MRO that defines __init__ is a
 /// dataclass, it is not Controller (whose __init__ takes it), and `cls` is
@@ -10007,15 +10029,56 @@ int routedByNew(PyObject *cls) {
       return 0;
     nb::object fields = nb::steal(PyUnicode_FromString("__dataclass_fields__"));
     int dataclass = PySequence_Contains(own.ptr(), fields.ptr());
-    return dataclass < 0 ? -1 : dataclass;
+    if (dataclass <= 0)
+      return dataclass;
+    // The dataclass's own __init__, not one its class body wrote (which
+    // the dataclass keeps, and which is called with the keyword as any
+    // other __init__ override is).
+    nb::object init = nb::steal(PyObject_GetItem(own.ptr(), key.ptr()));
+    if (!init)
+      return -1;
+    return madeByDataclass(init.ptr());
   }
   return 0;
 }
 
-PyObject *controllerNew(PyObject *, PyObject *args, PyObject *kwds) {
-  PyObject *cls = PyTuple_GetItem(args, 0);
-  if (!cls)
+/// An instance of `cls` as type.__call__ would make it without
+/// Controller's __new__: by the tp_new of the first built-in class on its
+/// chain of bases (object's, unless a base such as dict or Exception sets
+/// the layout), given the call's arguments without coupling_lines. object's
+/// takes none here: Controller's __init__ takes them.
+PyObject *newOfLayout(PyTypeObject *cls, PyObject *args, PyObject *kwds) {
+  PyTypeObject *base = cls;
+  while (base && (PyType_GetFlags(base) & Py_TPFLAGS_HEAPTYPE))
+    base = reinterpret_cast<PyTypeObject *>(PyType_GetSlot(base, Py_tp_base));
+  newfunc make =
+      base ? reinterpret_cast<newfunc>(PyType_GetSlot(base, Py_tp_new))
+           : gObjectNew;
+  if (make == gObjectNew || !make)
+    return gObjectNew(cls, gNoArgs, nullptr);
+  nb::object rest = nb::steal(PyTuple_GetSlice(args, 1, PyTuple_Size(args)));
+  if (!rest)
     return nullptr;
+  nb::object named;
+  if (kwds) {
+    named = nb::steal(PyDict_Copy(kwds));
+    if (!named)
+      return nullptr;
+    int holds = PyDict_Contains(named.ptr(), gCouplingLinesKey);
+    if (holds < 0 ||
+        (holds && PyDict_DelItem(named.ptr(), gCouplingLinesKey) < 0))
+      return nullptr;
+  }
+  return make(cls, rest.ptr(), named ? named.ptr() : nullptr);
+}
+
+PyObject *controllerNew(PyObject *, PyObject *args, PyObject *kwds) {
+  if (PyTuple_Size(args) < 1) {
+    PyErr_SetString(PyExc_TypeError,
+                    "Controller.__new__(): not enough arguments");
+    return nullptr;
+  }
+  PyObject *cls = PyTuple_GetItem(args, 0);
   if (!PyType_Check(cls) || !gControllerType ||
       !PyType_IsSubtype(reinterpret_cast<PyTypeObject *>(cls),
                         reinterpret_cast<PyTypeObject *>(gControllerType))) {
@@ -10036,8 +10099,8 @@ PyObject *controllerNew(PyObject *, PyObject *args, PyObject *kwds) {
         PyObject *made = callCouplingLines("made_class", "(O)", cls);
         if (!made)
           return nullptr;
-        PyObject *obj = gObjectNew(reinterpret_cast<PyTypeObject *>(made),
-                                   gNoArgs, nullptr);
+        PyObject *obj =
+            newOfLayout(reinterpret_cast<PyTypeObject *>(made), args, kwds);
         Py_DECREF(made);
         return obj;
       }
@@ -10045,7 +10108,7 @@ PyObject *controllerNew(PyObject *, PyObject *args, PyObject *kwds) {
       return nullptr;
     }
   }
-  return gObjectNew(reinterpret_cast<PyTypeObject *>(cls), gNoArgs, nullptr);
+  return newOfLayout(reinterpret_cast<PyTypeObject *>(cls), args, kwds);
 }
 
 /// At import: Controller, the class whose __new__ is controller_new (its

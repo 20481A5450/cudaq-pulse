@@ -326,6 +326,79 @@ def test_a_dataclass_subclass_signature_names_the_keyword():
     assert Racked(serial="a", coupling_lines=[CouplingLine(0)]).coupling_lines == (CouplingLine(0),)
 
 
+def test_a_controller_mixed_with_a_builtin_is_made_as_that_builtin_makes_it():
+    # A subclass that mixes in dict or an exception has their layout: it is
+    # made by their __new__, as without Controller's, plain and with lines.
+    code = (
+        "import cudaq_pulse as pulse\n"
+        "from cudaq_pulse.controller import CouplingLine\n"
+        "class D(pulse.Controller, dict): pass\n"
+        "class E(pulse.Controller, Exception): pass\n"
+        "L = [CouplingLine(0)]\n"
+        "for d in (D(), D(coupling_lines=L)):\n"
+        "    d['a'] = 1\n"
+        "    print(d['a'], len(d), isinstance(d, D))\n"
+        "for e in (E(), E(coupling_lines=L)):\n"
+        "    print(repr(str(e)), e.args, isinstance(e, E))\n"
+        "    try:\n"
+        "        raise e\n"
+        "    except E as caught:\n"
+        "        print(caught is e)\n"
+        "print(D(coupling_lines=L).coupling_lines == (CouplingLine(0),))\n"
+        "print(E(coupling_lines=L).coupling_lines == (CouplingLine(0),))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split("\n")[:-1] == [
+        "1 1 True",
+        "1 1 True",
+        "'' () True",
+        "True",
+        "'' () True",
+        "True",
+        "True",
+        "True",
+    ]
+
+
+def test_controller_new_without_a_class_raises_as_object_new_does():
+    with pytest.raises(TypeError, match="not enough arguments"):
+        pulse.Controller.__new__()
+
+
+def test_a_dataclass_subclass_keeps_the_init_its_class_body_wrote():
+    import inspect
+
+    @dataclasses.dataclass(frozen=True)
+    class OwnInit(pulse.Controller):
+        x: int = 0
+
+        def __init__(self, x: int = 0, tag: int = 1, **rest: object) -> None:
+            object.__setattr__(self, "tag", tag)
+            super().__init__(**rest)
+            object.__setattr__(self, "x", x)
+
+    lines = [CouplingLine(0)]
+    made = OwnInit(x=2, tag=5, coupling_lines=lines)
+    assert (made.x, made.tag, made.coupling_lines) == (2, 5, (CouplingLine(0),))
+    assert isinstance(made, OwnInit)
+    plain = OwnInit(tag=6)
+    assert (plain.tag, plain.coupling_lines) == (6, ())
+    # Its signature is its __init__'s, which takes the keyword in **rest.
+    assert list(inspect.signature(OwnInit).parameters) == ["x", "tag", "rest"]
+
+    @dataclasses.dataclass(frozen=True)
+    class Closed(pulse.Controller):
+        def __init__(self, tag: int = 1) -> None:
+            super().__init__()
+            object.__setattr__(self, "tag", tag)
+
+    assert Closed(tag=3).tag == 3
+    assert list(inspect.signature(Closed).parameters) == ["tag"]
+    with pytest.raises(TypeError, match="coupling_lines"):
+        Closed(coupling_lines=lines)
+
+
 def test_the_module_loads_only_when_coupling_lines_are_used():
     code = (
         "import sys, cudaq_pulse as pulse\n"

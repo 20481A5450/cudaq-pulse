@@ -1130,9 +1130,12 @@ class Controller:
                     init = owner.__init__
                     found = inspect.signature(made_init if init is native_init else init)
                     parameters = list(found.parameters.values())[1:]
-                    if (init is native_init or "__dataclass_fields__" in owner.__dict__) and all(
-                        p.name != "coupling_lines" for p in parameters
-                    ):
+                    # A dataclass's own __init__ (not one its class body
+                    # wrote): Controller.__new__ takes the keyword for it.
+                    written = getattr(getattr(init, "__code__", None), "co_qualname", "")
+                    if (
+                        init is native_init or written == "__create_fn__.<locals>.__init__"
+                    ) and all(p.name != "coupling_lines" for p in parameters):
                         parameters.append(keyword)
                     return found.replace(parameters=parameters)
 
