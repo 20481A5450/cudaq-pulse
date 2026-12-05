@@ -20,7 +20,7 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU; listed under Start · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
    .. grid-item-card:: Simulating on a GPU
       :link: ../../targets/transmons/tutorials/gpu_simulation
@@ -31,7 +31,7 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         Core · Linux and an NVIDIA GPU; its CPU parts run anywhere · Transmons
+         Transmons
 
    .. grid-item-card:: A Storage Mode and Its Ancilla
       :link: ../../targets/cat_qubits/tutorials/storage_mode
@@ -42,7 +42,7 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         Core · A CPU · Cat Qubits
+         Cat Qubits
 
 A card whose last line names one target leads to a tutorial of that
 target. A

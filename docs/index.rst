@@ -34,10 +34,6 @@ Start here
 
       New here? Start with this page. It installs CUDA-Q Pulse, compiles one kernel and prints the timed program a controller would run.
 
-      .. card-footer::
-
-         :bdg-primary:`Start here`
-
 Then read :doc:`tutorials/first_pulse_program`: the tutorial explains that
 kernel line by line and simulates it.
 
@@ -54,20 +50,12 @@ Then pick what you are doing
 
       Describe your controllers, check programs against their limits and write the backend that feeds your sequencers.
 
-      .. card-footer::
-
-         Read first: From a Kernel to Your Control Electronics
-
    .. grid-item-card:: Calibrate a device
       :link: targets/transmons/tutorials/coherence
       :link-type: doc
       :link-alt: Calibrate a device
 
       Sweep pulses, measure coherence and track a drifting qubit.
-
-      .. card-footer::
-
-         Read first: Coherence: T1, Ramsey and Echo
 
    .. grid-item-card:: Run feedback and error correction
       :link: tutorials/measure_and_react
@@ -76,20 +64,12 @@ Then pick what you are doing
 
       Branch on readouts and call decoders with a deadline during a shot.
 
-      .. card-footer::
-
-         Read first: Measure and React
-
    .. grid-item-card:: Describe a QPU
       :link: targets/transmons/tutorials/own_quantum_system
       :link-type: doc
       :link-alt: Describe a QPU
 
       Give your own qudits, couplings and calibrations, in Python or a system file.
-
-      .. card-footer::
-
-         Read first: Describe Your Own Quantum System
 
    .. grid-item-card:: Simulate a device
       :link: simulation/index
@@ -98,20 +78,12 @@ Then pick what you are doing
 
       Run a compiled program on a CPU or an NVIDIA GPU, or in virtual time against its classical services. Its CPU tutorial is "Your First Pulse Program". Flux lines are not modeled, so a simulated program has no entangling gate from a CZ.
 
-      .. card-footer::
-
-         Read first: Simulation
-
    .. grid-item-card:: Extend the compiler
       :link: architecture/pipeline
       :link-type: doc
       :link-alt: Extend the compiler
 
       Read the MLIR dialects and add passes of your own.
-
-      .. card-footer::
-
-         Read first: Compilation Pipeline
 
 :doc:`use_cases` is the full list: every tutorial, guide page, reference
 page and example under these six, in reading order.
