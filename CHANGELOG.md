@@ -74,6 +74,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line under its controller's limit has none; `as_dict()` and system files
   write it `"inf"`, which stays JSON. A control system that states
   neither runs no new check, also in a process where another one does.
+- **`pulse.load` schedules a function that is not scheduled, when asked.**
+  `pulse.load(module, entry="shot", qudits=qudits, schedule="asap")` schedules
+  the entry under one of `compile`'s policies (`"asap"`, `"alap"`, `"rcp"`,
+  `"alap_rcp"`; the two with resource limits take them from the control
+  system), where a compiled program is scheduled: on its qudits, with the
+  control system's clocks on it. The module is assembly or bytecode. Only
+  the entry is scheduled: a function it calls is kept as it is, a call in
+  the entry that states no start is placed by the function it runs, and a
+  call of a function that is not scheduled is refused. Without `schedule=`
+  a function that is not scheduled is refused as before, and the error now
+  names the argument. The classical functions the entry calls are scheduled
+  as a compiled kernel's are, with the latencies, links and controllers of
+  the control system. `schedule=` for a function that is scheduled already
+  is refused, and a `pulse.call` on a control system of several controllers
+  is refused by the schedule passes. On a control system with line delays
+  `schedule=` is refused as `load` is without it, in its own words: "load()
+  does not schedule a function on a control system with line delays yet;
+  load on a control system without line delays".
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`
@@ -752,6 +770,49 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `pulse.InvalidValueError`; both messages end with what was given, as
   `Controller.alignment_tolerance_cycles must be a finite number >= 0, got
   '2'`. Every value that built a controller before builds the same one.
+- **The schedule passes place a `pulse.call`.** A call that states no start
+  was refused by `cudaq-pulse-opt --pulse-schedule-asap`, `-alap` and `-rcp`.
+  It is now placed by the schedule of the function it runs, on each line: a
+  line that function first uses at its cycle 40 is free for the caller until
+  then, so two calls may overlap where their lines do not. The call stays a
+  call and lasts the function's length. The function it runs is scheduled
+  already and records its length (`pulse.length_cycles`), takes lines, tones,
+  `f64` and `i64`, returns the lines and tones it takes, and holds drives,
+  readouts, waits of a fixed length, syncs and changes of a tone's phase or
+  frequency; any other is refused where it is called, as is every call on a
+  control system of several controllers, on lines with a delay, or in a
+  program with a longest duration. In a module with calls the passes leave
+  a function that a call of the module runs as it is; a module without
+  calls is scheduled as before. Under `-rcp` a call takes a lane for every
+  pulse of the function it runs at one start, and a function with more
+  drives or readouts at once than may run at once is refused where it is
+  called: "the function this call runs has 2 drives at once, and 1 may run
+  at once; a function a call runs keeps the resource limits by itself".
+  Under `-rcp` with `alap` the schedule placed from the end may need time
+  before zero, and the pass then keeps the schedule placed from the start.
+  A loop inside a loop now tells the outer loop where its operations start
+  in the rounds the pass does not simulate, so that such a start before
+  zero is seen in the outer loop's rounds too: a call in rounds of rounds
+  was written with a start of -8 cycles. Should a round the pass did not
+  simulate still come out before time zero, the pass fails instead of
+  writing it: "the schedule pass placed this operation before time zero:
+  start -8; the schedule that starts every operation as late as possible
+  does not fit here, and the pass did not keep the one that starts each as
+  soon as possible, which does".
+  The same telling, each start told with its controller on several
+  controllers, places a loop of loops in a measured arm under `alap`,
+  without calls or limits, as its rounds written out, where an outer round
+  also holds a line the inner loop leaves alone; on one controller the
+  readout was placed later than written out (8 cycles in the program that
+  shows it), and on a controller with a feedback latency the kept form was
+  refused: "the drive at 36 depends on the readout ending at 24".
+  To place calls the pass reads the functions they run, so
+  `--pulse-schedule-asap`, `-alap` and `-rcp` now run on the module (they
+  schedule its functions on the tool's threads as before). Nested under
+  `func.func` in a `--pass-pipeline` they run on one function as before and
+  refuse a function that holds a call: "the schedule pass was run on this
+  function alone and places no pulse.call (@x); run it on the module, which
+  holds the function the call runs".
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place
@@ -1486,6 +1547,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   squares of 0.1 with a turn of 0.5 rad between them step by 0.0495, where
   0.2 was counted). A phase known only at run time still takes the largest
   step.
+- **`pulse.load(schedule="asap"/"alap")` places a program by the
+  concurrency limits as `compile` does.** On a control system that declares
+  `max_concurrent_drives` or `max_concurrent_readouts`, a function that
+  `"asap"` or `"alap"` places past the limit raised `ControllerLimitError`
+  and told the caller to compile with `schedule="rcp"`. `load` now schedules
+  it again with `"rcp"` or `"alap_rcp"`, as `compile` does, and
+  `options.schedule` names the policy used; the program equals the compiled
+  one, with calls or without. A function within the limits is scheduled as
+  before.
+
 - **Early validation of control-system scheduling limits.** Invalid types and
   out-of-range values for `max_concurrent_drives`, `max_concurrent_readouts`
   and `line_switch_penalty_cycles` now raise a focused error when a
@@ -2175,8 +2246,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   schedule stood (three rounds of a 5-cycle and an 8-cycle drive after a
   40-cycle readout, with a 4-cycle drive on the first line after them,
   started the first line at cycles 40, 45 and 50 rolled and 45, 50 and 55
-  unrolled). A loop that holds another loop starts its arm as before, where
-  its earliest pulse does for every controller. A few such loops that
+  unrolled). A loop that holds another loop moves each controller's start
+  too, also by the starts of the iterations the inner loop leaves out. A
+  few such loops that
   compiled rolled only because their `alap` schedule gave way to the asap
   one are now refused, as their unrolled form already was: a `sync` in them
   lines up pulses of controllers that share no `reference_clock_ghz`, which
@@ -2228,6 +2300,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module without the call's qudits, whose lines have none. They are read
   from the call's placed module and are the rows of the same kernel written
   for those qudits.
+- **`exposure` of a call whose float values set a wait length.** Its rows
+  were read from the module without the call's values, whose waits stand at
+  their lowest lengths: a 5 µs wait a `float` parameter sets counted as no
+  time at all, with idle 0, decay 0 and `exact` true, though `duration` and
+  `summary()` of the same call count it. The rows are now read from the
+  call's own schedule, as `duration` is, and equal those of the kernel with
+  the lengths written in. The module without values (`generic`) keeps its
+  lowest lengths and marks every row as not exact.
 - **A sum's operands keep their amplitudes in `shape_key`.** An operand's
   amplitude was dropped as an overall factor is, so
   `wf_add(gaussian(40, 0.1, 10), square(40, 0.05))` and the same sum with a

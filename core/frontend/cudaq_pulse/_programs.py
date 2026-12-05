@@ -252,26 +252,15 @@ class _Placed(ScheduledKernel):
     @property
     def exposure(self) -> Exposure:
         """``ScheduledKernel.exposure``; of a call placed on given qudits,
-        read from the placed module, whose lines have their qudits."""
+        read from the placed module, whose lines have their qudits: with
+        the call's values where they set a wait length, else with the
+        carriers bound and, as a program without carriers has it, the float
+        arguments kept."""
         from ._exposure import report
 
-        if not self.carriers:
+        if not self.carriers or self.rescheduled:
             return report(self)
-        return report(_PlacedProgram(self))
-
-
-class _PlacedProgram:
-    """What ``_exposure.report`` reads of a program, for a call placed on
-    given qudits: its lock, its quantum system and its module with the
-    carriers bound and, as a program without carriers has it, the float
-    arguments kept."""
-
-    __slots__ = ("_lock", "_module", "quantum_system")
-
-    def __init__(self, view: ScheduledKernel) -> None:
-        self._lock = view._lock
-        self._module = _placement(view) if view.arguments else view._concrete()
-        self.quantum_system = view.quantum_system
+        return report(self, _placement(self) if self.arguments else self._concrete())
 
 
 def _placement(view: ScheduledKernel) -> Any:

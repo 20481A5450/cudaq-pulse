@@ -546,7 +546,10 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    has a wait of run-time length, a loop whose rounds overlap, whose
    operations repeat with different periods or that runs while the qudit is
    busy outside it, and a branch whose arms keep the qudit busy for
-   different lengths, where the less busy arm is counted. It works on a
+   different lengths, where the less busy arm is counted. A call whose
+   float values set a wait length is read with that length, as its
+   ``.duration`` is; the module without the values (``.generic``) has its
+   waits at their lowest lengths, and none of its rows is exact. It works on a
    program ``pulse.load`` read as on a compiled one, and is built when
    read: a program that never reads it loads none of it.
 
@@ -797,6 +800,26 @@ and implementation replace the module's:
 
    qudits = [system.qudits[0], system.qudits[2]]
    program = pulse.load(text, entry="main", qudits=qudits, classical=[decide])
+
+A function that is not scheduled is refused. ``schedule=`` names the policy
+to schedule it with, one of ``compile``'s (``"asap"``, ``"alap"``, ``"rcp"``,
+``"alap_rcp"``; the two with resource limits take them from the control
+system), as in ``pulse.load(text, entry="shot", qudits=qudits,
+schedule="asap")``, and ``load`` then schedules the entry where a compiled
+program is scheduled: on its qudits, with the control system's clocks on it.
+Only the entry is scheduled: a function it calls is kept as it is, and a
+call of a function that is not scheduled is refused.
+
+A call in such a function states no start and is placed by the function it
+runs, on each line: a line that function first uses at its cycle 40 is free
+for the caller until then. The function it runs is scheduled already and
+records its length, takes lines, tones, ``f64`` and ``i64``, returns the
+lines and tones it takes, and holds drives, readouts, waits of a fixed
+length, syncs and changes of a tone's phase or frequency; on a control system of several controllers
+a call is refused. The classical functions the entry calls are scheduled as
+a compiled kernel's are, with the latencies, links and controllers of the
+control system. ``schedule=`` is refused for a function that is scheduled
+already.
 
 A call of another function of the module is a placed ``pulse.call``: it
 states its start and its length (``start_cycles`` and ``duration_cycles``,
