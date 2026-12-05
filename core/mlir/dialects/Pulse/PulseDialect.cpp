@@ -16,6 +16,7 @@
 
 #define GET_TYPEDEF_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
@@ -33,7 +34,35 @@ using namespace mlir;
 #define GET_TYPEDEF_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.cpp.inc"
 
+MLIR_DEFINE_EXPLICIT_TYPE_ID(::pulse::CouplingLineType)
+
 namespace pulse {
+
+/// A type of the dialect: the generated parser's, then !pulse.coupling_line,
+/// in a context that registers it.
+Type PulseDialect::parseType(DialectAsmParser &parser) const {
+  llvm::SMLoc typeLoc = parser.getCurrentLocation();
+  llvm::StringRef mnemonic;
+  Type genType;
+  auto parseResult = generatedTypeParser(parser, &mnemonic, genType);
+  if (parseResult.has_value())
+    return genType;
+  if (mnemonic == CouplingLineType::getMnemonic() &&
+      holdsCouplingLines(*getContext()))
+    return CouplingLineType::get(getContext());
+  parser.emitError(typeLoc) << "unknown  type `" << mnemonic
+                            << "` in dialect `" << getNamespace() << "`";
+  return {};
+}
+
+/// A type of the dialect: the generated printer's, then
+/// !pulse.coupling_line.
+void PulseDialect::printType(Type type, DialectAsmPrinter &printer) const {
+  if (succeeded(generatedTypePrinter(type, printer)))
+    return;
+  if (isa<CouplingLineType>(type))
+    printer << CouplingLineType::getMnemonic();
+}
 
 namespace {
 template <typename... Ts>
@@ -45,13 +74,11 @@ void PulseDialect::initialize() {
   // Every type and op but those of coupling lines, which a context registers
   // only for a program that holds one (registerCouplingLines): a context
   // for programs without one registers what it did before they existed.
-  [this]<typename... Types>(List<Types...>) {
-    ((std::is_same_v<Types, CouplingLineType> ? void() : addTypes<Types>()),
-     ...);
-  }(List<
+  // (The type of a coupling line is not among the generated ones.)
+  addTypes<
 #define GET_TYPEDEF_LIST
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.cpp.inc"
-      >{});
+      >();
   [this]<typename... Ops>(List<Ops...>) {
     ((std::is_same_v<Ops, GetCouplingLineOp> ||
               std::is_same_v<Ops, DriveBasebandOp>

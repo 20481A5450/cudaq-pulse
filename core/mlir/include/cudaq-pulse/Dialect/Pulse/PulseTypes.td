@@ -118,17 +118,17 @@ def SchedulePolicy : I32Enum<"SchedulePolicy", "schedule policy", [
   let cppNamespace = "::pulse";
 }
 
-// Defined after the other types: the generated parser and printer try the
-// types in this order, so that the earlier ones are found as they were.
-def CouplingLineType : PulseType<"CouplingLine", "coupling_line"> {
-  let summary = "Physical coupling channel (linear resource)";
-  let description = [{
-    A `coupling_line` represents a channel that plays a baseband waveform,
-    with no tone, on a control of the quantum system: one qudit's own
-    tuning, or the control of the coupling of several qudits. Like drive
-    and readout lines, coupling lines are linear resources with time state.
-  }];
-}
+// `!pulse.coupling_line`: a channel that plays a baseband waveform, with no
+// tone, on a control of the quantum system: one qudit's own tuning, or the
+// control of the coupling of several qudits. Like drive and readout lines,
+// coupling lines are linear resources with time state. The type is written
+// by hand (CouplingLineType.h), not generated here: a context registers it,
+// with the ops of coupling lines, only for a program that holds one
+// (CouplingLines.h), and the dialect's generated type parser and printer,
+// which every program's types go through, are those of the types above.
+def CouplingLineType : Type<CPred<"::llvm::isa<::pulse::CouplingLineType>($_self)">,
+                            "Physical coupling channel (linear resource)",
+                            "::pulse::CouplingLineType">;
 
 //===----------------------------------------------------------------------===//
 // Composite type predicates

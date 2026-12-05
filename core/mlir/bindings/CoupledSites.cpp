@@ -29,6 +29,7 @@
 
 #define GET_TYPEDEF_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
