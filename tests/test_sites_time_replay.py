@@ -422,6 +422,7 @@ def test_segments_against_every_choice_of_arms(seed):
     except (CompilationError, UnsupportedError):
         return
     for c in range(4):
+
         def choose(branch, rounds, salt=seed * 31 + c):
             return random.Random(str((salt, branch, rounds))).random() < 0.5
 
