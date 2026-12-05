@@ -944,10 +944,9 @@ def _walk(
     (``_clocks.own_run_time``), and the line events off its grid are
     returned as (index, start, duration) in program cycles, with the
     violations of what they compute at run time. *slots* gets the
-    runtime-qudit slot of each line (-1 for none). Without *own*, a list
-    *phases* gets each drive's phase in exact turns
-    (``_line_limits._exact``); without *summary* too, the events are then
-    those of the check walk playing every iteration."""
+    runtime-qudit slot of each line (-1 for none). With *summary* and no
+    *own*, a list *phases* gets each drive's phase in exact turns
+    (``_line_limits._exact``)."""
     if values:
         if lowered.parameters:
             raise ValueError(
@@ -961,13 +960,7 @@ def _walk(
     module = lowered._concrete()
     off_grid: Sequence[tuple[int, int, int]] = ()
     problems: list[str] = []
-    if summary is None and phases is not None and own is None:
-        with lowered._lock:
-            lines, events = module.controller_events(
-                _PARAMETERS, _AMPLITUDES, slots, None, None, segments, phases
-            )
-        frames: dict[str, Any] = {}
-    elif summary is not None:
+    if summary is not None:
         repeats, periods = summary
         with lowered._lock:
             if own is None:
@@ -988,7 +981,7 @@ def _walk(
                 )
                 for index, end in ends:
                     events[index]["end_cycles"] = end
-        frames = {}
+        frames: dict[str, Any] = {}
     else:
         # A check (without *values*) needs no value the export cannot name.
         with lowered._lock:
@@ -1034,6 +1027,19 @@ def _walk(
         for line in lines:
             line["fine_delay_ns"] = fine.get((line["role"], line["qudit"]), 0.0)
     return lines, events, frames, off_grid, problems
+
+
+def _check_walk(lowered: ScheduledKernel, phases: list[Any]) -> tuple[list[Any], list[Any]]:
+    """The lines and events of the check walk of *lowered* playing every
+    iteration of every loop, at the values of its call where it has them;
+    the list *phases* gets each drive's phase in exact turns
+    (``_line_limits._exact``)."""
+    module = lowered._concrete()
+    with lowered._lock:
+        lines, events = module.controller_events(
+            _PARAMETERS, _AMPLITUDES, None, None, None, None, phases
+        )
+    return lines, events
 
 
 def _walk_structured(

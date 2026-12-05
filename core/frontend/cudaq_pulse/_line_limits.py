@@ -535,7 +535,7 @@ def violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple
     if lowered._role is not None and lowered._unbound():
         # Which line a runtime qudit plays on is known per call.
         return [], False
-    from .controller import _walk
+    from .controller import _check_walk, _walk
 
     values = not lowered.parameters
     played: list[_Played] = []
@@ -556,13 +556,13 @@ def violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple
                 and _materialized(tree, events, 0, (), played, _exact(phases))
             ):
                 phases = []
-                lines, events, *_ = _walk(lowered, values, None, True, phases=phases)
+                lines, events = _check_walk(lowered, phases)
                 played = []
         if not played:
             played = _every_drive(events, phases)
     else:
         phases = []
-        lines, events, *_ = _walk(lowered, values, None, True, phases=phases)
+        lines, events = _check_walk(lowered, phases)
         played = _every_drive(events, phases)
     on_line: dict[int, list[_Played]] = {}
     for p in played:
