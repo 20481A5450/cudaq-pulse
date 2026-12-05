@@ -61,13 +61,20 @@ _TWO_PI = 0xC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74
 _TWO_PI_BITS = 189
 
 
-def _exact(phases: list[Any]) -> tuple[int, dict[int, tuple[int, int]]]:
-    """The phases a check walk counts (``controller_events(phases=)``): the
-    turns of a whole turn, and by event the drive's phase in those turns at
-    its start and at its end, each in [0, that). The walk counts a phase as
-    time / (b * 2**64) + value / 2**128 turns (Turns.h): over b * 2**128
-    both are whole."""
-    b: int = phases[0]
+# The turns a check walk counts phases in: (the turns of a whole turn, the
+# turns a tone gains per hertz over one cycle, as a fraction).
+_Grid = tuple[int, Fraction]
+
+
+def _exact(phases: list[Any]) -> tuple[_Grid, dict[int, tuple[int, int, float]]]:
+    """The phases a check walk counts (``controller_events(phases=)``): its
+    grid, and by event the drive's phase in its turns at its start and at
+    its end, each in [0, a whole turn), and the frequency its tone's phase
+    is counted from. The walk counts a phase as time / (b * 2**64) + value
+    / 2**128 turns, a cycle lasting a / b seconds (Turns.h): over b *
+    2**128 both are whole."""
+    a: int = phases[0]
+    b: int = phases[1]
     whole = b << 128
 
     def turns(time_high: int, time_low: int, value_high: int, value_low: int) -> int:
@@ -75,7 +82,8 @@ def _exact(phases: list[Any]) -> tuple[int, dict[int, tuple[int, int]]]:
         value = value_high << 64 | value_low
         return ((time << 64) + value * b) % whole
 
-    return whole, {entry[0]: (turns(*entry[1:5]), turns(*entry[5:9])) for entry in phases[1:]}
+    exact = {e[0]: (turns(*e[1:5]), turns(*e[5:9]), e[9]) for e in phases[2:]}
+    return (whole, Fraction(a << 128)), exact
 
 
 def _radians(turns: int, whole: int) -> float:
@@ -331,14 +339,15 @@ class _Played:
         event: Mapping[str, Any],
         shift: int,
         ctx: tuple[Any, ...],
-        exact: tuple[int, int, int] | None,
+        exact: tuple[int, int, float, _Grid] | None,
     ) -> None:
         self.event = event
         self.start: int = event["start_cycles"] + shift
         self.end: int = event["end_cycles"] + shift
         self.ctx = ctx
-        # Its tone's phase at its start and at its end, in turns of a whole
-        # turn, exactly: (start, end, whole); None where the walk counts
+        # Its tone's phase at its start and at its end, in the turns of the
+        # walk's grid, exactly, and the frequency that phase is counted
+        # from: (start, end, frequency, grid); None where the walk counts
         # none (a phase known only at run time).
         self.exact = exact
         # Its violations of the slew limit and of the offset limit, each a
@@ -350,12 +359,12 @@ class _Played:
 def _every_drive(events: Sequence[Mapping[str, Any]], phases: list[Any]) -> list[_Played]:
     """The drives of *events*, a walk of every round, with the exact
     phases the walk counted (*phases*, ``_exact``)."""
-    whole, exact = _exact(phases)
+    grid, exact = _exact(phases)
     played = []
     for index, event in enumerate(events):
         if event["kind"] == "drive":
             turns = exact.get(index)
-            played.append(_Played(event, 0, (), None if turns is None else (*turns, whole)))
+            played.append(_Played(event, 0, (), None if turns is None else (*turns, grid)))
     return played
 
 
@@ -371,7 +380,7 @@ def _materialized(
     shift: int,
     ctx: tuple[Any, ...],
     out: list[_Played],
-    exact: tuple[int, dict[int, tuple[int, int]]],
+    exact: tuple[_Grid, dict[int, tuple[int, int, float]]],
     loops: tuple[tuple[int, int], ...] = (),
 ) -> bool:
     """The drives of *nodes* (``_loops._tree``), each loop read from the
@@ -384,7 +393,8 @@ def _materialized(
     phase for it. ``False`` where that does not hold: a tone whose
     frequency changes from round to round, or a phase known in one round and
     not the other."""
-    whole, phases = exact
+    grid, phases = exact
+    whole = grid[0]
     for node in nodes:
         if type(node) is int:
             event = events[node]
@@ -405,7 +415,7 @@ def _materialized(
                     else:
                         turns[0] += j * (now[0] - was[0])
                         turns[1] += j * (now[1] - was[1])
-            played = None if turns is None else (turns[0] % whole, turns[1] % whole, whole)
+            played = None if turns is None else (turns[0] % whole, turns[1] % whole, turns[2], grid)
             out.append(_Played(event, shift, ctx, played))
             continue
         size = node.end - node.begin
@@ -921,10 +931,12 @@ def _most(by_line: Mapping[int, list[Any]]) -> tuple[float, dict[int, Any]] | No
 
 def _join(previous: _Played, last: complex, p: _Played, first: complex) -> float:
     """The step from *previous*'s last sample to *p*'s first, which starts
-    where it ends: on one tone, the change the line plays, which plays a
-    sample times e^(-i phase), *first* turned back by the change of the
-    tone's phase from the end of *previous* (counted exactly, on the tone's
-    own frame); else, on another frequency or at a phase known only at run
+    where it ends: at one frequency, the change the line plays, which plays
+    a sample times e^(-i phase), *first* turned back by the change of phase
+    from the end of *previous*, counted exactly: each tone's phase is
+    counted from a frequency of its own, so two tones' phases differ by
+    that frequencies' difference times the time from the start of the shot
+    as well. Else, on another frequency or at a phase known only at run
     time, the most it can be."""
     frequency = p.event["frequency_hz"]
     if (
@@ -933,8 +945,13 @@ def _join(previous: _Played, last: complex, p: _Played, first: complex) -> float
         and previous.exact is not None
         and p.exact is not None
     ):
-        turns, _, whole = p.exact
-        turn = _radians(turns - previous.exact[1], whole)
+        turns, _, counted, grid = p.exact
+        turns -= previous.exact[1]
+        if counted != previous.exact[2]:
+            # (Hz) x (cycles) x (turns per Hz per cycle), rounded once.
+            hz = Fraction(counted) - Fraction(previous.exact[2])
+            turns += round(hz * p.start * grid[1])
+        turn = _radians(turns, grid[0])
         if turn == 0.0:
             return abs(first - last)
         return abs(first * complex(math.cos(turn), -math.sin(turn)) - last)
