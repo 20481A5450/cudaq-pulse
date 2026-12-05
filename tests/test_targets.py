@@ -185,7 +185,9 @@ def test_each_tutorial_of_a_target_is_found_by_its_use_case(folder):
         ]
         assert use_cases, f"{tutorial.name} is under no use case"
         listed = [p for p in use_cases if name in _toctree(_DOCS / "tutorials" / "by_use_case" / p)]
-        assert listed, f"{tutorial.name}: no use case of {use_cases} lists it in its table of contents"
+        assert listed, (
+            f"{tutorial.name}: no use case of {use_cases} lists it in its table of contents"
+        )
         assert name in _links(_DOCS / "tutorials" / "index.rst"), tutorial.name
         assert name in index, f"{folder.name}/index.rst does not link {tutorial.name}"
 
