@@ -587,8 +587,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tuning is its fifth argument (`PhysicalQudit(0, 5.0e9, 50.0, 30.0, f)`)
   and a coupling's control and charge coupling follow its operator
   (`Coupling((0, 1), 4.0e6, {}, None, g)`); the arguments taken by position
-  before keep their places. A coupling given `operator=` takes no control or
-  charge coupling yet. A tuning gives the
+  before keep their places. A coupling given `operator=` takes a control
+  too (`Coupling((0, 1), 0.0, operator=f, control=g)`): a pulse on its
+  coupling line adds `2 pi (g(A) - g(0)) (O + O^dagger)` at baseband, each
+  part of `O` turning in the qudits' references as its static term does; it
+  takes no charge coupling. A tuning gives the
   qudit's 0-1 frequency in Hz, or the frequency and the anharmonicity as a pair; a
   control gives the pair's exchange in Hz, and at amplitude 0 the
   coupling's `strength_hz`, which the system checks when it is built

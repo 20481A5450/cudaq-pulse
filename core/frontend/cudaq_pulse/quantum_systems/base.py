@@ -1222,8 +1222,10 @@ class Coupling:
     Such a coupling does not dress its qudits' tones, a system file cannot
     hold it (``QuantumSystem.as_dict()`` refuses it), and a pickle holds it
     only when ``operator`` is a function defined at the top level of a
-    module. A coupling given ``operator=`` takes no ``control`` or
-    ``charge_coupling_hz`` yet. A coupling is read-only: ``replace`` makes a
+    module. Given ``control=`` too, a pulse on the coupling's coupling line
+    adds ``2 pi (control(A) - control(0)) (O + O^dagger)``, at baseband;
+    such a coupling takes no ``charge_coupling_hz``. A coupling is
+    read-only: ``replace`` makes a
     changed copy, and ``copy.copy`` of a coupling given ``operator=`` gives
     the coupling itself.
 

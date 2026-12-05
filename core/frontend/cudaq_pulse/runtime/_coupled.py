@@ -15,7 +15,11 @@ with the system the program is simulated on:
   change from the qudit's idle frequency, which the simulation turns at;
 - a pulse on the line of a pair adds the change of the pair's exchange,
   ``2 pi (J(a) - J(0)) (a^dagger b + a b^dagger)``, turning at the
-  difference of the two qudits' frequencies as the static exchange does.
+  difference of the two qudits' frequencies as the static exchange does;
+- a pulse on the line of a pair whose coupling states its own operator
+  (``Coupling(..., operator=f, control=c)``) adds
+  ``2 pi (c(a) - c(0)) (O + O^dagger)``, each part of ``O`` turning as its
+  static term turns (``_operator_terms``).
 
 ``simulate`` comes here only after the lowering refused a program for
 holding a coupling line: a program without one is simulated by the code it
@@ -214,21 +218,24 @@ class _Mapping:
             shift = self._kept[key] = self._shift(what, qudits, amplitudes)
         # A callback's value is half its sample (WaveformCallback.h): the
         # number operator's coefficient is the whole shift, the exchange's
-        # half of it on each of X X and Y Y.
-        values = (_RADIANS if what else 2.0 * _RADIANS) * sign * shift
+        # half of it on each of X X and Y Y, and a term of a stated
+        # operator's the whole change, as its static term holds the
+        # coupling's strength (_operator_terms.operator_attributes).
+        values = (_RADIANS if what == 1 or what == 2 else 2.0 * _RADIANS) * sign * shift
         self.fastest = max(self.fastest, float(np.max(np.abs(values), initial=0.0)))
         mapped = [*params[:_HEADER], *values.tolist()]
         return mapped if params.__class__ is list else tuple(mapped)
 
     def _shift(self, what: int, qudits: tuple[int, ...], amplitudes: Any) -> Any:
         """In Hz, at each of *amplitudes*: the frequency shift of the qudit
-        (*what* 0), its anharmonicity's (1), or the change of the pair's
-        exchange (2)."""
+        (*what* 0), its anharmonicity's (1), the change of the pair's
+        exchange (2), or of the rate of the operator its coupling states
+        (3)."""
         from ..quantum_systems.tuning import evaluated
 
         target = self._target
         described = target._description
-        if what == 2:
+        if what == 2 or what == 3:
             control = described.coupling(*qudits).control
             if control is None:
                 raise NotFoundError(
@@ -236,7 +243,15 @@ class _Mapping:
                     f"system {target.name!r} has no control, so nothing says what the pulse on "
                     "its coupling line does there; give it one: Coupling(..., control=...)"
                 )
-            return evaluated(control, amplitudes) - evaluated(control, np.zeros(1))[0]
+            change = evaluated(control, amplitudes) - evaluated(control, np.zeros(1))[0]
+            if change.dtype.kind == "c":
+                raise InvalidValueError(
+                    f"simulate(): the control of the coupling of qudits {qudits[0]} and "
+                    f"{qudits[1]} gives a complex rate for a real amplitude played at "
+                    "baseband, whose phase nothing turns; play it at the line's tone, "
+                    "drive(line, waveform, tone=line.tone), or give a real rate"
+                )
+            return change
         (qudit,) = qudits
         tuning = described.qudits[qudit].tuning
         if tuning is None:

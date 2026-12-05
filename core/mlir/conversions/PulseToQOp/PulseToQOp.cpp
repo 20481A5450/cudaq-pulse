@@ -845,6 +845,45 @@ appendOperatorTerms(ModuleOp module, DenseF64ArrayAttr terms,
   return success();
 }
 
+/// The records of `pulse.operator_terms` (see appendOperatorTerms) of the
+/// coupling of qudits `a` and `c`, in either order: for each, its qudits as
+/// the coupling names them, its quadrature and rate, and the matrices of
+/// its two qudits. A pulse on the pair's coupling line scales each by the
+/// change of the coupling's control (kMappedSamples, what 3), turning as
+/// the record turns. Empty for a pair whose coupling states no operator.
+struct OperatorRecord {
+  int64_t a, b;
+  double quadrature, rate;
+  ArrayRef<double> matrixA, matrixB;
+};
+LLVM_ATTRIBUTE_NOINLINE static SmallVector<OperatorRecord>
+operatorRecordsOf(ModuleOp module, int64_t a, int64_t c) {
+  SmallVector<OperatorRecord> found;
+  auto terms = module->getAttrOfType<DenseF64ArrayAttr>("pulse.operator_terms");
+  if (!terms)
+    return found;
+  ArrayRef<double> values = terms.asArrayRef();
+  size_t at = 0;
+  // appendOperatorTerms has checked the records before this is asked.
+  while (values.size() - at >= 8) {
+    const auto qa = static_cast<int64_t>(values[at]);
+    const auto qb = static_cast<int64_t>(values[at + 1]);
+    const auto da = static_cast<size_t>(values[at + 6]);
+    const auto db = static_cast<size_t>(values[at + 7]);
+    const double quadrature = values[at + 3];
+    const double rate = values[at + 4];
+    at += 8;
+    const size_t sizeA = 2 * da * da, sizeB = 2 * db * db;
+    if (values.size() - at < sizeA + sizeB)
+      break;
+    if ((qa == a && qb == c) || (qa == c && qb == a))
+      found.push_back({qa, qb, quadrature, rate, values.slice(at, sizeA),
+                       values.slice(at + sizeA, sizeB)});
+    at += sizeA + sizeB;
+  }
+  return found;
+}
+
 /// The readout crosstalk terms of the program's readouts on this path
 /// (module attributes `pulse.crosstalk_pairs`, `pulse.crosstalk_chi_hz` and
 /// `pulse.readout_resonators`): for each readout of a qudit z that an entry
@@ -1123,7 +1162,9 @@ pulseTrain(ArrayRef<pulse::Occurrence> occurrences,
 /// the control the line reaches, not yet a coefficient. After the header
 /// come what the term is (0: the qudit's frequency shift on its number
 /// operator, 1: half its anharmonicity shift on n (n - 1), 2: the change of
-/// the pair's exchange), its sign, the number of the line's qudits and
+/// the pair's exchange, 3: the change of a term of the operator a pair's
+/// coupling states, operatorRecordsOf), its sign, the number of the line's
+/// qudits and
 /// their indices, then the samples, one per program cycle. The quantum
 /// system's tuning or control maps them (runtime/_coupled.py); no
 /// evaluator knows the kind, so a term nobody mapped fails where it is
@@ -1669,6 +1710,23 @@ struct PulseToQOpPass
         int64_t a = qudits[0], c = qudits[1];
         if (!ops.simulated(a) || !ops.simulated(c))
           continue;
+        // A coupling that states its own operator: the change of its control
+        // on each of the operator's terms, turning as the term turns
+        // (runtime/_operator_terms.py writes them for this simulation).
+        if (SmallVector<OperatorRecord> records =
+                operatorRecordsOf(module, a, c);
+            !records.empty()) {
+          for (auto [term, record] : llvm::enumerate(records)) {
+            SmallVector<Value, 2> leaves{ops.matrix(record.a, record.matrixA),
+                                         ops.matrix(record.b, record.matrixB)};
+            WaveformCallbackData callback =
+                unmapped(3.0, 1.0, record.rate * startNs,
+                         static_cast<int32_t>(record.quadrature), record.rate);
+            allProducts.push_back(ops.matrixProduct(
+                leaves, 0.0, &callback, name + "_" + std::to_string(term)));
+          }
+          continue;
+        }
         if (!quditFreqHz.count(a) || !quditFreqHz.count(c)) {
           o.op->emitError("a pulse on a coupling line reaches a qudit the "
                           "simulated system gives no frequency for");

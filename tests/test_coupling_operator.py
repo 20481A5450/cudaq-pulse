@@ -156,15 +156,11 @@ def test_the_operator_comes_fourth_by_position_before_the_control():
 
 
 @pytest.mark.parametrize(
-    ("keywords", "named"),
-    [
-        ({"control": exchange_hz}, "a control"),
-        ({"charge_coupling_hz": 3.0e6}, "a charge coupling"),
-        ({"control": exchange_hz, "charge_coupling_hz": 3.0e6}, "a charge coupling"),
-    ],
+    "keywords",
+    [{"charge_coupling_hz": 3.0e6}, {"control": exchange_hz, "charge_coupling_hz": 3.0e6}],
 )
-def test_an_operator_with_a_control_or_a_charge_coupling_is_refused(keywords, named):
-    message = rf"qudits \(0, 1\) is given an operator and {named}; .* operator= alone"
+def test_an_operator_with_a_charge_coupling_is_refused(keywords):
+    message = r"qudits \(0, 1\) is given an operator and a charge coupling; .* own control"
     with pytest.raises(InvalidValueError, match=message):
         Coupling([0, 1], 2.0e6, operator=two_photon, **keywords)
     with pytest.raises(InvalidValueError, match=message):
@@ -172,9 +168,63 @@ def test_an_operator_with_a_control_or_a_charge_coupling_is_refused(keywords, na
     if len(keywords) == 1:
         with pytest.raises(InvalidValueError, match=message):
             Coupling((0, 1), 2.0e6, **keywords).replace(operator=two_photon)
-    with pytest.raises(InvalidValueError, match=message):
-        made = type(Coupling((0, 1), 2.0e6, operator=hopping))
-        made((0, 1), 2.0e6, operator=two_photon, **keywords)
+
+
+def test_an_operator_and_a_control_make_one_coupling_of_both():
+    both = Coupling([0, 1], 2.0e6, operator=two_photon, control=exchange_hz)
+    assert both.operator is two_photon and both.control is exchange_hz
+    assert both.qudits == (0, 1) and both.charge_coupling_hz is None
+    assert type(both).__name__ == "Coupling" and isinstance(both, Coupling)
+    assert repr(both) == (
+        "Coupling(qudits=(0, 1), strength_hz=2000000.0, calibrations={}, "
+        f"operator=two_photon, control={exchange_hz!r})"
+    )
+    again = Coupling((0, 1), 2.0e6, {}, two_photon, exchange_hz)
+    assert again == both and hash(again) == hash(both)
+    # Not equal to a coupling of the operator alone or of the control alone,
+    # either way round, nor to one of another operator.
+    for other in (
+        Coupling((0, 1), 2.0e6, operator=two_photon),
+        Coupling((0, 1), 2.0e6, control=exchange_hz),
+        Coupling((0, 1), 2.0e6, operator=hopping, control=exchange_hz),
+    ):
+        assert both != other and other != both
+    assert both.replace(control=None) == Coupling((0, 1), 2.0e6, operator=two_photon)
+    assert both.replace(operator=None) == Coupling((0, 1), 2.0e6, control=exchange_hz)
+    assert both.replace(operator=hopping).operator is hopping
+    assert both.replace(operator=hopping).control is exchange_hz
+    assert Coupling((0, 1), 2.0e6, operator=two_photon).replace(control=exchange_hz) == both
+    assert Coupling((0, 1), 2.0e6, control=exchange_hz).replace(operator=two_photon) == both
+    assert copy.copy(both) is both and copy.deepcopy(both) is both
+    back = pickle.loads(pickle.dumps(both))
+    assert back == both and back.operator is two_photon and back.control is exchange_hz
+    with pytest.raises(pickle.PicklingError, match=r"control of the coupling of qudits 0 and 1"):
+        pickle.dumps(Coupling((0, 1), 2.0e6, operator=two_photon, control=lambda a: 2.0e6))
+    made = type(both)
+    assert made((0, 1), 2.0e6, operator=two_photon) == Coupling(
+        (0, 1), 2.0e6, operator=two_photon
+    )
+
+
+def test_a_coupling_of_both_has_a_fingerprint_of_both():
+    def built(coupling):
+        return pulse.quantum_system(
+            name="pair",
+            qudits={
+                0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=None),
+                1: PhysicalQudit(1, 8.0e9, 0.0, 0.0, anharmonicity_hz=None),
+            },
+            couplings=[coupling],
+            model=OscillatorModel(),
+        )
+
+    both = built(Coupling((0, 1), 2.0e6, operator=two_photon, control=exchange_hz))
+    alone = built(Coupling((0, 1), 2.0e6, operator=two_photon))
+    controlled = built(Coupling((0, 1), 2.0e6, control=exchange_hz))
+    assert len({both.fingerprint, alone.fingerprint, controlled.fingerprint}) == 3
+    assert both.couplings[0].control is exchange_hz
+    with pytest.raises(QuantumSystemDefinitionError, match=r"couplings\[0\].control"):
+        built(Coupling((0, 1), 1.0e6, operator=two_photon, control=exchange_hz))
 
 
 def test_a_control_or_charge_coupling_given_none_takes_an_operator():

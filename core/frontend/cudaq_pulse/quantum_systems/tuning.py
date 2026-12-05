@@ -295,7 +295,17 @@ def _interpolated(amplitudes: tuple[Any, ...], values: tuple[Any, ...], at: Any,
     them is an ``InvalidValueError``."""
     import numpy as np
 
-    given = np.asarray(at, dtype=float)
+    given = np.asarray(at)
+    if given.dtype.kind == "c":
+        if np.any(given.imag):
+            raise InvalidValueError(
+                f"the table is given at real amplitudes{unit and ' (' + unit.strip() + ')'}; "
+                f"{at!r} has an imaginary part: give the phase of a drive at a coupling "
+                "line's tone with shift_phase(line.tone, ...), or make the control a "
+                "function of the complex amplitude"
+            )
+        given = given.real
+    given = np.asarray(given, dtype=float)
     if given.size and (given.min() < amplitudes[0] or given.max() > amplitudes[-1]):
         raise InvalidValueError(
             f"the table is given from {amplitudes[0]} to {amplitudes[-1]}{unit}; "
@@ -801,7 +811,7 @@ class _Controlled:
         control, strength = self.control, self.strength_hz
         if control is not None and strength is not None and _finite(strength):
             try:
-                idle = float(control(0.0))
+                idle = _hz(control(0.0))
             except Exception as error:  # noqa: BLE001 - anyone's callable
                 problems.append(
                     Problem(
@@ -815,7 +825,8 @@ class _Controlled:
                     problems.append(
                         Problem(
                             f"gives {idle!r} Hz at amplitude 0, and the coupling's "
-                            f"strength_hz is {strength!r}: both are its idle exchange",
+                            f"strength_hz is {strength!r}: both are its idle "
+                            f"{'exchange' if self.operator is None else 'rate'}",
                             path=f"{where}.control",
                             value=control,
                             fix=f"make them agree within {_IDLE_TOLERANCE_HZ:g} Hz",
@@ -849,6 +860,14 @@ class _Controlled:
                         )
                     )
         return problems
+
+
+def _hz(value: Any) -> Any:
+    """What a control gives at one amplitude, as a float, or as a complex
+    number where it has an imaginary part (a pump's control may give one:
+    its rate's phase)."""
+    found = complex(value)
+    return found.real if found.imag == 0.0 else found
 
 
 def _rebuilt_coupling(values: dict[str, Any]) -> Coupling:
@@ -1056,7 +1075,12 @@ def evaluated(given: Any, amplitudes: Any) -> Any:
     that gives a pair gives a pair of arrays."""
     import numpy as np
 
-    at = np.asarray(amplitudes, dtype=float)
+    at = np.asarray(amplitudes)
+    # Complex amplitudes (a drive at a coupling line's tone) are given as
+    # they are; a control may give complex Hz (the rate's phase): kept
+    # complex where an imaginary part is not zero.
+    kind: Any = complex if at.dtype.kind == "c" else float
+    at = np.asarray(at, dtype=kind)
     try:
         found = given(at)
         if isinstance(found, tuple):
@@ -1064,13 +1088,23 @@ def evaluated(given: Any, amplitudes: Any) -> Any:
             if len(pair) == 2 and all(np.shape(v) == at.shape for v in found):
                 return pair
         elif np.shape(found) == at.shape:
-            return np.asarray(found, dtype=float)
+            return _real_where_real(np.asarray(found))
     except (TypeError, ValueError):
         pass
-    if at.size and isinstance(given(float(at.reshape(-1)[0])), tuple):
+    if at.size and isinstance(given(kind(at.reshape(-1)[0])), tuple):
         first, second = np.vectorize(given, otypes=[float, float])(at)
         return (first, second)
-    return np.vectorize(given, otypes=[float])(at)
+    return _real_where_real(np.vectorize(given, otypes=[complex])(at))
+
+
+def _real_where_real(found: Any) -> Any:
+    """*found* as floats, or as complex numbers where one has an imaginary
+    part."""
+    import numpy as np
+
+    if found.dtype.kind == "c":
+        return found if np.any(found.imag) else np.ascontiguousarray(found.real, dtype=float)
+    return np.asarray(found, dtype=float)
 
 
 # ── What a system file holds of them ───────────────────────────────────────
