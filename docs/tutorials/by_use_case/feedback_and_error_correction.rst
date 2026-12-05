@@ -56,7 +56,7 @@ decoders and estimators. Read first: :doc:`../measure_and_react`.
          Advanced · A CPU; "Measure and React" and "Calling Classical Code During Quantum Runtime" first · Transmons
 
 A card whose last line names one target leads to a tutorial of that
-target, kept with the target's pages under :doc:`../../targets/index`. A
+target. A
 card that names several leads to a tutorial with a tab for each: pick the
 target at its top.
 All the groups are on :doc:`../index`.
@@ -65,3 +65,6 @@ All the groups are on :doc:`../index`.
    :hidden:
 
    ../measure_and_react
+   ../../targets/transmons/tutorials/classical_calls
+   ../../targets/transmons/tutorials/realtime_decoding
+   ../../targets/transmons/tutorials/t_state_injection

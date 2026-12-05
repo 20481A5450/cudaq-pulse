@@ -67,7 +67,7 @@ it. Read first: :doc:`../control_electronics`.
          Advanced · A CPU; "Lowering to Your Controller's Instruction Set" first
 
 A card whose last line names one target leads to a tutorial of that
-target, kept with the target's pages under :doc:`../../targets/index`. A
+target. A
 card that names several leads to a tutorial with a tab for each: pick the
 target at its top.
 All the groups are on :doc:`../index`.
@@ -76,5 +76,7 @@ All the groups are on :doc:`../index`.
    :hidden:
 
    ../control_electronics
+   ../../targets/transmons/tutorials/control_systems
+   ../../targets/transmons/tutorials/kernel_to_controller
    ../isa_lowering
    ../isa_limits
