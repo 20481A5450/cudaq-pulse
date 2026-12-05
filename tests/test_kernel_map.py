@@ -259,8 +259,28 @@ def test_a_measured_branch_is_averaged_and_a_branch_that_turns_the_tone_is_refus
     # Whatever it starts in, the qubit ends in |0> when its pi / 2 is
     # undone by the outcome: here the map of a measure-and-flip.
     assert np.trace(m(np.array([1, 0]))).real == pytest.approx(1.0, abs=1e-9)
-    with pytest.raises(pulse.UnsupportedError, match="inside a measurement-conditioned branch"):
+    with pytest.raises(pulse.UnsupportedError, match="on a branch of a measurement"):
         pulse.simulate_map(turned, qs.qudits[0], levels=2)
+
+
+@pulse.classical(max_latency_ns=200)
+def _phase_from(bits: pulse.Bits) -> float:
+    return 0.5 if bits[0] else 0.0
+
+
+def test_a_tone_set_by_a_value_known_at_run_time_is_refused():
+    @pulse.kernel
+    def answered(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        m = readout(r, square(40, 0.05))
+        sync(d, r)
+        shift_phase(d.tone, _phase_from.submit([m]).result())
+        drive(d, square(40, PI_AMP / 2))
+
+    with pytest.raises(pulse.UnsupportedError, match="known only at run time"):
+        pulse.simulate_map(answered, _target().qudits[0], levels=2)
 
 
 def test_a_map_says_what_it_cannot_take():
@@ -279,3 +299,75 @@ def test_a_map_says_what_it_cannot_take():
     with pytest.raises(InvalidValueError, match="acts on states of dimension 2"):
         m(np.eye(3))
     assert repr(m) == "<KernelMap of qudits (0,) at levels (2,)>"
+
+
+# ── The tone at the end, as the next pulse sees it ───────────────────────────
+# Populations do not depend on the reference a state is seen in, so the map of
+# a program, then the map of a probe pulse on the line's own tone, must give
+# the populations of the program and the probe simulated as one.
+
+
+@pulse.kernel
+def probe(q):
+    drive(get_drive_line(q), square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def virtual_z_then_drive(q, with_probe: bool):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    shift_phase(d.tone, math.pi / 2)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def shift_then_drive(q, with_probe: bool):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    shift_frequency(d.tone, 1e6)
+    wait(d, 400 * pulse.ns)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, 400 * pulse.ns)
+    if with_probe:
+        # Back at the native frequency, the probe plays as it does alone;
+        # the change keeps the tone's phase.
+        shift_frequency(d.tone, -1e6)
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def other_tone_then_drive(q, with_probe: bool):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP))
+    drive(d, square(40, PI_AMP / 4), tone=d.tones[(1, 2)])
+    shift_phase(d.tones[(1, 2)], 1.0)
+    shift_phase(d.tone, 0.7)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pytest.mark.parametrize(
+    "kernel",
+    [virtual_z_then_drive, shift_then_drive, other_tone_then_drive],
+    ids=["virtual-z", "frequency-change", "other-tone"],
+)
+@pytest.mark.parametrize("levels", [2, 3])
+def test_the_map_is_seen_from_the_tone_the_next_pulse_plays_on(kernel, levels):
+    qs = _target(t1_us=30.0)
+    q = qs.qudits[0]
+    if kernel is other_tone_then_drive and levels == 2:
+        pytest.skip("the 1-2 tone needs a third level")
+    ground = np.zeros(levels)
+    ground[0] = 1
+    composed = pulse.simulate_map(probe, q, levels=levels) @ pulse.simulate_map(
+        kernel, q, False, levels=levels
+    )
+    whole = pulse.simulate(kernel, q, True, levels=levels, initial_state=ground)
+    np.testing.assert_allclose(
+        np.diag(composed(ground)).real, np.diag(whole.density_matrix).real, atol=1e-6
+    )

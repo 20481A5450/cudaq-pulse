@@ -238,48 +238,78 @@ class KernelMap:
         return f"<KernelMap of qudits {self.qudits} at levels {self.levels}>"
 
 
+def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, float]:
+    """The phase of each qudit's drive line's own tone at the end of
+    *lowered*, past the phase a tone at the line's native frequency would
+    have, read from the scheduled program (a drive or a tone change, the
+    last on that tone). A qudit with several drive lines has its first
+    one's. Refused when the tone ends in a way known only at run time, or one
+    way on one branch of a measurement and another on another."""
+    frequencies = lowered.quantum_system.frequencies
+    # The module of this call, its values bound.
+    module = lowered._concrete()
+    # A drive line whose tone nothing touched keeps its native frequency
+    # and phase 0.
+    exported = lowered.export_to_controller()
+    lines = {
+        line["line"]: line["qudit"] for line in exported["lines"] if line.get("role") == "drive"
+    }
+    drive_lines = set(lines.values())
+    # A tone the program sets from a value known only at run time (a call's
+    # answer) has no number in the scheduled program's walk; the export marks
+    # it. Any such value on a drive line is refused, whichever of the line's
+    # tones it is on.
+    for event in exported["events"]:
+        qudit = lines.get(event.get("line"))
+        if qudit is None or event.get("kind") not in ("drive", "frame_update"):
+            continue
+        if event.get("frequency_hz", 0.0) is None or event.get("phase_rad", 0.0) is None:
+            raise UnsupportedError(
+                f"the program sets the tone of qudit {qudit}'s drive line to a value known "
+                "only at run time, so its tone at the end is not known; simulate_map takes "
+                "programs whose tones are known when they compile"
+            )
+    ends: list[dict[int, float]] = []
+    with lowered._lock:
+        # Every measurement read 0, then every one read 1.
+        for outcome in (0, 1):
+            _, finals = module.drive_frames([], outcome)
+            phases: dict[int, float] = dict.fromkeys(drive_lines, 0.0)
+            seen: set[int] = set()
+            for qudit, role, frequency, phase, at_ns in finals:
+                if role != "drive" or qudit in seen:
+                    continue
+                seen.add(qudit)
+                if not (math.isfinite(frequency) and math.isfinite(phase)):
+                    raise UnsupportedError(
+                        f"the program sets the tone of qudit {qudit}'s drive line to a value "
+                        "known only at run time, so its tone at the end is not known; "
+                        "simulate_map takes programs whose tones are known when they compile"
+                    )
+                # Its phase at the end, from its last phase at the rate it is
+                # off the native frequency.
+                native = float(frequencies[qudit])
+                turned = 2 * math.pi * (frequency - native) * (duration_ns - at_ns) * 1e-9
+                phases[qudit] = phase + turned
+            ends.append(phases)
+    for qudit, phase in ends[0].items():
+        other = ends[1].get(qudit)
+        if other is None or abs(math.remainder(other - phase, 2 * math.pi)) > 1e-9:
+            raise UnsupportedError(
+                f"the program changes the tone of qudit {qudit}'s drive line on a branch of a "
+                "measurement, so its tone at the end depends on the outcome; simulate_map "
+                "takes programs whose tones end one way"
+            )
+    return ends[0]
+
+
 def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: float) -> list[float]:
     """For each qudit of *lowered*, the angle its own reference in *simulated*
     has turned past its drive tone's by the program's end, for level 1 (level
     k turns k times as far); 0 for a qudit without a drive line."""
-    exported = lowered.export_to_controller()
-    compiled = lowered.quantum_system
-    frequencies = compiled.frequencies
+    frequencies = lowered.quantum_system.frequencies
     qudits = tuple(lowered.qudits)
-    # Each qudit's drive line at its 0-1 tone, else its first drive line.
-    lines: dict[int, tuple[int, float]] = {}
-    for line in exported["lines"]:
-        q = line.get("qudit")
-        if line.get("role") != "drive" or q not in qudits:
-            continue
-        native = float(line["native_frequency_hz"])
-        if q not in lines or native == float(frequencies[q]) != lines[q][1]:
-            lines[q] = (line["line"], native)
-    by_line = {line: q for q, (line, _) in lines.items()}
-    # The last change of each tone: its time in ns, the tone's frequency after
-    # it and its phase then, in the reference of the line's native frequency.
-    clock_ghz = float(exported["clock_ghz"])
-    changes: dict[int, tuple[float, float, float]] = {}
-    for event in exported["events"]:
-        # A drive carries its tone as the last change left it; only a change
-        # (a frame_update in the export) moves it.
-        q = by_line.get(event.get("line"))
-        if q is None or event.get("kind") != "frame_update":
-            continue
-        if event.get("conditions"):
-            raise UnsupportedError(
-                f"the program changes the tone of qudit {q}'s drive line inside a "
-                "measurement-conditioned branch, so its tone at the end depends on the "
-                "branch; simulate_map takes programs whose tones end one way"
-            )
-        frequency, phase = event.get("frequency_hz"), event.get("phase_rad")
-        if frequency is None or phase is None:
-            raise UnsupportedError(
-                f"the program sets the tone of qudit {q}'s drive line to a value known only "
-                "at run time, so its tone at the end is not known; simulate_map takes "
-                "programs whose tones are known when they compile"
-            )
-        changes[q] = (event["start_cycles"] / clock_ghz, float(frequency), float(phase))
+    tones = _end_tones(lowered, duration_ns)
     seconds = duration_ns * 1e-9
     # Each simulated qudit's own reference turns at the frequency the
     # simulation gives it (runtime._attributes): its frequency, moved where
@@ -290,17 +320,12 @@ def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: floa
         from ..quantum_systems.base import layout_frequencies
 
         own.update(layout_frequencies(description, qudits))
-    turns = []
-    for q in qudits:
-        if q not in lines:
-            turns.append(0.0)
-            continue
-        native = lines[q][1]
-        at_ns, frequency, phase = changes.get(q, (0.0, native, 0.0))
-        # The tone's phase at the end, past the native frequency's.
-        tone = phase + 2 * math.pi * (frequency - native) * (duration_ns - at_ns) * 1e-9
-        turns.append(2 * math.pi * (own[q] - native) * seconds - tone)
-    return turns
+    # The line's own tone starts every shot at the native frequency, the
+    # qudit's tone frequency in the compiled system.
+    return [
+        2 * math.pi * (own[q] - float(frequencies[q])) * seconds - tones[q] if q in tones else 0.0
+        for q in qudits
+    ]
 
 
 def simulate_map(
