@@ -5,7 +5,7 @@
 Everything by Use Case
 ======================
 
-This is the complete list for each of the six use cases on
+This is the complete list for each of the seven use cases on
 :doc:`the landing page <index>`: tutorials, guide pages, reference pages
 and examples, in reading order.
 
@@ -108,6 +108,23 @@ Read first: :doc:`targets/transmons/tutorials/own_quantum_system`.
   :doc:`api/quantum_system_components`.
 - Examples: :example:`22_runtime_qudits.py`,
   :example:`23_define_a_qpu.py`.
+
+Estimate resources
+------------------
+
+You size a program before it runs: its length and its pulses, what it
+takes of each line and of your control electronics, what its idle time
+costs your qubits, and how large its simulation is.
+
+Read first: :doc:`tutorials/schedule_resources`.
+
+- Guide: "Summarize a schedule" in :doc:`user_guide/scheduling` (every key
+  of a summary), "Inspecting a compilation" in :doc:`user_guide/compilation`
+  (``metrics`` and ``exposure``), :doc:`performance` (what compiling,
+  checking and exporting cost).
+- Reference: :doc:`api/compile`, :doc:`api/controller`.
+- Examples: :example:`30_control_systems_compared.py`,
+  :example:`transmon/transmon_surface17_surface_code_cycle.py`.
 
 Simulate a device
 -----------------

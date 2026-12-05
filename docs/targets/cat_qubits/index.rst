@@ -72,6 +72,21 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       Read a storage mode's parity through its ancilla, and reset the ancilla only if it read 1
 
+Estimate resources
+~~~~~~~~~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/estimate_resources`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: What a Program Takes: Reading a Schedule's Resources
+      :link: ../../tutorials/schedule_resources.html?target=cat-qubits
+      :link-type: url
+      :link-alt: What a Program Takes: Reading a Schedule's Resources
+
+      Read a storage mode's parity round: its length, its pulses, each line's busy and idle time and the drives at once
+
 Simulation
 ~~~~~~~~~~
 

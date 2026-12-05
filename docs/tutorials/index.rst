@@ -246,6 +246,29 @@ For people with a device of their own. Read first:
 
 This group has a page of its own: :doc:`by_use_case/describe_a_qpu`.
 
+Estimate resources
+------------------
+
+For people who size a program before it runs: what it takes of their
+control electronics, of their qubits' coherence, or of a simulator. Read
+first: :doc:`schedule_resources`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: What a Program Takes: Reading a Schedule's Resources
+      :link: schedule_resources
+      :link-type: doc
+      :link-alt: What a Program Takes: Reading a Schedule's Resources
+
+      Read a program's length, its pulses, each line's busy and idle time and the drives at once, before it runs
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
+
+This group has a page of its own: :doc:`by_use_case/estimate_resources`.
+
 Simulate a device
 -----------------
 
@@ -298,4 +321,5 @@ This group has a page of its own: :doc:`by_use_case/simulate`.
    by_use_case/calibration
    by_use_case/feedback_and_error_correction
    by_use_case/describe_a_qpu
+   by_use_case/estimate_resources
    by_use_case/simulate

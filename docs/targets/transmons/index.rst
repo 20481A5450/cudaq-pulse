@@ -160,6 +160,21 @@ All of this use case: :doc:`../../tutorials/by_use_case/describe_a_qpu`.
 
       Describe qudits, a coupling and calibrated pulses from measured numbers, and save them to a file
 
+Estimate resources
+~~~~~~~~~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/estimate_resources`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: What a Program Takes: Reading a Schedule's Resources
+      :link: ../../tutorials/schedule_resources.html?target=transmons
+      :link-type: url
+      :link-alt: What a Program Takes: Reading a Schedule's Resources
+
+      Read a parity round's length, its pulses, each line's busy and idle time and the drives at once, before it runs
+
 Simulation
 ~~~~~~~~~~
 
