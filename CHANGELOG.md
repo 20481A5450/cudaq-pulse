@@ -1408,6 +1408,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Early validation of control-system scheduling limits.** Invalid types and
+  out-of-range values for `max_concurrent_drives`, `max_concurrent_readouts`
+  and `line_switch_penalty_cycles` now raise a focused error when a
+  `ControlSystem` is constructed.
+
 - **`compile(quantum_system=)` refuses what is not a quantum system.** A
   registered name such as `"transmon_lattice:2"` or a qudit handle given as
   `quantum_system=` without `control_system=` failed with an `AttributeError`
