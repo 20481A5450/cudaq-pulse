@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import sys
+from itertools import islice
 from pathlib import Path
 
 HEAD_LINES = 12
@@ -33,7 +34,7 @@ OLD_LICENSE = "the terms of the Apache License 2.0"
 
 def problem(path: Path) -> str | None:
     with path.open(encoding="utf-8", errors="replace") as handle:
-        head = "".join(line for _, line in zip(range(HEAD_LINES), handle, strict=False))
+        head = "".join(islice(handle, HEAD_LINES))
     if OLD_LICENSE in head or any(m[0] != ENTITY for m in ANY_ENTITY.finditer(head)):
         return "has the old prose license header; use the two SPDX lines"
     if HEADER.search(head) is None:
