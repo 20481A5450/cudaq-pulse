@@ -1393,6 +1393,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`controller.unroll` says what an exported program is.** A program that
+  is not a mapping, a mapping without a `"format"`, or a format /2 program
+  without one of the keys `unroll` reads failed with a `TypeError` or a
+  `KeyError`. It now raises `pulse.InvalidTypeError` for a program that is
+  not a mapping and `pulse.InvalidValueError` for the others, naming the
+  missing key. An export of either format unrolls as before.
 - **`controller.evaluate_expression` refuses a term without its op, type or
   operands as documented.** A term whose `"type"` was missing or unknown, or
   whose `"of"` was missing or not a list, failed with a bare `KeyError` or
