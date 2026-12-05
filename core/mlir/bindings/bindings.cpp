@@ -6021,9 +6021,12 @@ public:
   /// tone ends the walk in as (qudit, "drive" or "readout", frequency in
   /// Hz, phase in radians at `time` ns, `time`); NaN where a value is not a
   /// number. With `outcome` at least 0, a measurement the path gives no
-  /// outcome has that one.
+  /// outcome has that one. With `unknown_tones`, a tone is NaN from a change
+  /// known only at run time on: an answer not bound yet, or any change on a
+  /// branch that waits for one.
   std::pair<std::vector<DriveFrame>, std::vector<FinalTone>>
-  drive_frames(const std::vector<std::vector<int64_t>> &path, int64_t outcome) {
+  drive_frames(const std::vector<std::vector<int64_t>> &path, int64_t outcome,
+               bool unknownTones) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto readouts = readoutOps();
     pulse::Path chosen = toPath(path, readouts);
@@ -6038,6 +6041,7 @@ public:
     };
     std::vector<DriveFrame> drives;
     pulse::ExecutionWalker walker(clockGHz, chosen);
+    walker.unknownTones = unknownTones;
     walker.onDrive = [&](const pulse::Occurrence &occurrence) {
       const pulse::ToneState &tone = occurrence.tone;
       double startNs = static_cast<double>(occurrence.startCycles) / clockGHz;
@@ -6079,6 +6083,24 @@ public:
     }
     std::sort(finals.begin(), finals.end());
     return {std::move(drives), std::move(finals)};
+  }
+
+  /// Whether a tone change, or a drive that takes one, lies in the arms of
+  /// a branch: then a tone may end one way on one path and another way on
+  /// another.
+  bool tones_on_branches() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    bool found = false;
+    module_->walk([&](mlir::scf::IfOp branch) {
+      branch->walk([&](mlir::Operation *inner) {
+        llvm::StringRef name = inner->getName().getStringRef();
+        if (name == "pulse.shift_phase" || name == "pulse.set_phase" ||
+            name == "pulse.shift_frequency" || name == "pulse.set_frequency" ||
+            inner->hasAttr("frame_phase_offset"))
+          found = true;
+      });
+    });
+    return found;
   }
 
   /// The peak amplitude of a built-in waveform (its operand 1), through
@@ -10664,9 +10686,13 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "Every readout on a path: (index, iteration, frequency Hz, "
            "amplitude, the frequency Hz its line's tone started at)")
       .def("drive_frames", &PulseModule::drive_frames, nb::arg("path"),
-           nb::arg("outcome") = -1, nb::call_guard<nb::gil_scoped_release>(),
+           nb::arg("outcome") = -1, nb::arg("unknown_tones") = false,
+           nb::call_guard<nb::gil_scoped_release>(),
            "Every drive on a path with the frame it plays with, and the "
            "frame each line's tone ends in")
+      .def("tones_on_branches", &PulseModule::tones_on_branches,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "Whether a tone change lies in the arms of a branch")
       .def("next_measurement", &PulseModule::next_measurement,
            nb::call_guard<nb::gil_scoped_release>(),
            "The next measurement without an outcome on a path", nb::arg("path"))

@@ -652,3 +652,91 @@ def test_a_refusal_comes_before_the_simulations():
     with pytest.raises(pulse.UnsupportedError, match="more than 1024 paths"):
         pulse.simulate_map(many_outcomes, _target().qudits[0], levels=2)
     assert time.perf_counter() - started < 2.0
+
+
+# ── Tones read from the program: which tone a change is on, and run-time values ─
+
+
+@pulse.kernel
+def answer_on_the_own_tone_beside_the_other(q, with_probe: bool):
+    # The other tone is set to the own tone's frequency: no frequency says
+    # which tone a drive or a change is on.
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    v = _big_turn.submit([m]).result()
+    drive(d, square(40, PI_AMP / 4))
+    set_frequency(d.tones[(1, 2)], 5e9)
+    shift_phase(d.tone, v)
+    drive(d, square(40, 0.0), tone=d.tones[(1, 2)])
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def answer_on_the_other_tone_at_the_own_frequency(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    v = _big_turn.submit([m]).result()
+    drive(d, square(40, PI_AMP / 4))
+    set_frequency(d.tones[(1, 2)], 5e9)
+    shift_phase(d.tones[(1, 2)], v)
+    drive(d, square(40, 0.0), tone=d.tones[(1, 2)])
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def answer_on_one_arm(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    v = _big_turn.submit([m]).result()
+    drive(d, square(40, PI_AMP / 4))
+    if m:
+        shift_phase(d.tone, v)
+    else:
+        drive(d, square(40, 0.0))
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def known_change_on_an_answer(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    v = _big_turn.submit([m]).result()
+    drive(d, square(40, PI_AMP / 4))
+    if v > 1.0:
+        shift_phase(d.tone, 1.0)
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pytest.mark.parametrize(
+    "kernel",
+    [answer_on_the_own_tone_beside_the_other, answer_on_one_arm, known_change_on_an_answer],
+    ids=["own-tone-at-the-other-frequency", "on-one-arm", "under-a-condition-on-an-answer"],
+)
+def test_a_tone_a_value_known_at_run_time_changes_is_refused(kernel):
+    with pytest.raises(pulse.UnsupportedError, match="known only at run time"):
+        pulse.simulate_map(kernel, _target(t1_us=30.0).qudits[0], False, levels=3)
+
+
+def test_a_value_known_at_run_time_on_the_other_tone_at_the_own_frequency_is_accepted():
+    qs = _target(t1_us=30.0)
+    assert _probe_check(answer_on_the_other_tone_at_the_own_frequency, qs, 0, levels=3) < 1e-9

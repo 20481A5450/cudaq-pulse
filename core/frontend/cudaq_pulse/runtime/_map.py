@@ -295,33 +295,17 @@ def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, tuple[
     by_root: dict[int, int] = {}
     for index, (root, _, _) in lines.items():
         by_root.setdefault(root, index)
-    events = [
-        e
-        for e in exported["events"]
-        if e.get("line") in lines and e.get("kind") in ("drive", "frame_update")
-    ]
-    # Outcomes change a tone only through a tone change where an outcome
-    # decides (a conditioned change, or a conditioned drive that takes one),
-    # or a value the export cannot give; then every path is walked. A drive
-    # on a branch alone changes no tone.
-    branched = any(_outcome_changes(e) for e in events)
-    answered = bool(getattr(lowered, "classical", ()))
-    # The module of this call, its values bound.
+    # The module of this call, its values bound. The walk of the scheduled
+    # program follows each line's own tone through its drives and changes,
+    # gives it no number from a change known only at run time on, and says
+    # whether any change lies on a branch.
     module = lowered._concrete()
-    if answered:
-        # The walk gives a value known only at run time no number and no
-        # time, so the export decides: the last event on each line's own
-        # tone must carry its values.
-        _, finals = module.drive_frames([], 0)
-        own = {f[0]: f[2] for f in reversed(finals) if f[1] == "drive"}
-        for index, (root, _, native) in lines.items():
-            if by_root[root] == index and _last_unknown(events, index, own.get(root, native)):
-                raise UnsupportedError(_RUN_TIME.format(root))
     ends: dict[int, float] | None = None
     with lowered._lock:
-        paths = _outcome_paths(module) if branched else [[]]
-        for path in paths:
-            _, finals = module.drive_frames(path, 0)
+        walks = [module.drive_frames([], 0, True)[1]]
+        if module.tones_on_branches():
+            walks = [module.drive_frames(path, 0, True)[1] for path in _outcome_paths(module)]
+        for finals in walks:
             last = {f[0]: f for f in reversed(finals) if f[1] == "drive"}
             phases: dict[int, float] = {}
             for index, (root, _reached, native) in lines.items():
@@ -347,40 +331,6 @@ def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, tuple[
         for qudit in reached:
             tones.setdefault(qudit, (native, phase))
     return tones
-
-
-def _outcome_changes(event: dict[str, Any]) -> bool:
-    """Whether *event* (a drive line's drive or tone change) is a tone change
-    an outcome decides, takes one, or carries a value the export cannot give."""
-    if event.get("frequency_hz", 0.0) is None or event.get("phase_rad", 0.0) is None:
-        return True
-    updates = event.get("frame_updates") or ()
-    if any(update.get("conditions") for update in updates):
-        return True
-    if not event.get("conditions"):
-        return False
-    return event["kind"] == "frame_update" or bool(updates)
-
-
-def _last_unknown(events: list[dict[str, Any]], line: int, frequency: float) -> bool:
-    """Whether the last event on *line*'s own tone, by its end, carries a
-    value known only at run time. The line's own tone takes its tone changes
-    and its drives at *frequency*, or at one not known; a drive at another
-    frequency is on another transition's tone."""
-    last = None
-    for order, event in enumerate(events):
-        if event["line"] != line:
-            continue
-        at_hz = event.get("frequency_hz")
-        if event["kind"] == "drive" and at_hz is not None and at_hz != frequency:
-            continue
-        key = (event["end_cycles"], order)
-        if last is None or key >= last[0]:
-            last = (key, event)
-    if last is None:
-        return False
-    event = last[1]
-    return event.get("frequency_hz", 0.0) is None or event.get("phase_rad", 0.0) is None
 
 
 def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: float) -> list[float]:
@@ -430,7 +380,9 @@ def simulate_map(
     ``simulate`` of the program from L**2 states, L the levels of its
     qudits multiplied together (9 for one transmon at three levels, 81 for
     two). A measurement inside the program is kept unread: the map is that
-    of the run averaged over its outcomes.
+    of the run averaged over its outcomes. Each of those simulations follows
+    every path of outcomes, so the cost doubles with each measured round of
+    a loop: twenty rounds take about an hour.
 
     Each qudit's output is seen from the tone of the drive line that
     reaches it (a broadcast line reaches every qudit it names) as it is at
