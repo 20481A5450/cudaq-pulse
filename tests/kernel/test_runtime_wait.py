@@ -413,6 +413,21 @@ def test_a_negative_or_infinite_length_fails_the_call(tau, message):
         compiled.lower(Q[0], tau)
 
 
+@pytest.mark.parametrize(
+    ("tau", "message"),
+    [
+        (-40.0, r"rounds to -40 clock cycles; a wait cannot be negative"),
+        (float("inf"), r"the wait length tau is inf"),
+    ],
+)
+def test_a_length_out_of_range_is_an_invalid_value_error(tau, message):
+    compiled = pulse.compile(pulse.kernel(t1))
+    with pytest.raises(pulse.InvalidValueError, match=message) as info:
+        compiled.lower(Q[0], tau)
+    assert isinstance(info.value, pulse.PulseError)
+    assert isinstance(info.value, ValueError)
+
+
 def test_an_error_names_the_expression():
     @pulse.kernel
     def k(q, tau: float, n: float):

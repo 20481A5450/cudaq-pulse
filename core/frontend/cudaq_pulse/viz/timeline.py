@@ -214,8 +214,11 @@ def save_schedule(
         raise InvalidTypeError(
             f"save_schedule(): path is a str or a path-like object, got {type(path).__name__}"
         )
+
     fig = plot_schedule(schedule, figsize=figsize, title=title)
-    fig.savefig(path, dpi=150, bbox_inches="tight")
     import matplotlib.pyplot as plt
 
-    plt.close(fig)
+    try:
+        fig.savefig(path, dpi=150, bbox_inches="tight")
+    finally:
+        plt.close(fig)

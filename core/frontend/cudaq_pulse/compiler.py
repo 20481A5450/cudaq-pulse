@@ -892,8 +892,8 @@ class ScheduledKernel:
         order; a mapping, a str or a bytes is an ``InvalidTypeError``.
         Too few or too many values are an ``InvalidTypeError`` naming
         the parameters, and a wait length computed from the values that is not
-        a non-negative number of cycles within the wait's bounds a
-        ``ValueError``. A value that is not a real number (a bool, a numpy
+        a non-negative number of cycles within the wait's bounds an
+        ``InvalidValueError``. A value that is not a real number (a bool, a numpy
         bool or a str) is an ``InvalidTypeError``, and a NaN an
         ``InvalidValueError``, each raised here and naming the parameter, on
         the first bind of a module and on every later one; an infinity is an
@@ -1294,7 +1294,10 @@ class ScheduledKernel:
         each controller in turn walks and checks the whole program once:
         the program keeps that until every controller's part is exported.
         ``version=2`` gives the structured format, which keeps loops
-        rolled."""
+        rolled.
+        *sample_rate_ghz* is a positive, finite number of GHz:
+        a value of another type, or a bool, raises ``InvalidTypeError``,
+        and any other number ``InvalidValueError``."""
         from .controller import export
 
         return export(self, sample_rate_ghz, controller, version)
@@ -2541,12 +2544,13 @@ def compile[**P](
         another raises ``QuantumSystemMismatchError``, and a call without handles
         runs on it. A pinned kernel without static parameters is built now.
     """
-    from .kernel._kernel import CompiledKernel, Kernel
+    from .kernel._kernel import CompiledKernel, Kernel, _check_quantum_system
 
     if not isinstance(kernel, Kernel):
         raise InvalidTypeError(
             f"compile() expects a @cudaq_pulse.kernel, got {type(kernel).__name__}"
         )
+    _check_quantum_system(quantum_system)
     if control_system is None and quantum_system is not None:
         control_system = quantum_system.control_system
     options = CompileOptions.make(
