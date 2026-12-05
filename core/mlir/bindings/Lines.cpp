@@ -39,8 +39,13 @@ namespace {
 // The unit's text is in a section of its own, and none of it is a string
 // literal: a literal would go among the library's other literals and move
 // those after it, some across a page end, where comparing them costs more.
+// Its name starts with ".rodata" (and is no ".rodata.*", which the linker
+// would put among the literals): Valgrind 3.22, which the perf gate's job
+// runs, reads no symbol of the library when a section of another name
+// follows .rodata ("Can't make sense of .rodata section mapping").
 #if defined(__ELF__)
-#define CUDAQ_PULSE_LINES_TEXT __attribute__((section("cudaq_pulse_lines")))
+#define CUDAQ_PULSE_LINES_TEXT                                                 \
+  __attribute__((section(".rodata_cudaq_pulse_lines")))
 #else
 #define CUDAQ_PULSE_LINES_TEXT
 #endif

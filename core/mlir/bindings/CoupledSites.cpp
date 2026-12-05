@@ -53,7 +53,8 @@ namespace cudaq_pulse {
 namespace {
 
 #if defined(__ELF__)
-#define CUDAQ_PULSE_SITES_TEXT __attribute__((section("cudaq_pulse_lines")))
+#define CUDAQ_PULSE_SITES_TEXT                                                 \
+  __attribute__((section(".rodata_cudaq_pulse_lines")))
 #else
 #define CUDAQ_PULSE_SITES_TEXT
 #endif

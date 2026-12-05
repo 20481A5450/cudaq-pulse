@@ -873,3 +873,29 @@ def test_a_problem_names_the_line_where_it_was_given():
     assert [p.path for p in raised.value.problems] == [
         "control_system.controllers[0].coupling_lines[0]"
     ]
+
+
+def test_the_native_librarys_read_only_sections_are_named_as_valgrind_reads_them():
+    # The perf gate's Valgrind (3.22) reads no symbol of the library when a
+    # section whose name does not start with ".rodata" follows .rodata, so
+    # the coupling lines' own section of text is named ".rodata_...".
+    import struct
+    from pathlib import Path
+
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    data = Path(native.__file__).read_bytes()
+    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        pytest.skip("reads a 64-bit little-endian ELF library")
+    (shoff,) = struct.unpack_from("<Q", data, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from("<HHH", data, 0x3A)
+    headers = [struct.unpack_from("<IIQQQQ", data, shoff + i * shentsize) for i in range(shnum)]
+    names_at = headers[shstrndx][4]
+
+    def name(header: tuple[int, ...]) -> str:
+        start = names_at + header[0]
+        return data[start : data.index(b"\0", start)].decode()
+
+    names = [name(h) for h in headers]
+    after = names[names.index(".rodata") + 1 : names.index(".eh_frame_hdr")]
+    assert all(n.startswith(".rodata") for n in after), after
