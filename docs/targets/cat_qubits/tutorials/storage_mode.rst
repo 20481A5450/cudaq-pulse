@@ -57,6 +57,15 @@ displacement, and the state stays pure.
    <a> = 0.000000 -2.000000i (beta = -2i)
    purity 1.000000000
 
+.. themed-figure:: ../../../tutorials/figures/storage_wigner.svg
+   :alt: The Wigner function of the storage mode after the displacing pulse, over the plane of the complex amplitude alpha: the vacuum's round peak moved to the mean amplitude <a> = 0.00-2.00i, and nowhere negative, as a pure coherent state's is.
+   :width: 60%
+
+   The Wigner function of the mode after the pulse.
+
+What to notice: the vacuum's round peak, moved to ``<a> = -2i`` and
+nowhere negative: a coherent state.
+
 Counting photons
 ----------------
 
@@ -80,6 +89,13 @@ outcome of its own, and the simulation follows each, with its probability:
    n = 6: probability 0.1042, Poisson 0.1042
    n = 7: probability 0.0595, Poisson 0.0595
    mean of 2000 shots 4.130
+
+.. themed-figure:: ../../../tutorials/figures/storage_counts.svg
+   :alt: The photon numbers the readout of the displaced mode finds, from 0 to 12: the probability of each outcome, which equals the Poisson distribution of mean 4 to within a millionth, and the fraction of 2000 shots that found each, scattered around it.
+   :width: 100%
+
+   The photon numbers the readout finds: the probability of each
+   outcome, the Poisson distribution, and the shots.
 
 Losing photons
 --------------
@@ -110,6 +126,17 @@ since each lost photon changes the parity.
    t =    250 ns: <n> = 3.115203 (closed form 3.115203), <a> = 1.764994 (closed form 1.764994), purity 1.000000000
    t =    500 ns: <n> = 2.426123 (closed form 2.426123), <a> = 1.557602 (closed form 1.557602), purity 1.000000000
    t =   1000 ns: <n> = 1.471518 (closed form 1.471518), <a> = 1.213061 (closed form 1.213061), purity 1.000000000
+
+.. themed-figure:: ../../../tutorials/figures/storage_loss.svg
+   :alt: A coherent state of 4 photons on a storage mode with a T1 of 1 microsecond, idling from 0 to 2000 ns: the simulated mean photon number falls from 4.00 to 0.54 and the mean amplitude from 2.00 to 0.74, each point on its closed form, the photon number at the rate 1 / T1 and the amplitude at half of it; the purity stays above 1.000000.
+   :width: 100%
+
+   The mean photon number and amplitude of the coherent state as it
+   idles, with their closed forms.
+
+What to notice: the amplitude falls half as fast as the photon number,
+and the state stays pure all the way: loss shrinks a coherent state
+towards the vacuum without blurring it.
 
 The dispersive shift
 --------------------
@@ -151,6 +178,13 @@ level of the transmon:
 
    chi, simulated Ramsey: -2.5078 MHz
 
+.. themed-figure:: ../../../tutorials/figures/dispersive_ramsey.svg
+   :alt: The phase the storage mode's coherence gains with its ancilla in |1> rather than |0>, against the idle time from 0 to 1000 ns, simulated, beside the line of slope chi from the exact energies. The points sit on the line, never more than 0.020 radians off; at 1000 ns the phase is -15.73 radians.
+   :width: 100%
+
+   The phase the mode gains with the transmon in ``|1>``, against the
+   idle time, from the example's ``idle`` kernel at other waits.
+
 The parity, read through the ancilla
 ------------------------------------
 
@@ -184,6 +218,24 @@ With no stabilization built yet, the cats are given as initial states:
    odd cat  : P(ancilla reads 1) = 0.0021
    coherent : P(ancilla reads 1) = 0.5054
 
+.. themed-figure:: ../../../tutorials/figures/cat_photons.svg
+   :alt: The photon numbers of the three states given to the parity measurement, even numbers as solid bars and odd numbers hatched, with how often the ancilla reads 1 on each: the even cat, 0.998; the odd cat, 0.002; the coherent, 0.505. The even cat holds only even numbers, the odd cat only odd ones, and the coherent state both, in near equal parts.
+   :width: 100%
+
+   The photon numbers of the three states, and how often the ancilla
+   reads 1 on each.
+
+.. themed-figure:: ../../../tutorials/figures/cat_wigner.svg
+   :alt: The Wigner functions of the even and odd cats of amplitude 1.5 given as initial states, over the plane of the complex amplitude alpha: each has two round peaks, at alpha = 1.5 and -1.5, and between them fringes that swing negative, dashed contours where they do. At the origin the even cat's is 0.64 and the odd cat's -0.64: the sign of the parity.
+   :width: 100%
+
+   The Wigner functions of the two cats given as initial states.
+
+What to notice: the two cats differ only in the sign of their fringes,
+and that sign is their parity: the even cat's Wigner function is
+positive at the origin, the odd cat's negative. The parity readout
+measures exactly that.
+
 ``X`` as a phase change
 -----------------------
 
@@ -201,6 +253,13 @@ storage tone by pi, after which every pulse sees ``|beta>`` as
 
    tone turned by 0.0000 rad: mean photon number 9.000000
    tone turned by 3.1416 rad: mean photon number 0.000000
+
+.. themed-figure:: ../../../tutorials/figures/phase_change.svg
+   :alt: The mean photon number of the storage mode after two equal pushes with the tone turned by an angle between them, from 0 to 2 pi: 9.00 photons with no turn, 0.00 with a turn of pi, when the second push undoes the first, and every simulated point on the closed form (2 beta cos(theta / 2)) squared.
+   :width: 100%
+
+   The photons left after the two pushes, for each turn of the tone
+   between them, with the closed form.
 
 Where to go next
 ----------------
