@@ -799,26 +799,12 @@ def _default_step(
     frequency the simulation holds (see ``_fastest``), rounded down to a
     whole fraction of a clock cycle.
 
-    Couplings turn at the detuning of the compiled quantum system's qudits; levels
-    at the spread of the simulated *target*'s (the compiled one by default)."""
-    compiled = lowered.quantum_system._description
-    active = lowered.qudits
-    fastest = _level_spread(compiled if target is None else target, active, levels)[0]
-    if len(active) > 1:
-        qudits = compiled.qudits
-        for c in compiled.couplings:
-            a, b = c.qudits
-            if a in active and b in active:
-                if c.operator is None:
-                    detuning = abs(qudits[a]._frame_hz - qudits[b]._frame_hz)
-                else:
-                    from ._operator_terms import coupling_hz
-
-                    detuning = coupling_hz(
-                        c, qudits, (compiled if target is None else target).model, levels
-                    )
-                if detuning > fastest:
-                    fastest = detuning
+    The frequencies are those of the simulated *target* (the compiled quantum
+    system by default), whose couplings and levels give the simulation its
+    terms."""
+    if target is None:
+        target = lowered.quantum_system._description
+    fastest = _fastest(target, lowered.qudits, levels)[0]
     step = _DEFAULT_STEP_NS
     if fastest > 0:
         step = min(step, 1e9 / (_STEPS_PER_PERIOD * fastest))
