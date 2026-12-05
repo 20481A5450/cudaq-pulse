@@ -808,6 +808,185 @@ def test_a_relabelled_or_recalibrated_qudit_reads_its_own_circuit_or_none(shippe
         tune.lower(other.qudits[D4])
 
 
+@pulse.kernel
+def _detune(q):
+    get_drive_line(q)
+    drive(get_coupling_line(q), square(40, 0.2))
+
+
+def _phase(qs):
+    """What a pulse on the coupling line of the one qudit of *qs* does to its
+    |+> state: the phase of the coherence (a worker process imports it)."""
+    plus = np.array([1, 1], dtype=complex) / 2**0.5
+    low = pulse.compile(_detune, quantum_system=qs).lower(qs.qudits[0])
+    rho = pulse.simulate(low, levels=2, initial_state=plus).density_matrix
+    return float(np.angle(rho[0, 1]))
+
+
+def _alone(qudit):
+    return pulse.quantum_system(name="one", qudits={qudit.index: qudit})
+
+
+def test_systems_whose_qudits_read_other_circuits_are_unequal(shipped):
+    # The circuit (or g_c) a calibration's mark holds is part of the
+    # fingerprint: systems equal in every value but the circuits their
+    # qudits read are unequal, with other fingerprints, so that a pickle
+    # read by fingerprint never gives one for the other.
+    import copy
+
+    # 1. A system file whose entry is edited to another valid circuit.
+    mine = _my_lab()
+    data = json.loads(
+        json.dumps(transmon_surface17(calibration=mine).replace(clock_ghz=2.0).as_dict())
+    )
+    at = next(i for i, e in enumerate(data["calibrated"]) if e.get("qudit") == D4)
+    edited = copy.deepcopy(data)
+    edited["calibrated"][at]["asymmetry"] = 0.25
+    a, b = (pulse.QuantumSystem.from_dict(d) for d in (data, edited))
+    assert (a.physical_qudits[D4].tuning.asymmetry, b.physical_qudits[D4].tuning.asymmetry) == (
+        0.30,
+        0.25,
+    )
+    assert a != b and a.fingerprint != b.fingerprint
+    ones = [_alone(s.physical_qudits[D4]) for s in (a, b)]
+    assert ones[0] != ones[1] and ones[0].fingerprint != ones[1].fingerprint
+    here = [_phase(one) for one in ones]
+    assert abs(here[0] - here[1]) > 1.0
+    # Both pickled into one worker: each reads back as itself.
+    code = (
+        "import sys, pickle\n"
+        "from tests.test_coupling_controls import _phase\n"
+        "for sent in sys.stdin.read().split():\n"
+        "    print(round(_phase(pickle.loads(bytes.fromhex(sent))), 6))\n"
+    )
+    for order in (ones, ones[::-1]):
+        out = subprocess.run(
+            [sys.executable, "-c", code],
+            input="\n".join(pickle.dumps(one).hex() for one in order),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        expected = here if order is ones else here[::-1]
+        assert [float(x) for x in out.stdout.split()] == [round(x, 6) for x in expected]
+    # 2. An entry whose circuit has lost its "kind": refused by name.
+    dropped = copy.deepcopy(data)
+    del dropped["calibrated"][at]["kind"]
+    with pytest.raises(pulse.QuantumSystemDefinitionError) as raised:
+        pulse.QuantumSystem.from_dict(dropped)
+    assert [p.path for p in raised.value.problems] == [f"calibrated[{at}].kind"]
+    # 3. No file: a qudit the shipped calibration gave its circuit, given
+    # another label, keeps the circuit; the shipped qudit of the same values
+    # given that label has none. Unequal systems.
+    general = pulse.quantum_system(
+        name="general",
+        qudits=dict(shipped.physical_qudits),
+        couplings=list(shipped.couplings),
+        calibration="transmon_surface17",
+    )
+    marked = general.physical_qudits[D4].replace(label="Q9")
+    plain = shipped.physical_qudits[D4].replace(label="Q9")
+    assert marked.tuning == shipped.physical_qudits[D4].tuning and plain.tuning is None
+    m, p = _alone(marked), _alone(plain)
+    assert m != p and m.fingerprint != p.fingerprint
+    # The same holds of a coupling's g_c (a pickle and a file read back).
+    coupling = transmon_surface17(calibration=_my_lab_coupled())._description.coupling(X2, D4)
+    other = transmon_surface17(calibration=mine)._description.coupling(X2, D4)
+    assert coupling.charge_coupling_hz != other.charge_coupling_hz
+    pair = [
+        pulse.quantum_system(
+            name="pair",
+            qudits={q: shipped.physical_qudits[q] for q in (D4, X2)},
+            couplings=[c],
+        )
+        for c in (coupling, other)
+    ]
+    assert pair[0] != pair[1] and pair[0].fingerprint != pair[1].fingerprint
+    for one in pair:
+        back = pickle.loads(pickle.dumps(one))
+        again = pulse.QuantumSystem.from_dict(json.loads(json.dumps(one.as_dict())))
+        assert back == one == again and back.fingerprint == again.fingerprint
+
+
+@pytest.mark.parametrize(
+    ("change", "path"),
+    [
+        (lambda e, p: e.update(idle_flux=0.7), "calibrated[{at}].idle_flux"),
+        (lambda e, p: e.update(idle_flux=-0.1), "calibrated[{at}].idle_flux"),
+        (lambda e, p: e.update(asymmetry=1.5), "calibrated[{at}].asymmetry"),
+        (lambda e, p: e.update(ec_hz=0.0), "calibrated[{at}].ec_hz"),
+        (lambda e, p: e.update(kind="exchange"), "calibrated[{at}].kind"),
+        (lambda e, p: p.update(qudits=[D4, 4]), "calibrated[{pair}].qudits"),
+        (lambda e, p: p.update(charge_coupling_hz=-1.0), "calibrated[{pair}].charge_coupling_hz"),
+        (lambda e, p: p.update(charge_coupling_hz=0), "calibrated[{pair}].charge_coupling_hz"),
+    ],
+)
+def test_each_field_of_what_a_file_lists_is_checked(change, path):
+    mine = _my_lab_coupled()
+    data = json.loads(
+        json.dumps(transmon_surface17(calibration=mine).replace(clock_ghz=2.0).as_dict())
+    )
+    listed = data["calibrated"]
+    at = next(i for i, e in enumerate(listed) if e.get("qudit") == D4)
+    pair = next(i for i, e in enumerate(listed) if e.get("qudits") == [X2, D4])
+    change(listed[at], listed[pair])
+    with pytest.raises(pulse.QuantumSystemDefinitionError) as raised:
+        pulse.QuantumSystem.from_dict(data)
+    assert [p.path for p in raised.value.problems] == [path.format(at=at, pair=pair)]
+
+
+def test_a_qudit_or_a_pair_listed_twice_is_refused():
+    data = json.loads(
+        json.dumps(
+            transmon_surface17(calibration=_my_lab_coupled()).replace(clock_ghz=2.0).as_dict()
+        )
+    )
+    listed = data["calibrated"]
+    at = next(i for i, e in enumerate(listed) if e.get("qudit") == D4)
+    pair = next(i for i, e in enumerate(listed) if e.get("qudits") == [X2, D4])
+    twice = json.loads(json.dumps(data))
+    twice["calibrated"] += [listed[at], {**listed[pair], "qudits": [D4, X2]}]
+    with pytest.raises(pulse.QuantumSystemDefinitionError) as raised:
+        pulse.QuantumSystem.from_dict(twice)
+    n = len(listed)
+    assert [p.path for p in raised.value.problems] == [f"calibrated[{n}]", f"calibrated[{n + 1}]"]
+    assert all("is given twice" in str(p) for p in raised.value.problems)
+
+
+def test_threads_that_read_system_files_at_once_each_read_theirs():
+    # A system file that lists what a calibration gave, read by 16 threads at
+    # once in a fresh process (on a free-threaded CPython, without the GIL,
+    # they run at once): each reads the system written.
+    qs = transmon_surface17(calibration=_my_lab_coupled()).replace(clock_ghz=2.0)
+    code = (
+        "import json, sys, threading\n"
+        "import cudaq_pulse as pulse\n"
+        "data = json.loads(sys.stdin.read())\n"
+        "start = threading.Barrier(16)\n"
+        "read = []\n"
+        "def run():\n"
+        "    start.wait()\n"
+        "    try:\n"
+        "        qs = pulse.QuantumSystem.from_dict(data)\n"
+        "        read.append((qs.fingerprint, qs.physical_qudits[3].tuning.asymmetry))\n"
+        "    except Exception as error:\n"
+        "        read.append(repr(error))\n"
+        "threads = [threading.Thread(target=run) for _ in range(16)]\n"
+        "for t in threads: t.start()\n"
+        "for t in threads: t.join()\n"
+        "print(json.dumps(sorted(set(map(str, read)))))\n"
+    )
+    for _ in range(3):
+        out = subprocess.run(
+            [sys.executable, "-c", code],
+            input=json.dumps(qs.as_dict()),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(out.stdout) == [str((qs.fingerprint, 0.3))]
+
+
 def test_equal_calibrations_hash_equal(shipped):
     mine = _my_lab()
     given = transmon_surface17(calibration=mine).physical_qudits[D4]

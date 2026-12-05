@@ -471,10 +471,15 @@ calibration. A system file lists them under ``"calibrated"``: per qudit
 "asymmetry": ..., "idle_flux": ..., "source": ...}`` (only ``"qudit"``
 where the calibration holds no circuit for it), per pair ``{"qudits": [10,
 3], "charge_coupling_hz": ...}``, each with ``"calibration_fingerprint"``,
-the ``Calibration.fingerprint`` of a calibration that is not shipped. The
-file of a system built with its calibration lists none: it names the
-calibration, which gives them again. A calibration applied again gives
-the qudits whose circuits it holds its own.
+the ``Calibration.fingerprint`` of a calibration that is not shipped. A
+file that names the system's calibration lists only what the qudits held
+before it was applied (a system built with a calibration from the qudits
+another calibration gave), since the calibration it names gives its own
+again. An entry is read as written: a qudit's circuit fields come with
+their ``"kind"``, and a file without it is refused at the entry. The
+circuits and g_c a system's qudits and couplings read are part of its
+fingerprint, so systems whose qudits read other circuits are unequal,
+however equal their other values are.
 
 .. code-block:: python
 

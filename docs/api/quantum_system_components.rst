@@ -97,6 +97,7 @@ function is refused at its path. What a calibration gave a system's
 qudits and couplings is listed under ``"calibrated"`` when the file does
 not name that calibration (a variant, a system built from the qudits), with
 the calibration's fingerprint, so the system reads back equal without it.
+The circuits and g_c they read are part of the system's fingerprint.
 
 .. autoclass:: cudaq_pulse.quantum_systems.tuning.FluxTuning
    :members:

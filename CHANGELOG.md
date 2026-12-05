@@ -521,7 +521,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and a pickle and a system file hold the tuning and g_c themselves (a
   system file under `"calibrated"`, with the calibration's fingerprint), so
   they read back equal, with the same fingerprint, without the
-  calibration. On `transmon_surface17` with its shipped calibration the
+  calibration. The circuits and g_c a system's qudits and couplings read
+  are part of its fingerprint: systems whose qudits read other circuits
+  are unequal. On `transmon_surface17` with its shipped calibration the
   system, its fingerprint, its pickles and its system file are what they
   were; a qudit of the same values has the same tuning, and a qudit changed
   in any value has none unless a calibration gives it one. Nothing

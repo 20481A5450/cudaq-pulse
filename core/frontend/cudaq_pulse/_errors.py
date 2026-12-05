@@ -80,12 +80,42 @@ class _WhenUsed(tuple[type, str, Any]):
         cls, name, _ = self
         with _DATACLASS_LOCK:
             if cls.__dict__.get(name) is self:
-                for waiting in [v for v in cls.__dict__.values() if v.__class__ is _WhenUsed]:
-                    if waiting[2] is None:
-                        delattr(cls, waiting[1])
+                # The class becomes the dataclass. Its __init__ is never
+                # missing meanwhile, so that a thread that makes an instance
+                # as this one makes the class never finds object.__init__
+                # ("takes no arguments"): the placeholder gives way to an
+                # __init__ that waits for the class, then to the
+                # dataclass's own. dataclass keeps an __init__ the class
+                # has, so the dataclass's own is made first, from a copy of
+                # the class. (Here, not in a function of the module: this
+                # runs once per class, and importing the module stays as
+                # it was.)
+                init: Any = None
+                if cls.__dict__.get("__init__").__class__ is _WhenUsed:
+                    namespace = {
+                        key: value[2] if value.__class__ is _WhenUsed else value
+                        for key, value in cls.__dict__.items()
+                        if key not in ("__dict__", "__weakref__")
+                        and not (value.__class__ is _WhenUsed and value[2] is None)
+                    }
+                    namespace["__qualname__"] = cls.__qualname__
+                    copy = type(cls)(cls.__name__, cls.__bases__, namespace)
+                    init = dataclass(frozen=True)(copy).__dict__["__init__"]
+
+                    def waiting(self: Any, *args: Any, **kwargs: Any) -> None:
+                        with _DATACLASS_LOCK:
+                            pass
+                        init(self, *args, **kwargs)
+
+                    cls.__init__ = waiting  # type: ignore[misc]
+                for placeholder in [v for v in cls.__dict__.values() if v.__class__ is _WhenUsed]:
+                    if placeholder[2] is None:
+                        delattr(cls, placeholder[1])
                     else:
-                        setattr(cls, waiting[1], waiting[2])
+                        setattr(cls, placeholder[1], placeholder[2])
                 dataclass(frozen=True)(cls)
+                if init is not None:
+                    cls.__init__ = init  # type: ignore[misc]
         value = cls.__dict__.get(name, self)
         if value is self:
             return getattr(owner or cls, name) if instance is None else getattr(instance, name)

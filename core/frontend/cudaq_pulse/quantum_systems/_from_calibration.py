@@ -70,6 +70,14 @@ class _Content(tuple):  # type: ignore[type-arg]
         # The calibrations equal those of the same gates unmarked.
         return hash(self[:2])
 
+    def __repr__(self) -> str:
+        # What a quantum system's fingerprint writes of them (it writes its
+        # content with repr): the content and what the mark gives, the
+        # circuit's numbers or the g_c, so that systems whose qudits read
+        # other circuits have other fingerprints, and so are unequal.
+        given = ("circuit" if self.label is not None else "charge_coupling_hz", self.read())
+        return repr((*self, given))
+
     def read(self) -> Any:
         """``value``, read from the calibration's data the first time (no
         tuning is made for it)."""
@@ -304,6 +312,14 @@ def calibrated_from(reader: Any, entries: Any, described: Any) -> Any:
             circuit = _circuit(reader, entry, where)
             if circuit is None:
                 continue
+        elif not entry.keys().isdisjoint(_TUNING_FIELDS):
+            # A circuit's fields without their kind: refused, never dropped.
+            reader.problem(
+                f"{where}.kind",
+                "is missing: an entry that gives a circuit's fields names their kind",
+                fix='add "kind": "flux"',
+            )
+            continue
         qudit = qudits[index]
         made = _rebuilt(dict(qudit._calibrations), extra, qudit.label, circuit)
         qudits[index] = reader.build(where, qudit.replace, calibrations=made) or qudit
