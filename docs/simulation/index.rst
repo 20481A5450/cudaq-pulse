@@ -194,8 +194,15 @@ dress it. The tone of a coupled
 qudit's drive line is at its dressed frequency, which its couplings move
 (by about g²/detuning for one neighbour). So a phase read from
 ``density_matrix`` drifts against the tone at their difference, while
-populations are the same in both. To measure a phase as the tone sees it,
-turn it onto a population with a pulse and read that.
+populations are the same in both. The same holds for a qudit that the
+simulated system moves away from the frequency the program was compiled
+for, as a ``Drift`` does: an idle on a qudit 100 kHz away shows no phase in
+``density_matrix``, while its tone has turned 0.628 rad against it in 1 µs.
+To measure a phase as the tone sees it, turn it onto a population with a
+pulse and read that, or take the program's map, ``pulse.simulate_map``:
+what one run does to any state, seen from the program's tones, with a
+gate's ``error``, ``leakage`` and ``pauli_error`` as its methods
+(:doc:`../targets/transmons/tutorials/coherence` shows both).
 
 ``result.postselect(keep)`` is the result over the branches the test
 ``keep`` accepts, a function of a ``Branch``: its state is their state,

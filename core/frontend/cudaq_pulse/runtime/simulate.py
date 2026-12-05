@@ -130,9 +130,14 @@ class SimulationResult:
     The state spans the qudits the program uses, ``qudits`` (quantum system
     indices, increasing), with ``dims[i]`` levels on ``qudits[i]``;
     ``density_matrix`` is indexed with ``qudits[0]`` as the least
-    significant digit. Qudits the program does not use are left out, with
-    their couplings, as classical spectators in their ground state.
-    ``measurements`` lists every measurement any path made, in the order of
+    significant digit. It is in each simulated qudit's own reference, which
+    turns at the qudit's frequency in the simulated system, not in the
+    reference of the program's tones: a qudit the simulated system moves
+    away from its tone shows no phase from that move (an idle shows none),
+    while the next pulse on the tone would see it. ``pulse.simulate_map``
+    gives the map seen from the tones. Qudits the program does not use are
+    left out, with their couplings, as classical spectators in their ground
+    state. ``measurements`` lists every measurement any path made, in the order of
     their end times; ``branches`` holds one ``Branch`` per path, with its
     measured levels (one per entry of ``measurements``, -1 where that path
     did not measure), its probability and its classical calls.

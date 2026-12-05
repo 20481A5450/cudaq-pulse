@@ -13,6 +13,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **The map of a kernel, seen from the program's tones.**
+  `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
+  a program from a basis of states of every simulated level and returns a
+  `KernelMap`: what one run does to any state, turned from each simulated
+  qudit's own reference into that of the program's tones (each qudit's drive
+  tone at the end of the program, with its phase changes), so that a qudit
+  moved away from its tone shows the phase it gathers against it. Its figures
+  read the computational subspace: `error(ideal)` (one minus the average gate
+  fidelity, leakage counted), `leakage()` and `pauli_error(ideal)` (the Pauli
+  errors that follow the gate, by label, in the order `cudaq.Pauli1` and
+  `cudaq.Pauli2` take them); `ideal` is a unitary or a gate of `pulse.gates`.
+  `second @ first` composes maps, `m(state)` applies one. A program whose
+  tones end differently on different paths of measurement outcomes, or are
+  set from a value known only at run time, is refused. The
+  `SimulationResult` docstring and the simulation page now say which
+  reference `density_matrix` is in: an idle on a moved qudit shows no phase
+  there.
 - **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
   (`cudaq_pulse.quantum_systems.drift`) holds laws on named parameters and a
   seed, apart from any system; `drift(qs, age)` is `qs` at that age, which
