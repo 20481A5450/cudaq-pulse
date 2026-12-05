@@ -607,8 +607,21 @@ def _kind(expression: Mapping[str, Any], inner: bool = False) -> Any:
         raise InvalidValueError("only a whole expression has terms, not a term of it")
     op = expression.get("op")
     if op not in _EXPRESSION_TERMS:
+        if "op" not in expression:
+            raise InvalidValueError(
+                f'term {expression!r} has no "op"; the ops are those of ExpressionTerm'
+            )
         raise InvalidValueError(f"{op!r} is not a term of the expression vocabulary")
-    return _TYPES[expression["type"]]
+    name = expression.get("type")
+    kind = _TYPES.get(name) if type(name) is str else None
+    if kind is None:
+        what = 'no "type"' if "type" not in expression else f"type {name!r}"
+        raise InvalidValueError(f"term {expression!r} has {what}; the types are int, float, bool")
+    of = expression.get("of")
+    if not isinstance(of, (list, tuple)):
+        what = 'no "of"' if "of" not in expression else f'"of" {of!r}, not a list of operands'
+        raise InvalidValueError(f"term {expression!r} has {what}")
+    return kind
 
 
 def _leaf(

@@ -1137,13 +1137,14 @@ class Controller:
             )
         for name in ("max_fine_delay_ns", "alignment_tolerance_cycles"):
             value = getattr(self, name)
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or value < 0
-            ):
-                raise InvalidValueError(f"Controller.{name} must be a finite number >= 0")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise InvalidTypeError(
+                    f"Controller.{name} must be a finite number >= 0, got {value!r}"
+                )
+            if not math.isfinite(value) or value < 0:
+                raise InvalidValueError(
+                    f"Controller.{name} must be a finite number >= 0, got {value!r}"
+                )
         peak = self.max_amplitude
         if peak is not None and (
             isinstance(peak, bool)
