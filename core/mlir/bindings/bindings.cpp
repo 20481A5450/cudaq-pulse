@@ -10063,10 +10063,9 @@ void takeCouplingLinesInit(nb::handle cls) {
   gDataclassInit = made.inc_ref().ptr();
   // Made here, in the class's scope, so it has the class's __qualname__ and
   // __module__ (Sphinx reads them).
-  nb::object init =
-      nb::cpp_function(&controllerInit, nb::scope(cls), nb::is_method(),
-                       nb::name("__init__"),
-                       nb::sig("def __init__(self, *args, **kwargs) -> None"));
+  nb::object init = nb::cpp_function(
+      &controllerInit, nb::scope(cls), nb::is_method(), nb::name("__init__"),
+      nb::sig("def __init__(self, *args, **kwargs) -> None"));
   gControllerInit = init.inc_ref().ptr();
   nb::setattr(cls, "__init__", init);
 }
