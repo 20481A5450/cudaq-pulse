@@ -24,7 +24,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   fidelity, leakage counted), `leakage()` and `pauli_error(ideal)` (the Pauli
   errors that follow the gate, by label, in the order `cudaq.Pauli1` and
   `cudaq.Pauli2` take them); `ideal` is a unitary or a gate of `pulse.gates`.
-  `second @ first` composes maps, `m(state)` applies one. The
+  `second @ first` composes maps, `m(state)` applies one. A program whose
+  tones end differently on different paths of measurement outcomes, or are
+  set from a value known only at run time, is refused. The
   `SimulationResult` docstring and the simulation page now say which
   reference `density_matrix` is in: an idle on a moved qudit shows no phase
   there.

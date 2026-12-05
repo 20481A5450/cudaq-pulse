@@ -238,76 +238,129 @@ class KernelMap:
         return f"<KernelMap of qudits {self.qudits} at levels {self.levels}>"
 
 
-def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, float]:
-    """The phase of each qudit's drive line's own tone at the end of
-    *lowered*, past the phase a tone at the line's native frequency would
-    have, read from the scheduled program (a drive or a tone change, the
-    last on that tone). A qudit with several drive lines has its first
-    one's. Refused when the tone ends in a way known only at run time, or one
-    way on one branch of a measurement and another on another."""
-    frequencies = lowered.quantum_system.frequencies
+# The outcome paths a map walks to find the tones at the end; past this, a
+# program whose tones a measurement can change is refused.
+_PATHS = 1024
+
+_RUN_TIME = (
+    "the program sets the tone of qudit {}'s drive line to a value known only at run time, "
+    "so its tone at the end is not known; simulate_map takes programs whose tones are known "
+    "when they compile"
+)
+_BRANCH = (
+    "the program changes the tone of qudit {}'s drive line on a branch of a measurement, so "
+    "its tone at the end depends on the outcomes; simulate_map takes programs whose tones end "
+    "one way"
+)
+
+
+def _outcome_paths(module: Any) -> list[list[list[int]]]:
+    """Every path of outcomes through *module*'s measurements, as the walk
+    takes them; refused past _PATHS."""
+    done: list[list[list[int]]] = []
+    waiting: list[list[list[int]]] = [[]]
+    while waiting:
+        entries = waiting.pop()
+        found = module.next_measurement(entries)
+        if found is None:
+            done.append(entries)
+            continue
+        if len(done) + len(waiting) + 2 > _PATHS:
+            raise UnsupportedError(
+                f"the program has more than {_PATHS} paths of measurement outcomes and changes a "
+                "drive line's tone on a branch of one, so its tones at the end are not read "
+                "path by path; simulate_map takes programs whose tones end one way"
+            )
+        index, iteration = found[0], found[1]
+        waiting.extend(entries + [[index, *iteration, k]] for k in (1, 0))
+    return done
+
+
+def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, tuple[float, float]]:
+    """Each qudit a drive line reaches (a broadcast line reaches every qudit
+    it names), with that line's native frequency and the phase of the line's
+    own tone at the end of *lowered*, past the phase a tone at the native
+    frequency would have, read from the scheduled program on every path of
+    outcomes: the last drive or change on that tone. Refused when that tone
+    ends in a way known only at run time, or one way on one path of
+    outcomes and another on another."""
+    exported = lowered.export_to_controller()
+    clock_ghz = float(exported["clock_ghz"])
+    # Each drive line: the qudit the walk names it by, the qudits it reaches
+    # and the frequency its tone starts at.
+    lines: dict[int, tuple[int, tuple[int, ...], float]] = {}
+    for line in exported["lines"]:
+        if line.get("role") == "drive":
+            reached = tuple(line.get("qudits") or (line["qudit"],))
+            lines[line["line"]] = (line["qudit"], reached, float(line["native_frequency_hz"]))
+    by_root: dict[int, int] = {}
+    for index, (root, _, _) in lines.items():
+        by_root.setdefault(root, index)
+    events = [
+        e
+        for e in exported["events"]
+        if e.get("line") in lines and e.get("kind") in ("drive", "frame_update")
+    ]
+    # Outcomes change a tone only where a drive line's event is conditioned
+    # or carries a value the export cannot give; then every path is walked.
+    branched = any(
+        e.get("conditions") or e.get("frequency_hz", 0.0) is None or e.get("phase_rad", 0.0) is None
+        for e in events
+    )
+    answered = bool(getattr(lowered, "classical", ()))
     # The module of this call, its values bound.
     module = lowered._concrete()
-    # A drive line whose tone nothing touched keeps its native frequency
-    # and phase 0.
-    exported = lowered.export_to_controller()
-    lines = {
-        line["line"]: line["qudit"] for line in exported["lines"] if line.get("role") == "drive"
-    }
-    drive_lines = set(lines.values())
-    # A tone the program sets from a value known only at run time (a call's
-    # answer) has no number in the scheduled program's walk; the export marks
-    # it. Any such value on a drive line is refused, whichever of the line's
-    # tones it is on.
-    for event in exported["events"]:
-        qudit = lines.get(event.get("line"))
-        if qudit is None or event.get("kind") not in ("drive", "frame_update"):
-            continue
-        if event.get("frequency_hz", 0.0) is None or event.get("phase_rad", 0.0) is None:
-            raise UnsupportedError(
-                f"the program sets the tone of qudit {qudit}'s drive line to a value known "
-                "only at run time, so its tone at the end is not known; simulate_map takes "
-                "programs whose tones are known when they compile"
-            )
-    ends: list[dict[int, float]] = []
+    ends: dict[int, float] | None = None
     with lowered._lock:
-        # Every measurement read 0, then every one read 1.
-        for outcome in (0, 1):
-            _, finals = module.drive_frames([], outcome)
-            phases: dict[int, float] = dict.fromkeys(drive_lines, 0.0)
-            seen: set[int] = set()
-            for qudit, role, frequency, phase, at_ns in finals:
-                if role != "drive" or qudit in seen:
+        paths = _outcome_paths(module) if branched else [[]]
+        for path in paths:
+            _, finals = module.drive_frames(path, 0)
+            last = {f[0]: f for f in reversed(finals) if f[1] == "drive"}
+            phases: dict[int, float] = {}
+            for index, (root, _reached, native) in lines.items():
+                if by_root[root] != index:
                     continue
-                seen.add(qudit)
+                _, _, frequency, phase, at_ns = last.get(root, (root, "drive", native, 0.0, 0.0))
                 if not (math.isfinite(frequency) and math.isfinite(phase)):
-                    raise UnsupportedError(
-                        f"the program sets the tone of qudit {qudit}'s drive line to a value "
-                        "known only at run time, so its tone at the end is not known; "
-                        "simulate_map takes programs whose tones are known when they compile"
-                    )
+                    raise UnsupportedError(_RUN_TIME.format(root))
+                if answered and root in last and _run_time_at(events, index, at_ns, clock_ghz):
+                    raise UnsupportedError(_RUN_TIME.format(root))
                 # Its phase at the end, from its last phase at the rate it is
                 # off the native frequency.
-                native = float(frequencies[qudit])
                 turned = 2 * math.pi * (frequency - native) * (duration_ns - at_ns) * 1e-9
-                phases[qudit] = phase + turned
-            ends.append(phases)
-    for qudit, phase in ends[0].items():
-        other = ends[1].get(qudit)
-        if other is None or abs(math.remainder(other - phase, 2 * math.pi)) > 1e-9:
-            raise UnsupportedError(
-                f"the program changes the tone of qudit {qudit}'s drive line on a branch of a "
-                "measurement, so its tone at the end depends on the outcome; simulate_map "
-                "takes programs whose tones end one way"
-            )
-    return ends[0]
+                phases[index] = phase + turned
+            if ends is None:
+                ends = phases
+                continue
+            for index, phase in phases.items():
+                if abs(math.remainder(ends[index] - phase, 2 * math.pi)) > 1e-9:
+                    raise UnsupportedError(_BRANCH.format(lines[index][0]))
+    assert ends is not None
+    tones: dict[int, tuple[float, float]] = {}
+    for index, phase in ends.items():
+        _, reached, native = lines[index]
+        for qudit in reached:
+            tones.setdefault(qudit, (native, phase))
+    return tones
+
+
+def _run_time_at(events: list[dict[str, Any]], line: int, at_ns: float, clock_ghz: float) -> bool:
+    """Whether the last event on *line* that ends at *at_ns* (the last on its
+    own tone, as the walk times it) has a value known only at run time."""
+    found = None
+    for event in events:
+        if event["line"] == line and abs(event["end_cycles"] / clock_ghz - at_ns) < 1e-6:
+            found = event
+    if found is None:
+        return False
+    return found.get("frequency_hz", 0.0) is None or found.get("phase_rad", 0.0) is None
 
 
 def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: float) -> list[float]:
     """For each qudit of *lowered*, the angle its own reference in *simulated*
-    has turned past its drive tone's by the program's end, for level 1 (level
-    k turns k times as far); 0 for a qudit without a drive line."""
-    frequencies = lowered.quantum_system.frequencies
+    has turned past the tone of the drive line that reaches it by the
+    program's end, for level 1 (level k turns k times as far); 0 for a qudit
+    no drive line reaches."""
     qudits = tuple(lowered.qudits)
     tones = _end_tones(lowered, duration_ns)
     seconds = duration_ns * 1e-9
@@ -320,12 +373,14 @@ def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: floa
         from ..quantum_systems.base import layout_frequencies
 
         own.update(layout_frequencies(description, qudits))
-    # The line's own tone starts every shot at the native frequency, the
-    # qudit's tone frequency in the compiled system.
-    return [
-        2 * math.pi * (own[q] - float(frequencies[q])) * seconds - tones[q] if q in tones else 0.0
-        for q in qudits
-    ]
+    turns = []
+    for q in qudits:
+        if q not in tones:
+            turns.append(0.0)
+            continue
+        native, tone = tones[q]
+        turns.append(2 * math.pi * (own[q] - native) * seconds - tone)
+    return turns
 
 
 def simulate_map(
@@ -349,6 +404,14 @@ def simulate_map(
     qudits multiplied together (9 for one transmon at three levels, 81 for
     two). A measurement inside the program is kept unread: the map is that
     of the run averaged over its outcomes.
+
+    Each qudit's output is seen from the tone of the drive line that
+    reaches it (a broadcast line reaches every qudit it names) as it is at
+    the end of the program. That tone must end one way: a program that
+    changes it on a branch of a measurement so that it ends differently on
+    different paths of outcomes, or sets it from a value known only at run
+    time, is refused with ``UnsupportedError``, as is one that changes it on
+    a branch when its measurements have more than 1024 paths of outcomes.
     """
     from ..compiler import ScheduledKernel
     from .simulate import simulate
