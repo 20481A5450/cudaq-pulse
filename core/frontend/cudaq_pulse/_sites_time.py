@@ -701,16 +701,15 @@ class _Carried:
             if not self.starts and flat:
                 flat.sort(key=lambda m: m.start)
                 self.starts = [m.start for m in flat]
-                latest = -math.inf
-                ends = []
+                latest = flat[0].end
+                self.ends = []
                 for m in flat:
                     latest = max(latest, m.end)
-                    ends.append(latest)
-                self.ends = ends
+                    self.ends.append(latest)
             # Moves that start before op ends, back to the last whose
             # latest end so far is past op's start.
             k = bisect.bisect_left(self.starts, op.end)
-            ends = self.ends
+            ends: list[int] = self.ends
             candidates = (
                 flat[i]
                 for i in itertools.takewhile(lambda i: ends[i] > op.start, range(k - 1, -1, -1))
