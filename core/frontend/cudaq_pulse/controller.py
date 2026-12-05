@@ -946,7 +946,7 @@ def _walk(
     violations of what they compute at run time. *slots* gets the
     runtime-qudit slot of each line (-1 for none). With *summary* and no
     *own*, a list *phases* gets each drive's phase in exact turns
-    (``_line_limits._exact``)."""
+    (``_line_limits._Phases``)."""
     if values:
         if lowered.parameters:
             raise ValueError(
@@ -1033,7 +1033,7 @@ def _check_walk(lowered: ScheduledKernel, phases: list[Any]) -> tuple[list[Any],
     """The lines and events of the check walk of *lowered* playing every
     iteration of every loop, at the values of its call where it has them;
     the list *phases* gets each drive's phase in exact turns
-    (``_line_limits._exact``)."""
+    (``_line_limits._Phases``)."""
     module = lowered._concrete()
     with lowered._lock:
         lines, events = module.controller_events(

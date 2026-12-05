@@ -549,10 +549,12 @@ def violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple
 
     The cyclic collector waits while it runs, as while the walk builds its
     events: what it builds is garbage only when it returns, and a
-    collection meanwhile would only walk it."""
+    collection meanwhile would only walk it. The collector is one switch for
+    the process: a check that ends turns it back on, also while a check in
+    another thread is still running."""
     collecting = gc.isenabled()
-    gc.disable()
     try:
+        gc.disable()
         return _violations(lowered, controller)
     finally:
         if collecting:
