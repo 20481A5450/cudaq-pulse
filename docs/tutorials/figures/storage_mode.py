@@ -146,7 +146,7 @@ def storage_loss(page) -> None:
         f"microsecond, idling from 0 to {waits[-1]:g} ns: the simulated mean photon number "
         f"falls from {photons[0]:.2f} to {photons[-1]:.2f} and the mean amplitude from "
         f"{amplitudes[0]:.2f} to {amplitudes[-1]:.2f}, each point on its closed form, the photon "
-        f"number at the rate 1 / T1 and the amplitude at half of it; the purity stays above "
+        f"number at the rate 1 / T1 and the amplitude at half of it; the purity stays at "
         f"{min(purities):.6f}."
     )
     save_themed(figure, "storage_loss", title="A coherent state losing photons", desc=alt)

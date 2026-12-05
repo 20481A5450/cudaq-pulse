@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="407.52pt" height="144.36pt" viewBox="0 0 407.52 144.36" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">Every outcome of the parity measurement and reset</title>
- <desc id="desc">The branches of the parity measurement and reset's simulation, by the outcome of each readout: first read 0 with probability 0.500; first read 1 with probability 0.500. Every likely branch reads 0 the second time; 0 then 0: 0.500, 1 then 0: 0.494, 1 then 1: 0.006.</desc>
+ <desc id="desc">The branches of the parity measurement and reset's simulation, by the outcome of each readout: first read 0 with probability 0.500; first read 1 with probability 0.500. Every likely branch reads 0 the second time, 0 then 0: 0.500, 1 then 0: 0.494; the rest, 1 then 1: 0.006.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>

@@ -347,11 +347,12 @@ def displace_photons(page, shown: int = 15) -> None:
         return fig
 
     gap = float(np.max(np.abs(levels[:shown] - expected)))
+    below = f"{10.0 ** (np.floor(np.log10(gap)) + 1):.0e}".replace("e-0", "e-")
     alt = (
         f"The population of each photon number of the storage mode after the 0.1 pulse, from 0 "
         f"to {shown - 1} photons, beside a Poisson distribution of the same mean, {mean:.3f} "
-        f"photons. Both peak at {peaks} photons, at {levels[peak]:.3f}, and the two never differ "
-        f"by as much as {max(gap, 1e-3):.3f}."
+        f"photons. Both peak at {peaks} photons, at {levels[peak]:.3f}, and the two differ "
+        f"by less than {below}."
     )
     save_themed(figure, "displace_photons", title="A coherent state's photon numbers", desc=alt)
 

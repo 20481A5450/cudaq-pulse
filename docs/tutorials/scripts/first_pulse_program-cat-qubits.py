@@ -82,9 +82,6 @@ print(f"mean photon number: {mean:.3f}")
 #   mean photon number: 4.000
 
 
-import numpy as np
-
-
 @pulse.kernel
 def displace_only(mode, amplitude: float):
     drive(get_drive_line(mode), square(40 * pulse.ns, amplitude))

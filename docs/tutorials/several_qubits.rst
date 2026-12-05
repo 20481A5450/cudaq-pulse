@@ -542,9 +542,9 @@ neighbour in its ground state and excited.
 
       Start the mode in ``(|0> + |1>) / sqrt(2)`` photons and the transmon
       in ``|0>`` or ``|1>``, given as the initial state, and let the pair
-      idle for 500 ns. The mode's coherence then turns by ``chi T`` more
-      with the transmon in ``|1>``, and the difference of the two phases
-      is chi:
+      idle for 500 ns. The mode's coherence then turns by ``2π χ T`` more
+      with the transmon in ``|1>``, and the difference of the two phases,
+      over ``2π T``, is chi:
 
       .. literalinclude:: ../../examples/cat/dispersive_shift.py
          :language: python

@@ -248,7 +248,7 @@ print(f"chi, formula:        {chi_formula / 1e6:.4f} MHz")
 
 
 # A Ramsey of the mode: (|0> + |1>) / sqrt(2) photons, the transmon in |k>,
-# idle for T; the mode's coherence turns chi T faster with the transmon in |1>.
+# idle for T; the mode's coherence turns 2 pi chi T more with the transmon in |1>.
 T_NS = 500.0
 
 

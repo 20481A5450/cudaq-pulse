@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="511.40pt" height="177.90pt" viewBox="0 0 511.40 177.90" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">A coherent state losing photons</title>
- <desc id="desc">A coherent state of 4 photons on a storage mode with a T1 of 1 microsecond, idling from 0 to 2000 ns: the simulated mean photon number falls from 4.00 to 0.54 and the mean amplitude from 2.00 to 0.74, each point on its closed form, the photon number at the rate 1 / T1 and the amplitude at half of it; the purity stays above 1.000000.</desc>
+ <desc id="desc">A coherent state of 4 photons on a storage mode with a T1 of 1 microsecond, idling from 0 to 2000 ns: the simulated mean photon number falls from 4.00 to 0.54 and the mean amplitude from 2.00 to 0.74, each point on its closed form, the photon number at the rate 1 / T1 and the amplitude at half of it; the purity stays at 1.000000.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>

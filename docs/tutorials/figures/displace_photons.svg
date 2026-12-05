@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="442.94pt" height="170.73pt" viewBox="0 0 442.94 170.73" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">A coherent state's photon numbers</title>
- <desc id="desc">The population of each photon number of the storage mode after the 0.1 pulse, from 0 to 14 photons, beside a Poisson distribution of the same mean, 4.000 photons. Both peak at 3 and 4 photons, at 0.195, and the two never differ by as much as 0.001.</desc>
+ <desc id="desc">The population of each photon number of the storage mode after the 0.1 pulse, from 0 to 14 photons, beside a Poisson distribution of the same mean, 4.000 photons. Both peak at 3 and 4 photons, at 0.195, and the two differ by less than 1e-10.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>

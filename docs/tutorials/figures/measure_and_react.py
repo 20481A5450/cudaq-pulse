@@ -49,6 +49,7 @@ def reset_branches(
     name="reset_branches",
     what="the active reset's",
     title="Every outcome the simulator follows",
+    rest_apart: bool = False,
 ) -> None:
     result = pulse.simulate(page[kernel], *(page[a] for a in args), shots_count=1000, seed=7)
     first: dict[int, float] = {}
@@ -111,13 +112,19 @@ def reset_branches(
         ax.set_ylim(-len(leaves) + 0.4, 1.1)
         return fig
 
-    alt = (
-        f"The branches of {what} simulation, by the outcome of each readout: "
-        + "; ".join(f"first read {a} with probability {fmt(first[a])}" for a in outcomes)
-        + ". Every likely branch reads 0 the second time; "
-        + ", ".join(f"{leaf[0]} then {leaf[1]}: {fmt(both[leaf])}" for leaf in leaves)
-        + "."
-    )
+    def listed(chosen):
+        return ", ".join(f"{leaf[0]} then {leaf[1]}: {fmt(both[leaf])}" for leaf in chosen)
+
+    firsts = "; ".join(f"first read {a} with probability {fmt(first[a])}" for a in outcomes)
+    alt = f"The branches of {what} simulation, by the outcome of each readout: {firsts}"
+    if rest_apart:
+        likely = [leaf for leaf in leaves if both[leaf] > 0.01]
+        rest = [leaf for leaf in leaves if both[leaf] <= 0.01]
+        assert all(leaf[1] == 0 for leaf in likely), likely
+        alt += f". Every likely branch reads 0 the second time, {listed(likely)}"
+        alt += f"; the rest, {listed(rest)}." if rest else "."
+    else:
+        alt += f". Every likely branch reads 0 the second time; {listed(leaves)}."
     save_themed(figure, name, title=title, desc=alt)
 
 
@@ -311,6 +318,7 @@ def cat_qubits() -> None:
         "parity_reset_branches",
         what="the parity measurement and reset's",
         title="Every outcome of the parity measurement and reset",
+        rest_apart=True,
     )
 
 

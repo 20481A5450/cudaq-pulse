@@ -247,8 +247,8 @@ Each qudit has two lines:
 
          The drive pulse at amplitude 0.1, as the drive line plays it.
 
-      What to notice: the pulse is flat: on a linear mode its area alone sets how far it
-      displaces the state, whatever its shape.
+      What to notice: the pulse is flat, and its area sets how far it
+      displaces the state.
 
 Inside a kernel, the operations are used by their bare names. Editors that
 use Pylance or pyright complete and check them with no setup (see
@@ -344,7 +344,7 @@ evolves it on the CPU, with the qudit's relaxation and dephasing included.
          mean photon number: 4.000
 
       .. themed-figure:: figures/displace_photons.svg
-         :alt: The population of each photon number of the storage mode after the 0.1 pulse, from 0 to 14 photons, beside a Poisson distribution of the same mean, 4.000 photons. Both peak at 3 and 4 photons, at 0.195, and the two never differ by as much as 0.001.
+         :alt: The population of each photon number of the storage mode after the 0.1 pulse, from 0 to 14 photons, beside a Poisson distribution of the same mean, 4.000 photons. Both peak at 3 and 4 photons, at 0.195, and the two differ by less than 1e-10.
          :width: 100%
 
          The population of each photon number after the pulse, with a
@@ -361,9 +361,6 @@ evolves it on the CPU, with the qudit's relaxation and dephasing included.
       and ask for the density matrix:
 
       .. code-block:: python
-
-         import numpy as np
-
 
          @pulse.kernel
          def displace_only(mode, amplitude: float):

@@ -245,7 +245,10 @@ Take 1000 shots. The ``seed`` makes them repeatable:
 
       What to notice: the coherent state spreads over even and odd photon
       numbers in near equal parts, which is why the parity readout is a
-      coin toss here; an even or odd cat would read one way every time.
+      coin toss here. An even or odd cat reads one way almost every time:
+      in :doc:`../targets/cat_qubits/tutorials/storage_mode`, the ancilla
+      reads 1 on the even cat with probability 0.998 and on the odd cat
+      with probability 0.002.
 
 Branch on the outcome
 ---------------------
@@ -469,7 +472,7 @@ Print the likely branches:
       ancilla's. Both likely branches end with a second readout of 0.
 
       .. themed-figure:: figures/parity_reset_branches.svg
-         :alt: The branches of the parity measurement and reset's simulation, by the outcome of each readout: first read 0 with probability 0.500; first read 1 with probability 0.500. Every likely branch reads 0 the second time; 0 then 0: 0.500, 1 then 0: 0.494, 1 then 1: 0.006.
+         :alt: The branches of the parity measurement and reset's simulation, by the outcome of each readout: first read 0 with probability 0.500; first read 1 with probability 0.500. Every likely branch reads 0 the second time, 0 then 0: 0.500, 1 then 0: 0.494; the rest, 1 then 1: 0.006.
          :width: 100%
 
          Every branch of the parity measurement and reset. Line widths

@@ -128,7 +128,7 @@ since each lost photon changes the parity.
    t =   1000 ns: <n> = 1.471518 (closed form 1.471518), <a> = 1.213061 (closed form 1.213061), purity 1.000000000
 
 .. themed-figure:: ../../../tutorials/figures/storage_loss.svg
-   :alt: A coherent state of 4 photons on a storage mode with a T1 of 1 microsecond, idling from 0 to 2000 ns: the simulated mean photon number falls from 4.00 to 0.54 and the mean amplitude from 2.00 to 0.74, each point on its closed form, the photon number at the rate 1 / T1 and the amplitude at half of it; the purity stays above 1.000000.
+   :alt: A coherent state of 4 photons on a storage mode with a T1 of 1 microsecond, idling from 0 to 2000 ns: the simulated mean photon number falls from 4.00 to 0.54 and the mean amplitude from 2.00 to 0.74, each point on its closed form, the photon number at the rate 1 / T1 and the amplitude at half of it; the purity stays at 1.000000.
    :width: 100%
 
    The mean photon number and amplitude of the coherent state as it
