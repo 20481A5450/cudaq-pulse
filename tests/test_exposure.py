@@ -6,10 +6,15 @@ of rounds; exact, or marked where the schedule does not fix the figure."""
 
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import math
+from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
+from cudaq_pulse.summary import summary
 
 from tests._handles import Q
 from tests.test_idle_numbered import (
@@ -295,3 +300,128 @@ def test_a_kernel_of_any_qudits_has_the_rows_of_the_qudits_a_call_binds():
         assert [(row.qudit, row.cycles, row.idle_cycles) for row in placed.exposure] == sorted(
             [(a, 520, 480), (b, 520, 120)]
         )
+
+
+@pulse.kernel
+def drive_wait_drive(q, wait_ns: float):
+    d = get_drive_line(q)
+    drive(d, square(40, 0.1))
+    wait(d, wait_ns * pulse.ns)
+    drive(d, square(40, 0.1))
+
+
+@pulse.kernel
+def drive_wait_drive_written(q):
+    d = get_drive_line(q)
+    drive(d, square(40, 0.1))
+    wait(d, 1000 * pulse.ns)
+    drive(d, square(40, 0.1))
+
+
+@pulse.kernel
+def drive_wait_drive_any(q: pulse.Qudit, wait_ns: float):
+    d = get_drive_line(q)
+    drive(d, square(40, 0.1))
+    wait(d, wait_ns * pulse.ns)
+    drive(d, square(40, 0.1))
+
+
+@pulse.kernel
+def drive_wait_rounds(q, wait_ns: float, n: int):
+    d = get_drive_line(q)
+    for _ in range(n):
+        drive(d, square(40, 0.1))
+        wait(d, wait_ns * pulse.ns)
+
+
+@pulse.kernel
+def drive_wait_rounds_written(q, n: int):
+    d = get_drive_line(q)
+    for _ in range(n):
+        drive(d, square(40, 0.1))
+        wait(d, 1000 * pulse.ns)
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("wait_ns", [0.0, 1000.0, 5000.0])
+def test_a_wait_a_float_sets_is_idle_for_the_calls_length(wait_ns):
+    program = pulse.compile(drive_wait_drive).lower(Q[0], wait_ns)
+    assert program.rescheduled
+    clock = program.quantum_system.clock_ghz
+    idle = round(wait_ns * clock)
+    (row,) = program.exposure
+    assert (row.cycles, row.drive_cycles, row.idle_cycles, row.exact) == (80 + idle, 80, idle, True)
+    (line,) = summary(program)["lines"]
+    assert row.idle_cycles == line["idle_cycles"]
+    # The ladder's qudits: T1 50 us, T2 star 30 us.
+    idle_us = wait_ns / 1000
+    assert row.decay == pytest.approx(-math.expm1(-idle_us / 50), rel=1e-12, abs=0)
+    dephasing = -math.expm1(-idle_us * (1 / 30 - 1 / 100)) / 2
+    assert row.dephasing == pytest.approx(dephasing, rel=1e-12, abs=0)
+
+
+def test_a_wait_a_float_sets_reads_as_the_wait_written_in():
+    assert (
+        pulse.compile(drive_wait_drive).lower(Q[0], 1000.0).exposure
+        == pulse.compile(drive_wait_drive_written).lower(Q[0]).exposure
+    )
+    rounds_of = pulse.compile(drive_wait_rounds).lower(Q[0], 1000.0, 10)
+    written = pulse.compile(drive_wait_rounds_written).lower(Q[0], 10)
+    assert rounds_of.exposure == written.exposure
+    assert _rows(rounds_of) == [(0, 0, 10, 2040, 40, 0, 2000, True)]
+
+
+def test_a_call_of_any_qudits_reads_the_wait_lengths_it_sets():
+    placed = pulse.compile(drive_wait_drive_any).lower(Q[3], 1000.0)
+    assert placed.carriers == (3,) and placed.rescheduled
+    assert placed.exposure == pulse.compile(drive_wait_drive).lower(Q[3], 1000.0).exposure
+    assert _rows(placed) == [(3, None, 1, 2080, 80, 0, 2000, True)]
+
+
+def test_a_module_without_the_values_of_its_wait_lengths_is_not_exact():
+    # Its waits stand at their lowest lengths, as its summary says.
+    generic = pulse.compile(drive_wait_drive).lower(Q[0], 1000.0).generic
+    assert generic.parameters == ("wait_ns",)
+    assert _rows(generic) == [(0, None, 1, 80, 80, 0, 0, False)]
+    assert summary(generic)["exact"] is False
+
+
+_ROOT = Path(__file__).resolve().parents[1]
+_CONTROL_SYSTEMS = _ROOT / "docs" / "targets" / "transmons" / "tutorials" / "control_systems.rst"
+
+
+def _control_systems_page() -> dict:
+    """The names the control-systems tutorial defines before its hold, run
+    as the tutorial test runs them."""
+    spec = importlib.util.spec_from_file_location("_pages", _ROOT / "tests" / "test_tutorials.py")
+    assert spec is not None and spec.loader is not None
+    pages = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pages)
+    namespace: dict = {"__name__": "control_systems_page"}
+    with contextlib.redirect_stdout(io.StringIO()):
+        for classes, code, _ in pages.code_blocks(_CONTROL_SYSTEMS):
+            if "def hold(" in code:
+                break
+            if not {"fragment", "gpu", "viz", "cudaq-qec"} & classes:
+                exec(compile(code, _CONTROL_SYSTEMS.name, "exec", dont_inherit=True), namespace)
+    return namespace
+
+
+@pytest.mark.skipif(not _CONTROL_SYSTEMS.exists(), reason="needs the source tree")
+def test_the_control_systems_qec_round_counts_its_cz_waits_as_idle_time():
+    # The round's CZs are waits of cz_ns, a float parameter.
+    page = _control_systems_page()
+    base = page["base"]
+    labels = {q.index: q.label for q in base.physical_qudits.values()}
+    for control_system, schedule in page["setups"].values():
+        system = base.replace(control_system=control_system)
+        compiled = pulse.compile(page["qec_round"], quantum_system=system, schedule=schedule)
+        program = compiled.lower(system.qudits[: len(page["index"])], page["cz_ns"])
+        found = summary(program)
+        idle = {r["qudit"]: r["idle_cycles"] for r in found["lines"] if r["role"] == "drive"}
+        data = [row for row in program.exposure if labels[row.qudit].startswith("D")]
+        assert len(data) == 9
+        for row in data:
+            assert (row.loop, row.cycles, row.exact) == (None, found["duration_cycles"], True)
+            assert row.idle_cycles == idle[row.qudit] > 0
+            assert row.decay > 0
