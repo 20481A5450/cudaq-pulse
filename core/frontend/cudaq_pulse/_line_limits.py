@@ -401,7 +401,7 @@ def _materialized(
             if event["kind"] != "drive" or event["end_cycles"] is None:
                 continue
             now = phases.get(node)
-            turns = None if now is None else list(now)
+            turns = None if now is None else [now[0], now[1]]
             for size, j in loops:
                 before = events[node - size]
                 if before["frequency_hz"] != event["frequency_hz"]:
@@ -415,7 +415,11 @@ def _materialized(
                     else:
                         turns[0] += j * (now[0] - was[0])
                         turns[1] += j * (now[1] - was[1])
-            played = None if turns is None else (turns[0] % whole, turns[1] % whole, turns[2], grid)
+            played = (
+                None
+                if turns is None or now is None
+                else (turns[0] % whole, turns[1] % whole, now[2], grid)
+            )
             out.append(_Played(event, shift, ctx, played))
             continue
         size = node.end - node.begin
