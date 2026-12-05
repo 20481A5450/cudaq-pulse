@@ -707,6 +707,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`Controller.max_fine_delay_ns` and `alignment_tolerance_cycles` errors
+  name the value.** A value that is not a number, or a bool, now raises
+  `pulse.InvalidTypeError`, and a NaN, an infinity or a negative number
+  `pulse.InvalidValueError`; both messages end with what was given, as
+  `Controller.alignment_tolerance_cycles must be a finite number >= 0, got
+  '2'`. Every value that built a controller before builds the same one.
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place
