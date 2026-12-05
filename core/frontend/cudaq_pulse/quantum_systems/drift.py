@@ -152,8 +152,12 @@ def _key(seed: int, name: tuple[Any, ...]) -> int:
     return int.from_bytes(digest, "little")
 
 
-def _generator(key: int, *counter: int) -> np.random.Generator:
-    return np.random.Generator(np.random.Philox(key=key, counter=[*counter, 0, 0, 0][:4]))
+def _generator(key: int, purpose: int, first: int = 0, second: int = 0) -> np.random.Generator:
+    """The generator of the numbers for *purpose* at (*first*, *second*):
+    the purpose in the counter's most significant word, the indices below
+    it, and the least significant word left at 0, which a draw advances, so
+    that no two draws share a stream."""
+    return np.random.Generator(np.random.Philox(key=key, counter=[0, second, first, purpose]))
 
 
 def _age(seconds: float) -> float:
@@ -170,20 +174,21 @@ class _GaussMarkov:
     (*theta* 0) or an Ornstein-Uhlenbeck one ``dx = -theta x dt + dW``;
     *step* is the law's fine step."""
 
-    __slots__ = ("grid", "key", "kept", "lock", "size", "step", "theta")
+    __slots__ = ("grid", "key", "kept", "lock", "step", "theta")
 
     def __init__(self, key: int, step: float, theta: float = 0.0) -> None:
         self.key = key
         self.step = step * 2.0**_COARSE
         self.theta = theta
-        self.grid = np.zeros(_BLOCK + 1)
-        self.size = 1
+        # The values and how many of them are made, replaced together so a
+        # read without the lock sees one or the other whole.
+        self.grid = (np.zeros(_BLOCK + 1), 1)
         self.kept: dict[tuple[int, int, int], float] = {}
         self.lock = threading.Lock()
 
     def _extend(self, upto: int) -> np.ndarray:
         with self.lock:
-            grid, size = self.grid, self.size
+            grid, size = self.grid
             if upto + _BLOCK >= len(grid):
                 # Grown by doubling, with room for the whole blocks written
                 # below: each value is copied a bounded number of times.
@@ -204,7 +209,7 @@ class _GaussMarkov:
                         x = x * r + s * z[i]
                         grid[size + i] = x
                 size += _BLOCK
-            self.grid, self.size = grid, size
+            self.grid = (grid, size)
             return grid
 
     def _bridge(self, a: float, b: float, xa: float, xb: float, z: float) -> float:
@@ -223,8 +228,8 @@ class _GaussMarkov:
     def __call__(self, seconds: float) -> float:
         seconds = _age(seconds)
         k = int(seconds // self.step)
-        grid = self.grid
-        if self.size <= k + 1:
+        grid, size = self.grid
+        if size <= k + 1:
             grid = self._extend(k + 1)
         a, b = k * self.step, (k + 1) * self.step
         xa, xb = float(grid[k]), float(grid[k + 1])
@@ -237,7 +242,8 @@ class _GaussMarkov:
             node = (k, level, index)
             xm = kept.get(node)
             if xm is None:
-                z = float(_generator(self.key, _BRIDGE, k, level, index).standard_normal())
+                # The level in the top byte: an index at a level is below 2^level.
+                z = float(_generator(self.key, _BRIDGE, k, (level << 56) | index).standard_normal())
                 xm = self._bridge(a, b, xa, xb, z)
                 if len(kept) >= _KEPT:
                     kept.clear()
