@@ -35,7 +35,7 @@ Run an example from a clone of the repository:
 The examples are in the groups of the :doc:`tutorials <tutorials/index>`:
 "Start", for everyone, then the six use cases of
 :doc:`the landing page <index>`; each example is listed once. A card's
-last line gives the example's level and what it needs. There, *simulates*
+last line gives the example's level. There, *simulates*
 means the example also evolves the program with the NumPy
 reference (``pulse.simulate``); the others compile kernels and print their
 MLIR, schedules or metrics. Most examples run on the built-in chip that
@@ -61,7 +61,7 @@ comes before the six use cases and is not one of them. Run first:
 
       .. card-footer::
 
-         :bdg-primary:`Run first` First steps · A CPU
+         :bdg-primary:`Run first` First steps
 
    .. grid-item-card:: ``06_phase_frequency_control.py``
 
@@ -71,7 +71,7 @@ comes before the six use cases and is not one of them. Run first:
 
       .. card-footer::
 
-         First steps · A CPU
+         First steps
 
    .. grid-item-card:: ``07_multi_qubit_sync.py``
 
@@ -81,7 +81,7 @@ comes before the six use cases and is not one of them. Run first:
 
       .. card-footer::
 
-         First steps · A CPU
+         First steps
 
    .. grid-item-card:: ``16_visualization.py``
 
@@ -91,7 +91,7 @@ comes before the six use cases and is not one of them. Run first:
 
       .. card-footer::
 
-         First steps · A CPU; plots need the ``[viz]`` extra
+         First steps
 
    .. grid-item-card:: ``02_two_qubit_cross_resonance.py``
 
@@ -101,7 +101,7 @@ comes before the six use cases and is not one of them. Run first:
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``17_ghz_state_prep.py``
 
@@ -111,7 +111,7 @@ comes before the six use cases and is not one of them. Run first:
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
 See also :doc:`user_guide/kernels` and :doc:`user_guide/operations`.
 
@@ -136,7 +136,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       .. card-footer::
 
-         :bdg-primary:`Run first` Core · A CPU
+         :bdg-primary:`Run first` Core
 
    .. grid-item-card:: ``controller_backend/text_backend.py``
 
@@ -146,7 +146,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``controller_backend/toy_controller/__init__.py``
 
@@ -156,7 +156,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``controller_backend/pyproject.toml``
 
@@ -166,7 +166,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``isa_lowering/toy_isa.py``
 
@@ -176,7 +176,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       .. card-footer::
 
-         Advanced · A control system described in the file
+         Advanced
 
    .. grid-item-card:: ``23_define_a_qpu.py``
 
@@ -186,7 +186,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       .. card-footer::
 
-         Core · A control system described in the file
+         Core
 
    .. grid-item-card:: ``30_control_systems_compared.py``
 
@@ -196,7 +196,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       .. card-footer::
 
-         Core · A control system described in the file; simulates
+         Core · simulates
 
    .. grid-item-card:: ``29_waveform_envelopes.py``
 
@@ -206,7 +206,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       .. card-footer::
 
-         First steps · A CPU; plots need the ``[viz]`` extra
+         First steps
 
    .. grid-item-card:: ``transmon/transmon_surface17_multiplexed_readout.py``
 
@@ -216,7 +216,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       .. card-footer::
 
-         Core · A control system described in the file
+         Core
 
    .. grid-item-card:: ``neutral_atom/drive_line_slew.py``
 
@@ -226,7 +226,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       .. card-footer::
 
-         Core · A control system described in the file
+         Core
 
 See also :doc:`user_guide/control_systems`,
 :doc:`user_guide/writing_backends`, and
@@ -250,7 +250,7 @@ For people who tune up and characterize qubits. Run first:
 
       .. card-footer::
 
-         :bdg-primary:`Run first` First steps · A CPU; simulates
+         :bdg-primary:`Run first` First steps · simulates
 
    .. grid-item-card:: ``03_t1_t2_dissipator.py``
 
@@ -260,7 +260,7 @@ For people who tune up and characterize qubits. Run first:
 
       .. card-footer::
 
-         First steps · A CPU; simulates
+         First steps · simulates
 
    .. grid-item-card:: ``04_hahn_echo.py``
 
@@ -270,7 +270,7 @@ For people who tune up and characterize qubits. Run first:
 
       .. card-footer::
 
-         First steps · A CPU
+         First steps
 
    .. grid-item-card:: ``13_dynamical_decoupling.py``
 
@@ -280,7 +280,7 @@ For people who tune up and characterize qubits. Run first:
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``14_randomized_benchmarking.py``
 
@@ -290,7 +290,7 @@ For people who tune up and characterize qubits. Run first:
 
       .. card-footer::
 
-         Core · A CPU; simulates
+         Core · simulates
 
    .. grid-item-card:: ``20_adaptive_calibration.py``
 
@@ -300,7 +300,7 @@ For people who tune up and characterize qubits. Run first:
 
       .. card-footer::
 
-         Advanced · A CPU; simulates
+         Advanced · simulates
 
    .. grid-item-card:: ``21_calibration_protocol.py``
 
@@ -310,7 +310,7 @@ For people who tune up and characterize qubits. Run first:
 
       .. card-footer::
 
-         Advanced · A CPU; simulates
+         Advanced · simulates
 
    .. grid-item-card:: ``24_pipelined_calibration.py``
 
@@ -320,7 +320,7 @@ For people who tune up and characterize qubits. Run first:
 
       .. card-footer::
 
-         Advanced · A CPU; simulates
+         Advanced · simulates
 
    .. grid-item-card:: ``25_precompiled_branches.py``
 
@@ -330,7 +330,7 @@ For people who tune up and characterize qubits. Run first:
 
       .. card-footer::
 
-         Advanced · A CPU; simulates
+         Advanced · simulates
 
    .. grid-item-card:: ``26_drift_following.py``
 
@@ -340,7 +340,7 @@ For people who tune up and characterize qubits. Run first:
 
       .. card-footer::
 
-         Advanced · A CPU; simulates
+         Advanced · simulates
 
 Examples 24 to 26 send compiled programs between processes, which works
 because programs pickle; their worker processes use the ``spawn`` start
@@ -363,7 +363,7 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
 
       .. card-footer::
 
-         :bdg-primary:`Run first` First steps · A CPU; simulates
+         :bdg-primary:`Run first` First steps · simulates
 
    .. grid-item-card:: ``19_classical_calls.py``
 
@@ -373,7 +373,7 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
 
       .. card-footer::
 
-         Core · A CPU; simulates
+         Core · simulates
 
    .. grid-item-card:: ``transmon/transmon_surface17_surface_code_cycle.py``
 
@@ -383,7 +383,7 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``27_realtime_decoding.py``
 
@@ -393,7 +393,7 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
 
       .. card-footer::
 
-         Advanced · CUDA-Q QEC (Linux) and an NVIDIA GPU; simulates
+         Advanced · simulates
 
    .. grid-item-card:: ``28_t_state_injection.py``
 
@@ -403,7 +403,7 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
 
       .. card-footer::
 
-         Advanced · A CPU; simulates
+         Advanced · simulates
 
 Describe a QPU
 --------------
@@ -425,7 +425,7 @@ control system of two controllers.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``31_pair_level_shift.py``
       :columns: 12 12 8 8
@@ -436,7 +436,7 @@ control system of two controllers.
 
       .. card-footer::
 
-         Core · A CPU; simulates
+         Core · simulates
 
 See also ``23_define_a_qpu.py`` and
 ``transmon/transmon_surface17_multiplexed_readout.py`` under "Bring up
@@ -462,7 +462,7 @@ For people who run programs without control electronics. Run first:
 
       .. card-footer::
 
-         :bdg-primary:`Run first` First steps · A CPU
+         :bdg-primary:`Run first` First steps
 
    .. grid-item-card:: ``transmon/transmon_surface17_evolve_gpu.py``
 
@@ -472,7 +472,7 @@ For people who run programs without control electronics. Run first:
 
       .. card-footer::
 
-         Core · An NVIDIA GPU and the ``[cu12]`` or ``[cu13]`` extra
+         Core
 
    .. grid-item-card:: ``transmon/transmon_surface17_full_pipeline.py``
 
@@ -482,7 +482,7 @@ For people who run programs without control electronics. Run first:
 
       .. card-footer::
 
-         Advanced · A CPU
+         Advanced
 
    .. grid-item-card:: ``cat/storage_mode_displacement.py``
 
@@ -492,7 +492,7 @@ For people who run programs without control electronics. Run first:
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``cat/storage_mode_loss.py``
 
@@ -502,7 +502,7 @@ For people who run programs without control electronics. Run first:
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``cat/dispersive_shift.py``
 
@@ -512,7 +512,7 @@ For people who run programs without control electronics. Run first:
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``cat/photon_number_parity.py``
 
@@ -522,7 +522,7 @@ For people who run programs without control electronics. Run first:
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``neutral_atom/transition_carriers.py``
 
@@ -532,7 +532,7 @@ For people who run programs without control electronics. Run first:
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``neutral_atom/decay_per_transition.py``
 
@@ -542,7 +542,7 @@ For people who run programs without control electronics. Run first:
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``neutral_atom/rydberg_blockade.py``
 
@@ -552,7 +552,7 @@ For people who run programs without control electronics. Run first:
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
 The four ``cat/`` examples are the parts of the cat-qubit target that run
 today, a storage mode and its ancilla under ``OscillatorModel``; each
@@ -594,7 +594,7 @@ first: ``09_compilation_pipeline.py``.
 
       .. card-footer::
 
-         :bdg-primary:`Run first` Core · A CPU
+         :bdg-primary:`Run first` Core
 
    .. grid-item-card:: ``10_scheduling_comparison.py``
 
@@ -604,7 +604,7 @@ first: ``09_compilation_pipeline.py``.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``18_per_kernel_schedules.py``
 
@@ -614,7 +614,7 @@ first: ``09_compilation_pipeline.py``.
 
       .. card-footer::
 
-         Advanced · A CPU
+         Advanced
 
    .. grid-item-card:: ``12_error_detection.py``
 
@@ -624,7 +624,7 @@ first: ``09_compilation_pipeline.py``.
 
       .. card-footer::
 
-         Advanced · A CPU
+         Advanced
 
    .. grid-item-card:: ``custom_passes/python_pass.py``
 
@@ -634,7 +634,7 @@ first: ``09_compilation_pipeline.py``.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: ``custom_passes/cpp/DriveCount.cpp``
 
@@ -644,7 +644,7 @@ first: ``09_compilation_pipeline.py``.
 
       .. card-footer::
 
-         Advanced · A CPU; builds with CMake
+         Advanced
 
 See also :doc:`user_guide/custom_passes`.
 

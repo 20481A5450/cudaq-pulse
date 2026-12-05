@@ -20,7 +20,7 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` Core · A CPU; a control system you describe on the page
+         :bdg-primary:`Read first` Core
 
    .. grid-item-card:: One QPU, Several Control Systems
       :link: ../../targets/transmons/tutorials/control_systems
@@ -31,7 +31,7 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU; control systems described on the page · Transmons
+         Core · Transmons
 
    .. grid-item-card:: From Kernel to Controller
       :link: ../../targets/transmons/tutorials/kernel_to_controller
@@ -42,7 +42,7 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU · Transmons
+         Core · Transmons
 
    .. grid-item-card:: Lowering to Your Controller's Instruction Set
       :link: ../isa_lowering
@@ -53,7 +53,7 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         Advanced · A CPU; the toy instruction set of its example
+         Advanced
 
    .. grid-item-card:: Getting More out of Your Controller's Instruction Set
       :link: ../isa_limits
@@ -64,7 +64,7 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         Advanced · A CPU; "Lowering to Your Controller's Instruction Set" first
+         Advanced · "Lowering to Your Controller's Instruction Set" first
 
 A card whose last line names one target leads to a tutorial of that
 target. A

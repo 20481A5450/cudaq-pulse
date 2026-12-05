@@ -52,7 +52,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/start`.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU
+         :bdg-primary:`Read first` First steps
 
    .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
       :link: ../../tutorials/several_qubits.html?target=cat-qubits
@@ -63,7 +63,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/start`.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
 Run feedback and error correction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -82,7 +82,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU
+         :bdg-primary:`Read first` First steps
 
 Simulation
 ~~~~~~~~~~
@@ -101,7 +101,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/simulate`.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
 Examples
 --------

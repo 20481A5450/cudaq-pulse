@@ -53,7 +53,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/start`.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU
+         :bdg-primary:`Read first` First steps
 
    .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
       :link: ../../tutorials/several_qubits.html?target=transmons
@@ -64,7 +64,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/start`.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
 Bring up control electronics
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -83,7 +83,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU; control systems described on the page
+         Core
 
    .. grid-item-card:: From Kernel to Controller
       :link: tutorials/kernel_to_controller
@@ -94,7 +94,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
 Calibrate a device
 ~~~~~~~~~~~~~~~~~~
@@ -113,7 +113,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/calibration`.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU
+         :bdg-primary:`Read first` First steps
 
    .. grid-item-card:: Idle Replacement: Echoing a Readout's Crosstalk
       :link: tutorials/idle_replacement
@@ -124,7 +124,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/calibration`.
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: Adaptive Calibration in One Program
       :link: tutorials/adaptive_calibration
@@ -135,7 +135,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/calibration`.
 
       .. card-footer::
 
-         Advanced · A CPU; "Calling Classical Code During Quantum Runtime" first
+         Advanced · "Calling Classical Code During Quantum Runtime" first
 
 Run feedback and error correction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -154,7 +154,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU
+         :bdg-primary:`Read first` First steps
 
    .. grid-item-card:: Calling Classical Code During Quantum Runtime
       :link: tutorials/classical_calls
@@ -165,7 +165,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       .. card-footer::
 
-         Core · A CPU
+         Core
 
    .. grid-item-card:: Real-Time Decoding with a Deadline
       :link: tutorials/realtime_decoding
@@ -176,7 +176,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       .. card-footer::
 
-         Advanced · A CPU; its last section an NVIDIA GPU and CUDA-Q QEC
+         Advanced
 
    .. grid-item-card:: T-State Injection and a Heralded Repeat-Until-Success Loop
       :link: tutorials/t_state_injection
@@ -187,7 +187,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       .. card-footer::
 
-         Advanced · A CPU; "Measure and React" and "Calling Classical Code During Quantum Runtime" first
+         Advanced · "Measure and React" and "Calling Classical Code During Quantum Runtime" first
 
 Describe a QPU
 ~~~~~~~~~~~~~~
@@ -206,7 +206,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/describe_a_qpu`.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` Core · A CPU
+         :bdg-primary:`Read first` Core
 
 Simulation
 ~~~~~~~~~~
@@ -225,7 +225,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/simulate`.
 
       .. card-footer::
 
-         Core · Linux and an NVIDIA GPU; its CPU parts run anywhere
+         Core
 
 Examples
 --------
