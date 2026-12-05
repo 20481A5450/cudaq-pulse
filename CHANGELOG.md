@@ -1400,6 +1400,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Close Matplotlib figure when `viz.save_schedule` fails.** `viz.save_schedule`
+  now closes its figure in a `finally` block so failed writes (such as an
+  unsupported file extension or missing directory) do not leak open figures.
 - **`controller.unroll` says what an exported program is.** A program that
   is not a mapping, a mapping without a `"format"`, or a format /2 program
   without one of the keys `unroll` reads failed with a `TypeError` or a
