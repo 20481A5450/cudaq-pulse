@@ -304,13 +304,16 @@ class Calibration:
     # reads the tuning of its circuit, and such a pair its charge coupling,
     # from the calibration when first asked. The last target it was applied
     # to is answered with what it gave, as the shipped system is built once.
-    def _apply(self, target: Any) -> Any:
+    # *spec* is the registered name of the system *target* is (or a variant
+    # of, as frames= and readout crosstalk make one), None for one built.
+    def _apply(self, target: Any, spec: str | None = None) -> Any:
         if self._shipped is not None:
-            # The description a shipped calibration built (a system file of
-            # the shipped system read back): what applying it again gives.
+            # The description a shipped calibration built, or a variant of
+            # the registered system it builds (a system file of either read
+            # back): what applying it again gives, its qudits read by value.
             from .transmon import _BUILT
 
-            if _BUILT.get(self.name) is target and (
+            if (_BUILT.get(self.name) is target or spec == self.name) and (
                 self._identity == shipped_calibration(self.name)._identity
             ):
                 return target

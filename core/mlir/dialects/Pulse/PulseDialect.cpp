@@ -36,7 +36,8 @@ using namespace mlir;
 namespace pulse {
 
 namespace {
-template <typename... Ts> struct List {};
+template <typename... Ts>
+struct List {};
 } // namespace
 
 void PulseDialect::initialize() {
@@ -50,7 +51,7 @@ void PulseDialect::initialize() {
   }(List<
 #define GET_TYPEDEF_LIST
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.cpp.inc"
-        >{});
+      >{});
   [this]<typename... Ops>(List<Ops...>) {
     ((std::is_same_v<Ops, GetCouplingLineOp> ||
               std::is_same_v<Ops, DriveBasebandOp>
@@ -60,7 +61,7 @@ void PulseDialect::initialize() {
   }(List<
 #define GET_OP_LIST
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.cpp.inc"
-        >{});
+      >{});
   addOperations<CallOp>();
   addOperations<LeaveIfOp>();
 }

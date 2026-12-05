@@ -10431,13 +10431,13 @@ NB_MODULE(_cudaq_pulse_native, m) {
       "of a kernel's locals",
       nb::arg("mapping"), nb::arg("first"), nb::arg("second"));
 
-  gTypeCall = reinterpret_cast<ternaryfunc>(
-      PyType_GetSlot(&PyType_Type, Py_tp_call));
+  gTypeCall =
+      reinterpret_cast<ternaryfunc>(PyType_GetSlot(&PyType_Type, Py_tp_call));
   gCouplingLinesKey = PyUnicode_InternFromString("coupling_lines");
   gPlainKey = PyUnicode_InternFromString("_plain");
-  PyObject *controllerMeta = PyType_FromMetaclass(
-      nullptr, m.ptr(), &gControllerMetaSpec,
-      reinterpret_cast<PyObject *>(&PyType_Type));
+  PyObject *controllerMeta =
+      PyType_FromMetaclass(nullptr, m.ptr(), &gControllerMetaSpec,
+                           reinterpret_cast<PyObject *>(&PyType_Type));
   if (!gTypeCall || !gCouplingLinesKey || !gPlainKey || !controllerMeta)
     throw nb::python_error();
   m.attr("ControllerMeta") = nb::steal(controllerMeta);

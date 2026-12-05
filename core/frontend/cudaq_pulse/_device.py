@@ -1026,7 +1026,7 @@ def _calibrated(
 ) -> QuantumSystem:
     base = target
     if calibration is not None:
-        target = calibration._apply(target)
+        target = calibration._apply(target, spec)
     elif spec == "transmon_surface17":
         from .quantum_systems.calibration import shipped_calibration
 

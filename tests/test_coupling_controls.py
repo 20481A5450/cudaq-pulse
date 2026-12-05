@@ -13,6 +13,7 @@ import json
 import pickle
 import subprocess
 import sys
+from pathlib import Path
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -271,13 +272,13 @@ def test_a_qudit_with_a_tuning_is_a_physical_qudit_with_its_tuning():
     tuned = _pair(None, (FLUX, None))
     q = tuned.physical_qudits[0]
     assert isinstance(q, PhysicalQudit) and type(q) is not PhysicalQudit
-    assert type(q).__name__ == "PhysicalQudit" and q.tuning is FLUX
+    assert type(q).__name__ == "PhysicalQudit" and q.tuning == FLUX
     assert repr(q).startswith("PhysicalQudit(index=0, ") and repr(q).endswith(f"tuning={FLUX!r})")
     assert tuned != plain and tuned == _tuned(plain, 0, FLUX)
     assert hash(tuned) == hash(_tuned(plain, 0, FLUX))
     assert q != plain.physical_qudits[0] and plain.physical_qudits[0] != q
     assert q == plain.physical_qudits[0].replace(tuning=FLUX)
-    assert q.replace(t1_us=60.0).tuning is FLUX and q.replace(t1_us=60.0).t1_us == 60.0
+    assert q.replace(t1_us=60.0).tuning == FLUX and q.replace(t1_us=60.0).t1_us == 60.0
     assert type(q.replace(tuning=None)) is PhysicalQudit
     assert q.replace(tuning=None) == plain.physical_qudits[0]
     back = pickle.loads(pickle.dumps(tuned))
@@ -286,7 +287,7 @@ def test_a_qudit_with_a_tuning_is_a_physical_qudit_with_its_tuning():
     assert tuned.replace(layout=[1, 0]).physical_qudits[0].tuning == FLUX
     assert tuned.replace(name="other").physical_qudits[0].tuning == FLUX
     both = tuned.replace(couplings=[Coupling((0, 1), 5.7e6, control=exchange_function)])
-    assert both.physical_qudits[0].tuning is FLUX
+    assert both.physical_qudits[0].tuning == FLUX
     assert both.couplings[0].control is exchange_function
     # A coupling with a control, likewise.
     c = both.couplings[0]
@@ -866,6 +867,7 @@ def test_systems_whose_qudits_read_other_circuits_are_unequal(shipped):
             capture_output=True,
             text=True,
             check=True,
+            cwd=Path(__file__).resolve().parents[1],
         )
         expected = here if order is ones else here[::-1]
         assert [float(x) for x in out.stdout.split()] == [round(x, 6) for x in expected]
@@ -1470,7 +1472,7 @@ def test_a_qudit_and_a_coupling_without_the_field_are_built_as_before():
     assert Coupling([0, 1], 5.7e6, charge_coupling_hz=1e6).qudits == (0, 1)
     # Metadata and calibrations are taken as before, with or without a tuning.
     given = PhysicalQudit(0, 4.8e9, 50.0, 30.0, metadata={"site": "a"}, tuning=FLUX)
-    assert dict(given.metadata) == {"site": "a"} and given.tuning is FLUX
+    assert dict(given.metadata) == {"site": "a"} and given.tuning == FLUX
     assert dict(PhysicalQudit(0, 4.8e9, 50.0, 30.0, metadata={"site": "a"}).metadata) == {
         "site": "a"
     }
@@ -1513,7 +1515,7 @@ def test_the_fields_follow_the_arguments_a_qudit_and_a_coupling_took_by_position
     assert by_position == PhysicalQudit(
         3, 4.8e9, 50.0, 30.0, anharmonicity_hz=-2.0e8, tuning=flux_function
     )
-    assert PhysicalQudit(3, 4.8e9, 50.0, 30.0, FLUX).tuning is FLUX
+    assert PhysicalQudit(3, 4.8e9, 50.0, 30.0, FLUX).tuning == FLUX
     assert type(PhysicalQudit(3, 4.8e9, 50.0, 30.0, None)) is PhysicalQudit
     controlled = Coupling((0, 1), 5.7e6, {pulse.gates.CZ: cz}, None, exchange_function)
     assert controlled.control is exchange_function

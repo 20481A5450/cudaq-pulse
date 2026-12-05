@@ -8,6 +8,7 @@ from __future__ import annotations
 import pickle
 import subprocess
 import sys
+from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
@@ -449,6 +450,7 @@ def test_a_process_compiles_and_reads_programs_with_and_without_one_in_any_order
         capture_output=True,
         text=True,
         check=True,
+        cwd=Path(__file__).resolve().parents[1],
     )
     assert out.stdout.split() == ["True", "True", "True", "(4,", "4)"]
 
