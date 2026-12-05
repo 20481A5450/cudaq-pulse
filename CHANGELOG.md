@@ -611,8 +611,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   its `delay_ns` later; a program compiled for a control system is still
   refused after scheduling until the limits of coupling lines are checked.
 - **Coupling lines of a controller.**
-  `controller.with_coupling_lines([...])` gives a controller the outputs
-  that play a baseband waveform on a control of the
+  `controller.with_coupling_lines([...])`, or
+  `pulse.Controller(..., coupling_lines=[...])` as it is made, gives a
+  controller the outputs that play a baseband waveform on a control of the
   quantum system, each a `cudaq_pulse.controller.CouplingLine` named by the
   set of qudits it acts on, in any order: `CouplingLine(0)` is the line of
   qudit 0's own tuning and `CouplingLine((1, 2))` that of the control of

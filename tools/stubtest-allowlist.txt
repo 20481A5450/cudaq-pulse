@@ -29,3 +29,6 @@ cudaq_pulse\.quantum_systems\.tuning\.(FluxTuning\.source|Table\.(amplitudes|val
 # charge_coupling_hz= default to the classes its checks compare with, so a qudit
 # or a coupling given none passes the checks it passed before; typed as None.
 cudaq_pulse(\.quantum_systems(\.base)?)?\.(PhysicalQudit|Coupling)\.__init__
+# Controller(coupling_lines=) is taken by the class's metaclass, written in the
+# native module, not by the __init__ dataclass writes; checkers see a keyword.
+cudaq_pulse(\._system|\.controller)?\.Controller\.__init__

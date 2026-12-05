@@ -1055,7 +1055,9 @@ them::
 
 The result is a ``Controller`` with every field of the one it was made
 from, and the lines in place of any it had; with no lines it is the plain
-controller. One carrier index is the line of that qudit's own tuning
+controller. The lines may be given as the controller is made, too:
+``pulse.Controller(drive_lines=[0, 1, 2], coupling_lines=[...])`` is the
+controller above. One carrier index is the line of that qudit's own tuning
 (``PhysicalQudit.tuning``); two are the line of the control of their
 coupling (``Coupling.control``). The qudits are a set: a tuple, a list
 and any order mean the same, a kernel fetches the line with

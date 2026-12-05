@@ -67,8 +67,11 @@ if TYPE_CHECKING:
     from .compiler import ScheduledKernel, _MachineModel
     from .controller import WaveformMemoryScope
     from .quantum_systems.base import _Description
+
+    _ControllerMeta = type
 else:
     from ._errors import _dataclass_when_used
+    from ._native._cudaq_pulse_native import ControllerMeta as _ControllerMeta
 
 __all__ = [
     "SYSTEM_FORMAT",
@@ -842,7 +845,7 @@ class Processor:
 
 
 @_dataclass_when_used(frozen=True)
-class Controller:
+class Controller(metaclass=_ControllerMeta):
     """One controller: what it can play, its wiring and its processors;
     every limit is in its own clock cycles.
 
@@ -1085,11 +1088,15 @@ class Controller:
         )
 
     # Not a field: a controller that has coupling lines is of a class made
-    # from this one, which holds them (see with_coupling_lines).
+    # from this one, which holds them (see with_coupling_lines), and
+    # Controller(..., coupling_lines=lines) is the controller made without
+    # them, with_coupling_lines(lines): the class's metaclass, written in the
+    # native module, takes the keyword, so that a controller made without it
+    # runs the code it ran before. Checkers see a keyword of the class.
     # (Not annotated where the class is made: an annotated name would be one
     # more entry for the dataclass to walk.)
     if TYPE_CHECKING:
-        coupling_lines: ClassVar[tuple[CouplingLine, ...]]
+        coupling_lines: Sequence[CouplingLine] = field(default=(), kw_only=True)
     else:
         coupling_lines = ()
 

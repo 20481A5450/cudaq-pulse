@@ -151,6 +151,50 @@ def test_a_controller_without_coupling_lines_is_what_it_was():
     assert pickle.loads(pickle.dumps(plain)) == plain
 
 
+def test_a_controller_takes_its_coupling_lines_as_a_keyword():
+    # Controller(..., coupling_lines=lines) is the controller made without
+    # them, with_coupling_lines(lines): equal, of the same class, empty
+    # lines a plain controller, the lines checked as with_coupling_lines
+    # checks them.
+    lines = [CouplingLine((1, 2), amplitude_per_volt=0.31), CouplingLine(0)]
+    given = pulse.Controller(clock_ghz=1.0, drive_lines=[0, 1], coupling_lines=lines)
+    made = pulse.Controller(clock_ghz=1.0, drive_lines=[0, 1]).with_coupling_lines(lines)
+    assert given == made and type(given) is type(made) and hash(given) == hash(made)
+    assert given.coupling_lines == (CouplingLine(0), CouplingLine((1, 2), amplitude_per_volt=0.31))
+    assert pulse.Controller(coupling_lines=()) == pulse.Controller()
+    assert type(pulse.Controller(coupling_lines=[])) is pulse.Controller
+    assert pulse.Controller(coupling_lines=iter(lines)) == pulse.Controller().with_coupling_lines(
+        lines
+    )
+    with pytest.raises(pulse.InvalidValueError):
+        pulse.Controller(coupling_lines=[CouplingLine(0), CouplingLine([0])])
+    with pytest.raises(pulse.InvalidTypeError):
+        pulse.Controller(coupling_lines=CouplingLine(0))
+    with pytest.raises(TypeError, match="clock"):
+        pulse.Controller(clock=1.0, coupling_lines=lines)
+    # A made controller takes them as its field: replace, a pickle, and the
+    # keyword given to its class.
+    assert dataclasses.replace(given, clock_ghz=2.0).coupling_lines == given.coupling_lines
+    assert pickle.loads(pickle.dumps(given)) == given
+    assert type(given)(clock_ghz=1.0, drive_lines=[0, 1], coupling_lines=lines) == given
+    assert dataclasses.replace(pulse.Controller(), coupling_lines=lines) == pulse.Controller(
+        coupling_lines=lines
+    )
+    # A subclass of Controller takes the keyword too.
+
+    @dataclasses.dataclass(frozen=True)
+    class Boxed(pulse.Controller):
+        serial: str = ""
+
+    boxed = Boxed(serial="a", coupling_lines=lines)
+    assert (
+        isinstance(boxed, Boxed)
+        and boxed.serial == "a"
+        and boxed.coupling_lines == made.coupling_lines
+    )
+    assert boxed == Boxed(serial="a").with_coupling_lines(lines)
+
+
 def test_the_module_loads_only_when_coupling_lines_are_used():
     code = (
         "import sys, cudaq_pulse as pulse\n"

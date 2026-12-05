@@ -9793,6 +9793,57 @@ void freezeType(nb::handle cls) {
   freezeOne(reinterpret_cast<PyTypeObject *>(cls.ptr()));
 }
 
+// Controller's metaclass (_system.Controller), which takes
+// Controller(..., coupling_lines=lines): the controller made without the
+// keyword, then with_coupling_lines(lines). Any other call is type's own, so
+// a controller made without the keyword runs no Python step more than
+// without this metaclass. A class with_coupling_lines made (its own
+// namespace names _plain) takes the keyword as its field.
+PyObject *gCouplingLinesKey = nullptr;
+PyObject *gPlainKey = nullptr;
+ternaryfunc gTypeCall = nullptr;
+
+PyObject *controllerCall(PyObject *cls, PyObject *args, PyObject *kwds) {
+  if (kwds) {
+    PyObject *lines = PyDict_GetItemWithError(kwds, gCouplingLinesKey);
+    if (lines) {
+      PyObject *own = PyObject_GetAttrString(cls, "__dict__");
+      if (!own)
+        return nullptr;
+      int holds = PySequence_Contains(own, gPlainKey);
+      Py_DECREF(own);
+      if (holds < 0)
+        return nullptr;
+      if (holds)
+        return gTypeCall(cls, args, kwds);
+      PyObject *rest = PyDict_Copy(kwds);
+      if (!rest)
+        return nullptr;
+      Py_INCREF(lines);
+      PyObject *plain = PyDict_DelItem(rest, gCouplingLinesKey) < 0
+                            ? nullptr
+                            : gTypeCall(cls, args, rest);
+      Py_DECREF(rest);
+      // "(O)": lines that are a tuple are the one argument.
+      PyObject *made = plain ? PyObject_CallMethod(plain, "with_coupling_lines",
+                                                   "(O)", lines)
+                             : nullptr;
+      Py_XDECREF(plain);
+      Py_DECREF(lines);
+      return made;
+    }
+    if (PyErr_Occurred())
+      return nullptr;
+  }
+  return gTypeCall(cls, args, kwds);
+}
+
+PyType_Slot gControllerMetaSlots[] = {{Py_tp_call, (void *)controllerCall},
+                                      {0, nullptr}};
+PyType_Spec gControllerMetaSpec = {
+    "cudaq_pulse._native._cudaq_pulse_native.ControllerMeta", 0, 0,
+    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, gControllerMetaSlots};
+
 // The span CUDA-Q passes a std::vector<bool> to a device function as.
 struct DecoderBits {
   std::uint8_t *buffer;
@@ -10379,6 +10430,17 @@ NB_MODULE(_cudaq_pulse_native, m) {
       "is second), by identity, None where there is none; the tracer's scan "
       "of a kernel's locals",
       nb::arg("mapping"), nb::arg("first"), nb::arg("second"));
+
+  gTypeCall = reinterpret_cast<ternaryfunc>(
+      PyType_GetSlot(&PyType_Type, Py_tp_call));
+  gCouplingLinesKey = PyUnicode_InternFromString("coupling_lines");
+  gPlainKey = PyUnicode_InternFromString("_plain");
+  PyObject *controllerMeta = PyType_FromMetaclass(
+      nullptr, m.ptr(), &gControllerMetaSpec,
+      reinterpret_cast<PyObject *>(&PyType_Type));
+  if (!gTypeCall || !gCouplingLinesKey || !gPlainKey || !controllerMeta)
+    throw nb::python_error();
+  m.attr("ControllerMeta") = nb::steal(controllerMeta);
 
   m.def("freeze_type", &freezeType,
         nb::sig("def freeze_type(cls: type) -> None"),
