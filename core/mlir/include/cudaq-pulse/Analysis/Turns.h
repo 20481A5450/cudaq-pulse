@@ -272,6 +272,10 @@ public:
     Wide rate = 0;
     Wide anchor = 0;
     int64_t cycles = 0, step = 0;
+    // `time` is kept current only in a walk that moves runs on with their
+    // time part (nextStride<true>, the rolled walk, whose exactRecord alone
+    // reads it): nextStride<false> leaves it stale, and a later detuned()
+    // adds to the stale value, so no other walk may read it.
     Wide time = 0, stepTime = 0;
     Reduced turns, stepTurns;
   };
