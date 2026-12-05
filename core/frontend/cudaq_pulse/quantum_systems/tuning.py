@@ -34,7 +34,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .. import _system
 from .._errors import (
     InvalidTypeError,
     InvalidValueError,
@@ -42,6 +41,7 @@ from .._errors import (
     QuantumSystemDefinitionError,
     _count,
 )
+from . import _file_steps
 from .base import (
     _COUPLING_GATES,
     Coupling,
@@ -1072,17 +1072,20 @@ def evaluated(given: Any, amplitudes: Any) -> Any:
 # ── What a system file holds of them ───────────────────────────────────────
 
 
-def _quantum_data(target: Any, _written: Any = _system._quantum_data) -> dict[str, Any]:
-    """What a system file holds of the quantum system *target*, with its
-    tunings, controls and charge couplings (``components.components_data``)."""
+def _components_step(quantum_system: Any) -> dict[str, Any]:
+    """What a system file holds of the tunings, controls and charge
+    couplings of *quantum_system* (``components.components_data``): those of
+    a system written with every value inline, not by a registered name."""
+    if quantum_system._spec is not None:
+        return {}
     from .components import components_data
 
-    data: dict[str, Any] = _written(target) | components_data(target)
-    return data
+    found: dict[str, Any] = components_data(quantum_system._base_target)
+    return found
 
 
 # A qudit with a tuning and a coupling with a control or a charge coupling
 # are of classes this module makes, so none exists before it is loaded:
 # loading it gives the writer of system files the step that writes them,
 # and a process that has none writes a system as it did before they existed.
-_system._quantum_data = _quantum_data
+_file_steps.add_step(_components_step)

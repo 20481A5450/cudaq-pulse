@@ -26,6 +26,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .._device import QuantumSystem
+from ._file_steps import add_step
 from .base import _Calibrations
 
 # A circuit or a charge coupling not read from the calibration yet.
@@ -360,21 +361,13 @@ def _circuit(reader: Any, entry: Any, where: str) -> tuple[Any, ...] | None:
     return tuple(found)
 
 
-def _as_dict(
-    quantum_system: QuantumSystem, _written: Any = QuantumSystem.as_dict
-) -> dict[str, Any]:
-    data: dict[str, Any] = _written(quantum_system)
+def _calibrated_step(quantum_system: QuantumSystem) -> dict[str, Any]:
     found = calibrated_data(quantum_system._base_target)
-    if found:
-        data[KEY] = found
-    return data
+    return {KEY: found} if found else {}
 
 
 # Calibrations a calibration made exist only once this module is loaded:
-# loading it gives QuantumSystem.as_dict the step that writes them, so a
-# process that never applies a calibration writes a system with the code
-# it always did.
-_as_dict.__doc__ = QuantumSystem.as_dict.__doc__
-_as_dict.__qualname__ = QuantumSystem.as_dict.__qualname__
-_as_dict.__module__ = QuantumSystem.as_dict.__module__
-QuantumSystem.as_dict = _as_dict  # type: ignore[method-assign, assignment]
+# loading it gives the writer of system files the step that writes them,
+# so a process that never applies a calibration writes a system with the
+# code it always did.
+add_step(_calibrated_step)

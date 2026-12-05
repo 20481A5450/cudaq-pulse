@@ -989,6 +989,41 @@ def test_threads_that_read_system_files_at_once_each_read_theirs():
         assert json.loads(out.stdout) == [str((qs.fingerprint, 0.3))]
 
 
+def test_what_a_system_file_adds_is_found_once_per_system_and_stays_its_own(shipped):
+    # What the writer adds (tunings, controls, charge couplings, what a
+    # calibration gave) is found the first time a system is written and kept
+    # with it: a system is read-only, and each copy with other values is
+    # another system, found again. What as_dict returns is the caller's.
+    from cudaq_pulse.controller import CouplingLine
+
+    qs = transmon_surface17(calibration=_my_lab_coupled()).replace(clock_ghz=2.0)
+    first = qs.as_dict()
+    listed = json.loads(json.dumps(first["calibrated"]))
+    first["calibrated"][0]["asymmetry"] = 9.9
+    first["calibrated"].clear()
+    assert qs.as_dict()["calibrated"] == listed
+    # A copy that drops D4's mark (D4 of the shipped values) writes no entry
+    # for it; one given coupling lines writes the same entries and its lines.
+    plain_d4 = qs.replace(qudits={**qs.physical_qudits, D4: shipped.physical_qudits[D4]})
+    assert [e for e in plain_d4.as_dict()["calibrated"] if e.get("qudit") == D4] == []
+    wired = qs.replace(
+        control_system=pulse.ControlSystem(
+            controllers=[pulse.Controller(coupling_lines=[CouplingLine(D4)])]
+        )
+    )
+    data = wired.as_dict()
+    assert data["calibrated"] == listed
+    assert data["control_system"]["controllers"][0]["coupling_lines"] == [{"qudits": [D4]}]
+    # Tunings likewise: a copy without the tuning writes none.
+    tuned = _pair(None, (FLUX, None))
+    assert [e["qudit"] for e in tuned.as_dict()["tunings"]] == [0]
+    assert "tunings" not in _tuned(tuned, 0, None).as_dict()
+    assert "tunings" in tuned.as_dict()
+    for system in (qs, plain_d4, wired, tuned):
+        back = pulse.QuantumSystem.from_dict(json.loads(json.dumps(system.as_dict())))
+        assert back == system
+
+
 def test_equal_calibrations_hash_equal(shipped):
     mine = _my_lab()
     given = transmon_surface17(calibration=mine).physical_qudits[D4]
