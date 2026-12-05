@@ -445,6 +445,76 @@ What to notice:
   long: the warm environment also moves population from level 1 to
   level 2, which takes coherence with it.
 
+The error of a gate
+-------------------
+
+Decay and a detuning also cost every gate. ``pulse.simulate_map`` simulates
+a kernel from a basis of states and returns its map: what one run does to
+any state. The map's figures read the qubit's levels 0 and 1, here for the
+calibrated π pulse against an ideal X:
+
+.. code-block:: python
+
+   @pulse.kernel
+   def x_gate(qubit):
+       drive_line = get_drive_line(qubit)
+       drive(drive_line, drive_line.get_calibration(pulse.gates.X))
+
+
+   x_map = pulse.simulate_map(x_gate, qubit)
+   print(f"error {x_map.error(pulse.gates.X):.2e}, leakage {x_map.leakage():.2e}")
+   for label, p in x_map.pauli_error(pulse.gates.X).items():
+       print(f"{label}: {p:.2e}")
+
+.. code-block:: text
+   :class: output
+
+   error 7.57e-04, leakage 1.45e-04
+   X: 3.45e-04
+   Y: 3.05e-04
+   Z: 2.68e-04
+
+What to notice: ``error`` is one minus the average gate fidelity, with the
+population that leaves for level 2 counted; ``pauli_error`` splits the rest
+into the Pauli errors that follow the gate, in the order ``cudaq.Pauli1``
+takes them.
+
+``simulate`` reports a state in the qubit's own reference, which turns at
+the qubit's frequency in the simulated system. A map is seen from the
+program's tones instead. On a qubit 100 kHz above its calibrated frequency,
+a 1 µs wait shows no phase as ``simulate`` reports it, while the drive's
+tone has fallen 0.628 rad behind:
+
+.. code-block:: python
+
+   moved_d1 = d1.replace(frequency_hz=d1.frequency_hz + 100e3)
+   moved = system.replace(qudits={**system.physical_qudits, 0: moved_d1})
+
+
+   @pulse.kernel
+   def idle(qubit):
+       wait(get_drive_line(qubit), 1 * pulse.us)
+
+
+   plus = np.array([1, 1, 0]) / np.sqrt(2)
+   reported = pulse.simulate(idle, qubit, initial_state=plus, quantum_system=moved)
+   seen = pulse.simulate_map(idle, qubit, quantum_system=moved)(plus)
+   for name, rho in (("as simulate reports it", reported.density_matrix), ("seen from the tone", seen)):
+       print(f"{name}: {round(np.angle(rho[0, 1]), 3) + 0.0:+.3f} rad")
+   x_moved = pulse.simulate_map(x_gate, qubit, quantum_system=moved)
+   print(f"X at +100 kHz: error {x_moved.error(pulse.gates.X):.2e}")
+
+.. code-block:: text
+   :class: output
+
+   as simulate reports it: +0.000 rad
+   seen from the tone: +0.628 rad
+   X at +100 kHz: error 7.79e-04
+
+What to notice: the next pulse on the tone sees the phase the map shows, so
+the maps of kernels run one after the other compose (``second @ first``)
+to the map of the whole program.
+
 Where to go next
 ----------------
 
