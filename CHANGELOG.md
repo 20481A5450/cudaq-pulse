@@ -732,6 +732,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A program's schedule and exports make their events faster.** A
+  `ScheduledEvent` sets its fields without looking up `__setattr__` for
+  each one, as the generated `__init__` of a frozen dataclass does; each
+  event's fields and behaviour are unchanged.
 - **`compile()`, `@kernel` and kernel arguments raise library errors.** A
   `compile()` of something that is not a kernel, `@kernel` on something that
   is not a function, and a float argument that is not a real number now raise
