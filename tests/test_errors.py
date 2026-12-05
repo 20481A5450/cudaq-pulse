@@ -302,8 +302,8 @@ def test_the_kernel_api_raises_pulse_errors_of_the_built_in_class(
 BUILTIN_RAISES = {
     "_loops.py": 1,
     "compiler.py": 13,
-    "controller.py": 5,
-    "kernel/_kernel.py": 2,
+    "controller.py": 4,
+    "kernel/_kernel.py": 1,
 }
 
 
