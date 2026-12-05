@@ -1108,9 +1108,13 @@ values. ``lowered.lines`` shows a coupling line's ``controller``,
 Such a program is not exported: ``export_to_controller`` (formats 1 and
 2) and ``export_to_emulator`` raise ``UnsupportedError``, as their formats
 do not change; a backend is to read it through the typed walk of the
-scheduled program. A qudit that a call binds (a parameter annotated
-``Qudit``) beside a coupling line does not compile for a control system
-yet.
+scheduled program. Not yet: a qudit that a call binds (a parameter
+annotated ``Qudit``) beside a coupling line, a controller with
+``update_buses``, and a program that plays more than 2,000,000 executions
+of its operations (a loop's rounds each count), which its check walks one
+at a time; each is an ``UnsupportedError`` that says so. The controller's
+``supports`` is asked of a pulse or wait on a coupling line as of one on a
+drive line (``"play"``, ``"wait"``, ``"branch"``, ``"forward_outcome"``).
 
 A quantum system checks its control system's coupling lines when it is
 built: a line that reaches a qudit with no tuning, a pair that is not

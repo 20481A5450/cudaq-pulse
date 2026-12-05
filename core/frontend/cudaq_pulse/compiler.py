@@ -2322,7 +2322,17 @@ def _spaced(
         return module
     from ._bus_spacing import spaced
 
-    return spaced(module, spacing, target, args, waits)
+    try:
+        return spaced(module, spacing, target, args, waits)
+    except NotImplementedError as refused:
+        from ._coupling_limits import BUSES
+        from ._coupling_limits import refused as coupled
+        from ._errors import UnsupportedError
+
+        if not coupled(refused):
+            raise
+        # Spacing walks the program; one that holds a coupling line is refused by name.
+        raise UnsupportedError(BUSES) from None
 
 
 # The drives and readouts *lowered* plays at once past the limits its

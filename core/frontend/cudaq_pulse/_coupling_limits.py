@@ -24,8 +24,7 @@ A program without a coupling line never loads this module."""
 
 from __future__ import annotations
 
-import contextlib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
@@ -36,8 +35,18 @@ if TYPE_CHECKING:
     from ._system import Controller
     from .compiler import ScheduledKernel
 
-# What the walks of every other program say of one that holds a coupling line.
-MARK = "this program holds a coupling line"
+# What the walks of every other program say of one that holds a coupling
+# line (bindings.cpp, refuseCouplingLines), word for word: the refusal the
+# check of such a program takes for its own walk.
+REFUSAL = (
+    "this program holds a coupling line, which is not exported: not in "
+    "cudaq-pulse.controller/1, cudaq-pulse.controller/2 or "
+    "cudaq-pulse.emulation/1, whose formats do not change. A backend is "
+    "to read such a program through the typed walk of the scheduled "
+    "program, which is not available yet. It compiles for a control "
+    "system, which checks its controller's limits, and pulse.simulate "
+    "simulates it"
+)
 
 # The kind a pulse or wait on a coupling line has in the plain view.
 _KIND = "coupling"
@@ -45,10 +54,25 @@ _KIND = "coupling"
 # A value this much past a limit is past it; less is rounding.
 _ROUNDING = 1e-9
 
+# The most executions of operations the check of a program that holds a
+# coupling line walks one by one (about 2.5 KB and 22 us each): past it, the
+# program is refused by name instead of filling memory.
+MAX_EXECUTIONS = 2_000_000
+
 
 def refused(error: BaseException) -> bool:
     """Whether *error* is the walks' refusal of a program that holds a coupling line."""
-    return isinstance(error, UnsupportedError) and str(error).startswith(MARK)
+    return isinstance(error, UnsupportedError) and str(error) == REFUSAL
+
+
+def _quiet(run: Any, *args: Any) -> Any:
+    """``run(*args)``, called while the walks' refusal is handled: what it
+    raises is shown without that refusal, which is not the user's."""
+    try:
+        return run(*args)
+    except BaseException as error:
+        error.__suppress_context__ = True
+        raise
 
 
 class _PlainView:
@@ -89,7 +113,8 @@ class _PlainView:
     ) -> tuple[Any, ...]:
         if rolled or waveform is not None or ids is not None:
             raise UnsupportedError(
-                f"{MARK}; its check reads every execution of the program, not a rolled walk"
+                "the check of a program that holds a coupling line reads every execution of "
+                "the program, not a rolled walk"
             )
         walked = self._module.coupled_controller_program(parameters, amplitudes, own)
         lines, events = walked[0], walked[1]
@@ -137,21 +162,31 @@ class _PlainView:
         return lines, events, off, []
 
 
-@contextlib.contextmanager
-def _plain_view(lowered: ScheduledKernel, owners: Mapping[int, int | None]) -> Iterator[None]:
-    """*lowered* with its module (and the module of its values, where it has
-    one made) seen through ``_PlainView`` for as long as this lasts."""
+def _plain_view(lowered: ScheduledKernel, owners: Mapping[int, int | None]) -> Any:
+    """A copy of *lowered* whose module, and module of its values, are seen
+    through ``_PlainView``: *lowered* itself is not changed, so the check is
+    the same from any thread and leaves nothing behind."""
+    concrete = lowered._concrete()
+    copy = object.__new__(type(lowered))
+    for cls in type(lowered).__mro__:
+        for name in cls.__dict__.get("__slots__", ()):
+            if name in ("__weakref__", "__dict__"):
+                continue
+            slot = cls.__dict__.get(name)
+            try:
+                value = slot.__get__(lowered, type(lowered))  # type: ignore[union-attr]
+            except AttributeError:
+                continue
+            object.__setattr__(copy, name, value)
+    own = getattr(lowered, "__dict__", None)
+    if own:
+        copy.__dict__.update(own)
     module = lowered._module
-    concrete = getattr(lowered, "_concrete_module", None)
-    lowered._module = _PlainView(module, owners)
-    if concrete is not None:
-        lowered._concrete_module = _PlainView(concrete, owners)
-    try:
-        yield
-    finally:
-        lowered._module = module
-        if concrete is not None:
-            lowered._concrete_module = concrete
+    object.__setattr__(copy, "_module", _PlainView(module, owners))
+    object.__setattr__(
+        copy, "_concrete_module", None if concrete is module else _PlainView(concrete, owners)
+    )
+    return copy
 
 
 def _controllers(lowered: ScheduledKernel) -> tuple[Any, ...]:
@@ -163,28 +198,61 @@ def _controllers(lowered: ScheduledKernel) -> tuple[Any, ...]:
     return () if machine.controller is None else (machine.controller,)
 
 
-def _refuse_bound_qudits(lowered: ScheduledKernel) -> None:
+def _refuse_unsupported(lowered: ScheduledKernel, controllers: Sequence[Any] = ()) -> None:
+    """Refuses by name what the check of a program that holds a coupling
+    line does not do yet."""
     if lowered._role is not None:
         raise UnsupportedError(
             "a program that holds a coupling line and binds qudits when it is called (a "
             "parameter annotated Qudit) does not compile for a control system yet; pass the "
             "qudits as static arguments"
         )
+    buses(controllers or _controllers(lowered))
+    module = lowered._module
+    with lowered._lock:
+        executions = module.event_count(-1)
+    if executions is None or executions > MAX_EXECUTIONS:
+        raise UnsupportedError(
+            "a program that holds a coupling line is checked against its controller's limits "
+            "one execution of its operations at a time, at most "
+            f"{MAX_EXECUTIONS:,} of them yet, and this one plays "
+            f"{'more than 2**63' if executions is None else f'{executions:,}'} (a loop's "
+            "rounds each count); give its loops fewer rounds, or compile it with no control "
+            "system to simulate it"
+        )
+
+
+# Why a program that holds a coupling line does not compile for a controller with update buses.
+BUSES = (
+    "a controller with update_buses does not compile a program that holds a coupling line "
+    "yet: the check and the spacing of its update buses do not read coupling lines; compile "
+    "it for a controller without update_buses, or with no control system to simulate it"
+)
+
+
+def buses(controllers: Sequence[Any]) -> None:
+    """Refuses a program that holds a coupling line for controllers with
+    update buses, which its check does not read yet."""
+    for controller in controllers:
+        if controller is not None and controller.update_buses:
+            raise UnsupportedError(BUSES)
 
 
 def checked(lowered: ScheduledKernel) -> ScheduledKernel:
     """``compiler._check_controller`` of a program that holds a coupling line."""
+    return _quiet(_checked, lowered)  # type: ignore[no-any-return]
+
+
+def _checked(lowered: ScheduledKernel) -> ScheduledKernel:
     from .compiler import _over_concurrency
     from .controller import _limit_error
 
-    _refuse_bound_qudits(lowered)
+    _refuse_unsupported(lowered)
     machine = lowered.options.machine
     exact = False
     if lowered.scheduled and lowered.waits is None:
         violations, exact = _found(lowered, machine.controller, machine._system)
-        owners = _owners(lowered)
-        with _plain_view(lowered, owners):
-            over, known = _over_concurrency(lowered)
+        over, known = _over_concurrency(_plain_view(lowered, _owners(lowered)))
         if over:
             violations = [*violations, *over]
         exact = exact and known
@@ -197,21 +265,22 @@ def checked(lowered: ScheduledKernel) -> ScheduledKernel:
 
 def check(lowered: ScheduledKernel, limits: Controller | None) -> list[str]:
     """``controller.check`` of a program that holds a coupling line."""
+    return _quiet(_check, lowered, limits)  # type: ignore[no-any-return]
+
+
+def _check(lowered: ScheduledKernel, limits: Controller | None) -> list[str]:
     from .compiler import _over_concurrency
 
-    _refuse_bound_qudits(lowered)
     machine = lowered.options.machine
     limits = limits if limits is not None else machine.controller
-    owners = _owners(lowered)
+    other = limits is not machine.controller
+    _refuse_unsupported(lowered, (limits,) if other else ())
     over: Sequence[str] = []
-    if limits is machine.controller and (
-        machine.controller is not None or machine._system is not None
-    ):
-        with _plain_view(lowered, owners):
-            over = _over_concurrency(lowered)[0]
+    if not other and (machine.controller is not None or machine._system is not None):
+        over = _over_concurrency(_plain_view(lowered, _owners(lowered)))[0]
     if limits is None:
         return list(over)
-    if limits is machine.controller:
+    if not other:
         found = _found(lowered, limits, machine._system)[0]
     else:
         found = _found(lowered, limits, None, (limits,))[0]
@@ -237,8 +306,7 @@ def _found(
     if controllers is not None:
         # Checked for a controller it was not compiled for: its lines.
         owners = dict.fromkeys(owners, 0)
-    with _plain_view(lowered, owners):
-        found, exact = _compile_check(lowered, limits, system)
+    found, exact = _compile_check(_plain_view(lowered, owners), limits, system)
     found = list(found)
     unresolved: list[str] = []
     found = _coupling_violations(lowered, found, unresolved, controllers)
@@ -263,7 +331,7 @@ class _CoupledPerCall(_CheckedPerCall):
                 break
         key = _bits(arguments) + placement
         if key not in self._accepted:
-            violations = _call_violations(view)
+            violations = _quiet(_call_violations, view)
             if violations:
                 raise _limit_error(view, violations)
             if len(self._accepted) >= _ACCEPTED_CALLS:
@@ -277,10 +345,9 @@ def _call_violations(view: ScheduledKernel) -> list[str]:
     from .compiler import _over_concurrency
     from .controller import _system_call_violations
 
-    owners = _owners(view)
-    with _plain_view(view, owners):
-        found = list(_system_call_violations(view))
-        over = _over_concurrency(view)[0]
+    seen = _plain_view(view, _owners(view))
+    found = list(_system_call_violations(seen))
+    over = _over_concurrency(seen)[0]
     found = _coupling_violations(view, found, None, None)
     return [*found, *over]
 
@@ -396,6 +463,9 @@ def _coupling_violations(
         )
         out.extend(label(owner, text) for text in texts)
 
+    if any(c is not None and c.supports is not None for c in controllers):
+        out.extend(_capabilities(lowered, lines, events, rows, controllers, owner_of))
+
     # The counts a controller keeps of all its lines.
     for owner, controller in enumerate(controllers):
         clock = clock_of(owner)
@@ -406,14 +476,14 @@ def _coupling_violations(
             and e.get("end_cycles") is not None
             and owner_of(e["line"]) == owner
         ]
-        coupled = [e for e in mine if rows[e["line"]].role == "coupling"]
+        coupled = {id(e) for e in mine if rows[e["line"]].role == "coupling"}
         if not coupled:
             continue
         own_events = [_in_own(e, clock) for e in mine]
         if controller.max_pulses is not None:
             from .controller import _event_count
 
-            plain = [e for e, m in zip(own_events, mine, strict=True) if m not in coupled]
+            plain = [e for e, m in zip(own_events, mine, strict=True) if id(m) not in coupled]
             was = (
                 _event_count(plain, controller.max_pulses, controller._runs_loops)
                 if len(plain) > controller.max_pulses
@@ -433,11 +503,11 @@ def _coupling_violations(
             shared = [
                 (e, m)
                 for e, m in zip(own_events, mine, strict=True)
-                if m not in coupled or _memory_of(rows, m, controller) is None
+                if id(m) not in coupled or _memory_of(rows, m, controller) is None
             ]
             text = _shared_memory(shared, controller, clock, program_ghz, unresolved, rows)
             plain_text = _shared_memory(
-                [(e, m) for e, m in shared if m not in coupled],
+                [(e, m) for e, m in shared if id(m) not in coupled],
                 controller,
                 clock,
                 program_ghz,
@@ -449,6 +519,71 @@ def _coupling_violations(
             if text is not None:
                 out.append(label(owner, text))
     return [*found, *out]
+
+
+def _capabilities(
+    lowered: ScheduledKernel,
+    lines: Sequence[Mapping[str, Any]],
+    events: Sequence[Mapping[str, Any]],
+    rows: Any,
+    controllers: Sequence[Any],
+    owner_of: Any,
+) -> list[str]:
+    """What the pulses and waits on coupling lines need of their controller
+    that it does not support (``Controller.supports``): ``"play"`` or
+    ``"wait"``, ``"branch"`` in a measured branch, and ``"forward_outcome"``
+    of the controller that reads a measurement it depends on; as the check
+    of a drive line words it."""
+    from ._system import _DESCRIBE, _NEEDS, _label
+
+    machine = lowered.options.machine
+    system = machine._system
+    bare = system is not None and getattr(system._machine, "_bare", False)
+    several = len(controllers) > 1
+    coupling = {line["line"] for line in lines if line["role"] == "coupling"}
+    found: list[str] = []
+    said: set[str] = set()
+
+    def need(index: int | None, capability: str, event: Mapping[str, Any]) -> None:
+        if index is None:
+            return
+        controller = controllers[index]
+        if controller.supports is None or capability in controller.supports:
+            return
+        name = _label(index, controller) if several else f"controllers[{index}]"
+        line = event["line"]
+        if line in coupling:
+            where = f"the {event['kind']} on line {line} ({_what(rows[line].qudits)})"
+        else:
+            where = f"the {event['kind']} on line {line} (qudit {event['qudit']})"
+        if event["start_cycles"] is not None:
+            where += f" at cycle {event['start_cycles']}"
+        needs = f"{name}: {where} needs {capability!r}"
+        text = (
+            f"{needs}, which the one Controller compile() was given does not support; write "
+            f"that part of the program without {capability!r}, or {_DESCRIBE}"
+            if bare
+            else f"{needs}, which the controller does not support; run that part of the "
+            f"program on a controller that supports it, or write it without {capability!r}"
+        )
+        if text not in said:
+            said.add(text)
+            found.append(text)
+
+    for event in events:
+        if event.get("line") not in coupling or event["kind"] not in _NEEDS:
+            continue
+        index = owner_of(event["line"])
+        need(index, _NEEDS[event["kind"]], event)
+        if event["conditions"]:
+            need(index, "branch", event)
+        for condition in event["conditions"]:
+            for ref in condition["readouts"]:
+                readout = events[ref]
+                source = owner_of(readout["line"])
+                if source is not None and index is not None and source != index:
+                    need(source, "forward_outcome", readout)
+    return found
 
 
 def _replaced(found: list[str], old: list[str], new: list[str]) -> list[str]:
@@ -730,6 +865,12 @@ def _slew(
             f"{where}; {bound}"
         )
 
+    # The pulses that end, and that start, at each cycle.
+    ending: dict[int, list[int]] = {}
+    starting: dict[int, list[int]] = {}
+    for j, p in enumerate(played):
+        ending.setdefault(p["end_cycles"], []).append(j)
+        starting.setdefault(p["start_cycles"], []).append(j)
     for k, (e, mine) in enumerate(zip(played, of, strict=True)):
         at = own[k]["start_cycles"]
         if mine is None:
@@ -741,8 +882,8 @@ def _slew(
             say(at, inside, "within its envelope")
         before = [
             j
-            for j, p in enumerate(played)
-            if p["end_cycles"] == e["start_cycles"] and not _exclusive(p, e) and of[j] is not None
+            for j in ending.get(e["start_cycles"], ())
+            if of[j] is not None and not _exclusive(played[j], e)
         ]
         if before:
             for j in before:
@@ -751,7 +892,7 @@ def _slew(
                     say(at, step, f"from the drive at {own[j]['start_cycles']} it follows")
         elif over(abs(first)):
             say(at, abs(first), "from idle at its start")
-        after = [p for p in played if p["start_cycles"] == e["end_cycles"] and not _exclusive(p, e)]
+        after = [j for j in starting.get(e["end_cycles"], ()) if not _exclusive(played[j], e)]
         if not after and over(abs(last)):
             say(at, abs(last), "into idle at its end")
     return found

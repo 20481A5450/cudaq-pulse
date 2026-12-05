@@ -716,8 +716,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line plays at most 0.5 V (CouplingLine(0).max_volts; 0.31 at 0.52 per
   volt)`), and `controller.check` checks it. `lowered.lines` shows the
   line's `controller`, `output_qudits`, `delay_ns`, `amplitude_per_volt`
-  and `max_volts`. Still refused: its exports, and a qudit that a call
-  binds beside a coupling line when compiled for a control system.
+  and `max_volts`. A controller's `supports` is asked of a pulse or wait
+  on a coupling line. Still refused, by name: its exports, and, compiled
+  for a control system, a qudit that a call binds beside a coupling line,
+  a controller with `update_buses`, and a program of more than 2,000,000
+  executions of its operations (its check walks each).
   Programs without coupling lines compile, check and export as before.
 - **Post-selection.** `SimulationResult.postselect(keep)` is the result
   over the branches the test `keep` accepts (a function of a `Branch`, as

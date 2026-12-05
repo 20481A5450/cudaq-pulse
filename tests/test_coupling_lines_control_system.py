@@ -325,3 +325,140 @@ def test_a_program_compiled_again_with_other_line_delays_is_scheduled_again():
         starts.append([(e.line, e.start_cycles) for e in lowered.schedule])
     assert starts[0] == starts[2] == [(0, 2), (1, 20)]
     assert starts[1] == [(0, 2), (1, 24)]
+
+
+@pulse.kernel
+def bias(a, b, amplitude: float):
+    drive(get_coupling_line(a), square(16, amplitude))
+    drive(get_drive_line(b), square(16, 0.1))
+
+
+def test_a_check_leaves_the_kernel_as_it_was():
+    """The check reads a copy of the kernel: a call's check, a check for
+    another controller and checks from several threads at once change
+    nothing of the kernel, and each gives what it gives alone."""
+    import threading
+
+    from cudaq_pulse._coupling_limits import _PlainView
+
+    qs = _system(_box(CouplingLine(0, amplitude_per_volt=1.0, max_volts=0.5)))
+    low = pulse.compile(bias, quantum_system=qs).lower(*qs.qudits, 0.1)
+    assert not isinstance(low._module, _PlainView)
+    assert not isinstance(low._concrete_module, _PlainView)
+    counted = pulse.Controller(drive_lines=[0, 1], max_pulses=1).with_coupling_lines(
+        [CouplingLine(0)]
+    )
+    expected = [
+        "2 drives and readouts, a rolled loop's body counted once; the controller holds at most 1"
+    ]
+    assert pulse.controller.check(low, counted) == expected
+    strict = pulse.Controller(drive_lines=[0, 1]).with_coupling_lines(
+        [CouplingLine(0, amplitude_per_volt=1.0, max_volts=0.05)]
+    )
+    alone = (pulse.controller.check(low), pulse.controller.check(low, strict))
+    assert alone[0] == [] and len(alone[1]) == 1
+    wrong: list[object] = []
+
+    def run(k: int) -> None:
+        for i in range(20):
+            given = strict if (i + k) % 2 else None
+            got = pulse.controller.check(low, given)
+            if got != alone[1 if given is not None else 0]:
+                wrong.append(got)
+
+    threads = [threading.Thread(target=run, args=(k,)) for k in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert wrong == []
+    assert not isinstance(low._module, _PlainView)
+    assert not isinstance(low._concrete_module, _PlainView)
+    assert pulse.controller.check(low, counted) == expected
+
+
+def test_what_a_controller_supports_is_asked_of_a_coupling_line():
+    assert _refused(flux, _box(CouplingLine(0), supports=["readout"])) == [
+        "controllers[0]: the drive on line 1 (qudit 1) at cycle 20 needs 'play', which the "
+        "controller does not support; run that part of the program on a controller that "
+        "supports it, or write it without 'play'",
+        "controllers[0]: the drive on line 0 (coupling of qudit 0) at cycle 0 needs 'play', "
+        "which the controller does not support; run that part of the program on a controller "
+        "that supports it, or write it without 'play'",
+    ]
+
+    @pulse.kernel
+    def decided(a, b):
+        m = readout(get_readout_line(b), square(100, 0.05))
+        if m:
+            drive(get_coupling_line(a), square(40, 0.1))
+
+    first = pulse.Controller(drive_lines=[1], readout_lines=[1], supports=["play", "readout"])
+    second = pulse.Controller(drive_lines=[0], supports=["play"]).with_coupling_lines(
+        [CouplingLine(0)]
+    )
+    violations = _refused(decided, first, second, schedule="rcp")
+    assert any(
+        "controllers[1]: the drive on line 1 (coupling of qudit 0)" in v and "'branch'" in v
+        for v in violations
+    ), violations
+    assert any(
+        "controllers[0]: the readout on line 0 (qudit 1)" in v and "'forward_outcome'" in v
+        for v in violations
+    ), violations
+
+
+def test_a_controller_with_update_buses_is_refused_by_name():
+    from cudaq_pulse.controller import UpdateBus
+
+    bus = [UpdateBus(drive_lines=[0, 1], cycles_per_update=8)]
+    for spaced in (False, True):
+        box = _box(CouplingLine(0), update_buses=bus, space_updates=spaced)
+        with pytest.raises(pulse.UnsupportedError) as raised:
+            _lower(flux, box)
+        assert str(raised.value).startswith(
+            "a controller with update_buses does not compile a program that holds a coupling line"
+        )
+
+
+def test_a_program_of_more_executions_than_the_check_walks_is_refused_by_name():
+    @pulse.kernel
+    def many(a, b):
+        c = get_coupling_line(a)
+        d = get_drive_line(b)
+        for _ in range(3_000_000):
+            drive(d, square(16, 0.1))
+            drive(c, square(16, 0.1))
+
+    with pytest.raises(pulse.UnsupportedError, match="at most 2,000,000 of them yet"):
+        _lower(many, _box(CouplingLine(0)), unroll_threshold=0)
+
+
+def test_a_refusal_of_the_check_shows_no_internal_error():
+    from cudaq_pulse._coupling_limits import REFUSAL, refused
+
+    with pytest.raises(pulse.controller.ControllerLimitError) as raised:
+        _lower(flux, _box(CouplingLine(0, amplitude_per_volt=0.52, max_volts=0.5)))
+    assert raised.value.__suppress_context__ and raised.value.__cause__ is None
+    assert refused(pulse.UnsupportedError(REFUSAL))
+    assert not refused(pulse.UnsupportedError(REFUSAL + "."))
+    assert not refused(pulse.UnsupportedError("this program holds a coupling line"))
+
+
+@pytest.mark.level2
+def test_a_kept_loop_of_ten_thousand_rounds_is_checked_in_linear_time():
+    import time
+
+    @pulse.kernel
+    def rounds(a, b):
+        c = get_coupling_line(a)
+        d = get_drive_line(b)
+        for _ in range(10_000):
+            drive(d, square(16, 0.1))
+            drive(c, square(32, 0.31))
+
+    line = CouplingLine(0, amplitude_per_volt=1.0, max_volts=1.0, max_volts_per_ns=1.0)
+    start = time.perf_counter()
+    lowered = _lower(rounds, _box(line, max_pulses=1000), unroll_threshold=0)
+    assert pulse.controller.check(lowered) == []
+    assert time.perf_counter() - start < 20.0
