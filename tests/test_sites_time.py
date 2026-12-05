@@ -511,6 +511,159 @@ def test_generated_programs_against_every_execution_of_every_path(seed):
         assert not expected, (seed, expected)
 
 
+# Segments: where the qudits are over one run.
+
+
+def then_arm(branch, rounds):
+    return True
+
+
+@pytest.mark.level0
+def test_segments_of_a_run_give_where_the_qudits_rest_and_which_are_carried():
+    tree = [
+        dr(0, 0, 100),
+        mv(100, 300, (0, 1), (0, 1), (16, 17)),
+        dr(RYDBERG, 400, 50, reach=((0, 1),)),
+        mv(450, 300, (0, 1), (16, 17), (0, 1)),
+    ]
+    found = list(_sites_time.segments(tree, {0: 0, 1: 1, 2: 2}, then_arm))
+    assert found == [
+        (0, 100, {0: 0, 1: 1, 2: 2}, {}),
+        (100, 400, {2: 2}, {0: (0, 16, AOD, 100, 400), 1: (1, 17, AOD, 100, 400)}),
+        (400, 450, {0: 16, 1: 17, 2: 2}, {}),
+        (450, 750, {2: 2}, {0: (16, 0, AOD, 450, 750), 1: (17, 1, AOD, 450, 750)}),
+    ]
+    # Without a move: one stretch, to the end of the run.
+    assert list(_sites_time.segments([dr(0, 0, 100), dr(1, 50, 200)], {0: 0}, then_arm)) == [
+        (0, 250, {0: 0}, {})
+    ]
+
+
+def test_segments_follow_the_arm_each_round_takes_and_read_a_long_loop_lazily():
+    body = branch([mv(0, 10, (0,), (0,), (16,), shifts=(100,))], [dr(0, 0, 10, shifts=(100,))])
+    tree = [loop(10**8, body, mv(50, 10, (0,), (_sites.ANY_SITE,), (0,), line=SLM, shifts=(100,)))]
+    asked = []
+
+    def odd_rounds(branch, rounds):
+        asked.append((branch, rounds))
+        return rounds[0] % 2 == 1
+
+    found = _sites_time.segments(tree, {0: 0}, odd_rounds)
+    first = [next(found) for _ in range(5)]
+    assert first == [
+        (0, 50, {0: 0}, {}),
+        (50, 60, {}, {0: (0, 0, SLM, 50, 60)}),
+        (60, 100, {0: 0}, {}),
+        (100, 110, {}, {0: (0, 16, AOD, 100, 110)}),
+        (110, 150, {0: 16}, {}),
+    ]
+    assert asked[:2] == [(0, (0,)), (0, (1,))]
+    assert len(asked) <= 4
+
+
+def test_segments_wait_for_moves_written_later_that_start_sooner():
+    # The else arm's move of qudit 1 starts during qudit 0's, written
+    # before it; the next round's move starts before this round's ends.
+    tree = [
+        mv(0, 100, (0,), (0,), (16,)),
+        branch([], [mv(10, 20, (1,), (1,), (17,), line=SLM)]),
+    ]
+    found = list(_sites_time.segments(tree, {0: 0, 1: 1}, lambda branch, rounds: False))
+    assert [(t0, t1, sorted(carried)) for t0, t1, _, carried in found] == [
+        (0, 10, [0]),
+        (10, 30, [0, 1]),
+        (30, 100, [0]),
+    ]
+    tree = [loop(2, mv(0, 100, (0,), (16,), (16,), shifts=(50,)), dr(1, 0, 10, shifts=(50,)))]
+    found = list(_sites_time.segments(tree, {0: 16}, then_arm))
+    assert [(t0, t1) for t0, t1, _, _ in found] == [(0, 50), (50, 100), (100, 150)]
+
+
+def _choices(seed):
+    import random
+
+    rng = random.Random(seed * 7919 + 1)
+    memo = {}
+
+    def choose(branch, rounds):
+        return memo.setdefault((branch, rounds), rng.random() < 0.5)
+
+    return choose
+
+
+def _run(nodes, choose):
+    """One run of *nodes* as written: (node, start) per op, in program
+    order, the ifs numbered as segments() numbers them."""
+    numbers = {}
+
+    def number(nodes):
+        for node in nodes:
+            if node[0] == "for":
+                number(node[2])
+            elif node[0] == "if":
+                numbers[id(node)] = len(numbers)
+                number(node[1])
+                number(node[2])
+
+    number(nodes)
+    out = []
+
+    def walk(nodes, rounds):
+        for node in nodes:
+            if node[0] == "for":
+                for k in range(node[1]):
+                    walk(node[2], (*rounds, k))
+            elif node[0] == "if":
+                walk(node[1] if choose(numbers[id(node)], rounds) else node[2], rounds)
+            else:
+                out.append(
+                    (node, node[4] + sum(k * s for k, s in zip(rounds, node[6], strict=False)))
+                )
+
+    walk(nodes, ())
+    return out
+
+
+def _segments_by_hand(tree, start, choose):
+    run = _run(tree, choose)
+    events = []
+    for seq, (node, t0) in enumerate(n for n in run if n[0][0] == "move"):
+        events.append((t0, 1, seq, "start", node, t0, t0 + node[5]))
+        events.append((t0 + node[5], 0, seq, "end", node, t0, t0 + node[5]))
+    at, carried, now, out = dict(start), {}, 0, []
+    for t, _, _, what, node, t0, t1 in sorted(events, key=lambda e: e[:3]):
+        if t > now:
+            out.append((now, t, dict(at), dict(carried)))
+            now = t
+        for q, s in zip(node[8], node[10], strict=True):
+            if what == "start":
+                carried[q] = (at.pop(q, _sites.ANY_SITE), s, node[2], t0, t1)
+            else:
+                carried.pop(q, None)
+                at[q] = s
+    end = max((t0 + node[5] for node, t0 in run), default=0)
+    if end > now:
+        out.append((now, end, dict(at), dict(carried)))
+    return out
+
+
+@pytest.mark.parametrize(
+    "seed", [*range(40), *(pytest.param(s, marks=pytest.mark.level2) for s in range(40, 2000))]
+)
+def test_generated_segments_against_a_run_written_out(seed):
+    import random
+
+    rng = random.Random(seed)
+    tree = _timed(rng, _program(rng))
+    try:
+        confirm(LINES, tree, zones=ZONES)
+    except pulse.CompilationError:
+        return
+    start = {0: 0, 1: 1, 2: 2}
+    found = list(_sites_time.segments(tree, start, _choices(seed)))
+    assert found == _segments_by_hand(tree, start, _choices(seed)), seed
+
+
 # ── Real schedules ─────────────────────────────────────────────────────────
 #
 # Qudits 0..3 can be moved (sites 0..3; 16 sites at y = 0 um, 16 at y = 40

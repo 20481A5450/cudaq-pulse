@@ -20,6 +20,9 @@ scheduled program once and confirms that it runs as written:
    the line's candidates into or out of the zone runs, in time, on the side
    of the drive it is written on.
 
+``segments`` then gives, for one run (the arm each measured if takes),
+where the qudits rest and which are carried over time, read lazily.
+
 A move written in a kept loop is checked by walking the loop's body once:
 the tracer keeps a loop rolled only when each round begins where the first
 one does, so the rounds differ only in their times, which every check here
@@ -43,13 +46,15 @@ program that moves qudits; nothing else reads it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import heapq
+import math
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from ._errors import CompilationError, UnsupportedError
 from ._sites import ANY_SITE
 
-__all__ = ["ZoneLine", "check", "confirm"]
+__all__ = ["ZoneLine", "check", "confirm", "segments"]
 
 
 class ZoneLine:
@@ -121,12 +126,13 @@ class _Line:
     def __init__(self, entry: Sequence[Any]) -> None:
         self.role = str(entry[0])
         held = entry[1]
+        self.qudits: tuple[int, ...]
         if self.role == "move":
             # A move line reaches no qudit: (role, its index among the
             # control system's move lines[, name]).
             self.qudits = ()
         elif isinstance(held, int):
-            self.qudits: tuple[int, ...] = (held,) if held >= 0 else ()
+            self.qudits = (held,) if held >= 0 else ()
         else:
             self.qudits = tuple(q for q in held if q >= 0)
         if len(entry) > 2 and entry[2]:
@@ -156,7 +162,11 @@ def _apart(a: _Op, b: _Op) -> int:
 def _overlaps(a: _Op, b: _Op) -> bool:
     """Whether some execution of *a* overlaps some execution of *b* that
     can run with it, over every round of the loops around them."""
-    from ._idle_windows import _meets, _overlap
+    from ._idle_windows import _meets
+    from ._idle_windows import _overlap as overlap_of
+
+    # An _Op has the fields of an _Event that _overlap reads.
+    _overlap: Callable[[Any, Any], bool] = overlap_of
 
     apart = _apart(a, b) - 1
     if apart < 0:
@@ -474,7 +484,7 @@ def confirm(
     def reach(op: _Op) -> frozenset[int]:
         if op.reach is not None:
             return frozenset(q for r in op.reach for q in r)
-        held = set(named[op.line].qudits) if 0 <= op.line < len(named) else set()
+        held: set[int] = set(named[op.line].qudits) if 0 <= op.line < len(named) else set()
         if op.tone >= 0 and op.tone != op.line and op.tone < len(named):
             held.update(named[op.tone].qudits)
         return frozenset(held)
@@ -591,3 +601,152 @@ def check(
     *lines* in place of the module's own, when given."""
     own, tree = module.site_tree()
     confirm(own if lines is None else lines, tree, **facts)
+
+
+# ── Segments: where the qudits are over one run ───────────────────────────
+
+
+def _numbered(tree: list[Any]) -> list[Any]:
+    """*tree* with each if numbered in program order (its then arm before
+    its else arm): ("if", number, then, other); loops ("for", rounds,
+    body); timed ops kept as they are; syncs and answers left out."""
+    count = [0]
+
+    def walk(nodes: list[Any]) -> list[Any]:
+        out: list[Any] = []
+        for node in nodes:
+            kind = node[0]
+            if kind == "for":
+                if node[1] > 0:
+                    out.append(("for", int(node[1]), walk(node[2])))
+            elif kind == "if":
+                number = count[0]
+                count[0] += 1
+                out.append(("if", number, walk(node[1]), walk(node[2])))
+            elif kind not in ("sync", "answer"):
+                if node[4] is None or node[5] is None or None in node[6] or node[7]:
+                    raise UnsupportedError(
+                        "segments: the program has an op whose time or length is known only "
+                        "when it runs"
+                    )
+                out.append(node)
+        return out
+
+    return walk(tree)
+
+
+def _earliest(nodes: list[Any], rounds: tuple[int, ...]) -> float:
+    """The earliest a move among *nodes* (and the loops and arms in them)
+    can start, the loops around them in *rounds*; inf without one. Shifts
+    per round are not negative, so a loop's first round starts first."""
+    found = math.inf
+    for node in nodes:
+        kind = node[0]
+        if kind == "for":
+            found = min(found, _earliest(node[2], (*rounds, 0)))
+        elif kind == "if":
+            found = min(found, _earliest(node[2], rounds), _earliest(node[3], rounds))
+        elif kind == "move":
+            found = min(found, node[4] + sum(k * s for k, s in zip(rounds, node[6], strict=False)))
+    return found
+
+
+def segments(
+    tree: list[Any],
+    start: Mapping[int, int],
+    choose: Any,
+) -> Iterator[tuple[int, int, dict[int, int], dict[int, tuple[int, int, int, int, int]]]]:
+    """Where the qudits are over one run of the scheduled program *tree*
+    (``site_tree``'s, with its moves), in time order: ``(t0, t1, at,
+    carried)`` per stretch in which nothing moves or lands, times in
+    cycles. ``at`` maps each qudit at rest to its site; ``carried`` maps
+    each qudit in transit to ``(from_site, to_site, line, move_t0,
+    move_t1)``. *start* gives each qudit's site at the start;
+    ``choose(branch, rounds)`` the arm of the run at each measured if:
+    True for its then arm, ``branch`` the if's place among the program's
+    ifs as written (then arms before else arms) and ``rounds`` the round of
+    each loop around it, outermost first. The last stretch ends where the
+    run's last op does. Without a move there is one stretch.
+
+    The run is read lazily, a round at a time: a loop of many rounds costs
+    time in proportion to its rounds and memory in proportion to its body."""
+    numbered = _numbered(tree)
+    pending: list[tuple[int, int, int, Any]] = []
+    order = [0]
+    end = [0]
+    at = dict(start)
+    carried: dict[int, tuple[int, int, int, int, int]] = {}
+    now = 0
+
+    # The frames of the walk, innermost last: (nodes, next index, rounds,
+    # loop) where loop is (its rounds, the round run now) or None.
+    def floor(frames: list[Any]) -> float:
+        """The earliest a move not met yet can start."""
+        found = math.inf
+        for nodes, index, rounds, loop in frames:
+            found = min(found, _earliest(nodes[index:], rounds))
+            if loop is not None and loop[1] + 1 < loop[0]:
+                found = min(found, _earliest(nodes, (*rounds[:-1], loop[1] + 1)))
+        return found
+
+    def executions() -> Iterator[tuple[Any, int, list[Any]]]:
+        frames: list[Any] = [[numbered, 0, (), None]]
+        while frames:
+            frame = frames[-1]
+            nodes, index, rounds, loop = frame
+            if index >= len(nodes):
+                if loop is not None and loop[1] + 1 < loop[0]:
+                    frame[1] = 0
+                    frame[2] = (*rounds[:-1], loop[1] + 1)
+                    frame[3] = (loop[0], loop[1] + 1)
+                else:
+                    frames.pop()
+                continue
+            node = nodes[index]
+            frame[1] = index + 1
+            kind = node[0]
+            if kind == "for":
+                frames.append([node[2], 0, (*rounds, 0), (node[1], 0)])
+            elif kind == "if":
+                arm = node[2] if choose(node[1], rounds) else node[3]
+                frames.append([arm, 0, rounds, None])
+            else:
+                t0 = node[4] + sum(k * s for k, s in zip(rounds, node[6], strict=False))
+                yield node, t0, frames
+
+    def emit(t: int) -> Iterator[Any]:
+        nonlocal now
+        if t > now:
+            yield now, t, dict(at), dict(carried)
+            now = t
+
+    for node, t0, frames in executions():
+        t1 = t0 + node[5]
+        end[0] = max(end[0], t1)
+        if node[0] != "move":
+            continue
+        order[0] += 1
+        heapq.heappush(pending, (t0, 1, order[0], ("start", node, t0, t1)))
+        heapq.heappush(pending, (t1, 0, order[0], ("end", node, t0, t1)))
+        low = floor(frames)
+        while pending and pending[0][0] < low:
+            yield from _land(pending, at, carried, emit)
+    while pending:
+        yield from _land(pending, at, carried, emit)
+    yield from emit(end[0])
+
+
+def _land(
+    pending: list[Any], at: dict[int, int], carried: dict[int, Any], emit: Any
+) -> Iterator[Any]:
+    """Take the earliest event of *pending*: a move starts (its qudits are
+    carried) or ends (they rest at its sites)."""
+    t, _, _, (what, node, t0, t1) = heapq.heappop(pending)
+    yield from emit(t)
+    if what == "start":
+        for q, s in zip(node[8], node[10], strict=True):
+            carried[q] = (at.pop(q, ANY_SITE), s, node[2], t0, t1)
+    else:
+        for q, s in zip(node[8], node[10], strict=True):
+            carried.pop(q, None)
+            at[q] = s
