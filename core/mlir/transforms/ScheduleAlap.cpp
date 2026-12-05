@@ -1172,6 +1172,10 @@ public:
     extrapolations.clear();
     covers.clear();
     resetLanes(makespan, /*backward=*/true);
+    // Statements stand only directly in the function: its block is the one
+    // that may hold one.
+    if (expectations) [[unlikely]]
+      return backwardBlockWithExpectations(region->front());
     return backwardBlock(region->front());
   }
 
@@ -5486,15 +5490,14 @@ private:
   }
 
   mlir::LogicalResult backwardBlock(mlir::Block &block) {
-    if (expectations) [[unlikely]]
-      return backwardBlockWithExpectations(block);
     for (mlir::Operation &op : llvm::reverse(block.without_terminator()))
       if (mlir::failed(backwardOp(&op)))
         return mlir::failure();
     return mlir::success();
   }
 
-  /// backwardBlock() of a region whose forward pass met an expectation.
+  /// backwardBlock() of the function's block where the forward pass met an
+  /// expectation.
   [[gnu::cold, gnu::noinline]] mlir::LogicalResult
   backwardBlockWithExpectations(mlir::Block &block) {
     for (mlir::Operation &op : llvm::reverse(block.without_terminator())) {
@@ -8272,6 +8275,28 @@ hoistLateFetches(mlir::func::FuncOp function) {
   }
 }
 
+/// What the schedule passes do first in a process that has loaded the
+/// simulation dialect: refuse a statement anywhere but directly in the
+/// function, and move its qudits' late line acquisitions up to the first one
+/// (hoistLateFetches). Out of line, so that schedule() compiles as it does
+/// without statements.
+[[gnu::cold, gnu::noinline]] static mlir::LogicalResult
+prepareStatements(mlir::func::FuncOp function) {
+  mlir::WalkResult nested = function.walk([&](simulation::ExpectationOp op) {
+    if (op->getParentOp() == function.getOperation())
+      return mlir::WalkResult::advance();
+    op.emitError("an expectation in a loop, an arm of an if or a schedule "
+                 "block is not scheduled yet; the schedule passes take one "
+                 "at the top level of the kernel");
+    return mlir::WalkResult::interrupt();
+  });
+  if (nested.wasInterrupted())
+    return mlir::failure();
+  if (function.getBody().hasOneBlock())
+    hoistLateFetches(function);
+  return mlir::success();
+}
+
 static mlir::LogicalResult schedule(mlir::func::FuncOp function,
                                     Resources resources, bool isAlap,
                                     bool withCalls = false) {
@@ -8288,20 +8313,9 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
       [[unlikely]]
     return mlir::failure();
   // Nor, yet, an expectation anywhere but directly in the function.
-  if (simulation::loaded()) [[unlikely]] {
-    mlir::WalkResult nested = function.walk([&](simulation::ExpectationOp op) {
-      if (op->getParentOp() == function.getOperation())
-        return mlir::WalkResult::advance();
-      op.emitError("an expectation in a loop, an arm of an if or a schedule "
-                   "block is not scheduled yet; the schedule passes take one "
-                   "at the top level of the kernel");
-      return mlir::WalkResult::interrupt();
-    });
-    if (nested.wasInterrupted())
+  if (simulation::loaded()) [[unlikely]]
+    if (mlir::failed(prepareStatements(function)))
       return mlir::failure();
-    if (function.getBody().hasOneBlock())
-      hoistLateFetches(function);
-  }
   return scheduleFunction(function, resources, isAlap, withCalls);
 }
 
