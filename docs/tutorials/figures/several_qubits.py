@@ -272,15 +272,10 @@ def dispersive_shift(page) -> None:
 
 
 def dispersive_ramsey(page) -> None:
-    """The page's Ramsey of the mode at several idle times: its ``idle`` kernel with the
-    wait an argument, from the same initial states."""
-    ancilla, mode, nq, nr = page["ancilla"], page["mode"], page["NQ"], page["NR"]
-
-    @pulse.kernel
-    def idle_for(q, m, tau_ns: float):
-        wait(get_drive_line(q), tau_ns * pulse.ns)  # noqa: F821
-        wait(get_drive_line(m), tau_ns * pulse.ns)  # noqa: F821
-
+    """The page's Ramsey of the mode, its ``idle`` kernel from the same initial states, at
+    several idle times."""
+    ancilla, mode, idle = page["ancilla"], page["mode"], page["idle"]
+    nq, nr = page["NQ"], page["NR"]
     taus = np.linspace(0, 1000, 11)
     phases = np.zeros((2, len(taus)))
     for k in (0, 1):
@@ -288,7 +283,7 @@ def dispersive_ramsey(page) -> None:
         psi[k] = psi[k + nq] = 1.0 / math.sqrt(2.0)
         for i, tau in enumerate(taus):
             rho = pulse.simulate(
-                idle_for, ancilla, mode, float(tau), levels={0: nq, 1: nr}, initial_state=psi
+                idle, ancilla, mode, float(tau), levels={0: nq, 1: nr}, initial_state=psi
             ).density_matrix
             phases[k, i] = cmath.phase(rho[k, k + nq])
     conditional = np.unwrap(phases[1] - phases[0])

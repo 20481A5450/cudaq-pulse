@@ -355,19 +355,45 @@ evolves it on the CPU, with the qudit's relaxation and dephasing included.
       above 7 hold the rest. A cat qubit's two states are two such
       coherent states, of amplitudes ``beta`` and ``-beta``.
 
-      The simulation also returns the mode's density matrix, from which
-      its Wigner function follows, a picture of the state in the plane of
-      the complex amplitude:
+      The readout counts the photons, and a photon number has no phase,
+      so the state left after it has lost the coherent state's phase. To
+      see the state the pulse made, drive the same pulse with no readout
+      and ask for the density matrix:
+
+      .. code-block:: python
+
+         import numpy as np
+
+
+         @pulse.kernel
+         def displace_only(mode, amplitude: float):
+             drive(get_drive_line(mode), square(40 * pulse.ns, amplitude))
+
+
+         state = pulse.simulate(displace_only, storage, 0.1).density_matrix
+         lowering = np.diag(np.sqrt(np.arange(1, len(state))), 1)
+         beta = np.trace(state @ lowering)
+         purity = np.real(np.trace(state @ state))
+         print(f"<a> = {abs(beta.real):.3f} {beta.imag:+.3f}i")
+         print(f"purity: {purity:.6f}")
+
+      .. code-block:: text
+         :class: output
+
+         <a> = 0.000 -2.000i
+         purity: 1.000000
+
+      Its Wigner function, a picture of the state in the plane of the
+      complex amplitude, follows from the density matrix:
 
       .. themed-figure:: figures/displace_wigner.svg
-         :alt: The Wigner function of the storage mode at the end of the call, over the plane of the complex amplitude alpha. The readout counted the photons and so erased the coherent state's phase: what is left is a ring around the origin, highest at radius 1.88, near the square root of the mean photon number, 2.00, and the mean amplitude is 0.00.
+         :alt: The Wigner function of the storage mode after the 0.1 pulse with no readout, over the plane of the complex amplitude alpha: one round peak, the shape of the vacuum's, moved from the origin to the state's mean amplitude, beta = 0.00-2.00i, and nowhere negative. Its highest point is at 0.00-2.00i.
          :width: 60%
 
-         The Wigner function of the mode at the end of the call.
+         The Wigner function of the mode after the pulse, with no readout.
 
-      What to notice: the state is a ring, not the round peak of a coherent state at
-      ``beta``: the readout counted the photons, and a photon number has no
-      phase. The ring lies near the coherent state's ``|beta|``.
+      What to notice: the state is the vacuum's round peak moved to
+      ``beta = -2i``, and it stays pure: a coherent state.
 
 Sweep the amplitude
 -------------------

@@ -82,6 +82,26 @@ print(f"mean photon number: {mean:.3f}")
 #   mean photon number: 4.000
 
 
+import numpy as np
+
+
+@pulse.kernel
+def displace_only(mode, amplitude: float):
+    drive(get_drive_line(mode), square(40 * pulse.ns, amplitude))
+
+
+state = pulse.simulate(displace_only, storage, 0.1).density_matrix
+lowering = np.diag(np.sqrt(np.arange(1, len(state))), 1)
+beta = np.trace(state @ lowering)
+purity = np.real(np.trace(state @ state))
+print(f"<a> = {abs(beta.real):.3f} {beta.imag:+.3f}i")
+print(f"purity: {purity:.6f}")
+
+# Prints:
+#   <a> = 0.000 -2.000i
+#   purity: 1.000000
+
+
 # %% Sweep the amplitude
 import numpy as np
 

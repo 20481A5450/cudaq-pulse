@@ -17,8 +17,8 @@ and, from the cat-qubit tab's storage mode and ``displace`` kernel:
 
 - ``storage_levels.svg``, the lowest levels the simulator keeps for the mode;
 - ``displace_pulse.svg``, the kernel's drive pulse at amplitude 0.1;
-- ``displace_photons.svg`` and ``displace_wigner.svg``, the photon numbers and
-  the Wigner function of the mode after it;
+- ``displace_photons.svg``, the photon numbers of the mode after it;
+- ``displace_wigner.svg``, the Wigner function after the same pulse with no readout;
 - ``displace_sweep.svg``, ``displace_shots.svg`` and ``displace_schedule.svg``.
 """
 
@@ -380,17 +380,15 @@ def wigner(rho: np.ndarray, x: np.ndarray, y: np.ndarray, size: int = 120) -> np
 
 
 def displace_wigner(page) -> None:
-    """The mode at the end of the call. Its readout counted the photons, so the simulated
-    state is a mixture of photon numbers: the coherent state's phase is gone."""
-    rho = np.asarray(pulse.simulate(page["displace"], page["storage"], 0.1).density_matrix)
-    photons = np.real(np.diag(rho))
-    mean = float(np.dot(np.arange(len(photons)), photons))
+    rho = np.asarray(pulse.simulate(page["displace_only"], page["storage"], 0.1).density_matrix)
     a = np.diag(np.sqrt(np.arange(1, len(rho))), 1)
-    amplitude = abs(complex(np.trace(rho @ a)))
-    x = y = np.linspace(-3.5, 3.5, 57)
+    beta = complex(np.trace(rho @ a))
+    x = np.linspace(-3.5, 3.5, 57)
+    y = np.linspace(beta.imag - 3.5, beta.imag + 3.5, 57)
     values = wigner(rho, x, y)
-    centre = values[len(y) // 2]
-    ridge = float(abs(x[np.argmax(centre)]))
+    assert values.min() > -1e-6, "a coherent state's Wigner function is nowhere negative"
+    peak = np.unravel_index(np.argmax(values), values.shape)
+    where = f"{abs(beta.real):.2f}{beta.imag:+.2f}i"
 
     def figure(p):
         fig, ax = plot_axes(p, height_in=3.0, width_in=3.6)
@@ -401,16 +399,18 @@ def displace_wigner(page) -> None:
         ax.contour(x, y, values, levels=levels[1:], colors=p.q, linewidths=0.6)
         ax.axhline(0, color=p.rule, lw=0.8)
         ax.axvline(0, color=p.rule, lw=0.8)
-        theta = np.linspace(0, 2 * np.pi, 200)
-        r = math.sqrt(mean)
-        ax.plot(r * np.cos(theta), r * np.sin(theta), color=p.text, lw=0.9, ls=(0, (2, 2)))
+        ax.plot([beta.real], [beta.imag], "+", color=p.text, ms=8, mew=1.2)
         ax.annotate(
-            f"radius √n̄ = {r:.2f}",
-            (r * 0.71, -r * 0.71),
-            xytext=(1.0, -3.35),
+            f"β = {where}",
+            (beta.real, beta.imag),
+            xytext=(1.3, beta.imag - 2.6),
             fontsize=8,
             color=p.text,
             arrowprops=dict(arrowstyle="-", color=p.text, lw=0.7),
+        )
+        ax.plot([0], [0], "o", ms=3, color=p.muted)
+        ax.annotate(
+            "vacuum", (0, 0), xytext=(6, 4), textcoords="offset points", fontsize=8, color=p.muted
         )
         ax.set_aspect("equal")
         ax.set_xlim(x[0], x[-1])
@@ -420,13 +420,12 @@ def displace_wigner(page) -> None:
         return fig
 
     alt = (
-        f"The Wigner function of the storage mode at the end of the call, over the plane of the "
-        f"complex amplitude alpha. The readout counted the photons and so erased the coherent "
-        f"state's phase: what is left is a ring around the origin, highest at radius "
-        f"{ridge:.2f}, near the square root of the mean photon number, {math.sqrt(mean):.2f}, "
-        f"and the mean amplitude is {amplitude:.2f}."
+        "The Wigner function of the storage mode after the 0.1 pulse with no readout, over the "
+        "plane of the complex amplitude alpha: one round peak, the shape of the vacuum's, moved "
+        f"from the origin to the state's mean amplitude, beta = {where}, and nowhere negative. "
+        f"Its highest point is at {abs(x[peak[1]]):.2f}{y[peak[0]]:+.2f}i."
     )
-    save_themed(figure, "displace_wigner", title="The mode after its photons are counted", desc=alt)
+    save_themed(figure, "displace_wigner", title="The Wigner function of the mode", desc=alt)
 
 
 def displace_sweep(page) -> None:
