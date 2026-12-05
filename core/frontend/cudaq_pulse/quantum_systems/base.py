@@ -48,6 +48,8 @@ _TRANSMON = TransmonModel()
 # The default of the mapping fields: __post_init__ keeps a read-only copy of
 # whatever a field is given, so every instance may share it.
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     _EMPTY: Mapping[Any, Any]
 _EMPTY = MappingProxyType({})
 
@@ -439,7 +441,7 @@ class FluxCZ(_Component):
     """The calibrated CZ of a coupling (``CZ``), made by a flux pulse: it
     takes ``duration_ns`` with ``buffer_ns`` of idle time around it, and
     its qudits interact at ``interaction_frequency_hz``; ``None`` where not
-    given. Flux lines are not modeled yet: a kernel leaves its qudits idle
+    given. It sends no pulse yet: a kernel leaves its qudits idle
     for its ``duration_ns``.
     """
 
@@ -567,7 +569,11 @@ class _Calibrations(dict[Any, Any]):
         return hash(self._content)
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return (_Calibrations, (dict(self),))
+        content = self._content
+        if content.__class__ is tuple:
+            return (_Calibrations, (dict(self),))
+        # Calibrations a calibration made (``_from_calibration``).
+        return content.reduced(self)  # type: ignore[attr-defined, no-any-return]
 
 
 # The calibrations of a qudit or coupling that gives none.
@@ -820,11 +826,31 @@ class PhysicalQudit(_QuditFields):
     them, deriving what is not given. ``metadata`` is the user's own data
     (JSON values), which the library never reads, and which does not make
     a quantum system differ; values the library knows are fields, never metadata.
+    ``tuning`` says how a pulse on the qudit's coupling line moves its
+    frequency: any callable of the amplitude (an offset from the idle point)
+    that gives the 0-1 frequency in Hz, or the frequency and the
+    anharmonicity in Hz as a pair, such as a ``FluxTuning``, a ``Table`` or
+    a function; ``None`` (the default) is a qudit no coupling line tunes.
+    It is the fifth argument by position, after the four the qudit always
+    takes: ``PhysicalQudit(0, 5.0e9, 50.0, 30.0, flux)`` is
+    ``PhysicalQudit(0, 5.0e9, 50.0, 30.0, tuning=flux)``.
     A qubit is read-only: ``replace`` makes a changed copy.
     """
 
     __slots__ = ()
     __match_args__ = ("index", "frequency_hz", "t1_us", "t2_star_us")
+
+    @property
+    def tuning(self) -> Callable[[Any], Any] | None:
+        """How a pulse on the qudit's coupling line moves its frequency:
+        ``tuning=`` as given; a calibration applied to a quantum system gives
+        each qudit whose circuit it holds the ``FluxTuning`` of that circuit.
+        The qudits of ``transmon_surface17`` with its shipped calibration (and
+        qudits of their values) give theirs, made when first read. Else
+        ``None``."""
+        from .tuning import _calibrated_tuning
+
+        return _calibrated_tuning(self)
 
     def __init__(
         self,
@@ -832,6 +858,7 @@ class PhysicalQudit(_QuditFields):
         frequency_hz: float | None,
         t1_us: float | Mapping[tuple[int, int], float],
         t2_star_us: float | Mapping[tuple[int, int], float],
+        tuning: Callable[[Any], Any] | None = _EMPTY,  # type: ignore[assignment]
         *,
         anharmonicity_hz: float | None = None,
         label: str = "",
@@ -844,9 +871,20 @@ class PhysicalQudit(_QuditFields):
     ) -> None:
         if calibrations.__class__ is not _Calibrations:
             calibrations = _calibrations(calibrations, f"qudit {index}", _QUDIT_GATES)
-        if metadata is not _EMPTY:
-            metadata = _metadata(metadata, index)
         cls = self.__class__
+        # metadata and tuning have one default, so a qudit given neither
+        # passes one test, as it did before a qudit had a tuning. Inside, the
+        # test a qudit given metadata alone takes is the jump past the tuned
+        # branch.
+        if metadata is not tuning:  # type: ignore[comparison-overlap]
+            if tuning is not _EMPTY:  # type: ignore[comparison-overlap]
+                from .tuning import _tuned_qudit
+
+                cls, frequency_hz, readout, calibrations, metadata = _tuned_qudit(
+                    cls, tuning, index, frequency_hz, readout, calibrations, metadata
+                )
+            else:
+                metadata = _metadata(metadata, index)
         object.__setattr__(self, "__class__", _QuditFields)
         self.index = index
         self.frequency_hz = frequency_hz  # type: ignore[assignment]
@@ -1160,7 +1198,15 @@ class Coupling:
     compiles, schedules and exports, and ``simulate`` refuses it.
     ``calibrations=`` gives the gates it is tuned for, ``{pulse.gates.CZ:
     FluxCZ(...)}``, which ``calibrations`` gives back and ``get_calibration``
-    reads.
+    reads. ``control`` is what a pulse on the coupling's own coupling line
+    does: any callable of the amplitude (an offset from the idle point) that
+    gives the exchange in Hz, such as an ``ExchangeControl``, a ``Table`` or
+    a function; at amplitude 0 it gives ``strength_hz``.
+    ``charge_coupling_hz`` is the charge coupling g_c of a pair coupled
+    through charge, whose exchange the two qudits' tunings make (their
+    coupling lines reach it). A coupling has one of them, or neither. By
+    position they follow ``operator``: ``Coupling((0, 1), 4.0e6, {}, None,
+    exchange)`` is ``Coupling((0, 1), 4.0e6, control=exchange)``.
 
     ``operator=`` states the coupling's own process in place of the
     model's: a callable of the two qudits' lowering operators, in the order
@@ -1176,8 +1222,10 @@ class Coupling:
     Such a coupling does not dress its qudits' tones, a system file cannot
     hold it (``QuantumSystem.as_dict()`` refuses it), and a pickle holds it
     only when ``operator`` is a function defined at the top level of a
-    module. A coupling is read-only: ``replace`` makes a changed copy, and
-    ``copy.copy`` gives the coupling itself.
+    module. A coupling given ``operator=`` takes no ``control`` or
+    ``charge_coupling_hz`` yet. A coupling is read-only: ``replace`` makes a
+    changed copy, and ``copy.copy`` of a coupling given ``operator=`` gives
+    the coupling itself.
 
     A plain slotted class, as ``PhysicalQudit`` is: its calibrations are
     private storage, which a dataclass field could not be and still be the
@@ -1195,21 +1243,36 @@ class Coupling:
     # What calibrations= gives, which get_calibration reads.
     _calibrations: Mapping[Any, FluxCZ]
 
+    # control= and charge_coupling_hz= default to the classes the two tests
+    # below compare with, so that a coupling given neither passes the tests
+    # it passed before a coupling had them.
     def __init__(
         self,
         qudits: Sequence[int],
         strength_hz: float | None,
         calibrations: Mapping[Any, FluxCZ] = _NO_CALIBRATIONS,
         operator: Callable[[Any, Any], Any] | None = None,
+        control: Callable[[Any], Any] | None = _Calibrations,
+        charge_coupling_hz: float | None = tuple,  # type: ignore[assignment]
     ) -> None:
-        if qudits.__class__ is not tuple and isinstance(qudits, Sequence):
-            qudits = tuple(qudits)
+        if qudits.__class__ is not charge_coupling_hz and isinstance(qudits, Sequence):  # type: ignore[comparison-overlap]
+            if charge_coupling_hz is not tuple:  # type: ignore[comparison-overlap]
+                from .tuning import _Both
+
+                control = _Both(control, charge_coupling_hz)  # type: ignore[assignment]
+            else:
+                qudits = tuple(qudits)
         if operator is not None:
             from ._coupling_operator import operator_coupling
 
-            operator_coupling(self, qudits, strength_hz, calibrations, operator)
+            operator_coupling(self, qudits, strength_hz, calibrations, operator, control)
             return
-        if calibrations.__class__ is not _Calibrations:
+        if calibrations.__class__ is not control:
+            if control is not _Calibrations:
+                from .tuning import _controlled_coupling
+
+                _controlled_coupling(self, qudits, strength_hz, calibrations, control)
+                return
             calibrations = _calibrations(
                 calibrations, f"the coupling of qudits {qudits}", _COUPLING_GATES
             )
@@ -1244,6 +1307,24 @@ class Coupling:
 
     def __reduce__(self) -> tuple[Any, ...]:
         return (type(self), (self.qudits, self.strength_hz, self._calibrations))
+
+    @property
+    def control(self) -> Callable[[Any], Any] | None:
+        """What a pulse on the coupling's coupling line does: ``control=``
+        as given, or ``None``."""
+        return None
+
+    @property
+    def charge_coupling_hz(self) -> float | None:
+        """The charge coupling g_c of a pair coupled through charge:
+        ``charge_coupling_hz=`` as given; a calibration applied to a quantum
+        system gives each pair it calibrates of qudits it gives tunings its
+        g_c. The couplings of ``transmon_surface17`` with its shipped
+        calibration (and couplings of their values) give the calibration's
+        g_c. Else ``None``."""
+        from .tuning import _calibrated_charge_coupling
+
+        return _calibrated_charge_coupling(self)
 
     def replace(self, **changes: Any) -> Self:
         """A copy with the fields *changes* names set to their values."""
@@ -3010,6 +3091,11 @@ def _entry_problems(
             )
         for key, cz in entry._calibrations.items():
             problems += _flux_cz_problems(cz, f"{where}.calibrations[{_key_label(key)}]")
+        # A coupling with a control or a charge coupling (tuning._Controlled),
+        # which the checks of plain couplings never let through.
+        turned_on = getattr(entry, "_turned_on", None)
+        if turned_on is not None:
+            problems += turned_on(where, known)
         return problems, pair
     if not _finite(entry.rate_hz):
         problems.append(

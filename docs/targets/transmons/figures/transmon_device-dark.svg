@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="524.16pt" height="228.96pt" viewBox="0 0 524.16 228.96" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">One transmon and its lines</title>
- <desc id="desc">One transmon, a qudit of a few levels, and the lines into it. Its drive line comes in from the left. Below it, a readout resonator is joined to it by a dispersive shift and sits on a feedline, which the readout line feeds. To its right, a neighbour transmon is joined to it by a coupling, an exchange g. From above, its flux line, dashed: not modeled.</desc>
+ <desc id="desc">One transmon, a qudit of a few levels, and the lines into it. Its drive line comes in from the left. Below it, a readout resonator is joined to it by a dispersive shift and sits on a feedline, which the readout line feeds. To its right, a neighbour transmon is joined to it by a coupling, an exchange g. From above, its flux line, which a kernel drives as the qudit's coupling line.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>
@@ -128,15 +128,15 @@ z
    <g id="patch_7">
     <path d="M 265.68 10.08
 Q 265.68 41.76 265.68 72.21
-" style="fill: none; stroke-dasharray: 4.4,2.75; stroke-dashoffset: 0; stroke: #eeeeee; stroke-width: 1.1; stroke-linecap: round"/>
+" style="fill: none; stroke: #eeeeee; stroke-width: 1.1; stroke-linecap: round"/>
     <path d="M 267.48 68.61
 L 265.68 72.21
 L 263.88 68.61
 z
-" style="fill: #eeeeee; stroke-dasharray: 4.4,2.75; stroke-dashoffset: 0; stroke: #eeeeee; stroke-width: 1.1; stroke-linecap: round"/>
+" style="fill: #eeeeee; stroke: #eeeeee; stroke-width: 1.1; stroke-linecap: round"/>
    </g>
    <g id="text_9">
-    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="270.72" y="17.21" transform="rotate(-0 270.72 17.21)">flux line (not modeled)</text>
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="270.72" y="17.21" transform="rotate(-0 270.72 17.21)">flux line (its coupling line)</text>
    </g>
   </g>
  </g>

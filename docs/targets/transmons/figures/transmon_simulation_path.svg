@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="524.16pt" height="214.56pt" viewBox="0 0 524.16 214.56" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">How a program on the transmon target is simulated</title>
- <desc id="desc">A flow from left to right, then down. A kernel, compiled and scheduled, is simulated on only the qudits it uses, with 3 levels each, as a density matrix that decays with T1 and T2 star and evolves under the couplings. The density matrix is evolved on a CPU, by the NumPy reference, or on a GPU, by cuDensityMat, a research preview. A readout is ideal, or goes through the calibrated errors; flux lines are not modeled.</desc>
+ <desc id="desc">A flow from left to right, then down. A kernel, compiled and scheduled, is simulated on only the qudits it uses, with 3 levels each, as a density matrix that decays with T1 and T2 star and evolves under the couplings. The density matrix is evolved on a CPU, by the NumPy reference, or on a GPU, by cuDensityMat, a research preview. A readout is ideal, or goes through the calibrated errors; a pulse on a coupling line moves its qudit's frequency on the CPU.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>
@@ -146,7 +146,7 @@ z
 " style="fill: #5c636a; stroke: #5c636a; stroke-width: 1.1; stroke-linecap: round"/>
    </g>
    <g id="text_6">
-    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="10.08" y="198.72" transform="rotate(-0 10.08 198.72)">Readout: ideal, or through the calibrated errors. Flux lines: not modeled.</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="10.08" y="198.72" transform="rotate(-0 10.08 198.72)">Readout: ideal, or through the calibrated errors. Coupling lines: on the CPU.</text>
    </g>
   </g>
  </g>

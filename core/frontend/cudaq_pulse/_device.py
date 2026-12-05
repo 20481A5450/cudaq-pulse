@@ -997,7 +997,7 @@ def _calibrated(
 ) -> QuantumSystem:
     base = target
     if calibration is not None:
-        target = calibration._apply(target)
+        target = calibration._apply(target, spec)
     elif spec == "transmon_surface17":
         from .quantum_systems.calibration import shipped_calibration
 
@@ -1206,6 +1206,14 @@ def _checked(config: Mapping[str, Any], source: str, problems: list[Problem]) ->
             )
         )
     for key in sorted(set(config) - set(_CONFIG_KEYS) - _RESERVED_CONFIG, key=str):
+        if key in ("tunings", "controls", "interactions", "calibrated"):
+            # What a system lists after its qudits and couplings, read after
+            # the rest (quantum_systems.components.declared_in): noted, not a
+            # problem.
+            from ._coupling_lines import declares
+
+            problems.append(declares(key, config[key]))
+            continue
         close = _closest(str(key), _CONFIG_KEYS)
         problems.append(
             Problem(
@@ -1270,6 +1278,25 @@ def _checked(config: Mapping[str, Any], source: str, problems: list[Problem]) ->
     if target is not None and crosstalk is not None:
         target = _with_crosstalk(target, crosstalk, problems)
     if problems or target is None:
+        if problems and target is not None:
+            # Only notes of what the file declares, perhaps.
+            from .quantum_systems.components import declared_in
+
+            return declared_in(
+                config,
+                problems,
+                target,
+                lambda described, control: _calibrated(
+                    described,
+                    spec if isinstance(spec, str) else None,
+                    source,
+                    layout,
+                    calibration,
+                    control,
+                    clock_ghz,
+                ),
+                control,
+            )
         return None
     try:
         return _calibrated(
@@ -1282,6 +1309,12 @@ def _checked(config: Mapping[str, Any], source: str, problems: list[Problem]) ->
             clock_ghz,
         )
     except (KeyError, ValueError) as error:
+        # What the quantum system itself finds wrong, as with its control
+        # system's coupling lines, keeps its own paths.
+        found = getattr(error, "problems", None)
+        if found and all(p.path.startswith("control_system.") for p in found):
+            problems.extend(found)
+            return None
         problems.append(
             Problem(
                 f"does not fit quantum system {name!r}: {Exception.__str__(error)}",
