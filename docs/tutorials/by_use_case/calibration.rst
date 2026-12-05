@@ -56,3 +56,10 @@ target, kept with the target's pages under :doc:`../../targets/index`. A
 card that names several leads to a tutorial with a tab for each: pick the
 target at its top.
 All the groups are on :doc:`../index`.
+
+.. toctree::
+   :hidden:
+
+   ../../targets/transmons/tutorials/coherence
+   ../../targets/transmons/tutorials/idle_replacement
+   ../../targets/transmons/tutorials/adaptive_calibration

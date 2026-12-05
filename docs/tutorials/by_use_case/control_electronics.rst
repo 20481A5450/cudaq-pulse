@@ -76,5 +76,7 @@ All the groups are on :doc:`../index`.
    :hidden:
 
    ../control_electronics
+   ../../targets/transmons/tutorials/control_systems
+   ../../targets/transmons/tutorials/kernel_to_controller
    ../isa_lowering
    ../isa_limits

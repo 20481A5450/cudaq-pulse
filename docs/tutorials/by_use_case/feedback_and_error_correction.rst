@@ -65,3 +65,6 @@ All the groups are on :doc:`../index`.
    :hidden:
 
    ../measure_and_react
+   ../../targets/transmons/tutorials/classical_calls
+   ../../targets/transmons/tutorials/realtime_decoding
+   ../../targets/transmons/tutorials/t_state_injection

@@ -8,9 +8,10 @@ one page per shipped system; ``status.inc``, the one table of what runs
 today, which the target page and the status page include;
 ``figures/target.py``, which draws the target page's figures; and
 ``tutorials/``, the tutorials that are about the target's device alone. Its
-index's table of contents holds the target page, the system pages and those
-tutorials, and nothing else; each tutorial is also linked from its use
-case's page under ``docs/tutorials/by_use_case/``; the index links every
+index's table of contents holds the target page and the system pages, and
+nothing else; the index links each tutorial, and the table of contents of
+its use case's page under ``docs/tutorials/by_use_case/`` lists it, so it
+sits in the navigation under Tutorials; the index links every
 example of the folders of ``examples/`` it names; and a test of ``tests/``
 runs the target page's code. A new target is a new folder of the same form,
 a line in the table of contents of ``docs/targets/index.rst`` and a card
@@ -165,22 +166,28 @@ def test_a_target_has_every_part(folder):
 
 
 @pytest.mark.parametrize("folder", _FOLDERS, ids=lambda p: p.name)
-def test_the_index_lists_the_target_its_systems_and_its_tutorials_and_nothing_else(folder):
+def test_the_index_lists_the_target_and_its_systems_and_nothing_else(folder):
     pages = {_docname(p) for p in folder.glob("*.rst") if p.name != "index.rst"}
-    tutorials = {_docname(p) for p in (folder / "tutorials").glob("*.rst")}
     listed = _toctree(folder / "index.rst")
     assert listed[0] == _docname(folder / "target.rst"), "the target page comes first"
-    assert sorted(listed) == sorted(pages | tutorials)
+    assert sorted(listed) == sorted(pages)
 
 
 @pytest.mark.parametrize("folder", _FOLDERS, ids=lambda p: p.name)
 def test_each_tutorial_of_a_target_is_found_by_its_use_case(folder):
-    use_cases = set()
-    for page in (_DOCS / "tutorials" / "by_use_case").glob("*.rst"):
-        use_cases |= _links(page)
+    index = _links(folder / "index.rst")
     for tutorial in sorted((folder / "tutorials").glob("*.rst")):
-        assert _docname(tutorial) in use_cases, f"{tutorial.name} is under no use case"
-        assert _docname(tutorial) in _links(_DOCS / "tutorials" / "index.rst"), tutorial.name
+        name = _docname(tutorial)
+        use_cases = [
+            page.name
+            for page in (_DOCS / "tutorials" / "by_use_case").glob("*.rst")
+            if name in _links(page)
+        ]
+        assert use_cases, f"{tutorial.name} is under no use case"
+        listed = [p for p in use_cases if name in _toctree(_DOCS / "tutorials" / "by_use_case" / p)]
+        assert listed, f"{tutorial.name}: no use case of {use_cases} lists it in its table of contents"
+        assert name in _links(_DOCS / "tutorials" / "index.rst"), tutorial.name
+        assert name in index, f"{folder.name}/index.rst does not link {tutorial.name}"
 
 
 @pytest.mark.parametrize("folder", _FOLDERS, ids=lambda p: p.name)
