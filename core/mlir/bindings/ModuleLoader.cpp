@@ -9,6 +9,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
@@ -64,6 +65,11 @@ mlir::LogicalResult checkCalledFunction(mlir::func::FuncOp callee);
 
 namespace cudaq_pulse::loader {
 namespace {
+
+/// On the main of a module function() gave to be scheduled with the
+/// functions its calls run beside it: the name the function had. writeCalls
+/// takes it away.
+constexpr llvm::StringLiteral kLoadedEntryAttr = "pulse.loaded_entry";
 
 /// Collects the error diagnostics this thread emits while it is alive, so
 /// that a refusal carries them; another thread's go on to its own handler.
@@ -158,7 +164,7 @@ public:
   /// it), a time outside the range a schedule counts in. A called function
   /// also holds no region but a branch, and selects no value at run time.
   static void refuseUnsupported(mlir::func::FuncOp function, bool called,
-                                bool written = false) {
+                                bool written = false, bool bound = false) {
     std::string name = function.getSymName().str();
     if (called && function->hasAttr("pulse.selected_values"))
       throw std::invalid_argument(
@@ -185,7 +191,8 @@ public:
             " acquires a raw IQ point with pulse.iq_acquire, which has no "
             "start and no event in a controller program; a loaded function "
             "measures with pulse.readout");
-      if (kind == "pulse.qudit_alloc")
+      // A function bound to its qudits holds them where it took them.
+      if (kind == "pulse.qudit_alloc" && !bound)
         throw std::invalid_argument(
             "load: " + name +
             " allocates a qudit; a loaded function plays on the qudits it "
@@ -516,6 +523,41 @@ public:
     open.pop_back();
     return known[name] = written;
   }
+  /// For a function that is scheduled after it is loaded: copies the
+  /// functions its calls run, and theirs, from `source` beside `main`, as
+  /// they are. The schedule passes place the calls, or refuse them where
+  /// they are, and writeCalls then writes them out of the module itself.
+  /// Whether `main` held a call.
+  bool keepCalled(mlir::ModuleOp source, mlir::ModuleOp module,
+                  mlir::func::FuncOp main, const std::string &entry) {
+    llvm::StringSet<> kept;
+    llvm::SmallVector<mlir::func::FuncOp> open{main};
+    while (!open.empty()) {
+      mlir::func::FuncOp function = open.pop_back_val();
+      std::string caller =
+          function == main ? entry : function.getSymName().str();
+      function.walk([&](pulse::CallOp call) {
+        std::string name = call.getCallee().str();
+        if (!kept.insert(name).second)
+          return;
+        auto callee = source.lookupSymbol<mlir::func::FuncOp>(name);
+        if (!callee || callee.isDeclaration())
+          throw std::invalid_argument("load: " + caller + " calls " + name +
+                                      ", which the module does not define");
+        if (name == "main")
+          throw std::invalid_argument(
+              "load: " + entry +
+              " calls a function named main, the name the "
+              "loaded function takes");
+        refuseUnsupported(callee, /*called=*/true);
+        auto copy = mlir::cast<mlir::func::FuncOp>(callee->clone());
+        module.push_back(copy);
+        open.push_back(copy);
+      });
+    }
+    return !kept.empty();
+  }
+
   /// Writes every pulse.call of `main` out (pulse::expandCalls), with the
   /// functions the calls run copied from `source` for it. What the calls
   /// would write is counted before any is written: a function that calls
@@ -523,6 +565,9 @@ public:
   /// Whether `main` held a call.
   bool writeCalls(mlir::ModuleOp source, mlir::ModuleOp module,
                   mlir::func::FuncOp main, const std::string &entry) {
+    // The functions are beside `main` already where the module is its own
+    // source (keepCalled).
+    bool present = source == module;
     llvm::SmallVector<pulse::CallOp> calls;
     main.walk([&](pulse::CallOp call) { calls.push_back(call); });
     if (calls.empty())
@@ -548,8 +593,9 @@ public:
             "load: " + entry +
             " calls a function named main, the name the "
             "loaded function takes");
-      module.push_back(
-          source.lookupSymbol<mlir::func::FuncOp>(counted.getKey())->clone());
+      if (!present)
+        module.push_back(
+            source.lookupSymbol<mlir::func::FuncOp>(counted.getKey())->clone());
     }
     DiagnosticCollector diagnostics(ctx_);
     // Each called function keeps the rules for one (its results continue
@@ -672,7 +718,8 @@ public:
                 double clock_ghz, int64_t qudits,
                 const std::map<std::string, std::array<double, 3>> &latencies,
                 const std::map<std::string, int64_t> &keys,
-                const std::map<int64_t, int64_t> &devices) {
+                const std::map<int64_t, int64_t> &devices,
+                const std::string &schedule) {
     auto controlSystem = pulse::controlSystemAt(ctx_, clock_ghz);
     if (!controlSystem)
       throw std::invalid_argument("load: clock_ghz " +
@@ -725,10 +772,20 @@ public:
           " selects values at run time (pulse.selected_values), which a "
           "loaded function cannot do yet");
     refuseUnsupported(found, /*called=*/false);
-    if (pulse::scheduleStateOf(found) != pulse::ScheduleState::Timed)
+    // With a policy to schedule it by, the function is one that is not
+    // scheduled, and its caller schedules what this returns.
+    pulse::ScheduleState state = pulse::scheduleStateOf(found);
+    if (!schedule.empty() && state != pulse::ScheduleState::Unscheduled)
+      throw std::invalid_argument(
+          "load: " + entry + " is scheduled already and schedule=\"" +
+          schedule +
+          "\" was given; drop schedule=, or give a function that is not "
+          "scheduled");
+    if (schedule.empty() && state != pulse::ScheduleState::Timed)
       throw std::invalid_argument(
           "load: " + entry +
-          " is not scheduled; load() takes a function whose operations all "
+          " is not scheduled; give schedule= (\"asap\", \"alap\", \"rcp\" or "
+          "\"alap_rcp\") to schedule it, or a function whose operations all "
           "have their start and duration");
     auto loc = builder_.getUnknownLoc();
     mlir::OwningOpRef<mlir::ModuleOp> module(
@@ -774,7 +831,10 @@ public:
     module->push_back(main);
     // What the calls wrote starts a call's start later, each level adding
     // its own: it is held to the range again.
-    if (writeCalls(*source, *module, main, entry))
+    bool keepsCalls = false;
+    if (!schedule.empty())
+      keepsCalls = keepCalled(*source, *module, main, entry);
+    else if (writeCalls(*source, *module, main, entry))
       refuseUnsupported(main, /*called=*/false, /*written=*/true);
     // One walk finds the links the function gets and what its lines, tones,
     // links and qudits go through. An operation of the Pulse dialect makes
@@ -817,6 +877,9 @@ public:
       if (name == "function_type" || name == pulse::kScheduleStateAttr)
         kept.append(attribute);
     }
+    // Its calls are written out once they are placed (loader::writeCalls).
+    if (keepsCalls)
+      kept.append(kLoadedEntryAttr, builder_.getStringAttr(entry));
     main->setAttrs(kept);
     main.setSymName("main");
     main.setPublic();
@@ -1232,13 +1295,27 @@ PyObject *submissions(mlir::MLIRContext *ctx, PyObject *module) {
   return list.release();
 }
 
+/// The name `entry` gives: it is the name, or (name, policy) for a function
+/// its caller schedules by `schedule`.
+std::string entryOf(PyObject *entry, std::string &schedule) {
+  Py_ssize_t size = 0;
+  if (const char *data = PyUnicode_AsUTF8AndSize(entry, &size))
+    return std::string(data, static_cast<size_t>(size));
+  if (!PyTuple_Check(entry) || PyTuple_Size(entry) != 2)
+    wrongArgument("a name is given as str");
+  PyErr_Clear();
+  schedule = textOf(PyTuple_GetItem(entry, 1));
+  return textOf(PyTuple_GetItem(entry, 0));
+}
+
 mlir::OwningOpRef<mlir::ModuleOp> function(mlir::MLIRContext *ctx,
                                            PyObject *module, PyObject *entry,
                                            double clockGHz, int64_t qudits,
                                            PyObject *latencies, PyObject *keys,
                                            PyObject *devices) {
   std::string text = bytesOf(module);
-  std::string name = textOf(entry);
+  std::string schedule;
+  std::string name = entryOf(entry, schedule);
   std::map<std::string, std::array<double, 3>> stated;
   forItems(latencies, [&](PyObject *key, PyObject *value) {
     std::array<double, 3> latency{};
@@ -1260,7 +1337,23 @@ mlir::OwningOpRef<mlir::ModuleOp> function(mlir::MLIRContext *ctx,
   });
   Released released;
   return Loader(ctx).load_function(text, name, clockGHz, qudits, stated,
-                                   dispatch, links);
+                                   dispatch, links, schedule);
+}
+
+bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {
+  auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+  if (!main)
+    return false;
+  auto loaded = main->getAttrOfType<mlir::StringAttr>(kLoadedEntryAttr);
+  if (!loaded)
+    return false;
+  std::string entry = loaded.getValue().str();
+  main->removeAttr(kLoadedEntryAttr);
+  Loader loader(ctx);
+  if (loader.writeCalls(module, module, main, entry))
+    Loader::refuseUnsupported(main, /*called=*/false, /*written=*/true,
+                              /*bound=*/true);
+  return true;
 }
 
 } // namespace cudaq_pulse::loader

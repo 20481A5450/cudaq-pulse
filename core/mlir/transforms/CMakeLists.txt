@@ -28,6 +28,7 @@ add_mlir_dialect_library(CudaqPulsePulseTransforms
   Fusion.cpp
   Rewrite.cpp
   ScheduleAlap.cpp
+  ScheduleCalls.cpp
   TimelineRounds.cpp
   PulseExpandCalls.cpp
   ScheduleAlapCoupled.cpp

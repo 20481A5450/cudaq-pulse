@@ -155,6 +155,12 @@ line by its delay and marks the function ``pulse.schedule_state``:
 blocking call holds back only the lines of its timeline, which it opens a new
 segment for; see :doc:`../user_guide/classical_calls`.
 
+The three schedule passes run on a module, whose functions they schedule,
+or, nested under ``func.func`` in a ``--pass-pipeline``, on one function. A
+``pulse.call`` that states no start is placed by the pass on the module,
+which reads the function the call runs; the pass on one function refuses a
+function that holds a call.
+
 pulse-schedule-asap, pulse-schedule-alap
    Place each operation as early, or as late, as its dependencies allow; a
    readout's outcome is usable ``readout-latency`` cycles after it ends
