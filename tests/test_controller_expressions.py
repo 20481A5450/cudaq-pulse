@@ -1113,3 +1113,35 @@ def test_an_expression_outside_the_vocabulary_or_its_inputs_is_refused():
         evaluate_expression({"readout": 4})
     with pytest.raises(InvalidValueError, match="result 1 given for answer event 2"):
         evaluate_expression({"answer": 2, "result": 1}, answers={2: [0.5]})
+
+
+_TYPES_ARE = "; the types are int, float, bool"
+
+
+@pytest.mark.parametrize(
+    ("term", "message"),
+    [
+        (
+            {"op": "add", "of": [1.0, 2.0]},
+            "term {'op': 'add', 'of': [1.0, 2.0]} has no \"type\"" + _TYPES_ARE,
+        ),
+        (
+            {"op": "add", "type": "complex", "of": [1.0, 2.0]},
+            "term {'op': 'add', 'type': 'complex', 'of': [1.0, 2.0]} has type 'complex'"
+            + _TYPES_ARE,
+        ),
+        ({"op": "add", "type": "float"}, "term {'op': 'add', 'type': 'float'} has no \"of\""),
+        (
+            {"op": "add", "type": "float", "of": 3},
+            "term {'op': 'add', 'type': 'float', 'of': 3} has \"of\" 3, not a list of operands",
+        ),
+        ({}, 'term {} has no "op"; the ops are those of ExpressionTerm'),
+    ],
+    ids=["no-type", "unknown-type", "no-of", "of-not-a-list", "empty"],
+)
+def test_a_term_without_its_op_type_or_operands_is_refused(term, message):
+    with pytest.raises(InvalidValueError, match=f"^{re.escape(message)}$"):
+        evaluate_expression(term)
+    # Inside another term, too.
+    with pytest.raises(InvalidValueError, match=f"^{re.escape(message)}$"):
+        evaluate_expression({"op": "neg", "type": "float", "of": [term]})
