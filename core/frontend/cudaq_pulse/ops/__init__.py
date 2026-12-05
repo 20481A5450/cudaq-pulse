@@ -12,7 +12,6 @@ naming it.
 from __future__ import annotations
 
 import enum
-import functools
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -260,63 +259,26 @@ def sync(*targets: Line) -> None:
 #
 # Not in __all__ (nor a builtin of the editors' stub) until the statement is
 # built for loops, ifs and several qudits and documented: a kernel imports
-# it from here.
+# it from here. It is made by ``kernel._expectation`` when first asked for,
+# so that importing cudaq_pulse makes nothing for it.
+
+if TYPE_CHECKING:
+    import functools
+
+    # expectation(qudit, operator) -> float: the expectation value of
+    # *operator*, a function of the qudit's lowering operator, on *qudit* (or
+    # a tuple of qudits) at this point of the program, as a simulation gives
+    # it (kernel._expectation).
+    expectation: functools.partial[float]
 
 
-def _expectation(qudit: Any, operator: Callable[..., Any]) -> float:
-    """The expectation value of *operator* on *qudit* at this point of the
-    program, as a simulation gives it.
+def __getattr__(name: str) -> Any:
+    if name == "expectation":
+        from ..kernel._expectation import expectation
 
-    *operator* is a function of the qudit's lowering operator ``a`` that
-    gives the operator's matrix: ``def number(a): return a.conj().T @ a``
-    is the photon number. Define it outside the kernel, as any function a
-    kernel uses (a lambda or ``def`` in a kernel body is refused). A
-    simulation calls it with ``a`` at the levels it simulates, so one
-    program is simulated at any number of levels. Of several qudits, name
-    them in a tuple and give a function of one lowering operator each, on
-    their joint space in the order named (``a = A (x) 1``, ``b = 1 (x) B``):
-    ``expectation((q0, q1), zz)`` with ``def zz(a, b): return z(a) @ z(b)``.
-
-    The statement takes no time: each line of the qudit stays where it is,
-    and the value is taken at the latest of the times the qudit's lines have
-    reached, so a pulse written after it on a line that is behind may play
-    before that time (``sync`` the lines first when one moment is meant).
-    Return what it gives from the kernel; ``pulse.simulate(...).returned``
-    holds its value, a float (a complex number where the operator is not
-    Hermitian at the simulated levels), ``.errors`` its stated error and
-    ``.counts`` the weight its mean is over. It is a value only a
-    simulation has: a kernel returns it, and does not compute with it.
-    Hardware runs nothing for it: the exports and controllers take the
-    program as if the statement were not there.
-
-    Example::
-
-        def number(a):
-            return a.conj().T @ a
-
-        from cudaq_pulse.ops import expectation
-
-        @pulse.kernel
-        def photons(q):
-            d = get_drive_line(q)
-            drive(d, square(40, 0.1))
-            return expectation(q, number)
-
-        pulse.simulate(photons, q).returned
-    """
-    from ..kernel._expectation import called
-
-    # A float in what a simulation gives; the kernel holds a handle for it.
-    return called(qudit, operator)  # type: ignore[return-value]
-
-
-# In a kernel the tracer runs ``expectation`` as it runs a plain Python call
-# (it is not a function, so it is not traced into), and the call emits the
-# statement in the trace that runs it: a kernel that never names it runs
-# none of this.
-expectation = functools.partial(_expectation)
-expectation.__doc__ = _expectation.__doc__
-expectation.__name__ = "expectation"  # type: ignore[attr-defined]
+        globals()["expectation"] = expectation
+        return expectation
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ── Phase / frequency ops ───────────────────────────────────────────────
