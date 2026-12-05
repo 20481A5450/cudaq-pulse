@@ -1498,6 +1498,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.load(schedule="asap"/"alap")` places a program by the
+  concurrency limits as `compile` does.** On a control system that declares
+  `max_concurrent_drives` or `max_concurrent_readouts`, a function that
+  `"asap"` or `"alap"` places past the limit raised `ControllerLimitError`
+  and told the caller to compile with `schedule="rcp"`. `load` now schedules
+  it again with `"rcp"` or `"alap_rcp"`, as `compile` does, and
+  `options.schedule` names the policy used; the program equals the compiled
+  one, with calls or without. A function within the limits is scheduled as
+  before.
+
 - **Early validation of control-system scheduling limits.** Invalid types and
   out-of-range values for `max_concurrent_drives`, `max_concurrent_readouts`
   and `line_switch_penalty_cycles` now raise a focused error when a

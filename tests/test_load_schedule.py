@@ -28,9 +28,10 @@ POLICIES = ("asap", "alap", "rcp", "alap_rcp")
 T = "!pulse.drive_line, !pulse.tone"
 
 
-def module_of(lowered, link: str) -> tuple[str, list[int]]:
+def module_of(lowered, link: str | None) -> tuple[str, list[int]]:
     """The module of a lowered kernel as a function of its qudits, its link
-    stated by name, and the qudits in argument order."""
+    stated by name (none without classical calls), and the qudits in
+    argument order."""
     text = lowered.mlir()
     allocated = re.findall(r"(%\w+) = pulse\.qudit_alloc \{qudit = (\d+) : i64\}", text)
     assert allocated
@@ -39,6 +40,8 @@ def module_of(lowered, link: str) -> tuple[str, list[int]]:
     assert "func.func @main()" in text
     text = text.replace("func.func @main()", f"func.func @main({arguments})")
     text = re.sub(r" \{frequency_hz = [^}]*\}", "", text)
+    if link is None:
+        return text, [int(index) for _, index in allocated]
     text, found = re.subn(
         r"classical\.links = \{.*?\}\}, ",
         f'classical.links = {{"0" = {{name = "{link}"}}}}, ',
@@ -541,3 +544,96 @@ def test_a_function_loaded_with_a_schedule_keeps_no_mark_and_no_call(policy):
         assert type(tree) is not list and len(tree) == 1
     assert list(loaded.schedule) == list(compiled.schedule)
     assert loaded.duration == compiled.duration
+
+
+@pulse.kernel
+def two_drives_at_once(a, c):
+    drive(get_drive_line(a), square(16, 0.5))
+    drive(get_drive_line(c), square(16, 0.5))
+
+
+def _one_drive_at_once(drives: int | None, clock_ghz: float):
+    return pulse.ControlSystem(
+        controllers=[pulse.Controller(clock_ghz=clock_ghz)], max_concurrent_drives=drives
+    )
+
+
+def exports(program) -> list:
+    """Export /1 and /2 of *program*, or the error that refuses one: /2 is
+    written only for a controller on the program clock."""
+    seen = []
+    for version in (1, 2):
+        try:
+            seen.append(program.export_to_controller(version=version))
+        except pulse.UnsupportedError as error:
+            seen.append(str(error))
+    return seen
+
+
+# A controller with a clock of its own (a grid of 4 program cycles), and one
+# on the program clock of 2 GHz, for which export /2 is written.
+CLOCKS = (0.5, 2.0)
+
+
+@pytest.mark.parametrize("clock_ghz", CLOCKS)
+@pytest.mark.parametrize("calls", (False, True), ids=("in_place", "as_calls"))
+@pytest.mark.parametrize(("policy", "placed"), (("asap", "rcp"), ("alap", "alap_rcp")))
+def test_asap_or_alap_past_a_concurrency_limit_loads_placed_by_the_limits(
+    policy, placed, calls, clock_ghz
+):
+    """Two drives at once on a control system that plays one: compile places
+    them one after the other under the policy that keeps the limit, and
+    names it. ``load(schedule=)`` does the same, with the drives in place
+    and as calls."""
+    system = pulse.quantum_system("transmon_surface17")
+    machine = _one_drive_at_once(1, clock_ghz)
+    compiled = pulse.compile(
+        two_drives_at_once, quantum_system=system, control_system=machine, schedule=policy
+    ).lower(system.qudits[0], system.qudits[2])
+    assert compiled.options.schedule == placed
+    assert [event.start_cycles for event in compiled.schedule] == [0, 16]
+    text, indices = module_of(compiled, None)
+    text = unscheduled(text)
+    loaded = pulse.load(
+        with_calls(text) if calls else text,
+        entry="main",
+        qudits=[system.qudits[i] for i in indices],
+        control_system=machine,
+        schedule=policy,
+    )
+    assert "pulse.call" not in loaded.mlir()
+    assert loaded.options.schedule == placed
+    assert list(loaded.schedule) == list(compiled.schedule)
+    assert loaded.duration == compiled.duration
+    assert isinstance(exports(compiled)[1], dict) == (clock_ghz == 2.0)
+    assert exports(loaded) == exports(compiled)
+    assert loaded.controller_usage == compiled.controller_usage
+
+
+@pytest.mark.parametrize("clock_ghz", CLOCKS)
+@pytest.mark.parametrize("calls", (False, True), ids=("in_place", "as_calls"))
+@pytest.mark.parametrize("policy", ("asap", "alap"))
+def test_asap_or_alap_within_the_limits_loads_as_it_places(policy, calls, clock_ghz):
+    """The same two drives on a control system that plays two at once, or
+    states no limit: asap and alap place them together, and ``load`` keeps
+    the policy it was given."""
+    system = pulse.quantum_system("transmon_surface17")
+    for drives in (2, None):
+        machine = _one_drive_at_once(drives, clock_ghz)
+        compiled = pulse.compile(
+            two_drives_at_once, quantum_system=system, control_system=machine, schedule=policy
+        ).lower(system.qudits[0], system.qudits[2])
+        assert compiled.options.schedule == policy
+        assert [event.start_cycles for event in compiled.schedule] == [0, 0]
+        text, indices = module_of(compiled, None)
+        text = unscheduled(text)
+        loaded = pulse.load(
+            with_calls(text) if calls else text,
+            entry="main",
+            qudits=[system.qudits[i] for i in indices],
+            control_system=machine,
+            schedule=policy,
+        )
+        assert loaded.options.schedule == policy
+        assert list(loaded.schedule) == list(compiled.schedule)
+        assert exports(loaded) == exports(compiled)
