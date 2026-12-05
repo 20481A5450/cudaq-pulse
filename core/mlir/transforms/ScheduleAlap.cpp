@@ -360,6 +360,33 @@ enum class Carried : uint8_t {
   Tone,
 };
 
+/// The qudits of `expectation`: those it names (simulation::kQudits) and
+/// those of its lines.
+[[gnu::cold]] static llvm::SmallVector<int64_t>
+expectationQudits(simulation::ExpectationOp expectation) {
+  llvm::SmallVector<int64_t> qudits;
+  if (auto named = expectation->getAttrOfType<mlir::DenseI64ArrayAttr>(
+          simulation::kQudits))
+    qudits.assign(named.asArrayRef().begin(), named.asArrayRef().end());
+  pulse::AllocationTracer trace;
+  for (mlir::Value line : expectation.getLines())
+    if (mlir::Operation *fetch = trace(line))
+      qudits.push_back(pulse::quditOf(fetch));
+  return qudits;
+}
+
+/// Whether a line of `expectation`'s qudits is fetched after it in its
+/// block.
+[[gnu::cold]] static bool fetchedAfter(simulation::ExpectationOp expectation) {
+  llvm::SmallVector<int64_t> qudits = expectationQudits(expectation);
+  for (mlir::Operation *op = expectation->getNextNode(); op;
+       op = op->getNextNode())
+    if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
+        llvm::is_contained(qudits, pulse::quditOf(op)))
+      return true;
+  return false;
+}
+
 static mlir::Value toneOperand(mlir::Operation *op) {
   if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op))
     return drive.getTone();
@@ -5219,9 +5246,14 @@ private:
       if (offset == 0)
         time = std::max(time, needed);
     }
-    record(expectation, time >= 0 ? time
-                        : within  ? 0
-                                  : endOf(timelineOf(expectation)));
+    // A statement that takes no line, or no line needed after it while a line
+    // of its qudits is fetched after it, stands at the start; the lines
+    // fetched after it place it where the passes write its start.
+    bool lineless = expectation.getLines().empty() ||
+                    (time < 0 && !within && fetchedAfter(expectation));
+    record(expectation, time >= 0            ? time
+                        : within || lineless ? 0
+                                             : endOf(timelineOf(expectation)));
   }
 
   mlir::LogicalResult backwardOp(mlir::Operation *op) {
@@ -7388,6 +7420,37 @@ constexpr int64_t kRegroupRounds = 4;
 
 /// Schedule `region`, its schedule blocks done, in rounds until its schedule
 /// is affine.
+/// The latest start of the first op that takes a line of `expectation`'s
+/// qudits fetched after it in its block (0 for none): under the backward
+/// pass, where that line, taken by the statement, would be needed.
+[[gnu::cold, gnu::noinline]] static int64_t
+linesFetchedAfter(simulation::ExpectationOp expectation) {
+  llvm::SmallVector<int64_t> qudits = expectationQudits(expectation);
+  int64_t latest = 0;
+  for (mlir::Operation *op = expectation->getNextNode(); op;
+       op = op->getNextNode()) {
+    if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) ||
+        !llvm::is_contained(qudits, pulse::quditOf(op)))
+      continue;
+    // Its first user that is not a statement, through the statements.
+    mlir::Value line = op->getResult(0);
+    while (!line.use_empty()) {
+      mlir::Operation *user = *line.user_begin();
+      auto statement = mlir::dyn_cast<simulation::ExpectationOp>(user);
+      if (!statement) {
+        if (std::optional<int64_t> begins = pulse::scheduledStart(user, {}))
+          latest = std::max(latest, *begins);
+        break;
+      }
+      unsigned at = 0;
+      while (statement->getOperand(at) != line)
+        ++at;
+      line = statement->getResult(at);
+    }
+  }
+  return latest;
+}
+
 template <bool Gridded>
 static mlir::LogicalResult
 scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
@@ -7432,6 +7495,9 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       return mlir::failure();
     if (regrouped())
       continue;
+    // Whether the backward pass placed this round (not the forward schedule
+    // it gives way to).
+    bool placedBackward = isAlap;
     if (isAlap) {
       if (mlir::failed(scheduler.backward()))
         return mlir::failure();
@@ -7453,6 +7519,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         scheduler.mayPeelHead = false;
         if (mlir::failed(scheduler.forward()))
           return mlir::failure();
+        placedBackward = false;
       }
     }
 
@@ -7493,16 +7560,20 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     if (simulation::loaded()) [[unlikely]]
       region.walk([&](simulation::ExpectationOp expectation) {
         auto it = scheduler.samples.find(expectation);
-        // A statement that takes no line (its qudits' lines come later:
-        // simulation::kQudits) stands at the start of the program.
-        if (it == scheduler.samples.end() && expectation.getLines().empty()) {
-          expectation.setStartCycles(int64_t{0});
-          expectation.setDurationCycles(int64_t{0});
+        int64_t start = 0;
+        if (it != scheduler.samples.end()) {
+          if (it->second.size() != 1)
+            return;
+          start = it->second.front().start;
+        } else if (!expectation.getLines().empty()) {
           return;
         }
-        if (it == scheduler.samples.end() || it->second.size() != 1)
-          return;
-        int64_t start = it->second.front().start;
+        // Where a qudit's lines are fetched does not move the statement: a
+        // line of its qudits fetched after it places it as it would taken
+        // there. Under the backward pass that is where the line is first
+        // needed (under the forward pass, where it is free: the start).
+        if (placedBackward)
+          start = std::max(start, linesFetchedAfter(expectation));
         // A line read part way through the drive that gives it: that
         // drive's start, as placed, and the offset.
         if (auto offsets = expectation->getAttrOfType<mlir::DenseI64ArrayAttr>(

@@ -246,11 +246,9 @@ _PASSES = [p for p in pulse.compiler.DEFAULT_PASSES if p is not Pass.FUSE_PULSES
 
 def _placed(steps, places):
     """The statements of *places* at a step of *steps*, each of a qudit the
-    program drives (an expectation of another is refused). A phase change of
-    a tone drives nothing on the qudit's lines."""
-    driven = {int(kind[-1]) for kind, _ in steps if kind[:-1] in ("drive", "wait", "readout")}
-    if any(kind == "sync" for kind, _ in steps):
-        driven = {0, 1}
+    program drives or reads out (an expectation of another is refused). A
+    wait, a sync or a phase change of a tone drives nothing."""
+    driven = {int(kind[-1]) for kind, _ in steps if kind[:-1] in ("drive", "readout")}
     return {i: q for i, q in places if i < len(steps) and q in driven}
 
 
@@ -432,7 +430,7 @@ def test_an_expectation_of_a_qudit_the_program_drives_nothing_on_is_refused():
         d, e = get_drive_line(a), get_drive_line(b)
         drive(d, square(40, 0.1))
         n = expectation(b, z)
-        wait(e, 8)
+        drive(e, square(8, 0.0))
         return n
 
     assert pulse.simulate(driven, *system.qudits, levels=2).returned == pytest.approx(1.0)
@@ -688,9 +686,10 @@ def _fock(n, levels=8):
 @pulse.kernel
 def _decaying(q):
     d = get_drive_line(q)
-    wait(d, 200)
+    # Drives of no amplitude: the mode is left to its loss.
+    drive(d, square(200, 0.0))
     n1 = expectation(q, number)
-    wait(d, 200)
+    drive(d, square(200, 0.0))
     return {"n1": n1, "n2": expectation(q, number), "a": expectation(q, lowering)}
 
 
@@ -872,7 +871,9 @@ def test_drives_fuse_across_runs_of_statements_and_keep_their_place(shape, polic
 _SWEEP_STEP = st.one_of(
     st.tuples(st.just("E"), st.sampled_from([0, 0, 1])),
     st.tuples(
-        st.sampled_from(["drive0", "drive0", "drive1", "readout0", "readout1", "wait0", "sync"]),
+        st.sampled_from(
+            ["drive0", "drive0", "drive1", "readout0", "readout1", "wait0", "sync", "phase0"]
+        ),
         st.integers(1, 6),
         st.sampled_from([0.1, 0.1, 0.05]),
     ),
@@ -908,6 +909,7 @@ def _sweep_source(steps, with_statements):
                 "readout1": f"    readout(r1, square({8 * size}, 0.05))",
                 "wait0": f"    wait(d0, {4 * size})",
                 "sync": "    sync(d0, d1, r0, r1)",
+                "phase0": f"    shift_phase(d0.tone, {0.1 * size})",
             }[kind]
         )
     lines.append("    return taken")
@@ -934,6 +936,27 @@ def _sweep_source(steps, with_statements):
     steps=[("drive0", 2, 0.1), ("E", 1), ("late",), ("drive1", 3, 0.1)],
     policy="asap",
 )
+@example(steps=[("drive0", 6, 0.1), ("wait0", 2, 0.1), ("E", 0), ("phase0", 3, 0.1)], policy="asap")
+@example(steps=[("drive0", 6, 0.1), ("wait0", 2, 0.1), ("E", 0), ("phase0", 3, 0.1)], policy="alap")
+@example(
+    steps=[
+        ("drive0", 6, 0.1),
+        ("readout0", 6, 0.1),
+        ("E", 0),
+        ("readout1", 3, 0.1),
+        ("E", 0),
+        ("sync", 1, 0.1),
+        ("phase0", 2, 0.1),
+    ],
+    policy="rcp",
+)
+@example(
+    steps=[("drive1", 6, 0.1), ("E", 0), ("sync", 1, 0.1), ("phase0", 2, 0.1)], policy="alap_rcp"
+)
+@example(
+    steps=[("drive0", 2, 0.1), ("E", 1), ("E", 0), ("late",), ("drive1", 3, 0.1)],
+    policy="alap_rcp",
+)
 @example(
     steps=[("drive0", 2, 0.1), ("E", 1), ("E", 0), ("late",), ("drive1", 3, 0.1)],
     policy="alap",
@@ -941,11 +964,8 @@ def _sweep_source(steps, with_statements):
 def test_mixed_programs_fuse_schedule_and_export_as_without_their_statements(steps, policy):
     # Statements anywhere (several in a row too), drives of mixed amplitudes,
     # readouts and other lines' ops between a statement and the next drive.
-    driven = (
-        {0, 1}
-        if any(s[0] == "sync" for s in steps)
-        else {int(s[0][-1]) for s in steps if s[0] != "E" and s[0][-1].isdigit()}
-    )
+    # A qudit only waited on, synced or phase-shifted is driven by nothing.
+    driven = {int(s[0][-1]) for s in steps if s[0][:-1] in ("drive", "readout")}
     steps = [s for s in steps if s[0] != "E" or s[1] in driven]
     if not any(s[0] == "E" for s in steps):
         return
@@ -1155,3 +1175,127 @@ def test_what_a_kernel_with_a_statement_returns_is_described_under_its_own_name(
 
     with pytest.raises(pulse.CompilationError, match=r"gives_a_line\(\) returns a pulse"):
         pulse.compile(gives_a_line).lower(QUBIT.qudits[0])
+
+
+# ── Where lines are fetched (read 2 of 8eb2c9834; ruling 1801) ───────
+
+
+_POLICIES = ["asap", "alap", "rcp", "alap_rcp"]
+
+
+def _lossy_pair():
+    """Two qubits, qudit 1 with T1 = 200 ns, so that a statement's time
+    shows in its value."""
+    return pulse.quantum_system(
+        name="lossy_pair",
+        qudits={
+            i: PhysicalQudit(
+                i,
+                4.0e9 + 0.3e9 * i,
+                0.0 if i == 0 else 0.2,
+                0.0,
+                anharmonicity_hz=-2.0e8,
+                drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+            )
+            for i in range(2)
+        },
+    )
+
+
+def _fetched(early, statements):
+    """b's drive line fetched before the statements (*early*) or after them,
+    the program otherwise the same."""
+
+    def k(a, b):
+        d = get_drive_line(a)
+        get_readout_line(b)
+        if early:
+            e = get_drive_line(b)
+        drive(d, square(200, 0.01))
+        taken = statements(a, b)
+        if not early:
+            e = get_drive_line(b)
+        drive(e, square(40, 0.0785))
+        return taken
+
+    return pulse.kernel(k)
+
+
+def _of_b(a, b):
+    return expectation(b, number)
+
+
+def _of_b_then_a(a, b):
+    return expectation(b, number), expectation(a, number)
+
+
+def _of_both(a, b):
+    return expectation((a, b), number_of_the_second)
+
+
+def number_of_the_second(x, y):
+    return y.conj().T @ y
+
+
+@pytest.mark.parametrize("policy", _POLICIES)
+@pytest.mark.parametrize("statements", [_of_b, _of_b_then_a, _of_both])
+def test_where_a_line_is_fetched_changes_neither_time_nor_value(statements, policy):
+    # b starts in level 1 and decays (T1 = 200 ns); a drive on b follows the
+    # statements in program order, so they read b before it, wherever b's
+    # drive line is fetched.
+    system = _lossy_pair()
+    start = np.zeros(4)
+    start[2] = 1.0  # a in 0, b in 1 (qudit 0 the least significant digit)
+    got = {}
+    for early in (True, False):
+        lowered = pulse.compile(_fetched(early, statements), schedule=policy).lower(*system.qudits)
+        got[early] = (
+            [s for s, _ in _starts(lowered)],
+            pulse.simulate(lowered, levels=2, initial_state=start).returned,
+        )
+    assert got[True][0] == got[False][0]
+    assert got[True][1] == pytest.approx(got[False][1], abs=1e-9)
+    if statements is _of_both:
+        return
+    # Against numpy: b's population decayed to the first statement's time,
+    # untouched by its own drive, which starts at or after it.
+    first = got[True][0][0] / system.clock_ghz
+    value = got[True][1]
+    n_b = value[0] if isinstance(value, tuple) else value
+    assert n_b == pytest.approx(math.exp(-first / 200.0), abs=2e-3)
+
+
+def test_an_expectation_of_a_qudit_only_waited_on_is_refused():
+    @pulse.kernel
+    def waited(a):
+        d = get_drive_line(a)
+        wait(d, 16)
+        return expectation(a, number)
+
+    with pytest.raises(pulse.CompilationError, match="on which the program drives nothing"):
+        pulse.compile(waited).lower(QUBIT.qudits[0])
+
+
+def test_a_frame_change_after_a_statement_after_a_wait_stays_where_it_is():
+    # Read 2, B1: without the statement the phase change is at 32.
+    @pulse.kernel
+    def taken(a):
+        d = get_drive_line(a)
+        drive(d, square(24, 0.1))
+        wait(d, 8)
+        n = expectation(a, number)
+        shift_phase(d.tone, 0.7)
+        return n
+
+    @pulse.kernel
+    def plain(a):
+        d = get_drive_line(a)
+        drive(d, square(24, 0.1))
+        wait(d, 8)
+        shift_phase(d.tone, 0.7)
+
+    q = QUBIT.qudits[0]
+    for policy in _POLICIES:
+        with_it = pulse.compile(taken, schedule=policy).lower(q)
+        without = pulse.compile(plain, schedule=policy).lower(q)
+        assert _exported(with_it) == _exported(without), policy

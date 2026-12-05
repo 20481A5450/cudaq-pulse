@@ -34,10 +34,32 @@ using pulse::printTiming;
 
 LogicalResult ExpectationOp::verify() {
   Operation *op = getOperation();
-  if (getLines().empty() && !op->hasAttr(kQudits))
+  auto named = op->getAttrOfType<DenseI64ArrayAttr>(kQudits);
+  if (op->hasAttr(kQudits) && !named)
+    return emitOpError() << kQudits << " is an array of i64 (array<i64: ...>)";
+  if (getLines().empty() && !named)
     return emitOpError("takes at least one line of its qudit, or names its "
                        "qudits (")
            << kQudits << ")";
+  if (named) {
+    if (named.empty())
+      return emitOpError() << kQudits << " names no qudit";
+    auto count = [&]() -> std::optional<int64_t> {
+      for (Operation *at = op->getParentOp(); at; at = at->getParentOp())
+        if (auto value = at->getAttrOfType<IntegerAttr>("pulse.qudit_count"))
+          return value.getInt();
+      return std::nullopt;
+    }();
+    for (auto [index, qudit] : llvm::enumerate(named.asArrayRef())) {
+      if (qudit < 0 || (count && qudit >= *count))
+        return emitOpError() << kQudits << " names qudit " << qudit
+                             << ", which the program does not have";
+      for (int64_t earlier : named.asArrayRef().take_front(index))
+        if (earlier == qudit)
+          return emitOpError()
+                 << kQudits << " names qudit " << qudit << " twice";
+    }
+  }
   if (op->getNumResults() != op->getNumOperands())
     return emitOpError("takes ")
            << op->getNumOperands() << " line(s) and gives "

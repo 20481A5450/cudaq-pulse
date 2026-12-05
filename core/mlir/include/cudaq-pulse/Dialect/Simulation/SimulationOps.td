@@ -51,7 +51,9 @@ def ExpectationOp : Op<SimulationDialect, "expectation", []> {
                             StrAttr:$operator_name),
                        PulseTimingArgs);
   let results = (outs Variadic<AnyLineType>:$updated_lines);
-  let assemblyFormat = "$lines `` custom<Timing>(\"getOperationName()\", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` qualified(type($lines)) `->` qualified(type($updated_lines))";
+  // A statement that takes no line (its qudits named in simulation.qudits)
+  // prints no types.
+  let assemblyFormat = "$lines `` custom<Timing>(\"getOperationName()\", $start_cycles, $duration_cycles, $period_cycles) attr-dict (`:` qualified(type($lines))^ `->` qualified(type($updated_lines)))?";
   let hasVerifier = 1;
 }
 
