@@ -494,6 +494,7 @@ class _MachineModel:
 
 _DEFAULT_MACHINE = _MachineModel()
 _UNLISTED_LINK: list[classical.Link] = []
+_set_field = object.__setattr__
 
 
 # ``Link()``, the link of a program's link its machine does not list
@@ -524,6 +525,23 @@ class ScheduledEvent:
     qudit: int
     start_cycles: int | None
     duration_cycles: int | None
+
+    # The dataclass's own __init__, but with object.__setattr__ held in a
+    # global: a schedule makes an event per op, and the generated one looks
+    # __setattr__ up on object for each field.
+    def __init__(
+        self,
+        kind: str,
+        line: int,
+        qudit: int,
+        start_cycles: int | None,
+        duration_cycles: int | None,
+    ) -> None:
+        _set_field(self, "kind", kind)
+        _set_field(self, "line", line)
+        _set_field(self, "qudit", qudit)
+        _set_field(self, "start_cycles", start_cycles)
+        _set_field(self, "duration_cycles", duration_cycles)
 
     @property
     def start(self) -> int:
