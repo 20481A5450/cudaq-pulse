@@ -702,6 +702,23 @@ def CallOp : PulseOp<"call", [
     every line the callee plays on is held until the call's end, so nothing
     else plays on it before then.
 
+    A call that states no start is placed by the schedule passes when they
+    run on the module (on one function alone they refuse it), by the
+    callee's own schedule on each line: a line the callee first uses at its
+    cycle 40 is free for the caller until 40 cycles after the call's start,
+    so two calls may overlap in time where their lines do not. The call
+    stays a call and lasts the callee's length. The passes place a call of a
+    callee that takes lines, tones, `f64` and `i64`, returns the lines and
+    tones it takes, and holds drives, readouts, waits of a fixed length,
+    syncs and changes of a tone's phase or frequency; they refuse any
+    other, and every call on a
+    control system of several controllers, on lines with a delay, or in a
+    program with a longest duration. A function that some call of the
+    module runs keeps the schedule it has: the passes do not touch it, and
+    refuse a call of one that has none. Under resource limits a call takes
+    a lane for each of the callee's pulses at one start, and a callee with
+    more pulses at once than may run at once is refused.
+
     ```mlir
     func.func private @x90(%d: !pulse.drive_line, %t: !pulse.tone)
         -> (!pulse.drive_line, !pulse.tone)

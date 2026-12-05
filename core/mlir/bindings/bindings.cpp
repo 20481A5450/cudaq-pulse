@@ -81,6 +81,8 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
 #define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseCallOp.h.inc"
+#define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIfOp.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
@@ -3655,7 +3657,15 @@ public:
     if (verify)
       verified();
     ContextStore::keepPipeline(ctx_.get(), pipeline, std::move(passes));
+    // A pass may have written the calls out.
+    if (shape_.calls) [[unlikely]]
+      noteCalls();
   }
+
+  /// Notes whether the module holds pulse.call ops, for a module that was
+  /// parsed or loaded: the compiler builds none. schedule() and
+  /// event_tree() treat a module with calls apart, and read only this.
+  void noteCalls() { shape_.calls = pulse::moduleHasCalls(*module_); }
 
   /// Mark the frame changes of this scheduled module that some path leaves
   /// to no drive or readout, as pulse-frame-changes does, each change
@@ -3697,7 +3707,7 @@ public:
       return copy;
     };
     PulseModule result(ctx_, resolve(*module_));
-    result.loops_ = loops_;
+    result.shape_ = shape_;
     if (source_)
       result.source_ = resolve(*source_);
     return result;
@@ -3755,9 +3765,42 @@ public:
     changed();
     programs_.clear();
     keepSource();
+    if (shape_.calls) [[unlikely]] {
+      scheduleWithCalls(policy, maxDrives, maxReadouts, readoutLatency,
+                        switchPenalty);
+      verified();
+      // A function the loader gave to be scheduled: its calls are written
+      // out now that they are placed, and the functions they run taken
+      // away (loader::writeCalls).
+      if (cudaq_pulse::loader::writeCalls(ctx_.get(), *module_)) {
+        changed();
+        programs_.clear();
+        noteCalls();
+      }
+      return;
+    }
     runSchedule(*module_, true, policy, maxDrives, maxReadouts, readoutLatency,
                 switchPenalty, "pulse scheduling failed");
     verified();
+  }
+
+  /// schedule() of a module that holds pulse.call ops: the schedule pass
+  /// runs on the module, where it places each call by the function it
+  /// runs; then the passes runSchedule() runs after it.
+  void scheduleWithCalls(const std::string &policy, int64_t maxDrives,
+                         int64_t maxReadouts, int64_t readoutLatency,
+                         int64_t switchPenalty) {
+    bool limits = policy == "rcp" || policy == "alap_rcp";
+    if (!limits && policy != "asap" && policy != "alap")
+      throw std::invalid_argument("unknown schedule policy: " + policy);
+    mlir::PassManager pm(ctx_.get());
+    pm.addPass(pulse::createPulseScheduleModulePass(
+        limits, maxDrives, maxReadouts, readoutLatency, switchPenalty,
+        policy == "alap" || policy == "alap_rcp"));
+    if (classical::declaresClassicalCalls(*module_))
+      pm.addPass(pulse::createPulseClassicalCheckPass(readoutLatency));
+    addAfterSchedulePasses(pm, pulse::hasFrameChangeWork(*module_));
+    runPipelineVerifyingOnce(pm, *module_, "pulse scheduling failed", true);
   }
 
   using Event = std::tuple<std::string, int64_t, int64_t,
@@ -3855,7 +3898,7 @@ public:
     };
     uint64_t events = count(*module_->getBody());
     if (refused && limit >= 0 &&
-        (!loops_ || events <= static_cast<uint64_t>(limit)))
+        (!shape_.loops || events <= static_cast<uint64_t>(limit)))
       requireExportedMode(refused);
     if (events > static_cast<uint64_t>(INT64_MAX))
       return std::nullopt;
@@ -3868,7 +3911,9 @@ public:
   /// of its loops, `shifts` its start's shift per iteration of each loop
   /// around it, outermost first, or (trips, nodes) for a loop.
   nb::object event_tree(int64_t limit) {
-    if (!loops_ && limit >= 0)
+    if (shape_.calls) [[unlikely]]
+      return callEventTree();
+    if (!shape_.loops && limit >= 0)
       return nb::cast(events());
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto timed = [](mlir::Operation &op) {
@@ -3956,6 +4001,165 @@ public:
     return nb::make_tuple(root);
   }
 
+  /// event_tree() of a module with pulse.call ops: (nodes, definitions,
+  /// qudits). `nodes` are the nodes of the functions no call runs, as
+  /// event_tree() gives them, with one more kind: ("call", callee,
+  /// start_cycles, shifts, lines) for a call, with the function it runs, its
+  /// start at the first iteration of its loops, that start's shift per
+  /// iteration of each loop around it, and for each line it takes the
+  /// line's number where it is called. `definitions` gives each function a
+  /// call runs once: its nodes, an op's line being the place of that line
+  /// among the function's line arguments, its qudit None and its start in
+  /// the function's own time. `qudits` is the qudit of each line number.
+  /// The events of a call are its function's, each later by the call's
+  /// start and on the call's lines: the tree holds a node per op of the
+  /// module, whatever a called function holds and however often it runs.
+  nb::object callEventTree() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    mlir::ModuleOp module = *module_;
+    llvm::SmallPtrSet<mlir::Operation *, 8> called;
+    module.walk([&](pulse::CallOp call) {
+      if (auto target =
+              module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr()))
+        called.insert(target);
+    });
+    llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
+    nb::list qudits;
+    for (mlir::Operation &function : *module.getBody())
+      if (!called.contains(&function))
+        function.walk([&](mlir::Operation *op) {
+          if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
+              lineIndex.try_emplace(op, static_cast<int64_t>(lineIndex.size()))
+                  .second)
+            qudits.append(pulse::quditOf(op));
+        });
+    pulse::AllocationTracer trace;
+    std::optional<AttrNames> ownNames;
+    const AttrNames &names = ContextStore::names(ctx_.get(), ownNames);
+    llvm::SmallVector<int64_t, 2> iteration;
+    auto isLine = [](mlir::Type type) {
+      return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(type);
+    };
+    // The number of the line `value` is a version of: where it was
+    // acquired, or, in `inside`, a function a call runs, the place of its
+    // argument among the function's lines; -1 for neither.
+    // Each version's answer is kept: the next op on the line asks for the
+    // version after it, one step back, however many ops the line has. The
+    // map is of a type of its own, so that it shares no code with the
+    // maps from values to times of the schedule passes.
+    struct Place {
+      int64_t at;
+    };
+    llvm::DenseMap<mlir::Value, Place> placeOf;
+    auto lineOf = [&](mlir::Value value, mlir::Operation *inside) -> int64_t {
+      if (!inside) {
+        mlir::Operation *allocation = trace(value);
+        return allocation ? lineIndex.lookup(allocation) : -1;
+      }
+      llvm::SmallVector<mlir::Value, 4> versions;
+      int64_t place = -1;
+      while (true) {
+        if (auto known = placeOf.find(value); known != placeOf.end()) {
+          place = known->second.at;
+          break;
+        }
+        versions.push_back(value);
+        mlir::Value before = pulse::linearPredecessor(value);
+        if (!before) {
+          auto function = mlir::cast<mlir::func::FuncOp>(inside);
+          auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+          if (argument && argument.getOwner() == &function.getBody().front()) {
+            place = 0;
+            for (mlir::BlockArgument earlier :
+                 function.getArguments().take_front(argument.getArgNumber()))
+              place += isLine(earlier.getType());
+          }
+          break;
+        }
+        value = before;
+      }
+      for (mlir::Value version : versions)
+        placeOf[version] = Place{place};
+      return place;
+    };
+    auto node = [&](mlir::Operation &op, std::string kind, int64_t line,
+                    nb::object qudit) {
+      std::optional<int64_t> start = pulse::scheduledStart(&op, iteration);
+      nb::list shifts;
+      if (start)
+        for (int64_t &k : iteration) {
+          k = 1;
+          std::optional<int64_t> next = pulse::scheduledStart(&op, iteration);
+          k = 0;
+          shifts.append(next ? nb::cast(*next - *start) : nb::none());
+        }
+      return nb::make_tuple(std::move(kind), line, std::move(qudit), start,
+                            pulse::scheduledDuration(&op), shifts);
+    };
+    std::function<void(mlir::Block &, nb::list &, mlir::Operation *)> build =
+        [&](mlir::Block &block, nb::list &out, mlir::Operation *inside) {
+          for (mlir::Operation &op : block) {
+            if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(
+                    op)) {
+              nb::object qudit = nb::none();
+              if (!inside) {
+                mlir::Operation *allocation = trace(op.getOperand(0));
+                qudit = nb::cast(allocation ? pulse::quditOf(allocation)
+                                            : int64_t(-1));
+              }
+              out.append(node(op, op.getName().stripDialect().str(),
+                              lineOf(op.getOperand(0), inside),
+                              std::move(qudit)));
+            } else if (mlir::isa<classical::SubmitOp, classical::WaitOp>(op)) {
+              out.append(node(
+                  op, mlir::isa<classical::SubmitOp>(op) ? "submit" : "answer",
+                  classical::intAttr(&op, names.device),
+                  nb::cast(int64_t(-1))));
+            } else if (auto call = mlir::dyn_cast<pulse::CallOp>(op)) {
+              nb::list lines, shifts;
+              for (mlir::Value argument : call.getArgs())
+                if (isLine(argument.getType()))
+                  lines.append(lineOf(argument, inside));
+              llvm::ArrayRef<int64_t> periods = call.getPeriodCycles();
+              for (size_t k = 0; k < iteration.size(); ++k)
+                shifts.append(k < periods.size() ? nb::cast(periods[k])
+                                                 : nb::none());
+              out.append(nb::make_tuple("call", call.getCallee().str(),
+                                        call.getStartCycles(), shifts,
+                                        nb::tuple(lines)));
+            } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+              int64_t trips = pulse::constantTripCount(loop).value_or(0);
+              nb::list body;
+              iteration.push_back(0);
+              build(*loop.getBody(), body, inside);
+              iteration.pop_back();
+              out.append(nb::make_tuple(std::max<int64_t>(trips, 0), body));
+            } else {
+              for (mlir::Region &region : op.getRegions())
+                for (mlir::Block &nested : region)
+                  build(nested, out, inside);
+            }
+          }
+        };
+    nb::list root;
+    nb::dict definitions;
+    for (mlir::Operation &op : *module.getBody()) {
+      auto function = mlir::dyn_cast<mlir::func::FuncOp>(op);
+      if (!function || function.isExternal())
+        continue;
+      if (!called.contains(&op)) {
+        for (mlir::Block &block : function.getBody())
+          build(block, root, nullptr);
+        continue;
+      }
+      nb::list nodes;
+      for (mlir::Block &block : function.getBody())
+        build(block, nodes, &op);
+      definitions[nb::str(function.getSymName().str().c_str())] = nodes;
+    }
+    return nb::make_tuple(root, definitions, qudits);
+  }
+
   /// The events the exposure of the module's classical calls asks about:
   /// event_tree(limit), `limit` the larger of `listed` and `perCall` events
   /// per call. Only a call with a first use asks about an event. Where
@@ -4025,7 +4229,7 @@ public:
     };
     uint64_t events = count(*module_->getBody(), true);
     bool everyEvent =
-        limit >= 0 && (!loops_ || events <= static_cast<uint64_t>(limit));
+        limit >= 0 && (!shape_.loops || events <= static_cast<uint64_t>(limit));
     nb::list result;
     llvm::SmallDenseSet<int64_t, 8> seen;
     pulse::AllocationTracer trace;
@@ -4095,6 +4299,13 @@ public:
   /// - ("for", trips, nodes) for a loop;
   /// - ("if", nodes, nodes) for the two arms of a branch.
   nb::tuple site_tree() {
+    // The tree has no node for a pulse.call: a module that holds calls is
+    // read through event_tree(), or after its calls are written out.
+    if (shape_.calls) [[unlikely]]
+      throw std::runtime_error(
+          "site_tree: the module holds pulse.call operations, which this "
+          "reading does not follow; write the calls out first "
+          "(pulse-expand-calls)");
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
     nb::list lines;
@@ -4994,7 +5205,7 @@ public:
         pulse::createPulseUnrollClassicalLoopsPass());
     runPipeline(unroll, *copy, "simulation: unrolling classical loops failed");
     PulseModule result(ctx_, std::move(copy));
-    result.loops_ = loops_;
+    result.shape_ = shape_;
     result.keepSource();
     runSchedule(*result.module_, false, policy, maxDrives, maxReadouts,
                 readoutLatency, switchPenalty, "simulation: scheduling failed");
@@ -5036,7 +5247,7 @@ public:
                                       system.getClockPeriodFsDenominator(),
                                       parsed, system.getControllers()));
     PulseModule result(ctx_, std::move(copy));
-    result.loops_ = loops_;
+    result.shape_ = shape_;
     result.runTime_ = runTime_;
     result.keepSource();
     runSchedule(*result.module_, true, policy, maxDrives, maxReadouts,
@@ -5077,7 +5288,7 @@ public:
     });
     bool ahead = cudaq_pulse::waitAfterHeld(*copy, holds);
     PulseModule result(ctx_, std::move(copy));
-    result.loops_ = loops_;
+    result.shape_ = shape_;
     result.runTime_ = runTime_;
     result.keepSource();
     runSchedule(*result.module_, true, policy, maxDrives, maxReadouts,
@@ -5226,7 +5437,7 @@ public:
       rebound = true;
     }
     PulseModule result(ctx_, std::move(copy));
-    result.loops_ = loops_;
+    result.shape_ = shape_;
     if (rebound || unscheduled)
       result.schedule(policy, maxDrives, maxReadouts, readoutLatency,
                       switchPenalty);
@@ -5276,7 +5487,7 @@ public:
     for (classical::WaitOp wait : waits)
       bindConstants(wait, std::vector<double>(wait.getValues().size(), 0.0));
     PulseModule result(ctx_, std::move(copy));
-    result.loops_ = loops_;
+    result.shape_ = shape_;
     return result;
   }
 
@@ -6038,7 +6249,7 @@ public:
       bindSlots(*placed, slots);
       dropQrefArguments(*placed);
       PulseModule result(ctx_, std::move(placed));
-      result.loops_ = loops_;
+      result.shape_ = shape_;
       result.runTime_ = runTime_;
       result.keepSource();
       try {
@@ -6054,7 +6265,7 @@ public:
     bindSlots(*owning, slots);
     dropQrefArguments(*owning);
     PulseModule result(ctx_, std::move(owning));
-    result.loops_ = loops_;
+    result.shape_ = shape_;
     if (source_) {
       result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
       bindSlots(*result.source_, slots);
@@ -6088,7 +6299,7 @@ public:
       bindSlots(*owning, slots);
       dropArguments(*owning);
       PulseModule result(ctx_, std::move(owning));
-      result.loops_ = loops_;
+      result.shape_ = shape_;
       if (!listed) {
         if (source_) {
           result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
@@ -6156,7 +6367,7 @@ public:
     foldBinding(clonedModule, bound, placed);
     auto owning = mlir::OwningOpRef<mlir::ModuleOp>(clonedModule);
     PulseModule result(ctx_, std::move(owning));
-    result.loops_ = loops_;
+    result.shape_ = shape_;
     result.runTime_ = runTime_;
     result.keepSource();
     try {
@@ -6806,7 +7017,7 @@ private:
     pulse::numberReadouts(*module, program.readoutsBefore[head]);
 
     PulseModule result(ctx_, std::move(module));
-    result.loops_ = loops_;
+    result.shape_ = shape_;
     result.runTime_ = runTime_;
     result.schedule(policy, maxDrives, maxReadouts, readoutLatency,
                     switchPenalty);
@@ -6984,9 +7195,15 @@ private:
   // in a branch: false only where the builder saw neither, so that
   // controller_program() looks for them only where there can be any.
   bool runTime_ = true;
-  // False only for a module built from a program with no loop, whose
-  // event_tree() is its events().
-  bool loops_ = true;
+  // What the readers ask of the module before they walk it, copied with
+  // it. `loops`: false only for a module built from a program with no
+  // loop, whose event_tree() is its events(). `calls`: whether it holds
+  // pulse.call ops (noteCalls()).
+  struct Shape {
+    bool loops = true;
+    bool calls = false;
+  };
+  Shape shape_;
   /// For a module with waits whose length floats set: what it lasts op after
   /// op with each at its lowest length, the most it may last, whether that
   /// is the controller's, and how often each such wait runs.
@@ -9010,7 +9227,7 @@ public:
     }
     PulseModule result(ctx_, std::move(owningModule));
     result.runTime_ = runTime;
-    result.loops_ = loops;
+    result.shape_.loops = loops;
     if (!waitRepeats.empty())
       result.length_ = {serialCycles, maxCycles, controllerLimit ? 1 : 0,
                         std::move(waitRepeats),
@@ -9066,10 +9283,12 @@ public:
     Py_ssize_t size =
         PyBytes_Check(module.ptr()) ? PyBytes_Size(module.ptr()) : 0;
     SharedContextPool::charge(ctx_.get(), static_cast<int64_t>(size / 8));
-    return PulseModule(ctx_,
+    PulseModule loaded(ctx_,
                        cudaq_pulse::loader::function(
                            ctx_.get(), module.ptr(), entry.ptr(), clock_ghz,
                            qudits, latencies.ptr(), keys.ptr(), devices.ptr()));
+    loaded.noteCalls();
+    return loaded;
   }
 
 private:
@@ -9281,7 +9500,9 @@ public:
     ctx->loadAllAvailableDialects();
     auto module =
         parseModule(mlir_text, ctx.get(), "Failed to parse MLIR text");
-    return PulseModule(ctx, std::move(module));
+    PulseModule parsed(ctx, std::move(module));
+    parsed.noteCalls();
+    return parsed;
   }
 
 private:

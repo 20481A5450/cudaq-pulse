@@ -240,12 +240,26 @@ namespace pulse {
 /// Whether a pulse.call has been verified in this process
 /// (PulseCallOp.cpp): until one has, no module holds one that matters.
 bool callsVerified();
-/// Refuses each pulse.call of `function`: the schedule passes do not place
-/// one yet.
+/// Refuses each pulse.call of `function`, which the schedule pass was run
+/// on alone: calls are placed when it runs on the module.
 mlir::LogicalResult refuseCalls(mlir::func::FuncOp function);
 /// checkCallee, for a caller that writes calls out itself (pulse.load).
 mlir::LogicalResult checkCalledFunction(mlir::func::FuncOp callee);
 } // namespace pulse
+
+mlir::LogicalResult pulse::refuseCalls(mlir::func::FuncOp function) {
+  if (!callsVerified())
+    return mlir::success();
+  mlir::WalkResult found = function.walk([](pulse::CallOp call) {
+    call.emitError("the schedule pass was run on this function alone and "
+                   "places no pulse.call (@")
+        << call.getCallee()
+        << "); run it on the module, which holds the function the call "
+           "runs";
+    return mlir::WalkResult::interrupt();
+  });
+  return mlir::failure(found.wasInterrupted());
+}
 
 mlir::LogicalResult pulse::checkCalledFunction(mlir::func::FuncOp callee) {
   return checkCallee(callee);
@@ -257,18 +271,6 @@ bool pulse::moduleHasCalls(mlir::ModuleOp module) {
   return module
       .walk([](pulse::CallOp) { return mlir::WalkResult::interrupt(); })
       .wasInterrupted();
-}
-
-mlir::LogicalResult pulse::refuseCalls(mlir::func::FuncOp function) {
-  if (!callsVerified())
-    return mlir::success();
-  mlir::WalkResult found = function.walk([](pulse::CallOp call) {
-    call.emitError("the schedule passes do not place a pulse.call yet; "
-                   "write the ops of @")
-        << call.getCallee() << " in its place before scheduling";
-    return mlir::WalkResult::interrupt();
-  });
-  return mlir::failure(found.wasInterrupted());
 }
 
 /// A module with pulse.call: every function a call runs keeps the rules for
