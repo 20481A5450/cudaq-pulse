@@ -707,6 +707,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`compile()`, `@kernel` and kernel arguments raise library errors.** A
+  `compile()` of something that is not a kernel, `@kernel` on something that
+  is not a function, and a float argument that is not a real number now raise
+  `pulse.InvalidTypeError`; a `cache_size` or `CUDAQ_PULSE_CACHE_SIZE` that is
+  not a positive integer raises `pulse.InvalidValueError`. The messages are
+  unchanged, and `except TypeError` and `except ValueError` still catch them,
+  so `except pulse.PulseError` now does too.
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place
