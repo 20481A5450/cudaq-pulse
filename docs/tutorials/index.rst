@@ -300,6 +300,17 @@ first: :doc:`schedule_resources`.
 
          Transmons
 
+   .. grid-item-card:: Budgeting a Round's Errors from Coherence and Readout
+      :link: error_budget
+      :link-type: doc
+      :link-alt: Budgeting a Round's Errors from Coherence and Readout
+
+      Add each qubit's idle decay and dephasing, readout error and a bound for pulse time into a budget a round, and check it against a simulation
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
+
    .. grid-item-card:: Breaking a Feedback Round into Its Stages
       :link: ../targets/transmons/tutorials/round_budget
       :link-type: doc

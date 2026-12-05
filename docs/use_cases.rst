@@ -120,6 +120,8 @@ Read first: :doc:`tutorials/schedule_resources`.
 
 - Tutorials: :doc:`targets/transmons/tutorials/controller_headroom` (how
   much of each controller limit a program uses),
+  :doc:`tutorials/error_budget` (each qubit's error a round from coherence,
+  readout and a bound for pulse time),
   :doc:`targets/transmons/tutorials/round_budget` (a feedback round split
   into its stages), :doc:`tutorials/simulation_size` (a simulation's size,
   steps, branches and time, before it runs).

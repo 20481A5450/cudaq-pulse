@@ -182,6 +182,13 @@ All of this use case: :doc:`../../tutorials/by_use_case/estimate_resources`.
 
       State a controller's limits, read how much of each a round uses, and what a kept loop and the structured export save
 
+   .. grid-item-card:: Budgeting a Round's Errors from Coherence and Readout
+      :link: ../../tutorials/error_budget.html?target=transmons
+      :link-type: url
+      :link-alt: Budgeting a Round's Errors from Coherence and Readout
+
+      Add each qubit's idle decay and dephasing, readout error and a bound for pulse time into a budget a round, and check it against a simulation
+
    .. grid-item-card:: Breaking a Feedback Round into Its Stages
       :link: tutorials/round_budget
       :link-type: doc
