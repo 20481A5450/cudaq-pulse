@@ -632,6 +632,11 @@ def read(module: Any) -> tuple[list[tuple[str, int]], list[Any]]:
             elif kind == "answer":
                 out.append(("barrier",))
             else:
+                if kind == "move":
+                    # A move: the eight fields, then the qudits it carries
+                    # (its ``lines``), the sites they leave and reach.
+                    out.append(moved(node, copies, path, arms))
+                    continue
                 _, site, line, tone, start, duration, shifts, variable = node
                 if start is None or duration is None or None in shifts:
                     raise UnsupportedError(
@@ -644,6 +649,22 @@ def read(module: Any) -> tuple[list[tuple[str, int]], list[Any]]:
                 out.append(
                     _Event(site, kind, line, tone, at, at + duration, tuple(shifts), path, arms)
                 )
+
+    def moved(
+        node: Any,
+        copies: tuple[int, ...],
+        path: tuple[tuple[int, int, int], ...],
+        arms: tuple[tuple[int, int], ...],
+    ) -> _Event:
+        _, site, line, _, start, duration, shifts, variable = node[:8]
+        if start is None or duration is None or None in shifts or variable:
+            raise UnsupportedError(
+                "idle replacement: the program is not scheduled without its arguments' values"
+            )
+        at = start + sum(k * shift for k, shift in zip(copies, shifts, strict=True))
+        event = _Event(site, "move", line, -1, at, at + duration, tuple(shifts), path, arms)
+        event.lines = tuple(node[8])
+        return event
 
     walk(tree, (), (), ())
     return [(str(role), int(qudit)) for role, qudit in lines], out
@@ -907,12 +928,16 @@ class _Line:
         self.gaps: list[Gap] = []
 
 
-def gaps(lines: list[tuple[str, int]], items: list[Any]) -> dict[int, list[Gap]]:
+def gaps(
+    lines: list[tuple[str, int]], items: list[Any], reaches_moving: Iterable[int] = ()
+) -> dict[int, list[Gap]]:
     """Per qudit with a drive line, the gaps of that line in program order;
     the last one ends where the last line does. Executions of one gap of
     the kernel (the iterations of a loop, and the copies the schedule made
     of one) are one ``Gap``, the shortest, which lists them all; ``varies``
-    says they differ."""
+    says they differ. A qudit in transit (a move carries it) does not idle,
+    unless its drive line is one of *reaches_moving* (by index), which
+    reach moving qudits."""
     state: dict[int, _Line] = {}
     drive_of: dict[int, int] = {}
     for index, (role, qudit) in enumerate(lines):
@@ -1029,6 +1054,13 @@ def gaps(lines: list[tuple[str, int]], items: list[Any]) -> dict[int, list[Gap]]
                         line.since = _Timed(meet, event)
                     else:
                         line.inner.append((event, _Timed(meet, event), _Timed(meet, event), "sync"))
+            continue
+        if event.kind == "move":
+            for qudit in event.lines:
+                if qudit in state and drive_of[qudit] not in reaches_moving:
+                    state[qudit].inner.append(
+                        (event, _Timed(event.start, event), _Timed(event.end, event), "carried")
+                    )
             continue
         role, qudit = lines[event.line] if event.line >= 0 else ("", -1)
         if event.line >= 0 and event.kind in ("drive", "readout", "wait"):
@@ -1549,6 +1581,8 @@ def kept(gap: Gap, part: tuple[int, int], rule: Any, log: list[Site], forward: b
             return (
                 "left alone: a loop reads the qudit out or plays its tone in every round meanwhile"
             )
+        if "carried" in gap.repeats:
+            return "left alone: a loop moves the qudit in every round meanwhile"
         if gap.repeats & {"frame", "frequency"}:
             return (
                 "left alone: a loop changes the frame of the qudit's tone in every round meanwhile"
