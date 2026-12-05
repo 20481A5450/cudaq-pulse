@@ -124,4 +124,3 @@ run today and each checking its results against closed forms or numpy:
 
    target
    cat_chain
-   tutorials/storage_mode

@@ -24,7 +24,12 @@ For people with a device of their own. Read first:
          :bdg-primary:`Read first` Core · A CPU · Transmons
 
 A card whose last line names one target leads to a tutorial of that
-target, kept with the target's pages under :doc:`../../targets/index`. A
+target. A
 card that names several leads to a tutorial with a tab for each: pick the
 target at its top.
 All the groups are on :doc:`../index`.
+
+.. toctree::
+   :hidden:
+
+   ../../targets/transmons/tutorials/own_quantum_system
