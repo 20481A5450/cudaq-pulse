@@ -180,7 +180,7 @@ With two levels the readout is still there, and the fit returns the
 model's T1.
 
 .. themed-figure:: ../../../tutorials/figures/t1_decay.svg
-   :alt: Excited-state population of D1 after waits from 0 to 60 microseconds, falling from 0.97 toward the thermal population of 0.021. A straight-line fit to the log of the excess gives T1 = 29.3 microseconds; the exponential the model's 29.1 microseconds predicts runs through the points.
+   :alt: Excited-state population of D1 after waits from 0 to 60 microseconds, falling from 0.97 toward the thermal population of 0.021. A straight-line fit to the log of the excess gives T1 = 29.3 microseconds; the exponential the model's 29.1 microseconds predicts runs through the points. A mark at the fitted T1 shows where the fit's excess has fallen to 1/e of its start, a population of 0.365.
    :width: 100%
 
    Excited-state population after each wait, with the exponential the
