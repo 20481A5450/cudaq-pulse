@@ -878,8 +878,10 @@ def test_systems_whose_qudits_read_other_circuits_are_unequal(shipped):
         pulse.QuantumSystem.from_dict(dropped)
     assert [p.path for p in raised.value.problems] == [f"calibrated[{at}].kind"]
     # 3. No file: a qudit the shipped calibration gave its circuit, given
-    # another label, keeps the circuit; the shipped qudit of the same values
-    # given that label has none. Unequal systems.
+    # another label, keeps the circuit, and so does the shipped qudit of the
+    # same values given that label (a label is a name: the shipped circuit
+    # is found by the qudit's index and values). The marked one's system has
+    # another fingerprint, as its circuit is held, not found.
     general = pulse.quantum_system(
         name="general",
         qudits=dict(shipped.physical_qudits),
@@ -888,7 +890,7 @@ def test_systems_whose_qudits_read_other_circuits_are_unequal(shipped):
     )
     marked = general.physical_qudits[D4].replace(label="Q9")
     plain = shipped.physical_qudits[D4].replace(label="Q9")
-    assert marked.tuning == shipped.physical_qudits[D4].tuning and plain.tuning is None
+    assert marked.tuning == plain.tuning == shipped.physical_qudits[D4].tuning
     m, p = _alone(marked), _alone(plain)
     assert m != p and m.fingerprint != p.fingerprint
     # The same holds of a coupling's g_c (a pickle and a file read back).
@@ -953,6 +955,36 @@ def test_a_qudit_or_a_pair_listed_twice_is_refused():
     n = len(listed)
     assert [p.path for p in raised.value.problems] == [f"calibrated[{n}]", f"calibrated[{n + 1}]"]
     assert all("is given twice" in str(p) for p in raised.value.problems)
+
+
+def test_a_shipped_qudit_given_another_label_keeps_its_circuit_in_any_process(shipped):
+    # The shipped qudit D4 and the same qudit labelled Q9 are one system (a
+    # label is no part of the fingerprint) and read the same circuit, so
+    # either, pickled into one worker beside the other in either order,
+    # simulates as both do here.
+    d4 = shipped.physical_qudits[D4]
+    q9 = d4.replace(label="Q9")
+    assert q9.tuning == d4.tuning
+    a, b = _alone(d4), _alone(q9)
+    assert a == b
+    here = round(_phase(a), 6)
+    assert round(_phase(b), 6) == here
+    code = (
+        "import sys, pickle\n"
+        "from tests.test_coupling_controls import _phase\n"
+        "for sent in sys.stdin.read().split():\n"
+        "    print(round(_phase(pickle.loads(bytes.fromhex(sent))), 6))\n"
+    )
+    for order in ((a, b), (b, a)):
+        out = subprocess.run(
+            [sys.executable, "-c", code],
+            input="\n".join(pickle.dumps(one).hex() for one in order),
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=Path(__file__).resolve().parents[1],
+        )
+        assert [float(x) for x in out.stdout.split()] == [here, here]
 
 
 def test_threads_that_read_system_files_at_once_each_read_theirs():

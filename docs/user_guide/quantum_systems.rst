@@ -457,8 +457,9 @@ calibration's circuits. They are made when first read, and a system built
 again with the same calibration takes what it built before. On
 ``transmon_surface17`` with its shipped calibration, building the system,
 its fingerprint, its pickles and its system file are as without them. A
-qudit of the same values has the same tuning; a qudit changed in any of its
-values has none, unless a calibration gives it one.
+qudit of the same values at its index has the same tuning, whatever its
+label (a label is a name); a qudit changed in any other value has none,
+unless a calibration gives it one.
 
 What a calibration gives stays with the qudit and the coupling, without
 the calibration: a variant (``qs.replace(layout=...)``, ``clock_ghz=``,

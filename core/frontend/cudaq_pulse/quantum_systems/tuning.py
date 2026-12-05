@@ -959,44 +959,41 @@ _MADE: dict[tuple[Any, ...], FluxTuning] = {}
 _SHIPPED: dict[tuple[str, str], FluxTuning] = {}
 
 
-def _shipped_names(label: Any) -> list[str]:
-    """The shipped calibrations that calibrate a qudit labelled *label*."""
-    from ._shipped_tunings import SHIPPED_TUNINGS
-
-    return [
-        name
-        for name, (_, _, circuits) in SHIPPED_TUNINGS.items()
-        if any(found == label for found, _ in circuits)
-    ]
-
-
 def _calibrated_tuning(qudit: PhysicalQudit) -> FluxTuning | None:
     """``PhysicalQudit.tuning`` of a qudit given none: the ``FluxTuning``
     of its calibrated circuit, for a qudit a calibration made (if it holds
     the circuit), a qudit of the system a shipped calibration builds
-    (``transmon_surface17``) or one of its values; else None."""
+    (``transmon_surface17``) or one of its values at its index, whatever
+    its label (a label is a name, as for a qudit a calibration made); else
+    None."""
     held = getattr(qudit._calibrations._content, "held", None)  # type: ignore[attr-defined]
     if held is not None:
         # The tuning of the circuit the calibration holds for the label the
         # qudit had when it made it.
         found: FluxTuning | None = held()
         return found
-    label = qudit.label
-    if not label or qudit.__class__ is not PhysicalQudit:
+    # A shipped qudit has calibrated gates: a qudit without any is none.
+    if qudit.__class__ is not PhysicalQudit or not qudit._calibrations:
         return None
     from ._shipped_tunings import SHIPPED_TUNINGS
     from .transmon import _calibrated_surface17
 
-    for name in _shipped_names(label):
+    for name, (_, _, circuits) in SHIPPED_TUNINGS.items():
         built = _calibrated_surface17(name).qudits.get(qudit.index)
-        if built is None or not (built is qudit or built == qudit):
+        if built is None:
             continue
+        label = built.label
+        if not (
+            built is qudit
+            or built == (qudit if qudit.label == label else qudit.replace(label=label))
+        ):
+            continue
+        given = dict(circuits).get(label)
+        if given is None:
+            return None
         found = _SHIPPED.get((name, label))
         if found is None:
-            _, _, circuits = SHIPPED_TUNINGS[name]
-            found = _SHIPPED.setdefault(
-                (name, label), calibrated_tuning(name, label, *dict(circuits)[label])
-            )
+            found = _SHIPPED.setdefault((name, label), calibrated_tuning(name, label, *given))
         return found
     return None
 
