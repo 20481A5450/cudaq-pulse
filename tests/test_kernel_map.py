@@ -153,6 +153,61 @@ def test_the_tones_phase_changes_are_part_of_the_reference():
     assert shifted.error(s.conj().T @ rx) > 0.5
 
 
+@pulse.kernel
+def shifted_tone(
+    q, s1: float, s2: float, s3: float, s4: float, g1: float, g2: float, g3: float, g4: float
+):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    shift_frequency(d.tone, s1)
+    wait(d, g1 * pulse.ns)
+    shift_frequency(d.tone, s2)
+    wait(d, g2 * pulse.ns)
+    shift_frequency(d.tone, s3)
+    wait(d, g3 * pulse.ns)
+    shift_frequency(d.tone, s4)
+    wait(d, g4 * pulse.ns)
+
+
+_CASES = {
+    "late": ([0.0, 1e6, 0.0, 0.0], [400.0, 400.0, 4.0, 4.0]),
+    "late-and-back": ([0.0, 1e6, -1e6, 0.0], [400.0, 400.0, 4.0, 4.0]),
+    "several": ([0.0, 1e6, -3e6, 0.5e6], [200.0, 200.0, 300.0, 100.0]),
+    "at-the-start": ([2e6, 0.0, 0.0, 0.0], [600.0, 4.0, 4.0, 4.0]),
+}
+
+
+@pytest.mark.parametrize("case", list(_CASES))
+def test_the_tone_is_the_one_at_the_end_after_frequency_changes(case):
+    shifts, gaps = _CASES[case]
+    qs = _target()
+    m = pulse.simulate_map(shifted_tone, qs.qudits[0], *shifts, *gaps, levels=2)
+    # After a pi / 2 pulse rho01 is at pi / 2; while the tone runs `offset`
+    # above the qubit, the qubit falls behind it at -2 pi offset per second.
+    offset, angle = 0.0, math.pi / 2
+    for shift, gap in zip(shifts, gaps, strict=True):
+        offset += shift
+        angle -= 2 * math.pi * offset * gap * 1e-9
+    rho = m(np.array([1, 0]))
+    assert abs(rho[0, 1]) == pytest.approx(0.5, abs=1e-6)
+    assert np.angle(rho[0, 1] * np.exp(-1j * angle)) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_a_closing_change_back_to_the_native_tone_changes_no_map():
+    qs = _target(t1_us=30.0)
+    late = pulse.simulate_map(
+        shifted_tone, qs.qudits[0], 0.0, 1e6, 0.0, 0.0, 400.0, 400.0, 4.0, 4.0, levels=2
+    )
+    back = pulse.simulate_map(
+        shifted_tone, qs.qudits[0], 0.0, 1e6, -1e6, 0.0, 400.0, 400.0, 4.0, 4.0, levels=2
+    )
+    # The closing change keeps the tone's phase: only the last 8 ns differ,
+    # by the 1 MHz the qubit and tone are apart then.
+    turn = np.exp(-1j * 2 * math.pi * 1e6 * 8e-9)
+    rho_late, rho_back = late(np.array([1, 0])), back(np.array([1, 0]))
+    assert rho_back[0, 1] == pytest.approx(rho_late[0, 1] / turn, abs=1e-6)
+
+
 def test_two_qudits_label_the_first_qudit_first():
     qs = _target(qudit_count=2)
     moved = _target(qudit_count=2, offset_hz=200e3)  # only qudit 0 moves

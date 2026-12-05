@@ -238,23 +238,28 @@ class KernelMap:
         return f"<KernelMap of qudits {self.qudits} at levels {self.levels}>"
 
 
-def _reference_turns(lowered: ScheduledKernel, played: Any, duration_ns: float) -> list[float]:
-    """For each qudit of *lowered*, the angle its own reference in *played*
+def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: float) -> list[float]:
+    """For each qudit of *lowered*, the angle its own reference in *simulated*
     has turned past its drive tone's by the program's end, for level 1 (level
     k turns k times as far); 0 for a qudit without a drive line."""
     exported = lowered.export_to_controller()
     compiled = lowered.quantum_system
     frequencies = compiled.frequencies
     qudits = tuple(lowered.qudits)
-    reference: dict[int, int] = {}
+    # Each qudit's drive line at its 0-1 tone, else its first drive line.
+    lines: dict[int, tuple[int, float]] = {}
     for line in exported["lines"]:
         q = line.get("qudit")
-        if line.get("role") != "drive" or q not in qudits or q in reference:
+        if line.get("role") != "drive" or q not in qudits:
             continue
-        if line.get("native_frequency_hz") == float(frequencies[q]):
-            reference[q] = line["line"]
-    tones = {q: (float(frequencies[q]), 0.0) for q in reference}
-    by_line = {line: q for q, line in reference.items()}
+        native = float(line["native_frequency_hz"])
+        if q not in lines or native == float(frequencies[q]) != lines[q][1]:
+            lines[q] = (line["line"], native)
+    by_line = {line: q for q, (line, _) in lines.items()}
+    # The last change of each tone: its time in ns, the tone's frequency after
+    # it and its phase then, in the reference of the line's native frequency.
+    clock_ghz = float(exported["clock_ghz"])
+    changes: dict[int, tuple[float, float, float]] = {}
     for event in exported["events"]:
         # A drive carries its tone as the last change left it; only a change
         # (a frame_update in the export) moves it.
@@ -267,12 +272,19 @@ def _reference_turns(lowered: ScheduledKernel, played: Any, duration_ns: float) 
                 "measurement-conditioned branch, so its tone at the end depends on the "
                 "branch; simulate_map takes programs whose tones end one way"
             )
-        tones[q] = (float(event["frequency_hz"]), float(event["phase_rad"]))
+        frequency, phase = event.get("frequency_hz"), event.get("phase_rad")
+        if frequency is None or phase is None:
+            raise UnsupportedError(
+                f"the program sets the tone of qudit {q}'s drive line to a value known only "
+                "at run time, so its tone at the end is not known; simulate_map takes "
+                "programs whose tones are known when they compile"
+            )
+        changes[q] = (event["start_cycles"] / clock_ghz, float(frequency), float(phase))
     seconds = duration_ns * 1e-9
     # Each simulated qudit's own reference turns at the frequency the
     # simulation gives it (runtime._attributes): its frequency, moved where
     # couplings to qudits left out of the simulation dress it.
-    description = played._description
+    description = simulated._description
     own = {q: float(description.qudits[q]._frame_hz) for q in qudits}
     if description.couplings:
         from ..quantum_systems.base import layout_frequencies
@@ -280,11 +292,14 @@ def _reference_turns(lowered: ScheduledKernel, played: Any, duration_ns: float) 
         own.update(layout_frequencies(description, qudits))
     turns = []
     for q in qudits:
-        if q not in tones:
+        if q not in lines:
             turns.append(0.0)
             continue
-        frequency, phase = tones[q]
-        turns.append(2 * math.pi * (own[q] - frequency) * seconds - phase)
+        native = lines[q][1]
+        at_ns, frequency, phase = changes.get(q, (0.0, native, 0.0))
+        # The tone's phase at the end, past the native frequency's.
+        tone = phase + 2 * math.pi * (frequency - native) * (duration_ns - at_ns) * 1e-9
+        turns.append(2 * math.pi * (own[q] - native) * seconds - tone)
     return turns
 
 
@@ -336,10 +351,10 @@ def simulate_map(
     def run(state: npt.NDArray[np.complex128]) -> Any:
         return simulate(lowered, initial_state=state, **options)
 
-    played = _simulated_system(lowered, quantum_system)
+    simulated = _simulated_system(lowered, quantum_system)
     from ._attributes import _level_attributes
 
-    dims, _ = _level_attributes(played._description, tuple(lowered.qudits), levels)
+    dims, _ = _level_attributes(simulated._description, tuple(lowered.qudits), levels)
     dim = math.prod(dims)
     basis = np.eye(dim, dtype=complex)
     columns = np.zeros((dim * dim, dim * dim), dtype=complex)
@@ -352,7 +367,7 @@ def simulate_map(
             off = plus + 1j * turned - 0.5 * (1 + 1j) * (diagonal[i] + diagonal[j])
             columns[:, i * dim + j] = off.reshape(-1)
             columns[:, j * dim + i] = off.conj().T.reshape(-1)
-    turns = _reference_turns(lowered, played, float(lowered.duration))
+    turns = _reference_turns(lowered, simulated, float(lowered.duration))
     phase = np.zeros(dim)
     for flat in range(dim):
         rest = flat
