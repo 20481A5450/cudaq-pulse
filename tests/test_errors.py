@@ -200,7 +200,7 @@ BUILTIN_RAISES = {
     "_waits.py": 6,
     "compiler.py": 14,
     "controller.py": 5,
-    "kernel/_kernel.py": 6,
+    "kernel/_kernel.py": 5,
 }
 
 

@@ -1387,6 +1387,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`compile(quantum_system=)` refuses what is not a quantum system.** A
+  registered name such as `"transmon_lattice:2"` or a qudit handle given as
+  `quantum_system=` without `control_system=` failed with an `AttributeError`
+  from inside `compile`. It is now an `InvalidTypeError` that names the type
+  it got, as with `control_system=`; for a name it says to make the system
+  with `pulse.quantum_system(name)`.
 - **A program simulated again keeps nothing of its last system.** A program
   simulated with `quantum_system=` a system without couplings, thermal
   populations or readout crosstalk, after a simulation on a system with
