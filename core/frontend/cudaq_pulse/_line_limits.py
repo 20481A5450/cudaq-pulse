@@ -53,6 +53,36 @@ if TYPE_CHECKING:
 # A change this much past a limit is past it; less is rounding.
 _ROUNDING = 1e-9
 
+# 2 pi * 2**189, rounded down (Turns.h): the turn a phase turned by many
+# rounds is reduced by, in integers.
+_TWO_PI = 0xC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74
+_TWO_PI_BITS = 189
+# How far a phase the walk lists may be from the walk's own, which it counts
+# exactly (Turns.h) and lists rounded once in (-pi, pi]: half of 2**-51, the
+# spacing of floats from 2 to 4. A drive of a late round is the listed one
+# turned by its rounds times the difference of two listed phases, so it is
+# at most rounds * 2**-51 off, besides the rounding of the sum.
+_LISTED = 2.0**-51
+
+
+def _turned(rounds: int, now: float, before: float) -> float:
+    """*rounds* times ``now - before`` radians, in [-pi, pi]: the product is
+    reduced by whole turns in integers and rounded once. As a float the
+    product of 1e8 rounds would be some 1e-8 rad off, more than ``_join``
+    lets a turn be off and still be none."""
+    a, b = now.as_integer_ratio(), before.as_integer_ratio()
+    # Both over the larger power of two: a whole number over `denominator`.
+    denominator = max(a[1], b[1])
+    numerator = a[0] * (denominator // a[1]) - b[0] * (denominator // b[1])
+    if numerator == 0 or rounds == 0:
+        return 0.0
+    # rounds * numerator / denominator less k whole turns, over 2**189 * denominator.
+    scaled = rounds * numerator << _TWO_PI_BITS
+    turn = _TWO_PI * denominator
+    k = (2 * scaled + turn) // (2 * turn)
+    return (scaled - k * turn) / (denominator << _TWO_PI_BITS)
+
+
 # By line class, the class of its lines that state a limit.
 _CLASSES: dict[type, type] = {}
 
@@ -291,10 +321,15 @@ class _Played:
     outermost first, (loop, round, role, rounds, period), the role one of
     ``all``, ``first``, ``mid``, ``aux``, ``last``)."""
 
-    __slots__ = ("event", "start", "end", "ctx", "phase", "texts", "offsets")
+    __slots__ = ("event", "start", "end", "ctx", "phase", "slack", "texts", "offsets")
 
     def __init__(
-        self, event: Mapping[str, Any], shift: int, ctx: tuple[Any, ...], turned: float = 0.0
+        self,
+        event: Mapping[str, Any],
+        shift: int,
+        ctx: tuple[Any, ...],
+        turned: float = 0.0,
+        slack: float = 0.0,
     ) -> None:
         self.event = event
         self.start: int = event["start_cycles"] + shift
@@ -303,6 +338,9 @@ class _Played:
         # Its tone's phase, the walk's turned by *turned* in later rounds.
         phase = event["phase_rad"]
         self.phase: float | None = None if phase is None else phase + turned
+        # How far that phase may be off for the rounding of listed phases
+        # (_LISTED): 0 for a drive the walk lists.
+        self.slack = slack
         # Its violations of the slew limit and of the offset limit, each a
         # tuple of text and times (ints), in order.
         self.texts: list[tuple[str | int, ...]] = []
@@ -335,7 +373,7 @@ def _materialized(
             event = events[node]
             if event["kind"] != "drive" or event["end_cycles"] is None:
                 continue
-            turned = 0.0
+            turned = slack = 0.0
             for size, j in loops:
                 before = events[node - size]
                 if before["frequency_hz"] != event["frequency_hz"]:
@@ -343,8 +381,9 @@ def _materialized(
                 if (before["phase_rad"] is None) != (event["phase_rad"] is None):
                     return False
                 if j and event["phase_rad"] is not None:
-                    turned += j * (event["phase_rad"] - before["phase_rad"])
-            out.append(_Played(event, shift, ctx, turned))
+                    turned += _turned(j, event["phase_rad"], before["phase_rad"])
+                    slack += j * _LISTED
+            out.append(_Played(event, shift, ctx, turned, slack))
             continue
         size = node.end - node.begin
         if node.begin < size:
@@ -870,8 +909,9 @@ def _join(
 ) -> float:
     """The step from *previous*'s last sample to *p*'s first, which starts
     where it ends: their difference on one tone whose phase does not change
-    between them (a turn by a whole number of turns included), else the most
-    it can be."""
+    between them (a turn by a whole number of turns included, to 1e-9 rad
+    and the rounding of phases read for late rounds), else the most it can
+    be."""
     a, b = previous.event, p.event
     frequency = b["frequency_hz"]
     if (
@@ -886,7 +926,7 @@ def _join(
             # turns by its offset from it while the earlier drive plays.
             ns = (p.start - previous.start) / program_ghz
             turn -= 2 * math.pi * (frequency - native) * ns * 1e-9
-        if abs(math.remainder(turn, 2 * math.pi)) <= 1e-9:
+        if abs(math.remainder(turn, 2 * math.pi)) <= 1e-9 + previous.slack + p.slack:
             return abs(first - last)
     return abs(first) + abs(last)
 

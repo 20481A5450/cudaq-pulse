@@ -1174,8 +1174,66 @@ def test_a_kept_loop_of_many_rounds_that_turns_phases_is_checked_in_the_work_of_
     assert len(made) == 8 * (len(fitting) + 1)
 
 
+def _turned_across_pi(start, after, rounds):
+    """_turned_each_round with the tone first turned by *start*: the phases
+    the walk lists for the first rounds pass pi and are listed past -pi."""
+
+    @pulse.kernel(unroll_threshold=0)
+    def turned(q):
+        d = get_drive_line(q)
+        shift_phase(d.tone, start)
+        for _ in range(rounds):
+            wait(d, 4)
+            shift_phase(d.tone, 0.5)
+            drive(d, square(8, 0.1))
+        shift_phase(d.tone, after)
+        drive(d, square(8, 0.1))
+
+    return turned
+
+
+@pytest.mark.parametrize(
+    "rounds",
+    [pytest.param(10**6, marks=pytest.mark.level0), pytest.param(10**8, marks=pytest.mark.level1)],
+)
+@pytest.mark.parametrize(
+    "start",
+    [
+        # The second round's phase is past pi: 2.9, then 3.4 listed as -2.88.
+        2.4,
+        # Every listed phase is past pi, two of them below 2 in size: -2.28,
+        # -1.78, -1.28.
+        3.5,
+    ],
+)
+def test_a_kept_loop_whose_listed_phases_pass_pi_is_checked_as_if_they_did_not(rounds, start):
+    import math
+
+    from cudaq_pulse.controller import _walk
+
+    lowered = pulse.compile(_turned_across_pi(start, 0.0, rounds)).lower(Q[0])
+    _, events, *_ = _walk(lowered, True, None, True, summary=([], []))
+    listed = [e["phase_rad"] for e in events if e["kind"] == "drive"]
+    assert all(-math.pi < phase <= math.pi for phase in listed)
+    # The verdicts of phases that are not reduced: the drive after the loop
+    # plays on at the last round's phase, or turns from it. A turn by 2 pi
+    # after 10**8 rounds is left out, as in the test above.
+    box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
+    for after in (0.0, 2 * math.pi) if rounds < 10**8 else (0.0,):
+        _fits(_turned_across_pi(start, after, rounds), box, Q[0])
+    (text,) = [
+        str(v) for v in _refused(_turned_across_pi(start, 0.5, rounds), box, Q[0]).violations
+    ]
+    end = 12 * rounds
+    assert (
+        f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows" in text
+    )
+
+
 @pytest.mark.level0
 def test_lines_of_their_own_periods_leave_a_summarized_loop_at_the_phases_of_every_round():
+    import math
+
     from cudaq_pulse.controller import _walk
 
     @pulse.kernel(unroll_threshold=0)
@@ -1201,7 +1259,8 @@ def test_lines_of_their_own_periods_leave_a_summarized_loop_at_the_phases_of_eve
     for e in drives:
         assert e["phase_rad"] == pytest.approx(phase[e["line"], e["start_cycles"]], abs=1e-9)
     after = [e for e in drives if e["line"] == 0][-1]
-    assert after["phase_rad"] == pytest.approx(35.0)
+    # 70 turns by 0.5 rad, listed in (-pi, pi].
+    assert after["phase_rad"] == pytest.approx(math.remainder(35.0, 2 * math.pi), abs=1e-12)
 
 
 def test_a_set_phase_after_a_kept_loop_that_turns_phases_is_checked_in_the_work_of_a_few(
