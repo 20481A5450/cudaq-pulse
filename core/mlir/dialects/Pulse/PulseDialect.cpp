@@ -105,10 +105,9 @@ void PulseDialect::initialize() {
   addOperations<LeaveIfOp>();
 }
 
-void PulseDialect::addCouplingLines() {
-  addTypes<CouplingLineType>();
-  addOperations<GetCouplingLineOp, DriveBasebandOp>();
-}
+// PulseDialect::addCouplingLines is in CouplingLinesDialect.cpp: the models
+// of its ops are made there, so that this file makes those of the other ops
+// as it did before they existed.
 
 bool holdsCouplingLines(mlir::MLIRContext &context) {
   return context.isOperationRegistered(GetCouplingLineOp::getOperationName());
