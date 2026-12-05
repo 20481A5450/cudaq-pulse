@@ -1444,6 +1444,33 @@ struct ControllerEventWalk : ControllerExpressions {
     pulse::Turns phase = phaseAt(tone, at);
     return offset != 0.0 ? turns().plus(phase, turns().value(offset)) : phase;
   }
+  /// The phase of the carrier a drive of `tone` from `start` for `duration`
+  /// cycles plays, at its start and where it ends, onto `exact`: the tone's
+  /// phase (turnsAt, endOf) plus the turns of the frequency it is counted
+  /// from since the start of the shot, so that two tones at one frequency
+  /// compare. Unknown where either is.
+  LLVM_ATTRIBUTE_NOINLINE void lineTurns(const Frame &tone, int64_t start,
+                                         std::optional<int64_t> duration,
+                                         double offset) {
+    pulse::Turns at = turnsAt(tone, start, offset);
+    if (!duration || std::isnan(tone.frameFrequencyHz) || !at.known()) {
+      exact.emplace_back(result.size(), pulse::Turns::unknown(),
+                         pulse::Turns::unknown());
+      return;
+    }
+    pulse::Turns end = endOf(tone, at, *duration);
+    // Kept apart from the grid's own last rate, which a detuned tone reads.
+    if (tone.frameFrequencyHz != carrierHz) {
+      carrierHz = tone.frameFrequencyHz;
+      carrierRate = turns().perCycle(carrierHz, 0.0);
+    }
+    exact.emplace_back(result.size(), turns().after(at, carrierRate, start),
+                       turns().after(end, carrierRate, start + *duration));
+  }
+  /// The frequency lineTurns last counted a carrier at, and its turns per
+  /// cycle.
+  double carrierHz = std::numeric_limits<double>::quiet_NaN();
+  pulse::Turns::Wide carrierRate = 0;
   /// A drive's phase `at` its start moved on by its `duration`: where it
   /// ends, on its tone's own frame (a detuned tone gains phase at its
   /// detuning from the frequency its phase is counted from).
@@ -1483,14 +1510,12 @@ struct ControllerEventWalk : ControllerExpressions {
   const AttrNames &names;
   llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
   std::vector<Event> result;
-  /// With `exactPhases`, each drive's phase in turns, as `result` lists it
-  /// rounded, and where it ends (endOf): (its event, the phase at its start,
-  /// at its end, the frequency its tone's phase is counted from), for a
-  /// check that compares the phases of drives that touch and reads a kept
-  /// loop's later rounds from the rounds it lists
-  /// (PulseModule::controller_events).
+  /// With `exactPhases`, each drive's carrier phase in turns at its start
+  /// and where it ends (lineTurns): (its event, the two), for a check that
+  /// compares the phases of drives that touch and reads a kept loop's later
+  /// rounds from the rounds it lists (PulseModule::controller_events).
   bool exactPhases = false;
-  std::vector<std::tuple<size_t, pulse::Turns, pulse::Turns, double>> exact;
+  std::vector<std::tuple<size_t, pulse::Turns, pulse::Turns>> exact;
 
   /// With `track`, the arguments of `main` each event's tone frequency,
   /// frame phase and waveform depend on, parallel to `result`. A qref
@@ -2092,13 +2117,8 @@ struct ControllerEventWalk : ControllerExpressions {
       frequency = frame.frequencyHz;
       if (start) {
         phase = radiansAt(frame, *start, offset);
-        if (drive && exactPhases) [[unlikely]] {
-          pulse::Turns at = turnsAt(frame, *start, offset);
-          exact.emplace_back(result.size(), at,
-                             duration ? endOf(frame, at, *duration)
-                                      : pulse::Turns::unknown(),
-                             frame.frameFrequencyHz);
-        }
+        if (drive && exactPhases) [[unlikely]]
+          lineTurns(frame, *start, duration, offset);
       }
       if (drive) {
         if (start && duration) {
@@ -4316,8 +4336,10 @@ public:
     bool once = !repeats.is_none();
     {
       nb::gil_scoped_release release;
+      // A check (which asks for phases) needs no frame changes.
       walk = controllerWalk(lines, slots.is_none() ? nullptr : &found, once,
-                            once && !periods.is_none(), repeats.is_none(),
+                            once && !periods.is_none(),
+                            repeats.is_none() && phases.is_none(),
                             !phases.is_none());
     }
     lineSlots(found, slots);
@@ -4332,24 +4354,44 @@ public:
     return nb::make_tuple(objects.lines(lines), objects.events(*walk));
   }
 
-  /// `walk`'s exact phases into the list `phases`: the a and b of the grid
-  /// whose turns they count (Turns.h; a cycle lasts a / b seconds), then
-  /// (event, start time, start value, end time, end value, the frequency its
-  /// tone's phase is counted from) for each drive whose phases at its start
-  /// and its end are known, the turns being time / (b * 2^64) + value /
-  /// 2^128, each time and value as its high and low 64 bits.
+  /// `walk`'s phases into the list `phases`, for the slew check: the b of
+  /// the grid whose turns they count (Turns.h); by event, as the bytes of
+  /// doubles (NaN for an event that is not a drive or whose phase is
+  /// unknown), the phase of the carrier each drive plays at its start and
+  /// where it ends (lineTurns), in radians in (-pi, pi] rounded once; and,
+  /// for the drives of a loop the walk summarizes and of the copy before it,
+  /// by event, those phases exactly, as (start time, start value, end time,
+  /// end value), each as its high and low 64 bits, the turns being time / (b
+  /// * 2^64) + value / 2^128.
   static void appendPhases(const ControllerEventWalk &walk, nb::handle phases) {
     auto out = nb::borrow<nb::list>(phases);
-    out.append(nb::cast(walk.turns().a));
-    out.append(nb::cast(walk.turns().b));
+    const pulse::TurnGrid &grid = walk.turns();
+    out.append(nb::cast(grid.b));
+    std::vector<double> starts(walk.result.size(),
+                               std::numeric_limits<double>::quiet_NaN());
+    std::vector<double> ends(starts);
+    nb::dict exact;
     auto high = [](pulse::Turns::Wide x) { return uint64_t(x >> 64); };
     auto low = [](pulse::Turns::Wide x) { return uint64_t(x); };
-    for (const auto &[index, at, end, from] : walk.exact)
-      if (at.known() && end.known() && !std::isnan(from))
-        out.append(nb::make_tuple(index, high(at.time), low(at.time),
-                                  high(at.value), low(at.value), high(end.time),
-                                  low(end.time), high(end.value),
-                                  low(end.value), from));
+    for (const auto &[index, at, end] : walk.exact) {
+      if (!at.known() || !end.known())
+        continue;
+      starts[index] = grid.radians(at);
+      ends[index] = grid.radians(end);
+      auto event = static_cast<int64_t>(index);
+      for (const auto &repeat : walk.repeats)
+        if (event >= 2 * repeat[0] - repeat[1] && event < repeat[1]) {
+          exact[nb::cast(index)] = nb::make_tuple(
+              high(at.time), low(at.time), high(at.value), low(at.value),
+              high(end.time), low(end.time), high(end.value), low(end.value));
+          break;
+        }
+    }
+    out.append(nb::bytes(reinterpret_cast<const char *>(starts.data()),
+                         starts.size() * sizeof(double)));
+    out.append(nb::bytes(reinterpret_cast<const char *>(ends.data()),
+                         ends.size() * sizeof(double)));
+    out.append(exact);
   }
 
   /// `walk`'s repeats into the list `repeats` and its line periods into the
