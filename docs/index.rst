@@ -91,10 +91,10 @@ Then pick what you are doing
 
          Read first: Describe Your Own Quantum System
 
-   .. grid-item-card:: Simulation
+   .. grid-item-card:: Simulate a device
       :link: simulation/index
       :link-type: doc
-      :link-alt: Simulation
+      :link-alt: Simulate a device
 
       Run a compiled program on a CPU or an NVIDIA GPU, or in virtual time against its classical services. Its CPU tutorial is "Your First Pulse Program". Flux lines are not modeled, so a simulated program has no entangling gate from a CZ.
 

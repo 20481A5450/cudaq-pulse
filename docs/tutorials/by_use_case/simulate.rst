@@ -2,8 +2,8 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Simulation
-==========
+Simulate a device
+=================
 
 For people who run programs without control electronics; see also
 :doc:`../../simulation/index`. Read first: :doc:`../first_pulse_program`.
