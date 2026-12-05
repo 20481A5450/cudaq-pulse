@@ -203,7 +203,23 @@ def _stops(module: Any, operators: dict[int, Any], qudits: tuple[int, ...]) -> l
     return stops
 
 
-def simulated(
+def simulated(lowered: Any, target: Any, **options: Any) -> SimulationResult:
+    """``simulate()`` of *lowered*, a program that takes expectations, on
+    *target*, with the arguments ``_simulate_lowered`` gives its model. A
+    program that also holds a coupling line is refused by name."""
+    try:
+        return _simulated(lowered, target, **options)
+    except UnsupportedError as refused:
+        if not str(refused).startswith("this program holds a coupling line"):
+            raise
+        raise UnsupportedError(
+            "a program that takes an expectation (expectation()) and holds a coupling "
+            "line is not simulated yet; simulate it without the statement, or take the "
+            "expectation in a program without the coupling line"
+        ) from None
+
+
+def _simulated(
     lowered: Any,
     target: Any,
     *,

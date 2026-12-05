@@ -297,10 +297,12 @@ on is left to decay.
 What is not modeled
 -------------------
 
-- **Flux lines are not modeled.** On the built-in ``transmon_surface17``
+- **The calibrated CZ sends no pulse.** On the built-in ``transmon_surface17``
   system a CZ holds its duration in a schedule and no pulse performs it: a
   kernel waits for that time on both qudits. So a schedule has the right
-  length, and a simulation of it has no entangling gate from a CZ. The
+  length, and a simulation of it has no entangling gate from a CZ. A
+  kernel can drive a flux pulse itself on a coupling line
+  (``get_coupling_line``), which the CPU backend simulates. The
   couplings between qudits are simulated, always on, at the strengths the
   system states.
 - A readout is simulated as a measurement at the end of its pulse. It

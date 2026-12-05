@@ -1605,3 +1605,34 @@ def test_a_frame_change_after_a_statement_after_a_wait_stays_where_it_is():
         with_it = pulse.compile(taken, schedule=policy).lower(q)
         without = pulse.compile(plain, schedule=policy).lower(q)
         assert _exported(with_it) == _exported(without), policy
+
+
+def test_a_program_with_a_coupling_line_compiles_and_its_simulation_is_refused_by_name():
+    from cudaq_pulse.ops import get_coupling_line
+    from cudaq_pulse.quantum_systems import Coupling
+    from cudaq_pulse.quantum_systems.tuning import FluxTuning
+
+    tuning = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.0)
+    system = pulse.quantum_system(
+        name="coupled",
+        qudits={
+            i: PhysicalQudit(
+                i, 5.0e9 + 1.0e8 * i, 50.0, 30.0, anharmonicity_hz=-3.0e8, tuning=tuning
+            )
+            for i in range(2)
+        },
+        couplings=[Coupling((0, 1), 4.0e6, charge_coupling_hz=3e6)],
+    )
+
+    @pulse.kernel
+    def coupled(q):
+        drive(get_coupling_line(q), square(_cycles(20.0), 0.01))
+        drive(get_drive_line(q), square(_cycles(20.0), 0.05))
+        return expectation(q, z)
+
+    q = system.qudits[0]
+    # It compiles without a control system, statement and coupling line both.
+    text = pulse.compile(coupled, quantum_system=system).lower(q).mlir()
+    assert "simulation.expectation" in text and "pulse.get_coupling_line" in text
+    with pytest.raises(pulse.UnsupportedError, match="holds a coupling line is not simulated yet"):
+        pulse.simulate(coupled, q, levels=2)

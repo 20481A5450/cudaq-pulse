@@ -212,8 +212,8 @@ def device() -> None:
         _arrow(ax, p, (0.05, mid), (qudit[0], mid), color=p.text)
         ax.text(0.05, mid + 0.06, "drive line", fontsize=7.5, color=p.text, va="bottom")
         x_flux = qudit[0] + 1.45
-        _arrow(ax, p, (x_flux, 3.0), (x_flux, qudit[1] + h), color=p.text, dashed=True)
-        ax.text(x_flux + 0.07, 2.98, "flux line (not modeled)", fontsize=7.5, color=p.text,
+        _arrow(ax, p, (x_flux, 3.0), (x_flux, qudit[1] + h), color=p.text)
+        ax.text(x_flux + 0.07, 2.98, "flux line (its coupling line)", fontsize=7.5, color=p.text,
                 va="top")  # fmt: skip
         return fig
 
@@ -226,7 +226,7 @@ def device() -> None:
             "comes in from the left. Below it, a readout resonator is joined to it by a "
             "dispersive shift and sits on a feedline, which the readout line feeds. To its "
             "right, a neighbour transmon is joined to it by a coupling, an exchange g. From "
-            "above, its flux line, dashed: not modeled."
+            "above, its flux line, which a kernel drives as the qudit's coupling line."
         ),
         directory=HERE,
     )
@@ -405,7 +405,7 @@ def simulation_path() -> None:
         _arrow(ax, p, (5.6, 2.1), (2.6, 1.3))
         _arrow(ax, p, (6.4, 2.1), (5.6, 1.3))
         ax.text(0.1, 0.18, "Readout: ideal, or through the calibrated errors. "
-                "Flux lines: not modeled.", fontsize=8, color=p.muted)  # fmt: skip
+                "Coupling lines: on the CPU.", fontsize=8, color=p.muted)  # fmt: skip
         return fig
 
     save_themed(
@@ -418,7 +418,8 @@ def simulation_path() -> None:
             "matrix that decays with T1 and T2 star and evolves under the couplings. The "
             "density matrix is evolved on a CPU, by the NumPy reference, or on a GPU, by "
             "cuDensityMat, a research preview. A readout is ideal, or goes through the "
-            "calibrated errors; flux lines are not modeled."
+            "calibrated errors; a pulse on a coupling line moves its qudit's frequency on "
+            "the CPU."
         ),
         directory=HERE,
     )

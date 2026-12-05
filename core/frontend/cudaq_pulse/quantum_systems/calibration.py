@@ -298,11 +298,34 @@ class Calibration:
     # *target* with each calibrated pair's coupling set to its exchange
     # at the qubits' frequencies in the target (``_exchange``), and each
     # calibrated qudit's pulses (``_calibrated_pulses``) and readout errors
-    # set. A qudit matches its label.
-    def _apply(self, target: Any) -> Any:
-        from .base import Coupling, DispersiveReadout
+    # set. A qudit matches its label. The calibrations of the qudits it
+    # changes, and of the calibrated pairs of qudits whose circuits it
+    # holds, say that it made them (``_from_calibration``): such a qudit
+    # reads the tuning of its circuit, and such a pair its charge coupling,
+    # from the calibration when first asked. The last target it was applied
+    # to is answered with what it gave, as the shipped system is built once.
+    # *spec* is the registered name of the system *target* is (or a variant
+    # of, as frames= and readout crosstalk make one), None for one built.
+    def _apply(self, target: Any, spec: str | None = None) -> Any:
+        if self._shipped is not None:
+            # The description a shipped calibration built, or a variant of
+            # the registered system it builds (a system file of either read
+            # back): what applying it again gives, its qudits read by value.
+            from .transmon import _BUILT
+
+            if (_BUILT.get(self.name) is target or spec == self.name) and (
+                self._identity == shipped_calibration(self.name)._identity
+            ):
+                return target
+        from ._from_calibration import made_by, mark, marked
+        from .base import Coupling, DispersiveReadout, _Calibrations
         from .transmon import _calibrated_pulses
 
+        made_here = made_by(self)
+        last = made_here[2].get(None)
+        if last is not None and last[0] is target:
+            return last[1]
+        flux, extra = made_here[0], made_here[1]
         qudits = target.qudits
         idle_exchange = self._idle_exchange
         couplings = []
@@ -317,29 +340,39 @@ class Calibration:
                 )
             if strength is not None:
                 if c.__class__ is Coupling:
-                    c = Coupling(c.qudits, strength, c._calibrations)
+                    given: Any = c._calibrations
+                    if a.label in flux and b.label in flux:
+                        given = marked(given, self, made_here)
+                    c = Coupling(c.qudits, strength, given)
                 else:
                     c = c.replace(strength_hz=strength)
             couplings.append(c)
         pulses = self._qudit_pulses()
-        if not pulses:
-            return target.replace(couplings=couplings)
         made: dict[Any, Any] = {}
         calibrated = {}
         for i, q in qudits.items():
             values = pulses.get(q.label)
+            if values is None and q.label in flux:
+                values = (None, None, None)
             if values is not None:
                 beta, pulse, errors = values
                 changes: dict[str, Any] = {}
+                calibrations: Any = None
                 if beta is not None or pulse is not None:
-                    changes["calibrations"] = _calibrated_pulses(q._calibrations, beta, pulse, made)
+                    calibrations = _calibrated_pulses(q._calibrations, beta, pulse, made)
+                elif q.label in flux:
+                    calibrations = _Calibrations(q._calibrations)
+                if calibrations is not None:
+                    changes["calibrations"] = mark(calibrations, self, extra, q.label)
                 readout = q.readout
                 if errors is not None and readout.__class__ is DispersiveReadout:
                     changes["readout"] = readout.replace(error_0to1=errors[0], error_1to0=errors[1])
                 if changes:
                     q = q.replace(**changes)
             calibrated[i] = q
-        return target.replace(qudits=calibrated, couplings=couplings)
+        applied = target.replace(qudits=calibrated, couplings=couplings)
+        made_here[2][None] = (target, applied)
+        return applied
 
     # The exchange of *pair* (``"X2-D4"``) at its qubits' frequencies
     # *at_a* and *at_b*, or None if the calibration does not calibrate it.

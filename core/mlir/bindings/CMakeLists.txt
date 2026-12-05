@@ -56,12 +56,15 @@ nanobind_add_module(
   ${_cudaq_pulse_free_threaded}
   ${_cudaq_pulse_nostrip}
   bindings.cpp
+  bindingsCoupled.cpp
   "${_build_stamp}"
   ContextDialects.cpp
   DetectorLeases.cpp
   HoldWaits.cpp
   LengthInference.cpp
+  Lines.cpp
   ModuleLoader.cpp
+  CoupledSites.cpp
   ProgramLimitError.cpp
   SegmentBoundaries.cpp
   TimingBreaks.cpp

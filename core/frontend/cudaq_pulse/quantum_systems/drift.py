@@ -688,6 +688,8 @@ class Drift:
             # A derived value the law leaves as it was stays unstated.
             if stated is not None or new != current:
                 changes[field] = new
+        if changes and isinstance(value, (PhysicalQudit, Coupling)):
+            _keep_circuit(value, changes)
         return value.replace(**changes) if changes else value
 
     def __call__(self, quantum_system: QuantumSystem, age: Time) -> QuantumSystem:
@@ -792,6 +794,26 @@ def _drive_scale(qudit: PhysicalQudit) -> float:
 
     one: Any = _OneQudit(qudit)
     return _Description.drive_amplitude_scale(one, qudit.index)
+
+
+# What a qudit's and a coupling's coupling lines act through: the qudit's
+# tuning (its circuit), the coupling's control and charge coupling. A
+# calibration gives them to the qudit or coupling of its own values only, so
+# a drifted value would read none: each is kept as given, the circuit being
+# the device's at any age (a tuning maps a pulse to a shift from the qudit's
+# own frequency, whatever that is).
+_CIRCUIT = {PhysicalQudit: ("tuning",), Coupling: ("control", "charge_coupling_hz")}
+
+
+def _keep_circuit(value: Any, changes: dict[str, Any]) -> None:
+    """Add to *changes*, the drifted fields of *value*, its circuit as it
+    reads it: what the true value keeps of the calibrated one."""
+    kind = PhysicalQudit if isinstance(value, PhysicalQudit) else Coupling
+    for field in _CIRCUIT[kind]:
+        if field not in changes:
+            kept = getattr(value, field)
+            if kept is not None:
+                changes[field] = kept
 
 
 def _checked(qudit: PhysicalQudit, carrier: int, seconds: float) -> PhysicalQudit:

@@ -18,9 +18,11 @@
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
+#include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 #define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
@@ -150,6 +152,8 @@ int main(int argc, char **argv) {
   registry.insert<mlir::scf::SCFDialect>();
   registry.insert<mlir::ub::UBDialect>();
   registry.insert<mlir::LLVM::LLVMDialect>();
+  // The tool reads any program: its contexts register coupling lines too.
+  pulse::addCouplingLinesExtension(registry);
 
   pulse::registerPulsePasses();
 

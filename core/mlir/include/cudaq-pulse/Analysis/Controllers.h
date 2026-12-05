@@ -32,6 +32,8 @@
 
 #pragma once
 
+#include "cudaq-pulse/Analysis/Variant.h"
+
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "llvm/ADT/APFloat.h"
@@ -49,6 +51,7 @@
 #include <utility>
 
 namespace pulse {
+PULSE_VARIANT_OPEN
 
 class Controllers {
 public:
@@ -139,6 +142,12 @@ public:
     mlir::Operation *allocation = trace(line);
     if (!allocation)
       return -1;
+#if PULSE_COUPLED
+    if (mlir::isa<GetCouplingLineOp>(allocation)) {
+      int64_t named = couplingFact(allocation, "controller", -1);
+      return named >= 0 && named < n ? named : -1;
+    }
+#endif
     int64_t qudit = quditOf(allocation);
     const llvm::SmallVector<int64_t> &owners =
         mlir::isa<GetDriveLineOp>(allocation) ? drive : readout;
@@ -629,4 +638,5 @@ private:
   llvm::SmallVector<int64_t> drive, readout;
 };
 
+PULSE_VARIANT_CLOSE
 } // namespace pulse

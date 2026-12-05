@@ -317,8 +317,9 @@ it did, and the program is as long as it was (280 ns).
 
 **Windows.** A qudit idles while its drive line has no operation, its
 line's tone does not play from another line (a cross-resonance pulse at its
-tone makes it busy), and its own readout does not run, in any iteration of
-the loops around them. A window is such a stretch of at
+tone makes it busy), its own readout does not run, and no coupling line
+that reaches it plays (a wait on a coupling line is not the qudit being
+busy), in any iteration of the loops around them. A window is such a stretch of at
 least ``threshold``, an ``int`` of clock cycles or a time
 (``100 * pulse.ns``); a stretch of exactly the threshold is one. A window
 ends at the next operation on the line or at the qudit's tone, where a
@@ -536,7 +537,11 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    a pulse in, with the loop's rounds, and one for the rest of the
    program's length; an example follows. A qudit is driven while a pulse
    plays on its drive line or at its tone from another line; a ``wait`` is
-   idle time, and a drive during a readout counts in both. Lines run on
+   idle time, and a drive during a readout counts in both. A pulse on a
+   coupling line is neither drive time nor idle time of the qudits the
+   line reaches: it is their ``coupling_cycles``, the time a qudit's
+   frequency or its pair's exchange is being moved, and the table has a
+   ``coupling`` column where a row has some. Lines run on
    their own, so a loop the qudit has no pulse in takes none of its time.
    ``decay`` and ``dephasing`` are what the idle time of one round costs at
    the qudit's T1 and T2 star (see ``QuditExposure``); what a pulse costs

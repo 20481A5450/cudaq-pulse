@@ -9,6 +9,8 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseTimingFormat.h"
 #define GET_TYPEDEF_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
+// AnyLineType names !pulse.coupling_line, which is not generated.
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 

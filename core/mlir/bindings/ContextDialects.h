@@ -20,7 +20,9 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/OwningOpRef.h"
 
+#include <bit>
 #include <stdexcept>
+#include <string_view>
 
 namespace mlir {
 class PassManager;
@@ -70,6 +72,28 @@ void requireSimulationDialect(llvm::StringRef text, mlir::MLIRContext *context);
 inline constexpr char kBytecodeProducer[] = "cudaq-pulse cudaq-pulse-dialects="
 #include "cudaq-pulse/Dialect/DialectSource.inc"
     ;
+
+/// The tool a pickled module that holds a coupling line names in its
+/// producer string, in place of "cudaq-pulse": load() reads such a module
+/// into a context that registers their ops (pulse/CouplingLines.h).
+inline constexpr char kCoupledProducerTool[] = "cudaq-pulse-coupling-lines ";
+inline constexpr char kCoupledBytecodeProducer[] =
+    "cudaq-pulse-coupling-lines cudaq-pulse-dialects="
+#include "cudaq-pulse/Dialect/DialectSource.inc"
+    ;
+
+/// Whether `bytes` is bytecode whose producer string names
+/// kCoupledProducerTool: MLIR bytecode starts with four magic bytes, the
+/// format's version as a variable-length integer (the low bits of its first
+/// byte say how many bytes follow) and the producer string.
+inline bool writtenWithCouplingLines(std::string_view bytes) {
+  if (bytes.size() < 5 || bytes.substr(0, 4) != "ML\xefR")
+    return false;
+  unsigned char first = static_cast<unsigned char>(bytes[4]);
+  size_t start = 4 + (first == 0 ? 9 : std::countr_zero(first) + 1);
+  return bytes.size() > start &&
+         bytes.substr(start).starts_with(kCoupledProducerTool);
+}
 
 /// `module` copied, through bytecode as a pickled module is, into a context
 /// with every dialect of `registry()` loaded that the calling thread keeps
