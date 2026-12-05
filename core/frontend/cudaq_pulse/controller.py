@@ -1515,6 +1515,11 @@ def _with_runtime(
     return out
 
 
+# The keys of a format /2 program that ``unroll`` reads from every program,
+# in the order it reads them.
+_UNROLL_READS = ("lines", "waveforms", "events", "controller", "links")
+
+
 def unroll(program: Mapping[str, Any]) -> dict[str, Any]:
     """A format /2 export in format /1: every event once per loop iteration.
 
@@ -1523,10 +1528,18 @@ def unroll(program: Mapping[str, Any]) -> dict[str, Any]:
     is its first iteration's plus its steps, equal up to rounding; branches
     are numbered in the order they first appear.
     """
+    what = 'unroll() takes an exported program (a mapping with a "format")'
+    if not isinstance(program, Mapping):
+        raise InvalidTypeError(f"{what}, got {type(program).__name__}")
+    if "format" not in program:
+        raise InvalidValueError(f'{what}, got a mapping without "format"')
     if program["format"] == FORMAT:
         return dict(program)
     if program["format"] != _STRUCTURED:
         raise InvalidValueError(f"cannot unroll format {program['format']!r}")
+    for key in _UNROLL_READS:
+        if key not in program:
+            raise InvalidValueError(f"cannot unroll a format /2 program without {key!r}")
     flat_lines, handle_of, handles = _handles(program)
     qudit_of = {line["line"]: line["qudits"][0] for line in program["lines"]}
     waveforms = [
