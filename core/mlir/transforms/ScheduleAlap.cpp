@@ -5546,7 +5546,10 @@ private:
                                              : endOf(timelineOf(expectation)));
   }
 
-  mlir::LogicalResult backwardOp(mlir::Operation *op) {
+  // Out of line and whole, as GCC 13 compiles it on main: the second caller
+  // (backwardBlockWithExpectations) otherwise has it split into a header and
+  // a body called once per op.
+  [[gnu::noinline]] mlir::LogicalResult backwardOp(mlir::Operation *op) {
     if (classical) {
       if (auto submit = mlir::dyn_cast<classical::SubmitOp>(op)) {
         backwardSubmit(submit);
@@ -7029,8 +7032,10 @@ placeableBlocks(mlir::Region &region) {
   return blocks;
 }
 
-/// The schedule blocks in `region` that no other block in it encloses.
-static llvm::SmallVector<pulse::ScheduleBlockOp>
+/// The schedule blocks in `region` that no other block in it encloses. Out of
+/// line, as GCC 13 compiles it on main (its inlining into schedule() moved
+/// with code that only statements reach).
+[[gnu::noinline]] static llvm::SmallVector<pulse::ScheduleBlockOp>
 outermostBlocks(mlir::Region &region) {
   llvm::SmallVector<pulse::ScheduleBlockOp> blocks;
   region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
