@@ -15,8 +15,9 @@ a system made before. A system that holds none then costs each later
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Callable
+from json import dumps as _dumps
+from json import loads as _loads
 from typing import Any
 
 from .._device import QuantumSystem
@@ -31,13 +32,14 @@ def _as_dict(quantum_system: QuantumSystem) -> dict[str, Any]:
     data: dict[str, Any] = _WRITTEN(quantum_system)
     found = quantum_system.__dict__.get("_file_steps")
     if found is None:
-        found = {}
+        added: dict[str, Any] = {}
         for step in _STEPS:
-            found.update(step(quantum_system))
-        quantum_system.__dict__["_file_steps"] = found
+            added.update(step(quantum_system))
+        # Kept as JSON text: each call reads a new copy from it, as what
+        # as_dict returns is the caller's to change.
+        found = quantum_system.__dict__["_file_steps"] = _dumps(added) if added else ""
     if found:
-        # A copy: what as_dict returns is the caller's to change.
-        data.update(copy.deepcopy(found))
+        data.update(_loads(found))
     return data
 
 
