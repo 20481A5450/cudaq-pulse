@@ -252,13 +252,3 @@ too, where they need a device.
 
    target
    transmon_surface17
-   tutorials/control_systems
-   tutorials/kernel_to_controller
-   tutorials/coherence
-   tutorials/idle_replacement
-   tutorials/adaptive_calibration
-   tutorials/classical_calls
-   tutorials/realtime_decoding
-   tutorials/t_state_injection
-   tutorials/own_quantum_system
-   tutorials/gpu_simulation
