@@ -266,8 +266,8 @@ The mean of a statement after a measurement is over the branches,
 weighted by their probability; ``result.counts`` gives the weight each mean
 is over (the shots that reached it, or their probability without
 ``shots_count``), and each branch's ``values`` holds its own value of each
-statement, ordered by the statement's number (its place among the kernel's
-statements). ``result.postselect(...)`` gives the means over the branches it
+statement, returned or not, ordered by the statement's number (its place
+among the kernel's statements). ``result.postselect(...)`` gives the means over the branches it
 keeps. ``result.errors`` states each mean's error: 0.0 from the density
 matrix; from trajectories, a bound at the confidence of four standard errors
 (four standard errors where at least 30 trajectories carry the mean, else the
@@ -284,8 +284,12 @@ the program as if it were not there. In MLIR it is ``simulation.expectation``,
 in a dialect of its own that a program loads only when it holds one. A
 statement in a loop or in an arm of an ``if``, a kernel called with a schedule
 of its own, the GPU backend, ``readout="model"``, ``branches="sampled"`` and
-classical calls are refused by name for now. The default passes do not join
-two square drives across a statement, as they do two that follow each other.
+classical calls are refused by name for now. Two square drives that the
+passes join into one are joined across a statement too, which then reads the
+joined drive where the first one ended. A statement the kernel does not return
+is simulated as well: its values are in each branch's ``values``. An
+expectation of a qudit the program drives nothing on is refused when the
+kernel compiles.
 
 What is not modeled
 -------------------

@@ -6,12 +6,16 @@
 // RUN: cudaq-pulse-opt --pulse-schedule-asap %s | FileCheck %s --check-prefix=ASAP
 // RUN: cudaq-pulse-opt --pulse-schedule-alap %s | FileCheck %s --check-prefix=ALAP
 // RUN: cudaq-pulse-opt --pulse-schedule-rcp %s | FileCheck %s --check-prefix=ASAP
+// RUN: cudaq-pulse-opt --pulse-fuse-pulses --pulse-schedule-asap %s | FileCheck %s --check-prefix=FUSED
+// RUN: cudaq-pulse-opt --pulse-fuse-pulses --pulse-schedule-alap %s | FileCheck %s --check-prefix=FUSED
 
 // An expectation takes the qudit's lines and gives each back at the time it
 // came in: no pulse moves. Under asap a line comes in when it is free (the
 // drive line at 40, the readout line at 0), under alap when it is next
 // needed (the drive line at 40, the readout line at 28, where its readout
 // starts so that it ends with the last drive). The op stands at the latest.
+// Fused, the two drives are one of 60 cycles, as without the statement, which
+// takes the drive line before it and stands 40 cycles into it.
 
 !d = !pulse.drive_line
 !r = !pulse.readout_line
@@ -30,6 +34,10 @@
 // ALAP: simulation.expectation {{.*}}<{duration_cycles = 0 : i64, start_cycles = 40 : i64}>
 // ALAP: pulse.drive {{.*}}duration_cycles = 20{{.*}}start_cycles = 40
 // ALAP: pulse.readout {{.*}}duration_cycles = 32{{.*}}start_cycles = 28
+// FUSED-LABEL: func.func @taken
+// FUSED: simulation.expectation {{.*}}<{duration_cycles = 0 : i64, start_cycles = 40 : i64}> {{{.*}}simulation.line_offsets = array<i64: 40, 0>
+// FUSED: pulse.drive {{.*}}duration_cycles = 60{{.*}}start_cycles = 0
+// FUSED-NOT: pulse.drive {{.*}}duration_cycles = 20
 func.func @taken() {
   %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
   %d0, %t0 = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)

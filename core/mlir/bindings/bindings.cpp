@@ -264,7 +264,14 @@ struct ExpectationsHeld : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+/// A program the compiler refuses as written; CompilationError in Python.
+struct Refused : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 CUDAQ_PULSE_MESSAGE_TEXT constexpr char kErrorsModule[] = "cudaq_pulse._errors";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kCompilationError[] =
+    "CompilationError";
 CUDAQ_PULSE_MESSAGE_TEXT constexpr char kExecutionError[] = "ExecutionError";
 CUDAQ_PULSE_MESSAGE_TEXT constexpr char kInvalidValueError[] =
     "InvalidValueError";
@@ -9265,8 +9272,8 @@ private:
   /// Each expectation of `module` lets go of the lines that nothing but
   /// statements touch (fetched, and used by nothing after them): the program
   /// then holds the lines it would hold without them, which the passes drop
-  /// as they drop any line nothing uses. A qudit keeps its lines where the
-  /// statement touches all of them (its qudit plays nothing at all).
+  /// as they drop any line nothing uses. A statement of a qudit that
+  /// nothing but statements touches is refused.
   [[gnu::cold, gnu::noinline]] static void
   dropUntouchedLines(mlir::ModuleOp module) {
     llvm::SmallVector<simulation::ExpectationOp> found;
@@ -9300,7 +9307,8 @@ private:
       bool any = false;
       for (unsigned i = 0; i < count; ++i)
         drop[i] = untouched(i);
-      // A qudit all of whose lines would go keeps them.
+      // A qudit all of whose lines would go is driven by nothing: the
+      // program without the statement does not have it.
       for (unsigned i = 0; i < count; ++i) {
         if (!drop[i])
           continue;
@@ -9309,10 +9317,15 @@ private:
         for (unsigned j = 0; j < count; ++j)
           kept |= !drop[j] && quditOf(j) && quditOf(j) == qudit;
         if (!kept) {
-          for (unsigned j = 0; j < count; ++j)
-            if (quditOf(j) == qudit)
-              drop[j] = false;
-          continue;
+          int64_t index = -1;
+          if (mlir::Operation *fetch = trace(op->getOperand(i)))
+            index = pulse::quditOf(fetch);
+          std::string which =
+              index >= 0 ? "qudit " + std::to_string(index) : "a qudit";
+          throw Refused("expectation of " + which +
+                        ", on which the program drives nothing: drive it, "
+                        "or take the expectation of a qudit the program "
+                        "drives");
         }
         any = true;
       }
@@ -9677,6 +9690,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
           setFrontendError(kExecutionError, PyExc_RuntimeError, e.what());
         } catch (const InvalidValue &e) {
           setFrontendError(kInvalidValueError, PyExc_ValueError, e.what());
+        } catch (const Refused &e) {
+          setFrontendError(kCompilationError, PyExc_RuntimeError, e.what());
         } catch (const ExpectationsHeld &e) {
           PyObject *simulation =
               PyImport_ImportModule("cudaq_pulse.runtime.simulate");

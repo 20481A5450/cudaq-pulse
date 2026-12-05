@@ -4405,12 +4405,16 @@ private:
   [[gnu::cold, gnu::noinline]] mlir::LogicalResult
   forwardExpectation(simulation::ExpectationOp expectation) {
     expectations = true;
+    auto offsets = expectation->getAttrOfType<mlir::DenseI64ArrayAttr>(
+        simulation::kLineOffsets);
     int64_t time = 0;
+    unsigned index = 0;
     for (auto [line, result] :
          llvm::zip(expectation.getLines(), expectation.getUpdatedLines())) {
       int64_t at = ready(line);
       readyAt[result] = at;
-      time = std::max(time, at);
+      time = std::max(time, at + (offsets ? offsets[index] : 0));
+      ++index;
     }
     record(expectation, time);
     return mlir::success();
@@ -5191,16 +5195,21 @@ private:
   /// before it does not under asap; where no line is needed after it, it
   /// stands at the end of its timeline.
   void backwardExpectation(simulation::ExpectationOp expectation) {
+    auto offsets = expectation->getAttrOfType<mlir::DenseI64ArrayAttr>(
+        simulation::kLineOffsets);
     int64_t time = -1;
+    unsigned index = 0;
     for (auto [line, result] :
          llvm::zip(expectation.getLines(), expectation.getUpdatedLines())) {
+      int64_t offset = offsets ? offsets[index] : 0;
+      ++index;
       if (result.use_empty())
         continue;
       int64_t needed = late(result);
       if (needed >= kNever)
         continue;
       bound(line, needed);
-      time = std::max(time, needed);
+      time = std::max(time, needed + offset);
     }
     record(expectation, time < 0 ? endOf(timelineOf(expectation)) : time);
   }

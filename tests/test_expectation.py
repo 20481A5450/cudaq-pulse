@@ -244,6 +244,16 @@ def _kernel(text):
 _PASSES = [p for p in pulse.compiler.DEFAULT_PASSES if p is not Pass.FUSE_PULSES]
 
 
+def _placed(steps, places):
+    """The statements of *places* at a step of *steps*, each of a qudit the
+    program drives (an expectation of another is refused). A phase change of
+    a tone drives nothing on the qudit's lines."""
+    driven = {int(kind[-1]) for kind, _ in steps if kind[:-1] in ("drive", "wait", "readout")}
+    if any(kind == "sync" for kind, _ in steps):
+        driven = {0, 1}
+    return {i: q for i, q in places if i < len(steps) and q in driven}
+
+
 @given(
     steps=st.lists(_STEP, min_size=1, max_size=10),
     places=st.lists(st.tuples(st.integers(0, 9), st.integers(0, 1)), min_size=1, max_size=3),
@@ -251,11 +261,12 @@ _PASSES = [p for p in pulse.compiler.DEFAULT_PASSES if p is not Pass.FUSE_PULSES
 )
 @settings(max_examples=examples(40), deadline=None)
 def test_a_program_schedules_as_without_its_expectations(steps, places, policy):
-    at = {i: q for i, q in places if i < len(steps)}
+    # With the default passes: two drives fused across a statement are one.
+    at = _placed(steps, places)
     if not at:
         return
     system = _system(-2.0e8, 2)
-    options = {"passes": _PASSES, "schedule": policy, "quantum_system": system}
+    options = {"schedule": policy, "quantum_system": system}
     plain = pulse.compile(_kernel(_source(steps, None)), **options).lower(*system.qudits)
     taken = pulse.compile(_kernel(_source(steps, at)), **options).lower(*system.qudits)
     assert _events(taken) == _events(plain)
@@ -390,29 +401,20 @@ def _exported(lowered):
 @settings(max_examples=examples(25), deadline=None)
 @example(steps=[("drive0", 1), ("drive0", 1)], places=[(0, 0), (1, 0)])
 def test_a_program_exports_byte_for_byte_as_without_its_expectations(steps, places):
-    # Fusion is left out: it joins two square drives only where one line
-    # passes straight from one to the other, which a statement between them
-    # stops (test_fusion_does_not_join_drives_across_a_statement). Each
-    # statement is of a qudit the program plays something on
-    # (test_a_statement_of_a_qudit_that_plays_nothing_keeps_its_lines).
-    # (A phase change of a tone plays nothing on the qudit's lines.)
-    played = {int(kind[-1]) for kind, _ in steps if kind[:-1] in ("drive", "wait", "readout")}
-    if any(kind == "sync" for kind, _ in steps):
-        played = {0, 1}
-    at = {i: q for i, q in places if i < len(steps) and q in played}
+    # With the default passes, fusion among them, and without fusion.
+    at = _placed(steps, places)
     if not at:
         return
     system = _system(-2.0e8, 2)
-    options = {"passes": _PASSES, "quantum_system": system}
-    plain = pulse.compile(_kernel(_source(steps, None)), **options).lower(*system.qudits)
-    taken = pulse.compile(_kernel(_source(steps, at)), **options).lower(*system.qudits)
-    assert _exported(taken) == _exported(plain)
+    for passes in (pulse.compiler.DEFAULT_PASSES, _PASSES):
+        options = {"passes": passes, "quantum_system": system}
+        plain = pulse.compile(_kernel(_source(steps, None)), **options).lower(*system.qudits)
+        taken = pulse.compile(_kernel(_source(steps, at)), **options).lower(*system.qudits)
+        assert _exported(taken) == _exported(plain)
 
 
-def test_a_statement_of_a_qudit_that_plays_nothing_keeps_its_lines():
-    # The program without the statement plays nothing on qudit 1, so it is
-    # not simulated and the exports list no line of it; with the statement
-    # it keeps the lines fetched for it, and is simulated in its own state.
+def test_an_expectation_of_a_qudit_the_program_drives_nothing_on_is_refused():
+    # Without the statement the program would hold no line of qudit 1.
     system = _system(-2.0e8, 2)
 
     @pulse.kernel
@@ -422,25 +424,21 @@ def test_a_statement_of_a_qudit_that_plays_nothing_keeps_its_lines():
         drive(d, square(40, 0.1))
         return expectation(b, z)
 
+    with pytest.raises(pulse.CompilationError, match="on which the program drives nothing"):
+        pulse.compile(taken).lower(*system.qudits)
+
     @pulse.kernel
-    def plain(a, b):
-        d = get_drive_line(a)
-        get_drive_line(b)
+    def driven(a, b):
+        d, e = get_drive_line(a), get_drive_line(b)
         drive(d, square(40, 0.1))
+        n = expectation(b, z)
+        wait(e, 8)
+        return n
 
-    with_it = pulse.compile(taken).lower(*system.qudits)
-    without = pulse.compile(plain).lower(*system.qudits)
-    roles = [(line["qudit"], line["role"]) for line in with_it.export_to_controller()["lines"]]
-    assert roles == [(0, "drive"), (1, "drive")]
-    assert [(x["qudit"], x["role"]) for x in without.export_to_controller()["lines"]] == [
-        (0, "drive")
-    ]
-    assert pulse.simulate(with_it, levels=2).returned == pytest.approx(1.0)
+    assert pulse.simulate(driven, *system.qudits, levels=2).returned == pytest.approx(1.0)
 
 
-def test_fusion_does_not_join_drives_across_a_statement():
-    # What the default passes do today: the two drives stay two, at the
-    # times they have without the statement.
+def test_fusion_joins_drives_across_a_statement_which_reads_the_drive_where_the_first_ended():
     @pulse.kernel
     def taken(q):
         d = get_drive_line(q)
@@ -455,12 +453,49 @@ def test_fusion_does_not_join_drives_across_a_statement():
         drive(d, square(40, 0.1))
         drive(d, square(40, 0.1))
 
+    q = OSCILLATOR.qudits[0]
+    fused = pulse.compile(taken).lower(q)
+    assert _events(fused) == _events(pulse.compile(plain).lower(q)) == [("drive", 0, 0, 80)]
+    assert _exported(fused) == _exported(pulse.compile(plain).lower(q))
+    line = next(x for x in fused.mlir().splitlines() if "simulation.expectation" in x)
+    assert "start_cycles = 40" in line and "simulation.line_offsets = array<i64: 40>" in line
+    # The value is the one at 40 cycles, fused or not: the displaced vacuum's
+    # photon number after the first drive.
+    apart = pulse.compile(taken, passes=_PASSES).lower(q)
+    want = pulse.simulate(apart, levels=12).returned
+    assert pulse.simulate(fused, levels=12).returned == pytest.approx(want, abs=1e-9)
+    assert want == pytest.approx((0.1 * 20.0 / 2) ** 2, abs=2e-3)
+
+
+def test_an_expectation_the_kernel_does_not_return_is_in_the_branches_only():
+    @pulse.kernel
+    def unreturned(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(_cycles(20.0), math.pi / 2 / 20.0))
+        expectation(q, z)
+        sync(d, r)
+        m = readout(r, square(32, 0.05))
+        expectation(q, z)
+        return m
+
+    @pulse.kernel
+    def nothing(q):
+        d = get_drive_line(q)
+        drive(d, square(_cycles(20.0), math.pi / 20.0))
+        expectation(q, z)
+
     q = QUBIT.qudits[0]
-    assert _events(pulse.compile(taken).lower(q)) == [("drive", 0, 0, 40), ("drive", 0, 40, 40)]
-    assert _events(pulse.compile(plain).lower(q)) == [("drive", 0, 0, 80)]
-    assert _events(pulse.compile(taken, passes=_PASSES).lower(q)) == _events(
-        pulse.compile(plain, passes=_PASSES).lower(q)
-    )
+    result = pulse.simulate(unreturned, q, levels=2, shots_count=50, seed=1)
+    assert result.returned.shape == (50,)
+    assert result.errors is None and result.counts is None
+    values = {b.levels: b.values for b in result.branches}
+    assert values[(0,)] == pytest.approx((0.0, 1.0), abs=2e-3)
+    assert values[(1,)] == pytest.approx((0.0, -1.0), abs=2e-3)
+    result = pulse.simulate(nothing, q, levels=2)
+    assert result.returned is None
+    assert result.branches[0].values == pytest.approx((-1.0,), abs=2e-3)
+    with pytest.raises(pulse.CompilationError, match="only a simulation has"):
+        nothing(q)
 
 
 # ── Measurements, several qudits ─────────────────────────────────────
@@ -579,7 +614,7 @@ def wrong(a):
 def test_an_operator_of_the_wrong_size_is_refused_naming_the_statement():
     @pulse.kernel
     def k(q):
-        get_drive_line(q)
+        drive(get_drive_line(q), square(8, 0.1))
         return expectation(q, wrong)
 
     with pytest.raises(pulse.InvalidValueError, match=r"expectation 0: .* 3 x 3"):

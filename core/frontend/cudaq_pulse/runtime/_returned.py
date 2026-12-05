@@ -135,8 +135,13 @@ def returned(self: SimulationResult) -> Any:
         return records[:, i].copy()
 
     if "_expected" in vars(self):
-        from ._expectations import returned_means
+        from ._expectations import inner, returned_means
 
+        spec = inner(spec)
+        if spec is None:
+            return None
+        if isinstance(spec, CompilationError):
+            raise CompilationError(*spec.args, code=spec.code)
         return returned_means(self, _shaped(spec, level, shots))
     return _shaped(spec, level, shots)
 
@@ -145,6 +150,9 @@ def _without_shots(spec: Any) -> Any:
     """*spec*, of a kernel that returned an expectation, shaped for a
     simulation without shots: numbers as they are; a measurement has no
     value without shots."""
+    from ._expectations import inner
+
+    spec = inner(spec)
     if isinstance(spec, CompilationError):
         raise CompilationError(*spec.args, code=spec.code)
     if spec.__class__ is _Measured or spec.__class__ is _Sequence and spec.kind is chosen:

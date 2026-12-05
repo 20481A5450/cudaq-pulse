@@ -89,8 +89,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the confidence of four standard errors) and `result.counts` the shots, or
   the probability, it is over. `result.code_state(qudit)` gives the qubit a
   qudit encodes: its density matrix in levels 0 and 1, normalised, and the
-  leakage outside them. Hardware runs nothing for the statement: the exports
-  take the program as if it were not there. In MLIR it is
+  leakage outside them. A statement the kernel does not return is simulated
+  too, its values in `branches[i].values` only. Hardware runs nothing for the
+  statement: the schedule and the exports are those of the program without it,
+  two drives the passes join being joined across it (the statement then reads
+  the joined drive where the first one ended); an expectation of a qudit the
+  program drives nothing on is refused when the kernel compiles. In MLIR it is
   `simulation.expectation`, in a dialect of its own that is loaded only for a
   program that holds one, so programs without it compile, schedule, simulate
   and export as before. A statement in a loop or an arm of an if, the GPU

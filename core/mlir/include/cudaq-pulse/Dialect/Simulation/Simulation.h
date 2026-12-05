@@ -25,6 +25,12 @@ namespace simulation {
 /// The name of the dialect, as text names its ops ("simulation.").
 inline constexpr llvm::StringLiteral kDialectName = "simulation";
 
+/// The attribute of an expectation that the fusion of two drives across it
+/// gives it (Fusion.cpp): per line it takes, the cycles after the line's
+/// time at which it stands (an array of i64; absent: all 0). The statement
+/// then reads the fused drive part way through, where the first drive ended.
+inline constexpr llvm::StringLiteral kLineOffsets = "simulation.line_offsets";
+
 namespace detail {
 /// Set when a context first loads the dialect (SimulationDialect.cpp).
 extern std::atomic<bool> loaded;

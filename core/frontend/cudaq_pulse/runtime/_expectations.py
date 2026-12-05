@@ -46,7 +46,7 @@ import numpy as np
 
 from .._errors import ExecutionError, InvalidValueError, UnsupportedError
 from ..compiler import _LISTED_EVENTS
-from ..kernel._expectation import Expected
+from ..kernel._expectation import Expected, Taken
 from ..kernel._kernel import _Sequence
 from ..kernel._returned import chosen
 from ._attributes import _level_attributes, _target_attributes
@@ -71,7 +71,11 @@ def _not_yet(what: str) -> UnsupportedError:
 
 def operators_of(spec: Any, found: dict[int, Any]) -> dict[int, Any]:
     """The operator of each expectation the description *spec* of what a
-    kernel returns holds, by the statement's number."""
+    kernel returns holds, by the statement's number: of a ``Taken``, every
+    statement the kernel made, returned or not."""
+    if spec.__class__ is Taken:
+        found.update(spec.operators)
+        return found
     if spec.__class__ is Expected:
         found[spec.number] = spec.operator
     elif isinstance(spec, (tuple, list)):
@@ -610,9 +614,15 @@ def returned_means(result: SimulationResult, shaped: Any) -> Any:
     return _filled(shaped, mean, lambda leaf: leaf)
 
 
+def inner(spec: Any) -> Any:
+    """What the kernel returned, of *spec* (a ``Taken`` or the description
+    itself)."""
+    return spec.value if spec.__class__ is Taken else spec
+
+
 def _stated(result: SimulationResult, which: int) -> Any:
-    spec = getattr(result.qudits, "returns", None)
-    if "_expected" not in vars(result):
+    spec = inner(getattr(result.qudits, "returns", None))
+    if "_expected" not in vars(result) or spec is None:
         return None
     stats = statistics(result)
 
