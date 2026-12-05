@@ -8,9 +8,11 @@ drive line that states none, on its controller."""
 from __future__ import annotations
 
 import json
+import math
 import pickle
 import subprocess
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -1119,8 +1121,10 @@ def _turned_each_round(after, threshold, rounds=_ROUNDS_TURNED):
 @pytest.mark.parametrize(
     ("turns", "refused"),
     [
-        # The drive after the loop turns away from the last round's: a step
-        # of 0.2, which the third round's phase took for none.
+        # The drive after the loop turns away from the last round's by 33.5
+        # rad: a step of 0.1 * |e^(33.5i) - 1| = 0.172687 (the step the line
+        # plays; before, any turn was counted as 0.2), which the third
+        # round's phase took for none.
         pytest.param(_ROUNDS_TURNED - 3, True, marks=pytest.mark.level0),
         # No turn after the loop: one envelope, which the third round's
         # phase took for a turn.
@@ -1135,7 +1139,10 @@ def test_drives_after_a_kept_loop_that_turns_a_phase_right_before_a_drive_have_i
         kernel = _turned_each_round(0.5 * turns, threshold)
         if refused:
             (text,) = [str(v) for v in _refused(kernel, box, Q[0]).violations]
-            assert "the drive at 840 changes by 0.2 per ns from the drive at 832 it follows" in text
+            assert (
+                "the drive at 840 changes by 0.172687 per ns from the drive at 832 it follows"
+                in text
+            )
         else:
             _fits(kernel, box, Q[0])
 
@@ -1158,13 +1165,15 @@ def test_a_kept_loop_of_many_rounds_that_turns_phases_is_checked_in_the_work_of_
     monkeypatch.setattr(_line_limits._Played, "__init__", counted)
     box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
     # The drive after the loop plays on at the last round's phase (no turn,
-    # or a whole one): one envelope. After 10**8 rounds the phase is some
-    # 5e7 rad, which a float holds to 7e-9 rad: a whole turn is not one to
-    # 1e-9 rad.
-    fitting = (0.0, 2 * math.pi) if rounds < 10**8 else (0.0,)
+    # or a whole one): one envelope.
+    fitting = (0.0, 2 * math.pi)
     for after in fitting:
         _fits(_turned_each_round(after, 0, rounds), box, Q[0])
-    (text,) = [str(v) for v in _refused(_turned_each_round(0.5, 0, rounds), box, Q[0]).violations]
+    # A turn by pi steps by 0.2, past the limit. (A turn by 0.5 rad, which
+    # the check counted as 0.2, is a step of 0.0495 the line plays: it fits.)
+    (text,) = [
+        str(v) for v in _refused(_turned_each_round(math.pi, 0, rounds), box, Q[0]).violations
+    ]
     end = 12 * rounds
     assert (
         f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows" in text
@@ -1174,8 +1183,553 @@ def test_a_kept_loop_of_many_rounds_that_turns_phases_is_checked_in_the_work_of_
     assert len(made) == 8 * (len(fitting) + 1)
 
 
+def _turned_across_pi(start, after, rounds):
+    """_turned_each_round with the tone first turned by *start*: the phases
+    the walk lists for the first rounds pass pi and are listed past -pi."""
+
+    @pulse.kernel(unroll_threshold=0)
+    def turned(q):
+        d = get_drive_line(q)
+        shift_phase(d.tone, start)
+        for _ in range(rounds):
+            wait(d, 4)
+            shift_phase(d.tone, 0.5)
+            drive(d, square(8, 0.1))
+        shift_phase(d.tone, after)
+        drive(d, square(8, 0.1))
+
+    return turned
+
+
+@pytest.mark.parametrize(
+    "rounds",
+    [pytest.param(10**6, marks=pytest.mark.level0), pytest.param(10**8, marks=pytest.mark.level1)],
+)
+@pytest.mark.parametrize(
+    "start",
+    [
+        # The second round's phase is past pi: 2.9, then 3.4 listed as -2.88.
+        2.4,
+        # Every listed phase is past pi, two of them below 2 in size: -2.28,
+        # -1.78, -1.28.
+        3.5,
+    ],
+)
+def test_a_kept_loop_whose_listed_phases_pass_pi_is_checked_as_if_they_did_not(rounds, start):
+    import math
+
+    from cudaq_pulse.controller import _walk
+
+    lowered = pulse.compile(_turned_across_pi(start, 0.0, rounds)).lower(Q[0])
+    _, events, *_ = _walk(lowered, True, None, True, summary=([], []))
+    listed = [e["phase_rad"] for e in events if e["kind"] == "drive"]
+    assert all(-math.pi < phase <= math.pi for phase in listed)
+    # The verdicts of phases that are not reduced: the drive after the loop
+    # plays on at the last round's phase, or turns from it.
+    box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
+    for after in (0.0, 2 * math.pi):
+        _fits(_turned_across_pi(start, after, rounds), box, Q[0])
+    (text,) = [
+        # A turn by pi steps by 0.2 (one by 0.5 rad, 0.0495, now fits).
+        str(v)
+        for v in _refused(_turned_across_pi(start, math.pi, rounds), box, Q[0]).violations
+    ]
+    end = 12 * rounds
+    assert (
+        f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows" in text
+    )
+
+
+def _turned_at_run_time(rounds):
+    """_turned_each_round with the turn after the loop computed while the
+    program runs (0 or 0.1 rad): the walk counts no phase for the drive
+    after it."""
+
+    @pulse.kernel(unroll_threshold=0)
+    def turned(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m = readout(r, square(100, 0.05))
+        turn = _correction.submit([m]).result()
+        for _ in range(rounds):
+            wait(d, 4)
+            shift_phase(d.tone, 0.5)
+            drive(d, square(8, 0.1))
+        shift_phase(d.tone, turn)
+        drive(d, square(8, 0.1))
+
+    return turned
+
+
+@pytest.mark.parametrize("rounds", [70, pytest.param(10**6, marks=pytest.mark.level1)])
+def test_a_drive_after_a_kept_loop_turned_at_run_time_takes_the_largest_step(rounds):
+    # Its phase is not known before it runs: the step from the last round's
+    # drive is the most it can be, though the turn may be none.
+    box = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(drive_lines=[DriveLine(0, max_slew_per_ns=0.15)], readout_lines=[0])
+        ],
+        links={"controller": pulse.Link(fixed_ns=10)},
+    )
+    (text,) = [str(v) for v in _refused(_turned_at_run_time(rounds), box, Q[0]).violations]
+    assert "changes by 0.2 per ns from the drive at" in text
+
+
+# ── The step across a change of phase is the one the line plays ──────────
+
+
+def _played_step(kernel):
+    """The largest step of what the line of qudit 0 plays, from the export's
+    own samples at one per ns: each sample times e^(-i phase), idle (0)
+    before and after (the drives touch)."""
+    exported = pulse.compile(kernel).lower(Q[0]).export_to_controller(sample_rate_ghz=1.0)
+    played = [
+        (np.array(e["samples"]["re"]) + 1j * np.array(e["samples"]["im"]))
+        * np.exp(-1j * e["phase_rad"])
+        for e in exported["events"]
+        if e["kind"] == "drive"
+    ]
+    return float(np.abs(np.diff(np.concatenate([[0], *played, [0]]))).max())
+
+
+@pytest.mark.parametrize(
+    ("amplitude", "turn", "step"),
+    [
+        # The line plays 0.1, then -0.1j turned by pi/2: -0.1, a step of 0.2.
+        (-0.1j, math.pi / 2, 0.2),
+        # 0.1j turned by pi/2 plays 0.1: only the edges step, by 0.1.
+        (0.1j, math.pi / 2, 0.1),
+        (-0.1j, -math.pi / 2, 0.1),
+        # 0.1 e^(2i) turned by 1 rad plays 0.1 e^(i): a step of 0.0959.
+        (0.1 * complex(math.cos(2.0), math.sin(2.0)), 1.0, 0.1),
+    ],
+)
+def test_a_complex_envelope_after_a_turn_steps_as_the_line_plays_it(amplitude, turn, step):
+    @pulse.kernel
+    def turned(q):
+        d = get_drive_line(q)
+        drive(d, square(5, 0.1))
+        shift_phase(d.tone, turn)
+        drive(d, square(5, amplitude))
+
+    box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
+    assert _played_step(turned) == pytest.approx(step, abs=1e-12)
+    if step > 0.15:
+        (text,) = [str(v) for v in _refused(turned, box, Q[0]).violations]
+        assert f"changes by {step:g} per ns from the drive at 0 it follows" in text
+    else:
+        _fits(turned, box, Q[0])
+
+
+def test_a_drag_after_turns_steps_as_the_line_plays_it():
+    # Found by the comparison below: the line plays 0.171 per ns.
+    @pulse.kernel
+    def turned(q):
+        d = get_drive_line(q)
+        wait(d, 3)
+        shift_phase(d.tone, math.pi / 2)
+        drive(d, drag(4, -0.0647, 1.0, 1.348))
+        shift_phase(d.tone, 3.14159265459)
+        shift_phase(d.tone, 3.9909)
+        drive(d, square(3, 0.1053))
+
+    step = _played_step(turned)
+    assert step == pytest.approx(0.171, abs=1e-3)
+    (text,) = [
+        str(v)
+        for v in _refused(turned, _box(DriveLine(0, max_slew_per_ns=0.15), 1), Q[0]).violations
+    ]
+    assert f"changes by {step:.6g} per ns from the drive at 3 it follows" in text
+
+
+@pytest.mark.parametrize("cycles", [5, 6, 10])
+def test_a_tone_of_another_transition_steps_on_its_own_frequency(cycles):
+    # The 1-2 tone plays at 4.7 GHz on the 5 GHz line of qudit 0, its phase
+    # counted from its own frequency: two drives of it that touch play on at
+    # one phase, whatever their length.
+    def kernel(second):
+        @pulse.kernel
+        def other(q):
+            d = get_drive_line(q)
+            t = d.tones[(1, 2)]
+            drive(d, square(cycles, 0.1), tone=t)
+            drive(d, square(cycles, second), tone=t)
+
+        return other
+
+    box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
+    _fits(kernel(0.1), box, Q[0])
+    (text,) = [str(v) for v in _refused(kernel(-0.1), box, Q[0]).violations]
+    assert f"the drive at {cycles} changes by 0.2 per ns from the drive at 0 it follows" in text
+
+
+@pytest.mark.parametrize(("cycles", "second"), [(c, a) for c in (5, 6, 10) for a in (0.1, -0.1)])
+def test_two_tones_at_one_frequency_step_as_the_line_plays_them(cycles, second):
+    # The 0-1 tone moved to 4.7 GHz, the 1-2 tone's frequency, then a drive
+    # of the 1-2 tone where its drive ends. Each tone's phase is counted
+    # from its own frequency (5 and 4.7 GHz), so both listed phases are 0;
+    # both reach the instant they meet at the phase of 4.7 GHz since the
+    # start of the shot, so the line plays 0.1 and then *second*: a step of
+    # 0.2 for -0.1 and none for 0.1, whatever the drives' length.
+    @pulse.kernel
+    def both(q):
+        d = get_drive_line(q)
+        shift_frequency(d.tone, -3e8)
+        drive(d, square(cycles, 0.1))
+        drive(d, square(cycles, second), tone=d.tones[(1, 2)])
+
+    box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
+    if second > 0:
+        _fits(both, box, Q[0])
+    else:
+        (text,) = [str(v) for v in _refused(both, box, Q[0]).violations]
+        assert f"the drive at {cycles} changes by 0.2 per ns from the drive at 0 it follows" in text
+
+
+_FUZZ_TURNS = [0.0, 2 * math.pi, -2 * math.pi, 4 * math.pi, math.pi, -math.pi]
+_FUZZ_TURNS += [math.pi + 1e-9, 1e-9, 1e-7, math.pi / 2, -math.pi / 2, 0.5, None]
+# The tones of the fuzzed programs: the 0-1, 1-2 and 0-2 tones of qudit 0's line.
+_FUZZ_TONES = ["T0", "T0", "T1", "T2"]
+
+
+def _fuzz_waveform(r, rate):
+    length = r.choice([1, 2, 3, 4, 5, 8])
+    kind = r.randrange(7)
+    a = r.uniform(0.02, 0.2) * r.choice([1, -1])
+    if kind == 0:
+        return f"square({length}, {a!r})"
+    if kind in (1, 5):
+        angle = r.choice([0.0, math.pi / 2, -math.pi / 2, math.pi, r.uniform(-3, 3)])
+        z = a * complex(math.cos(angle), math.sin(angle))
+        return f"square({length}, complex({z.real!r}, {z.imag!r}))"
+    if kind in (2, 6):
+        length = r.choice([4, 5, 6, 8, 12])
+        return f"drag({length}, {a!r}, {length / 4!r}, {r.uniform(-3, 3)!r})"
+    if kind == 3:
+        length = r.choice([4, 8, 12])
+        return f"gaussian({length}, {a!r}, {length / 4!r})"
+    values = ", ".join(repr(r.uniform(-0.2, 0.2)) for _ in range(r.randrange(1, 5) * rate))
+    at = "" if rate == 1 else f", sample_rate_ghz={rate}"
+    return f"custom_samples([{values}]{at})"
+
+
+def _fuzz_body(r, depth, budget, rate):
+    lines = []
+    for _ in range(r.randrange(1, 6)):
+        k = r.random()
+        turn = r.choice(_FUZZ_TURNS)
+        turn = repr(r.uniform(-7, 7) if turn is None else turn)
+        tone = r.choice(_FUZZ_TONES)
+        if k < 0.42 or (k >= 0.8 and (depth >= 2 or budget[0] <= 0)):
+            on = "" if tone == "T0" else f", tone={tone}"
+            lines.append(f"drive(d, {_fuzz_waveform(r, rate)}{on})")
+        elif k < 0.56:
+            lines.append(f"shift_phase({tone}, {turn})")
+        elif k < 0.66:
+            lines.append(f"set_phase({tone}, {turn})")
+        elif k < 0.72:
+            lines.append(f"wait(d, {r.choice([1, 2, 3, 7])})")
+        elif k < 0.80:
+            hz = r.choice(
+                [1e6, -2.5e6, 10e6, -12.5e6, 123456.789] if depth == 0 else [5e4, -2e4, 12345.6]
+            )
+            lines.append(f"shift_frequency({tone}, {hz!r})")
+        else:
+            budget[0] -= 1
+            rounds = r.choice([2, 3, 6, 7, 11, 25] + ([70, 130] if depth == 0 else []))
+            lines.append(f"for _ in range({rounds}):")
+            lines.extend("    " + line for line in _fuzz_body(r, depth + 1, budget, rate))
+    return lines
+
+
+def _fuzz_program(r, i, rate):
+    def body(budget, indent=1):
+        return ["    " * indent + line for line in _fuzz_body(r, 0, [budget], rate)]
+
+    lines = [f"@pulse.kernel(unroll_threshold={r.choice([0, 0, 1000000])})", f"def k{i}(q):"]
+    lines += ["    d = get_drive_line(q)", "    T0 = d.tone", "    T1 = d.tones[(1, 2)]"]
+    lines += ["    T2 = d.tones[(0, 2)]"]
+    if r.random() < 0.35:
+        lines += ["    r = get_readout_line(q)", "    m = readout(r, square(10, 0.05))"]
+        lines += ["    sync(r, d)", *body(2), "    if m:", *body(1, 2)]
+        if r.random() < 0.6:
+            lines += ["    else:", *body(1, 2)]
+    lines += [*body(2), *body(2)]
+    return "\n".join(lines)
+
+
+def _fuzz_reference(kernel, rate, bases, counted=None):
+    """The largest step the line of qudit 0 plays in any arm, from the
+    export's own samples at *rate* GHz, per ns: within a drive and between
+    drives of one frequency, the change of each sample times e^(-i phase),
+    each phase taken on the frame of its tone, whose phase the export counts
+    from the tone's own frequency (*bases*, the nearest, or *counted*, by
+    drive in order of time); at a change of frequency, or a phase known only
+    at run time, the sum of the two samples' sizes."""
+    import itertools
+
+    plain = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(sample_rate_ghz=rate, drive_lines=[0, 1], readout_lines=[0, 1])
+        ]
+    )
+    exported = (
+        pulse.compile(kernel, control_system=plain)
+        .lower(Q[0])
+        .export_to_controller(sample_rate_ghz=rate)
+    )
+    drives = [e for e in exported["events"] if e["kind"] == "drive" and e["line"] == 0]
+    branches = {}
+    for e in drives:
+        for c in e["conditions"]:
+            branches.setdefault(c["branch"], set()).add(c["arm"])
+    names = sorted(branches)
+    choices = [[*sorted(branches[b], key=repr), None] for b in names]
+    turning = {}
+    for n, e in enumerate(drives):
+        f = e["frequency_hz"]
+        if f is not None:
+            base = counted[n] if counted is not None else min(bases, key=lambda b: abs(f - b))
+            turning[id(e)] = 2 * math.pi * (f - base) * e["start_cycles"] * 1e-9
+    worst = 0.0
+    for pick in itertools.product(*choices):
+        arm = dict(zip(names, pick, strict=True))
+        played = {}
+        for e in drives:
+            if all(arm[c["branch"]] == c["arm"] for c in e["conditions"]):
+                samples = np.array(e["samples"]["re"]) + 1j * np.array(e["samples"]["im"])
+                for k, v in enumerate(samples):
+                    played[e["start_cycles"] * rate + k] = (v, e)
+        previous = None
+        for t in range(max(played, default=-2) + 2):
+            current = played.get(t)
+            if previous is None or current is None:
+                step = abs((current or previous or (0.0,))[0])
+            elif previous[1] is current[1]:
+                step = abs(current[0] - previous[0])
+            else:
+                (vp, ep), (vc, ec) = previous, current
+                f = ec["frequency_hz"]
+                if None in (ep["phase_rad"], ec["phase_rad"], f) or ep["frequency_hz"] != f:
+                    step = abs(vc) + abs(vp)
+                else:
+                    # Each phase on the frame of the line at f from the start
+                    # of the shot: less the turning of the tone's own frame
+                    # (its frequency less the one its phase counts from).
+                    wp = vp * np.exp(-1j * (ep["phase_rad"] - turning[id(ep)]))
+                    wc = vc * np.exp(-1j * (ec["phase_rad"] - turning[id(ec)]))
+                    step = abs(wc - wp)
+            worst = max(worst, step)
+            previous = current
+    return worst * rate
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [pytest.param(1, marks=pytest.mark.level0)]
+    + [pytest.param(seed, marks=pytest.mark.level1) for seed in range(2, 6)],
+)
+def test_random_programs_are_checked_as_the_line_plays_them(seed, tmp_path):
+    # Random programs on the 0-1, 1-2 and 0-2 tones of one line (envelopes
+    # real and complex, turns of whole turns, of pi and near it, small and
+    # random, tones moved off their frequencies onto each other's, measured
+    # branches, loops kept or written out, 1 to 3 samples per cycle) against
+    # the largest step of the export's own samples, under a limit near that
+    # step: no false fit, no false refusal. 5 x 400 programs (400 at level 0),
+    # which catch a wrong sign of the turn and a phase counted from the wrong
+    # frequency; more seeds found nothing more.
+    import importlib.util
+    import random
+
+    @pulse.kernel
+    def tones(q):
+        d = get_drive_line(q)
+        for t in (d.tone, d.tones[(1, 2)], d.tones[(0, 2)]):
+            drive(d, square(1, 0.1), tone=t)
+
+    exported = pulse.compile(tones).lower(Q[0]).export_to_controller()
+    bases = [e["frequency_hz"] for e in exported["events"] if e["kind"] == "drive"]
+    count = 400
+    rates = [random.Random(seed * 7 + i).choice([1, 1, 2, 3]) for i in range(count)]
+    sources = [_fuzz_program(random.Random(seed * 100003 + i), i, rates[i]) for i in range(count)]
+    header = (
+        "import math\nimport cudaq_pulse as pulse\nfrom cudaq_pulse.ops import *\n"
+        "from cudaq_pulse.ops import set_phase, shift_frequency, custom_samples, drag, gaussian\n"
+    )
+    path = tmp_path / f"fuzz_{seed}.py"
+    path.write_text(header + "\n\n".join(sources) + "\n")
+    spec = importlib.util.spec_from_file_location(f"fuzz_{seed}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    wrong = []
+    for i in range(count):
+        kernel = getattr(module, f"k{i}")
+        worst = _fuzz_reference(kernel, rates[i], bases)
+        if worst == 0.0:
+            continue
+        r = random.Random(seed * 11 + i)
+        limit = worst * r.choice([r.uniform(0.6, 0.999), r.uniform(1.001, 1.5)])
+        box = pulse.ControlSystem(
+            controllers=[
+                pulse.Controller(
+                    sample_rate_ghz=rates[i],
+                    drive_lines=[DriveLine(0, max_slew_per_ns=limit), 1],
+                    readout_lines=[0, 1],
+                )
+            ]
+        )
+        try:
+            pulse.compile(kernel, control_system=box).lower(Q[0])
+            fits = True
+        except ControllerLimitError:
+            fits = False
+        if fits != (worst <= limit):
+            wrong.append((i, rates[i], limit, worst, fits, sources[i]))
+    assert wrong == []
+
+
+def _crossing_program(r, i, bases):
+    """A program of one line, written out in order, that moves its 0-1,
+    1-2 and 0-2 tones onto each other's frequencies and drives them where
+    another tone's drive ends: its source, and the frequency each drive's
+    tone counts its phase from, in order."""
+    names = {"T0": bases[0], "T1": bases[1], "T2": bases[2]}
+    at = dict(names)
+    lines = ["@pulse.kernel", f"def k{i}(q):", "    d = get_drive_line(q)", "    T0 = d.tone"]
+    lines += ["    T1 = d.tones[(1, 2)]", "    T2 = d.tones[(0, 2)]"]
+    counted = []
+    for _ in range(r.randrange(2, 9)):
+        tone = r.choice(list(names))
+        k = r.random()
+        if k < 0.3:
+            onto = r.choice([f for f in names.values() if f != at[tone]] + [at[tone] + 1e6])
+            lines.append(f"    shift_frequency({tone}, {onto - at[tone]!r})")
+            at[tone] = onto
+        elif k < 0.45:
+            lines.append(f"    shift_phase({tone}, {r.choice([0.0, math.pi, 0.5, 2.0])!r})")
+        else:
+            a = r.uniform(0.02, 0.2) * r.choice([1, -1])
+            angle = r.choice([0.0, math.pi / 2, r.uniform(-3, 3)])
+            z = a * complex(math.cos(angle), math.sin(angle))
+            length = r.choice([1, 2, 3, 5, 6, 7, 10])
+            lines.append(
+                f"    drive(d, square({length}, complex({z.real!r}, {z.imag!r})), tone={tone})"
+            )
+            counted.append(names[tone])
+    if not counted:
+        lines.append("    drive(d, square(5, 0.1))")
+        counted.append(names["T0"])
+    return "\n".join(lines), counted
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [pytest.param(1, marks=pytest.mark.level0)]
+    + [pytest.param(seed, marks=pytest.mark.level1) for seed in range(2, 6)],
+)
+def test_random_programs_whose_tones_cross_are_checked_as_the_line_plays_them(seed, tmp_path):
+    # Tones moved onto each other's frequencies meet with phases counted
+    # from frequencies of their own: no false fit, no false refusal, under
+    # a limit near the largest step the line plays.
+    import importlib.util
+    import random
+
+    @pulse.kernel
+    def tones(q):
+        d = get_drive_line(q)
+        for t in (d.tone, d.tones[(1, 2)], d.tones[(0, 2)]):
+            drive(d, square(1, 0.1), tone=t)
+
+    exported = pulse.compile(tones).lower(Q[0]).export_to_controller()
+    bases = [e["frequency_hz"] for e in exported["events"] if e["kind"] == "drive"]
+    count = 400
+    made = [_crossing_program(random.Random(seed * 100019 + i), i, bases) for i in range(count)]
+    path = tmp_path / f"crossing_{seed}.py"
+    path.write_text(
+        "import cudaq_pulse as pulse\nfrom cudaq_pulse.ops import *\n\n"
+        + "\n\n".join(source for source, _ in made)
+        + "\n"
+    )
+    spec = importlib.util.spec_from_file_location(f"crossing_{seed}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    wrong = []
+    crossed = 0
+    for i, (source, counted) in enumerate(made):
+        kernel = getattr(module, f"k{i}")
+        worst = _fuzz_reference(kernel, 1, bases, counted)
+        crossed += len(set(counted)) > 1
+        r = random.Random(seed * 13 + i)
+        limit = max(worst, 1e-3) * r.choice([r.uniform(0.6, 0.999), r.uniform(1.001, 1.5)])
+        try:
+            pulse.compile(
+                kernel, control_system=_box(DriveLine(0, max_slew_per_ns=limit), 1)
+            ).lower(Q[0])
+            fits = True
+        except ControllerLimitError:
+            fits = False
+        if fits != (worst <= limit):
+            wrong.append((i, limit, worst, fits, source))
+    assert crossed > count // 2
+    assert wrong == []
+
+
+# A 60-digit pi, for the reference below.
+_PI = Fraction("3.14159265358979323846264338327950288419716939937510582097494")
+
+
+def _late_turn_fits(after):
+    """The verdict on the drive after a loop that turns the tone by *after*
+    from the last round's phase, worked out apart from the check: the turn
+    reduced by whole turns in exact fractions, and the step the line plays
+    (a sample times e^(-i phase)) from the last round's last sample to the
+    next drive's first in NumPy. The line allows 0.15."""
+    samples = np.full(8, 0.1, dtype=complex)
+    turn = Fraction(after)
+    left = float(turn - 2 * _PI * round(turn / (2 * _PI)))
+    step = abs(samples[0] * np.exp(-1j * left) - samples[-1])
+    return step <= 0.15
+
+
+# (rounds, after): the walk counts every phase in whole numbers of 2**-128
+# of a turn and of its clock's time, and the check reads a late round's
+# phase from them exactly, so the verdict is the same at any count. The step
+# is 0.1 * |e^(i after) - 1|: none for 2 pi (as a float, 2.4e-16 rad short
+# of a turn), 2e-10 and 1e-8 per ns for 2e-9 and 1e-7 rad, 0.0495 for 0.5
+# rad, which all fit, and 0.2 for pi.
+_LATE_TURNS = [
+    *(
+        pytest.param(10**8, after, marks=pytest.mark.level1)
+        for after in (0.0, 2 * math.pi, 2e-9, 1e-7, 0.5, math.pi)
+    ),
+    *(
+        (rounds, after)
+        for rounds in (3 * 10**9, 10**16)
+        for after in (0.0, 2 * math.pi, 2e-9, 1e-7, 0.5, math.pi)
+    ),
+]
+
+
+@pytest.mark.parametrize(("rounds", "after"), _LATE_TURNS)
+def test_a_drive_after_a_kept_loop_is_read_at_the_exact_phase_of_its_last_round(rounds, after):
+    box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
+    end = 12 * rounds
+    assert _late_turn_fits(after) == (after != math.pi)
+    for kernel in (_turned_each_round(after, 0, rounds), _turned_across_pi(2.4, after, rounds)):
+        if _late_turn_fits(after):
+            _fits(kernel, box, Q[0])
+        else:
+            (text,) = [str(v) for v in _refused(kernel, box, Q[0]).violations]
+            assert (
+                f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows"
+                in text
+            )
+
+
 @pytest.mark.level0
 def test_lines_of_their_own_periods_leave_a_summarized_loop_at_the_phases_of_every_round():
+    import math
+
     from cudaq_pulse.controller import _walk
 
     @pulse.kernel(unroll_threshold=0)
@@ -1201,7 +1755,8 @@ def test_lines_of_their_own_periods_leave_a_summarized_loop_at_the_phases_of_eve
     for e in drives:
         assert e["phase_rad"] == pytest.approx(phase[e["line"], e["start_cycles"]], abs=1e-9)
     after = [e for e in drives if e["line"] == 0][-1]
-    assert after["phase_rad"] == pytest.approx(35.0)
+    # 70 turns by 0.5 rad, listed in (-pi, pi].
+    assert after["phase_rad"] == pytest.approx(math.remainder(35.0, 2 * math.pi), abs=1e-12)
 
 
 def test_a_set_phase_after_a_kept_loop_that_turns_phases_is_checked_in_the_work_of_a_few(
@@ -1235,12 +1790,15 @@ def test_a_set_phase_after_a_kept_loop_that_turns_phases_is_checked_in_the_work_
     monkeypatch.setattr(_line_limits._Played, "__init__", counted)
     box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
     # The last round plays at phase 0.5 x rounds: setting that phase plays on
-    # as one envelope, setting 0 turns away from it.
+    # as one envelope, setting 0 turns away from it, a step the line plays of
+    # 0.1 * |e^(-0.5 rounds i) - 1| (before, any turn was counted as 0.2).
     _fits(kernel(0.5 * rounds), box, Q[0])
     (text,) = [str(v) for v in _refused(kernel(0.0), box, Q[0]).violations]
     end = 12 * rounds
+    step = abs(0.1 * complex(math.cos(0.5 * rounds), -math.sin(0.5 * rounds)) - 0.1)
     assert (
-        f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows" in text
+        f"the drive at {end} changes by {step:.6g} per ns from the drive at {end - 8} it follows"
+        in text
     )
     assert len(made) == 2 * 8
 

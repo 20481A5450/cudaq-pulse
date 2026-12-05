@@ -63,8 +63,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   kind of waveform alike, the steps from idle into a drive and back to idle
   included (a square of amplitude A steps by A times the sample rate);
   drives that touch on one tone at one phase (or a phase turned by whole
-  turns) are read as one envelope, and where the tone or its phase changes
-  between them the step counts the sum of the two samples. On a line that
+  turns) are read as one envelope; where the phase changes between them the
+  step is the change the line plays, the later drive's first sample turned
+  by that change less the earlier one's last, and where the tone's frequency
+  changes, or a phase is known only at run time, the step counts the sum of
+  the two samples. On a line that
   several qudits share, whose output is the sum of their tones, drives of
   two or more of them that step at one instant step it by the sum of their
   steps' sizes: exact for tones in phase, the most it can be otherwise. Each
@@ -1697,6 +1700,52 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The compact controller export plays a loop that sets a tone's phase
+  at the phases it has.** In `export_to_controller(version=2)`, a loop kept
+  as a loop took each pulse's `phase_step_rad` from its first two
+  iterations. A body that plays on a tone and then sets its phase
+  (`drive(d, x)`, `set_phase(d.tone, 0.3)`) plays the first iteration at
+  the phase from before the loop and every later one at 0.3, so the export
+  stepped by 0.3 an iteration: in 100 rounds, 98 pulses were off, the last
+  by 29.4 rad. The first iteration of such a body is now exported before
+  the loop, as one that sets a frequency is. A loop whose first iteration
+  is in step with its later ones (a body that sets the phase before its
+  pulses), or that has two iterations, is exported as one loop as before.
+- **The controller export lists each phase exactly, in (-π, π].** A tone's
+  phase was a running sum in double: each `shift_phase` and each stretch of
+  a detuned tone was added in radians, so a pulse's phase depended on how
+  many additions led to it. Ten shifts of 0.1 rad were listed as
+  0.9999999999999999 rad, a kept loop's later rounds moved away from the
+  same rounds written out in the last digits, and a sum of shifts past π
+  was listed as it added up (3.330088 rad). `export_to_controller()` now
+  counts each phase value given to a tone as a whole number of 2⁻¹²⁸ turn
+  and frequency times time as an exact fraction of a turn, and rounds a
+  phase once where it lists it, in (-π, π]: 1.0 rad, and -2.953097 rad for
+  the sum above. A round of a kept loop is listed at its exact phase,
+  however many rounds the loop runs. In the rolled export
+  (`version=2`), `phase_rad` and `phase_step_rad` are each the exact value
+  rounded once; a reader that adds them in double, as `controller.unroll()`
+  does, is within the bound the backend program page states, modulo a
+  turn, of the phase the flat export lists.
+  `controller.check()` counts phases the same way.
+- **The slew check reads a kept loop's late rounds at their phases, and a
+  phase change as the step the line plays.** The check read a late round of
+  a kept loop as an earlier round turned by a float product of its rounds
+  and the step between rounds, some 1e-8 rad off after 10**8 rounds. A
+  drive after such a loop that turns the tone by a whole turn
+  (`shift_phase(d.tone, 2 * math.pi)` after 10**8 rounds of
+  `shift_phase(d.tone, 0.5)`) was taken as a step and refused, though it
+  plays on as one envelope, and after 10**16 rounds a turn by 0.5 rad was
+  taken as none. The check now counts a late round's phase in the exact
+  turns the walk counts phases in, so its verdict is the same at any number
+  of rounds. Where two drives that touch play one tone and its phase
+  changes between them, in any program, the step is now the change the line
+  plays (the later drive's first sample turned by that change, less the
+  earlier one's last) where it was the sum of the two samples' sizes: the
+  verdicts of existing programs change, with fewer false refusals (two
+  squares of 0.1 with a turn of 0.5 rad between them step by 0.0495, where
+  0.2 was counted). A phase known only at run time still takes the largest
+  step.
 - **`pulse.load(schedule="asap"/"alap")` places a program by the
   concurrency limits as `compile` does.** On a control system that declares
   `max_concurrent_drives` or `max_concurrent_readouts`, a function that
