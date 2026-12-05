@@ -10225,8 +10225,7 @@ NB_MODULE(_cudaq_pulse_native, m) {
               }
               return nb::cast(std::move(found));
             }
-            auto entries =
-                nb::cast<std::vector<std::vector<int64_t>>>(path);
+            auto entries = nb::cast<std::vector<std::vector<int64_t>>>(path);
             std::optional<PulseModule::Measurement> next;
             {
               nb::gil_scoped_release released;
