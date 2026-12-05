@@ -265,6 +265,26 @@ def made_class(plain: Any) -> type:
     return made
 
 
+def builtin_keywords(cls: Any, keywords: dict[str, Any]) -> dict[str, Any]:
+    """The keywords of ``cls(...)`` that a built-in base's ``__new__`` is
+    given (Controller.__new__, native): all but ``coupling_lines`` and the
+    names of the class's ``__init__`` fields."""
+    import dataclasses
+
+    classvar = getattr(dataclasses, "_FIELD_CLASSVAR", None)
+    fields = getattr(cls, "__dataclass_fields__", {})
+    taken = {
+        name
+        for name, given in fields.items()
+        if given.init and getattr(given, "_field_type", None) is not classvar
+    }
+    return {
+        name: value
+        for name, value in keywords.items()
+        if name != "coupling_lines" and name not in taken
+    }
+
+
 def with_lines(controller: Any, lines: Any) -> Any:
     """``controller.with_coupling_lines(lines)``: *controller* with the
     coupling lines *lines* in place of any it has, of the class made from

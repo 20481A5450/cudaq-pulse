@@ -1057,7 +1057,9 @@ The result is a ``Controller`` with every field of the one it was made
 from, and the lines in place of any it had; with no lines it is the plain
 controller. The lines may be given as the controller is made, too:
 ``pulse.Controller(drive_lines=[0, 1, 2], coupling_lines=[...])`` is the
-controller above. One carrier index is the line of that qudit's own tuning
+controller above, and a subclass of ``Controller`` takes the keyword too. A
+subclass that mixes in a built-in value (an ``int``, a ``str``, a ``tuple``)
+pickles and copies from its fields only, without that value. One carrier index is the line of that qudit's own tuning
 (``PhysicalQudit.tuning``); two are the line of the control of their
 coupling (``Coupling.control``). The qudits are a set: a tuple, a list
 and any order mean the same, a kernel fetches the line with

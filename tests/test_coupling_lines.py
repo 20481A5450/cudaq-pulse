@@ -453,6 +453,38 @@ def test_an_oserror_mixin_takes_its_fields_as_keywords():
     assert (lines.clock_ghz, lines.coupling_lines) == (1.0, (CouplingLine(0),))
 
 
+def test_a_builtin_mixin_is_given_its_own_keywords():
+    # A built-in's __new__ gets the keywords that are not the class's fields
+    # (str's encoding, int's base, complex's real and imag, datetime's
+    # tzinfo), as without Controller's __new__; the fields go to __init__.
+    import datetime
+
+    def mixin(base: type) -> type:
+        class Own(pulse.Controller, base):  # type: ignore[misc, valid-type]
+            def __init__(
+                self,
+                *args: object,
+                clock_ghz: float | None = None,
+                coupling_lines: object = (),
+                **rest: object,
+            ) -> None:
+                pulse.Controller.__init__(self, clock_ghz=clock_ghz, coupling_lines=coupling_lines)
+
+        return Own
+
+    lines = {"coupling_lines": [CouplingLine(0)]}
+    for given in ({}, lines):
+        text = mixin(str)(b"x", encoding="ascii", clock_ghz=1.0, **given)
+        assert (str.__str__(text), text.clock_ghz) == ("x", 1.0)
+        assert complex(mixin(complex)(real=1, imag=2, **given)) == 1 + 2j
+        assert int(mixin(int)("ff", base=16, **given)) == 255
+        utc = datetime.UTC
+        assert mixin(datetime.datetime)(2020, 1, 2, tzinfo=utc, **given).tzinfo is utc
+        assert len(mixin(str)(b"x", encoding="ascii", **given).coupling_lines) == len(
+            given.get("coupling_lines", ())
+        )
+
+
 def test_the_first_signature_read_names_every_field():
     code = (
         "import inspect, cudaq_pulse as pulse\n"

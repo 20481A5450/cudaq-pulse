@@ -10270,8 +10270,9 @@ int routedByNew(PyObject *cls) {
 /// one, given the call's arguments without coupling_lines. object's (most
 /// subclasses) takes none here, as before: Controller's __init__ takes
 /// them. A built-in's (dict, deque, an exception, ...) is given the
-/// positional ones only: its __new__ is not Controller's to give fields to
-/// (an OSError's refuses keywords once its class has another __new__).
+/// keywords that are not the class's fields: its __new__ is not
+/// Controller's to give fields to (an OSError's refuses keywords once its
+/// class has another __new__), but str's encoding or int's base are its.
 PyObject *newOfLayout(PyTypeObject *cls, PyObject *args, PyObject *kwds) {
   nb::object mro =
       nb::steal(PyObject_GetAttr(reinterpret_cast<PyObject *>(cls), gMroKey));
@@ -10313,7 +10314,14 @@ PyObject *newOfLayout(PyTypeObject *cls, PyObject *args, PyObject *kwds) {
     PyTuple_SetItem(all.ptr(), i,
                     nb::handle(PyTuple_GetItem(args, i)).inc_ref().ptr());
   nb::object named;
-  if (kwds && !PyCFunction_Check(make.ptr())) {
+  if (kwds && PyDict_Size(kwds) && PyCFunction_Check(make.ptr())) {
+    // A built-in's __new__ is given its own keywords (str's encoding,
+    // int's base, ...): those that are not the class's fields.
+    named = nb::steal(callCouplingLines(
+        "builtin_keywords", "(OO)", reinterpret_cast<PyObject *>(cls), kwds));
+    if (!named)
+      return nullptr;
+  } else if (kwds) {
     named = nb::steal(PyDict_Copy(kwds));
     if (!named)
       return nullptr;
