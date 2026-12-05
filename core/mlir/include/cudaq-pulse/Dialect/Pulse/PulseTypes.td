@@ -57,6 +57,17 @@ def ReadoutLineType : PulseType<"ReadoutLine", "readout_line"> {
   }];
 }
 
+def MoveLineType : PulseType<"MoveLine", "move_line"> {
+  let summary = "A line that carries qudits between sites (linear resource)";
+  let description = [{
+    A `move_line` carries qudits from the sites they sit at to other sites
+    of the quantum system. It belongs to no qudit: each `pulse.move` on it
+    names the qudits it carries. Like drive lines, it is a linear resource
+    with time state: `pulse.move`, `pulse.wait` and `pulse.sync` consume it
+    and return its next value.
+  }];
+}
+
 //===----------------------------------------------------------------------===//
 // Tone and timing types
 //===----------------------------------------------------------------------===//
@@ -123,7 +134,8 @@ def SchedulePolicy : I32Enum<"SchedulePolicy", "schedule policy", [
 //===----------------------------------------------------------------------===//
 
 def AnyLineType : Type<
-  Or<[DriveLineType.predicate, ReadoutLineType.predicate]>,
+  Or<[DriveLineType.predicate, ReadoutLineType.predicate,
+      MoveLineType.predicate]>,
   "any pulse line type"
 >;
 
@@ -131,7 +143,7 @@ def AnyLineType : Type<
 // the links and call handles of the classical dialect.
 def AnyTimedType : Type<
   Or<[DriveLineType.predicate, ReadoutLineType.predicate,
-      ToneType.predicate, MeasurementType.predicate,
+      MoveLineType.predicate, ToneType.predicate, MeasurementType.predicate,
       CPred<"$_self.getDialect().getNamespace() == \"classical\"">]>,
   "a pulse line, tone, measurement, link or call handle"
 >;

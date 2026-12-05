@@ -127,7 +127,7 @@ static std::optional<int64_t> traceConstantI64(mlir::Value value) {
 
 static bool isTimedOp(mlir::Operation *op) {
   return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                   classical::SubmitOp, classical::WaitOp>(op);
+                   classical::SubmitOp, classical::WaitOp, pulse::MoveOp>(op);
 }
 
 /// The shape a scheduled `pulse.schedule_block` presents to its parent, in
@@ -265,6 +265,8 @@ static int64_t durationOf(mlir::Operation *op) {
       length = std::min(length, highest.getInt());
     return length;
   }
+  if (auto move = mlir::dyn_cast<pulse::MoveOp>(op)) [[unlikely]]
+    return pulse::moveCycles(move).value_or(0);
   return pulse::waitCycles(mlir::cast<pulse::WaitOp>(op)).value_or(0);
 }
 
@@ -294,6 +296,13 @@ static mlir::FailureOr<int64_t> placedDuration(mlir::Operation *op) {
     return checkPulse(drive.getPulse());
   if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op))
     return checkPulse(readout.getPulse());
+  if (auto move = mlir::dyn_cast<pulse::MoveOp>(op)) [[unlikely]] {
+    std::optional<int64_t> cycles = pulse::moveCycles(move);
+    if (!cycles || *cycles < 1)
+      return move.emitError("a move lasts a constant number of cycles, at "
+                            "least one");
+    return *cycles;
+  }
   auto wait = mlir::dyn_cast<pulse::WaitOp>(op);
   if (!wait || op->hasAttr("classical.variable"))
     return durationOf(op);
@@ -344,12 +353,14 @@ static bool holdsCalls(mlir::scf::ForOp loop) {
 /// that share a tone run in the order the tone is threaded through them.
 static bool isTimedType(mlir::Type type) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                   pulse::ToneType, pulse::MeasurementType>(type) ||
+                   pulse::ToneType, pulse::MeasurementType,
+                   pulse::MoveLineType>(type) ||
          pulse::isClassicalType(type);
 }
 
 static bool isLineType(mlir::Type type) {
-  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(type);
+  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::MoveLineType>(type);
 }
 
 /// Visit the timed ops and schedule blocks of `region`, but not the ops in
@@ -697,8 +708,8 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
       return false;
     return llvm::all_of(line.getUsers(), [](mlir::Operation *user) {
       return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                       pulse::SyncOp, mlir::scf::YieldOp, mlir::scf::ForOp>(
-                 user) ||
+                       pulse::SyncOp, mlir::scf::YieldOp, mlir::scf::ForOp,
+                       pulse::MoveOp>(user) ||
              user->hasAttr(pulse::kCallProxyAttr);
     });
   };
@@ -2147,7 +2158,8 @@ private:
         mlir::Operation *user = use.getOwner();
         unsigned at = use.getOperandNumber();
         auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user);
-        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(user)) {
+        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                      pulse::MoveOp>(user)) {
           add(controllerOf(user));
         } else if (mlir::isa<mlir::scf::YieldOp>(user)) {
           mlir::Operation *parent = user->getParentOp();
@@ -2505,7 +2517,8 @@ private:
         std::fill(held.begin(), held.end(), true);
     };
     auto played = [](mlir::Operation *op) {
-      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op);
+      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                       pulse::MoveOp>(op);
     };
     int64_t instance = classical::intAttr(submit, classical::kInstanceAttr, -1);
     llvm::SmallVector<mlir::Value> sent = valueMeasurements(submit);
@@ -2635,7 +2648,8 @@ private:
     } else {
       for (mlir::Value operand : op->getOperands())
         if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                      pulse::ToneType>(operand.getType())) {
+                      pulse::ToneType, pulse::MoveLineType>(
+                operand.getType())) {
           it->second = timelineOfValue(operand);
           break;
         }
@@ -2784,7 +2798,8 @@ private:
   /// (record): a drive's, readout's or wait's on its line; -1 for a block,
   /// a request, an answer and a wait of a variable time.
   int64_t ownerOfRecorded(mlir::Operation *op) {
-    if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op) ||
+    if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                   pulse::MoveOp>(op) ||
         (classical && op->hasAttr("classical.variable")))
       return kAnyOwner;
     return controllerOf(op);
@@ -2899,7 +2914,8 @@ private:
       auto takesLanes = [](mlir::Region &arm) {
         return arm
             .walk([](mlir::Operation *op) {
-              return isTimedOp(op) && !mlir::isa<pulse::WaitOp>(op)
+              return isTimedOp(op) &&
+                             !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)
                          ? mlir::WalkResult::interrupt()
                          : mlir::WalkResult::advance();
             })
@@ -4618,7 +4634,8 @@ private:
           if (!waitEnds.empty()) {
             start =
                 std::max(start, learnedFloorOf(t, owner, op,
-                                               !mlir::isa<pulse::WaitOp>(op)));
+                                               !mlir::isa<pulse::WaitOp,
+                                                          pulse::MoveOp>(op)));
             if (unlearned.wait)
               return refuseUnlearned();
           }
@@ -4631,7 +4648,7 @@ private:
       int64_t step = 1;
       if constexpr (Gridded)
         step = grid.of(op->getOperand(0), lines);
-      if (resources.enabled && !mlir::isa<pulse::WaitOp>(op)) {
+      if (resources.enabled && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)) {
         bool isDrive = mlir::isa<pulse::DriveOp>(op);
         auto &lanes = isDrive ? driveLanes[t] : readoutLanes[t];
         ++(isDrive ? driveUses : readoutUses)[t];
@@ -5252,8 +5269,10 @@ private:
       return withGroups(value, kNever);
     // Nothing waits for an unused future or untimed value; a line, tone or
     // link may run until the makespan.
-    if (classical && !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                                pulse::ToneType, classical::LinkType>(type))
+    if (classical &&
+        !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::ToneType, classical::LinkType, pulse::MoveLineType>(
+            type))
       return kNever;
     if (isolated() && !mlir::isa<classical::LinkType>(type))
       return ends[timelineOfValue(value)];
@@ -5510,7 +5529,7 @@ private:
       int64_t step = 1;
       if constexpr (Gridded)
         step = grid.of(op->getOperand(0), lines);
-      if (resources.enabled && !mlir::isa<pulse::WaitOp>(op)) {
+      if (resources.enabled && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)) {
         auto &lanes = isReadout ? readoutLanes[t] : driveLanes[t];
         ++(isReadout ? readoutUses : driveUses)[t];
         size_t best = 0;
@@ -5553,7 +5572,8 @@ private:
           for (mlir::Value measurement : valueMeasurements(op))
             bound(measurement,
                   start - controllers.extra(readerOf(measurement), owner));
-          if (!earliestAfter.empty() && !mlir::isa<pulse::WaitOp>(op))
+          if (!earliestAfter.empty() &&
+              !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op))
             noteAfterWaits(t, owner, start);
         }
       }

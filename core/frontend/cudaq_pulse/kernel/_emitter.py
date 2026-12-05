@@ -105,7 +105,9 @@ _WAVEFORMS = frozenset(
 )
 _WAVEFORM_ARITHMETIC = frozenset({"wf_add", "wf_sub", "wf_mul", "wf_scale", "wf_neg"})
 _MAKES_WAVEFORM = _WAVEFORMS | _WAVEFORM_ARITHMETIC | {"custom_samples"}
-_PULSE_OP_NAMES = frozenset(OP_TABLE.keys())
+# The names of the kernel language: OP_TABLE's, and get_move_line and move,
+# which kernel/_moves.py traces.
+_PULSE_OP_NAMES = frozenset((*OP_TABLE, "get_move_line", "move"))
 _OP_NAMES = {name: f"pulse.{name}" for name in OP_TABLE}
 
 # Loops over Python iterables are unrolled; this bounds a runaway iterator.
@@ -253,7 +255,8 @@ def _load_pulse_functions() -> None:
     from .. import ops
 
     loaded = {}
-    for name in _PULSE_OP_NAMES:
+    # get_move_line and move are known once ops._moving loads.
+    for name in OP_TABLE:
         op = getattr(ops, name, None)
         if op is not None:
             loaded[op] = name
@@ -882,6 +885,8 @@ _PLAYS = frozenset({"drive", "readout"})
 _first = operator.itemgetter(0)
 
 _LINE_TYPES = ("drive_line", "readout_line")
+# The lines a wait or a sync takes: a move line too.
+_TIMED_LINES = ("drive_line", "readout_line", "move_line")
 _QUDIT = ("qref",)
 _TONE = ("tone",)
 _WAVEFORM = ("waveform",)
@@ -891,7 +896,7 @@ _OPERAND_TYPES = {
     "get_readout_line": (_QUDIT,),
     "drive": (("drive_line",), _WAVEFORM, _TONE),
     "readout": (("readout_line",), _WAVEFORM, _TONE),
-    "wait": (_LINE_TYPES,),
+    "wait": (_TIMED_LINES,),
     "shift_phase": (_TONE,),
     "set_phase": (_TONE,),
     "shift_frequency": (_TONE,),
@@ -913,6 +918,7 @@ _TYPE_WORDS = {
     "qref": "qudit",
     "drive_line": "drive line",
     "readout_line": "readout line",
+    "move_line": "move line",
     "tone": "tone",
     "waveform": "waveform",
     "measurement": "measurement result",
@@ -1054,7 +1060,7 @@ def _describe(value: Any) -> str:
 def _sync_lines(fname: str, call_args: list[Any]) -> list[IRValue]:
     lines: list[IRValue] = []
     for v in call_args:
-        if v.__class__ is not IRValue or v.vtype not in _LINE_TYPES:
+        if v.__class__ is not IRValue or v.vtype not in _TIMED_LINES:
             break
         chan = v.chan
         lines.append(v if chan is None else chan.value)
@@ -1064,7 +1070,7 @@ def _sync_lines(fname: str, call_args: list[Any]) -> list[IRValue]:
     lines = []
 
     def add(value: Any, where: str) -> None:
-        if value.__class__ is IRValue and value.vtype in _LINE_TYPES:
+        if value.__class__ is IRValue and value.vtype in _TIMED_LINES:
             lines.append(_current(value))
         elif value.__class__ in (list, tuple):
             for i, item in enumerate(value):
@@ -3667,6 +3673,8 @@ class PulseIREmitter:
                     self._push_pulse_results(name, call_args)
                 elif name == "range":
                     self._push_range(call_args)
+                elif name in ("get_move_line", "move"):
+                    self._push_pulse_results(name, call_args)
                 else:
                     raise self._unknown_name(name)
                 return
@@ -4307,6 +4315,11 @@ class PulseIREmitter:
                 from ._durations import traced_round_duration
 
                 return (traced_round_duration(self.b, call_args, None),)
+            if fname in ("get_move_line", "move"):
+                # kernel/_moves.py traces them.
+                from ._moves import traced
+
+                return traced(self, fname, call_args)
             raise CompilationError(f"unknown pulse op: {fname}", code="unknown_name")
 
         value_count, attr_names, rtypes, operand_types = entry
@@ -4788,6 +4801,10 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
         keywords = dict(bound.kwargs)
         tone = keywords.pop("tone", None)
         if keywords:
+            if getattr(fn, "__name__", None) in ("move", "get_move_line"):
+                from ._moves import Keywords
+
+                return [*bound.args, Keywords(keywords)]
             raise CompilationError(
                 f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
                 code="wrong_argument",

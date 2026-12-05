@@ -89,6 +89,23 @@ def GetReadoutLineOp : PulseOp<"get_readout_line", [Pure]> {
   let assemblyFormat = "$qudit attr-dict `:` functional-type(operands, results)";
 }
 
+def GetMoveLineOp : PulseOp<"get_move_line", [Pure]> {
+  let summary = "Get a move line of the control system";
+  let description = [{
+    Move line `line` of the control system: its index among the move lines
+    of the controllers, in their order. It starts at time 0 and, as any
+    line, is a linear value: each op that uses it returns the updated line.
+    It belongs to no qudit: it carries the qudits each `pulse.move` names.
+
+    ```mlir
+    %mover = pulse.get_move_line {line = 0 : i64} : !pulse.move_line
+    ```
+  }];
+  let arguments = (ins ConfinedAttr<I64Attr, [IntNonNegative]>:$line);
+  let results = (outs MoveLineType:$result);
+  let assemblyFormat = "attr-dict `:` qualified(type($result))";
+}
+
 //===----------------------------------------------------------------------===//
 // Tone operations
 //===----------------------------------------------------------------------===//
@@ -415,6 +432,41 @@ def WaitOp : PulseOp<"wait", [AllTypesMatch<["line", "updated_line"]>]> {
   let hasVerifier = 1;
   let hasFolder = 1;
   let hasCanonicalizer = 1;
+}
+
+def MoveOp : PulseOp<"move", []> {
+  let summary = "Carry qudits from their sites to others on a move line";
+  let description = [{
+    Carries `qudits` from `from_sites` to `to_sites`, one site of each per
+    qudit in their order, as one operation of `duration` on the move line,
+    which it holds for the whole duration as a wait does. A site is an index
+    of the quantum system's sites. The frontend states where each qudit is
+    when the move starts, from the moves before it in program order;
+    `from_sites` holds -1 for a qudit whose site there depends on the
+    outcomes of measurements the program branched on. A move changes no
+    tone, and takes no lane of a line that plays pulses. After scheduling,
+    the compiler checks that nothing reaches a qudit while it is carried
+    (the module attribute `pulse.moves` marks a module that has moves).
+
+    ```mlir
+    %d = pulse.duration_from_int %c : (i64) -> !pulse.duration
+    %mover1 = pulse.move %mover0, %d, %q0, %q1
+        {from_sites = array<i64: 0, 1>, to_sites = array<i64: 16, 17>}
+        : (!pulse.move_line, !pulse.duration, !pulse.qudit, !pulse.qudit)
+        -> !pulse.move_line
+    ```
+  }];
+  let arguments = !con((ins
+    MoveLineType:$line,
+    DurationType:$duration,
+    Variadic<QuditType>:$qudits,
+    DenseI64ArrayAttr:$from_sites,
+    DenseI64ArrayAttr:$to_sites
+  ),
+                       PulseTimingArgs);
+  let results = (outs MoveLineType:$updated_line);
+  let assemblyFormat = "$line `,` $duration (`,` $qudits^)? `` custom<Timing>(\"getOperationName()\", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` functional-type(operands, results)";
+  let hasVerifier = 1;
 }
 
 def SyncOp : PulseOp<"sync", []> {

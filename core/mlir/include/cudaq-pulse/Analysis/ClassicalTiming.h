@@ -192,7 +192,7 @@ inline bool readers(mlir::Value value, const pulse::Controllers &controllers,
       continue;
     }
     if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType, pulse::ToneType,
-                  LinkType>(next.getType()))
+                  LinkType, pulse::MoveLineType>(next.getType()))
       continue;
     mlir::Operation *def = next.getDefiningOp();
     if (!def || mlir::isa<WaitOp, SubmitOp>(def) || def->getNumRegions())
@@ -585,8 +585,8 @@ inline bool takersInRound(mlir::Value value,
       // it, at a cycle that does not depend on the arm taken.
       for (mlir::Value result : branch.getResults())
         if (kept.waits ||
-            !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(
-                result.getType()))
+            !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                       pulse::MoveLineType>(result.getType()))
           goesOn(result);
     } else if (mlir::isa<mlir::scf::YieldOp>(user)) {
       mlir::Operation *parent = user->getParentOp();

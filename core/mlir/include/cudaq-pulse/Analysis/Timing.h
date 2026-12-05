@@ -122,6 +122,8 @@ inline R withTiming(mlir::Operation *op, R otherwise, Fn &&fn) {
     return fn(timed);
   if (auto timed = mlir::dyn_cast<ScheduleBlockOp>(op))
     return fn(timed);
+  if (auto timed = mlir::dyn_cast<MoveOp>(op)) [[unlikely]]
+    return fn(timed);
   return otherwise;
 }
 

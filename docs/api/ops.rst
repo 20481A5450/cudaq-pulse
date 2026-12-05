@@ -18,6 +18,8 @@ Channel Access
 
 .. autofunction:: cudaq_pulse.ops.get_readout_line
 
+.. autofunction:: cudaq_pulse.ops.get_move_line
+
 Scheduling
 ----------
 
@@ -28,6 +30,8 @@ Scheduling
 .. autofunction:: cudaq_pulse.ops.wait
 
 .. autofunction:: cudaq_pulse.ops.sync
+
+.. autofunction:: cudaq_pulse.ops.move
 
 Phase and Frequency
 -------------------

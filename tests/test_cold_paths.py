@@ -551,7 +551,13 @@ _FIRST_COMPILE = {
     # first rounds when they move qudits elsewhere (_sites.peel); where it
     # is kept and its rounds moved qudits, the call that keeps the outcomes
     # of the results it carries out (Sites.carried).
-    "cudaq_pulse.kernel._emitter": 31_435,
+    # And 83 nodes (31,435 -> 31,518): a move line among the lines a wait
+    # or a sync takes and the words of the errors; get_move_line and move,
+    # names of the kernel language that are not in OP_TABLE, handed to
+    # kernel/_moves.py (loaded there) where a name is neither in the table
+    # nor range, and their keywords handed over as one argument. None of it
+    # runs in a program that moves no qudit.
+    "cudaq_pulse.kernel._emitter": 31_518,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

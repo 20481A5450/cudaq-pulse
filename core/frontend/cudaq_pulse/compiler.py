@@ -1157,6 +1157,11 @@ class ScheduledKernel:
             from ._loops import Schedule
 
             end = Schedule(events[0], ScheduledEvent).latest_end()
+        if end is not None and module.moves:
+            # The moves and the waits on move lines, which no event lists.
+            from ._move_lines import latest_end
+
+            end = max(end, latest_end(module))
         if end is None:
             raise ValueError(
                 "the module is scheduled when it has the values of its float "
@@ -1295,7 +1300,15 @@ class ScheduledKernel:
         """The program for a controller emulator: its schedule by segment, its
         calls and the manifest of its classical functions (see
         ``cudaq_pulse.classical.emulation``). On a control system of several
-        controllers, that of the one *controller* indexes, in its cycles."""
+        controllers, that of the one *controller* indexes, in its cycles.
+        A program that moves qudits has none: no event of it is a move."""
+        if self._module.moves:
+            from ._errors import UnsupportedError
+
+            raise UnsupportedError(
+                "export_to_emulator(): the program moves qudits (move() on a move line), "
+                "and the emulator's program has no event for a move"
+            )
         from .classical.wire import _emulation_export as export
 
         return export(self, controller)
@@ -1820,6 +1833,14 @@ def build(
         if not plain:
             unspaced = module
             module = _spaced(module, machine, target, schedule_args, builder.variable_waits)
+            # A move line is a control system's: only such a program has one.
+            if vars(builder).get("moves"):
+                # Where the qudits are over time, against the schedule:
+                # nothing reaches a qudit in transit, a site holds one qudit
+                # at a time, and one qudit's moves run as written.
+                from ._move_lines import confirm
+
+                confirm(module, machine, target.clock_ghz)
     metrics.schedule_ms = (time.perf_counter() - t0) * 1000
     metrics.total_ms = metrics.trace_ms + metrics.ffi_ms + metrics.passes_ms + metrics.schedule_ms
 

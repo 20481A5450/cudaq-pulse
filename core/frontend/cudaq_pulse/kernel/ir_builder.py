@@ -710,7 +710,7 @@ def _described(value: IRValue) -> str:
     return got(value)
 
 
-LINEAR_TYPES = frozenset({"drive_line", "readout_line", "tone"})
+LINEAR_TYPES = frozenset({"drive_line", "readout_line", "move_line", "tone"})
 
 # The vid of a loop-carried value that has no value entering the loop.
 UNDEFINED_VID = -1

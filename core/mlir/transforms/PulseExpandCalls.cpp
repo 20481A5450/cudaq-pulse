@@ -41,7 +41,8 @@
 namespace {
 
 static bool isLineType(mlir::Type type) {
-  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(type);
+  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::MoveLineType>(type);
 }
 
 /// For each line argument of `callee`, a function a pulse.call runs, the

@@ -1,0 +1,507 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""``move`` on a move line: the statement, the ``pulse.move`` op through
+scheduling, and the check of where the qudits are over time that compile
+runs on a program that moves qudits.
+
+The quantum system's sites are given through ``_sites.system_sites``, the
+one place that reads them. The move line is a test line whose shortest move
+takes 1 us per um of the longest distance carried.
+"""
+
+from __future__ import annotations
+
+import math
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import cudaq_pulse as pulse
+import pytest
+from cudaq_pulse import _move_lines, _sites
+from cudaq_pulse._errors import InvalidTypeError, InvalidValueError, UnsupportedError
+from cudaq_pulse.controller import ControllerLimitError, DriveLine, MoveLine
+from cudaq_pulse.quantum_systems import PhysicalQudit
+
+# Sixteen sites at y = 0 and sixteen at y = 40 um, 6 um apart; qudits 0..3
+# start at sites 0..3.
+POSITIONS = [(6.0 * i, 0.0) for i in range(16)] + [(6.0 * i, 40.0) for i in range(16)]
+START = {q: q for q in range(4)}
+
+
+class SlowLine(MoveLine):
+    """A test line: 1 us per um of the longest distance a move carries a
+    qudit; a move of qudits that would cross along x is not one it makes."""
+
+    def __init__(self, *, name=None, ns_per_um=1000.0):
+        super().__init__(name=name)
+        self.ns_per_um = ns_per_um
+        self.asked = []
+
+    def shortest_ns(self, positions, at, moving):
+        self.asked.append((dict(at), dict(moving)))
+        qudits = sorted(moving)
+        for i, a in enumerate(qudits):
+            for b in qudits[i + 1 :]:
+                before = positions[at[a]][0] - positions[at[b]][0]
+                after = positions[moving[a]][0] - positions[moving[b]][0]
+                if before * after < 0:
+                    raise ControllerLimitError([f"qudits {a} and {b} would cross along x"])
+        return self.ns_per_um * max(
+            math.dist(positions[at[q]], positions[s]) for q, s in moving.items()
+        )
+
+
+QS = pulse.quantum_system(
+    name="movable",
+    qudits={
+        i: PhysicalQudit(i, 5.0e9 + 1.0e7 * i, 50.0, 30.0, anharmonicity_hz=-2.5e8)
+        for i in range(4)
+    },
+    clock_ghz=1.0,
+)
+LINE = SlowLine(name="mover")
+BOX = pulse.Controller(
+    clock_ghz=1.0,
+    drive_lines=[DriveLine(i) for i in range(4)],
+    readout_lines=list(range(4)),
+    move_lines=[LINE],
+)
+
+
+@pytest.fixture(autouse=True)
+def sites(monkeypatch):
+    monkeypatch.setattr(_sites, "system_sites", lambda system: (POSITIONS, START))
+    LINE.asked.clear()
+
+
+def lowered(kernel, box=BOX, **options):
+    q = QS.qudits
+    return pulse.compile(kernel, quantum_system=QS, control_system=box, **options).lower(
+        q[0], q[1], q[2], q[3]
+    )
+
+
+def moves_of(nodes):
+    """The move nodes of a site tree, in program order, loops and arms
+    walked."""
+    found = []
+    for node in nodes:
+        if node[0] == "for":
+            found += moves_of(node[2])
+        elif node[0] == "if":
+            found += moves_of(node[1]) + moves_of(node[2])
+        elif node[0] == "move":
+            found.append(node)
+    return found
+
+
+# ── The statement and its op ──────────────────────────────────────────────
+
+
+@pulse.kernel
+def there_and_back(a, b, c, d):
+    mover = get_move_line()
+    move(mover, a, b, to=(16, 17))
+    move(mover, [a, b], to=(0, 1), duration=50 * pulse.us)
+
+
+@pytest.mark.level0
+def test_a_move_carries_qudits_on_its_line_for_the_lines_shortest_duration():
+    low = lowered(there_and_back)
+    text = low.mlir()
+    assert "pulse.get_move_line {line = 0 : i64} : !pulse.move_line" in text
+    assert text.count("pulse.move ") == 2
+    assert "from_sites = array<i64: 0, 1>, to_sites = array<i64: 16, 17>" in text
+    lines, tree = low._module.site_tree()
+    assert ("move", 0) in lines
+    first, second = moves_of(tree)
+    # 40 um at 1 us per um, then the 50 us given.
+    assert first[4:6] == (0, 40_000)
+    assert second[4:6] == (40_000, 50_000)
+    assert (first[8], first[9], first[10]) == ([0, 1], [0, 1], [16, 17])
+    assert (second[8], second[9], second[10]) == ([0, 1], [16, 17], [0, 1])
+    assert low.duration == 90 * pulse.us
+    # The line was asked with where every qudit sat.
+    assert LINE.asked[0] == ({0: 0, 1: 1, 2: 2, 3: 3}, {0: 16, 1: 17})
+    # A move is no event of a line of a qudit.
+    assert [event.kind for event in low.schedule] == []
+
+
+@pulse.kernel
+def too_short(a, b, c, d):
+    move(get_move_line(), a, to=(16,), duration=10 * pulse.us)
+
+
+@pulse.kernel
+def half_a_cycle(a, b, c, d):
+    move(get_move_line(), a, to=(16,), duration=40_000.5 * pulse.ns)
+
+
+@pulse.kernel
+def in_cycles(a, b, c, d):
+    move(get_move_line(), a, to=(16,), duration=50_000)
+
+
+@pulse.kernel
+def crossing(a, b, c, d):
+    move(get_move_line(), a, b, to=(5, 4))
+
+
+@pytest.mark.level0
+def test_a_move_shorter_than_its_line_allows_is_a_controller_limit():
+    with pytest.raises(ControllerLimitError, match="needs at least 40000 ns"):
+        lowered(too_short)
+    with pytest.raises(ControllerLimitError, match="would cross along x"):
+        lowered(crossing)
+    with pytest.raises(pulse.CompilationError, match="not a whole number of them"):
+        lowered(half_a_cycle)
+    assert moves_of(lowered(in_cycles)._module.site_tree()[1])[0][5] == 50_000
+
+
+@pulse.kernel
+def named(a, b, c, d):
+    move(get_move_line(line="slow"), a, to=(16,))
+    move(get_move_line(line="fast"), b, to=(17,))
+
+
+@pulse.kernel
+def unnamed(a, b, c, d):
+    move(get_move_line(), a, to=(16,))
+
+
+@pulse.kernel
+def misspelled(a, b, c, d):
+    move(get_move_line(line="fsat"), a, to=(16,))
+
+
+@pytest.mark.level0
+def test_get_move_line_takes_the_only_line_or_the_one_named():
+    two = pulse.Controller(
+        clock_ghz=1.0,
+        drive_lines=[DriveLine(i) for i in range(4)],
+        readout_lines=list(range(4)),
+        move_lines=[SlowLine(name="slow"), SlowLine(name="fast", ns_per_um=100.0)],
+    )
+    lines, tree = lowered(named, two)._module.site_tree()
+    assert [entry for entry in lines if entry[0] == "move"] == [("move", 0), ("move", 1)]
+    slow, fast = moves_of(tree)
+    assert (slow[5], fast[5]) == (40_000, 4_000)
+    with pytest.raises(pulse.CompilationError, match="has 2 move lines; name one"):
+        lowered(unnamed, two)
+    with pytest.raises(pulse.CompilationError, match="did you mean 'fast'"):
+        lowered(misspelled, two)
+    plain = pulse.Controller(
+        clock_ghz=1.0, drive_lines=[DriveLine(i) for i in range(4)], readout_lines=list(range(4))
+    )
+    with pytest.raises(pulse.CompilationError, match="the control system has no move line"):
+        lowered(unnamed, plain)
+
+
+@pytest.mark.level0
+def test_a_kernel_may_take_the_statements_from_ops_by_name():
+    from cudaq_pulse.ops import get_move_line as take
+    from cudaq_pulse.ops import move as carry
+
+    @pulse.kernel
+    def imported(a, b, c, d):
+        carry(take(), a, to=(16,))
+
+    (node,) = moves_of(lowered(imported)._module.site_tree()[1])
+    assert node[9:] == ([0], [16])
+
+
+@pulse.kernel
+def misused(a, b, c, d):
+    mover = get_move_line()
+    move(mover, a, to=(16,), speed=2)
+
+
+@pulse.kernel
+def without_to(a, b, c, d):
+    move(get_move_line(), a)
+
+
+@pulse.kernel
+def on_a_drive_line(a, b, c, d):
+    move(get_drive_line(a), a, to=(16,))
+
+
+@pulse.kernel
+def line_of_a_qudit(a, b, c, d):
+    get_move_line(a)
+
+
+@pytest.mark.level0
+def test_what_the_statements_refuse():
+    with pytest.raises(pulse.CompilationError, match="unexpected keyword argument 'speed'"):
+        lowered(misused)
+    with pytest.raises(pulse.CompilationError, match="to= gives the site each qudit"):
+        lowered(without_to)
+    with pytest.raises(pulse.CompilationError, match="a move line from get_move_line"):
+        lowered(on_a_drive_line)
+    with pytest.raises(pulse.CompilationError, match="takes no qudit"):
+        lowered(line_of_a_qudit)
+
+
+# ── After scheduling: where the qudits are over time ──────────────────────
+
+
+@pulse.kernel
+def drive_in_transit(a, b, c, d):
+    mover = get_move_line()
+    raman = get_drive_line(a)
+    move(mover, a, b, to=(16, 17))
+    drive(raman, square(1000, 0.1))
+
+
+@pulse.kernel
+def drive_after_sync(a, b, c, d):
+    mover = get_move_line()
+    raman = get_drive_line(a)
+    move(mover, a, b, to=(16, 17))
+    sync(mover, raman)
+    drive(raman, square(1000, 0.1))
+
+
+@pytest.mark.level0
+def test_compile_refuses_a_drive_on_a_qudit_in_transit_and_takes_the_one_synced_after():
+    with pytest.raises(pulse.CompilationError) as caught:
+        lowered(drive_in_transit)
+    message = str(caught.value)
+    assert message.startswith("qudits 0, 1 are carried")
+    assert "'mover'" in message
+    assert "sync" in caught.value.fix
+    low = lowered(drive_after_sync)
+    assert [(e.kind, e.start_cycles) for e in low.schedule] == [("drive", 40_000)]
+
+
+@pulse.kernel
+def kept_cycle(a, b, c, d):
+    mover = get_move_line()
+    raman = get_drive_line(a)
+    for _ in range(1000):
+        move(mover, a, b, to=(16, 17))
+        sync(mover, raman)
+        drive(raman, square(200, 0.1))
+        sync(raman, mover)
+        move(mover, a, b, to=(0, 1))
+        sync(mover, raman)
+
+
+@pulse.kernel
+def kept_cycle_unsynced(a, b, c, d):
+    mover = get_move_line()
+    raman = get_drive_line(a)
+    for _ in range(1000):
+        move(mover, a, b, to=(16, 17))
+        sync(mover, raman)
+        drive(raman, square(200, 0.1))
+        move(mover, a, b, to=(0, 1))
+
+
+@pytest.mark.level0
+def test_a_loop_whose_rounds_end_where_they_begin_stays_one_loop_with_its_shifts():
+    low = lowered(kept_cycle)
+    assert low.mlir().count("scf.for") == 1
+    lines, tree = low._module.site_tree()
+    assert [node[0] for node in tree] == ["for"]
+    out, back = moves_of(tree)
+    # Each round is 40 us out, 200 ns of drive, 40 us back: every move
+    # starts a round later by the same shift, which the check reads.
+    assert out[6] == back[6] == [80_200]
+    assert (out[4], back[4]) == (0, 40_200)
+    assert low.duration == 1000 * 80_200 * pulse.ns
+    # The last move of a round overlaps the drive in the round's time.
+    with pytest.raises(pulse.CompilationError, match="are carried"):
+        lowered(kept_cycle_unsynced)
+
+
+def out_and_back(a, b):
+    """A helper that takes the move line itself, as a gate's kernel would."""
+    mover = get_move_line()
+    move(mover, a, b, to=(16, 17))
+    move(mover, a, b, to=(0, 1))
+
+
+@pulse.kernel
+def line_taken_in_the_loop(a, b, c, d):
+    for _ in range(1000):
+        out_and_back(a, b)
+
+
+@pytest.mark.level0
+def test_a_move_line_first_taken_in_a_loop_is_taken_before_it_and_the_loop_kept():
+    low = lowered(line_taken_in_the_loop)
+    text = low.mlir()
+    assert text.count("scf.for") == 1
+    assert text.index("pulse.get_move_line") < text.index("scf.for")
+    out, back = moves_of(low._module.site_tree()[1])
+    assert out[6] == back[6] == [80_000]
+    assert low.duration == 80 * pulse.ms
+
+
+@pulse.kernel
+def one_way_loop(a, b, c, d):
+    mover = get_move_line()
+    raman = get_drive_line(a)
+    for _ in range(1000):
+        move(mover, a, to=(16,))
+        sync(mover, raman)
+        drive(raman, square(200, 0.1))
+        sync(raman, mover)
+
+
+@pytest.mark.level0
+def test_a_loop_whose_first_round_ends_elsewhere_has_that_round_written_out():
+    # Round 1 carries qudit 0 from site 0 to 16 (40 us); every later round
+    # carries it from 16 to 16 (one cycle), and is kept as one loop.
+    low = lowered(one_way_loop)
+    lines, tree = low._module.site_tree()
+    found = moves_of(tree)
+    assert [(node[9], node[10]) for node in found] == [([0], [16]), ([16], [16])]
+    assert [node[0] for node in tree].count("for") == 1
+    assert (found[0][5], found[1][5]) == (40_000, 1)
+    assert found[1][6] == [201]
+
+
+@pulse.kernel
+def refill(a, b, c, d):
+    mover = get_move_line()
+    m = readout(get_readout_line(c), square(400, 0.1))
+    sync(get_readout_line(c), mover)
+    if m:
+        move(mover, a, to=(16,))
+    move(mover, a, to=(20,))
+
+
+@pytest.mark.level0
+def test_after_a_measured_if_a_move_leaves_a_site_that_depends_on_the_path():
+    low = lowered(refill)
+    found = moves_of(low._module.site_tree()[1])
+    assert [(node[9], node[10]) for node in found] == [([0], [16]), ([-1], [20])]
+    # The line was asked once per path.
+    assert {tuple(asked[0].items()) for asked in LINE.asked[1:]} == {
+        ((0, 0), (1, 1), (2, 2), (3, 3)),
+        ((0, 16), (1, 1), (2, 2), (3, 3)),
+    }
+
+
+@pulse.kernel
+def waits_and_syncs(a, b, c, d):
+    mover = get_move_line()
+    wait(mover, 500)
+    move(mover, a, to=(16,))
+    raman = get_drive_line(b)
+    sync(mover, raman)
+    drive(raman, square(100, 0.1))
+
+
+@pytest.mark.level0
+def test_a_wait_and_a_sync_take_a_move_line():
+    low = lowered(waits_and_syncs)
+    (node,) = moves_of(low._module.site_tree()[1])
+    assert node[4:6] == (500, 40_000)
+    # Neither the move nor the wait on its line is an event of a qudit's line.
+    assert [(e.kind, e.qudit, e.start_cycles) for e in low.schedule] == [("drive", 1, 40_500)]
+
+
+@pytest.mark.level0
+def test_a_program_that_moves_qudits_has_no_export():
+    low = lowered(drive_after_sync)
+    for version in (1, 2):
+        with pytest.raises(UnsupportedError, match="it moves qudits"):
+            low.export_to_controller(version=version)
+    with pytest.raises(UnsupportedError, match="the program moves qudits"):
+        low.export_to_emulator()
+
+
+# ── Move lines on a controller ────────────────────────────────────────────
+
+
+@pytest.mark.level0
+def test_a_controllers_move_lines_are_checked_and_no_system_file_holds_them():
+    with pytest.raises(InvalidTypeError, match=r"move_lines\[0\] is not a MoveLine"):
+        pulse.Controller(move_lines=[object()])
+    with pytest.raises(InvalidTypeError, match="states no rule for a move"):
+        pulse.Controller(move_lines=[MoveLine()])
+    with pytest.raises(InvalidValueError, match="names the line 'a' twice"):
+        pulse.Controller(move_lines=[SlowLine(name="a"), SlowLine(name="a")])
+    with pytest.raises(InvalidTypeError, match="non-empty str"):
+        SlowLine(name="")
+    assert BOX.move_lines == (LINE,)
+    with pytest.raises(UnsupportedError, match="move lines, whose rules are code"):
+        BOX.as_dict()
+    # The limits a controller export lists do not hold them either.
+    assert "move_lines" not in BOX._as_limits()
+    # A straight path at constant speed, unless the line says otherwise.
+    assert LINE.path((0.0, 0.0), (6.0, 8.0), 0.5) == (3.0, 4.0)
+    assert pulse.Controller().move_lines == ()
+
+
+class _Machine:
+    def __init__(self, controller):
+        self.controller = controller
+
+
+class _Reaching(tuple):
+    reaches_moving = True
+
+    @property
+    def qudits(self):
+        return (self[0],)
+
+
+@pytest.mark.level0
+def test_the_lines_that_reach_moving_qudits_are_one_set_for_every_check():
+    lines = [("drive", 0), ("move", 0), ("drive", 1), ("readout", 0), ("drive", (0, 1), "zone")]
+
+    class Box:
+        drive_lines = (_Reaching((1,)), DriveLine(0))
+        move_lines = ()
+
+    assert _move_lines.reaching(lines, _Machine(Box)) == frozenset({2})
+    Box.drive_lines = (DriveLine(0), DriveLine(1))
+    assert _move_lines.reaching(lines, _Machine(Box)) == frozenset()
+    assert _move_lines.named(lines, _Machine(BOX))[1] == ("move", 0, "mover")
+
+
+# ── A program without moves ───────────────────────────────────────────────
+
+_PLAIN = """
+import sys
+import cudaq_pulse as p
+
+@p.kernel
+def k(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    drive(d, square(40, 0.2))
+    sync(d, r)
+    readout(r, square(500, 0.05))
+    wait(d, 100)
+
+dev = p.quantum_system("transmon_surface17")
+low = p.compile(k).lower(dev.qudits[0])
+low.export_to_controller(); low.schedule
+print(sorted(m for m in (
+    "cudaq_pulse._move_lines", "cudaq_pulse.kernel._moves", "cudaq_pulse._sites",
+    "cudaq_pulse._sites_time", "cudaq_pulse.ops._moving",
+) if m in sys.modules))
+"""
+
+
+def test_a_program_that_moves_no_qudit_loads_none_of_it(tmp_path):
+    script = tmp_path / "probe.py"
+    script.write_text(textwrap.dedent(_PLAIN))
+    root = str(Path(pulse.__file__).parent.parent)
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        env={"PYTHONPATH": root, "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == "[]"

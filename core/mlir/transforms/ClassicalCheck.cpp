@@ -255,7 +255,7 @@ struct Submissions {
               collect<Ordering>(nested, iteration, true);
         }
       } else if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                           classical::WaitOp>(op)) {
+                           classical::WaitOp, pulse::MoveOp>(op)) {
         if (answered != kNone && !skipped)
           if (auto start = startIn(&op, iteration))
             afterAnswer(&op, *start);

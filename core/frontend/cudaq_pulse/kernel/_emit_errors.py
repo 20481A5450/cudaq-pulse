@@ -15,6 +15,7 @@ from ._emitter import (
     _LINE_TYPES,
     _OPERAND_TYPES,
     _QUDIT,
+    _TIMED_LINES,
     _TONE,
     _TYPE_WORDS,
     _WAVEFORM,
@@ -109,7 +110,9 @@ def operand_error(fname: str, call_args: list[Any]) -> CompilationError:
         if v.__class__ is not IRValue or v.vtype not in want:
             break
     value = call_args[index]
-    wanted = " or ".join(_TYPE_WORDS[t] for t in want)
+    # A wait or a sync takes a move line too, which only a program that
+    # moves qudits has: the message names the lines every program has.
+    wanted = " or ".join(_TYPE_WORDS[t] for t in want if t != "move_line")
     message = f"{fname}(): argument {index + 1} must be a {wanted}, got {_describe(value)}"
     vtype = value.vtype if value.__class__ is IRValue else None
     play = fname in ("drive", "readout")
@@ -123,7 +126,12 @@ def operand_error(fname: str, call_args: list[Any]) -> CompilationError:
         fix = f"pass a tone, such as line.tone, not a line: {fname}(line, waveform, tone=tone)"
     elif play and vtype in _LINE_TYPES:
         fix = "drive() takes a drive line and readout() a readout line"
-    elif vtype == "qref" and want in (("drive_line",), ("readout_line",), _LINE_TYPES):
+    elif vtype == "qref" and want in (
+        ("drive_line",),
+        ("readout_line",),
+        _LINE_TYPES,
+        _TIMED_LINES,
+    ):
         getter = "get_readout_line" if want == ("readout_line",) else "get_drive_line"
         fix = f"pass a line of the qudit, such as {getter}(q)"
     elif want is _TONE and vtype in _LINE_TYPES:

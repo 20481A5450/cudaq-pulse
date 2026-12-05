@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -106,6 +107,37 @@ LogicalResult GetDriveLineOp::verify() {
   return success();
 }
 
+LogicalResult MoveOp::verify() {
+  // One from-site and one to-site per qudit; a qudit carried once, a site
+  // reached by one qudit. A from-site of -1 depends on the path the
+  // program took to the move.
+  size_t count = getQudits().size();
+  if (count == 0)
+    return emitOpError("a move carries at least one qudit");
+  if (getFromSites().size() != count || getToSites().size() != count)
+    return emitOpError("a move gives one from_sites and one to_sites entry "
+                       "per qudit: ")
+           << count << " qudits, " << getFromSites().size() << " and "
+           << getToSites().size() << " sites";
+  llvm::SmallDenseSet<int64_t, 8> qudits, reached;
+  for (auto [index, qudit] : llvm::enumerate(getQudits())) {
+    int64_t from = getFromSites()[index], to = getToSites()[index];
+    if (from < -1)
+      return emitOpError("a from-site is a site's index, or -1 where it "
+                         "depends on the path; got ")
+             << from;
+    if (to < 0)
+      return emitOpError("a to-site is a site's index; got ") << to;
+    if (!reached.insert(to).second)
+      return emitOpError("two qudits are carried to site ") << to;
+    if (auto alloc = qudit.getDefiningOp<QuditAllocOp>())
+      if (!qudits.insert(alloc.getQuditAttr().getInt()).second)
+        return emitOpError("qudit ")
+               << alloc.getQuditAttr().getInt() << " is carried twice";
+  }
+  return success();
+}
+
 LogicalResult SyncOp::verify() {
   // Sync semantics: align time of multiple lines. Two or more lines required.
   if (getLines().size() < 2)
@@ -163,7 +195,8 @@ void IsSetOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
 /// The types AnyTimedType admits: lines, tones, measurements, and the
 /// classical dialect's links and call handles.
 static bool isTimedValueType(Type type) {
-  return isa<DriveLineType, ReadoutLineType, ToneType, MeasurementType>(type) ||
+  return isa<DriveLineType, ReadoutLineType, MoveLineType, ToneType,
+             MeasurementType>(type) ||
          type.getDialect().getNamespace() == "classical";
 }
 

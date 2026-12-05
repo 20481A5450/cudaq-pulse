@@ -70,6 +70,8 @@ TOP_LEVEL = {
 DSL = {
     "get_drive_line",
     "get_readout_line",
+    "get_move_line",
+    "move",
     "drive",
     "readout",
     "wait",
@@ -123,13 +125,14 @@ def test_names_that_moved_or_went_are_not_top_level():
 
 def test_the_kernel_language_is_in_ops():
     assert DSL <= set(dir(pulse.ops))
-    assert len(DSL) == 23
+    assert len(DSL) == 25
 
 
 def test_ops_all_is_the_kernel_language_the_tracer_lowers():
     from cudaq_pulse.kernel.ir_builder import OP_TABLE
 
-    assert set(pulse.ops.__all__) == DSL == set(OP_TABLE)
+    # get_move_line and move are traced by kernel/_moves.py, not from the table.
+    assert set(pulse.ops.__all__) == DSL == {*OP_TABLE, "get_move_line", "move"}
     assert len(pulse.ops.__all__) == len(DSL)
 
 

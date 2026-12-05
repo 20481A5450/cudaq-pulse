@@ -40,7 +40,8 @@
 namespace {
 
 static bool isTimedOp(mlir::Operation *op) {
-  return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op);
+  return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                   pulse::MoveOp>(op);
 }
 
 /// The values a callee's `value` may continue: entry-block arguments of
@@ -109,7 +110,8 @@ static mlir::LogicalResult checkCallee(mlir::func::FuncOp callee) {
   bool failed = false;
   auto threaded = [](mlir::Type type) {
     return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                     pulse::ToneType, classical::LinkType>(type);
+                     pulse::ToneType, classical::LinkType, pulse::MoveLineType>(
+        type);
   };
   callee.walk([&](mlir::Operation *op) {
     if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp,

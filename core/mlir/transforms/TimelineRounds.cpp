@@ -68,7 +68,7 @@ bool pulse::readOffLines(mlir::scf::ForOp loop, mlir::BlockArgument value) {
       if (user->getNumRegions() != 0 ||
           llvm::any_of(user->getOperandTypes(), [](mlir::Type type) {
             return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                             pulse::ToneType>(type);
+                             pulse::ToneType, pulse::MoveLineType>(type);
           }))
         return false;
       for (mlir::Value result : user->getResults())
