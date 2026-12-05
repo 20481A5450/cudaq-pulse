@@ -1,0 +1,494 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""``pulse.load(schedule=)`` schedules a function as ``pulse.compile``
+schedules a kernel: with the control system's links, latencies and
+controllers.
+
+Each case compiles a kernel under a policy, writes its module as another
+compiler would (a function of its qudits, with nothing of the target in it),
+takes the schedule off, and loads that with ``schedule=`` on the same
+control system. The loaded program is the compiled one: the same schedule,
+the same export for each controller, the same classical calls.
+"""
+
+from __future__ import annotations
+
+import re
+
+import cudaq_pulse as pulse
+import pytest
+from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square, sync
+
+from tests._calls_kept_programs import calls_in_rounds_of_rounds
+from tests.test_load import _calls, _links, events, rounds
+from tests.test_per_controller_links import _device, crossing, two_rounds
+
+POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+T = "!pulse.drive_line, !pulse.tone"
+
+
+def module_of(lowered, link: str) -> tuple[str, list[int]]:
+    """The module of a lowered kernel as a function of its qudits, its link
+    stated by name, and the qudits in argument order."""
+    text = lowered.mlir()
+    allocated = re.findall(r"(%\w+) = pulse\.qudit_alloc \{qudit = (\d+) : i64\}", text)
+    assert allocated
+    text = re.sub(r"^ *%\w+ = pulse\.qudit_alloc .*\n", "", text, flags=re.M)
+    arguments = ", ".join(f"{name}: !pulse.qudit" for name, _ in allocated)
+    assert "func.func @main()" in text
+    text = text.replace("func.func @main()", f"func.func @main({arguments})")
+    text = re.sub(r" \{frequency_hz = [^}]*\}", "", text)
+    text, found = re.subn(
+        r"classical\.links = \{.*?\}\}, ",
+        f'classical.links = {{"0" = {{name = "{link}"}}}}, ',
+        text,
+        count=1,
+    )
+    assert found
+    return text, [int(index) for _, index in allocated]
+
+
+def unscheduled(text: str) -> str:
+    """*text* without its schedule: no start, duration or period on any
+    operation, and its function not marked scheduled."""
+    assert "pulse.schedule_state = #pulse.schedule_state<timed>" in text
+    text = text.replace("pulse.schedule_state = #pulse.schedule_state<timed>", "")
+    text = re.sub(r"attributes \{\s*,?\s*\}", "", text)
+    text = re.sub(r"duration_cycles = \d+ : i64, ", "", text)
+    text = re.sub(r"period_cycles = array<i64: [^>]*>, ", "", text)
+    text = re.sub(r",? ?start_cycles = \d+ : i64", "", text)
+    text = text.replace(" <{}>", "")
+    assert "start_cycles" not in text and "duration_cycles" not in text
+    return text
+
+
+def seen(program, controllers: tuple[int, ...]) -> list:
+    """What is compared of a program: its schedule, and the export of each
+    controller it plays on (of the program, on one controller)."""
+    if not controllers:
+        return [list(program.schedule), events(program), _calls(program)]
+    parts = [program.export_to_controller(controller=k) for k in controllers]
+    return [
+        list(program.schedule),
+        [(part["events"], part["calls"], part["links"]) for part in parts],
+    ]
+
+
+def _one_controller():
+    system = pulse.quantum_system("transmon_surface17")
+    return system, _links(), rounds, "host", ()
+
+
+def _shared_link():
+    return _device(False), None, two_rounds, "decoder", (0, 1)
+
+
+def _per_controller_link():
+    return _device(True), None, two_rounds, "decoder", (0, 1)
+
+
+def _answer_crosses_controllers():
+    return _device(False), None, crossing, "decoder", (0, 1)
+
+
+CASES = (_one_controller, _shared_link, _per_controller_link, _answer_crosses_controllers)
+
+
+def compiled_and_text(case, policy):
+    qpu, machine, kernel, link, controllers = case()
+    compiled = pulse.compile(
+        kernel, quantum_system=qpu, control_system=machine, schedule=policy
+    ).lower(qpu.qudits[0], qpu.qudits[2])
+    text, indices = module_of(compiled, link)
+    return compiled, text, [qpu.qudits[i] for i in indices], machine, controllers
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__.strip("_"))
+def test_a_module_scheduled_on_load_is_the_compiled_program(case, policy):
+    compiled, text, qudits, machine, controllers = compiled_and_text(case, policy)
+    loaded = pulse.load(
+        unscheduled(text), entry="main", qudits=qudits, control_system=machine, schedule=policy
+    )
+    assert loaded.options.schedule == policy
+    assert seen(loaded, controllers) == seen(compiled, controllers)
+    # And the module as it was scheduled loads to the same, without schedule=.
+    as_written = pulse.load(text, entry="main", qudits=qudits, control_system=machine)
+    assert seen(as_written, controllers) == seen(compiled, controllers)
+
+
+GATE = f"""
+  func.func private @gate16(%d: !pulse.drive_line, %t: !pulse.tone) -> ({T}) attributes
+      {{pulse.length_cycles = 16 : i64, pulse.schedule_state = #pulse.schedule_state<timed>}} {{
+    %n = arith.constant 16 : i64
+    %amp = arith.constant 0.5 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t <{{duration_cycles = 16 : i64, start_cycles = 0 : i64}}> :
+          !pulse.drive_line, !pulse.waveform, !pulse.tone -> {T}
+    return %d1, %t1 : {T}
+  }}
+"""
+
+
+def with_calls(text: str) -> str:
+    """*text*, not scheduled, with each of its drives (all one 16-cycle
+    pulse) as a call of a function that holds that drive."""
+    text, found = re.subn(
+        r"= pulse\.drive (%[\w#]+), %[\w#]+, (%[\w#]+) : "
+        r"!pulse\.drive_line, !pulse\.waveform, !pulse\.tone -> !pulse\.drive_line, !pulse\.tone",
+        rf"= pulse.call @gate16(\1, \2) : ({T}) -> ({T})",
+        text,
+    )
+    assert found
+    assert text.count("  func.func @main(") == 1
+    return text.replace("  func.func @main(", GATE + "  func.func @main(", 1)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_beside_classical_calls_are_placed_as_their_drives_are(policy):
+    """A program that takes an answer and branches on it, its drives applied
+    as calls: the calls are placed where the drives are."""
+    compiled, text, qudits, machine, controllers = compiled_and_text(_one_controller, policy)
+    loaded = pulse.load(
+        with_calls(unscheduled(text)),
+        entry="main",
+        qudits=qudits,
+        control_system=machine,
+        schedule=policy,
+    )
+    assert "pulse.call" not in loaded.mlir()
+    assert seen(loaded, controllers) == seen(compiled, controllers)
+
+
+def test_a_call_on_several_controllers_is_refused():
+    _, text, qudits, machine, _ = compiled_and_text(_shared_link, "asap")
+    with pytest.raises(
+        pulse.CompilationError,
+        match="do not place a pulse.call on a control system of several controllers yet",
+    ):
+        pulse.load(
+            with_calls(unscheduled(text)),
+            entry="main",
+            qudits=qudits,
+            control_system=machine,
+            schedule="asap",
+        )
+
+
+def test_a_schedule_for_a_scheduled_function_is_refused_with_classical_calls_too():
+    _, text, qudits, machine, _ = compiled_and_text(_one_controller, "alap")
+    with pytest.raises(pulse.CompilationError, match="main is scheduled already and schedule="):
+        pulse.load(text, entry="main", qudits=qudits, control_system=machine, schedule="alap")
+
+
+@pulse.kernel(loop_exit="run_out")
+def flip_until_zero(qudit, tries: int):
+    d = get_drive_line(qudit)
+    r = get_readout_line(qudit)
+    for _ in range(tries):
+        drive(d, square(16, 0.5))
+        sync(d, r)
+        m = readout(r, square(100, 0.05))
+        sync(d, r)
+        if not m:
+            break
+        drive(d, square(16, 0.5))
+        sync(d, r)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_loop_that_runs_out_its_budget_is_scheduled_with_calls_in_its_round(policy):
+    """A loop that is left at run time and runs out its budget
+    (``loop_exit="run_out"``) is one loop whose rounds branch on whether it
+    has been left. With its drives applied as calls, one of them in the
+    branch on the readout, the calls are placed where the drives are: by
+    ``load(schedule=)``, which writes them out, and by the schedule on the
+    module, which keeps them."""
+    import dataclasses
+
+    from cudaq_pulse._loops import schedule_of
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+    from cudaq_pulse.compiler import ScheduledEvent
+
+    system = pulse.quantum_system("transmon_surface17")
+    compiled = pulse.compile(flip_until_zero, quantum_system=system, schedule=policy).lower(
+        system.qudits[0], 6
+    )
+    text = compiled.mlir()
+    assert text.count("pulse.run_out") == 1
+    allocated = re.findall(r"(%\w+) = pulse\.qudit_alloc \{qudit = 0 : i64\}", text)
+    assert len(allocated) == 1
+    text = re.sub(r"^ *%\w+ = pulse\.qudit_alloc .*\n", "", text, flags=re.M)
+    text = text.replace("func.func @main()", f"func.func @main({allocated[0]}: !pulse.qudit)")
+    text = re.sub(r" \{frequency_hz = [^}]*\}", "", text)
+    calls = with_calls(unscheduled(text))
+    assert calls.count("pulse.call @gate16") == 2
+
+    loaded = pulse.load(calls, entry="main", qudits=[system.qudits[0]], schedule=policy)
+    assert "pulse.call" not in loaded.mlir() and "pulse.run_out" in loaded.mlir()
+    assert len(compiled.schedule) == 18
+    assert list(loaded.schedule) == list(compiled.schedule)
+
+    module = native.MLIRPipeline().parse_to_module(calls)
+    module.schedule(policy)
+    module.run_passes(["pulse-verify"])
+    kept = module.print()
+    assert kept.count("pulse.call @gate16") == 2
+    assert kept.count("scf.for") == 1 and kept.count("pulse.run_out") == 1
+    assert list(schedule_of(module.event_tree(10_000), ScheduledEvent)) == [
+        dataclasses.replace(event, qudit=-1) for event in compiled.schedule
+    ]
+
+
+@pulse.classical(max_latency_ns=400, latency_mode="blocking", link="host")
+def waited_for(bits: pulse.Bits) -> pulse.Length[pulse.Bits, 1]:
+    return pulse.Bits([bits[0]])
+
+
+@pulse.kernel
+def syncs_after_an_answer(a, c):
+    ro = get_readout_line(a)
+    da = get_drive_line(a)
+    dc = get_drive_line(c)
+    for _ in range(2):
+        drive(da, square(16, 0.5))
+        sync(da, ro)
+        m = readout(ro, square(100, 0.05))
+        fix = waited_for.submit([m]).result()
+        sync(dc, ro)
+        if fix[0]:
+            drive(dc, square(16, 0.5))
+        sync(da, dc)
+
+
+D, R, TONE = "!pulse.drive_line", "!pulse.readout_line", "!pulse.tone"
+TIMED = "pulse.schedule_state = #pulse.schedule_state<timed>"
+# Functions that only sync the two lines they take.
+SYNCS = f"""
+  func.func private @sync_dr(%d: {D}, %r: {R}) -> ({D}, {R}) attributes
+      {{pulse.length_cycles = 0 : i64, {TIMED}}} {{
+    %s:2 = pulse.sync %d, %r : {D}, {R} -> {D}, {R}
+    return %s#0, %s#1 : {D}, {R}
+  }}
+  func.func private @sync_dd(%d: {D}, %e: {D}) -> ({D}, {D}) attributes
+      {{pulse.length_cycles = 0 : i64, {TIMED}}} {{
+    %s:2 = pulse.sync %d, %e : {D}, {D} -> {D}, {D}
+    return %s#0, %s#1 : {D}, {D}
+  }}
+"""
+# A function that drives a line and then syncs it with a readout line.
+DRIVE_THEN_SYNC = f"""
+  func.func private @drive_then_sync(%d: {D}, %r: {R}, %t: {TONE}) -> ({D}, {R}, {TONE}) attributes
+      {{pulse.length_cycles = 16 : i64, {TIMED}}} {{
+    %n = arith.constant 16 : i64
+    %amp = arith.constant 0.5 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t <{{duration_cycles = 16 : i64, start_cycles = 0 : i64}}> :
+          {D}, !pulse.waveform, {TONE} -> {D}, {TONE}
+    %s:2 = pulse.sync %d1, %r : {D}, {R} -> {D}, {R}
+    return %s#0, %s#1, %t1 : {D}, {R}, {TONE}
+  }}
+"""
+
+
+def _syncs_as_calls(text: str) -> str:
+    """*text*, not scheduled, with every sync as a call of a function that
+    only syncs its two lines, and every drive as a call."""
+    text = with_calls(text)
+    for name, other, count in (("sync_dr", R, 2), ("sync_dd", D, 1)):
+        text, found = re.subn(
+            rf"= pulse\.sync (%[\w#]+), (%[\w#]+) : {D}, {other} -> {D}, {other}",
+            rf"= pulse.call @{name}(\1, \2) : ({D}, {other}) -> ({D}, {other})",
+            text,
+        )
+        assert found == count
+    return text.replace("  func.func @main(", SYNCS + "  func.func @main(", 1)
+
+
+def _a_drive_and_its_sync_as_one_call(text: str) -> str:
+    """*text*, not scheduled, with the round's first drive and the sync
+    after it as one call of a function that holds both."""
+    pair = re.search(
+        rf"(%\w+), (%\w+) = pulse\.drive (%[\w#]+), %[\w#]+, (%[\w#]+) : "
+        rf"{D}, !pulse\.waveform, {TONE} -> {D}, {TONE}\n"
+        rf"( *)(%\w+):2 = pulse\.sync \1, (%[\w#]+) : {D}, {R} -> {D}, {R}\n",
+        text,
+    )
+    assert pair
+    _, tone, line, tone_in, pad, made, readout_line = pair.groups()
+    types = f"({D}, {R}, {TONE})"
+    text = text.replace(
+        pair.group(0),
+        f"{pad}{made}:3 = pulse.call @drive_then_sync({line}, {readout_line}, {tone_in})"
+        f" : {types} -> {types}\n",
+    )
+    text = re.sub(re.escape(tone) + r"\b(?!_)", f"{made}#2", text)
+    return text.replace("  func.func @main(", DRIVE_THEN_SYNC + "  func.func @main(", 1)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("form", [_syncs_as_calls, _a_drive_and_its_sync_as_one_call])
+def test_a_sync_a_call_runs_after_an_answer_waited_for_is_listed_as_the_sync_in_place(form, policy):
+    """An answer waited for as long as it takes opens a segment, and a sync
+    after it is listed no earlier than that segment starts. The same holds
+    where the sync is in a function a call runs, alone or after a drive:
+    the calls are placed where the operations are, and the two formats of
+    the controller export are those of the compiled program."""
+    system = pulse.quantum_system("transmon_surface17")
+    machine = _links()
+    compiled = pulse.compile(
+        syncs_after_an_answer, quantum_system=system, control_system=machine, schedule=policy
+    ).lower(system.qudits[0], system.qudits[2])
+    text, indices = module_of(compiled, "host")
+    calls = form(unscheduled(text))
+    assert "pulse.call @" in calls
+    loaded = pulse.load(
+        calls,
+        entry="main",
+        qudits=[system.qudits[i] for i in indices],
+        control_system=machine,
+        schedule=policy,
+    )
+    assert "pulse.call" not in loaded.mlir()
+    assert seen(loaded, ()) == seen(compiled, ())
+    for version in (1, 2):
+        assert loaded.export_to_controller(version=version) == compiled.export_to_controller(
+            version=version
+        )
+    flat = loaded.export_to_controller(version=1)
+    starts = [segment["start_cycles"] for segment in flat["segments"]]
+    syncs = [event for event in flat["events"] if event["kind"] == "sync"]
+    assert len(starts) == 3 and len(syncs) == 6
+    assert all(event["start_cycles"] >= starts[event["segment"]] for event in syncs)
+    # The sync after each answer stands where its segment starts.
+    assert [event["start_cycles"] for event in syncs[1::3]] == starts[1:]
+
+
+@pulse.classical(max_latency_ns=400, link="host")
+def taken_late(bits: pulse.Bits) -> pulse.Length[pulse.Bits, 1]:
+    return pulse.Bits([bits[0]])
+
+
+@pulse.kernel(unroll_threshold=0)
+def drives_in_a_loop_after_an_answer_waited_for(a, c):
+    ro = get_readout_line(a)
+    da = get_drive_line(a)
+    dc = get_drive_line(c)
+    late = taken_late.submit([readout(ro, square(100, 0.05))])
+    sync(da, ro)
+    fix = waited_for.submit([readout(ro, square(100, 0.05))]).result()
+    for _ in range(6):
+        drive(da, square(16, 0.5))
+        drive(dc, square(16, 0.5))
+    if late.result()[0]:
+        drive(dc, square(16, 0.5))
+    if fix[0]:
+        drive(da, square(16, 0.5))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_in_a_kept_loop_after_an_answer_waited_for_are_placed_as_their_drives_are(policy):
+    """A loop kept rolled after an answer waited for as long as it takes,
+    its drives applied as calls, on a link of one slot that also holds a
+    request whose answer is taken after the loop. The calls are placed where
+    the drives are: the same schedule, the same classical calls, and the
+    same link rows, each request counted in the slot until its answer is
+    due."""
+    from cudaq_pulse.classical import Link
+
+    system = pulse.quantum_system("transmon_surface17")
+    machine = pulse.ControlSystem(links={"host": Link(fixed_ns=50, feedback_ns=100, slots=1)})
+    compiled = pulse.compile(
+        drives_in_a_loop_after_an_answer_waited_for,
+        quantum_system=system,
+        control_system=machine,
+        schedule=policy,
+    ).lower(system.qudits[0], system.qudits[2])
+    text, indices = module_of(compiled, "host")
+    assert text.count("scf.for") == 1
+    calls = with_calls(unscheduled(text))
+    assert calls.count("pulse.call @gate16") == 4
+    loaded = pulse.load(
+        calls,
+        entry="main",
+        qudits=[system.qudits[i] for i in indices],
+        control_system=machine,
+        schedule=policy,
+    )
+    assert "pulse.call" not in loaded.mlir() and loaded.mlir().count("scf.for") == 1
+    assert seen(loaded, ()) == seen(compiled, ())
+    assert loaded.classical_report() == compiled.classical_report()
+    usage = loaded.controller_usage
+    assert usage == compiled.controller_usage
+    (link,) = usage.links
+    assert (link.calls_per_shot, link.peak_slots_used, link.slots) == (2, 1, 1)
+    assert usage.within_limits
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("outer", (3, 4, 40))
+def test_calls_in_rounds_of_rounds_load_under_resource_limits(outer, policy):
+    """Rounds of rounds with a call of a function of two drives at once in
+    each, loaded on a control system that runs two drives at once. Placed
+    from the end, the first call would start before time zero; the program
+    fits, and loads under every policy with the schedule the pass on the
+    module gives, its calls written out."""
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    system = pulse.quantum_system("transmon_surface17")
+    machine = pulse.ControlSystem(max_concurrent_drives=2, max_concurrent_readouts=1)
+    text = calls_in_rounds_of_rounds(outer)
+    loaded = pulse.load(
+        text, entry="kernel", qudits=system.qudits[:4], control_system=machine, schedule=policy
+    )
+    assert "pulse.call" not in loaded.mlir()
+    listed = [(e.kind, e.start_cycles, e.duration_cycles) for e in loaded.schedule]
+    assert len(listed) == outer * 5 * 5 + 11
+    assert min(start for _, start, _ in listed) == 0
+    module = native.MLIRPipeline().parse_to_module(text)
+    limits = {"max_drives": 2, "max_readouts": 1} if "rcp" in policy else {}
+    module.schedule(policy, **limits)
+    module.run_passes(["pulse-verify", "pulse-expand-calls"])
+    assert listed == [(kind, start, cycles) for kind, _, _, start, cycles in module.events()]
+    if "rcp" in policy:
+        edges = sorted(
+            edge
+            for kind, start, cycles in listed
+            if kind == "drive"
+            for edge in ((start, 1), (start + cycles, -1))
+        )
+        most = now = 0
+        for _, step in edges:
+            now += step
+            most = max(most, now)
+        assert most == 2
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_function_loaded_with_a_schedule_keeps_no_mark_and_no_call(policy):
+    """``load(schedule=)`` hands the pass the entry with the functions its
+    calls run beside it, marked as the one whose calls are written out once
+    they are placed. The mark is the loader's own: the loaded program has
+    none, in its module or its export, and holds no
+    call, so its schedule is a tree of its own events alone."""
+    compiled, text, qudits, machine, _ = compiled_and_text(_one_controller, policy)
+    loaded = pulse.load(
+        with_calls(unscheduled(text)),
+        entry="main",
+        qudits=qudits,
+        control_system=machine,
+        schedule=policy,
+    )
+    for program in (loaded, compiled):
+        assert "pulse.loaded_entry" not in program.mlir()
+        assert "pulse.call" not in program.mlir()
+        assert "loaded_entry" not in str(program.export_to_controller())
+        # Past the events it lists, the native module gives the schedule as a
+        # tree: one part, the events, with no part for functions that calls
+        # run. ScheduledKernel.schedule and .duration read that part alone.
+        tree = program._module.event_tree(0)
+        assert type(tree) is not list and len(tree) == 1
+    assert list(loaded.schedule) == list(compiled.schedule)
+    assert loaded.duration == compiled.duration
