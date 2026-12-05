@@ -10214,13 +10214,30 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("outcome") = -1, nb::call_guard<nb::gil_scoped_release>(),
            "Every drive on a path with the frame it plays with, and the "
            "frame each line's tone ends in")
-      .def("expectations", &PulseModule::expectations,
-           nb::call_guard<nb::gil_scoped_release>(),
-           "(number, operator name, qudits, start cycles, readouts before) "
-           "of each expectation")
-      .def("measurement_after", &PulseModule::measurement_after,
-           nb::call_guard<nb::gil_scoped_release>(),
-           "next_measurement, passing over expectations", nb::arg("path"))
+      .def(
+          "expectation_stops",
+          [](PulseModule &self, nb::object path) -> nb::object {
+            if (path.is_none()) {
+              std::vector<PulseModule::ExpectationStop> found;
+              {
+                nb::gil_scoped_release released;
+                found = self.expectations();
+              }
+              return nb::cast(std::move(found));
+            }
+            auto entries =
+                nb::cast<std::vector<std::vector<int64_t>>>(path);
+            std::optional<PulseModule::Measurement> next;
+            {
+              nb::gil_scoped_release released;
+              next = self.measurement_after(entries);
+            }
+            return nb::cast(std::move(next));
+          },
+          nb::arg("path").none(),
+          "Of a program that takes expectations: with path None, (number, "
+          "operator name, qudits, start cycles, readouts before) of each; "
+          "else next_measurement on path, passing over them")
       .def("next_measurement", &PulseModule::next_measurement,
            nb::call_guard<nb::gil_scoped_release>(),
            "The next measurement without an outcome on a path", nb::arg("path"))

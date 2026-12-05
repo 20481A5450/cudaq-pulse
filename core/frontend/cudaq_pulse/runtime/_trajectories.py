@@ -432,7 +432,7 @@ def simulate_trajectories(
         t_end = latest / clock_ghz
     if t_end < t_start:
         raise InvalidValueError(f"t_end ({t_end}) must not precede t_start ({t_start})")
-    found = module.next_measurement([]) if taken is None else module.measurement_after([])
+    found = module.next_measurement([]) if taken is None else module.expectation_stops([])
     if compiled.runtime_selects or (found is not None and found[4] <= t_end):
         raise UnsupportedError(
             "this register is simulated by trajectories, which do not take measurements "

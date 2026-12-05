@@ -182,7 +182,7 @@ class _Stop(NamedTuple):
 
 def _stops(module: Any, operators: dict[int, Any], qudits: tuple[int, ...]) -> list[_Stop]:
     stops = []
-    for number, name, on, start, before in module.expectations():
+    for number, name, on, start, before in module.expectation_stops(None):
         if number not in operators:
             raise UnsupportedError(
                 f"expectation {number} ({name}) is not among what the kernel returns, or the "
@@ -330,7 +330,7 @@ def simulated(
     ]
     while stack:
         state, t, entries, path, i, values = stack.pop()
-        found = module.measurement_after(entries)
+        found = module.expectation_stops(entries)
         if found is not None and found[4] > t_end:
             found = None
         while i < len(taken_stops):
