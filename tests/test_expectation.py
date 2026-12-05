@@ -880,13 +880,21 @@ _SWEEP_STEP = st.one_of(
 
 
 def _sweep_source(steps, with_statements):
+    # ("late",) fetches q1's drive line there rather than first: a qudit whose
+    # only line fetched before a statement is its readout line.
+    late = ("late",) in steps
     lines = [
         "def k(q0, q1):",
-        "    d0, d1 = get_drive_line(q0), get_drive_line(q1)",
+        "    d0 = get_drive_line(q0)"
+        if late
+        else "    d0, d1 = get_drive_line(q0), get_drive_line(q1)",
         "    r0, r1 = get_readout_line(q0), get_readout_line(q1)",
         "    taken = []",
     ]
     for step in steps:
+        if step[0] == "late":
+            lines.append("    d1 = get_drive_line(q1)")
+            continue
         if step[0] == "E":
             if with_statements:
                 lines.append(f"    taken.append(expectation(q{step[1]}, number))")
@@ -921,6 +929,14 @@ def _sweep_source(steps, with_statements):
         ("drive0", 3, 0.1),
     ],
     policy="asap",
+)
+@example(
+    steps=[("drive0", 2, 0.1), ("E", 1), ("late",), ("drive1", 3, 0.1)],
+    policy="asap",
+)
+@example(
+    steps=[("drive0", 2, 0.1), ("E", 1), ("E", 0), ("late",), ("drive1", 3, 0.1)],
+    policy="alap",
 )
 def test_mixed_programs_fuse_schedule_and_export_as_without_their_statements(steps, policy):
     # Statements anywhere (several in a row too), drives of mixed amplitudes,
@@ -1012,8 +1028,20 @@ def test_a_qudit_driven_through_a_line_fetched_after_the_statement_is_not_refuse
         return n
 
     lowered = pulse.compile(lazy, schedule="asap").lower(*system.qudits)
-    # Under asap the statement stands where b's readout line is, at 0.
+    # Under asap the statement stands at 0, b undriven; it takes no line of b
+    # (the program without it drops b's readout line), and names b.
     assert pulse.simulate(lowered, levels=2).returned == pytest.approx(1.0, abs=1e-6)
+    assert "simulation.qudits = array<i64: 1>" in lowered.mlir()
+
+    @pulse.kernel
+    def plain(a, b):
+        d = get_drive_line(a)
+        get_readout_line(b)
+        drive(d, square(40, 0.1))
+        drive(get_drive_line(b), square(40, 0.1))
+
+    without = pulse.compile(plain, schedule="asap").lower(*system.qudits)
+    assert _exported(lowered) == _exported(without)
 
 
 # ── A dialect of its own, loaded where a program holds one ───────────

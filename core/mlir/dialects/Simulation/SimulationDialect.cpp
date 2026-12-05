@@ -34,8 +34,10 @@ using pulse::printTiming;
 
 LogicalResult ExpectationOp::verify() {
   Operation *op = getOperation();
-  if (getLines().empty())
-    return emitOpError("takes at least one line of its qudit");
+  if (getLines().empty() && !op->hasAttr(kQudits))
+    return emitOpError("takes at least one line of its qudit, or names its "
+                       "qudits (")
+           << kQudits << ")";
   if (op->getNumResults() != op->getNumOperands())
     return emitOpError("takes ")
            << op->getNumOperands() << " line(s) and gives "

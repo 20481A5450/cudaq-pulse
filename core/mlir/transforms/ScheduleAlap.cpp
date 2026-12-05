@@ -7493,6 +7493,13 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     if (simulation::loaded()) [[unlikely]]
       region.walk([&](simulation::ExpectationOp expectation) {
         auto it = scheduler.samples.find(expectation);
+        // A statement that takes no line (its qudits' lines come later:
+        // simulation::kQudits) stands at the start of the program.
+        if (it == scheduler.samples.end() && expectation.getLines().empty()) {
+          expectation.setStartCycles(int64_t{0});
+          expectation.setDurationCycles(int64_t{0});
+          return;
+        }
         if (it == scheduler.samples.end() || it->second.size() != 1)
           return;
         int64_t start = it->second.front().start;

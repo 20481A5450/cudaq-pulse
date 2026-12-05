@@ -5376,13 +5376,17 @@ public:
       if (!expectation)
         return;
       std::vector<int64_t> qudits;
-      for (mlir::Value line : op->getOperands()) {
-        int64_t qudit = -1;
-        if (auto *allocation = trace(line))
-          qudit = pulse::quditOf(allocation);
-        if (llvm::find(qudits, qudit) == qudits.end())
-          qudits.push_back(qudit);
-      }
+      if (auto named =
+              op->getAttrOfType<mlir::DenseI64ArrayAttr>(simulation::kQudits))
+        qudits.assign(named.asArrayRef().begin(), named.asArrayRef().end());
+      else
+        for (mlir::Value line : op->getOperands()) {
+          int64_t qudit = -1;
+          if (auto *allocation = trace(line))
+            qudit = pulse::quditOf(allocation);
+          if (llvm::find(qudits, qudit) == qudits.end())
+            qudits.push_back(qudit);
+        }
       found.emplace_back(static_cast<int64_t>(expectation.getNumber()),
                          expectation.getOperatorName().str(), std::move(qudits),
                          expectation.getStartCycles().value_or(-1), readouts);
@@ -9331,6 +9335,20 @@ private:
       bool any = false;
       for (unsigned i = 0; i < count; ++i)
         drop[i] = untouched(i);
+      // The qudits the statement names, in order, where a qudit may come to
+      // take no line of its own (simulation::kQudits).
+      llvm::SmallVector<int64_t> named;
+      if (auto held =
+              op->getAttrOfType<mlir::DenseI64ArrayAttr>(simulation::kQudits))
+        named.assign(held.asArrayRef().begin(), held.asArrayRef().end());
+      else
+        for (unsigned i = 0; i < count; ++i) {
+          mlir::Operation *fetch = trace(op->getOperand(i));
+          int64_t index = fetch ? pulse::quditOf(fetch) : -1;
+          if (llvm::find(named, index) == named.end())
+            named.push_back(index);
+        }
+      bool keepNames = op->hasAttr(simulation::kQudits);
       // A qudit all of whose lines would go is driven by nothing: the
       // program without the statement does not have it.
       for (unsigned i = 0; i < count; ++i) {
@@ -9343,11 +9361,18 @@ private:
         if (!kept) {
           mlir::Operation *fetch = trace(op->getOperand(i));
           if (fetch && drivenAnywhere(fetch->getOperand(0))) {
-            // Driven through lines fetched after the statement: the
-            // statement keeps the lines it took of the qudit.
-            for (unsigned j = 0; j < count; ++j)
-              if (quditOf(j) == qudit)
-                drop[j] = false;
+            // Driven only through lines fetched after the statement: the
+            // statement lets go of the lines it took of the qudit, as the
+            // program without it drops them, and names the qudit itself.
+            // A qudit not bound yet keeps its lines.
+            if (llvm::is_contained(named, int64_t{-1})) {
+              for (unsigned j = 0; j < count; ++j)
+                if (quditOf(j) == qudit)
+                  drop[j] = false;
+              continue;
+            }
+            keepNames = true;
+            any = true;
             continue;
           }
           int64_t index = fetch ? pulse::quditOf(fetch) : -1;
@@ -9375,6 +9400,8 @@ private:
           op.getOperatorName(),
           // Read as built: not placed yet.
           /*start_cycles=*/{}, /*duration_cycles=*/{}, /*period_cycles=*/{});
+      if (keepNames)
+        kept->setAttr(simulation::kQudits, builder.getDenseI64ArrayAttr(named));
       for (unsigned i = 0, k = 0; i < count; ++i)
         if (!drop[i])
           op->getResult(i).replaceAllUsesWith(kept->getResult(k++));

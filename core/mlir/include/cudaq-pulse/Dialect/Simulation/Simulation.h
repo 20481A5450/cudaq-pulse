@@ -33,6 +33,13 @@ inline constexpr llvm::StringLiteral kDialectName = "simulation";
 /// through, where the first drive ended.
 inline constexpr llvm::StringLiteral kLineOffsets = "simulation.line_offsets";
 
+/// The attribute of an expectation that names its qudits (an array of i64,
+/// in the order the statement names them) where one of them takes no line of
+/// its own: a qudit driven only through lines fetched after the statement,
+/// whose lines the statement lets go of as the program without it drops
+/// them. Absent: the qudits are those of its lines.
+inline constexpr llvm::StringLiteral kQudits = "simulation.qudits";
+
 namespace detail {
 /// Set when a context first loads the dialect (SimulationDialect.cpp).
 extern std::atomic<bool> loaded;
