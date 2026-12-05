@@ -1633,6 +1633,25 @@ class ControlSystem:
     def __post_init__(self) -> None:
         from .compiler import _NO_DELAYS, _MachineModel
 
+        for name, minimum in (
+            ("max_concurrent_drives", 1),
+            ("max_concurrent_readouts", 1),
+            ("line_switch_penalty_cycles", 0),
+        ):
+            value = getattr(self, name)
+            if value is None and name != "line_switch_penalty_cycles":
+                continue
+            requirement = "positive int" if minimum else "non-negative int"
+            if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+                raise InvalidTypeError(
+                    f"ControlSystem.{name} must be a {requirement}, got {value!r}"
+                )
+            if value < minimum:
+                raise InvalidValueError(
+                    f"ControlSystem.{name} must be a {requirement}, got {value!r}"
+                )
+            object.__setattr__(self, name, int(value))
+
         if isinstance(self.controllers, Controller) or not isinstance(self.controllers, Iterable):
             raise InvalidTypeError(
                 f"ControlSystem.controllers is a list of pulse.Controller, got {self.controllers!r}"

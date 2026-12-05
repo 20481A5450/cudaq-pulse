@@ -139,6 +139,11 @@ kept = simulated.postselect(lambda branch: branch.levels[0] == 0)
 assert_type(kept, pulse.SimulationResult)
 assert_type(kept.acceptance, float)
 simulated.postselect(lambda branch: branch.answers("decode")[-1])
+# What the kernel returned, for all shots: read-only, shaped as the return.
+assert_type(simulated.returned, Any)
+simulated.returned = None  # type: ignore[misc]
+# A name a result does not hold is an error, also beside the name it reads lazily.
+_ = simulated.rounds  # type: ignore[attr-defined]
 
 
 def two_arguments(branch: object, extra: int) -> bool:

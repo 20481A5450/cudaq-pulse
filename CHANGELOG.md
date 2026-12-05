@@ -311,6 +311,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   there; nothing outside the round is traced again. A kernel without such
   an `if` decodes and traces as before, a `break` on a Python value
   included: what handles one is loaded only when a trace comes to one.
+- **What the kernel returned, for all shots.** A simulation with
+  `shots_count` now holds what the kernel returned, `result.returned`,
+  shaped as the kernel's `return` with a NumPy array of one entry per shot
+  in place of each number: a tuple or dict the kernel returned stays a tuple
+  or dict (`first, second = result.returned`), a list of numbers is one
+  array with a row per shot, and a number known at compile time is the array
+  that repeats it. A call of the kernel returns one shot's values as before.
+  `returned` is worked out from `records` when read: nothing is computed or
+  kept for it while the package is imported or a program is exported or
+  simulated, and it is `None` for a kernel that returns nothing and without
+  `shots_count`. A simulation whose window (`t_end`) ends before a
+  measurement the kernel returns, or that chooses a returned number, raises
+  `ExecutionError` naming that measurement when `returned` is read.
+  `postselect` gives it for the shots it keeps, and pickled
+  results and programs keep it. A kernel may now also return a number that
+  measurements made at its top level chose (`n = (1 if a else 0) + (1 if b
+  else 0)`; it was refused as "computed from a float parameter"), and a
+  dict of measurements (a call handed back the trace's values under its
+  keys). Not part of this: `emulation.emulate`, and a measurement or a
+  count made in a loop or branch.
+- **The -1 entries of `records`.** `records` holds -1 wherever a shot took
+  no measurement: a round after it left a loop, an arm of an `if` it did
+  not take. The kernels guide says so and gives the NumPy lines that read
+  around them (`records != -1`, `np.ma.masked_equal(records, -1)`,
+  `row[row != -1]`).
 - **`loop_exit="run_out"`.** A loop that is left when the program runs
   needs a control system that can leave a counted loop early, and none can
   yet, so such a kernel is refused ("this loop is left when the program
@@ -1446,6 +1471,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   integers and rounded once. Past some 2.3e9 rounds, where the rounding of
   listed phases may leave a late round's phase more than 1e-6 rad off, the
   check reads that phase as unknown and the step as the most it can be.
+- **Early validation of control-system scheduling limits.** Invalid types and
+  out-of-range values for `max_concurrent_drives`, `max_concurrent_readouts`
+  and `line_switch_penalty_cycles` now raise a focused error when a
+  `ControlSystem` is constructed.
+
+- **`compile(quantum_system=)` refuses what is not a quantum system.** A
+  registered name such as `"transmon_lattice:2"` or a qudit handle given as
+  `quantum_system=` without `control_system=` failed with an `AttributeError`
+  from inside `compile`. It is now an `InvalidTypeError` that names the type
+  it got, as with `control_system=`; for a name it says to make the system
+  with `pulse.quantum_system(name)`.
 - **`export_to_controller` checks `sample_rate_ghz` the same way in both
   formats.** In format /1, a NaN, an infinity or a string failed inside the
   arithmetic with a raw `ValueError`, `OverflowError` or `TypeError`, and a

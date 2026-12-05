@@ -205,6 +205,10 @@ class ExecutionWalker {
 public:
   ExecutionWalker(double clockGHz, const Path &path)
       : clockGHz(clockGHz), path(path) {}
+  // A walk is not copied: a copy of a BitWalker as an ExecutionWalker would
+  // keep the flag that says it is one.
+  ExecutionWalker(const ExecutionWalker &) = delete;
+  ExecutionWalker &operator=(const ExecutionWalker &) = delete;
 
   /// Called for every drive, readout and wait occurrence.
   std::function<void(const Occurrence &)> onTimed;
@@ -475,6 +479,10 @@ private:
         bits[target] = *bit;
       else
         bits.erase(target);
+      // Told as NaN alike: a bit not decided yet, and one not computed.
+      if (reportsBits) [[unlikely]]
+        reportBit(target,
+                  bit.value_or(std::numeric_limits<double>::quiet_NaN()));
     }
   }
 
@@ -745,9 +753,37 @@ private:
   static constexpr double kNotComputed =
       std::numeric_limits<double>::quiet_NaN();
   bool carriesBits = false;
+  /// Whether this walk is a BitWalker, which is told of each bit stored.
+  bool reportsBits = false;
   llvm::DenseMap<mlir::Value, double> bits;
   std::vector<int64_t> iteration;
   bool stopped = false;
+
+  friend class BitWalker;
+  void reportBit(mlir::Value target, double bit);
 };
+
+/// The walk, told of the bits it hands on. Only a walk that needs them is a
+/// BitWalker: an ExecutionWalker holds no hook and calls none.
+class BitWalker : public ExecutionWalker {
+public:
+  BitWalker(double clockGHz, const Path &path)
+      : ExecutionWalker(clockGHz, path) {
+    reportsBits = true;
+  }
+
+  /// Called for each bit (an i1 value) the walk carries into a loop's round
+  /// or out of a loop or an arm it ran. The results of a branch the walk
+  /// skips are not reported. It is given the value, what the path makes of
+  /// it (1 or 0; NaN where the path does not decide it yet and where the
+  /// walk cannot compute it), and the loop iteration the walk is in.
+  std::function<void(mlir::Value, double, const std::vector<int64_t> &)> onBit;
+};
+
+inline void ExecutionWalker::reportBit(mlir::Value target, double bit) {
+  auto &walker = static_cast<BitWalker &>(*this);
+  if (walker.onBit)
+    walker.onBit(target, bit, iteration);
+}
 
 } // namespace pulse

@@ -5,6 +5,9 @@
 import sys
 from pathlib import Path
 
+# SimulationResult is given what it reads from its records (returned) when
+# this module loads; autodoc lists it then.
+import cudaq_pulse.runtime._returned  # noqa: F401
 import sphinx
 from cudaq_pulse._build_config import PACKAGE_VERSION
 from sphinx.errors import ConfigError

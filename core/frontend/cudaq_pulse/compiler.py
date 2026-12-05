@@ -2544,12 +2544,13 @@ def compile[**P](
         another raises ``QuantumSystemMismatchError``, and a call without handles
         runs on it. A pinned kernel without static parameters is built now.
     """
-    from .kernel._kernel import CompiledKernel, Kernel
+    from .kernel._kernel import CompiledKernel, Kernel, _check_quantum_system
 
     if not isinstance(kernel, Kernel):
         raise InvalidTypeError(
             f"compile() expects a @cudaq_pulse.kernel, got {type(kernel).__name__}"
         )
+    _check_quantum_system(quantum_system)
     if control_system is None and quantum_system is not None:
         control_system = quantum_system.control_system
     options = CompileOptions.make(

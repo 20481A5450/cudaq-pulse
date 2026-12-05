@@ -136,7 +136,9 @@ class SimulationResult:
     their end times; ``branches`` holds one ``Branch`` per path, with its
     measured levels (one per entry of ``measurements``, -1 where that path
     did not measure), its probability and its classical calls.
-    ``records`` holds one row of levels per shot. With
+    ``records`` holds one row of levels per shot, -1 where the shot did not
+    take the measurement, and ``returned`` what the kernel returned, for all
+    shots. With
     ``branches="sampled"``, ``branches`` holds the branches the shots took,
     each with the fraction of shots that took it, and the state is their
     average. ``postselect`` gives the result over the branches a test
@@ -220,6 +222,12 @@ class SimulationResult:
             _states=[s for s, k in zip(states, kept, strict=True) if k],
         )
 
+    if TYPE_CHECKING:
+        # What a result reads beside its fields; ``runtime._returned`` holds
+        # it and says what it is.
+        @property
+        def returned(self) -> Any: ...
+
     def level_populations(self, qudit: int | Qudit | None = None) -> list[float]:
         """The probability of each level of *qudit*, from level 0 up: the
         diagonal of its reduced density matrix, summing to 1.
@@ -279,6 +287,19 @@ def _as_index(value: Any) -> int | None:
         return operator.index(value)
     except TypeError:
         return None
+
+
+# A result asked for a name its class does not hold comes here: ``returned``
+# is given to the class by the module that works it out, when it is first
+# read, and that module takes this method away again. It is set here, not
+# defined in the class, so that the class is made as it was without it.
+def _unheld(self: SimulationResult, name: str) -> Any:
+    from . import _returned
+
+    return _returned.first_read(self, name)
+
+
+SimulationResult.__getattr__ = _unheld  # type: ignore[attr-defined]
 
 
 # Refuse a *seed* that is not an integer of zero or more; a NumPy integer is
