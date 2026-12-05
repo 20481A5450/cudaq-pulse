@@ -546,7 +546,10 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    has a wait of run-time length, a loop whose rounds overlap, whose
    operations repeat with different periods or that runs while the qudit is
    busy outside it, and a branch whose arms keep the qudit busy for
-   different lengths, where the less busy arm is counted. It works on a
+   different lengths, where the less busy arm is counted. A call whose
+   float values set a wait length is read with that length, as its
+   ``.duration`` is; the module without the values (``.generic``) has its
+   waits at their lowest lengths, and none of its rows is exact. It works on a
    program ``pulse.load`` read as on a compiled one, and is built when
    read: a program that never reads it loads none of it.
 

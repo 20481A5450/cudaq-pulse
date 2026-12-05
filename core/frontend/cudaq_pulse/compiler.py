@@ -1244,8 +1244,12 @@ class ScheduledKernel:
         one round in which the qudit is driven, read out and idle, the number of rounds, and
         what the idle time costs at the qudit's T1 and T2 star (see
         ``QuditExposure``); ``print`` it for a table. Loops stay rolled, so
-        it costs the same for 2 rounds as for a million. ``UnsupportedError``
-        for a program whose schedule depends on its arguments' values."""
+        it costs the same for 2 rounds as for a million. A call whose float
+        values set a wait length is read in its own schedule, as its
+        ``duration`` is; a module without those values has its waits at
+        their lowest lengths, and none of its rows is exact.
+        ``UnsupportedError`` for a module that is not scheduled without its
+        float values."""
         from ._exposure import report
 
         return report(self)
