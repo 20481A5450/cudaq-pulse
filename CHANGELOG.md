@@ -2283,6 +2283,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module without the call's qudits, whose lines have none. They are read
   from the call's placed module and are the rows of the same kernel written
   for those qudits.
+- **`exposure` of a call whose float values set a wait length.** Its rows
+  were read from the module without the call's values, whose waits stand at
+  their lowest lengths: a 5 µs wait a `float` parameter sets counted as no
+  time at all, with idle 0, decay 0 and `exact` true, though `duration` and
+  `summary()` of the same call count it. The rows are now read from the
+  call's own schedule, as `duration` is, and equal those of the kernel with
+  the lengths written in. The module without values (`generic`) keeps its
+  lowest lengths and marks every row as not exact.
 - **A sum's operands keep their amplitudes in `shape_key`.** An operand's
   amplitude was dropped as an overall factor is, so
   `wf_add(gaussian(40, 0.1, 10), square(40, 0.05))` and the same sum with a
