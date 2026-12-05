@@ -277,15 +277,27 @@ public:
   };
   [[gnu::always_inline]] const Run &detuned(double frequencyHz, double fromHz,
                                             Wide anchor, int64_t cycles) const {
-    Run &run =
-        runs[(std::bit_cast<uint64_t>(frequencyHz) * 0x9e3779b97f4a7c15ULL) >>
-             62];
-    if (frequencyHz == run.frequency && fromHz == run.from &&
-        anchor == run.anchor && cycles - run.cycles == run.step) [[likely]]
+    Run &run = runOf(frequencyHz);
+    if (oneStrideOn(run, frequencyHz, fromHz, anchor, cycles)) [[likely]]
       advance(run);
     else
       restart(run, frequencyHz, fromHz, anchor, cycles);
     return run;
+  }
+  /// The run of detuned() when this read is one stride on from the latest
+  /// read of its place, moved on; else null, and nothing changes. A NaN
+  /// frequency is no run's: it gives null. With `Time` false the run's
+  /// time part is not moved on: a walk that reads only the turns
+  /// (Run::turns) of its runs saves that addition.
+  template <bool Time = true>
+  [[gnu::always_inline]] const Run *nextStride(double frequencyHz,
+                                               double fromHz, Wide anchor,
+                                               int64_t cycles) const {
+    Run &run = runOf(frequencyHz);
+    if (!oneStrideOn(run, frequencyHz, fromHz, anchor, cycles))
+      return nullptr;
+    advance<Time>(run);
+    return &run;
   }
 
   uint64_t a = 1, b = 1;
@@ -375,10 +387,24 @@ private:
     return scaled(x ? modulus - x : Wide{0},
                   uint64_t{0} - static_cast<uint64_t>(k));
   }
+  [[gnu::always_inline]] Run &runOf(double frequencyHz) const {
+    return runs[(std::bit_cast<uint64_t>(frequencyHz) *
+                 0x9e3779b97f4a7c15ULL) >>
+                62];
+  }
+  [[gnu::always_inline]] static bool oneStrideOn(const Run &run,
+                                                 double frequencyHz,
+                                                 double fromHz, Wide anchor,
+                                                 int64_t cycles) {
+    return frequencyHz == run.frequency && fromHz == run.from &&
+           anchor == run.anchor && cycles - run.cycles == run.step;
+  }
   /// `run` one stride on.
+  template <bool Time = true>
   [[gnu::always_inline]] void advance(Run &run) const {
     run.cycles += run.step;
-    run.time = sum(run.time, run.stepTime);
+    if constexpr (Time)
+      run.time = sum(run.time, run.stepTime);
     uint64_t rest = run.turns.rest + run.stepTurns.rest;
     bool carry = rest < run.turns.rest || rest >= b;
     if (carry)

@@ -182,7 +182,7 @@ struct ControllerWalk : ControllerExpressions {
   static constexpr int32_t kUnknownHeld = -2;
   /// Whether `tone` alone holds its phase: outside a branch and before
   /// any loop was walked, no copy of a tone's state exists.
-  bool owned(const Frame &tone) const {
+  LLVM_ATTRIBUTE_ALWAYS_INLINE bool owned(const Frame &tone) const {
     return tone.held >= 0 && ifDepth == 0 && !copied;
   }
 
@@ -220,8 +220,7 @@ struct ControllerWalk : ControllerExpressions {
       out = pulse::Turns::unknown();
     else
       out = turns().after(
-          from.phase,
-          turns().perCycle(tone.frequencyHz, tone.frameFrequencyHz),
+          from.phase, turns().perCycle(tone.frequencyHz, tone.frameFrequencyHz),
           at - from.cycles);
   }
   pulse::Turns phaseAt(const Frame &tone, int64_t at) const {
@@ -352,6 +351,9 @@ struct ControllerWalk : ControllerExpressions {
   /// Whether a change has touched the tone of the record about to be made
   /// (Phases::read).
   bool readSet = false;
+  /// The reads of a detuned tone's phase: the floats of their own the
+  /// export lists for them (ControllerEvents::build).
+  size_t detunedReads = 0;
   llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
   std::vector<ControllerRecord> result;
 
@@ -1324,10 +1326,10 @@ struct ControllerWalk : ControllerExpressions {
       trackPlayed(op);
   }
 
-  /// `phase` moved on by `radians`. Out of line: a program whose drives
-  /// carry no phase of their own never comes here. A program shifts by the
-  /// same value again and again: the grid keeps the latest one in turns.
-  LLVM_ATTRIBUTE_NOINLINE void shiftBy(Frame &tone, double radians) {
+  /// `phase` moved on by `radians`. A program shifts by the same value
+  /// again and again: the grid keeps the latest one in turns, and that
+  /// shift is one addition in place.
+  LLVM_ATTRIBUTE_ALWAYS_INLINE void shiftBy(Frame &tone, double radians) {
     if (counting &&
         std::bit_cast<uint64_t>(radians) == store.phases->grid.shiftBits &&
         owned(tone)) [[likely]] {
@@ -1356,9 +1358,42 @@ struct ControllerWalk : ControllerExpressions {
     hold(tone, grid.plus(from.phase, by), from.cycles);
   }
   /// The phase, in radians, of a tone that a change has touched, at cycle
-  /// `at`, with a drive's own `offset`; `read` then holds it in turns.
-  LLVM_ATTRIBUTE_NOINLINE double changedPhase(const Frame &tone, int64_t at,
-                                              double offset) {
+  /// `at`, with a drive's own `offset`; `read` then holds it in turns. A
+  /// detuned tone read drive after drive one stride apart, the most common
+  /// read of a changed tone, is made in place: two additions and the
+  /// conversion to radians.
+  LLVM_ATTRIBUTE_ALWAYS_INLINE double changedPhase(const Frame &tone,
+                                                   int64_t at, double offset) {
+    if (counting && tone.held >= 0 && offset == 0.0) [[likely]] {
+      const Held &from = store.phases->held[tone.held];
+      const pulse::TurnGrid &grid = store.phases->grid;
+      if (from.phase.known() && tone.frequencyHz != tone.frameFrequencyHz) {
+        // Only the rolled walk lists the phase in turns (exactRecord).
+        if (walk != Walk::Rolled) {
+          if (const pulse::TurnGrid::Run *run = grid.nextStride<false>(
+                  tone.frequencyHz, tone.frameFrequencyHz, from.phase.time,
+                  at - from.cycles)) {
+            ++detunedReads;
+            return pulse::TurnGrid::radiansOf(from.phase.value +
+                                              run->turns.fraction);
+          }
+        } else if (const pulse::TurnGrid::Run *run =
+                       grid.nextStride(tone.frequencyHz, tone.frameFrequencyHz,
+                                       from.phase.time, at - from.cycles)) {
+          ++detunedReads;
+          pulse::Turns &read = store.phases->read;
+          readSet = true;
+          read.value = from.phase.value;
+          read.time = run->time;
+          return pulse::TurnGrid::radiansOf(from.phase.value +
+                                            run->turns.fraction);
+        }
+      }
+    }
+    return changedPhaseOther(tone, at, offset);
+  }
+  LLVM_ATTRIBUTE_NOINLINE double changedPhaseOther(const Frame &tone,
+                                                   int64_t at, double offset) {
     const pulse::TurnGrid &grid = turns();
     pulse::Turns &read = store.phases->read;
     const Held &from = heldOf(tone);
@@ -1372,9 +1407,10 @@ struct ControllerWalk : ControllerExpressions {
     pulse::Turns::Wide whole = from.phase.value;
     read.value = from.phase.value;
     if (tone.frequencyHz != tone.frameFrequencyHz) {
+      ++detunedReads;
       const pulse::TurnGrid::Run &run =
-          grid.detuned(tone.frequencyHz, tone.frameFrequencyHz,
-                       from.phase.time, at - from.cycles);
+          grid.detuned(tone.frequencyHz, tone.frameFrequencyHz, from.phase.time,
+                       at - from.cycles);
       read.time = run.time;
       whole += run.turns.fraction;
     } else {
@@ -2016,7 +2052,7 @@ struct ControllerWalk : ControllerExpressions {
           return false;
     }
     auto toneIn = [&](const llvm::DenseMap<mlir::Operation *, Frame> &in,
-                       mlir::Operation *root) {
+                      mlir::Operation *root) {
       auto found = in.find(root);
       return found == in.end() ? startTone(root) : found->second;
     };
@@ -2849,6 +2885,10 @@ public:
     // Nothing built here is garbage until it is returned: a collection now
     // would only walk the heap.
     CollectorPause pause;
+    // A detuned tone's phase is a float of its own at each read: the table
+    // of floats is sized for those at once, rather than grown and moved
+    // again and again on the way.
+    floats.reserve(walk.detunedReads);
     size_t at = 0;
     return range(at, records.size());
   }
