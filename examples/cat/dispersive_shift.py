@@ -85,14 +85,14 @@ print(f"chi, formula:        {chi_formula / 1e6:.4f} MHz")
 
 # [start ramsey]
 # A Ramsey of the mode: (|0> + |1>) / sqrt(2) photons, the transmon in |k>,
-# idle for T; the mode's coherence turns chi T faster with the transmon in |1>.
+# idle for T; the mode's coherence turns 2 pi chi T more with the transmon in |1>.
 T_NS = 500.0
 
 
 @pulse.kernel
-def idle(q, m):
-    wait(get_drive_line(q), T_NS * pulse.ns)
-    wait(get_drive_line(m), T_NS * pulse.ns)
+def idle(q, m, wait_ns: float):
+    wait(get_drive_line(q), wait_ns * pulse.ns)
+    wait(get_drive_line(m), wait_ns * pulse.ns)
 
 
 phases = []
@@ -101,7 +101,7 @@ for k in (0, 1):
     psi = np.zeros(NQ * NR, dtype=complex)
     psi[k] = psi[k + NQ] = 1.0 / math.sqrt(2.0)
     rho = pulse.simulate(
-        idle, ancilla, mode, levels={0: NQ, 1: NR}, initial_state=psi
+        idle, ancilla, mode, T_NS, levels={0: NQ, 1: NR}, initial_state=psi
     ).density_matrix
     phases.append(cmath.phase(rho[k, k + NQ]))
 conditional = (phases[1] - phases[0] + math.pi) % (2 * math.pi) - math.pi
