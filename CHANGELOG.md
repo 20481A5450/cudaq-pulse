@@ -1397,6 +1397,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Simulating part of such a system reads the same list. Every dressed
   level, tone, frequency, fingerprint, pickle and export is as before, and
   a system that never asks for such a level does no new work.
+- **A wait length out of range at call time is an `InvalidValueError`.**
+  A wait whose length is computed from float parameters, given a length
+  that is not finite, rounds to a negative number of cycles or falls
+  outside its bounds, and the program-length checks those lengths feed
+  ("with these wait lengths the program lasts more than ..."), raised a
+  bare `ValueError`, which is not a `PulseError`. They now raise
+  `InvalidValueError` with the same messages; it is a `ValueError`, so
+  existing handlers keep working (#565).
 
 ### Fixed
 
@@ -1406,6 +1414,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   from inside `compile`. It is now an `InvalidTypeError` that names the type
   it got, as with `control_system=`; for a name it says to make the system
   with `pulse.quantum_system(name)`.
+- **`export_to_controller` checks `sample_rate_ghz` the same way in both
+  formats.** In format /1, a NaN, an infinity or a string failed inside the
+  arithmetic with a raw `ValueError`, `OverflowError` or `TypeError`, and a
+  rate of zero or `True` was "not a whole multiple of the clock"; format /2
+  let a string through as a raw `TypeError`. Both formats now check the rate
+  before using it: a value that is not a number, or a bool, raises
+  `InvalidTypeError`, and a NaN, an infinity, zero or a negative number
+  `InvalidValueError`, each naming the value. A rate that is not a whole
+  multiple of the clock in format /1 raises `InvalidValueError`, still a
+  `ValueError`.
+- **Close Matplotlib figure when `viz.save_schedule` fails.** `viz.save_schedule`
+  now closes its figure in a `finally` block so failed writes (such as an
+  unsupported file extension or missing directory) do not leak open figures.
 - **`controller.unroll` says what an exported program is.** A program that
   is not a mapping, a mapping without a `"format"`, or a format /2 program
   without one of the keys `unroll` reads failed with a `TypeError` or a

@@ -84,33 +84,33 @@ class _WaitLength:
         return (_rebuilt_wait, (self.source, self.lowest, self.highest, self.text, self.kernel))
 
     def check(self, values: Sequence[float]) -> None:
-        """Raise ``ValueError`` saying why the length is not allowed."""
+        """Raise ``InvalidValueError`` saying why the length is not allowed."""
         try:
             x = self.length(values)
         except ZeroDivisionError:
             x = math.nan
         if not math.isfinite(x):
-            raise ValueError(
+            raise InvalidValueError(
                 f"{self.kernel}(): the wait length {self.text} is {x!r}; it must be a "
                 "finite number of clock cycles"
             )
         cycles = math.floor(x + 0.5)
         if self.lowest is None:
             if self.highest is not None and cycles > self.highest:
-                raise ValueError(
+                raise InvalidValueError(
                     f"{self.kernel}(): the wait length {self.text} = {x!r} rounds to "
                     f"{cycles} clock cycles, above its highest length {self.highest}"
                 )
             return
         if cycles < 0 and self.lowest == 0:
-            raise ValueError(
+            raise InvalidValueError(
                 f"{self.kernel}(): the wait length {self.text} = {x!r} rounds to "
                 f"{cycles} clock cycles; a wait cannot be negative"
             )
         highest = _MAX_WAIT_CYCLES if self.highest is None else self.highest
         if not self.lowest <= cycles <= highest:
             bounds = (self.lowest, self.highest)
-            raise ValueError(
+            raise InvalidValueError(
                 f"{self.kernel}(): the wait length {self.text} = {x!r} rounds to "
                 f"{cycles} clock cycles, outside its bounds {bounds!r}"
             )
@@ -235,12 +235,12 @@ class _WaitLengths:
             if cycles > most:
                 kernel = timed[0].kernel
                 if controller:
-                    raise ValueError(
+                    raise InvalidValueError(
                         f"{kernel}(): with these wait lengths the program lasts more than "
                         f"{most} cycles op after op, more than any schedule of it fits in the "
                         "longest program of the controller (Controller.max_program_duration)"
                     )
-                raise ValueError(
+                raise InvalidValueError(
                     f"{kernel}(): with these wait lengths the program lasts more than 2**60 "
                     "cycles, more than a schedule counts"
                 )
