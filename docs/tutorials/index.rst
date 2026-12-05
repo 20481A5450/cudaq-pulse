@@ -23,9 +23,7 @@ themselves.
 
 A tutorial with a tab for each type of QPU shows each step's code for
 every target that runs it; pick the QPU at the top of the page, and the
-other tutorials keep the choice. Its card here names each target. A
-tutorial that runs on one target lives with that target's pages under
-:doc:`../targets/index`, and its card here names the target. Most run on
+other tutorials keep the choice. Its card here names each target. Most run on
 the transmon target's built-in ``transmon_surface17`` quantum system:
 :doc:`../targets/transmons/target` describes the target, and
 :doc:`../targets/transmons/transmon_surface17` shows the system's layout,
