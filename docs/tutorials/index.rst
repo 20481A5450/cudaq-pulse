@@ -246,8 +246,8 @@ For people with a device of their own. Read first:
 
 This group has a page of its own: :doc:`by_use_case/describe_a_qpu`.
 
-Simulation
-----------
+Simulate a device
+-----------------
 
 For people who run programs without control electronics; see also
 :doc:`../simulation/index`. Read first: :doc:`first_pulse_program`.
