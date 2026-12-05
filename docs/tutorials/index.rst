@@ -59,7 +59,7 @@ For everyone, after :doc:`../getting_started`. Read first:
 
       .. card-footer::
 
-         Transmons · Cat Qubits
+         Transmons · Cat Qubits · Neutral Atoms
 
 This group has a page of its own: :doc:`by_use_case/start`.
 
@@ -197,7 +197,7 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         Transmons · Cat Qubits
+         Transmons · Cat Qubits · Neutral Atoms
 
    .. grid-item-card:: Calling Classical Code During Quantum Runtime
       :link: ../targets/transmons/tutorials/classical_calls
