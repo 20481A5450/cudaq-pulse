@@ -42,6 +42,7 @@ def load(
     control_system: ControlSystem | Controller | None = None,
     classical: Sequence[Any] = (),
     links: Mapping[int | str, str] | None = None,
+    schedule: str | None = None,
 ) -> ScheduledKernel:
     """The compiled program of *entry*, a scheduled function of *module*.
 
@@ -93,8 +94,28 @@ def load(
     answer before the latency and the link allow, or gives a submission
     less time than the link takes, is refused.
 
-    The schedule is kept as written: ``load`` does not schedule again. The
-    function is verified on its qudits and control system as every scheduled
+    The schedule is kept as written: ``load`` does not schedule again. A
+    function that is not scheduled is refused, unless *schedule* names the
+    policy to schedule it with: ``"asap"``, ``"alap"``, ``"rcp"`` or
+    ``"alap_rcp"``, as for ``compile`` (the two with resource limits take
+    them from the control system). As for ``compile``, a function that
+    ``"asap"`` or ``"alap"`` places past a limit of the control system on
+    how many drives or readouts play at once is scheduled with ``"rcp"`` or
+    ``"alap_rcp"`` instead, and the program's ``options.schedule`` names the
+    policy used. The entry is then scheduled where a
+    compiled program is: on its qudits, with the control system's clocks on
+    it. Only the entry is scheduled: a function it calls is kept as it is.
+    A call in the entry that states no start is placed by the function it
+    runs, which is scheduled already and records its length
+    (``pulse.length_cycles``), takes lines, tones, ``f64`` and ``i64``,
+    returns the lines and tones it takes, and holds drives, readouts, waits
+    of a fixed length, syncs and changes of a tone's phase or frequency; a call of any other
+    function, one that is not scheduled among them, is refused, as is every
+    call on a control system of several controllers. The classical functions
+    the entry calls are scheduled as a compiled kernel's are: with the
+    latencies, links and controllers of the control system. *schedule* with
+    a function that is scheduled already is refused. The function is
+    verified on its qudits and control system as every scheduled
     program is, and checked against what the controllers can play; either
     raises ``CompilationError``. A control system with line delays, or a
     controller with ``max_instructions`` or ``max_program_duration``, is
@@ -136,6 +157,7 @@ def load(
         CompileOptions,
         _check_controller,
         _ClassicalFunctions,
+        _limits_policy,
         _lowered,
     )
 
@@ -171,12 +193,18 @@ def load(
 
     if control_system is None:
         control_system = target.control_system
-    options = CompileOptions.make(control_system=control_system)
+    if schedule is None:
+        options = CompileOptions.make(control_system=control_system)
+    else:
+        options = CompileOptions.make(schedule=schedule, control_system=control_system)
     machine = options.machine
     if machine._line_delays:
         raise UnsupportedError(
             "load() keeps the function's schedule, and this control system has line "
             "delays, which move it; load on a control system without line delays"
+            if schedule is None
+            else "load() does not schedule a function on a control system with line "
+            "delays yet; load on a control system without line delays"
         )
     controllers = (
         (machine.controller,)
@@ -215,7 +243,7 @@ def load(
     try:
         generic: Any = builder.load_function(
             text,
-            entry,
+            entry if schedule is None else (entry, options.schedule),
             target.clock_ghz,
             len(placed),
             {
@@ -248,6 +276,18 @@ def load(
         )
     clocks = machine._clocked_builder(_NoTrace(), target)
     fine_delays = machine._clocked_module(bound, target, clocks, None)
+    if schedule is not None:
+        # Scheduled where a compiled program is: bound, with the control
+        # system's links and clocks on it; the calls the passes placed are
+        # then written out, as the loader writes those that came placed.
+        from ._programs import _schedule_args
+
+        try:
+            bound.schedule(*_schedule_args(options, clocks))
+        except (RuntimeError, ValueError) as error:
+            if isinstance(error, CompilationError):
+                raise
+            raise CompilationError(str(error), code="other") from None
     # The schedule as written is verified on the bound module, as a compiled
     # one is. A module that calls classical functions is also checked against
     # their latencies and its links: an answer is taken no earlier than it
@@ -283,7 +323,29 @@ def load(
         called = _ClassicalFunctions(stated)
         called.routes = routes
         program.classical = called
-    program = _check_controller(program)
+    if schedule is None:
+        program = _check_controller(program)
+    else:
+        try:
+            program = _check_controller(program)
+        except CompilationError as error:
+            # Placed past a concurrency limit by asap or alap: loaded again
+            # under the policy that keeps to the limits, as compile does.
+            placed_by = _limits_policy(error, options)
+            try:
+                return load(
+                    module,
+                    entry=entry,
+                    qudits=placed,
+                    control_system=control_system,
+                    classical=classical,
+                    links=links,
+                    schedule=placed_by,
+                )
+            except Exception:
+                # Placed by the limits, the program fails otherwise: the
+                # limit it is over is the error to give.
+                raise error from None
     # The schedule's length, counted in the module: no event is made for it.
     # A schedule of up to _LISTED_EVENTS events is a list of them, and the
     # count refuses the readout that list would.

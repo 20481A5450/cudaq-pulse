@@ -32,7 +32,9 @@ has a tab on at least one use-case tutorial, and its index links each page
 it has a tab on with ``?target=<id>``, which opens the page on that tab.
 
 No page of the docs is listed in two tables of contents, so each has one
-place in the navigation.
+place in the navigation. The targets' index is listed in the table of
+contents of ``docs/simulation/index.rst``, and Simulation in Learn's, so the
+targets sit in the navigation under Learn > Simulation.
 """
 
 from __future__ import annotations
@@ -216,6 +218,12 @@ def test_no_page_is_in_two_tables_of_contents():
     counts = Counter(name for page in _DOCS.rglob("*.rst") for name in _toctree(page))
     twice = sorted(name for name, n in counts.items() if n > 1)
     assert twice == []
+
+
+def test_the_targets_are_listed_under_simulation_and_simulation_in_learn():
+    assert "targets/index" in _toctree(_DOCS / "simulation" / "index.rst")
+    assert "simulation/index" in _toctree(_DOCS / "index.rst")
+    assert "targets/index" not in _toctree(_DOCS / "index.rst")
 
 
 @pytest.mark.parametrize("folder", _FOLDERS, ids=lambda p: p.name)

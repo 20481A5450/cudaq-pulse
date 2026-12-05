@@ -23,6 +23,7 @@ tutorial.
    :maxdepth: 1
 
    ../user_guide/gpu_execution
+   ../targets/index
 
 What you can do with a compiled program
 ---------------------------------------
