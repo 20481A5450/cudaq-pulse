@@ -5393,13 +5393,16 @@ public:
     llvm::DenseMap<mlir::Operation *, Numbered> numbered;
     for (mlir::scf::ForOp loop : runOutLoops()) {
       std::optional<unsigned> bit;
+      // The guard's condition is looked up among the values the loop
+      // carries rather than cast to a block argument: a cast instantiated
+      // here is the copy the whole module links, and GCC builds this one
+      // without inlining the test, which slows every cast elsewhere.
+      auto carriedValues = loop.getRegionIterArgs();
       for (mlir::Operation &op : loop.getBody()->without_terminator())
         if (auto guard = mlir::dyn_cast<mlir::scf::IfOp>(op))
-          if (auto tested =
-                  mlir::dyn_cast<mlir::BlockArgument>(guard.getCondition());
-              tested && tested.getOwner() == loop.getBody() &&
-              tested.getArgNumber() > 0) {
-            bit = tested.getArgNumber() - 1;
+          if (auto tested = llvm::find(carriedValues, guard.getCondition());
+              tested != carriedValues.end()) {
+            bit = static_cast<unsigned>(tested - carriedValues.begin());
             break;
           }
       if (!bit)
@@ -5431,16 +5434,19 @@ public:
       mlir::Operation *owner = nullptr;
       unsigned carried = 0;
       bool entering = false;
-      if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(target)) {
+      // No cast that tests for a block argument (see above): a value no
+      // operation defines is one.
+      if (mlir::Operation *def = target.getDefiningOp()) {
+        owner = def;
+        carried = mlir::cast<mlir::OpResult>(target).getResultNumber();
+      } else {
+        auto argument = mlir::cast<mlir::BlockArgument>(target);
         // A loop's region arguments: its counter, then what it carries.
         if (argument.getArgNumber() == 0)
           return;
         owner = argument.getOwner()->getParentOp();
         carried = argument.getArgNumber() - 1;
         entering = true;
-      } else if (auto result = mlir::dyn_cast<mlir::OpResult>(target)) {
-        owner = result.getOwner();
-        carried = result.getResultNumber();
       }
       auto loop = owner ? numbered.find(owner) : numbered.end();
       if (loop == numbered.end() || carried != loop->second.bit)
