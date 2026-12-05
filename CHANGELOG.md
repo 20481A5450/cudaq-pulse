@@ -707,6 +707,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`compile()`, `@kernel` and kernel arguments raise library errors.** A
+  `compile()` of something that is not a kernel, `@kernel` on something that
+  is not a function, and a float argument that is not a real number now raise
+  `pulse.InvalidTypeError`; a `cache_size` or `CUDAQ_PULSE_CACHE_SIZE` that is
+  not a positive integer raises `pulse.InvalidValueError`. The messages are
+  unchanged, and `except TypeError` and `except ValueError` still catch them,
+  so `except pulse.PulseError` now does too.
 - **`Controller.max_fine_delay_ns` and `alignment_tolerance_cycles` errors
   name the value.** A value that is not a number, or a bool, now raises
   `pulse.InvalidTypeError`, and a NaN, an infinity or a negative number
@@ -1401,6 +1408,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`controller.unroll` says what an exported program is.** A program that
+  is not a mapping, a mapping without a `"format"`, or a format /2 program
+  without one of the keys `unroll` reads failed with a `TypeError` or a
+  `KeyError`. It now raises `pulse.InvalidTypeError` for a program that is
+  not a mapping and `pulse.InvalidValueError` for the others, naming the
+  missing key. An export of either format unrolls as before.
 - **`controller.evaluate_expression` refuses a term without its op, type or
   operands as documented.** A term whose `"type"` was missing or unknown, or
   whose `"of"` was missing or not a list, failed with a bare `KeyError` or
