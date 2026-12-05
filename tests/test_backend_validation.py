@@ -242,6 +242,50 @@ def test_the_corpus_branches_on_whether_an_answer_came_in_time_and_on_the_answer
     assert again < 0.05 < other
 
 
+def _branch_exports():
+    dev = _validation._device(ControlSystem())
+    kernel = _validation._corpus()["branch"]
+    lowered = pulse.compile(kernel, quantum_system=dev).lower(*dev.qudits[:2])
+    return lowered.export_to_controller(), lowered.export_to_controller(version=2)
+
+
+def test_unroll_gives_a_format_1_program_back_as_a_copy():
+    flat, _ = _branch_exports()
+    back = unroll(flat)
+    assert back == flat and back is not flat
+
+
+_NOT_AN_EXPORT = 'unroll() takes an exported program (a mapping with a "format"), got '
+
+
+@pytest.mark.parametrize(
+    ("program", "error", "message"),
+    [
+        ([], pulse.InvalidTypeError, _NOT_AN_EXPORT + "list"),
+        ({}, pulse.InvalidValueError, _NOT_AN_EXPORT + 'a mapping without "format"'),
+        ({"format": "x"}, pulse.InvalidValueError, "cannot unroll format 'x'"),
+        (
+            {"format": "cudaq-pulse.controller/2"},
+            pulse.InvalidValueError,
+            "cannot unroll a format /2 program without 'lines'",
+        ),
+    ],
+    ids=["list", "no-format", "unknown-format", "bare-format-2"],
+)
+def test_unroll_refuses_what_is_not_an_export(program, error, message):
+    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+        unroll(program)
+
+
+@pytest.mark.parametrize("key", ["lines", "waveforms", "events", "controller", "links"])
+def test_unroll_names_a_key_a_format_2_program_lacks(key):
+    _, structured = _branch_exports()
+    del structured[key]
+    message = f"cannot unroll a format /2 program without {key!r}"
+    with pytest.raises(pulse.InvalidValueError, match=f"^{re.escape(message)}$"):
+        unroll(structured)
+
+
 def test_a_backend_that_accepts_what_it_cannot_read_fails(monkeypatch):
     monkeypatch.syspath_prepend(str(_PLUGINS))
     from dummy_controller import DummyBackend
