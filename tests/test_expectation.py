@@ -1,15 +1,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """The statement ``expectation(qudit, operator)``: where it stands in time,
-what a simulation gives for it, and what refuses it.
+what a simulation gives for it, and what refuses it; and
+``result.code_state(qudit)``.
 
 Values are checked against closed forms (a displaced vacuum, a Rabi
-oscillation); placement against the same programs without the statement,
-generated at random, under each schedule policy.
+oscillation, a measured qubit, two qubits turned apart, a Fock state's
+loss) with the density matrix and with trajectories; placement and the
+exports against the same programs without the statement, generated at
+random, under each schedule policy.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import pickle
 
@@ -29,7 +33,7 @@ from cudaq_pulse.ops import (
     wait,
 )
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from tests.property_settings import examples
@@ -306,12 +310,19 @@ def test_other_uses_are_refused():
     q = QUBIT.qudits[0]
 
     @pulse.kernel
-    def pair(q0, q1):
+    def twice(q0, q1):
         get_drive_line(q0)
         get_drive_line(q1)
+        return expectation((q0, q1, q0), number)
+
+    _refused(twice, *_system(-2.0e8, 2).qudits, match="names a qudit twice")
+
+    @pulse.kernel
+    def one_without_a_line(q0, q1):
+        get_drive_line(q0)
         return expectation((q0, q1), number)
 
-    _refused(pair, *_system(-2.0e8, 2).qudits, match="of several qudits is not built yet")
+    _refused(one_without_a_line, *_system(-2.0e8, 2).qudits, match="fetch one first")
 
     @pulse.kernel
     def no_line(q):
@@ -344,16 +355,14 @@ def test_a_program_with_an_expectation_runs_only_in_a_simulation():
         return expectation(q, z)
 
     lowered = pulse.compile(k).lower(q)
-    with pytest.raises(NotImplementedError, match="only a\\s+simulation runs"):
-        lowered.export_to_controller()
 
     @pulse.kernel
     def plain(q):
         drive(get_drive_line(q), square(40, 0.1))
 
-    # An emulator of the controllers runs the pulses only: it takes the
-    # program as it takes the program without the statement.
-    assert lowered.export_to_emulator() == pulse.compile(plain).lower(q).export_to_emulator()
+    # Controllers and their emulator run the pulses only: they take the
+    # program as they take the program without the statement.
+    assert _exported(lowered) == _exported(pulse.compile(plain).lower(q))
     with pytest.raises(pulse.CompilationError, match="only a simulation has"):
         k(q)
     with pytest.raises(pulse.UnsupportedError, match="readout='model'"):
@@ -366,18 +375,323 @@ def test_a_program_with_an_expectation_runs_only_in_a_simulation():
     )
 
 
-def test_a_program_that_measures_is_refused_by_the_simulation():
+def _exported(lowered):
+    return [
+        json.dumps(lowered.export_to_controller(version=1), sort_keys=True),
+        json.dumps(lowered.export_to_controller(version=2), sort_keys=True),
+        json.dumps(lowered.export_to_emulator(), sort_keys=True),
+    ]
+
+
+@given(
+    steps=st.lists(_STEP, min_size=1, max_size=10),
+    places=st.lists(st.tuples(st.integers(0, 9), st.integers(0, 1)), min_size=1, max_size=3),
+)
+@settings(max_examples=examples(25), deadline=None)
+@example(steps=[("drive0", 1), ("drive0", 1)], places=[(0, 0), (1, 0)])
+def test_a_program_exports_byte_for_byte_as_without_its_expectations(steps, places):
+    # Fusion is left out: it joins two square drives only where one line
+    # passes straight from one to the other, which a statement between them
+    # stops (test_fusion_does_not_join_drives_across_a_statement). Each
+    # statement is of a qudit the program plays something on
+    # (test_a_statement_of_a_qudit_that_plays_nothing_keeps_its_lines).
+    # (A phase change of a tone plays nothing on the qudit's lines.)
+    played = {int(kind[-1]) for kind, _ in steps if kind[:-1] in ("drive", "wait", "readout")}
+    if any(kind == "sync" for kind, _ in steps):
+        played = {0, 1}
+    at = {i: q for i, q in places if i < len(steps) and q in played}
+    if not at:
+        return
+    system = _system(-2.0e8, 2)
+    options = {"passes": _PASSES, "quantum_system": system}
+    plain = pulse.compile(_kernel(_source(steps, None)), **options).lower(*system.qudits)
+    taken = pulse.compile(_kernel(_source(steps, at)), **options).lower(*system.qudits)
+    assert _exported(taken) == _exported(plain)
+
+
+def test_a_statement_of_a_qudit_that_plays_nothing_keeps_its_lines():
+    # The program without the statement plays nothing on qudit 1, so it is
+    # not simulated and the exports list no line of it; with the statement
+    # it keeps the lines fetched for it, and is simulated in its own state.
+    system = _system(-2.0e8, 2)
+
+    @pulse.kernel
+    def taken(a, b):
+        d = get_drive_line(a)
+        get_drive_line(b)
+        drive(d, square(40, 0.1))
+        return expectation(b, z)
+
+    @pulse.kernel
+    def plain(a, b):
+        d = get_drive_line(a)
+        get_drive_line(b)
+        drive(d, square(40, 0.1))
+
+    with_it = pulse.compile(taken).lower(*system.qudits)
+    without = pulse.compile(plain).lower(*system.qudits)
+    roles = [(line["qudit"], line["role"]) for line in with_it.export_to_controller()["lines"]]
+    assert roles == [(0, "drive"), (1, "drive")]
+    assert [(x["qudit"], x["role"]) for x in without.export_to_controller()["lines"]] == [
+        (0, "drive")
+    ]
+    assert pulse.simulate(with_it, levels=2).returned == pytest.approx(1.0)
+
+
+def test_fusion_does_not_join_drives_across_a_statement():
+    # What the default passes do today: the two drives stay two, at the
+    # times they have without the statement.
+    @pulse.kernel
+    def taken(q):
+        d = get_drive_line(q)
+        drive(d, square(40, 0.1))
+        n = expectation(q, number)
+        drive(d, square(40, 0.1))
+        return n
+
+    @pulse.kernel
+    def plain(q):
+        d = get_drive_line(q)
+        drive(d, square(40, 0.1))
+        drive(d, square(40, 0.1))
+
+    q = QUBIT.qudits[0]
+    assert _events(pulse.compile(taken).lower(q)) == [("drive", 0, 0, 40), ("drive", 0, 40, 40)]
+    assert _events(pulse.compile(plain).lower(q)) == [("drive", 0, 0, 80)]
+    assert _events(pulse.compile(taken, passes=_PASSES).lower(q)) == _events(
+        pulse.compile(plain, passes=_PASSES).lower(q)
+    )
+
+
+# ── Measurements, several qudits ─────────────────────────────────────
+
+
+def _turn_then_measure(angle):
     @pulse.kernel
     def k(q):
         d, r = get_drive_line(q), get_readout_line(q)
-        drive(d, square(40, 0.1))
-        n = expectation(q, z)
+        drive(d, square(_cycles(20.0), angle / 20.0))
+        before = expectation(q, z)
         sync(d, r)
-        readout(r, square(32, 0.05))
-        return n
+        m = readout(r, square(32, 0.05))
+        after = expectation(q, z)
+        return m, before, after
 
-    with pytest.raises(pulse.UnsupportedError, match="in a program that measures"):
-        pulse.simulate(k, QUBIT.qudits[0], levels=2)
+    return k
+
+
+@pytest.mark.parametrize("angle", [math.pi / 3, math.pi / 2, 2.0])
+def test_a_measurement_splits_the_values_by_branch_and_the_mean_is_their_weighted_sum(angle):
+    # A turn by angle t on a qubit: <Z> = cos t; a measurement then leaves
+    # +1 on the branch that read 0 (probability cos^2 t/2) and -1 on the
+    # other, whose weighted mean is cos t again.
+    q = QUBIT.qudits[0]
+    result = pulse.simulate(_turn_then_measure(angle), q, levels=2)
+    with pytest.raises(pulse.ExecutionError, match="simulate with shots_count"):
+        result.returned  # noqa: B018
+    p0 = math.cos(angle / 2) ** 2
+    by_level = {b.levels: b for b in result.branches}
+    assert by_level[(0,)].probability == pytest.approx(p0, abs=2e-3)
+    assert by_level[(0,)].values == pytest.approx((math.cos(angle), 1.0), abs=2e-3)
+    assert by_level[(1,)].values == pytest.approx((math.cos(angle), -1.0), abs=2e-3)
+    assert result.errors == (None, 0.0, 0.0)
+    assert result.counts == (None, pytest.approx(1.0), pytest.approx(1.0))
+
+    shots = pulse.simulate(_turn_then_measure(angle), q, levels=2, shots_count=400, seed=3)
+    m, before, after = shots.returned
+    assert m.shape == (400,) and set(m.tolist()) <= {0, 1}
+    # The means are the ensemble's, exact: the shots only count.
+    assert (before, after) == pytest.approx((math.cos(angle), math.cos(angle)), abs=2e-3)
+    assert shots.counts == (None, 400, 400)
+    kept = shots.postselect(lambda b: b.levels[0] == 1)
+    assert kept.returned[1:] == pytest.approx((math.cos(angle), -1.0), abs=2e-3)
+    assert kept.counts[1:] == (kept.records.shape[0],) * 2
+    assert [b.values for b in kept.branches] == [by_level[(1,)].values]
+
+
+def test_a_statement_at_the_time_a_measurement_ends_is_taken_in_program_order():
+    # Both read the qudit when the readout ends; the one written before the
+    # readout sees the state before it projects.
+    @pulse.kernel
+    def k(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(_cycles(20.0), math.pi / 2 / 20.0))
+        sync(d, r)
+        wait(d, 32)
+        first = expectation((q,), z)
+        m = readout(r, square(32, 0.05))
+        sync(d, r)
+        second = expectation(q, z)
+        return m, first, second
+
+    q = QUBIT.qudits[0]
+    text = pulse.compile(k).lower(q).mlir()
+    starts = [
+        x.split("start_cycles = ")[1].split(" ")[0]
+        for x in text.splitlines()
+        if "simulation.expectation" in x
+    ]
+    assert len(starts) == 2 and starts[0] == starts[1]
+    result = pulse.simulate(k, q, levels=2)
+    assert sorted(b.values[1] for b in result.branches) == pytest.approx([-1.0, 1.0], abs=2e-3)
+    assert all(b.values[0] == pytest.approx(0.0, abs=2e-3) for b in result.branches)
+
+
+def zz(a, b):
+    return z(a) @ z(b)
+
+
+def z_of_the_first(a, b):
+    return z(a)
+
+
+def test_an_operator_of_several_qudits_takes_them_in_the_order_named():
+    # Turns by t0 and t1 on two qubits that do not interact: <Z0 Z1> =
+    # cos t0 cos t1, and numpy's trace on the final state agrees.
+    t0, t1 = 0.7, 2.1
+    system = _system(-2.0e8, 2)
+
+    @pulse.kernel
+    def k(a, b):
+        da, db = get_drive_line(a), get_drive_line(b)
+        drive(da, square(_cycles(20.0), t0 / 20.0))
+        drive(db, square(_cycles(20.0), t1 / 20.0))
+        sync(da, db)
+        return (
+            expectation((a, b), zz),
+            expectation((a, b), z_of_the_first),
+            expectation((b, a), z_of_the_first),
+        )
+
+    result = pulse.simulate(k, *system.qudits, levels=2)
+    got = result.returned
+    zq = np.diag([1.0, -1.0])
+    # Register order: qudit 0 the least significant digit.
+    want = np.real(np.trace(np.kron(zq, zq) @ result.density_matrix))
+    assert got[0] == pytest.approx(want, abs=1e-9)
+    assert got == pytest.approx((math.cos(t0) * math.cos(t1), math.cos(t0), math.cos(t1)), abs=3e-3)
+
+
+def wrong(a):
+    return np.eye(len(a) + 1)
+
+
+def test_an_operator_of_the_wrong_size_is_refused_naming_the_statement():
+    @pulse.kernel
+    def k(q):
+        get_drive_line(q)
+        return expectation(q, wrong)
+
+    with pytest.raises(pulse.InvalidValueError, match=r"expectation 0: .* 3 x 3"):
+        pulse.simulate(k, QUBIT.qudits[0], levels=3)
+
+
+# ── The qubit a qudit encodes ────────────────────────────────────────
+
+
+@pytest.mark.level0
+def test_code_state_is_the_qubit_in_levels_0_and_1_with_the_leakage_above():
+    system = _system(-2.0e8, 2)
+
+    @pulse.kernel
+    def idle(a, b):
+        wait(get_drive_line(a), 8)
+        wait(get_drive_line(b), 8)
+
+    # Qudit 0 mixed over three levels, qudit 1 in level 1.
+    rho0 = np.diag([0.5, 0.3, 0.2]).astype(complex)
+    rho0[0, 1] = rho0[1, 0] = 0.1
+    rho1 = np.diag([0.0, 1.0, 0.0])
+    start = np.kron(rho1, rho0)
+    result = pulse.simulate(idle, *system.qudits, levels=3, initial_state=start)
+    first = result.code_state(system.qudits[0])
+    want = np.array([[0.5, 0.1], [0.1, 0.3]]) / 0.8
+    assert np.allclose(np.abs(first.density_matrix), np.abs(want), atol=1e-6)
+    assert first.leakage == pytest.approx(0.2, abs=1e-6)
+    second = result.code_state(system.qudits[1])
+    assert np.allclose(second.density_matrix, np.diag([0.0, 1.0]), atol=1e-6)
+    assert second.leakage == pytest.approx(0.0, abs=1e-9)
+
+
+def test_code_state_of_a_post_selected_result_and_of_one_qudit():
+    result = pulse.simulate(_turn_then_measure(math.pi / 2), QUBIT.qudits[0], levels=3)
+    kept = result.postselect(lambda b: b.levels[0] == 0)
+    assert np.allclose(kept.code_state().density_matrix, np.diag([1.0, 0.0]), atol=1e-6)
+    with pytest.raises(pulse.InvalidValueError, match="not in the result"):
+        result.code_state(5)
+
+
+# ── Trajectories ─────────────────────────────────────────────────────
+
+
+def _lossy(dense_up_to, levels=8):
+    """A linear mode that loses photons at 1/T1 (T1 = 400 ns)."""
+    from cudaq_pulse.runtime._trajectories import _TrajectoryOscillatorModel
+
+    return pulse.quantum_system(
+        name="lossy",
+        qudits={
+            0: PhysicalQudit(
+                0,
+                5.0e9,
+                0.4,
+                0.5,
+                anharmonicity_hz=0.0,
+                drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+            )
+        },
+        model=_TrajectoryOscillatorModel(levels={0: levels}, dense_up_to=dense_up_to),
+    )
+
+
+def _fock(n, levels=8):
+    psi = np.zeros(levels, dtype=complex)
+    psi[n] = 1.0
+    return psi
+
+
+@pulse.kernel
+def _decaying(q):
+    d = get_drive_line(q)
+    wait(d, 200)
+    n1 = expectation(q, number)
+    wait(d, 200)
+    return {"n1": n1, "n2": expectation(q, number), "a": expectation(q, lowering)}
+
+
+def test_trajectories_give_each_mean_with_its_error_against_the_closed_form():
+    # Fock 2 under loss alone: <n>(t) = 2 exp(-t / T1), at 100 and 200 ns;
+    # <a> = 0. The density matrix gives the same, with no error.
+    t1 = 400.0
+    want = {"n1": 2 * math.exp(-100.0 / t1), "n2": 2 * math.exp(-200.0 / t1)}
+    q = _lossy(10**6).qudits[0]
+    dense = pulse.simulate(_decaying, q, initial_state=_fock(2))
+    for key, value in want.items():
+        assert dense.returned[key] == pytest.approx(value, abs=2e-3)
+        assert dense.errors[key] == 0.0
+    shots = 2000
+    q = _lossy(0).qudits[0]
+    result = pulse.simulate(_decaying, q, initial_state=_fock(2), shots_count=shots, seed=11)
+    got, errors, counts = result.returned, result.errors, result.counts
+    for key, value in want.items():
+        assert 0.0 < errors[key] < 0.2
+        assert abs(got[key] - value) <= errors[key], (key, got[key], value, errors[key])
+        assert abs(got[key] - dense.returned[key]) <= errors[key]
+        assert counts[key] == shots
+    # <a> is not Hermitian: complex, with an error for each part.
+    assert isinstance(got["a"], complex) and isinstance(errors["a"], complex)
+    assert abs(got["a"].real) <= errors["a"].real and abs(got["a"].imag) <= errors["a"].imag
+    # The one branch holds the means.
+    assert result.branches[0].values == pytest.approx((got["n1"], got["n2"], got["a"]), abs=1e-12)
+    # The same seed gives the same values.
+    again = pulse.simulate(_decaying, q, initial_state=_fock(2), shots_count=shots, seed=11)
+    assert again.returned == got
+
+
+def test_trajectories_too_few_for_the_jumps_are_refused_by_name():
+    q = _lossy(0).qudits[0]
+    with pytest.raises(pulse.InvalidValueError, match="trajectories cannot resolve"):
+        pulse.simulate(_decaying, q, initial_state=_fock(2), shots_count=3, seed=1)
 
 
 # ── A dialect of its own, loaded where a program holds one ───────────

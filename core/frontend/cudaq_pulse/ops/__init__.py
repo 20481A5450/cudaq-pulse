@@ -272,16 +272,22 @@ def _expectation(qudit: Any, operator: Callable[..., Any]) -> float:
     is the photon number. Define it outside the kernel, as any function a
     kernel uses (a lambda or ``def`` in a kernel body is refused). A
     simulation calls it with ``a`` at the levels it simulates, so one
-    program is simulated at any number of levels.
+    program is simulated at any number of levels. Of several qudits, name
+    them in a tuple and give a function of one lowering operator each, on
+    their joint space in the order named (``a = A (x) 1``, ``b = 1 (x) B``):
+    ``expectation((q0, q1), zz)`` with ``def zz(a, b): return z(a) @ z(b)``.
 
     The statement takes no time: each line of the qudit stays where it is,
     and the value is taken at the latest of the times the qudit's lines have
-    reached (``sync`` them first when one moment is meant). Return what it
-    gives from the kernel; ``pulse.simulate(...).returned`` holds its value,
-    a float (a complex number where the operator is not Hermitian). It is a
-    value only a simulation has: a kernel returns it, and does not compute
-    with it. Hardware runs nothing for it, and the exports refuse a program
-    that holds one.
+    reached, so a pulse written after it on a line that is behind may play
+    before that time (``sync`` the lines first when one moment is meant).
+    Return what it gives from the kernel; ``pulse.simulate(...).returned``
+    holds its value, a float (a complex number where the operator is not
+    Hermitian at the simulated levels), ``.errors`` its stated error and
+    ``.counts`` the weight its mean is over. It is a value only a
+    simulation has: a kernel returns it, and does not compute with it.
+    Hardware runs nothing for it: the exports and controllers take the
+    program as if the statement were not there.
 
     Example::
 

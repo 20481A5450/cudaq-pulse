@@ -110,17 +110,13 @@ def returned(self: SimulationResult) -> Any:
         if qudits.__class__ is not tuple and "_expected" in vars(self):
             from ._expectations import returned_means
 
-            return returned_means(self, None)
+            return returned_means(self, _without_shots(getattr(qudits, "returns", None)))
         return None
     spec = getattr(qudits, "returns", None)
     if spec is None:
         return None
     if isinstance(spec, CompilationError):
         raise CompilationError(*spec.args, code=spec.code)
-    if "_expected" in vars(self):
-        from ._expectations import returned_means
-
-        return returned_means(self, len(records))
     column = {m.readout: i for i, m in enumerate(self.measurements) if not m.iteration}
     shots = len(records)
 
@@ -138,7 +134,70 @@ def returned(self: SimulationResult) -> Any:
             )
         return records[:, i].copy()
 
+    if "_expected" in vars(self):
+        from ._expectations import returned_means
+
+        return returned_means(self, _shaped(spec, level, shots))
     return _shaped(spec, level, shots)
+
+
+def _without_shots(spec: Any) -> Any:
+    """*spec*, of a kernel that returned an expectation, shaped for a
+    simulation without shots: numbers as they are; a measurement has no
+    value without shots."""
+    if isinstance(spec, CompilationError):
+        raise CompilationError(*spec.args, code=spec.code)
+    if spec.__class__ is _Measured or spec.__class__ is _Sequence and spec.kind is chosen:
+        raise ExecutionError(
+            "result.returned reads a measurement the kernel returned beside an "
+            "expectation; a measurement is read per shot: simulate with shots_count"
+        )
+    if spec.__class__ is _Sequence:
+        return spec.kind([_without_shots(i) for i in spec.items])
+    if spec.__class__ in (tuple, list):
+        return spec.__class__(_without_shots(i) for i in spec)
+    if spec.__class__ is dict:
+        return {key: _without_shots(i) for key, i in spec.items()}
+    return spec
+
+
+def errors(self: SimulationResult) -> Any:
+    """The stated error of each expectation value in ``returned``, shaped as
+    ``returned``: 0.0 from the density matrix; from trajectories, a bound at
+    the confidence of four standard errors of a normal mean (four standard
+    errors where at least 30 trajectories carry the mean, else the larger
+    of that and the empirical Bernstein bound; NaN for one trajectory).
+    ``None`` in place of a measurement or a number, and for a program that
+    takes no expectation (``expectation(...)``)."""
+    if "_expected" not in vars(self):
+        return None
+    from ._expectations import errors as stated
+
+    return stated(self)
+
+
+def counts(self: SimulationResult) -> Any:
+    """The weight each expectation value in ``returned`` is a mean over,
+    shaped as ``returned``: the number of shots (trajectories) that reached
+    the statement, or, without ``shots_count``, the probability of the
+    branches that reached it. ``None`` in place of a measurement or a
+    number, and for a program that takes no expectation."""
+    if "_expected" not in vars(self):
+        return None
+    from ._expectations import counts as stated
+
+    return stated(self)
+
+
+def code_state(self: SimulationResult, qudit: Any = None) -> Any:
+    """The state of the qubit *qudit* encodes: ``density_matrix``, 2 x 2 in
+    its two code states (levels 0 and 1 of a transmon), normalised to the
+    code space, and ``leakage``, the probability outside them. Every other
+    qudit is traced out. *qudit* may be left out when the result models one
+    qudit."""
+    from ._expectations import code_state as of
+
+    return of(self, qudit)
 
 
 # ── The rounds each shot started of a loop that is left ──────────────
@@ -196,5 +255,8 @@ def counted(result: SimulationResult, program: Any) -> tuple[dict[int, Any], dic
 # The class holds it from here on, as if it had defined it, and no longer
 # asks this module for a name it does not hold.
 setattr(SimulationResult, "returned", property(returned))  # noqa: B010
+setattr(SimulationResult, "errors", property(errors))  # noqa: B010
+setattr(SimulationResult, "counts", property(counts))  # noqa: B010
+setattr(SimulationResult, "code_state", code_state)  # noqa: B010
 if "__getattr__" in vars(SimulationResult):
     delattr(SimulationResult, "__getattr__")

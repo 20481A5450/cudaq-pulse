@@ -20,8 +20,8 @@ def SimulationDialect : Dialect {
 
     A context loads it only for a program that holds such a statement, so
     a program without one is built, scheduled and simulated in contexts that
-    do not know the dialect. The exports to controllers refuse a program
-    that holds one.
+    do not know the dialect. The exports to controllers take a program that
+    holds one as if the statement were not there.
   }];
   let cppNamespace = "::simulation";
   let dependentDialects = ["::pulse::PulseDialect"];
@@ -31,13 +31,13 @@ def ExpectationOp : Op<SimulationDialect, "expectation", []> {
   let summary = "Where a simulation takes an expectation value";
   let description = [{
     The point of the program where a simulation takes the expectation
-    value of an operator on a qudit: the kernel statement
-    `expectation(q, operator)`. It takes the qudit's lines and gives each
+    value of an operator on one qudit or several: the kernel statement
+    `expectation(q, operator)`. It takes the qudits' lines and gives each
     back at the time it came in, so it takes no time and no line waits for
     it; it stands at the latest of those times. `number` is its place among
     the kernel's expectations, counted from 0 in program order;
-    `operator_name` names the operator, a function of the qudit's lowering
-    operator that the program holds by that name.
+    `operator_name` names the operator, a function of the qudits' lowering
+    operators that the program holds by that name.
 
     ```mlir
     %d1, %r1 = simulation.expectation %d0, %r0 <{duration_cycles = 0 : i64, start_cycles = 40 : i64}>

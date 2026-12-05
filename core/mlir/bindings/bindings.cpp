@@ -4239,7 +4239,6 @@ public:
   nb::tuple controller_events(nb::handle parameters, nb::handle amplitudes,
                               nb::object slots, nb::object repeats,
                               nb::object periods, nb::object segments) {
-    refuseExpectations();
     ControllerObjects objects(parameters, amplitudes);
     std::unique_ptr<ControllerEventWalk> walk;
     std::vector<ControllerLine> lines;
@@ -4375,7 +4374,6 @@ public:
   /// are computed from; a qref argument stands for its qudit's native
   /// frequency (see nativeOffset).
   std::vector<ControllerWalk::Dependencies> controller_dependencies() {
-    refuseExpectations();
     return std::move(trackedWalk()->dependencies);
   }
 
@@ -4388,7 +4386,6 @@ public:
   /// if each copy plays the natives of the first: (natives, repeats, line
   /// periods).
   nb::object controller_native_tones(bool summarize, bool unsynced) {
-    refuseExpectations();
     if (!summarize)
       return nb::cast(std::move(trackedWalk()->natives));
     std::lock_guard<std::recursive_mutex> guard(*lock_);
@@ -4412,7 +4409,6 @@ public:
   /// the module of a call's values, the events match where loops roll alike.
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
   controller_rolled_dependencies() {
-    refuseExpectations();
     ControllerWalk walk(clock(), ControllerWalk::Walk::Rolled);
     walk.runTime = runTime_;
     walk.track = true;
@@ -4493,7 +4489,6 @@ public:
                      bool segments, bool rolled, nb::object waveform,
                      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
                      nb::object slots, bool exportable, nb::object ids) {
-    refuseExpectations();
     if (own && (rolled || std::get<0>(*own) < 1 || std::get<1>(*own) < 1 ||
                 std::get<2>(*own) < 1))
       throw std::invalid_argument("controller_program: a controller's ratio "
@@ -4592,7 +4587,6 @@ public:
                                  int64_t num, int64_t den, int64_t grid,
                                  nb::object slots, nb::object repeats,
                                  nb::object periods) {
-    refuseExpectations();
     if (num < 1 || den < 1 || grid < 1)
       throw std::invalid_argument("controller_events_on: the ratio and grid "
                                   "must be positive");
@@ -4695,7 +4689,6 @@ public:
       const std::map<int64_t, int64_t> &detectors, int64_t detectorRecovery,
       int64_t feedbackLatency, bool answerTimeouts,
       const std::vector<std::string> &timeoutFunctions, bool resolve) {
-    refuseExpectations();
     ControllerWalk walk(clock(), ControllerWalk::Walk::Sampled);
     std::vector<ControllerLine> lines;
     walkController(walk, lines, nullptr);
@@ -5300,22 +5293,6 @@ public:
     return result;
   }
 
-  /// Refuse a program that takes expectations: only a simulation runs one,
-  /// and nothing on a controller stands for it.
-  void refuseExpectations() {
-    if (simulation::loaded()) [[unlikely]]
-      if (module_
-              ->walk([](simulation::ExpectationOp) {
-                return mlir::WalkResult::interrupt();
-              })
-              .wasInterrupted())
-        throw NotSupportedYet(
-            "the program takes an expectation (expectation()), which only a "
-            "simulation runs, and the export to controllers has nothing to "
-            "stand for it; simulate it, or compile the kernel without the "
-            "statement");
-  }
-
   using Measurement =
       std::tuple<int64_t, std::vector<int64_t>, int64_t, double, double>;
 
@@ -5329,6 +5306,14 @@ public:
     if (simulation::loaded()) [[unlikely]]
       if (!expectations().empty())
         throw ExpectationsHeld("the program takes expectations");
+    return measurement_after(path);
+  }
+
+  /// next_measurement, for the path that simulates a program that takes
+  /// expectations (runtime/_expectations.py): the walk passes over them.
+  std::optional<Measurement>
+  measurement_after(const std::vector<std::vector<int64_t>> &path) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto readouts = readoutOps();
     pulse::Path chosen = toPath(path, readouts);
     double clockGHz = clock();
@@ -5361,23 +5346,39 @@ public:
     return next;
   }
 
-  /// (number, operator name, qudit, start cycles) of each expectation the
-  /// program takes, in program order: the qudit is the one whose lines it
-  /// takes, -1 for a qudit not bound yet; the start is -1 where it is not
-  /// placed. Each one stands directly in the function: the schedule passes
-  /// take no other yet.
-  using ExpectationStop = std::tuple<int64_t, std::string, int64_t, int64_t>;
+  /// (number, operator name, qudits, start cycles, readouts before) of each
+  /// expectation the program takes, in program order: the qudits are those
+  /// whose lines it takes, in the order it takes them (-1 for a qudit not
+  /// bound yet); the start is -1 where it is not placed; the readouts before
+  /// it are the readout ops that come before it in program order. Each one
+  /// stands directly in the function: the schedule passes take no other yet.
+  using ExpectationStop =
+      std::tuple<int64_t, std::string, std::vector<int64_t>, int64_t, int64_t>;
   std::vector<ExpectationStop> expectations() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     std::vector<ExpectationStop> found;
     pulse::AllocationTracer trace;
-    module_->walk([&](simulation::ExpectationOp op) {
-      int64_t qudit = -1;
-      if (auto *allocation = trace(op->getOperand(0)))
-        qudit = pulse::quditOf(allocation);
-      found.emplace_back(static_cast<int64_t>(op.getNumber()),
-                         op.getOperatorName().str(), qudit,
-                         op.getStartCycles().value_or(-1));
+    int64_t readouts = 0;
+    module_->walk([&](mlir::Operation *op) {
+      if (mlir::isa<pulse::ReadoutOp>(op) ||
+          op->getName().getStringRef() == "pulse.iq_acquire") {
+        ++readouts;
+        return;
+      }
+      auto expectation = mlir::dyn_cast<simulation::ExpectationOp>(op);
+      if (!expectation)
+        return;
+      std::vector<int64_t> qudits;
+      for (mlir::Value line : op->getOperands()) {
+        int64_t qudit = -1;
+        if (auto *allocation = trace(line))
+          qudit = pulse::quditOf(allocation);
+        if (llvm::find(qudits, qudit) == qudits.end())
+          qudits.push_back(qudit);
+      }
+      found.emplace_back(static_cast<int64_t>(expectation.getNumber()),
+                         expectation.getOperatorName().str(), std::move(qudits),
+                         expectation.getStartCycles().value_or(-1), readouts);
     });
     return found;
   }
@@ -7679,6 +7680,7 @@ public:
     llvm::SmallVector<mlir::Operation *> kernelReadouts;
     bool branched = false;
     bool copyable = false;
+    bool tookExpectation = false;
 
     auto bind = [&](int64_t vid, mlir::Value v) {
       ssa[vid] = v;
@@ -8686,6 +8688,7 @@ public:
             /*period_cycles=*/{});
         for (int64_t j = 0; j < n; ++j)
           bind(p[2 + 3 * j], expectation.getResult(j));
+        tookExpectation = true;
         break;
       }
 
@@ -9151,6 +9154,8 @@ public:
       pulse::runOutLeaveIf(leave);
 
     mlir::func::ReturnOp::create(*builder_, loc);
+    if (tookExpectation) [[unlikely]]
+      dropUntouchedLines(owningModule.get());
     // The kernel's numbers of its readouts, before any pass can copy one:
     // a copy (in both arms of an if, out of a peeled or unrolled loop)
     // reports as the readout the kernel made. Where no pass can copy one, a
@@ -9257,6 +9262,82 @@ public:
   }
 
 private:
+  /// Each expectation of `module` lets go of the lines that nothing but
+  /// statements touch (fetched, and used by nothing after them): the program
+  /// then holds the lines it would hold without them, which the passes drop
+  /// as they drop any line nothing uses. A qudit keeps its lines where the
+  /// statement touches all of them (its qudit plays nothing at all).
+  [[gnu::cold, gnu::noinline]] static void
+  dropUntouchedLines(mlir::ModuleOp module) {
+    llvm::SmallVector<simulation::ExpectationOp> found;
+    module.walk([&](simulation::ExpectationOp op) { found.push_back(op); });
+    // The last first: a line it lets go of may leave an earlier one's
+    // result unused.
+    for (simulation::ExpectationOp op : llvm::reverse(found)) {
+      unsigned count = op->getNumOperands();
+      auto untouched = [&](unsigned i) {
+        if (!op->getResult(i).use_empty())
+          return false;
+        // Back through the statements before it to where the line came from.
+        mlir::Value line = op->getOperand(i);
+        mlir::Operation *from = line.getDefiningOp();
+        while (from && mlir::isa<simulation::ExpectationOp>(from)) {
+          unsigned at = mlir::cast<mlir::OpResult>(line).getResultNumber();
+          line = from->getOperand(at);
+          from = line.getDefiningOp();
+        }
+        return from &&
+               mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(from);
+      };
+      pulse::AllocationTracer trace;
+      // The qudit (its qref) whose line operand `i` is.
+      auto quditOf = [&](unsigned i) -> mlir::Value {
+        mlir::Operation *fetch = trace(op->getOperand(i));
+        return fetch && fetch->getNumOperands() ? fetch->getOperand(0)
+                                                : mlir::Value();
+      };
+      llvm::SmallVector<bool> drop(count, false);
+      bool any = false;
+      for (unsigned i = 0; i < count; ++i)
+        drop[i] = untouched(i);
+      // A qudit all of whose lines would go keeps them.
+      for (unsigned i = 0; i < count; ++i) {
+        if (!drop[i])
+          continue;
+        mlir::Value qudit = quditOf(i);
+        bool kept = false;
+        for (unsigned j = 0; j < count; ++j)
+          kept |= !drop[j] && quditOf(j) && quditOf(j) == qudit;
+        if (!kept) {
+          for (unsigned j = 0; j < count; ++j)
+            if (quditOf(j) == qudit)
+              drop[j] = false;
+          continue;
+        }
+        any = true;
+      }
+      if (!any)
+        continue;
+      llvm::SmallVector<mlir::Value> lines;
+      llvm::SmallVector<mlir::Type> types;
+      for (unsigned i = 0; i < count; ++i)
+        if (!drop[i]) {
+          lines.push_back(op->getOperand(i));
+          types.push_back(op->getResult(i).getType());
+        }
+      mlir::OpBuilder builder(op);
+      auto kept = simulation::ExpectationOp::create(
+          builder, op.getLoc(), types, lines, op.getNumber(),
+          op.getOperatorName(),
+          // Read as built: not placed yet.
+          /*start_cycles=*/{}, /*duration_cycles=*/{}, /*period_cycles=*/{});
+      for (unsigned i = 0, k = 0; i < count; ++i)
+        if (!drop[i])
+          op->getResult(i).replaceAllUsesWith(kept->getResult(k++));
+      op->erase();
+    }
+  }
+
   /// Builds and reads from now on in a context of SimulationContextPool,
   /// charged `words` packed words: the program holds an expectation.
   [[gnu::cold, gnu::noinline]] void takeSimulationContext(int64_t words) {
@@ -9778,7 +9859,11 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "frame each line's tone ends in")
       .def("expectations", &PulseModule::expectations,
            nb::call_guard<nb::gil_scoped_release>(),
-           "(number, operator name, qudit, start cycles) of each expectation")
+           "(number, operator name, qudits, start cycles, readouts before) "
+           "of each expectation")
+      .def("measurement_after", &PulseModule::measurement_after,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "next_measurement, passing over expectations", nb::arg("path"))
       .def("next_measurement", &PulseModule::next_measurement,
            nb::call_guard<nb::gil_scoped_release>(),
            "The next measurement without an outcome on a path", nb::arg("path"))

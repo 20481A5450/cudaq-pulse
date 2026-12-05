@@ -10,9 +10,9 @@ statement's number and its operator, so what a kernel returns holds the
 operators a simulation needs (``runtime._expectations``).
 
 Not built yet, and refused by name: a statement in a loop, in an arm of an
-if, in a kernel called with a schedule of its own, in a program whose idle
-windows are replaced, of several qudits, or of a qudit none of whose lines
-the program has fetched before it.
+if, in a kernel called with a schedule of its own, or in a program whose idle
+windows are replaced. Refused: a qudit none of whose lines the program has
+fetched before it, and a qudit named twice.
 """
 
 from __future__ import annotations
@@ -87,11 +87,23 @@ def traced(emitter: Any, call_args: list[Any]) -> Expected:
             code="wrong_argument",
         )
     qudit, operator = call_args
-    if isinstance(qudit, (tuple, list)):
-        raise _not_yet("of several qudits")
-    if qudit.__class__ is not IRValue or qudit.vtype != "qref":
+    named = tuple(qudit) if isinstance(qudit, (tuple, list)) else (qudit,)
+    if not named:
         raise CompilationError(
-            f"expectation() takes a qudit first, got {type(qudit).__name__}",
+            "expectation() takes a qudit, or a tuple of qudits, first; got an empty "
+            f"{type(qudit).__name__}",
+            code="wrong_argument",
+        )
+    for one in named:
+        if one.__class__ is not IRValue or one.vtype != "qref":
+            raise CompilationError(
+                f"expectation() takes a qudit, or a tuple of qudits, first; got "
+                f"{type(one).__name__}",
+                code="wrong_argument",
+            )
+    if len({one.vid for one in named}) != len(named):
+        raise CompilationError(
+            "expectation() names a qudit twice; name each qudit of the operator once",
             code="wrong_argument",
         )
     if not callable(operator) or isinstance(operator, type):
@@ -114,18 +126,20 @@ def traced(emitter: Any, call_args: list[Any]) -> Expected:
     if _unrolled_loops():
         raise _not_yet("in a loop")
     lines = emitter._lines
-    values = []
-    for fetch in ("get_drive_line", "get_readout_line"):
-        held = lines.held.get((qudit.vid, fetch))
-        if held is not None:
-            values.append(held.cells[0].value)
-    if not values:
-        raise CompilationError(
-            "expectation() of a qudit none of whose lines the program has fetched before "
-            "it: the statement stands where the qudit's lines are; fetch one first, as "
-            "get_drive_line(q)",
-            code="unsupported_construct",
-        )
+    values: list[IRValue] = []
+    for one in named:
+        before = len(values)
+        for fetch in ("get_drive_line", "get_readout_line"):
+            held = lines.held.get((one.vid, fetch))
+            if held is not None:
+                values.append(held.cells[0].value)
+        if len(values) == before:
+            raise CompilationError(
+                "expectation() of a qudit none of whose lines the program has fetched "
+                "before it: the statement stands where the qudit's lines are; fetch one "
+                "first, as get_drive_line(q)",
+                code="unsupported_construct",
+            )
     number = getattr(builder, "expectation_count", 0)
     builder.expectation_count = number + 1
     name = getattr(operator, "__name__", None) or type(operator).__name__

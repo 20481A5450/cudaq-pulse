@@ -490,7 +490,7 @@ How it maps onto the library
    * - A value read from the simulated state
      - ``expectation(q, operator)`` in the kernel; the code states'
        density matrix from ``result.code_state(qudit)``
-     - Planned
+     - Built, outside loops and ifs
    * - The shipped system
      - ``pulse.quantum_system("cat_chain:3")``, made by a function when its
        name is looked up; :doc:`cat_chain` will show its numbers
