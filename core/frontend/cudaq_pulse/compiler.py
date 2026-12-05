@@ -892,8 +892,8 @@ class ScheduledKernel:
         order; a mapping, a str or a bytes is an ``InvalidTypeError``.
         Too few or too many values are an ``InvalidTypeError`` naming
         the parameters, and a wait length computed from the values that is not
-        a non-negative number of cycles within the wait's bounds a
-        ``ValueError``. A value that is not a real number (a bool, a numpy
+        a non-negative number of cycles within the wait's bounds an
+        ``InvalidValueError``. A value that is not a real number (a bool, a numpy
         bool or a str) is an ``InvalidTypeError``, and a NaN an
         ``InvalidValueError``, each raised here and naming the parameter, on
         the first bind of a module and on every later one; an infinity is an

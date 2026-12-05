@@ -111,6 +111,13 @@ def test_save_schedule_writes_the_image_and_closes_its_figure(lowered, tmp_path)
         viz.save_schedule(lowered, path, dpi=300)  # type: ignore[call-arg]
 
 
+def test_save_schedule_closes_its_figure_when_savefig_fails(lowered, tmp_path):
+    before = plt.get_fignums()
+    with pytest.raises(ValueError):
+        viz.save_schedule(lowered, tmp_path / "schedule.unknownext")
+    assert plt.get_fignums() == before
+
+
 def test_what_is_not_a_schedule_or_a_path_is_refused_before_matplotlib_loads(lowered, monkeypatch):
     monkeypatch.setitem(sys.modules, "matplotlib.pyplot", None)
     with pytest.raises(pulse.InvalidTypeError) as raised:
