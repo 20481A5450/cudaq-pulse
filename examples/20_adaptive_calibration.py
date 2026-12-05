@@ -165,6 +165,7 @@ if __name__ == "__main__":
     log = EstimateLog()
     compiled = pulse.compile(t1_shot, quantum_system=qs)
     iterations, block = 6000, 150
+    qpu = drift(qs, age)
     for i in range(iterations):
         alpha, beta, mean, sigma = store.values("alpha", "beta", "mean_hz", "sigma_hz")
         qpu = drift(qs, age)  # the quantum system at this iteration's age
