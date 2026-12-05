@@ -1408,6 +1408,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`compile(quantum_system=)` refuses what is not a quantum system.** A
+  registered name such as `"transmon_lattice:2"` or a qudit handle given as
+  `quantum_system=` without `control_system=` failed with an `AttributeError`
+  from inside `compile`. It is now an `InvalidTypeError` that names the type
+  it got, as with `control_system=`; for a name it says to make the system
+  with `pulse.quantum_system(name)`.
 - **`export_to_controller` checks `sample_rate_ghz` the same way in both
   formats.** In format /1, a NaN, an infinity or a string failed inside the
   arithmetic with a raw `ValueError`, `OverflowError` or `TypeError`, and a

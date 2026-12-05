@@ -603,6 +603,16 @@ class _Dispatcher:
             self._entries.clear()
 
 
+def _check_quantum_system(qs: Any) -> None:
+    """Refuse a *quantum_system* that is not a ``QuantumSystem`` (or ``None``)."""
+    if qs is None or isinstance(qs, QuantumSystem):
+        return
+    message = f"quantum_system must be a cudaq_pulse QuantumSystem, got {type(qs).__name__}"
+    if isinstance(qs, str):
+        message += f"; make one with pulse.quantum_system({qs!r})"
+    raise InvalidTypeError(message)
+
+
 def _pin_mismatch(name: str, pin: QuantumSystem, got: QuantumSystem) -> QuantumSystemMismatchError:
     if got == pin:
         return QuantumSystemMismatchError(
@@ -1016,10 +1026,7 @@ class CompiledKernel[**P]:
     """
 
     def __init__(self, kernel: Kernel[P], opts: CompileOptions, qs: QuantumSystem | None) -> None:
-        if qs is not None and not isinstance(qs, QuantumSystem):
-            raise TypeError(
-                f"quantum_system must be a cudaq_pulse QuantumSystem, got {type(qs).__name__}"
-            )
+        _check_quantum_system(qs)
         self.kernel = kernel
         self.quantum_system = qs
         self._dispatch = kernel._dispatcher_type(kernel, opts, None)
