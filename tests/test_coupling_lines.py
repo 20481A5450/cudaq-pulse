@@ -361,6 +361,98 @@ def test_a_controller_mixed_with_a_builtin_is_made_as_that_builtin_makes_it():
     ]
 
 
+def test_a_controller_mixed_with_an_extension_type_is_made_by_its_new():
+    # deque, array, BytesIO and Decimal (a heap type on 3.13 and later) are
+    # made by their own __new__, as without Controller's.
+    code = (
+        "import array, collections, decimal, io\n"
+        "import cudaq_pulse as pulse\n"
+        "from cudaq_pulse.controller import CouplingLine\n"
+        "class Q(pulse.Controller, collections.deque): pass\n"
+        "class A(pulse.Controller, array.array): pass\n"
+        "class B(pulse.Controller, io.BytesIO): pass\n"
+        "class De(pulse.Controller, decimal.Decimal): pass\n"
+        "for given in ({}, {'coupling_lines': [CouplingLine(0)]}):\n"
+        "    q = Q(**given); q.append(1); print(list(q))\n"
+        "    try:\n"
+        "        A(**given)\n"
+        "    except TypeError as error:\n"
+        "        print('TypeError', 'argument' in str(error))\n"
+        "    b = B(**given); b.write(b'ab'); print(b.getvalue())\n"
+        "    print(str(De(**given)), len(De(**given).coupling_lines))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split("\n")[:-1] == [
+        "[1]",
+        "TypeError True",
+        "b'ab'",
+        "0 0",
+        "[1]",
+        "TypeError True",
+        "b'ab'",
+        "0 1",
+    ]
+
+
+def test_a_mixins_own_new_after_controller_runs():
+    import fractions
+
+    class NewMix:
+        def __new__(cls, *args: object, **kwargs: object) -> NewMix:
+            made = super().__new__(cls)
+            made.made_by = 1  # type: ignore[attr-defined]
+            return made
+
+    class Seeded(dict):  # type: ignore[type-arg]
+        def __new__(cls, *args: object, **kwargs: object) -> Seeded:
+            made = super().__new__(cls)
+            made["seed"] = 1
+            return made
+
+    class Once:
+        made: object = None
+
+        def __new__(cls, *args: object, **kwargs: object) -> Once:
+            if cls.made is None:
+                cls.made = super().__new__(cls)
+            return cls.made  # type: ignore[return-value]
+
+    class F(pulse.Controller, fractions.Fraction):
+        pass
+
+    class A1(pulse.Controller, NewMix):
+        pass
+
+    class A3(pulse.Controller, Seeded):
+        pass
+
+    class A4(pulse.Controller, Once):
+        pass
+
+    for given in ({}, {"coupling_lines": [CouplingLine(0)]}):
+        assert F(3, 4, **given).numerator == 3  # type: ignore[call-arg]
+        assert A1(**given).made_by == 1  # type: ignore[attr-defined]
+        assert dict(A3(**given)) == {"seed": 1}
+    assert A4() is A4()
+
+
+# At module level, so that pickle finds it.
+class ControllerOSError(pulse.Controller, OSError):
+    pass
+
+
+def test_an_oserror_mixin_takes_its_fields_as_keywords():
+    import copy
+
+    made = ControllerOSError(clock_ghz=1.0)
+    assert made.clock_ghz == 1.0
+    assert pickle.loads(pickle.dumps(made)).clock_ghz == 1.0
+    assert copy.copy(made).clock_ghz == 1.0
+    lines = ControllerOSError(clock_ghz=1.0, coupling_lines=[CouplingLine(0)])
+    assert (lines.clock_ghz, lines.coupling_lines) == (1.0, (CouplingLine(0),))
+
+
 def test_controller_new_without_a_class_raises_as_object_new_does():
     with pytest.raises(TypeError, match="not enough arguments"):
         pulse.Controller.__new__()

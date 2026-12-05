@@ -9960,6 +9960,8 @@ void freezeType(nb::handle cls) {
 PyObject *gCouplingLinesKey = nullptr;
 PyObject *gPlainKey = nullptr;
 PyObject *gNoArgs = nullptr;
+PyObject *gMroKey = nullptr;
+PyObject *gNewKey = nullptr;
 newfunc gObjectNew = nullptr;
 // Controller, its dataclass __init__, and the __init__ below.
 PyObject *gControllerType = nullptr;
@@ -10042,25 +10044,55 @@ int routedByNew(PyObject *cls) {
   return 0;
 }
 
-/// An instance of `cls` as type.__call__ would make it without
-/// Controller's __new__: by the tp_new of the first built-in class on its
-/// chain of bases (object's, unless a base such as dict or Exception sets
-/// the layout), given the call's arguments without coupling_lines. object's
-/// takes none here: Controller's __init__ takes them.
+/// An instance of `cls` as super(Controller, cls).__new__ makes it: the
+/// __new__ of the first class after Controller in cls's MRO that defines
+/// one, given the call's arguments without coupling_lines. object's (most
+/// subclasses) takes none here, as before: Controller's __init__ takes
+/// them. A built-in's (dict, deque, an exception, ...) is given the
+/// positional ones only: its __new__ is not Controller's to give fields to
+/// (an OSError's refuses keywords once its class has another __new__).
 PyObject *newOfLayout(PyTypeObject *cls, PyObject *args, PyObject *kwds) {
-  PyTypeObject *base = cls;
-  while (base && (PyType_GetFlags(base) & Py_TPFLAGS_HEAPTYPE))
-    base = reinterpret_cast<PyTypeObject *>(PyType_GetSlot(base, Py_tp_base));
-  newfunc make =
-      base ? reinterpret_cast<newfunc>(PyType_GetSlot(base, Py_tp_new))
-           : gObjectNew;
-  if (make == gObjectNew || !make)
-    return gObjectNew(cls, gNoArgs, nullptr);
-  nb::object rest = nb::steal(PyTuple_GetSlice(args, 1, PyTuple_Size(args)));
-  if (!rest)
+  nb::object mro =
+      nb::steal(PyObject_GetAttr(reinterpret_cast<PyObject *>(cls), gMroKey));
+  if (!mro)
     return nullptr;
+  Py_ssize_t count = PyTuple_Size(mro.ptr());
+  Py_ssize_t at = 0;
+  while (at < count && PyTuple_GetItem(mro.ptr(), at) != gControllerType)
+    ++at;
+  PyObject *owner = nullptr;
+  for (Py_ssize_t i = at + 1; i < count; ++i) {
+    PyObject *base = PyTuple_GetItem(mro.ptr(), i);
+    if (base == reinterpret_cast<PyObject *>(&PyBaseObject_Type))
+      break;
+    nb::object own = nb::steal(PyObject_GetAttrString(base, "__dict__"));
+    if (!own)
+      return nullptr;
+    int defines = PySequence_Contains(own.ptr(), gNewKey);
+    if (defines < 0)
+      return nullptr;
+    if (defines) {
+      owner = base;
+      break;
+    }
+  }
+  if (!owner)
+    return gObjectNew(cls, gNoArgs, nullptr);
+  nb::object make = nb::steal(PyObject_GetAttr(owner, gNewKey));
+  if (!make)
+    return nullptr;
+  Py_ssize_t given = PyTuple_Size(args);
+  nb::object all = nb::steal(PyTuple_New(given));
+  if (!all)
+    return nullptr;
+  PyTuple_SetItem(
+      all.ptr(), 0,
+      nb::handle(reinterpret_cast<PyObject *>(cls)).inc_ref().ptr());
+  for (Py_ssize_t i = 1; i < given; ++i)
+    PyTuple_SetItem(all.ptr(), i,
+                    nb::handle(PyTuple_GetItem(args, i)).inc_ref().ptr());
   nb::object named;
-  if (kwds) {
+  if (kwds && !PyCFunction_Check(make.ptr())) {
     named = nb::steal(PyDict_Copy(kwds));
     if (!named)
       return nullptr;
@@ -10069,7 +10101,7 @@ PyObject *newOfLayout(PyTypeObject *cls, PyObject *args, PyObject *kwds) {
         (holds && PyDict_DelItem(named.ptr(), gCouplingLinesKey) < 0))
       return nullptr;
   }
-  return make(cls, rest.ptr(), named ? named.ptr() : nullptr);
+  return PyObject_Call(make.ptr(), all.ptr(), named ? named.ptr() : nullptr);
 }
 
 PyObject *controllerNew(PyObject *, PyObject *args, PyObject *kwds) {
@@ -10773,14 +10805,16 @@ NB_MODULE(_cudaq_pulse_native, m) {
   gCouplingLinesKey = PyUnicode_InternFromString("coupling_lines");
   gPlainKey = PyUnicode_InternFromString("_plain");
   gNoArgs = PyTuple_New(0);
+  gMroKey = PyUnicode_InternFromString("__mro__");
+  gNewKey = PyUnicode_InternFromString("__new__");
   // Named by the module's name, which __module__ is (stubgen reads it).
   nb::object moduleName = nb::steal(PyModule_GetNameObject(m.ptr()));
   if (!moduleName)
     throw nb::python_error();
   PyObject *controllerNewFunction =
       PyCFunction_NewEx(&gControllerNewDef, nullptr, moduleName.ptr());
-  if (!gObjectNew || !gCouplingLinesKey || !gPlainKey || !gNoArgs ||
-      !controllerNewFunction)
+  if (!gObjectNew || !gCouplingLinesKey || !gPlainKey || !gNoArgs || !gMroKey ||
+      !gNewKey || !controllerNewFunction)
     throw nb::python_error();
   m.attr("controller_new") = nb::steal(controllerNewFunction);
   m.def("take_coupling_lines", &takeCouplingLines,
