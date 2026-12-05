@@ -54,6 +54,28 @@ All of this use case: :doc:`../../tutorials/by_use_case/start`.
 
       Install, write one kernel, drive an atom to its Rydberg level, image it and read the schedule
 
+Estimate resources
+~~~~~~~~~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/estimate_resources`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: What a Program Takes: Reading a Schedule's Resources
+      :link: ../../tutorials/schedule_resources.html?target=neutral-atoms
+      :link-type: url
+      :link-alt: What a Program Takes: Reading a Schedule's Resources
+
+      Read a round on two atoms: its length, its pulses, each line's busy and idle time and the drives at once
+
+   .. grid-item-card:: Sizing a Simulation Before It Runs
+      :link: ../../tutorials/simulation_size.html?target=neutral-atoms
+      :link-type: url
+      :link-alt: Sizing a Simulation Before It Runs
+
+      Work out the size, steps and branches of a simulation of atoms in a row, and time a few
+
 Examples
 --------
 
