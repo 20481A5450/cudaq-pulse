@@ -42,6 +42,7 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseTimingFormat.h"
 
 #define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIfOp.h.inc"

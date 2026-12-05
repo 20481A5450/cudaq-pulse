@@ -342,3 +342,37 @@ def test_pulse_warnings_can_be_made_errors_at_once():
         warnings.filterwarnings("error", category=pulse.PulseWarning)
         with pytest.raises(pulse.UpgradeNotice):
             warnings.warn("use the newer format", pulse.UpgradeNotice, stacklevel=1)
+
+
+def test_threads_that_make_a_problem_first_each_make_one():
+    # Problem (and its subclasses) become the dataclass when first used. A
+    # thread that makes one while another makes the class the dataclass
+    # waits for it, and never finds the class between the two (on a
+    # free-threaded CPython, without the GIL, they run at once).
+    import subprocess
+    import sys
+
+    code = (
+        "import threading\n"
+        "from cudaq_pulse._errors import Problem\n"
+        "class Note(Problem):\n"
+        "    pass\n"
+        "start = threading.Barrier(16)\n"
+        "failed = []\n"
+        "def make(i):\n"
+        "    start.wait()\n"
+        "    try:\n"
+        "        made = (Note if i % 2 else Problem)('wrong', path=f'p{i}')\n"
+        "        assert made.path == f'p{i}' and str(made) == f'p{i}: wrong'\n"
+        "    except Exception as error:\n"
+        "        failed.append(repr(error))\n"
+        "threads = [threading.Thread(target=make, args=(i,)) for i in range(16)]\n"
+        "for t in threads: t.start()\n"
+        "for t in threads: t.join()\n"
+        "print(failed)\n"
+    )
+    for _ in range(8):
+        out = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=True
+        )
+        assert out.stdout.strip() == "[]"

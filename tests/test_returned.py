@@ -634,8 +634,11 @@ def test_a_program_scheduled_again_for_other_line_delays_returns():
         assert result.returned["both"].any()
 
 
-def test_a_program_of_a_quantum_system_with_parameter_drift_returns():
-    drifting = pulse.quantum_system("transmon_surface17", parameter_drift=True)
+def test_a_program_of_a_quantum_system_at_a_drift_age_returns():
+    from cudaq_pulse.quantum_systems.drift import Drift, ParameterDrift
+
+    qs = pulse.quantum_system("transmon_surface17")
+    drifting = Drift({q: ParameterDrift() for q in qs.physical_qudits})(qs, 1 * pulse.s)
     qudit = drifting.qudits[0]
     kernel = pulse.kernel(_pair)
     compiled = pulse.compile(kernel, control_system=CS)

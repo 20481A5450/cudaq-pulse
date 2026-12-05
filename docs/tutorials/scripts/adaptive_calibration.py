@@ -119,3 +119,52 @@ for shape, rate, wait_ns in likeliest.answers("update_t1"):
 #      127.7 µs     65.1 µs
 #      111.0 µs     56.6 µs
 #       98.1 µs     50.1 µs
+
+
+# %% A drifting qubit
+from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck, Telegraph
+
+hour = 3600 * pulse.s
+drift = Drift(
+    {
+        0: {
+            "t1_us": Telegraph(low_fraction=0.25, dwell_time=600 * pulse.s),
+            "frequency_hz": OrnsteinUhlenbeck(20e3, correlation_time=hour),
+        }
+    },
+    seed=11,
+)
+calibrated = system.physical_qudits[0]
+for hours in (0, 1, 2, 1):
+    true = drift(system, hours * hour).true_qudits[0]
+    offset_khz = (true.frequency_hz - calibrated.frequency_hz) / 1e3
+    print(f"{hours} h: T1 {true.t1_us:5.1f} µs, frequency {offset_khz:+5.1f} kHz")
+
+# Prints:
+#   0 h: T1  29.1 µs, frequency  +0.0 kHz
+#   1 h: T1   7.3 µs, frequency -16.7 kHz
+#   2 h: T1  29.1 µs, frequency -25.4 kHz
+#   1 h: T1   7.3 µs, frequency -16.7 kHz
+
+
+aged = drift(system, 1 * hour)
+print("compiles as the calibrated system:", aged.fingerprint == system.fingerprint)
+
+
+@pulse.kernel
+def t1_point(qubit, wait_ns: float):
+    drive_line = get_drive_line(qubit)
+    drive(drive_line, drive_line.get_calibration(pulse.gates.X))
+    wait(drive_line, wait_ns * pulse.ns)
+
+
+program = t1_point.lower(qubit, 20_000.0)
+for hours in (0, 1):
+    at_age = drift(system, hours * hour)
+    p1 = pulse.simulate(program, levels=2, quantum_system=at_age).level_population(1)
+    print(f"P(1) after 20 µs at {hours} h: {p1:.3f}")
+
+# Prints:
+#   compiles as the calibrated system: True
+#   P(1) after 20 µs at 0 h: 0.501
+#   P(1) after 20 µs at 1 h: 0.082

@@ -81,7 +81,7 @@ Then pick what you are doing
       :link-type: doc
       :link-alt: Simulate a device
 
-      Run a compiled program on a CPU or an NVIDIA GPU, or in virtual time against its classical services. Its CPU tutorial is "Your First Pulse Program". Flux lines are not modeled, so a simulated program has no entangling gate from a CZ.
+      Run a compiled program on a CPU or an NVIDIA GPU, or in virtual time against its classical services. Its CPU tutorial is "Your First Pulse Program". The calibrated CZ sends no pulse yet, so a simulated program has no entangling gate from it; a kernel can drive a flux pulse itself on a coupling line, on the CPU.
 
    .. grid-item-card:: Extend the compiler
       :link: architecture/pipeline

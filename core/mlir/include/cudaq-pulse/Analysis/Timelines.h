@@ -335,7 +335,12 @@ private:
   }
 
   void visitOp(mlir::Operation *op, unsigned context) {
+#if PULSE_COUPLED
+    if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) ||
+        (pulse::kCoupled && mlir::isa<pulse::GetCouplingLineOp>(op))) {
+#else
     if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op)) {
+#endif
       unsigned c = join(make(), context);
       lines.push_back({op, c});
       note(op, c);
@@ -531,7 +536,12 @@ private:
     if (resources.enabled) {
       int64_t drives = 0, readouts = 0;
       for (auto [op, c] : lines)
+#if PULSE_COUPLED
+        if (!pulse::kCoupled || !mlir::isa<pulse::GetCouplingLineOp>(op))
+          ++(mlir::isa<pulse::GetDriveLineOp>(op) ? drives : readouts);
+#else
         ++(mlir::isa<pulse::GetDriveLineOp>(op) ? drives : readouts);
+#endif
       if (drives > resources.maxDrives || readouts > resources.maxReadouts)
         return result;
     }
@@ -570,9 +580,16 @@ private:
       result.drives.assign(idOf.size(), 0);
       result.readouts.assign(idOf.size(), 0);
       for (auto [op, c] : lines)
+#if PULSE_COUPLED
+        if (!pulse::kCoupled || !mlir::isa<pulse::GetCouplingLineOp>(op))
+          ++(mlir::isa<pulse::GetDriveLineOp>(op)
+                 ? result.drives
+                 : result.readouts)[idOf[find(c)]];
+#else
         ++(mlir::isa<pulse::GetDriveLineOp>(op)
                ? result.drives
                : result.readouts)[idOf[find(c)]];
+#endif
     }
     return result;
   }

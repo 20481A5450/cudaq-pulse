@@ -13,6 +13,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
+  (`cudaq_pulse.quantum_systems.drift`) holds laws on named parameters and a
+  seed, apart from any system; `drift(qs, age)` is `qs` at that age, which
+  compiles, fingerprints and exports as `qs` and whose `true_qudits` and new
+  `true_couplings` `simulate` plays. Laws are keyed as `replace` names the
+  values: a qudit's fields, its `"drive"` and `"readout"` fields, and a
+  coupling's `"strength_hz"` by its pair of qudits. `(seed, parameter, age)`
+  fixes each value: one history per parameter, read at any age in any order
+  and in any process. New laws `RandomWalk`, `ConstantRate` and `LogWalk`
+  join `OrnsteinUhlenbeck` and `Telegraph`, and a law may be a plain function
+  `(calibrated, seconds, w)`, `w` the parameter's own Brownian path. A
+  `Drift` keeps dicts of its own (a law of one's own is held as given; `seed`
+  is read-only), a
+  coupling named in both orders is refused, and an age far past a law's time
+  scale is quick (an hour of a millisecond process in milliseconds).
 - **Targets in the documentation.** A new "Targets" section of Learn holds
   each kind of device the library is built for, with the same pages for each:
   a target page, a page per shipped system, the target's tutorials and its
@@ -515,6 +530,176 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   plays it as `shift_phase(line.tone, phase_rad)`: no pulse and no time.
   The operations guide's new "Phase frames and virtual Z gates" section
   gives the sign convention and why a simulated state is in the frame.
+- **Qudit tunings and coupling controls.** A qudit and a coupling say what
+  a baseband control does to them, as fields:
+  `PhysicalQudit(..., tuning=f)` and `Coupling(..., control=g)`, where `f`
+  and `g` are any callables of the amplitude of a pulse on the coupling
+  line (an offset from the idle point, signed); by position, a qudit's
+  tuning is its fifth argument (`PhysicalQudit(0, 5.0e9, 50.0, 30.0, f)`)
+  and a coupling's control and charge coupling follow its operator
+  (`Coupling((0, 1), 4.0e6, {}, None, g)`); the arguments taken by position
+  before keep their places. A coupling given `operator=` takes no control or
+  charge coupling yet. A tuning gives the
+  qudit's 0-1 frequency in Hz, or the frequency and the anharmonicity as a pair; a
+  control gives the pair's exchange in Hz, and at amplitude 0 the
+  coupling's `strength_hz`, which the system checks when it is built
+  (within 1 Hz; a `QuantumSystemDefinitionError` at `couplings[i].control`).
+  `Coupling(..., charge_coupling_hz=g_c)` is a pair coupled through
+  charge, whose exchange its qudits' tunings make, so both have a tuning;
+  a coupling has a control or a charge coupling, not both. A callable that
+  takes an array is called with a pulse's samples at once, one that takes
+  a number at each sample. The ready-made callables are in
+  `cudaq_pulse.quantum_systems.tuning`: `FluxTuning` (a flux-tuned
+  transmon; called, it gives the frequency and the anharmonicity, and
+  `frequency_at`, `anharmonicity_at` and `amplitude_for` read it),
+  `ExchangeControl` (an exchange tabulated against the amplitude; `at`
+  gives a `CouplingPoint`) and `Table` (any value tabulated against the
+  amplitude), each checked when it is given and naming its `source`. A
+  qudit or a coupling given one is of a class made from `PhysicalQudit` or
+  `Coupling` when that value is first given; one given none is built,
+  compared, printed and pickled by the code it always was. Two systems are
+  equal when their tunings and controls are the same objects, or
+  ready-made ones of equal values. A system whose qudits give an `Offset`
+  or no frequency has tunings and controls too and keeps its
+  `frequency_frame`; it has no charge couplings, which are made through
+  the qudits' frequencies in Hz. `frames="bare"` carries through. System
+  files list the ready-made callables under `tunings`, `controls` and
+  `interactions` (charge couplings); `as_dict()` refuses a function,
+  naming its path (`qudits[0].tuning`) and what to do, and a pickle
+  refuses a function it cannot name (a lambda, a function made in another
+  function). A calibration gives its qudits their tunings: a system built
+  with a calibration (`pulse.quantum_system(..., calibration=...)`,
+  `transmon_surface17(calibration=...)`) gives each qudit whose circuit the
+  calibration holds the `FluxTuning` of that circuit, and each pair it
+  calibrates of such qudits its g_c as `charge_coupling_hz`, so a kernel
+  that drives their coupling lines uses the calibration's circuits. They
+  are made when first read: such a qudit or coupling holds which
+  calibration made it and is otherwise built as before, and a system built
+  again with the same calibration takes what it built before. What a
+  calibration gives stays with the qudit and the coupling: a variant
+  (`replace(layout=)`, `clock_ghz=`, `control_system=`), a system built
+  from the qudits and a relabelled qudit keep the calibration's circuit,
+  and a pickle and a system file hold the tuning and g_c themselves (a
+  system file under `"calibrated"`, with the calibration's fingerprint), so
+  they read back equal, with the same fingerprint, without the
+  calibration. The circuits and g_c a system's qudits and couplings read
+  are part of its fingerprint: systems whose qudits read other circuits
+  are unequal. On `transmon_surface17` with its shipped calibration the
+  system, its fingerprint, its pickles and its system file are what they
+  were; a qudit of the same values at its index has the same tuning,
+  whatever its label and metadata, and a qudit changed in any other value
+  has none unless a calibration gives it one; the true qudits and couplings
+  of a system at a drift age keep the calibrated ones' tunings, controls
+  and g_c. Nothing
+  compiles, schedules, exports or simulates differently.
+- **Coupling lines in a kernel.** `get_coupling_line(*qudits)` fetches the
+  line of a control of the quantum system, of one qudit the line that tunes
+  it and of two the control of their coupling, and `drive(line, waveform)`
+  plays a real waveform on it at baseband, with no tone:
+  `drive(get_coupling_line(a), square(60 * pulse.ns, amplitude))`. The
+  amplitude is what the control receives (flux quanta from the idle point
+  for a `FluxTuning`), signed. `wait` and `sync` take the line, and every
+  schedule (`asap`, `alap`, `rcp`, `alap_rcp`) treats it as a line of its
+  own, in rolled loops and measurement-conditioned branches too. The line
+  must exist (the line of a qudit that a call binds, a parameter
+  annotated `Qudit`, is refused in a kernel with no control system, where
+  nothing checks it when the qudit is bound): the quantum system has
+  the control of exactly those qudits (the qudit's `tuning`, the coupling's `control`), and a control
+  system, when one is given, has a `CouplingLine` that acts on exactly
+  them; the error names what is missing and the lines that reach the
+  qudits. In the IR
+  it is a `!pulse.coupling_line` from `pulse.get_coupling_line`, and
+  a pulse on it is a `pulse.drive_baseband`, which has no tone (a kernel
+  still writes `drive`, and `pulse.drive` is unchanged); a module that
+  holds a coupling line says so with the unit attribute
+  `pulse.coupling_lines`, which the passes ask once; a waveform that may
+  have an
+  imaginary part is a `CompilationError`, at the kernel's line where the
+  kernel says so and from `pulse-verify` otherwise. A tone on it,
+  `line.tone`, a phase or frequency change of a tone, a readout or a
+  calibrated pulse on it are
+  errors that say so. `lowered.lines` lists a compiled kernel's lines in
+  the order `ScheduledEvent.line` numbers them, each a
+  `cudaq_pulse.compiler.Line`: its `index`, `role` (`"drive"`,
+  `"readout"`, `"coupling"`) and `qudits`, the `controller` that plays it
+  with the `output_qudits` its output reaches (every qudit of a shared
+  `DriveLine([0, 1], ...)`) and its `delay_ns` (`None` without a control
+  system; the repr leaves out what is `None`), and for a
+  coupling line the `component` it reaches (the qudit's `tuning` or the
+  coupling's `control`) and the `amplitude_per_volt` and
+  `max_volts` its `CouplingLine` declares. The table is made when it is
+  asked for; a program whose lines are never asked for does nothing for
+  it. The row of a broadcast drive line names the lowest of the line's
+  qudits, as its events do, and `output_qudits` lists them all.
+  `lowered.exposure` counts a pulse on a coupling line as
+  `coupling_cycles` of each qudit the line reaches, in a `coupling`
+  column of its own that the table shows where a row has some: it is not
+  drive time and not idle time. A program that holds a coupling line
+  compiles and
+  simulates without a control system only: a controller's limits are not
+  checked on a coupling line and such a program is not exported yet, so
+  compiling for a control system, `export_to_controller` and
+  `export_to_emulator` raise an `UnsupportedError` that says that
+  `pulse.simulate` simulates it, compiled for a quantum system with no
+  control system.
+  Not yet
+  either: its emulation (`classical.emulation.emulate`
+  raises `UnsupportedError`), its operator forms (`lowered.mlir("qop")`,
+  `"cudm"`, `"llvm"`, which `simulate` does not need for it), its
+  `summary()`, which says so in its own words, and the
+  calibrated gate of a coupling as one call, and, in the same program as
+  a coupling line, a classical call, a kernel with its own `schedule=`
+  (compile with `flatten_schedules=True`) and a value a measurement
+  selects at run time (each an `UnsupportedError` that says so, even
+  when the line is never used). `pulse.load` does not load a function
+  that holds a coupling line yet, and raises `UnsupportedError`. A placed
+  call (`pulse.call`) may stand beside a coupling line of its caller. A
+  coupling line does not cross a call (the call's own check refuses it
+  as an argument and as a result), and a function that a call runs
+  fetches and plays on none yet (an error of `pulse-verify`). Idle
+  replacement (`replace_idle`) counts a pulse on a coupling line as each
+  qudit the line reaches being busy, as the qudit's own readout is: an
+  idle window ends where the pulse starts, and the rest is filled; a
+  fill itself plays on its qudit's drive line only, and one that fetches
+  a coupling line is a `CompilationError`. Beside none of those, a coupling line that
+  is fetched and never used is dropped as any unused line. Programs without coupling lines compile, schedule
+  and export as before.
+- **Simulating a pulse on a coupling line.** `simulate` plays a pulse on
+  a coupling line with what the simulated quantum system says of the
+  control: on the line of one qudit, its tuning moves the qudit's
+  frequency and anharmonicity at each cycle of the pulse; on the line of
+  a pair, its control changes the pair's exchange. The integrator's step
+  is shortened where a pulse moves a frequency fast. On the CPU backend;
+  the GPU backend and a qudit that a call binds are `UnsupportedError`
+  for now. The schedulers place a pulse on a
+  coupling line on its controller's grid among several controllers, and
+  its `delay_ns` later; a program compiled for a control system is still
+  refused after scheduling until the limits of coupling lines are checked.
+- **Coupling lines of a controller.**
+  `controller.with_coupling_lines([...])`, or
+  `pulse.Controller(..., coupling_lines=[...])` as it is made, gives a
+  controller the outputs that play a baseband waveform on a control of the
+  quantum system, each a `cudaq_pulse.controller.CouplingLine` named by the
+  set of qudits it acts on, in any order: `CouplingLine(0)` is the line of
+  qudit 0's own tuning and `CouplingLine((1, 2))` that of the control of
+  the coupling of qudits 1 and 2. `amplitude_per_volt` converts volts at
+  the output to the amplitude at the device, `max_volts` is the most the
+  output plays, and `delay_ns` is the line's delay. A quantum system
+  refuses a line that reaches a qudit with no tuning, a pair with no
+  control of its own (for a pair coupled through charge, naming the lines
+  that reach its qudits), three or more qudits, or what
+  another line already reaches, naming the line and the fix. The result
+  is a `Controller`, of a class made from `Controller` that holds the
+  lines (`controller.coupling_lines`); `Controller(...)` itself takes no
+  such argument, and a controller without lines builds, prints, pickles
+  and exports as before. System files keep the lines, and `as_dict()` of
+  a controller that has lines lists them under `coupling_lines`. The
+  `limits` of an export hold none: an export for a controller that has
+  coupling lines is, byte for byte, the export for the controller without
+  them.
+  A controller checks its lines where it is built (each a `CouplingLine`,
+  no two on the same qudits); they are a set, kept in the order of their
+  qudits.
 - **Post-selection.** `SimulationResult.postselect(keep)` is the result
   over the branches the test `keep` accepts (a function of a `Branch`, as
   `lambda b: b.answers("herald")[-1]`): their state, normalized, their
@@ -757,6 +942,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `ScheduledEvent` sets its fields without looking up `__setattr__` for
   each one, as the generated `__init__` of a frozen dataclass does; each
   event's fields and behaviour are unchanged.
+- **Drift has no clock** (see Added). Removed, with what replaces each:
+  `pulse.quantum_system(parameter_drift=..., parameter_drift_seed=...)` and
+  `qs.replace(parameter_drift=..., parameter_drift_seed=...)`: `drift =
+  Drift({i: ParameterDrift() for i in qs.physical_qudits}, seed=5)` (or laws
+  of your own) and `drift(qs, age)`; `qs.advance(duration)` and
+  `qs.parameter_drift_time`: an age you keep (`age += duration`) and
+  `drift(qs, age)`; `qs.parameter_drift`: `drift.laws`; `simulate(...,
+  reset_time=)`, which only moved the drift clock: the caller adds a call's
+  shots to its age (`simulate` moves no time); `ParameterDriftModel` (`start`
+  and `advance`): a law that is a plain function `(calibrated, seconds, w)`;
+  `TelegraphT1`: `Telegraph`, on any parameter; `ParameterDrift.start`,
+  `advance` and `correlation_time`: `ParameterDrift` is one qudit's typical
+  laws. A call no longer splits its shots into chunks of a correlation time.
+  The same seed gives other values than before.
 - **`compile()`, `@kernel` and kernel arguments raise library errors.** A
   `compile()` of something that is not a kernel, `@kernel` on something that
   is not a function, and a float argument that is not a real number now raise

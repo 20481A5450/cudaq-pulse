@@ -17,7 +17,7 @@ import copy
 import json
 import math
 import pickle
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -30,7 +30,7 @@ from cudaq_pulse.quantum_systems import (
     TransmonModel,
 )
 from cudaq_pulse.quantum_systems._decay import relaxation_us
-from cudaq_pulse.quantum_systems.drift import ParameterDrift, TelegraphT1, _reset_ns
+from cudaq_pulse.quantum_systems.drift import Drift, Telegraph
 from cudaq_pulse.runtime._call_tree import ReadoutModel
 from cudaq_pulse.runtime._calls import IQModel
 
@@ -406,9 +406,9 @@ def test_readers_of_a_t1_number_read_the_stated_transitions():
     slowest = 1 / min(m for m in -np.linalg.eigvals(rates).real if m > 1e-12)
     assert abs(relaxation_us(mapped._description.qudits[0].t1_us, 3) - slowest) < 1e-9
     # Drift's T1 switch scales one number: refused by name.
-    drift = ParameterDrift(t1=TelegraphT1(low_fraction=0.5, dwell_time=1 * pulse.s))
-    with pytest.raises(pulse.UnsupportedError, match="qudit 0 states its decay per transition"):
-        drift.start(mapped._description.qudits[0], np.random.default_rng(0))
+    drift = Drift({0: {"t1_us": Telegraph(low_fraction=0.5, dwell_time=1 * pulse.s)}})
+    with pytest.raises(pulse.UnsupportedError, match="qudit 0's t1_us is stated per transition"):
+        drift(mapped, 1 * pulse.s)
 
 
 def test_systems_files_pickles_and_fingerprints_keep_it():
@@ -444,16 +444,8 @@ def test_systems_files_pickles_and_fingerprints_keep_it():
     assert np.array_equal(_simulate(back, idle, 30, state=psi), _simulate(qs, idle, 30, state=psi))
 
 
-def test_the_reset_wait_counts_the_simulated_levels_only():
-    # A slow decay far above the simulated levels is never simulated, and
-    # does not lengthen the wait between shots.
+def test_the_relaxation_time_counts_the_simulated_levels_only():
+    # A slow decay far above the simulated levels is never simulated.
     t1 = {(1, 0): 30.0, (5, 4): 1e6}
     assert relaxation_us(t1, 2) == pytest.approx(30.0, rel=1e-12)
     assert relaxation_us(t1, 6) == pytest.approx(1e6, rel=1e-12)
-    qs = _system(t1, {(0, 1): 20.0}, levels=2)
-    lowered = pulse.compile(idle, quantum_system=qs).lower(qs.qudits[0], 10)
-    # As a drifting system asks it, of the system it drifts from.
-    drifting = SimpleNamespace(_twin=qs)
-    assert _reset_ns(None, lowered, drifting) == pytest.approx(5 * 30e3, rel=1e-12)
-    for levels in (6, {0: 6}):
-        assert _reset_ns(None, lowered, drifting, levels) == pytest.approx(5 * 1e9, rel=1e-12)

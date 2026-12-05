@@ -6,7 +6,7 @@
 # cannot compare them. Everything else in the package is checked.
 cudaq_pulse\._native\._cudaq_pulse_native\.(JITModule|MLIRPipeline|PulseModule|PulseModuleBuilder)
 cudaq_pulse\._native\._cudaq_pulse_native\.(JITModule|PulseModule)\.__init__
-cudaq_pulse\._native\._cudaq_pulse_native\.(build_stamp|decoder_enqueue|decoder_enqueue_mapped|decoder_get|decoder_get_logical|decoder_reset|evaluate_callback|freeze_type|identity_keys|infer_list_lengths|sample_envelope|shared_context_budget|shared_context_stats|verifies_everything)
+cudaq_pulse\._native\._cudaq_pulse_native\.(build_stamp|decoder_enqueue|decoder_enqueue_mapped|decoder_get|decoder_get_logical|decoder_reset|evaluate_callback|freeze_type|identity_keys|infer_list_lengths|sample_envelope|shared_context_budget|shared_context_stats|take_coupling_lines|take_coupling_lines_init|verifies_everything)
 # PEP 695 generic classes carry __type_params__ at runtime, which stubtest
 # looks for in the stub even when the stub is the same source.
 cudaq_pulse\.kernel\._kernel\.(CompiledKernel|Kernel)\.__type_params__
@@ -17,7 +17,18 @@ cudaq_pulse\.classical\.Bits
 # Type checkers see an lru_cache function's parameters as (*args, **kwargs).
 cudaq_pulse\._waits\._computed
 # QuantumSystem reads these from its description (QuantumSystem.__getattr__).
-cudaq_pulse(\._device)?\.QuantumSystem\.(physical_qudits|true_qudits|parameter_drift|parameter_drift_time|advance|couplings|residual_zz|readout_crosstalk|model|attribution|anharmonicities|t1_times|t2_times|t2_echo_times|thermal_populations|coupling_map|connectivity_graph|drive_amplitude_scale|frequency_frame)
+cudaq_pulse(\._device)?\.QuantumSystem\.(physical_qudits|true_qudits|true_couplings|couplings|residual_zz|readout_crosstalk|model|attribution|anharmonicities|t1_times|t2_times|t2_echo_times|thermal_populations|coupling_map|connectivity_graph|drive_amplitude_scale|frequency_frame)
 # A slot set when an op first reads the choice, not in __init__, and read
 # with getattr; declaring it in the class body would run at every import.
 cudaq_pulse\.kernel\._emitter\._Choice\.program_cycles
+# A component reads its fields through _Field descriptors (quantum_systems.base),
+# ints with a __get__, which stubtest accepts as a property only where an int
+# fits the property's type, as a float; these fields are strings and tuples.
+cudaq_pulse\.quantum_systems\.tuning\.(FluxTuning\.source|Table\.(amplitudes|values|source)|ExchangeControl\.(unit|amplitudes|exchange_hz|source))
+# PhysicalQudit's tuning= shares metadata='s default and Coupling's control= and
+# charge_coupling_hz= default to the classes its checks compare with, so a qudit
+# or a coupling given none passes the checks it passed before; typed as None.
+cudaq_pulse(\.quantum_systems(\.base)?)?\.(PhysicalQudit|Coupling)\.__init__
+# Controller's signature: a placeholder until the class is made, then a
+# descriptor (_system.Controller._when_made); checkers read __init__.
+cudaq_pulse\._system\.Controller\.__signature__

@@ -71,10 +71,12 @@
 #include <dlfcn.h>
 #include <pthread.h>
 
+#include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 
 #define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 
 #define GET_OP_CLASSES
@@ -91,10 +93,13 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
+#include "BindingsCoupled.h"
 #include "ContextDialects.h"
+#include "CoupledSites.h"
 #include "DetectorLeases.h"
 #include "HoldWaits.h"
 #include "LengthInference.h"
+#include "Lines.h"
 #include "ModuleLoader.h"
 #include "SegmentBoundaries.h"
 #include "TimingBreaks.h"
@@ -104,6 +109,25 @@
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Analysis/Turns.h"
+
+// This file is compiled twice (BindingsCoupled.h): as the extension's
+// bindings, and, by bindingsCoupled.cpp, as the decoder and the event walks
+// of a program that holds a coupling line.
+#ifndef PULSE_BINDINGS_COUPLED
+#define PULSE_BINDINGS_COUPLED 0
+#endif
+
+#if PULSE_BINDINGS_COUPLED
+// The variant of the line trace and of the timing accessors that knows the
+// ops of a coupling line, as pulse::coupled:: (see Variant.h).
+#undef PULSE_COUPLED
+#define PULSE_COUPLED 2
+#include "cudaq-pulse/Analysis/LineTrace.h"
+#include "cudaq-pulse/Analysis/Timing.h"
+#undef PULSE_COUPLED
+#define PULSE_COUPLED 0
+#include "cudaq-pulse/Analysis/Variant.h"
+#endif
 #include "cudaq-pulse/Dialect/Classical/Answers.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Runtime/WaveformCallback.h"
@@ -204,7 +228,8 @@ constexpr int kOpVariableWait = 40;
 constexpr int kOpSelect = 41;
 constexpr int kOpMaxCycles = 42;
 constexpr int kOpSite = 43;
-// 44 and 45 are other records'.
+constexpr int kOpAllocCoupling = 44;
+constexpr int kOpDriveCoupling = 45;
 constexpr int kOpStandIn = 46;
 constexpr int kOpLeavePoint = 47;
 constexpr int kOpLeaveValues = 48;
@@ -288,6 +313,91 @@ template <typename Walker>
   walkStopped(walker.error, walker.errorOp);
 }
 
+/// What a program asks that is not available yet; UnsupportedError
+/// (cudaq_pulse) in Python.
+struct Unsupported : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+/// The module attribute of a program that holds a coupling line, set where
+/// one is made (the packed decoder), so that asking costs nothing per op.
+using pulse::kCouplingLinesAttr;
+
+/// What a kernel asks that the compiler refuses; CompilationError
+/// (cudaq_pulse) in Python.
+struct KernelRefused : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
+using pulse::holdsCouplingLine;
+
+/// Refuse a program that holds a coupling line where a controller's program
+/// is walked, for an export or a check of a controller's limits.
+LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) inline void
+refuseCouplingLines(mlir::ModuleOp module) {
+  if (holdsCouplingLine(module)) [[unlikely]]
+    throw Unsupported(
+        "this program holds a coupling line, which compiles and simulates "
+        "without a control system only: a controller's limits are not "
+        "checked on a coupling line and it is not exported yet (not in "
+        "cudaq-pulse.controller/1, cudaq-pulse.controller/2 or "
+        "cudaq-pulse.emulation/1). pulse.simulate simulates it, compiled "
+        "for a quantum system with no control system");
+}
+
+/// Refuse a program that holds a coupling line where its operator program
+/// is made (its qop, cudm and llvm forms, an emulation): the operator
+/// dialect has no term for its pulses. pulse.simulate maps them with the
+/// quantum system (runtime/_coupled.py), on this refusal.
+LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) inline void
+refuseSimulatedCouplingLines(mlir::ModuleOp module) {
+  if (holdsCouplingLine(module)) [[unlikely]]
+    throw Unsupported(pulse::kNoOperatorProgram);
+}
+
+/// refuseSimulatedCouplingLines unless the module was asked to lower its
+/// pulses on coupling lines for whoever maps them (PulseToQOp.cpp).
+LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) inline void
+refuseUnaskedCouplingLines(mlir::ModuleOp module) {
+  auto asked =
+      module->getAttrOfType<mlir::BoolAttr>("pulse.simulate_coupling_lines");
+  if (!asked || !asked.getValue())
+    refuseSimulatedCouplingLines(module);
+}
+
+/// What differs between the two compilations of the walks below: of a
+/// module without coupling lines (the bindings), and of one that holds some
+/// (bindingsCoupled.cpp). With these names replaced by what they stand for,
+/// the first is, past the test at the walks' entry, the code it was before
+/// coupling lines existed.
+#if PULSE_BINDINGS_COUPLED
+using LineTracer = pulse::coupled::AllocationTracer;
+namespace line_timing = pulse::coupled;
+#define PULSE_LINE_FETCHES                                                     \
+  pulse::GetDriveLineOp, pulse::GetReadoutLineOp, pulse::GetCouplingLineOp
+#define PULSE_LINE_PULSES                                                      \
+  pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp, pulse::DriveBasebandOp
+/// A pulse on a coupling line is a drive, as the kernel wrote it.
+inline std::string eventKind(mlir::Operation &op) {
+  return mlir::isa<pulse::DriveBasebandOp>(op)
+             ? std::string("drive")
+             : op.getName().stripDialect().str();
+}
+/// Of a coupling line, the lowest of its qudits; -1 for one not bound.
+inline int64_t eventQudit(mlir::Operation *allocation) {
+  if (!mlir::isa<pulse::GetCouplingLineOp>(allocation))
+    return pulse::coupled::quditOf(allocation);
+  llvm::SmallVector<int64_t, 2> qudits =
+      pulse::coupled::couplingQudits(allocation);
+  return llvm::is_contained(qudits, -1) ? -1 : *llvm::min_element(qudits);
+}
+#else
+using LineTracer = pulse::AllocationTracer;
+namespace line_timing = pulse;
+#define PULSE_LINE_FETCHES pulse::GetDriveLineOp, pulse::GetReadoutLineOp
+#define PULSE_LINE_PULSES pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp
+#endif
+
 /// Refuse a readout whose mode the exports do not support yet: only iq.
 inline void requireExportedMode(mlir::Operation *op) {
   if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op);
@@ -350,10 +460,9 @@ enteringArm(mlir::Value value, mlir::Block *arm,
 }
 
 /// What a line or tone value is a version of: its line (a line's own tone
-/// stands for its line), or, for a tone that is a frame of its own, the
-/// pulse.tone that made the frame. Null when neither is found.
-inline mlir::Operation *lineOrFrame(pulse::AllocationTracer &trace,
-                                    mlir::Value value) {
+/// stands for its line), or, for a tone of its own, the pulse.tone that made
+/// it. Null when neither is found.
+inline mlir::Operation *lineOrTone(LineTracer &trace, mlir::Value value) {
   if (mlir::Operation *line = trace(value))
     return line;
   while (mlir::Value before = pulse::linearPredecessor(value))
@@ -509,9 +618,9 @@ inline bool differentLines(mlir::Value then, mlir::Block *thenArm,
                            mlir::Value entered, mlir::Value other,
                            mlir::Block *elseArm,
                            llvm::function_ref<bool(mlir::Operation *)> kept) {
-  pulse::AllocationTracer trace;
-  mlir::Operation *a = lineOrFrame(trace, then);
-  mlir::Operation *b = lineOrFrame(trace, other);
+  LineTracer trace;
+  mlir::Operation *a = lineOrTone(trace, then);
+  mlir::Operation *b = lineOrTone(trace, other);
   if (!a || !b || a == b)
     return false;
   if (!mlir::isa<pulse::ToneOp>(a) || !mlir::isa<pulse::ToneOp>(b))
@@ -556,6 +665,39 @@ unknownValue(const llvm::DenseMap<int64_t, MixedResult> &mixed, int64_t vid) {
   throw std::runtime_error("packed: SSA value not found for vid=" +
                            std::to_string(vid));
 }
+
+#if PULSE_BINDINGS_COUPLED
+/// What the passes do not do yet in a module that holds a coupling line:
+/// the decoder refuses the record that asks for it.
+[[noreturn]] inline void refuseBesideCouplingLine(const char *what) {
+  throw Unsupported(std::string("a program that holds a coupling line cannot "
+                                "hold ") +
+                    what + " yet");
+}
+
+/// madeFrom for a pulse on a coupling line.
+inline bool madeOnCouplingLine(mlir::Value value, mlir::Value given) {
+  auto drive = value.getDefiningOp<pulse::DriveBasebandOp>();
+  return drive && drive.getLine() == given;
+}
+#else
+/// What the second compilation refused, thrown as this unit's own type.
+inline void throwCoupled(const cudaq_pulse::CoupledFailure &failure) {
+  using cudaq_pulse::CoupledFailure;
+  switch (failure.kind) {
+  case CoupledFailure::None:
+    return;
+  case CoupledFailure::PackedValue:
+    throw PackedValueError(failure.what, failure.word);
+  case CoupledFailure::NotSupportedYet:
+    throw NotSupportedYet(failure.what);
+  case CoupledFailure::Unsupported:
+    throw Unsupported(failure.what);
+  case CoupledFailure::KernelRefused:
+    throw KernelRefused(failure.what);
+  }
+}
+#endif
 
 /// Whether `value` is what an op that takes one line or one tone and gives
 /// it back made of `given`: the op is given `given`, of `value`'s type.
@@ -630,6 +772,16 @@ public:
         }) {}
 
   [[noreturn]] void fail(const std::string &what) const {
+    // What a pass refused of the kernel, by the code it left, is the
+    // kernel's to fix.
+    switch (std::exchange(pulse::lastRefusal, pulse::Refusal::None)) {
+    case pulse::Refusal::None:
+      break;
+    case pulse::Refusal::ComplexWaveform:
+      throw KernelRefused(what + messages_);
+    case pulse::Refusal::NotSimulated:
+      throw Unsupported(pulse::kNoOperatorProgram);
+    }
     throw std::runtime_error(what + messages_);
   }
 
@@ -844,6 +996,8 @@ public:
   /// The AttrNames of `context`: those it keeps, or else interned in `own`.
   static const AttrNames &names(mlir::MLIRContext *context,
                                 std::optional<AttrNames> &own) {
+#if !PULSE_BINDINGS_COUPLED
+    // The second compilation keeps no store: it interns the names in `own`.
     {
       std::lock_guard<std::mutex> guard(lock());
       auto found = contexts().find(context);
@@ -854,6 +1008,7 @@ public:
         return *kept;
       }
     }
+#endif
     return own.emplace(context);
   }
 
@@ -3684,6 +3839,26 @@ public:
       : ctx_(std::move(ctx)), module_(std::move(mod)),
         lock_(std::make_shared<std::recursive_mutex>()) {}
 
+  /// Whether the module says it holds a coupling line: asked of the module
+  /// the first time, then kept (see saysCouplingLines_). The caller holds
+  /// the module's lock.
+  [[gnu::always_inline]] bool saysCouplingLines() {
+    // No context of the process has registered coupling lines: no module
+    // holds one, and nothing is asked (pulse::couplingLinesRegistered).
+    if (!__atomic_load_n(&pulse::couplingLinesRegistered, __ATOMIC_RELAXED))
+        [[likely]]
+      return false;
+    return askedCouplingLines();
+  }
+
+  [[gnu::noinline, gnu::cold]] bool askedCouplingLines() {
+    if (saysCouplingLines_ < 0)
+      __atomic_store_n(&saysCouplingLines_,
+                       pulse::saysCouplingLines(*module_) ? 1 : 0,
+                       __ATOMIC_RELAXED);
+    return saysCouplingLines_ != 0;
+  }
+
   std::string print() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     std::string result;
@@ -3810,6 +3985,7 @@ public:
     };
     PulseModule result(ctx_, resolve(*module_));
     result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
     if (source_)
       result.source_ = resolve(*source_);
     return result;
@@ -3821,12 +3997,16 @@ public:
   std::tuple<std::string, std::string, bool, std::vector<std::string>>
   serialize() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    auto write = [](mlir::ModuleOp module) {
+    // A module that holds a coupling line says so in its producer string,
+    // so that load() reads it into a context that registers their ops.
+    const char *producer = saysCouplingLines()
+                               ? cudaq_pulse::kCoupledBytecodeProducer
+                               : cudaq_pulse::kBytecodeProducer;
+    auto write = [producer](mlir::ModuleOp module) {
       std::string bytes;
       llvm::raw_string_ostream os(bytes);
       if (mlir::failed(mlir::writeBytecodeToFile(
-              module, os,
-              mlir::BytecodeWriterConfig(cudaq_pulse::kBytecodeProducer))))
+              module, os, mlir::BytecodeWriterConfig(producer))))
         throw std::runtime_error("cannot write the module as bytecode");
       return bytes;
     };
@@ -3839,6 +4019,8 @@ public:
 
   std::string run_full_lowering() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (saysCouplingLines()) [[unlikely]]
+      refuseSimulatedCouplingLines(*module_);
     // Lower a copy so inspection does not consume the scheduled Pulse module;
     // callers may lower repeatedly and still execute the original artifact.
     // The copy is in a context this thread keeps for lowering: the module's
@@ -3915,33 +4097,45 @@ public:
   /// link id and whose qubit is -1.
   std::vector<Event> events() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+#if !PULSE_BINDINGS_COUPLED
+    // Asked once of the module (saysCouplingLines).
+    if (saysCouplingLines()) [[unlikely]]
+      return coupledEvents();
+#endif
     llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
     module_->walk([&](mlir::Operation *op) {
-      if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
+      if (mlir::isa<PULSE_LINE_FETCHES>(op))
         lineIndex.try_emplace(op, static_cast<int64_t>(lineIndex.size()));
     });
     std::vector<Event> result;
     llvm::SmallVector<int64_t, 2> iteration;
-    pulse::AllocationTracer trace;
+    LineTracer trace;
     std::optional<AttrNames> ownNames;
     const AttrNames &names = ContextStore::names(ctx_.get(), ownNames);
     std::function<void(mlir::Block &)> collect = [&](mlir::Block &block) {
       for (mlir::Operation &op : block) {
-        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op)) {
+        if (mlir::isa<PULSE_LINE_PULSES>(op)) {
           requireExportedMode(&op);
           mlir::Operation *allocation = trace(op.getOperand(0));
           int64_t line = allocation ? lineIndex.lookup(allocation) : -1;
+#if PULSE_BINDINGS_COUPLED
+          int64_t qubit = allocation ? eventQudit(allocation) : -1;
+          result.emplace_back(eventKind(op), line, qubit,
+                              line_timing::scheduledStart(&op, iteration),
+                              line_timing::scheduledDuration(&op));
+#else
           int64_t qubit = allocation ? pulse::quditOf(allocation) : -1;
           result.emplace_back(op.getName().stripDialect().str(), line, qubit,
-                              pulse::scheduledStart(&op, iteration),
-                              pulse::scheduledDuration(&op));
+                              line_timing::scheduledStart(&op, iteration),
+                              line_timing::scheduledDuration(&op));
+#endif
         } else if (mlir::isa<classical::SubmitOp, classical::WaitOp>(op)) {
           // A classical call's events are on its link; they have no qudit.
           result.emplace_back(mlir::isa<classical::SubmitOp>(op) ? "submit"
                                                                  : "answer",
                               classical::intAttr(&op, names.device), -1,
-                              pulse::scheduledStart(&op, iteration),
-                              pulse::scheduledDuration(&op));
+                              line_timing::scheduledStart(&op, iteration),
+                              line_timing::scheduledDuration(&op));
         } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
           int64_t trips = pulse::constantTripCount(loop).value_or(0);
           iteration.push_back(0);
@@ -4007,6 +4201,61 @@ public:
     return static_cast<int64_t>(events);
   }
 
+#if !PULSE_BINDINGS_COUPLED
+  /// events() of a module that holds a coupling line: the second
+  /// compilation's (BindingsCoupled.h).
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) std::vector<Event>
+  coupledEvents() {
+    cudaq_pulse::CoupledFailure failure;
+    std::vector<Event> listed =
+        cudaq_pulse::coupledEvents(ctx_, *module_, failure);
+    throwCoupled(failure);
+    return listed;
+  }
+
+  /// event_tree() of a module that holds a coupling line, likewise.
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) nb::object
+  coupledEventTree(int64_t limit) {
+    cudaq_pulse::CoupledFailure failure;
+    PyObject *tree =
+        cudaq_pulse::coupledEventTree(ctx_, *module_, limit, failure);
+    throwCoupled(failure);
+    return nb::steal<nb::object>(tree);
+  }
+#else
+  /// For one walk of a module this PulseModule does not own: borrow() takes
+  /// it, giveBack() hands it back, so that this PulseModule never destroys
+  /// it (BorrowedModule).
+  void borrow(mlir::ModuleOp module) {
+    module_ = mlir::OwningOpRef<mlir::ModuleOp>(module);
+  }
+  void giveBack() { (void)module_.release(); }
+
+  /// What the builder made, for the unit that asked for it.
+  cudaq_pulse::DecodedModule decoded() {
+    cudaq_pulse::DecodedModule out;
+    out.module = std::move(module_);
+    out.runTime = runTime_;
+    out.loops = shape_.loops;
+    out.hasLength = !length_.repeats.empty();
+    out.cycles = length_.cycles;
+    out.most = length_.most;
+    out.controller = length_.controller;
+    out.repeats = std::move(length_.repeats);
+    out.excess = std::move(length_.excess);
+    return out;
+  }
+#endif
+
+  /// Runs `read` on the module of `self` (a PulseModule), under its lock: how
+  /// the unit that lists a module's lines reads it (Lines.cpp).
+  static void readModule(void *self, cudaq_pulse::ModuleReader read,
+                         void *state) {
+    auto *held = static_cast<PulseModule *>(self);
+    std::lock_guard<std::recursive_mutex> guard(*held->lock_);
+    read(held->module_->getOperation(), state);
+  }
+
   /// events(), or, when it lists more than `limit` events, a 1-tuple of
   /// their loops: a list of nodes in program order, each (kind, line, qubit,
   /// start_cycles, duration_cycles, shifts) for an op at the first iteration
@@ -4018,9 +4267,14 @@ public:
     if (!shape_.loops && limit >= 0)
       return nb::cast(events());
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+#if !PULSE_BINDINGS_COUPLED
+    // Asked once of the module (saysCouplingLines).
+    if (saysCouplingLines()) [[unlikely]]
+      return coupledEventTree(limit);
+#endif
     auto timed = [](mlir::Operation &op) {
-      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                       classical::SubmitOp, classical::WaitOp>(op);
+      return mlir::isa<PULSE_LINE_PULSES, classical::SubmitOp,
+                       classical::WaitOp>(op);
     };
     auto add = [](uint64_t a, uint64_t b) {
       return checkedAdd(a, b).value_or(UINT64_MAX);
@@ -4049,37 +4303,43 @@ public:
       return nb::cast(events());
     llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
     module_->walk([&](mlir::Operation *op) {
-      if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
+      if (mlir::isa<PULSE_LINE_FETCHES>(op))
         lineIndex.try_emplace(op, static_cast<int64_t>(lineIndex.size()));
     });
     llvm::SmallVector<int64_t, 2> iteration;
-    pulse::AllocationTracer trace;
+    LineTracer trace;
     std::optional<AttrNames> ownNames;
     const AttrNames &names = ContextStore::names(ctx_.get(), ownNames);
     auto node = [&](mlir::Operation &op, std::string kind, int64_t line,
                     int64_t qubit) {
-      std::optional<int64_t> start = pulse::scheduledStart(&op, iteration);
+      std::optional<int64_t> start =
+          line_timing::scheduledStart(&op, iteration);
       nb::list shifts;
       if (start)
         for (int64_t &k : iteration) {
           k = 1;
-          std::optional<int64_t> next = pulse::scheduledStart(&op, iteration);
+          std::optional<int64_t> next =
+              line_timing::scheduledStart(&op, iteration);
           k = 0;
           shifts.append(next ? nb::cast(*next - *start) : nb::none());
         }
       return nb::make_tuple(std::move(kind), line, qubit, start,
-                            pulse::scheduledDuration(&op), shifts);
+                            line_timing::scheduledDuration(&op), shifts);
     };
     std::function<void(mlir::Block &, nb::list &)> build =
         [&](mlir::Block &block, nb::list &out) {
           for (mlir::Operation &op : block) {
-            if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(
-                    op)) {
+            if (mlir::isa<PULSE_LINE_PULSES>(op)) {
               mlir::Operation *allocation = trace(op.getOperand(0));
               int64_t line = allocation ? lineIndex.lookup(allocation) : -1;
+#if PULSE_BINDINGS_COUPLED
+              int64_t qubit = allocation ? eventQudit(allocation) : -1;
+              out.append(node(op, eventKind(op), line, qubit));
+#else
               int64_t qubit = allocation ? pulse::quditOf(allocation) : -1;
               out.append(
                   node(op, op.getName().stripDialect().str(), line, qubit));
+#endif
             } else if (mlir::isa<classical::SubmitOp, classical::WaitOp>(op)) {
               out.append(node(
                   op, mlir::isa<classical::SubmitOp>(op) ? "submit" : "answer",
@@ -4409,6 +4669,9 @@ public:
           "reading does not follow; write the calls out first "
           "(pulse-expand-calls)");
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    // Asked once of the module (Variant.h, saysCouplingLines).
+    if (saysCouplingLines()) [[unlikely]]
+      return coupledSiteTree();
     llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
     nb::list lines;
     module_->walk([&](mlir::Operation *op) {
@@ -4491,6 +4754,15 @@ public:
     nb::list root;
     build(*module_->getBody(), root);
     return nb::make_tuple(lines, root);
+  }
+
+  /// site_tree() of a module that holds a coupling line: a walk of its
+  /// own, in a unit of its own (CoupledSites.cpp).
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) nb::tuple coupledSiteTree() {
+    PyObject *tree = cudaq_pulse::coupledSiteTree(module_->getOperation());
+    if (!tree)
+      throw nb::python_error();
+    return nb::steal<nb::tuple>(tree);
   }
 
   /// (role, qudit): a runtime qudit's line has qudit -1.
@@ -4688,6 +4960,8 @@ public:
   void controllerEvents(ControllerEventWalk &walk,
                         std::vector<ControllerLine> &lines,
                         std::vector<int64_t> *slots) {
+    if (saysCouplingLines()) [[unlikely]]
+      refuseCouplingLines(*module_);
     module_->walk([&](mlir::Operation *op) {
       if constexpr (RunTime)
         walk.scan(op);
@@ -4740,6 +5014,8 @@ public:
     ControllerEventWalk walk(ctx_.get(), *module_, /*track=*/true);
     walk.summarize = true;
     walk.unsynced = unsynced;
+    if (saysCouplingLines()) [[unlikely]]
+      refuseCouplingLines(*module_);
     module_->walk([&](mlir::Operation *op) {
       if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
         walk.lineIndex.try_emplace(op,
@@ -4781,6 +5057,8 @@ public:
                       ControllerWaveforms *waveforms,
                       std::vector<int64_t> *slots = nullptr) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (saysCouplingLines()) [[unlikely]]
+      refuseCouplingLines(*module_);
     module_->walk([&](mlir::Operation *op) {
       if (walk.runTime)
         walk.scan(op);
@@ -5304,6 +5582,12 @@ public:
   /// ends, of the lines it holds back.
   std::vector<SegmentWalk::Boundary> segment_boundaries() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    // Every export reads the segments first, and a program that holds a
+    // coupling line is refused its exports (saysCouplingLines): the
+    // emulator export of such a program makes no other call that could
+    // refuse it.
+    if (saysCouplingLines()) [[unlikely]]
+      refuseCouplingLines(*module_);
     if (!classical::declaresClassicalCalls(*module_))
       return {};
     SegmentWalk walk(*module_);
@@ -5349,6 +5633,8 @@ public:
                                 int64_t maxReadouts, int64_t readoutLatency,
                                 int64_t switchPenalty) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (saysCouplingLines()) [[unlikely]]
+      refuseSimulatedCouplingLines(*module_);
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     mlir::PassManager unroll(ctx_.get());
     unroll.addNestedPass<mlir::func::FuncOp>(
@@ -5356,6 +5642,7 @@ public:
     runPipeline(unroll, *copy, "simulation: unrolling classical loops failed");
     PulseModule result(ctx_, std::move(copy));
     result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
     result.keepSource();
     runSchedule(*result.module_, false, policy, maxDrives, maxReadouts,
                 readoutLatency, switchPenalty, "simulation: scheduling failed");
@@ -5398,6 +5685,7 @@ public:
                                       parsed, system.getControllers()));
     PulseModule result(ctx_, std::move(copy));
     result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
     result.runTime_ = runTime_;
     result.keepSource();
     runSchedule(*result.module_, true, policy, maxDrives, maxReadouts,
@@ -5439,6 +5727,7 @@ public:
     bool ahead = cudaq_pulse::waitAfterHeld(*copy, holds);
     PulseModule result(ctx_, std::move(copy));
     result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
     result.runTime_ = runTime_;
     result.keepSource();
     runSchedule(*result.module_, true, policy, maxDrives, maxReadouts,
@@ -5588,6 +5877,7 @@ public:
     }
     PulseModule result(ctx_, std::move(copy));
     result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
     if (rebound || unscheduled)
       result.schedule(policy, maxDrives, maxReadouts, readoutLatency,
                       switchPenalty);
@@ -5638,6 +5928,7 @@ public:
       bindConstants(wait, std::vector<double>(wait.getValues().size(), 0.0));
     PulseModule result(ctx_, std::move(copy));
     result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
     return result;
   }
 
@@ -6078,6 +6369,9 @@ public:
         if (op->getAttr(entry.getName()) != entry.getValue())
           op->setAttr(entry.getName(), entry.getValue());
     };
+    // The attributes change: whether the module says it holds a coupling
+    // line is asked of it again by the next walk.
+    __atomic_store_n(&saysCouplingLines_, -1, __ATOMIC_RELAXED);
     merge(dictionary);
     if (!then.empty())
       merge(then);
@@ -6400,6 +6694,7 @@ public:
       dropQrefArguments(*placed);
       PulseModule result(ctx_, std::move(placed));
       result.shape_ = shape_;
+      result.saysCouplingLines_ = saysCouplingLines_;
       result.runTime_ = runTime_;
       result.keepSource();
       try {
@@ -6416,6 +6711,7 @@ public:
     dropQrefArguments(*owning);
     PulseModule result(ctx_, std::move(owning));
     result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
     if (source_) {
       result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
       bindSlots(*result.source_, slots);
@@ -6450,6 +6746,7 @@ public:
       dropArguments(*owning);
       PulseModule result(ctx_, std::move(owning));
       result.shape_ = shape_;
+      result.saysCouplingLines_ = saysCouplingLines_;
       if (!listed) {
         if (source_) {
           result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
@@ -6518,6 +6815,7 @@ public:
     auto owning = mlir::OwningOpRef<mlir::ModuleOp>(clonedModule);
     PulseModule result(ctx_, std::move(owning));
     result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
     result.runTime_ = runTime_;
     result.keepSource();
     try {
@@ -6603,6 +6901,10 @@ private:
   }
 
   ProgramTemplate lowerOperatorProgram(mlir::ModuleOp module) {
+    // The conversion maps no pulse on a coupling line itself: it lowers
+    // one for whoever asked with pulse.simulate_coupling_lines.
+    if (saysCouplingLines()) [[unlikely]]
+      refuseUnaskedCouplingLines(module);
     auto lowered = mlir::OwningOpRef<mlir::ModuleOp>(module.clone());
     mlir::PassManager pm(ctx_.get());
     pm.addPass(pulse::createPulseToQOpPass());
@@ -6834,6 +7136,8 @@ private:
                int64_t maxReadouts, int64_t readoutLatency,
                int64_t switchPenalty) {
     if (!program_) {
+      if (saysCouplingLines()) [[unlikely]]
+        refuseSimulatedCouplingLines(*module_);
       program_ = simulationProgram(*module_);
       if (program_->eligible) {
         first_ = 0;
@@ -7168,6 +7472,7 @@ private:
 
     PulseModule result(ctx_, std::move(module));
     result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
     result.runTime_ = runTime_;
     result.schedule(policy, maxDrives, maxReadouts, readoutLatency,
                     switchPenalty);
@@ -7354,6 +7659,17 @@ private:
     bool calls = false;
   };
   Shape shape_;
+  /// Whether the module says it holds a coupling line (-1: not asked yet).
+  /// The attribute is set when the module is built, so the walks of one
+  /// PulseModule ask the module once between them; a module the decoder of
+  /// programs without a coupling line built is not asked at all, and a copy
+  /// of a module takes what its source knows. set_attributes(), the
+  /// one way to set it later, has them ask again. Every write after
+  /// construction is an atomic store (relaxed: the byte orders nothing
+  /// else) under the module's lock, and it is read under the lock. After
+  /// the shape's two flags, in the space before the next field: no field
+  /// moves for it.
+  int8_t saysCouplingLines_ = -1;
   /// For a module with waits whose length floats set: what it lasts op after
   /// op with each at its lowest length, the most it may last, whether that
   /// is the controller's, and how often each such wait runs.
@@ -7530,6 +7846,29 @@ public:
         pool.words >= limits.words) {
       pool.current = makeContext(cudaq_pulse::sharedContextDialects());
       pool.current->loadAllAvailableDialects();
+      if (pool.coupled)
+        pulse::registerCouplingLines(*pool.current);
+      pool.uses = 1;
+      pool.words = 0;
+      ++pool.created;
+    }
+    return pool.current;
+  }
+
+  /// acquire() for a program that holds a coupling line: a context that
+  /// registers their ops (pulse/CouplingLines.h). A context is given them
+  /// as it is made, before another thread can reach it, so the first such
+  /// program makes a new one, and so does every context made after it.
+  static std::shared_ptr<mlir::MLIRContext> acquireCoupled() {
+    const Budget limits = budget();
+    std::lock_guard<std::mutex> guard(lock());
+    auto &pool = state();
+    pool.coupled = true;
+    if (!pool.current || !pulse::holdsCouplingLines(*pool.current) ||
+        ++pool.uses > limits.modules || pool.words >= limits.words) {
+      pool.current = makeContext(cudaq_pulse::sharedContextDialects());
+      pool.current->loadAllAvailableDialects();
+      pulse::registerCouplingLines(*pool.current);
       pool.uses = 1;
       pool.words = 0;
       ++pool.created;
@@ -7576,6 +7915,8 @@ private:
     int64_t uses = 0;
     int64_t words = 0;
     int64_t created = 0;
+    // Whether a program with a coupling line asked for a context.
+    bool coupled = false;
   };
 
   static int64_t limit(const char *variable, int64_t fallback) {
@@ -7810,6 +8151,44 @@ public:
     lostLines_ = std::move(results);
   }
 
+#if PULSE_BINDINGS_COUPLED
+  /// A builder in the context of the builder that asked (BindingsCoupled.h).
+  explicit PulseModuleBuilder(std::shared_ptr<mlir::MLIRContext> context)
+      : ctx_(std::move(context)) {
+    builder_ = std::make_unique<mlir::OpBuilder>(ctx_.get());
+  }
+#else
+  /// build_from_packed of a program that holds a coupling line: the second
+  /// compilation's, in this builder's context and under its lock.
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) PulseModule decodeCoupled(
+      const nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig> &stream,
+      double clock_ghz, int64_t qudit_count,
+      const nb::ndarray<double, nb::ndim<1>, nb::c_contig> &qubit_freqs,
+      const std::vector<std::string> &param_names,
+      const std::vector<std::string> &param_types, const std::string &name,
+      int64_t slot_count,
+      const std::optional<nb::ndarray<const double, nb::ndim<1>, nb::c_contig>>
+          &readout_freqs) {
+    // In a context that registers the ops of coupling lines; this builder
+    // keeps its own for what else it builds.
+    std::shared_ptr<mlir::MLIRContext> context =
+        pulse::holdsCouplingLines(*ctx_) ? ctx_
+                                         : SharedContextPool::acquireCoupled();
+    cudaq_pulse::CoupledFailure failure;
+    cudaq_pulse::DecodedModule decoded = cudaq_pulse::decodeCoupled(
+        context, lostLines_, stream, clock_ghz, qudit_count, qubit_freqs,
+        param_names, param_types, name, slot_count, readout_freqs, failure);
+    throwCoupled(failure);
+    PulseModule result(context, std::move(decoded.module));
+    result.runTime_ = decoded.runTime;
+    result.shape_.loops = decoded.loops;
+    if (decoded.hasLength)
+      result.length_ = {decoded.cycles, decoded.most, decoded.controller,
+                        std::move(decoded.repeats), std::move(decoded.excess)};
+    return result;
+  }
+#endif
+
   // ─── Packed-buffer decoder (zero-copy path) ──────────────────────────
   PulseModule build_from_packed(
       nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig> stream, double clock_ghz,
@@ -7824,7 +8203,9 @@ public:
 
     const int64_t *d = stream.data();
     const size_t len = stream.shape(0);
+#if !PULSE_BINDINGS_COUPLED
     SharedContextPool::charge(ctx_.get(), static_cast<int64_t>(len));
+#endif
     auto loc = builder_->getUnknownLoc();
 
     if (clock_ghz <= 0.0)
@@ -8391,8 +8772,18 @@ public:
             entry = other;
           } else if (madeFrom(other, then)) {
             entry = then;
+#if PULSE_BINDINGS_COUPLED
+          } else if (madeOnCouplingLine(then, other)) {
+            entry = other;
+          } else if (madeOnCouplingLine(other, then)) {
+            entry = then;
+          } else if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                               pulse::ToneType, pulse::CouplingLineType>(
+                         then.getType())) {
+#else
           } else if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
                                pulse::ToneType>(then.getType())) {
+#endif
             mlir::Value a = enteringArm(then, region.body.get(), entered);
             mlir::Value b = enteringArm(other, region.elseBody.get(), entered);
             if (a != b && differentLines(then, region.body.get(), a, other,
@@ -8416,7 +8807,12 @@ public:
           thenValues.push_back(then);
           elseValues.push_back(other);
           types.push_back(then.getType());
+#if PULSE_BINDINGS_COUPLED
+          runTime |= yieldsValue(types.back()) &&
+                     !mlir::isa<pulse::CouplingLineType>(types.back());
+#else
           runTime |= yieldsValue(types.back());
+#endif
         }
         // A link either arm sent on leaves the branch as a result.
         const auto &thenLinks = region.elseBody ? region.linksThen : links;
@@ -8463,6 +8859,11 @@ public:
         break;
       }
       case kOpBlockBegin: {
+#if PULSE_BINDINGS_COUPLED
+        refuseBesideCouplingLine(
+            "a kernel with its own schedule (schedule=); compile with "
+            "flatten_schedules=True");
+#endif
         // [policy (0 = asap, 1 = alap), callee name bytes, name words...,
         //  max_duration_cycles (optional)]
         if (plen < 2 || p[0] < 0 || p[0] > 1 || p[1] < 0)
@@ -8555,6 +8956,63 @@ public:
         bind(p[2], grl.getTone());
         break;
       }
+
+      // The records of a coupling line. The file's second compilation
+      // builds them; the first hands the program to it, to be decoded
+      // again from its start (BindingsCoupled.h).
+      case kOpAllocCoupling:
+#if PULSE_BINDINGS_COUPLED
+      {
+        // (count, result, qudits...[, controller, delay_cycles]): the
+        // line of the control of the qudits, and what the control system
+        // says of it (the controller that drives it among several, -1
+        // for none; its delay in program cycles).
+        bool facts = plen >= 5 && p[0] + 4 == plen;
+        if (plen < 3 || p[0] < 1 || !(p[0] + 2 == plen || facts))
+          throw std::invalid_argument("packed: malformed coupling line");
+        llvm::SmallVector<mlir::Value, 2> qudits;
+        for (int64_t j = 0; j < p[0]; ++j)
+          qudits.push_back(getQubit(p[2 + j]));
+        // Said first: the op verifies only in a module that says so.
+        module->setAttr(kCouplingLinesAttr, builder_->getUnitAttr());
+        auto line = pulse::GetCouplingLineOp::create(
+            *builder_, loc, pulse::CouplingLineType::get(ctx_.get()), qudits);
+        if (facts) {
+          mlir::Type i64 = builder_->getI64Type();
+          if (int64_t controller = p[2 + p[0]]; controller >= 0)
+            line->setAttr("controller",
+                          mlir::IntegerAttr::get(i64, controller));
+          if (int64_t delay = p[3 + p[0]]; delay != 0)
+            line->setAttr("delay_cycles", mlir::IntegerAttr::get(i64, delay));
+        }
+        bind(p[1], line.getLine());
+        break;
+      }
+#endif
+
+      case kOpDriveCoupling:
+#if PULSE_BINDINGS_COUPLED
+      {
+        // (line, waveform, result, start, duration): a pulse on a coupling
+        // line, which comes after the record that fetched the line.
+        requirePayload(5);
+        if (!mlir::isa<pulse::CouplingLineType>(look(p[0]).getType()))
+          throw std::invalid_argument("packed: a drive with no tone plays on "
+                                      "a coupling line");
+        auto driveOp = pulse::DriveBasebandOp::create(
+            *builder_, loc, look(p[0]).getType(), look(p[0]), look(p[1]),
+            p[3] != -1 ? std::optional<int64_t>(p[3]) : std::nullopt,
+            p[4] != -1 ? std::optional<int64_t>(p[4]) : std::nullopt,
+            /*period_cycles=*/{});
+        bind(p[2], driveOp.getUpdatedLine());
+        lengthen(waveformCycles(driveOp.getPulse()), cur);
+        break;
+      }
+#else
+        return decodeCoupled(stream, clock_ghz, qudit_count, qubit_freqs,
+                             param_names, param_types, name, slot_count,
+                             readout_freqs);
+#endif
 
       case kOpAllocTone: {
         if (plen != 5)
@@ -8696,6 +9154,10 @@ public:
       }
 
       case kOpSelect: {
+#if PULSE_BINDINGS_COUPLED
+        refuseBesideCouplingLine(
+            "a value a measurement selects while the program runs");
+#endif
         // [result id, condition (a measurement or i1), then id, else id]
         requirePayload(4);
         mlir::Value condition = look(p[1]);
@@ -8884,8 +9346,16 @@ public:
         for (int64_t j = 0; j < n; ++j) {
           inVals.push_back(look(p[1 + 3 * j]));
           int64_t vtype = p[3 + 3 * j];
+#if PULSE_BINDINGS_COUPLED
+          outTypes.push_back(
+              vtype == 1 ? mlir::Type(readoutTy)
+              : vtype == 2
+                  ? mlir::Type(pulse::CouplingLineType::get(ctx_.get()))
+                  : mlir::Type(driveTy));
+#else
           outTypes.push_back(vtype == 1 ? mlir::Type(readoutTy)
                                         : mlir::Type(driveTy));
+#endif
         }
         if (n == 2) {
           if (inVals[0] == inVals[1]) [[unlikely]]
@@ -9050,6 +9520,9 @@ public:
       }
 
       case kOpClassicalDeclare: {
+#if PULSE_BINDINGS_COUPLED
+        refuseBesideCouplingLine("a classical call");
+#endif
         // [index, id, link, flags, min, nominal, max, timeout, deadline,
         //  name length, args length, results length, text words...,
         //  reaction (with flag 64)]
@@ -9378,6 +9851,11 @@ public:
     PulseModule result(ctx_, std::move(owningModule));
     result.runTime_ = runTime;
     result.shape_.loops = loops;
+#if !PULSE_BINDINGS_COUPLED
+    // Built by the decoder of programs without a coupling line: the module
+    // does not say it holds one, so its first walk need not ask it.
+    result.saysCouplingLines_ = 0;
+#endif
     if (!waitRepeats.empty())
       result.length_ = {serialCycles, maxCycles, controllerLimit ? 1 : 0,
                         std::move(waitRepeats),
@@ -9392,11 +9870,16 @@ public:
     std::lock_guard<std::mutex> guard(lock_);
     SharedContextPool::charge(
         ctx_.get(), static_cast<int64_t>((module.size() + source.size()) / 8));
-    PulseModule result(
-        ctx_, parseModule(module, ctx_.get(), "cannot read a pickled module"));
+    // A module that holds a coupling line is read into a context that
+    // registers their ops: its bytecode says so (serialize()).
+    std::shared_ptr<mlir::MLIRContext> context = ctx_;
+    if (cudaq_pulse::writtenWithCouplingLines(module)) [[unlikely]]
+      context = SharedContextPool::acquireCoupled();
+    PulseModule result(context, parseModule(module, context.get(),
+                                            "cannot read a pickled module"));
     if (!source.empty())
       result.source_ =
-          parseModule(source, ctx_.get(), "cannot read a pickled module");
+          parseModule(source, context.get(), "cannot read a pickled module");
     result.runTime_ = runTime;
     for (const std::string &name : rewrites) {
       const pulse::RewriteStage *stage = pulse::findRewriteStage(name);
@@ -9417,14 +9900,30 @@ public:
       throw nb::python_error();
     return nb::steal(made);
   }
+  /// The context another compiler's module is read into: this builder's,
+  /// or for a module that names a coupling line, one that registers their
+  /// ops (pulse/CouplingLines.h).
+  std::shared_ptr<mlir::MLIRContext> foreignContext(nb::handle module) {
+    char *data = nullptr;
+    Py_ssize_t size = 0;
+    if (PyBytes_Check(module.ptr()) &&
+        PyBytes_AsStringAndSize(module.ptr(), &data, &size) == 0 &&
+        llvm::StringRef(data, size).contains("coupling_line")) [[unlikely]]
+      return SharedContextPool::acquireCoupled();
+    return ctx_;
+  }
   nb::object load_callables(nb::handle module) {
-    return loaded(cudaq_pulse::loader::callables(ctx_.get(), module.ptr()));
+    auto context = foreignContext(module);
+    return loaded(cudaq_pulse::loader::callables(context.get(), module.ptr()));
   }
   nb::object load_link_names(nb::handle module) {
-    return loaded(cudaq_pulse::loader::linkNames(ctx_.get(), module.ptr()));
+    auto context = foreignContext(module);
+    return loaded(cudaq_pulse::loader::linkNames(context.get(), module.ptr()));
   }
   nb::object load_submissions(nb::handle module) {
-    return loaded(cudaq_pulse::loader::submissions(ctx_.get(), module.ptr()));
+    auto context = foreignContext(module);
+    return loaded(
+        cudaq_pulse::loader::submissions(context.get(), module.ptr()));
   }
   PulseModule load_function(nb::handle module, nb::handle entry,
                             double clock_ghz, int64_t qudits,
@@ -9433,9 +9932,10 @@ public:
     Py_ssize_t size =
         PyBytes_Check(module.ptr()) ? PyBytes_Size(module.ptr()) : 0;
     SharedContextPool::charge(ctx_.get(), static_cast<int64_t>(size / 8));
-    PulseModule loaded(ctx_,
+    auto context = foreignContext(module);
+    PulseModule loaded(context,
                        cudaq_pulse::loader::function(
-                           ctx_.get(), module.ptr(), entry.ptr(), clock_ghz,
+                           context.get(), module.ptr(), entry.ptr(), clock_ghz,
                            qudits, latencies.ptr(), keys.ptr(), devices.ptr()));
     loaded.noteCalls();
     return loaded;
@@ -9586,6 +10086,15 @@ JITModule createJITModule(mlir::ModuleOp module,
 // the Python runtime
 // -----------------------------------------------------------------------
 class MLIRPipeline {
+  /// The ops of coupling lines registered in `ctx`, a context of this
+  /// pipeline's own that no other thread reaches, when `text` names one, so
+  /// that it parses and the passes refuse it in their own words.
+  static void registerCouplingLinesFor(const std::string &text,
+                                       mlir::MLIRContext &ctx) {
+    if (text.find("coupling_line") != std::string::npos) [[unlikely]]
+      pulse::registerCouplingLines(ctx);
+  }
+
 public:
   MLIRPipeline() : registry_(makeRegistry()) {}
 
@@ -9596,6 +10105,7 @@ public:
     ctx.loadAllAvailableDialects();
     mlir::registerBuiltinDialectTranslation(ctx);
     mlir::registerLLVMDialectTranslation(ctx);
+    registerCouplingLinesFor(pulse_mlir, ctx);
     auto module =
         parseModule(pulse_mlir, &ctx, "Failed to parse pulse MLIR text");
     mlir::PassManager pm(&ctx);
@@ -9620,6 +10130,7 @@ public:
     mlir::MLIRContext ctx;
     ctx.appendDialectRegistry(registry_);
     ctx.loadAllAvailableDialects();
+    registerCouplingLinesFor(pulse_mlir, ctx);
     auto module =
         parseModule(pulse_mlir, &ctx, "Failed to parse pulse MLIR text");
     mlir::PassManager pm(&ctx);
@@ -9648,6 +10159,7 @@ public:
   PulseModule parse_to_module(const std::string &mlir_text) {
     auto ctx = makeContext(registry_);
     ctx->loadAllAvailableDialects();
+    registerCouplingLinesFor(mlir_text, *ctx);
     auto module =
         parseModule(mlir_text, ctx.get(), "Failed to parse MLIR text");
     PulseModule parsed(ctx, std::move(module));
@@ -9659,7 +10171,103 @@ private:
   mlir::DialectRegistry registry_;
 };
 
+#if PULSE_BINDINGS_COUPLED
+/// A PulseModule of this unit around a module the other unit owns, for one
+/// walk. The module is handed back when this goes out of scope, also when
+/// the walk throws, and is not held before the PulseModule exists: whatever
+/// fails, the owner's module is not destroyed here.
+struct BorrowedModule {
+  PulseModule held;
+  BorrowedModule(const std::shared_ptr<mlir::MLIRContext> &context,
+                 mlir::ModuleOp module)
+      : held(context, mlir::OwningOpRef<mlir::ModuleOp>()) {
+    held.borrow(module);
+  }
+  ~BorrowedModule() { held.giveBack(); }
+  BorrowedModule(const BorrowedModule &) = delete;
+  BorrowedModule &operator=(const BorrowedModule &) = delete;
+};
+
+/// Runs `run`; what it throws of this unit's own types is written to
+/// `failure` for the unit that asked (BindingsCoupled.h).
+template <typename Run>
+void runCoupled(cudaq_pulse::CoupledFailure &failure, Run &&run) {
+  using cudaq_pulse::CoupledFailure;
+  try {
+    run();
+  } catch (const PackedValueError &e) {
+    failure = {CoupledFailure::PackedValue, e.what(), e.word};
+  } catch (const NotSupportedYet &e) {
+    failure = {CoupledFailure::NotSupportedYet, e.what(), 0};
+  } catch (const Unsupported &e) {
+    failure = {CoupledFailure::Unsupported, e.what(), 0};
+  } catch (const KernelRefused &e) {
+    failure = {CoupledFailure::KernelRefused, e.what(), 0};
+  }
+}
+#endif
+
 } // namespace
+
+#if PULSE_BINDINGS_COUPLED
+
+cudaq_pulse::DecodedModule cudaq_pulse::decodeCoupled(
+    const std::shared_ptr<mlir::MLIRContext> &context,
+    const std::vector<int64_t> &lost,
+    const nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig> &stream,
+    double clockGHz, int64_t quditCount,
+    const nb::ndarray<double, nb::ndim<1>, nb::c_contig> &qubitFreqs,
+    const std::vector<std::string> &paramNames,
+    const std::vector<std::string> &paramTypes, const std::string &name,
+    int64_t slotCount,
+    const std::optional<nb::ndarray<const double, nb::ndim<1>, nb::c_contig>>
+        &readoutFreqs,
+    CoupledFailure &failure) {
+  DecodedModule decoded;
+  PulseModuleBuilder builder(context);
+  builder.expectLost(lost);
+  runCoupled(failure, [&] {
+    decoded = builder
+                  .build_from_packed(stream, clockGHz, quditCount, qubitFreqs,
+                                     paramNames, paramTypes, name, slotCount,
+                                     readoutFreqs)
+                  .decoded();
+  });
+  return decoded;
+}
+
+std::vector<cudaq_pulse::CoupledEvent>
+cudaq_pulse::coupledEvents(const std::shared_ptr<mlir::MLIRContext> &context,
+                           mlir::ModuleOp module, CoupledFailure &failure) {
+  std::vector<CoupledEvent> events;
+  BorrowedModule borrowed(context, module);
+  runCoupled(failure, [&] { events = borrowed.held.events(); });
+  return events;
+}
+
+PyObject *
+cudaq_pulse::coupledEventTree(const std::shared_ptr<mlir::MLIRContext> &context,
+                              mlir::ModuleOp module, int64_t limit,
+                              CoupledFailure &failure) {
+  nb::object tree;
+  BorrowedModule borrowed(context, module);
+  runCoupled(failure, [&] { tree = borrowed.held.event_tree(limit); });
+  return tree.release().ptr();
+}
+
+void cudaq_pulse::raiseUnsupported(const char *what) {
+  nb::object raised =
+      nb::module_::import_("cudaq_pulse._errors").attr("UnsupportedError");
+  PyErr_SetString(raised.ptr(), what);
+}
+
+void cudaq_pulse::raiseKernelRefused(const char *what) {
+  nb::object raised =
+      nb::module_::import_("cudaq_pulse._errors").attr("CompilationError");
+  PyErr_SetString(raised.ptr(), what);
+}
+
+#else // The extension's Python module: of the bindings only.
 
 namespace {
 
@@ -9718,6 +10326,274 @@ void freezeType(nb::handle cls) {
   freezeOne(reinterpret_cast<PyTypeObject *>(cls.ptr()));
 }
 
+// Controller(..., coupling_lines=lines) (_system.Controller). Controller's
+// __init__ is the function below (installed once the class is made the
+// dataclass): it calls the dataclass's own __init__ without the keyword, on
+// a copy of the keywords, then gives the controller its lines
+// (_coupling_lines.given_lines). A subclass's own __new__ or __init__ that
+// hands the keywords on reaches it. A dataclass subclass has an __init__ of
+// its own, which takes no such keyword: its __new__ (below) makes it of the
+// class with_coupling_lines makes for it, whose __init__ takes the lines as
+// its field. Any other construction is object.__new__'s and the dataclass's
+// __init__: no Python step more. Not a metaclass, so a subclass may mix in
+// an ABC or a Protocol.
+PyObject *gCouplingLinesKey = nullptr;
+PyObject *gPlainKey = nullptr;
+PyObject *gNoArgs = nullptr;
+PyObject *gMroKey = nullptr;
+PyObject *gNewKey = nullptr;
+newfunc gObjectNew = nullptr;
+// Controller, its dataclass __init__, and the __init__ below.
+PyObject *gControllerType = nullptr;
+PyObject *gDataclassInit = nullptr;
+PyObject *gControllerInit = nullptr;
+
+/// _coupling_lines.<name>(arguments...).
+template <typename... Args>
+PyObject *callCouplingLines(const char *name, const char *format,
+                            Args... arguments) {
+  PyObject *module = PyImport_ImportModule("cudaq_pulse._coupling_lines");
+  PyObject *result =
+      module ? PyObject_CallMethod(module, name, format, arguments...)
+             : nullptr;
+  Py_XDECREF(module);
+  return result;
+}
+
+/// Whether `init` is an __init__ the dataclasses module wrote: its code
+/// is the function it defines inside __create_fn__ (3.12 to 3.14). -1 with
+/// an error set.
+int madeByDataclass(PyObject *init) {
+  nb::object code = nb::steal(PyObject_GetAttrString(init, "__code__"));
+  if (!code) {
+    if (!PyErr_ExceptionMatches(PyExc_AttributeError))
+      return -1;
+    PyErr_Clear();
+    return 0;
+  }
+  nb::object name =
+      nb::steal(PyObject_GetAttrString(code.ptr(), "co_qualname"));
+  if (!name)
+    return -1;
+  if (!PyUnicode_Check(name.ptr()))
+    return 0;
+  int equal = PyUnicode_CompareWithASCIIString(
+      name.ptr(), "__create_fn__.<locals>.__init__");
+  return equal == 0 ? 1 : 0;
+}
+
+/// Whether `cls`'s own __init__ is a dataclass's that takes no
+/// coupling_lines: the first class of its MRO that defines __init__ is a
+/// dataclass, it is not Controller (whose __init__ takes it), and `cls` is
+/// not a class with_coupling_lines made. -1 with an error set.
+int routedByNew(PyObject *cls) {
+  nb::object mro = nb::steal(PyObject_GetAttrString(cls, "__mro__"));
+  if (!mro)
+    return -1;
+  Py_ssize_t count = PyTuple_Size(mro.ptr());
+  for (Py_ssize_t i = 0; i < count; ++i) {
+    PyObject *base = PyTuple_GetItem(mro.ptr(), i);
+    nb::object own = nb::steal(PyObject_GetAttrString(base, "__dict__"));
+    if (!own)
+      return -1;
+    if (i == 0) {
+      int holds = PySequence_Contains(own.ptr(), gPlainKey);
+      if (holds != 0)
+        return holds < 0 ? -1 : 0;
+    }
+    nb::object key = nb::steal(PyUnicode_FromString("__init__"));
+    int defines = PySequence_Contains(own.ptr(), key.ptr());
+    if (defines < 0)
+      return -1;
+    if (!defines)
+      continue;
+    if (base == gControllerType)
+      return 0;
+    nb::object fields = nb::steal(PyUnicode_FromString("__dataclass_fields__"));
+    int dataclass = PySequence_Contains(own.ptr(), fields.ptr());
+    if (dataclass <= 0)
+      return dataclass;
+    // The dataclass's own __init__, not one its class body wrote (which
+    // the dataclass keeps, and which is called with the keyword as any
+    // other __init__ override is).
+    nb::object init = nb::steal(PyObject_GetItem(own.ptr(), key.ptr()));
+    if (!init)
+      return -1;
+    return madeByDataclass(init.ptr());
+  }
+  return 0;
+}
+
+/// An instance of `cls` as super(Controller, cls).__new__ makes it: the
+/// __new__ of the first class after Controller in cls's MRO that defines
+/// one, given the call's arguments without coupling_lines. object's (most
+/// subclasses) takes none here, as before: Controller's __init__ takes
+/// them. A built-in's (dict, deque, an exception, ...) is given the
+/// keywords that are not the class's fields: its __new__ is not
+/// Controller's to give fields to (an OSError's refuses keywords once its
+/// class has another __new__), but str's encoding or int's base are its.
+PyObject *newOfLayout(PyTypeObject *cls, PyObject *args, PyObject *kwds) {
+  nb::object mro =
+      nb::steal(PyObject_GetAttr(reinterpret_cast<PyObject *>(cls), gMroKey));
+  if (!mro)
+    return nullptr;
+  Py_ssize_t count = PyTuple_Size(mro.ptr());
+  Py_ssize_t at = 0;
+  while (at < count && PyTuple_GetItem(mro.ptr(), at) != gControllerType)
+    ++at;
+  PyObject *owner = nullptr;
+  for (Py_ssize_t i = at + 1; i < count; ++i) {
+    PyObject *base = PyTuple_GetItem(mro.ptr(), i);
+    if (base == reinterpret_cast<PyObject *>(&PyBaseObject_Type))
+      break;
+    nb::object own = nb::steal(PyObject_GetAttrString(base, "__dict__"));
+    if (!own)
+      return nullptr;
+    int defines = PySequence_Contains(own.ptr(), gNewKey);
+    if (defines < 0)
+      return nullptr;
+    if (defines) {
+      owner = base;
+      break;
+    }
+  }
+  if (!owner)
+    return gObjectNew(cls, gNoArgs, nullptr);
+  nb::object make = nb::steal(PyObject_GetAttr(owner, gNewKey));
+  if (!make)
+    return nullptr;
+  Py_ssize_t given = PyTuple_Size(args);
+  nb::object all = nb::steal(PyTuple_New(given));
+  if (!all)
+    return nullptr;
+  PyTuple_SetItem(
+      all.ptr(), 0,
+      nb::handle(reinterpret_cast<PyObject *>(cls)).inc_ref().ptr());
+  for (Py_ssize_t i = 1; i < given; ++i)
+    PyTuple_SetItem(all.ptr(), i,
+                    nb::handle(PyTuple_GetItem(args, i)).inc_ref().ptr());
+  nb::object named;
+  if (kwds && PyDict_Size(kwds) && PyCFunction_Check(make.ptr())) {
+    // A built-in's __new__ is given its own keywords (str's encoding,
+    // int's base, ...): those that are not the class's fields.
+    named = nb::steal(callCouplingLines(
+        "builtin_keywords", "(OO)", reinterpret_cast<PyObject *>(cls), kwds));
+    if (!named)
+      return nullptr;
+  } else if (kwds) {
+    named = nb::steal(PyDict_Copy(kwds));
+    if (!named)
+      return nullptr;
+    int holds = PyDict_Contains(named.ptr(), gCouplingLinesKey);
+    if (holds < 0 ||
+        (holds && PyDict_DelItem(named.ptr(), gCouplingLinesKey) < 0))
+      return nullptr;
+  }
+  return PyObject_Call(make.ptr(), all.ptr(), named ? named.ptr() : nullptr);
+}
+
+PyObject *controllerNew(PyObject *, PyObject *args, PyObject *kwds) {
+  if (PyTuple_Size(args) < 1) {
+    PyErr_SetString(PyExc_TypeError,
+                    "Controller.__new__(): not enough arguments");
+    return nullptr;
+  }
+  PyObject *cls = PyTuple_GetItem(args, 0);
+  if (!PyType_Check(cls) || !gControllerType ||
+      !PyType_IsSubtype(reinterpret_cast<PyTypeObject *>(cls),
+                        reinterpret_cast<PyTypeObject *>(gControllerType))) {
+    PyErr_Format(PyExc_TypeError,
+                 "Controller.__new__(X): X is not a subtype of Controller");
+    return nullptr;
+  }
+  if (kwds) {
+    PyObject *lines = PyDict_GetItemWithError(kwds, gCouplingLinesKey);
+    if (lines) {
+      // Made of the class with_coupling_lines makes when the __init__ the
+      // class runs is a dataclass's own, not Controller's (a dataclass
+      // subclass), and the class is not one with_coupling_lines made.
+      int route = routedByNew(cls);
+      if (route < 0)
+        return nullptr;
+      if (route) {
+        PyObject *made = callCouplingLines("made_class", "(O)", cls);
+        if (!made)
+          return nullptr;
+        PyObject *obj =
+            newOfLayout(reinterpret_cast<PyTypeObject *>(made), args, kwds);
+        Py_DECREF(made);
+        return obj;
+      }
+    } else if (PyErr_Occurred()) {
+      return nullptr;
+    }
+  }
+  return newOfLayout(reinterpret_cast<PyTypeObject *>(cls), args, kwds);
+}
+
+/// At import: Controller, the class whose __new__ is controller_new (its
+/// class body names it), which __new__ holds a class to.
+void takeCouplingLines(nb::handle cls) {
+  gControllerType = nb::handle(cls).inc_ref().ptr();
+}
+
+void controllerInit(nb::handle self, nb::args args, nb::kwargs kwargs);
+
+/// Once Controller is the dataclass: its __init__ becomes the one that
+/// takes the keyword, around the dataclass's own.
+void takeCouplingLinesInit(nb::handle cls) {
+  nb::object made = nb::getattr(cls, "__dict__")["__init__"];
+  gDataclassInit = made.inc_ref().ptr();
+  // Made here, in the class's scope, so it has the class's __qualname__ and
+  // __module__ (Sphinx reads them).
+  nb::object init = nb::cpp_function(
+      &controllerInit, nb::scope(cls), nb::is_method(), nb::name("__init__"),
+      nb::sig("def __init__(self, *args, **kwargs) -> None"));
+  gControllerInit = init.inc_ref().ptr();
+  nb::setattr(cls, "__init__", init);
+}
+
+/// Controller.__init__: the dataclass's, then the lines given.
+void controllerInit(nb::handle self, nb::args args, nb::kwargs kwargs) {
+  PyObject *kwds = kwargs.ptr();
+  PyObject *lines = PyDict_GetItemWithError(kwds, gCouplingLinesKey);
+  if (!lines && PyErr_Occurred())
+    throw nb::python_error();
+  Py_ssize_t count = PyTuple_Size(args.ptr());
+  nb::object all = nb::steal(PyTuple_New(count + 1));
+  if (!all)
+    throw nb::python_error();
+  PyTuple_SetItem(all.ptr(), 0, nb::handle(self).inc_ref().ptr());
+  for (Py_ssize_t i = 0; i < count; ++i)
+    PyTuple_SetItem(all.ptr(), i + 1,
+                    nb::handle(PyTuple_GetItem(args.ptr(), i)).inc_ref().ptr());
+  if (!lines) {
+    nb::object done = nb::steal(PyObject_Call(gDataclassInit, all.ptr(), kwds));
+    if (!done)
+      throw nb::python_error();
+    return;
+  }
+  nb::object given = nb::borrow(lines);
+  nb::object rest = nb::steal(PyDict_Copy(kwds));
+  if (!rest || PyDict_DelItem(rest.ptr(), gCouplingLinesKey) < 0)
+    throw nb::python_error();
+  nb::object done =
+      nb::steal(PyObject_Call(gDataclassInit, all.ptr(), rest.ptr()));
+  if (!done)
+    throw nb::python_error();
+  nb::object kept = nb::steal(
+      callCouplingLines("given_lines", "(OO)", self.ptr(), given.ptr()));
+  if (!kept)
+    throw nb::python_error();
+}
+
+PyMethodDef gControllerNewDef = {
+    "controller_new",
+    reinterpret_cast<PyCFunction>(
+        reinterpret_cast<void (*)(void)>(controllerNew)),
+    METH_VARARGS | METH_KEYWORDS,
+    "Controller.__new__: takes Controller(..., coupling_lines=...)."};
+
 // The span CUDA-Q passes a std::vector<bool> to a device function as.
 struct DecoderBits {
   std::uint8_t *buffer;
@@ -9769,6 +10645,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
           setFrontendError(kExecutionError, PyExc_RuntimeError, e.what());
         } catch (const InvalidValue &e) {
           setFrontendError(kInvalidValueError, PyExc_ValueError, e.what());
+        } catch (const Unsupported &e) {
+          cudaq_pulse::raiseUnsupported(e.what());
+        } catch (const KernelRefused &e) {
+          cudaq_pulse::raiseKernelRefused(e.what());
         }
       });
 
@@ -10213,6 +11093,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
       "measurements, one byte per bit");
 
   cudaq_pulse::loadLengthInference();
+  if (!cudaq_pulse::bindLineTable(m.ptr(), &PulseModule::readModule))
+    throw nb::python_error();
   m.def(
       "infer_list_lengths",
       [](nb::handle function, nb::handle names, nb::handle lengths,
@@ -10307,6 +11189,33 @@ NB_MODULE(_cudaq_pulse_native, m) {
       "of a kernel's locals",
       nb::arg("mapping"), nb::arg("first"), nb::arg("second"));
 
+  gObjectNew =
+      reinterpret_cast<newfunc>(PyType_GetSlot(&PyBaseObject_Type, Py_tp_new));
+  gCouplingLinesKey = PyUnicode_InternFromString("coupling_lines");
+  gPlainKey = PyUnicode_InternFromString("_plain");
+  gNoArgs = PyTuple_New(0);
+  gMroKey = PyUnicode_InternFromString("__mro__");
+  gNewKey = PyUnicode_InternFromString("__new__");
+  // Named by the module's name, which __module__ is (stubgen reads it).
+  nb::object moduleName = nb::steal(PyModule_GetNameObject(m.ptr()));
+  if (!moduleName)
+    throw nb::python_error();
+  PyObject *controllerNewFunction =
+      PyCFunction_NewEx(&gControllerNewDef, nullptr, moduleName.ptr());
+  if (!gObjectNew || !gCouplingLinesKey || !gPlainKey || !gNoArgs || !gMroKey ||
+      !gNewKey || !controllerNewFunction)
+    throw nb::python_error();
+  m.attr("controller_new") = nb::steal(controllerNewFunction);
+  m.def("take_coupling_lines", &takeCouplingLines,
+        nb::sig("def take_coupling_lines(cls: type) -> None"),
+        "Record Controller, whose __new__ (controller_new) takes "
+        "coupling_lines=.",
+        nb::arg("cls"));
+  m.def("take_coupling_lines_init", &takeCouplingLinesInit,
+        nb::sig("def take_coupling_lines_init(cls: type) -> None"),
+        "Give Controller the __init__ that takes coupling_lines=.",
+        nb::arg("cls"));
+
   m.def("freeze_type", &freezeType,
         nb::sig("def freeze_type(cls: type) -> None"),
         "Make cls immutable, as built-in types are: setting or deleting its "
@@ -10339,3 +11248,5 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::call_guard<nb::gil_scoped_release>(),
            "Parse MLIR text into a PulseModule");
 }
+
+#endif // PULSE_BINDINGS_COUPLED
