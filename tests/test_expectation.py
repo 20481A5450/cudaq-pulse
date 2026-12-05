@@ -1607,13 +1607,14 @@ def test_a_frame_change_after_a_statement_after_a_wait_stays_where_it_is():
         assert _exported(with_it) == _exported(without), policy
 
 
-def test_a_program_with_a_coupling_line_compiles_and_its_simulation_is_refused_by_name():
-    from cudaq_pulse.ops import get_coupling_line
+def _coupled_system():
+    """Two tuned transmons whose coupling is through charge: each has a
+    coupling line of its own (its flux)."""
     from cudaq_pulse.quantum_systems import Coupling
     from cudaq_pulse.quantum_systems.tuning import FluxTuning
 
     tuning = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.0)
-    system = pulse.quantum_system(
+    return pulse.quantum_system(
         name="coupled",
         qudits={
             i: PhysicalQudit(
@@ -1624,15 +1625,54 @@ def test_a_program_with_a_coupling_line_compiles_and_its_simulation_is_refused_b
         couplings=[Coupling((0, 1), 4.0e6, charge_coupling_hz=3e6)],
     )
 
+
+_REFUSED_BY_NAME = "holds a coupling line is not simulated yet"
+
+
+def test_a_program_with_a_coupling_line_compiles_and_its_simulation_is_refused_by_name():
+    from cudaq_pulse.ops import get_coupling_line
+
     @pulse.kernel
     def coupled(q):
         drive(get_coupling_line(q), square(_cycles(20.0), 0.01))
         drive(get_drive_line(q), square(_cycles(20.0), 0.05))
         return expectation(q, z)
 
+    system = _coupled_system()
     q = system.qudits[0]
     # It compiles without a control system, statement and coupling line both.
     text = pulse.compile(coupled, quantum_system=system).lower(q).mlir()
     assert "simulation.expectation" in text and "pulse.get_coupling_line" in text
-    with pytest.raises(pulse.UnsupportedError, match="holds a coupling line is not simulated yet"):
+    with pytest.raises(pulse.UnsupportedError, match=_REFUSED_BY_NAME):
         pulse.simulate(coupled, q, levels=2)
+
+
+def test_a_qudit_driven_only_on_its_coupling_line_is_one_the_program_uses():
+    from cudaq_pulse.ops import get_coupling_line
+
+    @pulse.kernel
+    def flux_only(q):
+        drive(get_coupling_line(q), square(_cycles(20.0), 0.01))
+        return expectation(q, z)
+
+    system = _coupled_system()
+    q = system.qudits[0]
+    text = pulse.compile(flux_only, quantum_system=system).lower(q).mlir()
+    assert "simulation.expectation" in text and "pulse.get_coupling_line" in text
+    with pytest.raises(pulse.UnsupportedError, match=_REFUSED_BY_NAME):
+        pulse.simulate(flux_only, q, levels=2)
+
+
+def test_a_refusal_in_a_program_with_a_coupling_line_is_a_compilation_error():
+    from cudaq_pulse.ops import get_coupling_line
+
+    @pulse.kernel
+    def unused(q, r):
+        drive(get_coupling_line(q), square(_cycles(20.0), 0.01))
+        drive(get_drive_line(q), square(_cycles(20.0), 0.05))
+        get_drive_line(r)
+        return expectation(r, z)
+
+    system = _coupled_system()
+    with pytest.raises(pulse.CompilationError, match="expectation of qudit 1, on which"):
+        pulse.compile(unused, quantum_system=system).lower(system.qudits[0], system.qudits[1])

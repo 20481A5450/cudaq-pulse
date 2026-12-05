@@ -238,6 +238,35 @@ constexpr int kOpExpectation = 49;
 // A payload length of 0xFF means the length is in the next word.
 constexpr int kExtendedPayload = 0xFF;
 
+/// A record's header: its opcode, payload length, slot mask and how many
+/// words the header takes. The decoder and holdsExpectationRecord read it
+/// here, the one place the packed header's layout is written.
+struct RecordHeader {
+  int opcode;
+  int64_t plen;
+  int pmask;
+  size_t headerWords;
+};
+
+/// The header of the record at word `cur` of the `len` words at `d`.
+/// Always inlined: the decoder reads it as if written in its loop.
+[[gnu::always_inline]] inline RecordHeader
+readRecordHeader(const int64_t *d, size_t cur, size_t len) {
+  int64_t hdr = d[cur];
+  int opcode = static_cast<int>(hdr & 0xFF);
+  int64_t plen = (hdr >> 8) & 0xFF;
+  int pmask = static_cast<int>((hdr >> 16) & 0xFFFF);
+  size_t headerWords = 1;
+  if (plen == kExtendedPayload) {
+    if (cur + 1 >= len || d[cur + 1] < 0)
+      throw std::invalid_argument("packed: truncated record at word " +
+                                  std::to_string(cur));
+    plen = d[cur + 1];
+    headerWords = 2;
+  }
+  return {opcode, plen, pmask, headerWords};
+}
+
 /// a + b and a * b, or nothing where they overflow. Each builtin is the
 /// condition of its own if: a call's arguments run in no fixed order, so
 /// one argument must not read what another writes.
@@ -712,6 +741,8 @@ inline void throwCoupled(const cudaq_pulse::CoupledFailure &failure) {
     throw Unsupported(failure.what);
   case CoupledFailure::KernelRefused:
     throw KernelRefused(failure.what);
+  case CoupledFailure::Refused:
+    throw Refused(failure.what);
   }
 }
 #endif
@@ -8143,19 +8174,12 @@ public:
       const nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig> &stream) {
     const int64_t *d = stream.data();
     const size_t len = stream.shape(0);
+    // A truncated record throws here as it would in the decoder.
     for (size_t cur = 0; cur < len;) {
-      int64_t hdr = d[cur];
-      if (static_cast<int>(hdr & 0xFF) == kOpExpectation)
+      const RecordHeader header = readRecordHeader(d, cur, len);
+      if (header.opcode == kOpExpectation)
         return true;
-      int64_t plen = (hdr >> 8) & 0xFF;
-      size_t headerWords = 1;
-      if (plen == kExtendedPayload) {
-        if (cur + 1 >= len || d[cur + 1] < 0)
-          return false;
-        plen = d[cur + 1];
-        headerWords = 2;
-      }
-      cur += headerWords + static_cast<size_t>(plen);
+      cur += header.headerWords + static_cast<size_t>(header.plen);
     }
     return false;
   }
@@ -8494,18 +8518,11 @@ public:
                  : 0;
     };
     while (cur < len) {
-      int64_t hdr = d[cur];
-      int opcode = static_cast<int>(hdr & 0xFF);
-      int64_t plen = (hdr >> 8) & 0xFF;
-      int pmask = static_cast<int>((hdr >> 16) & 0xFFFF);
-      size_t headerWords = 1;
-      if (plen == kExtendedPayload) {
-        if (cur + 1 >= len || d[cur + 1] < 0)
-          throw std::invalid_argument("packed: truncated record at word " +
-                                      std::to_string(cur));
-        plen = d[cur + 1];
-        headerWords = 2;
-      }
+      const RecordHeader header = readRecordHeader(d, cur, len);
+      const int opcode = header.opcode;
+      const int64_t plen = header.plen;
+      const int pmask = header.pmask;
+      const size_t headerWords = header.headerWords;
       if (cur + headerWords + static_cast<size_t>(plen) > len)
         throw std::invalid_argument("packed: truncated record at word " +
                                     std::to_string(cur));
@@ -10048,6 +10065,13 @@ private:
     for (mlir::Operation *fetch : qudit.getUsers())
       if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(fetch))
         fetches.push_back(fetch);
+#if PULSE_BINDINGS_COUPLED
+    // A coupling line counts for each of its qudits. Only this unit sees
+    // a program that holds one.
+    for (mlir::Operation *fetch : qudit.getUsers())
+      if (mlir::isa<pulse::GetCouplingLineOp>(fetch))
+        fetches.push_back(fetch);
+#endif
     return heldBy(fetches);
   }
 
@@ -10059,6 +10083,14 @@ private:
       if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
           pulse::quditOf(op) == index)
         fetches.push_back(op);
+#if PULSE_BINDINGS_COUPLED
+      else if (mlir::isa<pulse::GetCouplingLineOp>(op) &&
+               llvm::any_of(op->getOperands(), [&](mlir::Value qudit) {
+                 auto alloc = qudit.getDefiningOp<pulse::QuditAllocOp>();
+                 return alloc && alloc.getQuditAttr().getInt() == index;
+               }))
+        fetches.push_back(op);
+#endif
     });
     return heldBy(fetches);
   }
@@ -10497,6 +10529,8 @@ void runCoupled(cudaq_pulse::CoupledFailure &failure, Run &&run) {
     failure = {CoupledFailure::Unsupported, e.what(), 0};
   } catch (const KernelRefused &e) {
     failure = {CoupledFailure::KernelRefused, e.what(), 0};
+  } catch (const Refused &e) {
+    failure = {CoupledFailure::Refused, e.what(), 0};
   }
 }
 #endif
