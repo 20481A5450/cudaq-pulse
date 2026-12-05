@@ -1121,8 +1121,10 @@ def _turned_each_round(after, threshold, rounds=_ROUNDS_TURNED):
 @pytest.mark.parametrize(
     ("turns", "refused"),
     [
-        # The drive after the loop turns away from the last round's: a step
-        # of 0.2, which the third round's phase took for none.
+        # The drive after the loop turns away from the last round's by 33.5
+        # rad: a step of 0.1 * |e^(33.5i) - 1| = 0.172687 (the step the line
+        # plays; before, any turn was counted as 0.2), which the third
+        # round's phase took for none.
         pytest.param(_ROUNDS_TURNED - 3, True, marks=pytest.mark.level0),
         # No turn after the loop: one envelope, which the third round's
         # phase took for a turn.
@@ -1137,7 +1139,10 @@ def test_drives_after_a_kept_loop_that_turns_a_phase_right_before_a_drive_have_i
         kernel = _turned_each_round(0.5 * turns, threshold)
         if refused:
             (text,) = [str(v) for v in _refused(kernel, box, Q[0]).violations]
-            assert "the drive at 840 changes by 0.2 per ns from the drive at 832 it follows" in text
+            assert (
+                "the drive at 840 changes by 0.172687 per ns from the drive at 832 it follows"
+                in text
+            )
         else:
             _fits(kernel, box, Q[0])
 
@@ -1164,7 +1169,11 @@ def test_a_kept_loop_of_many_rounds_that_turns_phases_is_checked_in_the_work_of_
     fitting = (0.0, 2 * math.pi)
     for after in fitting:
         _fits(_turned_each_round(after, 0, rounds), box, Q[0])
-    (text,) = [str(v) for v in _refused(_turned_each_round(0.5, 0, rounds), box, Q[0]).violations]
+    # A turn by pi steps by 0.2, past the limit. (A turn by 0.5 rad, which
+    # the check counted as 0.2, is a step of 0.0495 the line plays: it fits.)
+    (text,) = [
+        str(v) for v in _refused(_turned_each_round(math.pi, 0, rounds), box, Q[0]).violations
+    ]
     end = 12 * rounds
     assert (
         f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows" in text
@@ -1221,7 +1230,9 @@ def test_a_kept_loop_whose_listed_phases_pass_pi_is_checked_as_if_they_did_not(r
     for after in (0.0, 2 * math.pi):
         _fits(_turned_across_pi(start, after, rounds), box, Q[0])
     (text,) = [
-        str(v) for v in _refused(_turned_across_pi(start, 0.5, rounds), box, Q[0]).violations
+        # A turn by pi steps by 0.2 (one by 0.5 rad, 0.0495, now fits).
+        str(v)
+        for v in _refused(_turned_across_pi(start, math.pi, rounds), box, Q[0]).violations
     ]
     end = 12 * rounds
     assert (
@@ -1271,25 +1282,22 @@ _PI = Fraction("3.14159265358979323846264338327950288419716939937510582097494")
 def _late_turn_fits(after):
     """The verdict on the drive after a loop that turns the tone by *after*
     from the last round's phase, worked out apart from the check: the turn
-    in exact fractions and the envelopes' samples in NumPy. A turn of no
-    more than 1e-9 rad from a whole number of turns is a step of the
-    samples' difference and 0.1 times that turn; any other turn one of the
-    two samples' sizes added: 0.2. The line allows 0.15."""
+    reduced by whole turns in exact fractions, and the step the line plays
+    from the last round's last sample to the next drive's first in NumPy.
+    The line allows 0.15."""
     samples = np.full(8, 0.1, dtype=complex)
     turn = Fraction(after)
-    left = abs(turn - 2 * _PI * round(turn / (2 * _PI)))
-    if left <= Fraction(1e-9):
-        step = abs(samples[0] - samples[-1]) + abs(samples[0]) * float(left)
-    else:
-        step = abs(samples[0]) + abs(samples[-1])
+    left = float(turn - 2 * _PI * round(turn / (2 * _PI)))
+    step = abs(samples[0] * np.exp(1j * left) - samples[-1])
     return step <= 0.15
 
 
 # (rounds, after): the walk counts every phase in whole numbers of 2**-128
 # of a turn and of its clock's time, and the check reads a late round's
-# phase from them exactly, so the verdict is the same at any count. A turn
-# by 2 pi (as a float, 2.4e-16 rad short of one) is none; 2e-9 and 1e-7 rad
-# are turns, as 0.5 and pi are.
+# phase from them exactly, so the verdict is the same at any count. The step
+# is 0.1 * |e^(i after) - 1|: none for 2 pi (as a float, 2.4e-16 rad short
+# of a turn), 2e-10 and 1e-8 per ns for 2e-9 and 1e-7 rad, 0.0495 for 0.5
+# rad, which all fit, and 0.2 for pi.
 _LATE_TURNS = [
     *(
         pytest.param(10**8, after, marks=pytest.mark.level1)
@@ -1307,7 +1315,7 @@ _LATE_TURNS = [
 def test_a_drive_after_a_kept_loop_is_read_at_the_exact_phase_of_its_last_round(rounds, after):
     box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
     end = 12 * rounds
-    assert _late_turn_fits(after) == (after in (0.0, 2 * math.pi))
+    assert _late_turn_fits(after) == (after != math.pi)
     for kernel in (_turned_each_round(after, 0, rounds), _turned_across_pi(2.4, after, rounds)):
         if _late_turn_fits(after):
             _fits(kernel, box, Q[0])
@@ -1383,12 +1391,15 @@ def test_a_set_phase_after_a_kept_loop_that_turns_phases_is_checked_in_the_work_
     monkeypatch.setattr(_line_limits._Played, "__init__", counted)
     box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
     # The last round plays at phase 0.5 x rounds: setting that phase plays on
-    # as one envelope, setting 0 turns away from it.
+    # as one envelope, setting 0 turns away from it, a step the line plays of
+    # 0.1 * |e^(-0.5 rounds i) - 1| (before, any turn was counted as 0.2).
     _fits(kernel(0.5 * rounds), box, Q[0])
     (text,) = [str(v) for v in _refused(kernel(0.0), box, Q[0]).violations]
     end = 12 * rounds
+    step = abs(0.1 * complex(math.cos(0.5 * rounds), -math.sin(0.5 * rounds)) - 0.1)
     assert (
-        f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows" in text
+        f"the drive at {end} changes by {step:.6g} per ns from the drive at {end - 8} it follows"
+        in text
     )
     assert len(made) == 2 * 8
 

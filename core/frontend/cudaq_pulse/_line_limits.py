@@ -24,9 +24,11 @@ last sample of a drive that ends where it starts, and into what it plays
 just after. A square pulse of amplitude A, sampled at R GHz, so changes by
 A x R per ns at each edge. Where two drives that touch play one tone at one
 phase, the step between them is the difference of their samples; where the
-tone or its phase changes, the step is taken as the sum of their
-magnitudes, the most it can be (a phase turned by a whole number of turns
-is no change). A line that several qudits share plays the sum of their
+phase changes, it is the difference of the later drive's first sample,
+turned by that change, and the earlier one's last (a phase turned by a
+whole number of turns is no change); where the tone's frequency changes, or
+a phase is known only at run time, it is taken as the sum of their
+magnitudes, the most it can be. A line that several qudits share plays the sum of their
 tones: where drives of two or more of them step at one instant, the step of
 the output is taken as the sum of the sizes of their steps, exact when their
 tones are in phase and the most it can be when not. An envelope whose values
@@ -930,10 +932,10 @@ def _join(
     program_ghz: float,
 ) -> float:
     """The step from *previous*'s last sample to *p*'s first, which starts
-    where it ends: on one tone whose phase does not change between them (a
-    turn by a whole number of turns included, to 1e-9 rad), their
-    difference and the most that turn may add to it; else the most it can
-    be. Phases the walk counted exactly are compared exactly."""
+    where it ends: on one tone, the difference of the two samples as the
+    line plays them, *first* turned by the change of phase between them
+    (counted exactly where the walk counted both phases); else, on another
+    frequency or at a phase known only at run time, the most it can be."""
     a, b = previous.event, p.event
     frequency = b["frequency_hz"]
     if (
@@ -952,10 +954,10 @@ def _join(
             # turns by its offset from it while the earlier drive plays.
             ns = (p.start - previous.start) / program_ghz
             turn -= 2 * math.pi * (frequency - native) * ns * 1e-9
-        left = abs(math.remainder(turn, 2 * math.pi))
-        if left <= 1e-9:
-            # *first* turns by at most |first| * left, as |e^(i t) - 1| <= |t|.
-            return min(abs(first - last) + abs(first) * left, abs(first) + abs(last))
+        turn = math.remainder(turn, 2 * math.pi)
+        if turn == 0.0:
+            return abs(first - last)
+        return abs(first * complex(math.cos(turn), math.sin(turn)) - last)
     return abs(first) + abs(last)
 
 

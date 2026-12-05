@@ -48,8 +48,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   kind of waveform alike, the steps from idle into a drive and back to idle
   included (a square of amplitude A steps by A times the sample rate);
   drives that touch on one tone at one phase (or a phase turned by whole
-  turns) are read as one envelope, and where the tone or its phase changes
-  between them the step counts the sum of the two samples. On a line that
+  turns) are read as one envelope; where the phase changes between them the
+  step is the change the line plays, the later drive's first sample turned
+  by that change less the earlier one's last, and where the tone's frequency
+  changes, or a phase is known only at run time, the step counts the sum of
+  the two samples. On a line that
   several qudits share, whose output is the sum of their tones, drives of
   two or more of them that step at one instant step it by the sum of their
   steps' sizes: exact for tones in phase, the most it can be otherwise. Each
@@ -1461,17 +1464,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   does, is within the bound the backend program page states, modulo a
   turn, of the phase the flat export lists.
   `controller.check()` counts phases the same way.
-- **The slew check reads a kept loop's late rounds at their phases.** The
-  check read a late round of a kept loop as an earlier round turned by a
-  float product of its rounds and the step between rounds, some 1e-8 rad off
-  after 10**8 rounds. A drive after such a loop that turns the tone by a
-  whole turn (`shift_phase(d.tone, 2 * math.pi)` after 10**8 rounds of
+- **The slew check reads a kept loop's late rounds at their phases, and a
+  phase change as the step the line plays.** The check read a late round of
+  a kept loop as an earlier round turned by a float product of its rounds
+  and the step between rounds, some 1e-8 rad off after 10**8 rounds. A
+  drive after such a loop that turns the tone by a whole turn
+  (`shift_phase(d.tone, 2 * math.pi)` after 10**8 rounds of
   `shift_phase(d.tone, 0.5)`) was taken as a step and refused, though it
   plays on as one envelope, and after 10**16 rounds a turn by 0.5 rad was
   taken as none. The check now counts a late round's phase in the exact
   turns the walk counts phases in, so its verdict is the same at any number
-  of rounds; a drive whose phase is known only at run time takes the
-  largest step.
+  of rounds. Where two drives that touch play one tone and its phase
+  changes between them, in any program, the step is now the change the line
+  plays (the later drive's first sample turned by that change, less the
+  earlier one's last) where it was the sum of the two samples' sizes: the
+  verdicts of existing programs change, with fewer false refusals (two
+  squares of 0.1 with a turn of 0.5 rad between them step by 0.0495, where
+  0.2 was counted). A phase known only at run time still takes the largest
+  step.
 - **Early validation of control-system scheduling limits.** Invalid types and
   out-of-range values for `max_concurrent_drives`, `max_concurrent_readouts`
   and `line_switch_penalty_cycles` now raise a focused error when a
