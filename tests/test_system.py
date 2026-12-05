@@ -11,6 +11,7 @@ import json
 import math
 import os
 import pickle
+import re
 import tomllib
 import types
 import warnings
@@ -127,6 +128,37 @@ def test_a_controller_checks_its_wiring_fields():
 def test_a_controller_cycle_count_error_names_the_value(kwargs, message):
     with pytest.raises(InvalidValueError, match=message):
         pulse.Controller(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        (
+            {"alignment_tolerance_cycles": -1},
+            InvalidValueError,
+            "Controller.alignment_tolerance_cycles must be a finite number >= 0, got -1",
+        ),
+        (
+            {"alignment_tolerance_cycles": "2"},
+            pulse.InvalidTypeError,
+            "Controller.alignment_tolerance_cycles must be a finite number >= 0, got '2'",
+        ),
+        (
+            {"alignment_tolerance_cycles": math.nan},
+            InvalidValueError,
+            "Controller.alignment_tolerance_cycles must be a finite number >= 0, got nan",
+        ),
+        (
+            {"max_fine_delay_ns": -1.0},
+            InvalidValueError,
+            "Controller.max_fine_delay_ns must be a finite number >= 0, got -1.0",
+        ),
+    ],
+    ids=["negative", "string", "nan", "negative-delay"],
+)
+def test_a_controller_delay_or_tolerance_error_names_the_value(kwargs, error, message):
+    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+        pulse.Controller(drive_lines=[0], readout_lines=[0], **kwargs)
 
 
 _CYCLE_COUNTS = ["instruction_cycles", "min_idle_cycles", "detector_recovery_cycles"]

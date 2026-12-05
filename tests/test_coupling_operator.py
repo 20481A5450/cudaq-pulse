@@ -371,6 +371,47 @@ def test_a_step_taken_from_an_operator_is_not_kept():
     assert not [key for key in _STEPS if ids & set(key[:2])]
 
 
+def test_a_simulated_system_takes_the_step_of_its_own_operator():
+    """With quantum_system=, the default step comes from the couplings of
+    the simulated system, whose terms the simulation holds: its operator is
+    called once, and the step is that of a program compiled for it."""
+    from cudaq_pulse.runtime.simulate import _STEPS, _default_step
+
+    calls = []
+
+    def compiled_operator(a, b):
+        calls.append("compiled")
+        return a @ a @ b.conj().T
+
+    def simulated_operator(a, b):
+        calls.append("simulated")
+        return a @ a @ b.conj().T
+
+    # a^2 b^dagger turns at 2 f_a - f_b: not at all with the buffer at 8 GHz, at 3 GHz at 5 GHz.
+    compiled = _system(compiled_operator, f_buffer=8.0e9)
+    simulated = _system(simulated_operator, f_buffer=5.0e9)
+    levels = {0: 4, 1: 3}
+    psi0 = np.zeros(12, dtype=complex)
+    psi0[2] = 1.0
+    program = _lowered(compiled, idle_pair, 0, 1)
+    del calls[:]
+    rho = pulse.simulate(
+        program, levels=levels, initial_state=psi0, quantum_system=simulated
+    ).density_matrix
+    assert calls == ["simulated"]
+    ids = {id(compiled._description), id(simulated._description)}
+    assert not [key for key in _STEPS if ids & set(key[:2])]
+    fresh = pulse.simulate(
+        _lowered(simulated, idle_pair, 0, 1), levels=levels, initial_state=psi0
+    ).density_matrix
+    np.testing.assert_allclose(rho, fresh, rtol=0, atol=1e-12)
+    # The step of a program compiled for the simulated system: 20 per period
+    # of 3 GHz, not the 0.05 ns of the compiled system's still operator.
+    assert _default_step(program, simulated._description, levels) == _default_step(
+        _lowered(simulated, idle_pair, 0, 1), simulated._description, levels
+    )
+
+
 def test_a_copy_of_a_coupling_with_an_operator_is_itself():
     c = Coupling((0, 1), 2.0e6, operator=lambda a, b: a @ b)
     assert copy.copy(c) is c
