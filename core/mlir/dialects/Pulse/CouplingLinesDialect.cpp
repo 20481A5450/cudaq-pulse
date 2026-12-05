@@ -27,10 +27,10 @@
 
 namespace pulse {
 
-std::atomic<bool> couplingLinesRegistered{false};
+bool couplingLinesRegistered = false;
 
 void PulseDialect::addCouplingLines() {
-  couplingLinesRegistered.store(true, std::memory_order_relaxed);
+  __atomic_store_n(&couplingLinesRegistered, true, __ATOMIC_RELAXED);
   addTypes<CouplingLineType>();
   addOperations<GetCouplingLineOp, DriveBasebandOp>();
 }

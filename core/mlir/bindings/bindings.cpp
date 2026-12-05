@@ -3743,7 +3743,7 @@ public:
   [[gnu::always_inline]] bool saysCouplingLines() {
     // No context of the process has registered coupling lines: no module
     // holds one, and nothing is asked (pulse::couplingLinesRegistered).
-    if (!pulse::couplingLinesRegistered.load(std::memory_order_relaxed))
+    if (!__atomic_load_n(&pulse::couplingLinesRegistered, __ATOMIC_RELAXED))
         [[likely]]
       return false;
     return askedCouplingLines();
