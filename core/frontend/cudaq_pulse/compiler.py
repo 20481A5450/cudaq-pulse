@@ -1889,23 +1889,13 @@ def build(
 _PLACED_BY_LIMITS = {"asap": "rcp", "alap": "alap_rcp"}
 
 
-# A program asap or alap places past a limit of its control system, which
-# declares how many drives or readouts play at once, built again as rcp or
-# alap_rcp places it, when that keeps to every limit; else *error*, the limits
-# the program is over. Only a program the controller check refuses comes here;
-# one compiled with ``keeps_schedule`` options (idle replacement's fills) keeps
-# its schedule and its error.
-def _placed_by_limits(
-    error: CompilationError,
-    fn: Any,
-    trace_args: Sequence[Any],
-    parameters: tuple[str, ...],
-    target: QuantumSystem,
-    options: CompileOptions,
-    slots: int,
-    role: _Role | None,
-    max_duration_cycles: int | None,
-) -> tuple[ScheduledKernel, Any]:
+# The policy that places by the limits a program *options* place past one:
+# rcp for asap and alap for alap_rcp, when *error* is the controller check's
+# and the control system declares how many drives or readouts play at once.
+# Else *error* is raised, the limits the program is over. Options with
+# ``keeps_schedule`` (idle replacement's fills) keep their schedule and their
+# error. ``compile`` and ``load`` both place a program by this rule.
+def _limits_policy(error: CompilationError, options: CompileOptions) -> str:
     from .controller import ControllerLimitError
 
     machine = options.machine
@@ -1917,6 +1907,25 @@ def _placed_by_limits(
         or (machine.max_concurrent_drives is None and machine.max_concurrent_readouts is None)
     ):
         raise error
+    return placed
+
+
+# A program asap or alap places past a limit of its control system, built
+# again as the policy ``_limits_policy`` names places it, when that keeps to
+# every limit; else *error*, the limits the program is over. Only a program
+# the controller check refuses comes here.
+def _placed_by_limits(
+    error: CompilationError,
+    fn: Any,
+    trace_args: Sequence[Any],
+    parameters: tuple[str, ...],
+    target: QuantumSystem,
+    options: CompileOptions,
+    slots: int,
+    role: _Role | None,
+    max_duration_cycles: int | None,
+) -> tuple[ScheduledKernel, Any]:
+    placed = _limits_policy(error, options)
     try:
         return build(
             fn,
