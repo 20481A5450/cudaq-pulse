@@ -399,6 +399,22 @@ def test_a_dataclass_subclass_keeps_the_init_its_class_body_wrote():
         Closed(coupling_lines=lines)
 
 
+def test_a_made_class_takes_its_lines_as_a_keyword_only_tuple():
+    import inspect
+
+    @dataclasses.dataclass(frozen=True)
+    class Racked(pulse.Controller):
+        serial: str = ""
+
+    lines = [CouplingLine(0)]
+    for made in (pulse.Controller(coupling_lines=lines), Racked(coupling_lines=lines)):
+        keyword = inspect.signature(type(made)).parameters["coupling_lines"]
+        assert keyword.kind is inspect.Parameter.KEYWORD_ONLY
+        assert keyword.annotation == "tuple[CouplingLine, ...]"
+        assert keyword.default == ()
+        assert keyword == inspect.signature(pulse.Controller).parameters["coupling_lines"]
+
+
 def test_the_module_loads_only_when_coupling_lines_are_used():
     code = (
         "import sys, cudaq_pulse as pulse\n"

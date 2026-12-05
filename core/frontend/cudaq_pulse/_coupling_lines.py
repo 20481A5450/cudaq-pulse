@@ -238,7 +238,13 @@ def made_class(plain: Any) -> type:
     if made is None:
         made = dataclasses.make_dataclass(
             plain.__name__,
-            [("coupling_lines", Any, dataclasses.field(default=()))],
+            [
+                (
+                    "coupling_lines",
+                    "tuple[CouplingLine, ...]",
+                    dataclasses.field(default=(), kw_only=True),
+                )
+            ],
             bases=(plain,),
             frozen=plain.__dataclass_params__.frozen,
             repr=False,
