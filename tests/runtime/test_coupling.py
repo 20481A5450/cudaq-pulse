@@ -128,6 +128,44 @@ def _exact_zz_hz(f0, f1, g_hz, a0, a1, levels=4):
     return dressed(1, 1) - dressed(1, 0) - dressed(0, 1) + dressed(0, 0)
 
 
+def test_a_program_simulated_on_an_uncoupled_system_keeps_no_coupling():
+    """A module keeps the attributes of its last simulation: a program
+    simulated on a coupled system, then on an uncoupled one, swaps nothing
+    the second time, as a program simulated only on the uncoupled one."""
+    coupled, uncoupled = _pair(5.0e9, 5.0e9, g_hz=5.0e6), _pair(5.0e9, 5.0e9)
+    lowered = _lowered(coupled)
+    psi = np.zeros(4)
+    psi[_basis(2, 1, 0)] = 1.0
+
+    def kept(program, system):
+        rho = pulse.simulate(
+            program, levels=2, initial_state=psi, t_end=25.0, quantum_system=system
+        ).density_matrix
+        return rho[_basis(2, 1, 0), _basis(2, 1, 0)].real
+
+    assert kept(lowered, coupled) < 0.9
+    assert kept(lowered, uncoupled) == kept(_lowered(coupled), uncoupled) == pytest.approx(1.0)
+
+
+def test_each_simulation_writes_every_attribute_it_may_need():
+    """Every attribute a simulation may write is written, empty if need be,
+    so that none is left from an earlier simulation of the same module."""
+    from cudaq_pulse.runtime._attributes import _target_attributes
+
+    text = _target_attributes(_pair(5.0e9, 5.1e9)._description, (0, 1), integrator="rk4")
+    for empty in (
+        "pulse.thermal_populations = array<f64>",
+        "pulse.operator_terms = array<f64>",
+        "pulse.collapse_operators = array<f64>",
+        "pulse.coupling_pairs = array<i64>",
+        "pulse.coupling_strength_hz = array<f64>",
+        "pulse.crosstalk_pairs = array<i64>",
+        "pulse.crosstalk_chi_hz = array<f64>",
+        "pulse.readout_resonators = array<f64>",
+    ):
+        assert empty + "," in text
+
+
 @pytest.mark.parametrize("levels", [2, 3])
 def test_resonant_pair_swaps_at_twice_the_coupling(levels):
     g_hz = 5.0e6

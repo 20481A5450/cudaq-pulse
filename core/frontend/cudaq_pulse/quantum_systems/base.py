@@ -33,7 +33,7 @@ from .._errors import (
 from .models import OscillatorModel, SimulationModel, TransmonModel
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
     from dataclasses import dataclass as _dataclass_when_used
     from typing import ClassVar, Literal, NoReturn, Self, overload
 
@@ -794,7 +794,22 @@ class PhysicalQudit(_QuditFields):
     offsets. A system's qudits give their frequencies all one way.
     ``anharmonicity_hz`` is where a level above the first sits off evenly
     spaced levels; ``None`` (the default) is a qudit that gives none, which
-    a ``TransmonModel`` of more than two levels refuses, naming the qudit.
+    a ``TransmonModel`` of more than two levels refuses, naming the qudit,
+    unless the qudit gives no frequency either: it then has no ladder, and
+    each of its transitions is driven on a carrier of its own
+    (``TransmonModel``).
+    ``t1_us`` and ``t2_star_us`` are its T1 and Ramsey T2* in microseconds
+    (0 is no decay), which the simulator applies by the law of a ladder
+    (level n decays to n - 1 at n / T1). A qudit may instead state them per
+    transition, both as mappings: ``t1_us={(1, 0): 50.0, (2, 1): 100.0}``
+    gives each transition ``(from, to)`` its time (population moves from
+    ``from`` to ``to`` at 1 / T; an upward rate is an entry like any other),
+    and ``t2_star_us={(0, 1): 30.0, (1, 2): 20.0}`` gives each level pair
+    ``(lower, upper)`` the T2* of its coherence; ``t2_echo_us`` may be such
+    a mapping too. The simulator then applies exactly what is stated, a
+    group of levels that states every pair among them shares its noise, and
+    a pair not stated dephases through the stated pairs that join its
+    levels (the quantum systems guide, "Stating decay per transition").
     ``drive`` and ``readout`` are its physics: how it is driven and read
     out, each by the component of its modality (``MicrowaveDrive``,
     ``DispersiveReadout``), or ``None`` when not given. ``calibrations=``
@@ -815,14 +830,14 @@ class PhysicalQudit(_QuditFields):
         self,
         index: int,
         frequency_hz: float | None,
-        t1_us: float,
-        t2_star_us: float,
+        t1_us: float | Mapping[tuple[int, int], float],
+        t2_star_us: float | Mapping[tuple[int, int], float],
         *,
         anharmonicity_hz: float | None = None,
         label: str = "",
         drive: Drive | None = None,
         readout: Readout | None = None,
-        t2_echo_us: float | None = None,
+        t2_echo_us: float | Mapping[tuple[int, int], float] | None = None,
         thermal_population: float = 0.0,
         calibrations: Mapping[Any, DragPulse | VirtualZ | ReadoutPulse] = _NO_CALIBRATIONS,
         metadata: Mapping[str, Any] = _EMPTY,
@@ -835,13 +850,13 @@ class PhysicalQudit(_QuditFields):
         object.__setattr__(self, "__class__", _QuditFields)
         self.index = index
         self.frequency_hz = frequency_hz  # type: ignore[assignment]
-        self.t1_us = t1_us
-        self.t2_star_us = t2_star_us
+        self.t1_us = t1_us  # type: ignore[assignment]
+        self.t2_star_us = t2_star_us  # type: ignore[assignment]
         self.anharmonicity_hz = anharmonicity_hz
         self.label = label
         self.drive = drive
         self.readout = readout
-        self.t2_echo_us = t2_echo_us
+        self.t2_echo_us = t2_echo_us  # type: ignore[assignment]
         self.thermal_population = thermal_population
         self._calibrations = calibrations
         self.metadata = metadata
@@ -870,6 +885,13 @@ class PhysicalQudit(_QuditFields):
     def __reduce__(self) -> tuple[Any, ...]:
         # Most fields are keyword-only: a new instance takes them as state.
         state = _QUDIT_STATE(self)
+        if self.t1_us.__class__ is MappingProxyType:  # type: ignore[comparison-overlap]
+            # Held per transition, read-only (t1_us and t2_star_us both, so
+            # t1_us tells): pickled as plain mappings.
+            state = tuple(
+                dict(v) if v.__class__ is MappingProxyType and i in (2, 3, 8) else v
+                for i, v in enumerate(state)
+            )
         if self.metadata:
             state = (*state, dict(self.metadata))
         return (object.__new__, (type(self),), state)
@@ -1129,7 +1151,8 @@ class Coupling:
     release, by the system's qudit index, in the order the coupling names
     them (``transmon_surface17``'s are (auxiliary, data)).
 
-    The system's ``model`` decides the operator; an ``OscillatorModel``
+    Unless ``operator=`` gives its own, the system's ``model`` decides the
+    operator; an ``OscillatorModel``
     coupling, a ``TransmonModel`` one among them, is the exchange
     g (a^dagger b + a b^dagger), in the rotating-wave approximation, and
     ``strength_hz`` is g / 2 pi. A
@@ -1137,8 +1160,24 @@ class Coupling:
     compiles, schedules and exports, and ``simulate`` refuses it.
     ``calibrations=`` gives the gates it is tuned for, ``{pulse.gates.CZ:
     FluxCZ(...)}``, which ``calibrations`` gives back and ``get_calibration``
-    reads. A coupling is
-    read-only: ``replace`` makes a changed copy.
+    reads.
+
+    ``operator=`` states the coupling's own process in place of the
+    model's: a callable of the two qudits' lowering operators, in the order
+    the coupling names them, that gives the operator ``O`` of the term
+    ``g (O + O^dagger)``, with ``strength_hz`` g / 2 pi; the simulator adds
+    the Hermitian conjugate. ``operator=lambda a, b: a @ a @ b.conj().T``
+    is the two-photon exchange g (a^2 b^dagger + h.c.). The conjugate is
+    added also to a Hermitian ``O``, which so counts twice: the cross-Kerr
+    ``operator=lambda a, b: a.conj().T @ a @ b.conj().T @ b`` is the term
+    2 g n_a n_b. The simulator calls it with numpy arrays at the levels it
+    simulates, at each simulation, so one coupling serves every truncation
+    and a callable that reads a parameter gives the value it has then.
+    Such a coupling does not dress its qudits' tones, a system file cannot
+    hold it (``QuantumSystem.as_dict()`` refuses it), and a pickle holds it
+    only when ``operator`` is a function defined at the top level of a
+    module. A coupling is read-only: ``replace`` makes a changed copy, and
+    ``copy.copy`` gives the coupling itself.
 
     A plain slotted class, as ``PhysicalQudit`` is: its calibrations are
     private storage, which a dataclass field could not be and still be the
@@ -1147,6 +1186,9 @@ class Coupling:
 
     __slots__ = ("qudits", "strength_hz", "_calibrations")
     __match_args__ = ("qudits", "strength_hz")
+
+    #: The callable ``operator=`` gave, or ``None``: the model's operator.
+    operator = None  # type: Callable[[Any, Any], Any] | None
 
     qudits: tuple[int, ...]
     strength_hz: float | None
@@ -1158,9 +1200,15 @@ class Coupling:
         qudits: Sequence[int],
         strength_hz: float | None,
         calibrations: Mapping[Any, FluxCZ] = _NO_CALIBRATIONS,
+        operator: Callable[[Any, Any], Any] | None = None,
     ) -> None:
         if qudits.__class__ is not tuple and isinstance(qudits, Sequence):
             qudits = tuple(qudits)
+        if operator is not None:
+            from ._coupling_operator import operator_coupling
+
+            operator_coupling(self, qudits, strength_hz, calibrations, operator)
+            return
         if calibrations.__class__ is not _Calibrations:
             calibrations = _calibrations(
                 calibrations, f"the coupling of qudits {qudits}", _COUPLING_GATES
@@ -1244,15 +1292,41 @@ class ResidualZZ:
 
     ``rate_hz`` is the ZZ rate zeta / 2 pi, zeta = E11 - E10 - E01 + E00,
     modeled as zeta n_a n_b.
+
+    ``levels=(i, j)`` names one level of each qudit, in the order of
+    ``qudits``, and makes the term ``2 pi rate_hz |i><i| (x) |j><j|``: the
+    pair state ``|i, j>`` rises by h ``rate_hz`` and no other state moves,
+    so E_ij - E_i0 - E_0j + E_00 is ``rate_hz`` for i, j of 1 or more. Two
+    atoms that interact only when both are in their Rydberg level 2 are
+    ``ResidualZZ((0, 1), rate_hz=V, levels=(2, 2))``; on two-level qudits,
+    ``levels=(1, 1)`` is the term without ``levels``. A pair may have one
+    entry without ``levels`` and one for each pair of levels; their terms
+    add. Simulating either qudit with fewer levels than ``levels`` needs is
+    refused. ``levels`` is None for an entry that names none.
     """
 
     qudits: tuple[int, ...]
     rate_hz: float
+    # The levels the term couples; None for n_a n_b. Not a field: an entry
+    # given levels is of a subclass that adds the field (quantum_systems/
+    # _levels.py, imported at the first such entry), so an entry without
+    # them is built, compared, printed and pickled as before.
+    if TYPE_CHECKING:
+        levels: ClassVar[tuple[int, int] | None]
+    levels = None
 
-    def __post_init__(self) -> None:
-        qudits = self.qudits
+    def __init__(
+        self, qudits: Sequence[int], rate_hz: float, levels: Sequence[int] | None = None
+    ) -> None:
         if qudits.__class__ is not tuple and isinstance(qudits, Sequence):
-            object.__setattr__(self, "qudits", tuple(qudits))
+            qudits = tuple(qudits)
+        set_ = object.__setattr__
+        set_(self, "qudits", qudits)
+        set_(self, "rate_hz", rate_hz)
+        if levels is not None:
+            from ._levels import leveled
+
+            leveled(self, levels)
 
 
 @_dataclass_when_used(frozen=True)
@@ -1410,11 +1484,16 @@ def _single_excitation(frequencies: Mapping[int, float], pairs: list[Any]) -> di
 
 
 # The exchange couplings of known strength of *description*, as
-# (qudits, strength_hz); none when its model gives no exchange.
+# (qudits, strength_hz); none when its model gives no exchange. A coupling
+# that states its own operator (Coupling(..., operator=...)) is not one.
 def _exchange_pairs(description: Any) -> list[Any]:
     if _coupling_operator(description.model) != "exchange":
         return []
-    return [(c.qudits, c.strength_hz) for c in description.couplings if c.strength_hz]
+    return [
+        (c.qudits, c.strength_hz)
+        for c in description.couplings
+        if c.strength_hz and c.operator is None
+    ]
 
 
 # The description last asked for and its table.
@@ -1915,6 +1994,9 @@ class _Description:
     readout_crosstalk: tuple[ReadoutCrosstalk, ...] = ()
     # What it adds to a quantum system's fingerprint (_device._fingerprint).
     _fingerprint_extra: tuple[Any, ...] = ()
+    # Its ResidualZZ entries that name levels, by index: none here; a
+    # description with some is of a subclass made in quantum_systems/_levels.py.
+    _levels_zz = ()
 
     def __init__(
         self,
@@ -2040,18 +2122,23 @@ class _Description:
         return {q.index: q.anharmonicity_hz for q in self.qudits.values()}
 
     @property
-    def t1_times(self) -> dict[int, float]:
-        """T1 in microseconds, keyed by qudit index."""
+    def t1_times(self) -> dict[int, float | Mapping[tuple[int, int], float]]:
+        """T1 in microseconds, keyed by qudit index; for a qudit that states
+        its decay per transition, its read-only mapping ``{(from, to): us}``."""
         return {q.index: q.t1_us for q in self.qudits.values()}
 
     @property
-    def t2_times(self) -> dict[int, float]:
-        """T2* in microseconds, keyed by qudit index."""
+    def t2_times(self) -> dict[int, float | Mapping[tuple[int, int], float]]:
+        """T2* in microseconds, keyed by qudit index; for a qudit that states
+        its dephasing per level pair, its read-only mapping
+        ``{(lower, upper): us}``."""
         return {q.index: q.t2_star_us for q in self.qudits.values()}
 
     @property
-    def t2_echo_times(self) -> dict[int, float | None]:
-        """Hahn-echo T2 in microseconds, keyed by qudit index (None if unknown)."""
+    def t2_echo_times(self) -> dict[int, float | Mapping[tuple[int, int], float] | None]:
+        """Hahn-echo T2 in microseconds, keyed by qudit index (None if
+        unknown); for a qudit that states it per level pair, its read-only
+        mapping ``{(lower, upper): us}``."""
         return {q.index: q.t2_echo_us for q in self.qudits.values()}
 
     @property
@@ -2273,12 +2360,18 @@ def _entries_problems(target: _Description) -> list[Problem]:
         ("residual_zz", residual_zz),
     )
     for kind, entries in groups:
-        pairs: dict[tuple[int, int], int] = {}
+        pairs: dict[tuple[int, ...], int] = {}
         for i, entry in enumerate(entries):
             found, pair = _entry_problems(kind, i, entry, known, pairs)
             problems += found
             if pair is not None:
                 pairs[pair] = i
+    if not problems and any(x.levels is not None for x in residual_zz):
+        # Entries that name levels: the description is of the class that
+        # writes them (fingerprint, system file, simulation).
+        from ._levels import levels_class
+
+        object.__setattr__(target, "__class__", levels_class(type(target)))
     return problems
 
 
@@ -2498,18 +2591,54 @@ def _frequency_frame(frequency: Any) -> str:
     return "absolute" if _offset_hz(frequency) is None else "shared_reference"
 
 
+# Where the checks report a qudit's decay or dephasing time.
+_DECAY_PATHS = (".t1_us", ".t2_star_us", ".t2_echo_us")
+
+
+# The qudits of *description* that state their decay per transition
+# (mappings), which the checks report as any value that is not a time in
+# microseconds, read from *problems*; and *problems* without the numeric
+# problems of the mappings and with theirs (_decay.held).
+def _stated(description: _Description, problems: list[Problem]) -> tuple[list[int], list[Problem]]:
+    at = {p.path.rpartition(".")[0] for p in problems if p.path.endswith(_DECAY_PATHS)}
+    stated = [
+        index
+        for index, qudit in description.qudits.items()
+        if f"qudits[{index}]" in at
+        and isinstance(qudit, PhysicalQudit)
+        and (
+            isinstance(qudit.t1_us, Mapping)
+            or isinstance(qudit.t2_star_us, Mapping)
+            or isinstance(qudit.t2_echo_us, Mapping)
+        )
+    ]
+    if stated:
+        from . import _decay
+
+        problems = _decay.held(description, problems, stated)
+    return stated, problems
+
+
 # The *problems* of *description*, whose checks found some, without
 # those that are a qudit's frequency given as an ``Offset`` (or as a system
 # file holds one) or left out, and with what such a system may not be:
 # its qudits give their frequencies all one way, and declare nothing that
 # needs a frequency they do not state. Without problems, *description*
-# holds its qudits as such a system does and has its class.
+# holds its qudits as such a system does and has its class. A qudit that
+# states its decay per transition is told by a problem at its decay, so
+# that a system of Offsets or of own carriers with numbers looks for none.
 def _unstated(description: _Description, problems: list[Problem]) -> list[Problem]:
     ways: dict[str, list[int]] = {}
     for index, qudit in description.qudits.items():
         if isinstance(qudit, PhysicalQudit):
             ways.setdefault(_frequency_frame(qudit.frequency_hz), []).append(index)
     if ways.keys() <= {"absolute"}:
+        stated, problems = _stated(description, problems)
+        if stated and not problems:
+            from . import _decay
+
+            set_ = object.__setattr__
+            set_(description, "__class__", _decay.stated_class(type(description)))
         return problems
     # A frequency of another form is not a problem of its qudit.
     unstated = {
@@ -2521,6 +2650,8 @@ def _unstated(description: _Description, problems: list[Problem]) -> list[Proble
     problems = [p for p in problems if p.path not in unstated]
     if len(ways) > 1:
         from .._errors import _ranges
+
+        problems = _stated(description, problems)[1]
 
         said = "; ".join(
             f"{_FRAMES[way]} (qudits {_ranges(found)})" for way, found in sorted(ways.items())
@@ -2539,6 +2670,9 @@ def _unstated(description: _Description, problems: list[Problem]) -> list[Proble
         return problems
     own_carrier = "own_carrier" in ways
     problems = [p for p in problems if not p.path.endswith(".readout.frequency_hz")]
+    stated = []
+    if problems:
+        stated, problems = _stated(description, problems)
     problems += _readout_frequency_problems(description, own_carrier)
     if own_carrier:
         problems += _own_carrier_problems(description)
@@ -2549,15 +2683,21 @@ def _unstated(description: _Description, problems: list[Problem]) -> list[Proble
             for index, q in description.qudits.items()
         }
         set_(description, "qudits", MappingProxyType(held))
-        set_(
-            description,
-            "__class__",
-            _description_class(
-                "own_carrier" if own_carrier else "shared_reference",
-                description.frames == "bare",
-                isinstance(description, _CrosstalkDescription),
-            ),
+        cls = _description_class(
+            "own_carrier" if own_carrier else "shared_reference",
+            description.frames == "bare",
+            isinstance(description, _CrosstalkDescription),
         )
+        if description._levels_zz:
+            from ._levels import levels_class
+
+            cls = levels_class(cls)
+        # Stated decay over levels, as a system with frequencies is made.
+        if stated:
+            from . import _decay
+
+            cls = _decay.stated_class(cls)
+        set_(description, "__class__", cls)
     return problems
 
 
@@ -2813,9 +2953,13 @@ def _strengths_changed(couplings: Sequence[Any], checked: Sequence[Any]) -> bool
     )
 
 
-def _pair_key(qudits: tuple[int, ...]) -> tuple[int, int]:
+def _pair_key(qudits: tuple[int, ...], levels: tuple[int, int] | None) -> tuple[int, ...]:
     a, b = qudits
-    return (a, b) if a < b else (b, a)
+    if levels is None:
+        return (a, b) if a < b else (b, a)
+    # A pair of levels names each qudit's: (0, 1) at (2, 1) is (1, 0) at (1, 2).
+    i, j = levels
+    return (a, b, i, j) if a < b else (b, a, j, i)
 
 
 # The numbers that are not a value in a unit: a bool, and an Offset, which
@@ -2835,11 +2979,12 @@ def _finite(value: Any) -> bool:
 
 # Every problem with *entry*, entry *index* of the system's *kind*
 # (``"couplings"`` or ``"residual_zz"``), each at its path in the system,
-# and its pair of qudits if they are two distinct known qudits of a new
-# pair. *pairs* holds the earlier entries' pairs, by entry index.
+# and its pair of qudits (with its levels, for a residual ZZ entry given
+# some) if they are two distinct known qudits of a new pair. *pairs* holds
+# the earlier entries' pairs, by entry index.
 def _entry_problems(
     kind: str, index: int, entry: Any, known: Mapping[int, Any], pairs: Mapping[Any, int]
-) -> tuple[list[Problem], tuple[int, int] | None]:
+) -> tuple[list[Problem], tuple[int, ...] | None]:
     where = f"{kind}[{index}]"
     cls = Coupling if kind == "couplings" else ResidualZZ
     if not isinstance(entry, cls):
@@ -2848,8 +2993,9 @@ def _entry_problems(
         )
         return [problem], None
     noun = "coupling" if cls is Coupling else "residual ZZ entry"
-    problems = _qudit_problems(entry.qudits, where, known, pairs, noun)
-    pair = None if problems else _pair_key(entry.qudits)
+    levels = entry.levels if isinstance(entry, ResidualZZ) else None
+    problems = _qudit_problems(entry.qudits, where, known, pairs, noun, levels)
+    pair = None if problems else _pair_key(entry.qudits, levels)
     if isinstance(entry, Coupling):
         value = entry.strength_hz
         if value is not None and not _finite(value):
@@ -2879,7 +3025,12 @@ def _entry_problems(
 
 # The problems with *qudits*, the qudits of the entry at *where*.
 def _qudit_problems(
-    qudits: Any, where: str, known: Mapping[int, Any], pairs: Mapping[Any, int], noun: str
+    qudits: Any,
+    where: str,
+    known: Mapping[int, Any],
+    pairs: Mapping[Any, int],
+    noun: str,
+    levels: tuple[int, int] | None,
 ) -> list[Problem]:
     path = f"{where}.qudits"
     fix = "give the indices of its two qudits, as (0, 1)"
@@ -2935,9 +3086,20 @@ def _qudit_problems(
                 fix=f"a {noun} is between two distinct qudits",
             )
         ]
-    earlier = pairs.get(_pair_key(qudits))
+    earlier = pairs.get(_pair_key(qudits, levels))
     if earlier is not None:
         kind = where.partition("[")[0]
+        if levels is not None:
+            i, j = levels
+            return [
+                Problem(
+                    f"names the same pair of qudits and levels as {kind}[{earlier}]",
+                    path=path,
+                    value=qudits,
+                    fix=f"give each pair of levels one {noun}; ({a}, {b}) at levels ({i}, {j}) "
+                    f"and ({b}, {a}) at levels ({j}, {i}) are the same",
+                )
+            ]
         return [
             Problem(
                 f"names the same pair of qudits as {kind}[{earlier}]",

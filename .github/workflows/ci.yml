@@ -280,16 +280,36 @@ jobs:
       # The package servers can be out of a runner's reach for minutes. With
       # the apt.conf.d line, every apt-get retries a failed download up to 5
       # times (3 by default).
+      #
+      # The counts need the snapshot's toolchain, so another archive cannot
+      # stand in for it. When the snapshot service itself is down, a run that
+      # does not take a baseline says so in a warning and the summary,
+      # measures nothing and passes; the next run once the service is back
+      # measures as usual. A run that takes a baseline still fails, since it
+      # must record real counts.
       - name: Install the snapshot's compiler and Valgrind
+        id: toolchain
+        env:
+          PERF_BASELINE: ${{ inputs.perf_baseline }}
         run: |
           export DEBIAN_FRONTEND=noninteractive
           echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates
-          apt-get update --snapshot "$UBUNTU_SNAPSHOT"
-          apt-get install -y --no-install-recommends --snapshot "$UBUNTU_SNAPSHOT" \
-            build-essential gh git python3 valgrind
+          if apt-get update --snapshot "$UBUNTU_SNAPSHOT" -o APT::Update::Error-Mode=any \
+            && apt-get install -y --no-install-recommends --snapshot "$UBUNTU_SNAPSHOT" \
+              build-essential gh git python3 valgrind; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          elif [ "$PERF_BASELINE" = true ]; then
+            exit 1
+          else
+            message="The Ubuntu snapshot $UBUNTU_SNAPSHOT could not be installed; the perf gate measured nothing in this run."
+            echo "::warning title=perf gate not run::$message"
+            echo "**Perf gate not run.** $message" >> "$GITHUB_STEP_SUMMARY"
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.toolchain.outputs.available == 'true'
         with:
           # The build reads its version from the git tags.
           fetch-depth: 0
@@ -298,16 +318,21 @@ jobs:
       # refuses unless it is marked safe (the checkout step marks it only for
       # itself); the gate compares the change with its base through git.
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+        if: steps.toolchain.outputs.available == 'true'
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        if: steps.toolchain.outputs.available == 'true'
         with:
           version: "0.12.23"
           python-version: "3.12.15"
       - run: uv sync --locked --no-default-groups --group build
+        if: steps.toolchain.outputs.available == 'true'
       - uses: ./.github/actions/mlir-toolchain
+        if: steps.toolchain.outputs.available == 'true'
 
       # The gate builds a base it compares by calls the same way (GATE_CMAKE_ARGS),
       # with the extension's symbols kept so that its functions have names.
       - name: Build
+        if: steps.toolchain.outputs.available == 'true'
         run: uv run --no-sync python tools/perf-gate.py --build build/dev
 
       # Identical Callgrind runs side by side: the summary shows how far
@@ -330,6 +355,7 @@ jobs:
       # with a baseline in bootstrap mode, the gate would pass having gated
       # nothing (perf-gate.py --help).
       - name: Perf gate
+        if: steps.toolchain.outputs.available == 'true'
         env:
           PROCESSES: ${{ inputs.perf_baseline && 5 || 2 }}
           PERF_BASELINE: ${{ inputs.perf_baseline }}
@@ -351,7 +377,7 @@ jobs:
       # This run's measurements in the baseline's format; the summary of a
       # failed run gives the command that makes them the baseline.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outputs.available == 'true' }}
         with:
           name: perf-gate-baseline
           path: perf-gate/perf_gate.json
@@ -360,7 +386,7 @@ jobs:
       # Callgrind's raw dumps and Valgrind's log for each run, to inspect
       # the counts (callgrind_annotate reads them).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.toolchain.outputs.available == 'true' }}
         with:
           name: perf-gate-callgrind-dumps
           path: perf-gate/callgrind
@@ -502,6 +528,7 @@ jobs:
           PATH="$PWD/build/dev/bin:$PATH" uv run --no-sync python -m pytest
           tests/test_tutorials.py tests/test_tutorial_scripts.py tests/test_tutorial_figures.py
           tests/test_examples.py tests/test_conventions.py tests/test_transmon_surface17_page.py
+          tests/test_cat_qubits_page.py tests/test_neutral_atoms_page.py tests/test_targets.py
           tests/test_release_tools.py tests/test_readme_example.py
           tests/test_scheduling_page.py tests/test_sequencer_backend_example.py
           tests/test_api_docs.py tests/test_error_codes.py tests/test_third_party_notices.py

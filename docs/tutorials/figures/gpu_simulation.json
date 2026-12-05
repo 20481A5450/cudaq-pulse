@@ -1,6 +1,6 @@
 {
  "format": "pulse-visual/1",
- "source": "docs/tutorials/gpu_simulation.rst",
+ "source": "docs/targets/transmons/tutorials/gpu_simulation.rst",
  "scenes": [
   {
    "name": "lowering",

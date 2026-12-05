@@ -28,7 +28,14 @@ import io
 
 import matplotlib.pyplot as plt
 import numpy as np
-from _style import HERE, _page_blocks, end_label, page_namespace, plot_axes, save_themed
+from _style import (
+    _page_blocks,
+    end_label,
+    page_namespace,
+    plot_axes,
+    save_themed,
+    tutorial_page,
+)
 from _timeline import Timeline, busy_lanes, draw
 
 # The page's second declaration of decode. A kernel reads the functions it
@@ -234,7 +241,7 @@ def syndromes(page) -> None:
 def budgets(page) -> None:
     slow = page["summary"]([page["results"][1]])
     # The page's own block: decode declared again, compiled and simulated.
-    blocks = _page_blocks()(HERE.parent / "realtime_decoding.rst")
+    blocks = _page_blocks()(tutorial_page("realtime_decoding.rst"))
     with contextlib.redirect_stdout(io.StringIO()):
         exec(next(code for _, code, _ in blocks if _FAST in code), page)
     fast = page["summary"]([page["in_time"]])

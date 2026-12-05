@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Measure and React: the code of the tutorial, as one script.
+"""Measure and React (Transmons): the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/measure_and_react.html
+https://nvidia.github.io/cudaq-pulse/tutorials/measure_and_react.html?target=transmons
 
 Generated from docs/tutorials/measure_and_react.rst by tools/tutorial-scripts.py: edit
 the page, not this file.

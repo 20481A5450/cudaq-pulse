@@ -13,7 +13,7 @@ the documentation says about both; the pages about kernels, control systems
 and compiling do not depend on it.
 
 GPUs matter in two places in CUDA-Q Pulse: a decoder that a program calls in
-its control loop during a shot (:doc:`../tutorials/realtime_decoding`), and
+its control loop during a shot (:doc:`../targets/transmons/tutorials/realtime_decoding`), and
 density-matrix simulation on an NVIDIA GPU, which is a research preview.
 
 Read first: :doc:`../tutorials/first_pulse_program`, the CPU simulation
@@ -101,7 +101,8 @@ qudits' own frames it turns at their detuning, so detuned qudits exchange
 little and coupled transmons with three or more levels acquire the
 dispersive ZZ shift. A coupling whose ``strength_hz`` is ``None``, not
 measured yet, is refused by name when the program's qudits include both of
-its qudits. A ``residual_zz`` entry of rate zeta (E11 - E10 - E01 + E00 = zeta) adds zeta n_a n_b. With
+its qudits. A ``residual_zz`` entry of rate zeta (E11 - E10 - E01 + E00 = zeta) adds zeta n_a n_b,
+and one with ``levels=(i, j)`` adds ``zeta |i><i| (x) |j><j|`` instead. With
 three or more levels, a qudit's drive acts through
 its ladder operator (X = a + a^dagger, Y = i(a^dagger - a)) and
 ``anharmonicity_hz`` adds (alpha / 2) n (n - 1), so leakage out of the qubit
@@ -122,6 +123,11 @@ photons. The number of levels is a cut-off you choose (the model's
 ``levels``, or ``levels`` of ``simulate``), and nothing warns when the
 highest level holds population; a readout of the oscillator itself
 measures its photon number, one outcome per level.
+
+These oscillators are the first part of a second physics target, cat
+qubits, which is in development: :doc:`../targets/cat_qubits/target`
+describes it and says which of its parts run today, and
+:doc:`../targets/cat_qubits/tutorials/storage_mode` simulates them step by step.
 
 .. _measurement-simulation:
 
@@ -235,7 +241,7 @@ with no simulation model. Built-in waveforms, ``custom`` and
 float kernel arguments in them, affine or not. "Unsupported Execution
 Features" in
 :doc:`../user_guide/gpu_execution` has the whole list, and "Calibrated
-gates" in :doc:`../user_guide/transmon_surface17` says what the built-in
+gates" in :doc:`../targets/transmons/transmon_surface17` says what the built-in
 system's simulation includes.
 
 How large and how long
@@ -500,7 +506,7 @@ Where to go next
 
 - :doc:`../tutorials/first_pulse_program` simulates one qubit on a CPU, and
   the tutorials after it use simulation to check what their programs do.
-- :doc:`../tutorials/gpu_simulation` runs the same call on a GPU, and
+- :doc:`../targets/transmons/tutorials/gpu_simulation` runs the same call on a GPU, and
   :doc:`../user_guide/gpu_execution` states what GPU simulation supports.
 - "Simulation" and "Emulation" in :doc:`../user_guide/classical_calls`
   cover programs that call classical functions.

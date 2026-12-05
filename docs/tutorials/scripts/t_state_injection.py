@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """T-State Injection and a Heralded Repeat-Until-Success Loop: the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/t_state_injection.html
+https://nvidia.github.io/cudaq-pulse/targets/transmons/tutorials/t_state_injection.html
 
-Generated from docs/tutorials/t_state_injection.rst by tools/tutorial-scripts.py: edit
+Generated from docs/targets/transmons/tutorials/t_state_injection.rst by tools/tutorial-scripts.py: edit
 the page, not this file.
 """
 

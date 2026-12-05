@@ -179,7 +179,7 @@ def main() -> None:
     page = page_namespace("gpu_simulation.rst")
     pair_schedule(page)
     pair_density(page)
-    write("gpu_simulation", "docs/tutorials/gpu_simulation.rst", [lowering(page)])
+    write("gpu_simulation", "docs/targets/transmons/tutorials/gpu_simulation.rst", [lowering(page)])
 
 
 if __name__ == "__main__":

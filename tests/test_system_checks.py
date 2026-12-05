@@ -161,7 +161,7 @@ def test_residual_zz_is_a_static_zz_term():
 
     system = _system(residual_zz=[ResidualZZ((2, 0), -4.5e4), ResidualZZ((1, 2), 1.0e3)])
     attrs = _target_attributes(system._description, (0, 2), integrator="rk4")
-    assert "crosstalk" not in attrs
+    assert "pulse.crosstalk_pairs = array<i64>, " in attrs
     assert attrs.endswith(
         "static_terms = [#pulse.static_term<zz, qudits = [2, 0], "
         "rate_hz = -4.50000000000000000e+04>]>"
@@ -186,7 +186,12 @@ def test_a_cz_calibration_belongs_to_its_coupling_and_is_read_only():
         FluxCZ()  # type: ignore[call-arg]
     with pytest.raises(TypeError, match="missing 1 required positional argument: 'strength_hz'"):
         Coupling((0, 1))  # type: ignore[call-arg]
-    assert list(inspect.signature(Coupling).parameters) == ["qudits", "strength_hz", "calibrations"]
+    assert list(inspect.signature(Coupling).parameters) == [
+        "qudits",
+        "strength_hz",
+        "calibrations",
+        "operator",
+    ]
 
 
 def test_a_coupling_has_only_a_couplings_calibrations():

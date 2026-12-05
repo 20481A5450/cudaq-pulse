@@ -1,0 +1,264 @@
+..
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+Transmons
+=========
+
+Superconducting transmon qudits, each driven through its drive line and
+read out through a resonator, coupled to its neighbours. It is the target
+the library is built and tested on first: the shipped system
+``transmon_surface17`` and most of the tutorials run on it.
+
+.. list-table:: The pages of this target
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Page
+     - What it gives
+   * - :doc:`target`
+     - The device and its lines, its levels, its gates as pulses, a check of
+       the surface code, how it is simulated, and how it maps onto the
+       library, with the table of what runs today.
+   * - :doc:`transmon_surface17`
+     - The shipped system ``transmon_surface17``: its layout, frequencies,
+       readout feedlines, coherence, calibrated gates and couplings, read
+       from the system itself.
+   * - Tutorials, below
+     - The tutorials that run on this target, under their use cases.
+   * - Examples, below
+     - The examples of ``examples/transmon/``.
+
+Tutorials
+---------
+
+The tutorials of this target, under the use cases of
+:doc:`../../tutorials/index`, in reading order. A use-case tutorial with a
+tab for each type of QPU opens here on its transmon tab.
+
+Start
+~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/start`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: Your First Pulse Program
+      :link: ../../tutorials/first_pulse_program.html?target=transmons
+      :link-type: url
+      :link-alt: Your First Pulse Program
+
+      Install, write one kernel, simulate a Rabi oscillation and read the schedule
+
+      .. card-footer::
+
+         :bdg-primary:`Read first` First steps · A CPU
+
+   .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
+      :link: ../../tutorials/several_qubits.html?target=transmons
+      :link-type: url
+      :link-alt: Several Qubits: Registers, Sync and Scheduling
+
+      Drive a register of qubits, line pulses up with sync, compare two schedules
+
+      .. card-footer::
+
+         Core · A CPU
+
+Bring up control electronics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/control_electronics`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: One QPU, Several Control Systems
+      :link: tutorials/control_systems
+      :link-type: doc
+      :link-alt: One QPU, Several Control Systems
+
+      Put five control systems under one chip and see what latency and limits cost
+
+      .. card-footer::
+
+         Core · A CPU; control systems described on the page
+
+   .. grid-item-card:: From Kernel to Controller
+      :link: tutorials/kernel_to_controller
+      :link-type: doc
+      :link-alt: From Kernel to Controller
+
+      Read the exported program, then write, register and validate a small backend
+
+      .. card-footer::
+
+         Core · A CPU
+
+Calibrate a device
+~~~~~~~~~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/calibration`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: Coherence: T1, Ramsey and Echo
+      :link: tutorials/coherence
+      :link-type: doc
+      :link-alt: Coherence: T1, Ramsey and Echo
+
+      Measure T1, Ramsey fringes and an echo on a simulated qubit
+
+      .. card-footer::
+
+         :bdg-primary:`Read first` First steps · A CPU
+
+   .. grid-item-card:: Idle Replacement: Echoing a Readout's Crosstalk
+      :link: tutorials/idle_replacement
+      :link-type: doc
+      :link-alt: Idle Replacement: Echoing a Readout's Crosstalk
+
+      Protect a qubit during a neighbour's readout with echo pulses
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: Adaptive Calibration in One Program
+      :link: tutorials/adaptive_calibration
+      :link-type: doc
+      :link-alt: Adaptive Calibration in One Program
+
+      Track a drifting T1 with an estimator that picks each wait during the run
+
+      .. card-footer::
+
+         Advanced · A CPU; "Calling Classical Code During Quantum Runtime" first
+
+Run feedback and error correction
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_correction`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: Measure and React
+      :link: ../../tutorials/measure_and_react.html?target=transmons
+      :link-type: url
+      :link-alt: Measure and React
+
+      Build an active reset: read a qubit out and flip it back only if it read 1
+
+      .. card-footer::
+
+         :bdg-primary:`Read first` First steps · A CPU
+
+   .. grid-item-card:: Calling Classical Code During Quantum Runtime
+      :link: tutorials/classical_calls
+      :link-type: doc
+      :link-alt: Calling Classical Code During Quantum Runtime
+
+      Call a decoder during a shot, with a deadline and a fallback
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: Real-Time Decoding with a Deadline
+      :link: tutorials/realtime_decoding
+      :link-type: doc
+      :link-alt: Real-Time Decoding with a Deadline
+
+      Decode a repetition code's syndrome with a deadline, and fall back to a table when the decoder is late
+
+      .. card-footer::
+
+         Advanced · A CPU; its last section an NVIDIA GPU and CUDA-Q QEC
+
+   .. grid-item-card:: T-State Injection and a Heralded Repeat-Until-Success Loop
+      :link: tutorials/t_state_injection
+      :link-type: doc
+      :link-alt: T-State Injection and a Heralded Repeat-Until-Success Loop
+
+      Prepare a T state, measure it by tomography and improve it with a herald
+
+      .. card-footer::
+
+         Advanced · A CPU; "Measure and React" and "Calling Classical Code During Quantum Runtime" first
+
+Describe a QPU
+~~~~~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/describe_a_qpu`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: Describe Your Own Quantum System
+      :link: tutorials/own_quantum_system
+      :link-type: doc
+      :link-alt: Describe Your Own Quantum System
+
+      Describe qudits, a coupling and calibrated pulses from measured numbers, and save them to a file
+
+      .. card-footer::
+
+         :bdg-primary:`Read first` Core · A CPU
+
+Simulation
+~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/simulate`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: Simulating on a GPU
+      :link: tutorials/gpu_simulation
+      :link-type: doc
+      :link-alt: Simulating on a GPU
+
+      Run a coupled pair on the CPU and then on a GPU (research preview)
+
+      .. card-footer::
+
+         Core · Linux and an NVIDIA GPU; its CPU parts run anywhere
+
+Examples
+--------
+
+The examples of ``examples/transmon/``, each run on ``transmon_surface17``:
+
+- :example:`transmon/transmon_surface17_rabi.py`: a Rabi drive, lowered to
+  the operator (QOp) dialect the simulator consumes.
+- :example:`transmon/transmon_surface17_surface_code_cycle.py`: the
+  timeline of one surface-code cycle, which :doc:`target` and
+  :doc:`transmon_surface17` draw.
+- :example:`transmon/transmon_surface17_multiplexed_readout.py`: one
+  readout feedline shared by four qudits.
+- :example:`transmon/transmon_surface17_full_pipeline.py`: each stage of
+  the lowering, Pulse, QOp and LLVM IR.
+- :example:`transmon/transmon_surface17_evolve_gpu.py`: the same
+  simulation on a GPU.
+
+The numbered examples of :doc:`../../examples` use ``transmon_surface17``
+too, where they need a device.
+
+.. toctree::
+   :hidden:
+
+   target
+   transmon_surface17
+   tutorials/control_systems
+   tutorials/kernel_to_controller
+   tutorials/coherence
+   tutorials/idle_replacement
+   tutorials/adaptive_calibration
+   tutorials/classical_calls
+   tutorials/realtime_decoding
+   tutorials/t_state_injection
+   tutorials/own_quantum_system
+   tutorials/gpu_simulation

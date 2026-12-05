@@ -42,3 +42,18 @@ module attributes {pulse.quantum_system = #pulse.quantum_system<static_terms = [
 
 // expected-error@+1 {{unknown static term kind 'xx'}}
 module attributes {pulse.quantum_system = #pulse.quantum_system<static_terms = [#pulse.static_term<xx, qudits = [0, 1], rate_hz = 1.0>]>} {}
+
+// -----
+
+// expected-error@+1 {{levels names one level of each of the 2 qudits, got 3}}
+module attributes {pulse.quantum_system = #pulse.quantum_system<static_terms = [#pulse.static_term<zz, qudits = [0, 1], levels = [2, 2, 2], rate_hz = 1.0>]>} {}
+
+// -----
+
+// expected-error@+1 {{level -1 is not a level}}
+module attributes {pulse.quantum_system = #pulse.quantum_system<static_terms = [#pulse.static_term<zz, qudits = [0, 1], levels = [2, -1], rate_hz = 1.0>]>} {}
+
+// -----
+
+// expected-error@+1 {{levels names no level}}
+module attributes {pulse.quantum_system = #pulse.quantum_system<static_terms = [#pulse.static_term<zz, qudits = [0, 1], levels = [], rate_hz = 1.0>]>} {}

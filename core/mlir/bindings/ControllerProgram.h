@@ -1975,15 +1975,6 @@ struct ControllerWalk : ControllerExpressions {
     iteration.pop_back();
   }
 
-  /// `after`, moved on `times` more times as from `before` to it.
-  static pulse::Turns extend(const pulse::TurnGrid &grid,
-                             const pulse::Turns &before,
-                             const pulse::Turns &after, int64_t times) {
-    if (!after.known() || !before.known())
-      return after;
-    return grid.plus(after, grid.times(grid.minus(after, before), times));
-  }
-
   /// Whether the first of three iterations walked, [a0, a1), [a1, a2) and
   /// [a2, e), is in step with the two after it: each record, each tone and
   /// each line moves from the first to the second exactly as from the

@@ -1,0 +1,165 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="524.16pt" height="214.56pt" viewBox="0 0 524.16 214.56" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">How a program on the cat-qubit target is simulated</title>
+ <desc id="desc">A flow from left to right, then down. A program on the cat-qubit target has a register whose size d is the product of the levels of its qudits. If d is at most the model's dense_up_to, the program is simulated as a density matrix, exactly, with every error 0, the stepper transmons use. Otherwise it is simulated by trajectories: a shot is one state vector, and a value is a mean with its statistical error. Everything after the program is dashed, planned. A transmon program is always simulated with the density matrix.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 214.56
+L 524.16 214.56
+L 524.16 -0
+L 0 -0
+L 0 214.56
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 14.4 56.88
+L 167.76 56.88
+Q 172.08 56.88 172.08 52.56
+L 172.08 25.2
+Q 172.08 20.88 167.76 20.88
+L 14.4 20.88
+Q 10.08 20.88 10.08 25.2
+L 10.08 52.56
+Q 10.08 56.88 14.4 56.88
+z
+" clip-path="url(#p6479a9ecdd)" style="fill: #b4bac1; fill-opacity: 0.10; stroke: #b4bac1; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 194.4 56.88
+L 347.76 56.88
+Q 352.08 56.88 352.08 52.56
+L 352.08 25.2
+Q 352.08 20.88 347.76 20.88
+L 194.4 20.88
+Q 190.08 20.88 190.08 25.2
+L 190.08 52.56
+Q 190.08 56.88 194.4 56.88
+z
+" clip-path="url(#p6479a9ecdd)" style="fill: #b4bac1; fill-opacity: 0.10; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #b4bac1; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 374.4 56.88
+L 509.76 56.88
+Q 514.08 56.88 514.08 52.56
+L 514.08 25.2
+Q 514.08 20.88 509.76 20.88
+L 374.4 20.88
+Q 370.08 20.88 370.08 25.2
+L 370.08 52.56
+Q 370.08 56.88 374.4 56.88
+z
+" clip-path="url(#p6479a9ecdd)" style="fill: #b4bac1; fill-opacity: 0.10; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #b4bac1; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 72 172.08
+L 257.76 172.08
+Q 262.08 172.08 262.08 167.76
+L 262.08 118.8
+Q 262.08 114.48 257.76 114.48
+L 72 114.48
+Q 67.68 114.48 67.68 118.8
+L 67.68 167.76
+Q 67.68 172.08 72 172.08
+z
+" clip-path="url(#p6479a9ecdd)" style="fill: #8fb8e8; fill-opacity: 0.10; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #8fb8e8; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 295.2 172.08
+L 502.56 172.08
+Q 506.88 172.08 506.88 167.76
+L 506.88 118.8
+Q 506.88 114.48 502.56 114.48
+L 295.2 114.48
+Q 290.88 114.48 290.88 118.8
+L 290.88 167.76
+Q 290.88 172.08 295.2 172.08
+z
+" clip-path="url(#p6479a9ecdd)" style="fill: #76b900; fill-opacity: 0.10; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #76b900; stroke-width: 1.3; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_1">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(54.01 35.70)">a program on the</text>
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(57.72 46.75)">cat-qubit target</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(219.47 35.70)">its register: the levels of</text>
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(223.53 46.75)">its qudits multiplied, d</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(395.49 36.52)">d at most the model's</text>
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(413.08 46.63)">dense_up_to?</text>
+   </g>
+   <g id="patch_7">
+    <path d="M 172.08 38.88
+Q 181.08 38.88 188.85 38.88
+" style="fill: none; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 185.25 37.08
+L 188.85 38.88
+L 185.25 40.68
+z
+" style="fill: #b4bac1; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 352.08 38.88
+Q 361.08 38.88 368.85 38.88
+" style="fill: none; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 365.25 37.08
+L 368.85 38.88
+L 365.25 40.68
+z
+" style="fill: #b4bac1; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(134.09 134.57)">density matrix</text>
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(117.98 145.62)">exact; every error is 0</text>
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(104.18 156.67)">(the stepper transmons use)</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(374.70 134.57)">trajectories</text>
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(343.36 146.01)">a shot is one state vector;</text>
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #eeeeee" transform="translate(338.24 157.49)">a value is a mean ± its error</text>
+   </g>
+   <g id="patch_9">
+    <path d="M 406.08 56.88
+Q 285.48 85.68 166.07 114.19
+" style="fill: none; stroke-dasharray: 4.4,2.75; stroke-dashoffset: 0; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 169.99 115.10
+L 166.07 114.19
+L 169.15 111.60
+z
+" style="fill: #b4bac1; stroke-dasharray: 4.4,2.75; stroke-dashoffset: 0; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 463.68 56.88
+Q 431.28 85.68 399.79 113.66
+" style="fill: none; stroke-dasharray: 4.4,2.75; stroke-dashoffset: 0; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 403.68 112.61
+L 399.79 113.66
+L 401.29 109.92
+z
+" style="fill: #b4bac1; stroke-dasharray: 4.4,2.75; stroke-dashoffset: 0; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="269.28" y="78.48" transform="rotate(-0 269.28 78.48)">yes</text>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="442.08" y="92.88" transform="rotate(-0 442.08 92.88)">no</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #b4bac1" x="10.08" y="198.72" transform="rotate(-0 10.08 198.72)">A transmon program is always simulated with the density matrix.</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p6479a9ecdd">
+   <rect x="2.88" y="2.88" width="518.4" height="208.8"/>
+  </clipPath>
+ </defs>
+</svg>

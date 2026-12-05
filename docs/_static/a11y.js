@@ -19,11 +19,13 @@
 
   // Which part of the site a search result is from, by the start of its path.
   // Most API page titles end in "API", so those results say "Reference".
+  // A target's tutorials are under targets/<target>/tutorials/.
   var SECTIONS = [
-    ["tutorials/", "Tutorial"],
-    ["user_guide/", "User Guide"],
-    ["api/", "Reference"],
-    ["architecture/", "Architecture"],
+    [/^(targets\/[^/]+\/)?tutorials\//, "Tutorial"],
+    [/^targets\//, "Target"],
+    [/^user_guide\//, "User Guide"],
+    [/^api\//, "Reference"],
+    [/^architecture\//, "Architecture"],
   ];
 
   // Where else to look when a search finds nothing. A place is offered only if
@@ -71,7 +73,7 @@
         path = path.slice(base.length);
       }
       SECTIONS.some(function (section) {
-        if (path.indexOf(section[0]) !== 0) {
+        if (!section[0].test(path)) {
           return false;
         }
         // A title that says it already ("Tutorials", "API Reference") is not
@@ -365,6 +367,51 @@
     });
   }
 
+  // A search result opens a use-case tutorial on the tab of the target its
+  // words were found in. Sphinx marks the searched words once the page has
+  // loaded. When the marked words inside the target tabs are all in one
+  // target's tabs, and the address picks no target, that target's tab is
+  // picked, as if the reader had picked it: every step and later page follow.
+  function searchHitTab() {
+    var params = new URLSearchParams(window.location.search);
+    var labels = document.querySelectorAll('.sd-tab-label[data-sync-group="target"]');
+    if (!labels.length || params.has("target")) {
+      return;
+    }
+    var words = params.get("highlight");
+    try {
+      words = window.localStorage.getItem("sphinx_highlight_terms") || words;
+    } catch (error) {
+      // Without storage only the address can carry the words.
+    }
+    if (!words) {
+      return;
+    }
+    function pick() {
+      var found = {};
+      each(".sd-tab-content span.highlighted", function (word) {
+        var label = word.closest(".sd-tab-content").previousElementSibling;
+        if (label && label.getAttribute("data-sync-group") === "target") {
+          found[label.getAttribute("data-sync-id")] = label;
+        }
+      });
+      var ids = Object.keys(found);
+      var input = ids.length === 1 && document.getElementById(found[ids[0]].htmlFor);
+      if (input && !input.checked) {
+        input.click();
+      }
+    }
+    // Sphinx marks the words a moment after the page is ready.
+    function later() {
+      window.setTimeout(pick, 100);
+    }
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", later);
+    } else {
+      later();
+    }
+  }
+
   // One repair that fails must not stop the others.
   [
     searchForms,
@@ -379,6 +426,7 @@
     drawerPosition,
     pageContentsFollow,
     printDescriptions,
+    searchHitTab,
   ].forEach(function (repair) {
     try {
       repair();

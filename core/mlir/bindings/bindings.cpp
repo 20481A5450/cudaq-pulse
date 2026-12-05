@@ -248,18 +248,27 @@ struct WalkError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+/// A value the simulation call gave that the program cannot run with (its
+/// levels, its quantum system); InvalidValueError in Python.
+struct InvalidValue : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 CUDAQ_PULSE_MESSAGE_TEXT constexpr char kErrorsModule[] = "cudaq_pulse._errors";
 CUDAQ_PULSE_MESSAGE_TEXT constexpr char kExecutionError[] = "ExecutionError";
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kInvalidValueError[] =
+    "InvalidValueError";
 
-/// Set `what` as the frontend's ExecutionError, which is a RuntimeError too;
-/// as the built-in one where the extension is loaded without the frontend.
-[[gnu::cold]] inline void setExecutionError(const char *what) {
+/// Set `what` as the frontend's error `name` (ExecutionError, a RuntimeError
+/// too; InvalidValueError, a ValueError too); as the built-in `fallback`
+/// where the extension is loaded without the frontend.
+[[gnu::cold]] inline void setFrontendError(const char *name, PyObject *fallback,
+                                           const char *what) {
   PyObject *errors = PyImport_ImportModule(kErrorsModule);
-  PyObject *type =
-      errors ? PyObject_GetAttrString(errors, kExecutionError) : nullptr;
+  PyObject *type = errors ? PyObject_GetAttrString(errors, name) : nullptr;
   if (!type)
     PyErr_Clear();
-  PyErr_SetString(type ? type : PyExc_RuntimeError, what);
+  PyErr_SetString(type ? type : fallback, what);
   Py_XDECREF(type);
   Py_XDECREF(errors);
 }
@@ -400,7 +409,9 @@ inline bool asMade(mlir::Value tone, mlir::Operation *like) {
     unsigned index = mlir::cast<mlir::OpResult>(value).getResultNumber();
     if (mlir::isa<pulse::ToneOp>(made)) {
       if (!sameNumber(made->getOperand(0), like->getOperand(0)) ||
-          !sameNumber(made->getOperand(1), like->getOperand(1)))
+          !sameNumber(made->getOperand(1), like->getOperand(1)) ||
+          made->getAttr(pulse::kTransitionAttr) !=
+              like->getAttr(pulse::kTransitionAttr))
         return false;
     } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(made)) {
       open.push_back(branch.thenYield().getOperand(index));
@@ -2374,12 +2385,12 @@ struct ControllerEventWalk : ControllerExpressions {
     return segmentWalk ? segmentWalk->mark() : SegmentWalk::Mark{};
   }
 
-  /// With `summarize` (for a check, which tracks no tone's frame changes): a
-  /// rolled loop of more than kSummarizeAfter iterations whose third
-  /// iteration plays its second again one period later, computing at run
-  /// time what it computes (sameRunTime), is walked three times, and
-  /// `repeats` records that the third stands for every later one. Frame
-  /// phases are not followed past such a loop.
+  /// With `summarize`: a rolled loop of more than kSummarizeAfter iterations
+  /// whose third iteration plays its second again one period later, computing
+  /// at run time what it computes (sameRunTime), is walked three times, and
+  /// `repeats` records that the third stands for every later one. Each tone
+  /// leaves such a loop as if every iteration had been walked
+  /// (advanceTones).
   bool summarize = false;
   static constexpr int64_t kSummarizeAfter = 64;
   /// The events a summarizing walk plays at most, loops that do not repeat
@@ -2444,6 +2455,8 @@ struct ControllerEventWalk : ControllerExpressions {
     if (period && segmentWalk &&
         !segmentWalk->skip(trips - 3, segmentStates[2]))
       throw std::overflow_error("a rolled loop opens more than 2**63 segments");
+    if (period)
+      advanceTones(framesOne, trips - 3);
     if (period && *period < 0) {
       summarizeUnsynced(two, three, trips, reachedOne, periods);
       return;
@@ -2536,6 +2549,35 @@ struct ControllerEventWalk : ControllerExpressions {
       }
     }
     return true;
+  }
+
+  /// Each tone after `later` more iterations of a loop that repeats: its
+  /// phase and the time it holds at move on by as much per iteration as from
+  /// `before` (after iteration 1) to now (after iteration 2), the turns of an
+  /// iteration and a detuned tone's turning over a period alike.
+  void advanceTones(const llvm::DenseMap<mlir::Operation *, Frame> &before,
+                    int64_t later) {
+    std::vector<std::pair<mlir::Operation *, Frame>> moved;
+    for (auto &[root, now] : frames) {
+      const Frame &was = before.find(root)->second;
+      if (now.phase == was.phase && now.cycles == was.cycles)
+        continue;
+      Frame after = now;
+      // A phase unknown after either iteration stays unknown.
+      after.phase = was.phase.known()
+                        ? extend(turns(), was.phase, now.phase, later)
+                        : pulse::Turns::unknown();
+      std::optional<int64_t> shift = checkedMul(later, now.cycles - was.cycles);
+      std::optional<int64_t> cycles =
+          shift ? checkedAdd(now.cycles, *shift) : std::nullopt;
+      if (!cycles)
+        throw std::overflow_error("a rolled loop runs past 2**63 cycles or "
+                                  "branches");
+      after.cycles = *cycles;
+      moved.emplace_back(root, after);
+    }
+    for (auto &[root, after] : moved)
+      setFrame(root, after);
   }
 
   /// The later copies of a loop whose lines repeat at `periods`, as
@@ -3272,6 +3314,36 @@ struct Slots {
   size_t readoutCount = 0;
 };
 #include "ControllerProgram.h"
+
+/// Raises UnsupportedError if `walk` played or changed a tone of a
+/// transition of a qudit with a carrier per transition: an export gives a
+/// tone its frequency alone, as an offset from its line's qudit's carrier,
+/// and cannot say which transition's carrier such a tone is an offset from.
+LLVM_ATTRIBUTE_NOINLINE static void
+refuseTransitionTones(const ControllerWalk &walk) {
+  for (const auto &entry : walk.frames) {
+    mlir::Operation *root = entry.first;
+    auto transition = root ? root->getAttrOfType<mlir::DenseI64ArrayAttr>(
+                                 pulse::kTransitionAttr)
+                           : mlir::DenseI64ArrayAttr();
+    if (!transition || transition.size() != 2)
+      continue;
+    std::string pair = "(" + std::to_string(transition[0]) + ", " +
+                       std::to_string(transition[1]) + ")";
+    std::string message =
+        "cannot export the program: it plays the tone of transition " + pair +
+        " of a qudit with a carrier per transition (no frequency_hz and no "
+        "anharmonicity_hz, three or more levels), and an exported tone has "
+        "only its frequency, an offset from its line's carrier, which does "
+        "not say which transition's carrier it is; a program that plays only "
+        "line.tone, the (0, 1) transition's, exports, and simulate() runs "
+        "this one";
+    nb::object error =
+        nb::module_::import_("cudaq_pulse._errors").attr("UnsupportedError");
+    PyErr_SetString(error.ptr(), message.c_str());
+    throw nb::python_error();
+  }
+}
 
 // -----------------------------------------------------------------------
 // Simulation windows
@@ -4478,6 +4550,8 @@ public:
         ownFrameUpdateCycles(walk, std::get<0>(*own), std::get<1>(*own));
       }
     }
+    if (exportable && (*module_)->hasAttr(pulse::kTransitionTonesAttr))
+      refuseTransitionTones(walk);
     if (!slots.is_none()) {
       auto out = nb::borrow<nb::list>(slots);
       for (int64_t slot : found)
@@ -5530,8 +5604,13 @@ public:
       auto entries = mlir::dyn_cast_or_null<mlir::DictionaryAttr>(attr);
       if (!entries)
         throw std::invalid_argument("expected an MLIR dictionary attribute");
+      // An attribute is uniqued: one the module holds already is not set
+      // again, which would rebuild the module's attributes for nothing (a
+      // simulation writes every attribute it may write at each interval).
+      mlir::Operation *op = module_->getOperation();
       for (mlir::NamedAttribute entry : entries)
-        module_->getOperation()->setAttr(entry.getName(), entry.getValue());
+        if (op->getAttr(entry.getName()) != entry.getValue())
+          op->setAttr(entry.getName(), entry.getValue());
     };
     merge(dictionary);
     if (!then.empty())
@@ -6072,6 +6151,10 @@ private:
               lowered->getOperation()->getAttrOfType<mlir::StringAttr>(
                   pulse::kWalkFailureAttr))
         throw WalkError(failure.getValue().str());
+      if (auto refused =
+              lowered->getOperation()->getAttrOfType<mlir::StringAttr>(
+                  pulse::kInvalidValueAttr))
+        throw InvalidValue(refused.getValue().str());
       throw;
     }
 
@@ -7226,6 +7309,21 @@ makeStandIn(mlir::OpBuilder &builder, mlir::Location loc, mlir::Value held) {
   cast->erase();
 }
 
+/// Marks `tone` as the tone of transition (`lower`, `upper`) of a qudit with
+/// a carrier per transition, and `module` as holding one.
+LLVM_ATTRIBUTE_NOINLINE static void markTransitionTone(mlir::ModuleOp module,
+                                                       pulse::ToneOp tone,
+                                                       int64_t lower,
+                                                       int64_t upper) {
+  if (lower < 0 || upper <= lower)
+    throw std::invalid_argument("packed: a tone's transition is (lower, upper) "
+                                "with 0 <= lower < upper");
+  mlir::Builder builder(module.getContext());
+  tone->setAttr(pulse::kTransitionAttr,
+                builder.getDenseI64ArrayAttr({lower, upper}));
+  module->setAttr(pulse::kTransitionTonesAttr, builder.getUnitAttr());
+}
+
 class PulseModuleBuilder {
 public:
   PulseModuleBuilder() : ctx_(SharedContextPool::acquire()) {
@@ -7987,7 +8085,8 @@ public:
       }
 
       case kOpAllocTone: {
-        requirePayload(3);
+        if (plen != 5)
+          requirePayload(3);
         double freq = i2f(p[1]);
         double phase = i2f(p[2]);
         auto fc = mlir::arith::ConstantFloatOp::create(
@@ -7996,6 +8095,8 @@ public:
             *builder_, loc, builder_->getF64Type(), llvm::APFloat(phase));
         auto t = pulse::ToneOp::create(*builder_, loc, toneTy, fc.getResult(),
                                        pc.getResult());
+        if (plen == 5)
+          markTransitionTone(module, t, p[3], p[4]);
         bind(p[0], t.getResult());
         break;
       }
@@ -9189,7 +9290,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
         } catch (const NotSupportedYet &e) {
           PyErr_SetString(PyExc_NotImplementedError, e.what());
         } catch (const WalkError &e) {
-          setExecutionError(e.what());
+          setFrontendError(kExecutionError, PyExc_RuntimeError, e.what());
+        } catch (const InvalidValue &e) {
+          setFrontendError(kInvalidValueError, PyExc_ValueError, e.what());
         }
       });
 

@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Coherence: T1, Ramsey and Echo: the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/coherence.html
+https://nvidia.github.io/cudaq-pulse/targets/transmons/tutorials/coherence.html
 
-Generated from docs/tutorials/coherence.rst by tools/tutorial-scripts.py: edit
+Generated from docs/targets/transmons/tutorials/coherence.rst by tools/tutorial-scripts.py: edit
 the page, not this file.
 """
 

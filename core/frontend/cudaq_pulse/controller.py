@@ -3470,7 +3470,7 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
     limits = limits if limits is not None else machine.controller
     # The drives and readouts at once its control system was given, when
     # checked for that system's controller (or controllers).
-    over: list[str] = []
+    over: Sequence[str] = []
     if limits is machine.controller and (
         machine.controller is not None or machine._system is not None
     ):
@@ -3484,6 +3484,16 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
         from ._shared_lines import against
 
         found = [*found, *against(lowered, limits)]
+    if limits is not machine.controller and limits._analog:
+        # The limits of another controller's lines' analog output.
+        from ._line_limits import violations as analog
+        from ._loops import joined
+
+        found = joined(found, analog(lowered, limits)[0])
+    if over and type(over) is not list:
+        from ._loops import joined
+
+        return joined(found, over)
     return [*found, *over] if over else found
 
 
@@ -3605,6 +3615,10 @@ def _call_violations(lowered: ScheduledKernel) -> Sequence[str]:
 
     found = _system_call_violations(lowered)
     over = _over_concurrency(lowered)[0]
+    if over and type(over) is not list:
+        from ._loops import joined
+
+        return joined(found, over)
     return [*found, *over] if over else found
 
 

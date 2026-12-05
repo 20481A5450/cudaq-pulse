@@ -1,0 +1,127 @@
+..
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+Cat Qubits
+==========
+
+A qubit stored in two coherent states of a microwave resonator, held in
+place by an engineered loss of photon pairs and read through a transmon
+ancilla. The target is in development: its storage mode and ancilla run
+today, and the table on :doc:`target` says what is planned.
+
+.. list-table:: The pages of this target
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Page
+     - What it gives
+   * - :doc:`target`
+     - The device and its lines, its two code states, how it is held, its
+       errors, its gates as pulses, a round of a repetition code, how it is
+       simulated, and how it maps onto the library, with the table of what
+       runs today.
+   * - :doc:`cat_chain`
+     - The shipped system, when there is one (planned).
+   * - Tutorials, below
+     - The tutorials that run on this target, under their use cases.
+   * - Examples, below
+     - The examples of ``examples/cat/``.
+
+Tutorials
+---------
+
+The tutorials of this target, under the use cases of
+:doc:`../../tutorials/index`. A use-case tutorial with a tab for each type
+of QPU opens here on its cat-qubit tab.
+
+Start
+~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/start`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: Your First Pulse Program
+      :link: ../../tutorials/first_pulse_program.html?target=cat-qubits
+      :link-type: url
+      :link-alt: Your First Pulse Program
+
+      Install, write one kernel, drive a storage mode into a coherent state, count its photons and read the schedule
+
+      .. card-footer::
+
+         :bdg-primary:`Read first` First steps · A CPU
+
+   .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
+      :link: ../../tutorials/several_qubits.html?target=cat-qubits
+      :link-type: url
+      :link-alt: Several Qubits: Registers, Sync and Scheduling
+
+      Drive a register of storage modes, line pulses up with sync, compare two schedules, see an ancilla's dispersive shift
+
+      .. card-footer::
+
+         Core · A CPU
+
+Run feedback and error correction
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_correction`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: Measure and React
+      :link: ../../tutorials/measure_and_react.html?target=cat-qubits
+      :link-type: url
+      :link-alt: Measure and React
+
+      Read a storage mode's parity through its ancilla, and reset the ancilla only if it read 1
+
+      .. card-footer::
+
+         :bdg-primary:`Read first` First steps · A CPU
+
+Simulation
+~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/simulate`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: A Storage Mode and Its Ancilla
+      :link: tutorials/storage_mode
+      :link-type: doc
+      :link-alt: A Storage Mode and Its Ancilla
+
+      Drive and count a storage mode, lose its photons, measure an ancilla's dispersive shift and read a cat's parity (the cat-qubit target, in development)
+
+      .. card-footer::
+
+         Core · A CPU
+
+Examples
+--------
+
+The examples of ``examples/cat/``, each with the parts of the target that
+run today and each checking its results against closed forms or numpy:
+
+- :example:`cat/storage_mode_displacement.py`: a storage mode of many
+  levels driven into a coherent state, and its photon number read out.
+- :example:`cat/storage_mode_loss.py`: single-photon loss keeps a coherent
+  state pure and coherent.
+- :example:`cat/dispersive_shift.py`: the dispersive shift of a mode by a
+  transmon, against an exact diagonalization.
+- :example:`cat/photon_number_parity.py`: the photon-number parity of even
+  and odd cats read through an ancilla, and ``X`` as a phase change of the
+  storage tone.
+
+.. toctree::
+   :hidden:
+
+   target
+   cat_chain
+   tutorials/storage_mode

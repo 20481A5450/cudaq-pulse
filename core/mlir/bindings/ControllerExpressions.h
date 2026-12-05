@@ -34,6 +34,17 @@ struct ControllerExpressions {
     return pulse::TurnGrid();
   }
 
+  /// `after`, moved on `times` more times as from `before` to it; an
+  /// unknown phase stays as it is. Both walks move a tone's phase over the
+  /// iterations of a loop with it.
+  static pulse::Turns extend(const pulse::TurnGrid &grid,
+                             const pulse::Turns &before,
+                             const pulse::Turns &after, int64_t times) {
+    if (!after.known() || !before.known())
+      return after;
+    return grid.plus(after, grid.times(grid.minus(after, before), times));
+  }
+
   /// A number computed from constants alone, else NaN.
   static double numberOf(mlir::Value value) {
     if (auto constant = pulse::constantNumber(value))

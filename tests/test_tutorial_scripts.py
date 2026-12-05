@@ -3,11 +3,13 @@
 """Each tutorial's code is one script, written from the page, linked from it,
 and runs.
 
-``tools/tutorial-scripts.py`` writes docs/tutorials/scripts/ from the pages;
+``tools/tutorial-scripts.py`` writes docs/tutorials/scripts/ from the pages,
+those of docs/tutorials/ and of each target's tutorials folder;
 a page edited without running it leaves its script stale, which fails here.
-Each script runs as a reader runs it, ``python <script>``, in an empty
-directory: its GPU, matplotlib and CUDA-Q QEC blocks are skipped where those
-are missing.
+A page with a tab for each target has a script per target, which the
+page's tab of that target links. Each script runs as a reader runs it,
+``python <script>``, in an empty directory: its GPU, matplotlib and CUDA-Q
+QEC blocks are skipped where those are missing.
 """
 
 from __future__ import annotations
@@ -33,22 +35,36 @@ def _tool():
     return module
 
 
-def _pages() -> list[Path]:
-    return _tool().pages() if _TOOL.is_file() else []
+def _scripts() -> dict[Path, tuple[Path, str | None]]:
+    return _tool().scripts() if _TOOL.is_file() else {}
 
 
 def test_every_script_is_written_from_its_page():
     tool = _tool()
-    pages = tool.pages()
-    assert pages
-    stale = [p.name for p in pages if (tool.SCRIPTS / f"{p.stem}.py").read_text() != tool.script(p)]
+    scripts = tool.scripts()
+    assert scripts
+    stale = [
+        path.name
+        for path, (page, target) in scripts.items()
+        if not path.is_file() or path.read_text() != tool.script(page, target)
+    ]
     assert stale == [], "run python tools/tutorial-scripts.py"
-    assert sorted(p.stem for p in tool.SCRIPTS.glob("*.py")) == [p.stem for p in pages]
+    assert sorted(tool.SCRIPTS.glob("*.py")) == sorted(scripts)
 
 
-@pytest.mark.parametrize("page", _pages(), ids=lambda p: p.stem)
-def test_the_page_links_its_script(page):
-    assert f":download:`{page.stem}.py <scripts/{page.stem}.py>`" in page.read_text()
+@pytest.mark.parametrize("script", sorted(_scripts()), ids=lambda p: p.stem)
+def test_the_page_links_its_script(script):
+    page, target = _scripts()[script]
+    link = os.path.relpath(script, page.parent).replace(os.sep, "/")
+    download = f":download:`{script.name} <{link}>`"
+    text = page.read_text()
+    assert download in text
+    if target:
+        # The link sits in the target's tab of the page's first tab-set, the
+        # one a reader picks the target with.
+        first = text.index(".. tab-set::")
+        tab = text.index(f":sync: {target}", first)
+        assert tab < text.index(download) < text.index(".. tab-set::", first + 1)
 
 
 @pytest.mark.parametrize("saved_as", ["/{}.py", "/reader/scripts/{}.py"])
@@ -58,20 +74,19 @@ def test_a_script_saved_outside_a_clone_starts(saved_as, monkeypatch):
     monkeypatch.setattr(sys, "path", list(sys.path))
     tool = _tool()
     checked = []
-    for page in tool.pages():
-        text = (tool.SCRIPTS / f"{page.stem}.py").read_text()
+    for path in tool.scripts():
+        text = path.read_text()
         if "_EXAMPLES" in text:
             preamble = text.partition("\n# %% ")[0]
-            script = saved_as.format(page.stem)
+            script = saved_as.format(path.stem)
             exec(compile(preamble, script, "exec"), {"__file__": script})
-            checked.append(page.stem)
+            checked.append(path.stem)
     assert checked
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("page", _pages(), ids=lambda p: p.stem)
-def test_the_script_runs(page, tmp_path):
-    script = _tool().SCRIPTS / f"{page.stem}.py"
+@pytest.mark.parametrize("script", sorted(_scripts()), ids=lambda p: p.stem)
+def test_the_script_runs(script, tmp_path):
     env = {k: v for k, v in os.environ.items() if k != "CUDAQ_PULSE_QUANTUM_SYSTEM"}
     env["MPLBACKEND"] = "Agg"
     # The cudaq_pulse this test imports, installed or from a build tree.

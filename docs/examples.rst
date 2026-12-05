@@ -39,7 +39,7 @@ last line gives the example's level and what it needs. There, *simulates*
 means the example also evolves the program with the NumPy
 reference (``pulse.simulate``); the others compile kernels and print their
 MLIR, schedules or metrics. Most examples run on the built-in chip that
-:doc:`user_guide/transmon_surface17` describes.
+:doc:`targets/transmons/transmon_surface17` describes.
 
 .. _core-examples:
 
@@ -140,7 +140,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
    .. grid-item-card:: ``controller_backend/text_backend.py``
 
-      A small backend that plays a program as text, registered in the running process; :doc:`tutorials/kernel_to_controller` shows it a piece at a time
+      A small backend that plays a program as text, registered in the running process; :doc:`targets/transmons/tutorials/kernel_to_controller` shows it a piece at a time
 
       Source: :example:`controller_backend/text_backend.py <controller_backend/text_backend.py>`
 
@@ -190,7 +190,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
    .. grid-item-card:: ``30_control_systems_compared.py``
 
-      One QPU under five control systems, each defined in the file: the length of an active reset and of one surface-code round, the reset's ground-state population and a data qubit's idle error, side by side; the tutorial :doc:`tutorials/control_systems` builds it step by step
+      One QPU under five control systems, each defined in the file: the length of an active reset and of one surface-code round, the reset's ground-state population and a data qubit's idle error, side by side; the tutorial :doc:`targets/transmons/tutorials/control_systems` builds it step by step
 
       Source: :example:`30_control_systems_compared.py <30_control_systems_compared.py>`
 
@@ -213,6 +213,16 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
       One readout feedline shared by the four X-check ancillas: the tones it plays at once, and each readout's tone slot in the controller export
 
       Source: :example:`transmon/transmon_surface17_multiplexed_readout.py <transmon/transmon_surface17_multiplexed_readout.py>`
+
+      .. card-footer::
+
+         Core · A control system described in the file
+
+   .. grid-item-card:: ``neutral_atom/drive_line_slew.py``
+
+      A drive line that limits how fast its output may change, as a laser's modulator does: a square pulse refused at compile time, naming the line, the step and the limit, and a Gaussian of the same area kept
+
+      Source: :example:`neutral_atom/drive_line_slew.py <neutral_atom/drive_line_slew.py>`
 
       .. card-footer::
 
@@ -417,6 +427,17 @@ control system of two controllers.
 
          Core · A CPU
 
+   .. grid-item-card:: ``31_pair_level_shift.py``
+      :columns: 12 12 8 8
+
+      Two transmons whose pair state with both in level 2 alone is shifted, ``ResidualZZ(..., levels=(2, 2))``, beside the usual residual ZZ: the phase of each pair state after an idle, against its closed form
+
+      Source: :example:`31_pair_level_shift.py <31_pair_level_shift.py>`
+
+      .. card-footer::
+
+         Core · A CPU; simulates
+
 See also ``23_define_a_qpu.py`` and
 ``transmon/transmon_surface17_multiplexed_readout.py`` under "Bring up
 control electronics": they attach controllers and lines to a quantum
@@ -462,6 +483,86 @@ For people who run programs without control electronics. Run first:
       .. card-footer::
 
          Advanced · A CPU
+
+   .. grid-item-card:: ``cat/storage_mode_displacement.py``
+
+      A storage mode of 30 levels driven into a coherent state, and its photon number read out
+
+      Source: :example:`cat/storage_mode_displacement.py <cat/storage_mode_displacement.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``cat/storage_mode_loss.py``
+
+      Single-photon loss keeps a coherent state pure and coherent
+
+      Source: :example:`cat/storage_mode_loss.py <cat/storage_mode_loss.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``cat/dispersive_shift.py``
+
+      The dispersive shift of a mode by a transmon, against an exact diagonalization
+
+      Source: :example:`cat/dispersive_shift.py <cat/dispersive_shift.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``cat/photon_number_parity.py``
+
+      The photon-number parity of even and odd cats read through an ancilla, and ``X`` as a phase change of the storage tone
+
+      Source: :example:`cat/photon_number_parity.py <cat/photon_number_parity.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``neutral_atom/transition_carriers.py``
+
+      An atom of three levels, each transition driven on a carrier of its own: ``line.tone`` for 0-1, ``line.tones[(1, 2)]`` for 1-2, each against the two-level closed form
+
+      Source: :example:`neutral_atom/transition_carriers.py <neutral_atom/transition_carriers.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``neutral_atom/decay_per_transition.py``
+
+      The Rydberg level's decay into both ground levels and each coherence's dephasing, stated transition by transition with ``t1_us`` and ``t2_star_us`` mappings, against closed forms
+
+      Source: :example:`neutral_atom/decay_per_transition.py <neutral_atom/decay_per_transition.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``neutral_atom/rydberg_blockade.py``
+
+      Two atoms driven at once on their 1-2 tones, with and without ``ResidualZZ(..., levels=(2, 2))``: the blockade, against the exact evolution of three pair states
+
+      Source: :example:`neutral_atom/rydberg_blockade.py <neutral_atom/rydberg_blockade.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+The four ``cat/`` examples are the parts of the cat-qubit target that run
+today, a storage mode and its ancilla under ``OscillatorModel``; each
+checks its results against closed forms or numpy, and
+:doc:`targets/cat_qubits/tutorials/storage_mode` walks through them.
+The three ``neutral_atom/`` examples here and
+``neutral_atom/drive_line_slew.py`` are the parts of the neutral-atom target
+that run today; :doc:`targets/neutral_atoms/target` walks through them.
+Each target's page lists its examples too: :doc:`targets/transmons/index`,
+:doc:`targets/cat_qubits/index` and :doc:`targets/neutral_atoms/index`.
 
 Examples in the other groups simulate too, each to check what its program
 does: ``30_control_systems_compared.py``, ``01_single_qubit_rabi.py``,

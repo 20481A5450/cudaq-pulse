@@ -5,92 +5,214 @@
 Several Qubits: Registers, Sync and Scheduling
 ==============================================
 
-Programs on more than one qubit need two things a single-qubit program
-doesn't: a way to pass a group of qubits to a kernel, and a way to say
+Programs on more than one qudit need two things a single-qudit program
+doesn't: a way to pass a group of qudits to a kernel, and a way to say
 which pulses must line up in time.
+
+Each step is the same for every type of QPU; its code is that QPU's own.
+Pick the QPU here: every step of the page, and every tutorial with the same
+choice, then shows that QPU's code.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      The code runs on the shipped quantum system ``transmon_surface17``:
+      its data qubits make the register, and a qubit and its ancilla are
+      the coupled pair. :doc:`../targets/transmons/target` describes the
+      target.
+
+      All the code of this tab is also one Python script,
+      :download:`several_qubits-transmons.py <scripts/several_qubits-transmons.py>`.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      The code runs on quantum systems built in Python with
+      ``OscillatorModel``: three storage modes make the register, and a
+      storage mode and its transmon ancilla are the coupled pair. The
+      target is in development: :doc:`../targets/cat_qubits/target` says
+      what of it runs today.
+
+      All the code of this tab is also one Python script,
+      :download:`several_qubits-cat-qubits.py <scripts/several_qubits-cat-qubits.py>`.
 
 What you'll learn:
 
-- how to drive a register of qubits in parallel;
+- how to drive a register of qudits in parallel;
 - how ``sync`` lines pulses up across lines;
 - how two scheduling policies place the same pulses;
-- how a coupled neighbour shifts a qubit's frequency.
-
-All the code on this page is also one Python script,
-:download:`several_qubits.py <scripts/several_qubits.py>`.
+- how a coupled neighbour shifts a qudit's frequency.
 
 A register of qubits
 --------------------
 
 Slicing the quantum system's qudits gives a *register*, which a kernel
-iterates like a list. Take D1, D2 and D3, and a kernel that plays a π
-pulse on each qubit of the register:
+iterates like a list.
 
-.. code-block:: python
+.. tab-set::
+   :sync-group: target
 
-   import cudaq_pulse as pulse
+   .. tab-item:: Transmons
+      :sync: transmons
 
-   system = pulse.quantum_system("transmon_surface17")
-   data = system.qudits[0:3]
+      Take D1, D2 and D3, and a kernel that drives a π pulse on each qubit
+      of the register:
+
+      .. code-block:: python
+
+         import cudaq_pulse as pulse
+
+         system = pulse.quantum_system("transmon_surface17")
+         data = system.qudits[0:3]
 
 
-   @pulse.kernel
-   def flip_all(qudits):
-       for qudit in qudits:
-           drive_line = get_drive_line(qudit)
-           flip = drive_line.get_calibration(pulse.gates.X)
-           drive(drive_line, flip)
+         @pulse.kernel
+         def flip_all(qudits):
+             for qudit in qudits:
+                 drive_line = get_drive_line(qudit)
+                 flip = drive_line.get_calibration(pulse.gates.X)
+                 drive(drive_line, flip)
 
-The loop runs while the kernel compiles, once per qubit. Lower it to see
-when each pulse plays:
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
 
-.. code-block:: python
+      Build three storage modes, S1, S2 and S3, each with its own
+      frequency and 8 levels, and a kernel that displaces each mode of
+      the register by one photon on average. The numbers are illustrative,
+      not those of a device:
 
-   scheduled = flip_all.lower(data)
+      .. code-block:: python
 
-   print(f"{'kind':6} {'qudit':>5} {'start':>6}")
-   for event in scheduled.schedule:
-       start = event.start_cycles
-       print(f"{event.kind:6} {event.qudit:>5} {start:>6}")
+         import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems import MicrowaveDrive, OscillatorModel, PhysicalQudit
 
-.. code-block:: text
-   :class: output
+         system = pulse.quantum_system(
+             name="three-storage-modes",
+             qudits={
+                 k: PhysicalQudit(
+                     k,
+                     frequency_hz,
+                     0.0,
+                     0.0,
+                     label=f"S{k + 1}",
+                     drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                 )
+                 for k, frequency_hz in enumerate((4.0e9, 4.2e9, 4.4e9))
+             },
+             model=OscillatorModel(levels={0: 8, 1: 8, 2: 8}),
+         )
+         data = system.qudits[0:3]
 
-   kind   qudit  start
-   drive      0      0
-   drive      1      0
-   drive      2      0
 
-.. themed-figure:: figures/register_parallel.svg
-   :alt: Timeline of flip_all on 3 drive lines, D1 drive, D2 drive, D3 drive. Each plays its own calibrated pi pulse, all from 0 to 40 ns.
-   :width: 100%
+         @pulse.kernel
+         def displace_all(qudits):
+             for qudit in qudits:
+                 drive_line = get_drive_line(qudit)
+                 drive(drive_line, square(20 * pulse.ns, 0.1))
 
-   ``flip_all`` on D1, D2 and D3.
+The loop runs while the kernel compiles, once per qudit. Lower it to see
+when each pulse is driven:
 
-What to notice: each qubit has its own drive line, so the three π pulses
-play at the same time.
+.. tab-set::
+   :sync-group: target
 
-Each line uses its own qubit's calibrated pulse, since every qubit has its
-own frequency and drive strength:
+   .. tab-item:: Transmons
+      :sync: transmons
 
-.. code-block:: python
+      .. code-block:: python
 
-   result = pulse.simulate(flip_all, data)
-   for qudit in data:
-       label = system.physical_qudits[qudit.index].label
-       excited = result.level_populations(qudit)[1]
-       print(f"{label} excited: {excited:.3f}")
+         scheduled = flip_all.lower(data)
 
-.. code-block:: text
-   :class: output
+         print(f"{'kind':6} {'qudit':>5} {'start':>6}")
+         for event in scheduled.schedule:
+             start = event.start_cycles
+             print(f"{event.kind:6} {event.qudit:>5} {start:>6}")
 
-   D1 excited: 0.978
-   D2 excited: 0.992
-   D3 excited: 0.984
+      .. code-block:: text
+         :class: output
 
-The simulation holds only the qubits the program uses: a 27-dimensional
-space for three three-level transmons. The other 14 qubits stay out of it,
-in their ground state.
+         kind   qudit  start
+         drive      0      0
+         drive      1      0
+         drive      2      0
+
+      .. themed-figure:: figures/register_parallel.svg
+         :alt: Timeline of flip_all on 3 drive lines, D1 drive, D2 drive, D3 drive. Each plays its own calibrated pi pulse, all from 0 to 40 ns.
+         :width: 100%
+
+         ``flip_all`` on D1, D2 and D3.
+
+      What to notice: each qubit has its own drive line, so the three π
+      pulses are driven at the same time.
+
+      Each line uses its own qubit's calibrated pulse, since every qubit
+      has its own frequency and drive strength:
+
+      .. code-block:: python
+
+         result = pulse.simulate(flip_all, data)
+         for qudit in data:
+             label = system.physical_qudits[qudit.index].label
+             excited = result.level_populations(qudit)[1]
+             print(f"{label} excited: {excited:.3f}")
+
+      .. code-block:: text
+         :class: output
+
+         D1 excited: 0.978
+         D2 excited: 0.992
+         D3 excited: 0.984
+
+      The simulation holds only the qubits the program uses: a
+      27-dimensional space for three three-level transmons. The other 14
+      qubits stay out of it, in their ground state.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         scheduled = displace_all.lower(data)
+
+         print(f"{'kind':6} {'qudit':>5} {'start':>6}")
+         for event in scheduled.schedule:
+             start = event.start_cycles
+             print(f"{event.kind:6} {event.qudit:>5} {start:>6}")
+
+      .. code-block:: text
+         :class: output
+
+         kind   qudit  start
+         drive      0      0
+         drive      1      0
+         drive      2      0
+
+      What to notice: each storage mode has its own drive line, so the
+      three pulses are driven at the same time.
+
+      Each mode ends in a coherent state of one photon on average:
+
+      .. code-block:: python
+
+         result = pulse.simulate(displace_all, data)
+         for qudit in data:
+             label = system.physical_qudits[qudit.index].label
+             levels = result.level_populations(qudit)
+             photons = sum(n * population for n, population in enumerate(levels))
+             print(f"{label} mean photon number: {photons:.3f}")
+
+      .. code-block:: text
+         :class: output
+
+         S1 mean photon number: 1.000
+         S2 mean photon number: 1.000
+         S3 mean photon number: 1.000
+
+      The simulation holds the three modes the program uses, 8 levels
+      each: a 512-dimensional space.
 
 Line pulses up with sync
 ------------------------
@@ -98,192 +220,332 @@ Line pulses up with sync
 Pulses on different lines are independent until ``sync`` ties them
 together. Every line it names waits for the latest of them.
 
-Here one qubit gets three π pulses and the other one, and both are read
-out together afterwards. The kernel finds its lines and pulses, plays the
-pulses, lines everything up, and reads both qubits:
+Here one qudit gets three pulses and the other one, and both are read out
+together afterwards. The kernel finds its lines and pulses, drives the
+pulses, lines everything up, and reads both qudits:
 
-.. code-block:: python
+.. tab-set::
+   :sync-group: target
 
-   @pulse.kernel
-   def uneven(first, second):
-       first_drive = get_drive_line(first)
-       second_drive = get_drive_line(second)
-       first_readout = get_readout_line(first)
-       second_readout = get_readout_line(second)
-       first_flip = first_drive.get_calibration(pulse.gates.X)
-       second_flip = second_drive.get_calibration(pulse.gates.X)
-       first_measure = first_readout.get_calibration(pulse.gates.READOUT)
-       second_measure = second_readout.get_calibration(pulse.gates.READOUT)
+   .. tab-item:: Transmons
+      :sync: transmons
 
-       for _ in range(3):
-           drive(first_drive, first_flip)
-       drive(second_drive, second_flip)
+      .. code-block:: python
 
-       # Both readouts start after the last pulse.
-       sync(first_drive, second_drive, first_readout, second_readout)
-       readout(first_readout, first_measure)
-       readout(second_readout, second_measure)
+         @pulse.kernel
+         def uneven(first, second):
+             first_drive = get_drive_line(first)
+             second_drive = get_drive_line(second)
+             first_readout = get_readout_line(first)
+             second_readout = get_readout_line(second)
+             first_flip = first_drive.get_calibration(pulse.gates.X)
+             second_flip = second_drive.get_calibration(pulse.gates.X)
+             first_measure = first_readout.get_calibration(pulse.gates.READOUT)
+             second_measure = second_readout.get_calibration(pulse.gates.READOUT)
+
+             for _ in range(3):
+                 drive(first_drive, first_flip)
+             drive(second_drive, second_flip)
+
+             # Both readouts start after the last pulse.
+             sync(first_drive, second_drive, first_readout, second_readout)
+             readout(first_readout, first_measure)
+             readout(second_readout, second_measure)
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      A readout of a storage mode counts its photons:
+
+      .. code-block:: python
+
+         @pulse.kernel
+         def uneven(first, second):
+             first_drive = get_drive_line(first)
+             second_drive = get_drive_line(second)
+             first_readout = get_readout_line(first)
+             second_readout = get_readout_line(second)
+             push = square(20 * pulse.ns, 0.1)
+             count = square(200 * pulse.ns, 0.05)
+
+             for _ in range(3):
+                 drive(first_drive, push)
+             drive(second_drive, push)
+
+             # Both readouts start after the last pulse.
+             sync(first_drive, second_drive, first_readout, second_readout)
+             readout(first_readout, count)
+             readout(second_readout, count)
 
 Two scheduling policies
 -----------------------
 
-Where should the second qubit's single pulse go: at the start, or just
+Where should the second qudit's single pulse go: at the start, or just
 before the readouts?
 
 - By default, the compiler schedules every operation as late as possible
-  (``"alap"``), which keeps a qubit's state fresh until it is measured.
+  (``"alap"``), which keeps a qudit's state fresh until it is measured.
 - ``schedule="asap"`` places operations as early as possible instead.
 
-Compile with each and find the second qubit's pulse:
+Compile with each and find the second qudit's pulse:
 
-.. code-block:: python
+.. tab-set::
+   :sync-group: target
 
-   for policy in ("alap", "asap"):
-       compiled = pulse.compile(uneven, schedule=policy)
-       program = compiled.lower(data[0], data[1])
-       starts = []
-       for event in program.schedule:
-           if event.qudit == 1 and event.kind == "drive":
-               starts.append(event.start_cycles)
-       print(f"{policy}: second qubit's pulse at cycle {starts}")
+   .. tab-item:: Transmons
+      :sync: transmons
 
-.. code-block:: text
-   :class: output
+      .. code-block:: python
 
-   alap: second qubit's pulse at cycle [160]
-   asap: second qubit's pulse at cycle [0]
+         for policy in ("alap", "asap"):
+             compiled = pulse.compile(uneven, schedule=policy)
+             program = compiled.lower(data[0], data[1])
+             starts = []
+             for event in program.schedule:
+                 if event.qudit == 1 and event.kind == "drive":
+                     starts.append(event.start_cycles)
+             print(f"{policy}: second qubit's pulse at cycle {starts}")
 
-.. themed-figure:: figures/alap_asap.svg
-   :alt: Two timelines of the uneven kernel on D1 and D2. D1 plays three pi pulses and D2 one, and both readouts start at 120 ns. As late as possible, D2's pulse plays from 80 ns, right before the readouts; as early as possible, from 0 ns, and D2 then idles until it is measured.
-   :width: 100%
+      .. code-block:: text
+         :class: output
 
-   ``uneven`` under both policies, in nanoseconds of the 2 GHz clock.
+         alap: second qubit's pulse at cycle [160]
+         asap: second qubit's pulse at cycle [0]
 
-What to notice:
+      .. themed-figure:: figures/alap_asap.svg
+         :alt: Two timelines of the uneven kernel on D1 and D2. D1 plays three pi pulses and D2 one, and both readouts start at 120 ns. As late as possible, D2's pulse plays from 80 ns, right before the readouts; as early as possible, from 0 ns, and D2 then idles until it is measured.
+         :width: 100%
 
-- only the second qubit's π pulse moves;
-- as late as possible, it plays right before the readouts at cycle 240;
-- as early as possible, the qubit then idles, and decays, for 160 cycles
-  before it is measured.
+         ``uneven`` under both policies, in nanoseconds of the 2 GHz clock.
+
+      What to notice:
+
+      - only the second qubit's π pulse moves;
+      - as late as possible, it is driven right before the readouts at
+        cycle 240;
+      - as early as possible, the qubit then idles, and decays, for 160
+        cycles before it is measured.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         for policy in ("alap", "asap"):
+             compiled = pulse.compile(uneven, schedule=policy)
+             program = compiled.lower(data[0], data[1])
+             starts = []
+             for event in program.schedule:
+                 if event.qudit == 1 and event.kind == "drive":
+                     starts.append(event.start_cycles)
+             print(f"{policy}: second mode's pulse at cycle {starts}")
+
+      .. code-block:: text
+         :class: output
+
+         alap: second mode's pulse at cycle [80]
+         asap: second mode's pulse at cycle [0]
+
+      What to notice:
+
+      - only the second mode's pulse moves;
+      - as late as possible, it is driven right before the readouts at
+        cycle 120;
+      - as early as possible, the mode then idles for 80 cycles before it
+        is measured; a storage mode with a ``t1_us`` loses photons while
+        it waits.
 
 Two coupled qubits
 ------------------
 
-D1 isn't coupled to D2 or D3, but it is coupled to the ancilla X2, through
-an exchange interaction of a few megahertz:
+.. tab-set::
+   :sync-group: target
 
-.. code-block:: python
+   .. tab-item:: Transmons
+      :sync: transmons
 
-   x2 = system.qudit("X2")
-   coupling = system.coupling(data[0], x2)
-   assert coupling.strength_hz is not None  # None: not measured yet
-   idle_zz_hz = system.calibration.idle_zz_hz("X2-D1")
+      D1 isn't coupled to D2 or D3, but it is coupled to the ancilla X2,
+      through an exchange interaction of a few megahertz:
 
-   print(f"g / 2π:  {coupling.strength_hz / 1e6:.2f} MHz")
-   print(f"idle ZZ: {idle_zz_hz / 1e3:.2f} kHz")
+      .. code-block:: python
 
-.. code-block:: text
-   :class: output
+         x2 = system.qudit("X2")
+         coupling = system.coupling(data[0], x2)
+         assert coupling.strength_hz is not None  # None: not measured yet
+         idle_zz_hz = system.calibration.idle_zz_hz("X2-D1")
 
-   g / 2π:  5.69 MHz
-   idle ZZ: -5.94 kHz
+         print(f"g / 2π:  {coupling.strength_hz / 1e6:.2f} MHz")
+         print(f"idle ZZ: {idle_zz_hz / 1e3:.2f} kHz")
 
-Because of the coupling, D1's frequency depends slightly on whether X2 is
-excited, by about 6 kHz. This is the residual ZZ interaction, an error
-source for every gate played next to a busy neighbour.
+      .. code-block:: text
+         :class: output
 
-.. themed-figure:: figures/zz_shift.svg
-   :alt: D1's 0-1 frequency with its neighbour X2 in its ground state and excited. Through their 5.69 MHz coupling, exciting X2 moves D1 by -5.94 kHz, the residual ZZ shift.
-   :width: 80%
+         g / 2π:  5.69 MHz
+         idle ZZ: -5.94 kHz
 
-   D1's frequency with X2 in each state.
+      Because of the coupling, D1's frequency depends slightly on whether
+      X2 is excited, by about 6 kHz. This is the residual ZZ interaction,
+      an error source for every gate driven next to a busy neighbour.
 
-What to notice: the shift is a few kilohertz, a millionth of D1's
-frequency, yet it adds up over a long wait.
+      .. themed-figure:: figures/zz_shift.svg
+         :alt: D1's 0-1 frequency with its neighbour X2 in its ground state and excited. Through their 5.69 MHz coupling, exciting X2 moves D1 by -5.94 kHz, the residual ZZ shift.
+         :width: 80%
+
+         D1's frequency with X2 in each state.
+
+      What to notice: the shift is a few kilohertz, a millionth of D1's
+      frequency, yet it adds up over a long wait.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      A storage mode is coupled to its ancilla, a transmon, through an
+      exchange interaction. Build the pair, a 5-level transmon at 6 GHz
+      and a 12-level mode at 7 GHz, coupled at 80 MHz:
+
+      .. literalinclude:: ../../examples/cat/dispersive_shift.py
+         :language: python
+         :start-after: # [start system]
+         :end-before: # [end system]
+
+      Because of the coupling, the mode's frequency depends on the
+      transmon's level: it moves by chi between the transmon in ``|0>``
+      and in ``|1>``, ``chi = E11 - E10 - E01 + E00``, the residual ZZ of
+      the pair (part of the literature calls half of it chi). Work it out
+      from the exact energies in numpy, and from the perturbative formula:
+
+      .. literalinclude:: ../../examples/cat/dispersive_shift.py
+         :language: python
+         :start-after: # [start exact chi]
+         :end-before: # [end exact chi]
+
+      .. code-block:: text
+         :class: output
+
+         chi, exact energies: -2.5074 MHz
+         chi, formula:        -2.5600 MHz
+
+      What to notice: the shift is megahertz, not kilohertz: here it is
+      wanted, as the way an ancilla reads a cat's photon-number parity.
 
 A Ramsey sequence sees it
 -------------------------
 
-A Ramsey sequence on D1 can see the shift: excite X2 first or don't, and
-compare. The kernel takes both qubits and the wait. It sets the
-neighbour's state, then plays the two π/2 pulses of the Ramsey sequence
-around the wait:
+A Ramsey sequence can see the shift: compare the qudit's phase with its
+neighbour in its ground state and excited.
 
-.. code-block:: python
+.. tab-set::
+   :sync-group: target
 
-   @pulse.kernel
-   def ramsey_next_to(qubit, neighbour, excite: int, tau_ns: float):
-       qubit_drive = get_drive_line(qubit)
-       neighbour_drive = get_drive_line(neighbour)
-       qubit_readout = get_readout_line(qubit)
-       half_flip = qubit_drive.get_calibration(pulse.gates.X90)
-       neighbour_flip = neighbour_drive.get_calibration(pulse.gates.X)
-       measurement = qubit_readout.get_calibration(pulse.gates.READOUT)
+   .. tab-item:: Transmons
+      :sync: transmons
 
-       if excite:
-           drive(neighbour_drive, neighbour_flip)
-       sync(qubit_drive, neighbour_drive)
+      Excite X2 first or don't, and compare. The kernel takes both qubits
+      and the wait. It sets the neighbour's state, then drives the two π/2
+      pulses of the Ramsey sequence around the wait:
 
-       drive(qubit_drive, half_flip)
-       wait(qubit_drive, tau_ns * pulse.ns)
-       drive(qubit_drive, half_flip)
-       sync(qubit_drive, qubit_readout)
-       return readout(qubit_readout, measurement)
+      .. code-block:: python
 
-The ``excite`` argument is an integer, so the kernel compiles once for each
-value, and the ``if`` is decided while compiling, not during the shot.
+         @pulse.kernel
+         def ramsey_next_to(qubit, neighbour, excite: int, tau_ns: float):
+             qubit_drive = get_drive_line(qubit)
+             neighbour_drive = get_drive_line(neighbour)
+             qubit_readout = get_readout_line(qubit)
+             half_flip = qubit_drive.get_calibration(pulse.gates.X90)
+             neighbour_flip = neighbour_drive.get_calibration(pulse.gates.X)
+             measurement = qubit_readout.get_calibration(pulse.gates.READOUT)
 
-.. themed-figure:: figures/ramsey_neighbour.svg
-   :alt: Timeline of the Ramsey kernel on D1 next to X2, with X2 excited and a 10 microsecond wait cut short. X2's pi pulse plays first; then D1 plays a pi/2 pulse, waits, plays a second pi/2 pulse and is read out.
-   :width: 100%
+             if excite:
+                 drive(neighbour_drive, neighbour_flip)
+             sync(qubit_drive, neighbour_drive)
 
-   The kernel with X2 excited and a 10 µs wait, cut short.
+             drive(qubit_drive, half_flip)
+             wait(qubit_drive, tau_ns * pulse.ns)
+             drive(qubit_drive, half_flip)
+             sync(qubit_drive, qubit_readout)
+             return readout(qubit_readout, measurement)
 
-What to notice: X2's π pulse comes first, so D1's wait happens next to an
-excited neighbour.
+      The ``excite`` argument is an integer, so the kernel compiles once
+      for each value, and the ``if`` is decided while compiling, not during
+      the shot.
 
-Compare the two cases after 10 µs:
+      .. themed-figure:: figures/ramsey_neighbour.svg
+         :alt: Timeline of the Ramsey kernel on D1 next to X2, with X2 excited and a 10 microsecond wait cut short. X2's pi pulse plays first; then D1 plays a pi/2 pulse, waits, plays a second pi/2 pulse and is read out.
+         :width: 100%
 
-.. code-block:: python
+         The kernel with X2 excited and a 10 µs wait, cut short.
 
-   for excite in (0, 1):
-       result = pulse.simulate(
-           ramsey_next_to,
-           data[0],
-           x2,
-           excite,
-           10_000.0,
-       )
-       excited = result.level_populations(data[0])[1]
-       neighbour = "X2 excited" if excite else "X2 in ground"
-       print(f"{neighbour:12}  D1 excited: {excited:.3f}")
+      What to notice: X2's π pulse comes first, so D1's wait happens next
+      to an excited neighbour.
 
-.. code-block:: text
-   :class: output
+      Compare the two cases after 10 µs:
 
-   X2 in ground  D1 excited: 0.845
-   X2 excited    D1 excited: 0.829
+      .. code-block:: python
 
-After 10 µs, D1's excited-state population differs by about 0.02 with its
-neighbour. That comes from a phase difference of about 0.37 radians: 6 kHz
-over 10 µs. With X2 in its ground state D1 keeps in step with its drive
-line, which plays at D1's frequency with its couplings included; what
-remains is the decay of the wait.
+         for excite in (0, 1):
+             result = pulse.simulate(
+                 ramsey_next_to,
+                 data[0],
+                 x2,
+                 excite,
+                 10_000.0,
+             )
+             excited = result.level_populations(data[0])[1]
+             neighbour = "X2 excited" if excite else "X2 in ground"
+             print(f"{neighbour:12}  D1 excited: {excited:.3f}")
 
-.. themed-figure:: figures/zz_ramsey.svg
-   :alt: D1's excited-state population against the Ramsey wait, from 0 to 20 microseconds, with its neighbour X2 in its ground state and excited. The two curves start together and separate as the wait grows, by 0.03 at 20 microseconds.
-   :width: 100%
+      .. code-block:: text
+         :class: output
 
-   Ramsey on D1 with its neighbour X2 in the ground state or excited.
+         X2 in ground  D1 excited: 0.845
+         X2 excited    D1 excited: 0.829
 
-What to notice: the curves start together and separate as the ZZ shift
-accumulates phase.
+      After 10 µs, D1's excited-state population differs by about 0.02
+      with its neighbour. That comes from a phase difference of about 0.37
+      radians: 6 kHz over 10 µs. With X2 in its ground state D1 keeps in
+      step with its drive line, which is tuned to D1's frequency with its
+      couplings included; what remains is the decay of the wait.
 
-For larger groups of coupled qubits, :doc:`gpu_simulation` runs the same
-programs on an NVIDIA GPU.
+      .. themed-figure:: figures/zz_ramsey.svg
+         :alt: D1's excited-state population against the Ramsey wait, from 0 to 20 microseconds, with its neighbour X2 in its ground state and excited. The two curves start together and separate as the wait grows, by 0.03 at 20 microseconds.
+         :width: 100%
+
+         Ramsey on D1 with its neighbour X2 in the ground state or excited.
+
+      What to notice: the curves start together and separate as the ZZ
+      shift accumulates phase.
+
+      For larger groups of coupled qubits,
+      :doc:`../targets/transmons/tutorials/gpu_simulation` runs the same
+      programs on an NVIDIA GPU.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      Start the mode in ``(|0> + |1>) / sqrt(2)`` photons and the transmon
+      in ``|0>`` or ``|1>``, given as the initial state, and let the pair
+      idle for 500 ns. The mode's coherence then turns by ``chi T`` more
+      with the transmon in ``|1>``, and the difference of the two phases
+      is chi:
+
+      .. literalinclude:: ../../examples/cat/dispersive_shift.py
+         :language: python
+         :start-after: # [start ramsey]
+         :end-before: # [end ramsey]
+
+      .. code-block:: text
+         :class: output
+
+         chi, simulated Ramsey: -2.5078 MHz
+
+      What to notice: the simulated chi is the exact one to within a
+      thousandth: the simulator evolves the coupled pair as it is, with no
+      dispersive approximation, and the formula is off by 2%.
 
 Where to go next
 ----------------
+
+On transmons:
 
 - :example:`07_multi_qubit_sync.py` builds programs on registers, with
   ``sync`` barriers between groups of lines.
@@ -294,6 +556,13 @@ Where to go next
 - :example:`02_two_qubit_cross_resonance.py` and
   :example:`17_ghz_state_prep.py` build two-qubit gates and a GHZ state.
   Their amplitudes are illustrative, not calibrated for this system.
+
+On cat qubits:
+
+- :example:`cat/dispersive_shift.py` is the coupled pair of this page,
+  checked against the exact energies.
+- :example:`cat/photon_number_parity.py` reads a cat's photon-number
+  parity through an ancilla, as :doc:`measure_and_react` does.
 
 For the details, :doc:`../user_guide/kernels` covers registers, and
 :doc:`../user_guide/compilation` what each annotation makes static.

@@ -1,0 +1,63 @@
+..
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+..
+   The one table of what the cat-qubit target can do today. The target
+   page, the page of its shipped system, the status page and the
+   storage-mode tutorial include it, so it is kept current in this one
+   place.
+
+.. list-table:: The cat-qubit target: built today and planned
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Part
+     - Today
+     - Where it is, or what it needs
+   * - A linear mode of many levels: the storage, the buffer
+     - Built
+     - ``OscillatorModel``: a qudit that gives no ``anharmonicity_hz`` is a
+       linear mode with as many levels as the model gives it. Its drive,
+       its single-photon loss, its dispersive shift by a transmon, its
+       photon-number parity read through an ancilla and its vacuum Rabi
+       oscillation are checked against closed forms
+       (``tests/physics/test_oscillator.py``).
+   * - The photon-number parity, read through a transmon ancilla
+     - Built
+     - A ``residual_zz`` entry between the storage and the ancilla;
+       :example:`cat/photon_number_parity.py`.
+   * - ``X`` as a phase change of the storage tone by pi
+     - Built, without stabilization
+     - ``shift_phase(get_drive_line(storage).tone, math.pi)`` turns every
+       later pulse; on a stabilized cat it needs the rows below.
+   * - The nonlinear element: a coupling given by an operator,
+       ``Coupling((s, b), 0.0, operator=lambda a, b: a @ a @ b.conj().T)``
+     - Planned
+     - The operator built at each simulated truncation, its Hermitian
+       conjugate added.
+   * - The pump as a coupling line with a tone of its own, whose phase turns
+       the cat
+     - Planned
+     - Coupling lines in the library, then a tone on them.
+   * - A density matrix where it fits, trajectories beyond, each result with
+       its statistical error
+     - Planned
+     - A second stepper, chosen by the model.
+   * - ``expectation(q, operator)`` in a kernel, and
+       ``result.code_state(qudit)``
+     - Planned
+     - A kernel statement read only by simulation.
+   * - Idle stretches filled with a hold of each cat
+       (``compiled.replace_idle``)
+     - Planned
+     - A fill that drives the buffer's and the pump's lines.
+   * - ``CatModel``, the shipped system ``cat_chain:N`` and its gate kernels
+     - Planned
+     - All the rows above.
+   * - The bias-preserving CNOT
+     - Planned
+     - Two operator couplings and a phase ramp on the pump's tone.
+   * - A shipped system of a published device, and the Toffoli gate
+     - Planned
+     - Its parameters read from the publication.

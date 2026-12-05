@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Describe Your Own Quantum System: the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/own_quantum_system.html
+https://nvidia.github.io/cudaq-pulse/targets/transmons/tutorials/own_quantum_system.html
 
-Generated from docs/tutorials/own_quantum_system.rst by tools/tutorial-scripts.py: edit
+Generated from docs/targets/transmons/tutorials/own_quantum_system.rst by tools/tutorial-scripts.py: edit
 the page, not this file.
 """
 

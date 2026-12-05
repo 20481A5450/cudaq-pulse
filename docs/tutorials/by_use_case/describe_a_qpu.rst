@@ -6,13 +6,13 @@ Describe a QPU
 ==============
 
 For people with a device of their own. Read first:
-:doc:`../own_quantum_system`.
+:doc:`../../targets/transmons/tutorials/own_quantum_system`.
 
 .. grid:: 1
    :gutter: 3
 
    .. grid-item-card:: Describe Your Own Quantum System
-      :link: ../own_quantum_system
+      :link: ../../targets/transmons/tutorials/own_quantum_system
       :link-type: doc
       :link-alt: Describe Your Own Quantum System
       :columns: 12 12 8 8
@@ -21,11 +21,10 @@ For people with a device of their own. Read first:
 
       .. card-footer::
 
-         :bdg-primary:`Read first` Core · A CPU
+         :bdg-primary:`Read first` Core · A CPU · Transmons
 
+A card whose last line names one target leads to a tutorial of that
+target, kept with the target's pages under :doc:`../../targets/index`. A
+card that names several leads to a tutorial with a tab for each: pick the
+target at its top.
 All the groups are on :doc:`../index`.
-
-.. toctree::
-   :hidden:
-
-   ../own_quantum_system

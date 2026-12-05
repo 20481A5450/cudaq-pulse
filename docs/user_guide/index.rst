@@ -37,16 +37,27 @@ What the compiler needs to know before it can check a program: the chip and the 
 
          Explanation and reference
 
-   .. grid-item-card:: The transmon_surface17 Quantum System
-      :link: transmon_surface17
+   .. grid-item-card:: The Transmon Target
+      :link: ../targets/transmons/target
       :link-type: doc
-      :link-alt: The transmon_surface17 Quantum System
+      :link-alt: The Transmon Target
 
-      Read the layout, frequencies, coherence and calibrated gates of the system the tutorials run on, as a worked description.
+      Read how a transmon is driven, read and coupled, how it maps onto the library, and the shipped system the tutorials run on, transmon_surface17.
 
       .. card-footer::
 
-         Reference
+         Explanation and reference
+
+   .. grid-item-card:: The Cat-Qubit Target
+      :link: ../targets/cat_qubits/target
+      :link-type: doc
+      :link-alt: The Cat-Qubit Target
+
+      Read how a cat qubit is built, held, driven and read, how it maps onto the library, and which of its parts run today (in development).
+
+      .. card-footer::
+
+         Explanation and reference
 
    .. grid-item-card:: Describe Your Control System
       :link: control_systems

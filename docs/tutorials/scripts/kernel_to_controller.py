@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """From Kernel to Controller: the code of the tutorial, as one script.
 
-https://nvidia.github.io/cudaq-pulse/tutorials/kernel_to_controller.html
+https://nvidia.github.io/cudaq-pulse/targets/transmons/tutorials/kernel_to_controller.html
 
-Generated from docs/tutorials/kernel_to_controller.rst by tools/tutorial-scripts.py: edit
+Generated from docs/targets/transmons/tutorials/kernel_to_controller.rst by tools/tutorial-scripts.py: edit
 the page, not this file.
 """
 

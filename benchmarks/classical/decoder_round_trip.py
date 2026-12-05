@@ -6,7 +6,7 @@
 What it measures: the time from the moment a host process sends one round's
 requests of a distance-3 repetition code to the moment the corrections are
 back, with the decoder served by another process on the same machine. That
-is the kind of figure ``docs/tutorials/realtime_decoding.rst`` and
+is the kind of figure ``docs/targets/transmons/tutorials/realtime_decoding.rst`` and
 ``examples/27_realtime_decoding.py`` declare as their decoder's latency
 budget. It is not the latency of a quantum controller's link: there the
 request leaves the controller's logic and does not pass through a host's

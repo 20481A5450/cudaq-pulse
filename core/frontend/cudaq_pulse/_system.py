@@ -83,6 +83,25 @@ SYSTEM_FORMAT = "cudaq-pulse.system/1"
 
 
 _PLAYED = frozenset({"drive", "readout"})
+# What states a limit of a line's analog output (``_line_limits``): the line
+# classes of lines that state one, and Controller once a controller states
+# one for its lines. Empty until a limit is stated in the process, so a
+# controller and a control system look for them only after; a control
+# system that states none is never checked against them.
+_LIMITED: set[type] = set()
+# Those limits, the keywords a line and its controller state them by.
+_LINE_LIMITS = ("max_slew_per_ns", "max_frequency_offset_hz")
+
+
+def _infinite_limits(given: dict[str, Any]) -> dict[str, Any]:
+    """*given*, a line or controller of a system file, with a limit written
+    ``"inf"`` (JSON has no infinity) read as ``math.inf``."""
+    for name in _LINE_LIMITS:
+        if given.get(name) == "inf":
+            given[name] = math.inf
+    return given
+
+
 # A dedicated line's max_concurrent_tones (an int 1 is this object).
 _ONE_TONE = 1
 _NEEDS = MappingProxyType({"drive": "play", "readout": "readout", "wait": "wait"})
@@ -141,7 +160,37 @@ class _Line(tuple[Any, ...]):
             the frequency its qudits share."""
             ...
 
+        @property
+        def max_slew_per_ns(self) -> float | None:
+            """The most its output's envelope may change in one ns, as the
+            line states it; ``None``: its controller's
+            (``Controller.max_slew_per_ns``)."""
+            ...
+
+        @property
+        def max_frequency_offset_hz(self) -> float | None:
+            """The farthest a tone it plays may be from the line's
+            frequency, in Hz, as the line states it; ``None``: its
+            controller's (``Controller.max_frequency_offset_hz``)."""
+            ...
+
     else:
+        # A line that states one of these limits is of a class of its own
+        # (_line_limits), which reads them.
+
+        @property
+        def max_slew_per_ns(self):
+            """The most its output's envelope may change in one ns, as the
+            line states it; ``None``: its controller's
+            (``Controller.max_slew_per_ns``)."""
+            return None
+
+        @property
+        def max_frequency_offset_hz(self):
+            """The farthest a tone it plays may be from the line's
+            frequency, in Hz, as the line states it; ``None``: its
+            controller's (``Controller.max_frequency_offset_hz``)."""
+            return None
 
         @property
         def qudit(self):
@@ -191,6 +240,8 @@ class _Line(tuple[Any, ...]):
         max_concurrent_tones: int = 1,
         broadcast: bool = False,
         frequency_hz: float | None = None,
+        max_slew_per_ns: float | None = None,
+        max_frequency_offset_hz: float | None = None,
     ) -> Self:
         name = cls.__name__
         if qudits.__class__ is not int:
@@ -208,6 +259,10 @@ class _Line(tuple[Any, ...]):
                 shared: Self = line(
                     cls, qudits, delay_ns, max_concurrent_tones, broadcast, frequency_hz
                 )
+                if max_slew_per_ns is not None or max_frequency_offset_hz is not None:
+                    from ._line_limits import limited
+
+                    shared = limited(shared, max_slew_per_ns, max_frequency_offset_hz)
                 return shared
             qudits = int(qudits)
         if qudits < 0:
@@ -218,6 +273,13 @@ class _Line(tuple[Any, ...]):
             tone_count(name, qudits, max_concurrent_tones)
         if delay_ns.__class__ is not float or not 0.0 <= delay_ns < math.inf:
             delay_ns = _delay_ns(delay_ns, f"{name}({qudits}).delay_ns")
+        if max_slew_per_ns is not None or max_frequency_offset_hz is not None:
+            from ._line_limits import limited
+
+            stated: Self = limited(
+                tuple.__new__(cls, (qudits, delay_ns)), max_slew_per_ns, max_frequency_offset_hz
+            )
+            return stated
         return tuple.__new__(cls, (qudits, delay_ns))
 
     def __eq__(self, other: object) -> bool:
@@ -285,7 +347,21 @@ class DriveLine(_Line):
     its frequency in a kernel is that offset from each, and ``frequency_hz``
     is not taken. Both keywords are
     for a list of qudits: with one qudit given as an int they are ignored,
-    and ``DriveLine([0], broadcast=True)`` is an error."""
+    and ``DriveLine([0], broadcast=True)`` is an error.
+
+    A line states limits of its analog output, which it plays under in
+    place of its controller's (``Controller.max_slew_per_ns``,
+    ``Controller.max_frequency_offset_hz``): ``DriveLine(0,
+    max_slew_per_ns=0.2)`` changes its envelope by at most 0.2 of full scale
+    in one ns, its samples compared one with the next at the rate the line
+    plays them, the steps from idle at a drive's start and into idle at its
+    end included; ``max_frequency_offset_hz=2.0e7`` keeps every tone it
+    plays within 20 MHz of its frequency (its qudit's 0-1 drive frequency,
+    or a broadcast line's ``frequency_hz``). On a line of several qudits
+    the slew is that of the sum of their tones. ``math.inf`` states no
+    limit, in place of the controller's. A drive past either is a
+    ``ControllerLimitError`` naming the line, the limit, the drive and its
+    time. No export lists them."""
 
     __slots__ = ()
     _role = "drive"
@@ -913,6 +989,15 @@ class Controller:
     ``version`` identify the description it was made from. ``processors``
     are its classical processors (``Processor``): the classical functions
     it computes itself, and their limits.
+    ``max_slew_per_ns`` and ``max_frequency_offset_hz``: the limits of the
+    analog output of each of its drive lines that states none of its own
+    (``DriveLine``): how much a drive's envelope may change in one ns, in
+    units of full scale (an amplitude of 1), measured between the samples
+    its line plays, from idle and into idle at its ends included, and how
+    far, in Hz, a tone it plays may be from the line's frequency (``None``:
+    no limit). A drive past one is a violation naming its line. They are
+    limits of the instrument: ``as_dict()`` and a system file hold them when
+    they are stated, and no export lists them.
     """
 
     clock_ghz: float | None = None
@@ -948,10 +1033,55 @@ class Controller:
     model: str | None = None
     version: str | None = None
     processors: Sequence[Processor] = ()
+    max_slew_per_ns: float | None = None
+    max_frequency_offset_hz: float | None = None
 
     if TYPE_CHECKING:
         # peer_latency_cycles as an outcome counts it: 0 where none is stated.
         _peers: int | Mapping[int, int] = field(init=False)
+        # The fields the limits of a controller export list: all but the
+        # limits of its lines' analog output, which no export carries.
+        _exported: ClassVar[tuple[str, ...]]
+        # Whether it or one of its drive lines states such a limit (set on
+        # the instance by _line_limits.stated).
+        _analog: ClassVar[bool]
+    else:
+        _analog = False
+        _exported = (
+            "clock_ghz",
+            "cycles_per_timestep",
+            "instruction_cycles",
+            "min_idle_cycles",
+            "min_pulse_cycles",
+            "max_pulse_cycles",
+            "sample_rate_ghz",
+            "waveform_memory_samples",
+            "max_frequencies_per_line",
+            "max_amplitude",
+            "detectors",
+            "detector_recovery_cycles",
+            "feedback_latency_cycles",
+            "max_pulses",
+            "max_fine_delay_ns",
+            "alignment_tolerance_cycles",
+            "supports_timeouts",
+            "max_instructions",
+            "max_program_duration",
+            "waveform_memory",
+            "persistent_frames",
+            "blocks_on_calls",
+            "drive_lines",
+            "readout_lines",
+            "update_buses",
+            "space_updates",
+            "peer_latency_cycles",
+            "clock_skew_cycles",
+            "supports",
+            "backend",
+            "model",
+            "version",
+            "processors",
+        )
 
     def __post_init__(self) -> None:
         for name in ("persistent_frames", "blocks_on_calls", "space_updates"):
@@ -1119,12 +1249,20 @@ class Controller:
                 )
             processors.append(item)
         object.__setattr__(self, "processors", tuple(processors))
+        if self.max_slew_per_ns is not None or self.max_frequency_offset_hz is not None:
+            from ._line_limits import stated
+
+            stated(self)
+        elif _LIMITED and not _LIMITED.isdisjoint(map(type, self.drive_lines)):
+            # A drive line of it states a limit of its own (_line_limits).
+            object.__setattr__(self, "_analog", True)
 
     def __hash__(self) -> int:
+        # The limits of its lines' output only tell equal controllers apart.
         return hash(
             tuple(
                 tuple(sorted(value.items())) if isinstance(value, Mapping) else value
-                for value in (getattr(self, f.name) for f in fields(self))
+                for value in (getattr(self, name) for name in self._exported)
             )
         )
 
@@ -1141,14 +1279,20 @@ class Controller:
         data = self._as_limits()
         if self.peer_latency_cycles is None:
             del data["peer_latency_cycles"]
+        if self._analog:
+            from ._line_limits import file_data
+
+            file_data(self, data)
         return data
 
     def _as_limits(self) -> dict[str, Any]:
         """The controller as the ``limits`` of a controller export list it:
         ``as_dict()`` with a peer latency of 0 where none is stated, the
-        latency an outcome counts."""
-        # Every field in order: the class has none that fields() would leave out.
-        data = {name: getattr(self, name) for name in self.__dataclass_fields__}
+        latency an outcome counts, and without the limits of its lines'
+        analog output (``max_slew_per_ns``, ``max_frequency_offset_hz``),
+        which a backend reads from the control system it is given."""
+        # Every field in order but those.
+        data = {name: getattr(self, name) for name in self._exported}
         data["detectors"] = {str(k): v for k, v in sorted(self.detectors.items())}
         for name in (
             "max_amplitude",
@@ -1638,6 +1782,10 @@ class ControlSystem:
                 _system=None if alone else self,
             ),
         )
+        if _LIMITED and any(c._analog for c in controllers):
+            # Its programs are checked against the limits of its lines'
+            # analog output (_line_limits).
+            object.__setattr__(self._machine, "_analog", True)
 
     def __hash__(self) -> int:
         # Kept: a kernel's cache key holds the control system its qudits
@@ -3205,6 +3353,10 @@ def _quantum_data(target: _Description) -> dict[str, Any]:
         "couplings": [
             {"qudits": list(c.qudits), "strength_hz": c.strength_hz}
             | ({"calibrations": _calibration_data(c._calibrations)} if c._calibrations else {})
+            if c.operator is None
+            # A coupling that states its own operator holds a function,
+            # which a system file cannot: refused, naming each.
+            else c._refused_in_file(target)  # type: ignore[attr-defined]
             for c in target.couplings
         ],
         "residual_zz": [
@@ -3244,6 +3396,10 @@ def _device_data(quantum_system: QuantumSystem) -> dict[str, Any]:
     data["name"] = spec if spec is not None else base.name
     if spec is None:
         data |= _quantum_data(base)
+        if base._levels_zz:
+            # The entries that name levels write them.
+            for i, entry in base._levels_zz:
+                data["residual_zz"][i]["levels"] = list(entry.levels)
         # One look per file: qudits whose frequencies are offsets from a
         # shared reference are written as {"offset_hz": value}.
         if base._frame == "shared_reference":
@@ -3423,10 +3579,11 @@ class _Reader:
                 entries["couplings"].append((i, coupling))
         for i, item in enumerate(system.get("residual_zz", ())):
             where = f"residual_zz[{i}]"
-            entry = self.mapping(item, where, _RESIDUAL_ZZ_FIELDS)
+            # With the levels of an entry that names them.
+            entry = self.mapping(item, where, ("qudits", "rate_hz", "levels"))
             if entry is None or self.missing(entry, where, _RESIDUAL_ZZ_REQUIRED):
                 continue
-            given = {k: v for k, v in entry.items() if k in _RESIDUAL_ZZ_FIELDS}
+            given = {k: v for k, v in entry.items() if k in ("qudits", "rate_hz", "levels")}
             residual = self.build(where, ResidualZZ, **given)
             if residual is not None:
                 entries["residual_zz"].append((i, residual))
@@ -3546,7 +3703,7 @@ class _Reader:
         entry = self.mapping(data, path, known)
         if entry is None:
             return None
-        given = {k: v for k, v in entry.items() if k in known}
+        given = _infinite_limits({k: v for k, v in entry.items() if k in known})
         for name in ("detectors", "peer_latency_cycles"):
             value = given.get(name)
             if isinstance(value, Mapping):
@@ -3570,19 +3727,30 @@ class _Reader:
     def line(self, data: Any, path: str, cls: type[_Line]) -> Any:
         """A system file's line: a carrier index, ``{"qudit": 5,
         "delay_ns": 4.0}``, or a shared line ``{"qudits": [0, 1, 2, 3],
-        "max_concurrent_tones": 4, "delay_ns": 12.0}``."""
+        "max_concurrent_tones": 4, "delay_ns": 12.0}``; either with the
+        limits of its output it states (``"max_slew_per_ns"``,
+        ``"max_frequency_offset_hz"``)."""
         if not isinstance(data, Mapping):
             return data
         if "qudits" in data:
-            known = ("qudits", "max_concurrent_tones", "delay_ns", "broadcast", "frequency_hz")
+            known = (
+                "qudits",
+                "max_concurrent_tones",
+                "delay_ns",
+                "broadcast",
+                "frequency_hz",
+                *_LINE_LIMITS,
+            )
             entry = self.mapping(data, path, known)
             if entry is None:
                 return None
-            return self.build(path, cls, **{k: v for k, v in entry.items() if k in known})
-        entry = self.mapping(data, path, ("qudit", "delay_ns"))
+            return self.build(
+                path, cls, **_infinite_limits({k: v for k, v in entry.items() if k in known})
+            )
+        entry = self.mapping(data, path, ("qudit", "delay_ns", *_LINE_LIMITS))
         if entry is None or self.missing(entry, path, {"qudit": "give its qudit, as 5"}):
             return None
-        given = dict(entry)
+        given = _infinite_limits(dict(entry))
         return self.build(path, cls, qudits=given.pop("qudit"), **given)
 
     def control_system(self, data: Any, path: str) -> ControlSystem | None:

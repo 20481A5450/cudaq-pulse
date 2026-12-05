@@ -790,3 +790,61 @@ def test_a_color_the_print_stylesheet_takes_from_a11y_css_is_set_there():
     root = re.search(r":root\s*\{([^{}]*)\}", _own_css()).group(1)
     unset = sorted(name for name in used if not re.search(name + r":\s*#[0-9a-fA-F]{6};", root))
     assert not unset, f"a11y.css sets no color for {unset}"
+
+
+# Two tabs of a target tab-set as sphinx-design writes them, then a tab of
+# another tab-set.
+_TABS = """<div class="sd-tab-set docutils">
+<input checked="checked" id="sd-tab-item-0" name="sd-tab-set-0" type="radio">
+<label aria-controls="sd-tab-item-0-content" class="sd-tab-label" data-sync-group="target" \
+data-sync-id="transmons" for="sd-tab-item-0">
+Transmons</label><div class="sd-tab-content docutils" id="sd-tab-item-0-content">
+<p>Code.</p>
+</div>
+<input id="sd-tab-item-1" name="sd-tab-set-0" type="radio">
+<label aria-controls="sd-tab-item-1-content" class="sd-tab-label" data-sync-group="target" \
+data-sync-id="cat-qubits" for="sd-tab-item-1">
+Cat Qubits</label><div class="sd-tab-content docutils" id="sd-tab-item-1-content">
+<p>Code.</p>
+</div>
+</div>
+<div class="sd-tab-set docutils">
+<input checked="checked" id="sd-tab-item-2" name="sd-tab-set-1" type="radio">
+<label aria-controls="sd-tab-item-2-content" class="sd-tab-label" for="sd-tab-item-2">
+Other</label><div class="sd-tab-content docutils" id="sd-tab-item-2-content">
+</div>
+</div>"""
+
+
+def test_a_target_tab_says_which_qpu_its_code_is_for():
+    page = _parsed(a11y._repair_body(_TABS))
+    inputs = page.find_all("input")
+    assert [i.get("aria-label") for i in inputs] == [
+        f"{a11y.TAB_GROUP_NAME}: Transmons",
+        f"{a11y.TAB_GROUP_NAME}: Cat Qubits",
+        None,
+    ]
+    for item, name in ((0, "Transmons"), (1, "Cat Qubits")):
+        panel = page.find(id=f"sd-tab-item-{item}-content")
+        assert panel["role"] == "group"
+        label = page.find(id=panel["aria-labelledby"])
+        assert label.name == "label" and label.get_text(strip=True) == name
+        assert label["for"] == f"sd-tab-item-{item}"
+    other = page.find(id="sd-tab-item-2-content")
+    assert not other.has_attr("role") and not other.has_attr("aria-labelledby")
+    # The repair is made once: a page repaired again stays as it was.
+    once = a11y._repair_body(_TABS)
+    assert a11y._repair_body(once).count("aria-labelledby") == 2
+
+
+def test_a_tab_shows_the_focus_ring_on_its_label():
+    # sphinx-design hides each tab's radio button and shows its label: the
+    # label must take the site's ring, in both themes, while the button has
+    # keyboard focus.
+    rule = re.search(r"\.sd-tab-set > input:focus-visible \+ label \{([^}]*)\}", _own_css())
+    assert rule and "var(--a11y-focus)" in rule.group(1)
+    spec = importlib.util.find_spec("sphinx_design")
+    if spec is None:
+        pytest.skip("needs sphinx_design")
+    sheets = "".join(p.read_text() for p in Path(spec.origin).parent.rglob("*.css"))
+    assert ".sd-tab-set>input{opacity:0" in sheets.replace(" ", "")
