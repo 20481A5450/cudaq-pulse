@@ -887,7 +887,7 @@ LLVM_ATTRIBUTE_ALWAYS_INLINE static bool verifyModule(mlir::ModuleOp module) {
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is verified by the variant of this
   // file that knows its ops (Variant.h).
-  if (module->hasAttr(pulse::kCouplingLinesAttr)) [[unlikely]]
+  if (pulse::saysCouplingLines(module)) [[unlikely]]
     return pulse::coupled::verifyModule(module);
 #endif
   bool hadError = false;

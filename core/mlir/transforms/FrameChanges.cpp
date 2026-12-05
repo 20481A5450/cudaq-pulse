@@ -1069,7 +1069,7 @@ bool placeAndMark(mlir::ModuleOp module) {
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is placed by the variant of this
   // file that knows its ops (Variant.h).
-  if (module->hasAttr(pulse::kCouplingLinesAttr)) [[unlikely]]
+  if (pulse::saysCouplingLines(module)) [[unlikely]]
     return pulse::coupled::placeFrameChanges(module, Place);
 #endif
   mlir::MLIRContext *context = module.getContext();

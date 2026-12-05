@@ -1178,7 +1178,7 @@ struct PulseToQOpPass
     // which this pass does not hold: it writes the pulse's samples as a
     // term for whoever asked with `pulse.simulate_coupling_lines` to map
     // (see kMappedSamples), and refuses a module nobody asked that of.
-    if (module->hasAttr(pulse::kCouplingLinesAttr)) [[unlikely]]
+    if (pulse::saysCouplingLines(module)) [[unlikely]]
       if (pulse::holdsCouplingLine(module)) {
         auto asked =
             module->getAttrOfType<BoolAttr>("pulse.simulate_coupling_lines");

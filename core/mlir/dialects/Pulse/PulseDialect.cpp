@@ -55,13 +55,25 @@ Type PulseDialect::parseType(DialectAsmParser &parser) const {
   return {};
 }
 
-/// A type of the dialect: the generated printer's, then
-/// !pulse.coupling_line.
-void PulseDialect::printType(Type type, DialectAsmPrinter &printer) const {
-  if (succeeded(generatedTypePrinter(type, printer)))
-    return;
+/// !pulse.coupling_line, the one type the generated printer does not
+/// print: apart, so that the printer every program's types go through is
+/// compiled as the generated one alone is.
+[[gnu::noinline, gnu::cold]] static void
+printOtherType(Type type, DialectAsmPrinter &printer) {
   if (isa<CouplingLineType>(type))
     printer << CouplingLineType::getMnemonic();
+}
+
+/// A type of the dialect: the generated printer's, then
+/// !pulse.coupling_line. Every program's types are printed here, and what
+/// the compiler inlines of the generated printer moves with the code around
+/// it: flattened, each type's mnemonic is written inline, whatever else this
+/// file holds.
+[[gnu::flatten]] void
+PulseDialect::printType(Type type, DialectAsmPrinter &printer) const {
+  if (succeeded(generatedTypePrinter(type, printer)))
+    return;
+  printOtherType(type, printer);
 }
 
 namespace {

@@ -26,6 +26,8 @@
 // Include after the Pulse dialect type headers.
 
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/MLIRContext.h"
+#include "mlir/Support/StorageUniquer.h"
 
 #ifndef PULSE_COUPLED
 #define PULSE_COUPLED 0
@@ -62,12 +64,23 @@ inline constexpr char kNoOperatorProgram[] =
 inline constexpr llvm::StringLiteral kCouplingLinesAttr =
     "pulse.coupling_lines";
 
+/// Whether the module `module` says that it holds a coupling line. Only a
+/// context that registers their type can hold one (CouplingLines.h), which a
+/// look-up by type id answers without searching the module's attributes
+/// by name.
+inline bool saysCouplingLines(mlir::ModuleOp module) {
+  if (!module->getContext()->getTypeUniquer().isSingletonStorageInitialized(
+          mlir::TypeID::get<CouplingLineType>())) [[likely]]
+    return false;
+  return module->hasAttr(kCouplingLinesAttr);
+}
+
 /// Whether the module `op` is in says that it holds a coupling line.
 inline bool saysCouplingLines(mlir::Operation *op) {
   auto module = mlir::dyn_cast<mlir::ModuleOp>(op);
   if (!module)
     module = op->getParentOfType<mlir::ModuleOp>();
-  return module && module->hasAttr(kCouplingLinesAttr);
+  return module && saysCouplingLines(module);
 }
 
 /// Whether `module` holds a coupling line. The attribute says that one was
@@ -75,7 +88,7 @@ inline bool saysCouplingLines(mlir::Operation *op) {
 /// is still there (a line fetched and never used is dropped as unused): an
 /// op that gives one.
 inline bool holdsCouplingLine(mlir::ModuleOp module) {
-  if (!module->hasAttr(kCouplingLinesAttr)) [[likely]]
+  if (!saysCouplingLines(module)) [[likely]]
     return false;
   return module
       ->walk([](mlir::Operation *op) {

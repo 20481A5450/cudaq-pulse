@@ -3741,7 +3741,7 @@ public:
   bool saysCouplingLines() {
     if (saysCouplingLines_ < 0)
       __atomic_store_n(&saysCouplingLines_,
-                       (*module_)->hasAttr(kCouplingLinesAttr) ? 1 : 0,
+                       pulse::saysCouplingLines(*module_) ? 1 : 0,
                        __ATOMIC_RELAXED);
     return saysCouplingLines_ != 0;
   }
