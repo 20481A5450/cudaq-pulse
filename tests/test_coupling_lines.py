@@ -897,5 +897,5 @@ def test_the_native_librarys_read_only_sections_are_named_as_valgrind_reads_them
         return data[start : data.index(b"\0", start)].decode()
 
     names = [name(h) for h in headers]
-    after = names[names.index(".rodata") + 1 : names.index(".eh_frame_hdr")]
-    assert all(n.startswith(".rodata") for n in after), after
+    assert ".rodata_cudaq_pulse_lines" in names, names
+    assert "cudaq_pulse_lines" not in names, names
