@@ -92,10 +92,14 @@ def _cache_size(value: int | None) -> int:
         if not raw:
             return DEFAULT_CACHE_SIZE
         if not raw.isdigit() or int(raw) < 1:
-            raise ValueError(f"{CACHE_SIZE_ENV} must be a positive integer, got {raw!r}")
+            from .._errors import InvalidValueError
+
+            raise InvalidValueError(f"{CACHE_SIZE_ENV} must be a positive integer, got {raw!r}")
         return int(raw)
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"cache_size must be a positive integer, got {value!r}")
+        from .._errors import InvalidValueError
+
+        raise InvalidValueError(f"cache_size must be a positive integer, got {value!r}")
     return value
 
 
@@ -648,7 +652,7 @@ class Kernel[**P]:
         max_duration_cycles: int | None = None,
     ) -> None:
         if not isinstance(fn, types.FunctionType):
-            raise TypeError(f"@kernel expects a function, got {type(fn).__name__}")
+            raise InvalidTypeError(f"@kernel expects a function, got {type(fn).__name__}")
         code = fn.__code__
         self.__wrapped__ = fn
         self.__pulse_kernel_fn__ = fn
@@ -794,7 +798,7 @@ class Kernel[**P]:
                     try:
                         v = v.__float__()
                     except AttributeError:
-                        raise TypeError(
+                        raise InvalidTypeError(
                             f"{self.__name__}(): argument {self._names[i]!r} must be a "
                             f"real number, not {type(v).__name__}"
                         ) from None

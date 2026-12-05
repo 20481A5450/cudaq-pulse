@@ -4,6 +4,7 @@
 survives pickling."""
 
 import pickle
+import re
 import warnings
 
 import cudaq_pulse as pulse
@@ -237,14 +238,73 @@ def test_transmon_lattice_accepts_numpy_integers():
     assert transmon_lattice(np.int64(2)).name == transmon_lattice(2).name
 
 
+def _plain(q):
+    pass
+
+
+@pulse.kernel
+def takes_a_float(q, a: float):
+    d = get_drive_line(q)
+    drive(d, square(8, a))
+
+
+def _lower_with_a_str():
+    takes_a_float.lower(pulse.quantum_system("transmon_lattice:1").qudits[0], "x")
+
+
+@pytest.mark.parametrize(
+    ("call", "cache_size_env", "error", "message"),
+    [
+        (
+            lambda: pulse.compile(_plain),
+            None,
+            pulse.InvalidTypeError,
+            "compile() expects a @cudaq_pulse.kernel, got function",
+        ),
+        (
+            lambda: pulse.kernel(3),
+            None,
+            pulse.InvalidTypeError,
+            "@kernel expects a function, got int",
+        ),
+        (
+            lambda: pulse.kernel(cache_size=0)(_plain),
+            None,
+            pulse.InvalidValueError,
+            "cache_size must be a positive integer, got 0",
+        ),
+        (
+            lambda: pulse.kernel(_plain),
+            "abc",
+            pulse.InvalidValueError,
+            "CUDAQ_PULSE_CACHE_SIZE must be a positive integer, got 'abc'",
+        ),
+        (
+            _lower_with_a_str,
+            None,
+            pulse.InvalidTypeError,
+            "takes_a_float(): argument 'a' must be a real number, not str",
+        ),
+    ],
+    ids=["compile-not-a-kernel", "kernel-not-a-function", "cache-size", "cache-size-env", "float"],
+)
+def test_the_kernel_api_raises_pulse_errors_of_the_built_in_class(
+    call, cache_size_env, error, message, monkeypatch
+):
+    if cache_size_env is not None:
+        monkeypatch.setenv("CUDAQ_PULSE_CACHE_SIZE", cache_size_env)
+    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+        call()
+
+
 # The modules that still raise built-in errors, and how many; every other
 # module raises library errors only.
 BUILTIN_RAISES = {
     "_loops.py": 1,
     "_waits.py": 6,
-    "compiler.py": 14,
+    "compiler.py": 13,
     "controller.py": 5,
-    "kernel/_kernel.py": 6,
+    "kernel/_kernel.py": 2,
 }
 
 
