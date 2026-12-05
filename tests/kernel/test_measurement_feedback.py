@@ -283,7 +283,10 @@ def test_a_kernel_whose_arms_return_is_traced_once():
 
 
 _ENDS_THE_FUNCTION = "the arms of a measurement-conditioned if end the function, and "
-_DIFFER = ("the return at line 8 is not the return at line 11", "write one return after the if")
+_DIFFER = (
+    "the return at line 8 is not the return at line 11",
+    "set the value before the if or in its arms",
+)
 _NONE = ("one path returns a value where another returns none", "return a value on every path")
 _MORE = "does more than read names and constants and build tuples and lists of them"
 
@@ -331,6 +334,23 @@ def test_arms_that_do_not_end_with_one_plain_return_are_refused_with_the_reason(
         assert str(e.value).startswith(_ENDS_THE_FUNCTION)
         assert e.value.fix.startswith(fix)
         assert "cannot return a value" not in str(e.value)
+
+
+def test_arms_that_return_different_values_are_refused_with_why_and_the_rewrite():
+    kernel = _measured("    if m:\n        return 0\n    return 1\n")
+    with pytest.raises(CompilationError) as e:
+        _compile(kernel)
+    assert str(e.value) == (
+        "the arms of a measurement-conditioned if end the function, and the return at line 7 "
+        "is not the return at line 8; which arm runs is known only when the program runs, so "
+        "the function must return one value whichever arm runs; set the value before the if "
+        "or in its arms and return it once after the if (`value = 1`, then "
+        "`if result: value = 0`, then `return value`), or write the same return in each arm"
+    )
+    assert "returnat" not in str(e.value)
+    assert e.value.code == "runtime_value"
+    assert e.value.location.message.endswith("whichever arm runs")
+    assert e.value.location.line == 6
 
 
 @pytest.mark.parametrize(

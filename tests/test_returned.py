@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import pickle
+import re
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -65,6 +66,7 @@ RETURNS = {
     "a number chosen in the arms of an if": (
         "if a:\n        n = 1\n    else:\n        n = 4\n    return n, a"
     ),
+    "a number set before an if and in its arm": "n = 1\n    if a:\n        n = 0\n    return n",
 }
 
 
@@ -211,6 +213,28 @@ def test_a_number_the_results_chose_is_returned():
     n, a, b, c = pulse.simulate(program, levels=2, shots_count=SHOTS, seed=7).returned
     np.testing.assert_array_equal(n, a + 2 * b + 4 * c)
     assert sorted(set(n.tolist())) == list(range(8))
+
+
+@pytest.mark.level0
+def test_the_refusal_of_differing_returns_gives_a_rewrite_that_returns_what_the_arms_did():
+    # Arms that return different values are refused with a rewrite that
+    # returns once after the if: each shot returns what the refused kernel
+    # would, for either result.
+    refused = "if a:\n        return 0\n    return 1"
+    with pytest.raises(pulse.CompilationError) as e:
+        pulse.compile(pulse.kernel(_kernel(refused)), control_system=CS).lower(Q0)
+    assign, test, after = re.findall(r"`([^`]+)`", e.value.fix)
+    condition, arm = test.split(": ")
+    body = f"{assign}\n    {condition.replace('result', 'a')}:\n        {arm}\n    {after}"
+    kernel = pulse.kernel(_kernel(body))
+    program = pulse.compile(kernel, control_system=CS).lower(Q0)
+    result = pulse.simulate(program, levels=2, shots_count=SHOTS, seed=7)
+    a = result.records[:, 0]
+    assert 0 < a.sum() < SHOTS
+    np.testing.assert_array_equal(result.returned, np.where(a != 0, 0, 1))
+    for shot, row in enumerate(result.records.tolist()):
+        assert result.returned[shot] == _as_python(refused, row)
+    assert kernel(Q0) in (0, 1)
 
 
 def test_a_choice_is_on_any_level_but_zero():

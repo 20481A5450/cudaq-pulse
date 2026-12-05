@@ -100,7 +100,11 @@ def returns_apart(view: bc.DecodedCode, branch: int) -> CompilationError:
     elif _BREAK not in by_kind and len(found) > 1:
         first, second = sorted(line or 0 for _, _, line in found)[:2]
         reason = f"the return at line {first} is not the return at line {second}"
-        fix = "write one return after the if, or the same one in each arm"
+        fix = (
+            "set the value before the if or in its arms and return it once after the if "
+            "(`value = 1`, then `if result: value = 0`, then `return value`), or write the "
+            "same return in each arm"
+        )
     else:
         # An arm leaves a loop with ``break`` for the return after it, of
         # which Python made a copy on that path: nothing the author wrote
@@ -109,8 +113,9 @@ def returns_apart(view: bc.DecodedCode, branch: int) -> CompilationError:
             "a measurement-conditioned branch cannot return a value", code="runtime_value"
         )
     return CompilationError(
-        f"the arms of a measurement-conditioned if end the function, and {reason}; a function "
-        "returns one value whichever arm runs",
+        f"the arms of a measurement-conditioned if end the function, and {reason}; which arm "
+        "runs is known only when the program runs, so the function must return one value "
+        "whichever arm runs",
         code="runtime_value",
         fix=fix,
     )

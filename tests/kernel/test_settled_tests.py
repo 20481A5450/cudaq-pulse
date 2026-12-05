@@ -466,7 +466,7 @@ def test_a_helper_s_returned_conditional_expression_stays_an_if_and_its_statemen
 
     # The expression stays an if, which returns no value, as outside an arm.
     pick = "def pick(m):\n    return 0.6 if m else 0.7\n"
-    with pytest.raises(CompilationError, match="returns one value whichever arm runs"):
+    with pytest.raises(CompilationError, match="must return one value whichever arm runs"):
         traced_ifs(pick, "        x = pick(m0)\n")
     flag = (
         "def flag(d, m):\n    if m:\n        drive(d, square(40, 0.1))\n        return 1\n"

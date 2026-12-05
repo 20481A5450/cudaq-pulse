@@ -935,6 +935,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Arms of a measurement-conditioned `if` that return different values are
+  refused with why and the rewrite.** `if result: return 0` then `return 1`
+  is refused, as before; the message now says that which arm runs is known
+  only when the program runs, so the function must return one value
+  whichever arm runs, and gives the rewrite that compiles: set the value
+  before the `if` or in its arms and return it once after the `if`
+  (`value = 1`, then `if result: value = 0`, then `return value`), which a
+  simulation returns for every shot.
 - **A program's schedule and exports make their events faster.** A
   `ScheduledEvent` sets its fields without looking up `__setattr__` for
   each one, as the generated `__init__` of a frozen dataclass does; each
