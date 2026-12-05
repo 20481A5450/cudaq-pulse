@@ -2495,6 +2495,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Readout efficiency and assignment error checks.** Building a quantum system
   refuses a `DispersiveReadout` whose `efficiency`, `error_1to0` or `error_0to1`
   is not a finite number in `[0, 1]`.
+- **`transmon_lattice` refuses a frequency that is not a number.** A string or
+  `None` as `base_frequency_hz` or `frequency_range_hz` failed with a
+  `TypeError` from the arithmetic, and `True` was taken as 1 Hz. Both now raise
+  `InvalidTypeError`, for example
+  `base_frequency_hz must be a number of Hz, got '5e9'`.
+
 - **Readout frequency, dispersive shift and linewidth checks.** Building a
   quantum system refuses a `DispersiveReadout` whose `frequency_hz` is not a
   positive finite number of Hz, whose `dispersive_shift_hz` is not finite, or
