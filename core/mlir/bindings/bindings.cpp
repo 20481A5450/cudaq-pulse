@@ -3740,7 +3740,16 @@ public:
   /// Whether the module says it holds a coupling line: asked of the module
   /// the first time, then kept (see saysCouplingLines_). The caller holds
   /// the module's lock.
-  bool saysCouplingLines() {
+  [[gnu::always_inline]] bool saysCouplingLines() {
+    // No context of the process has registered coupling lines: no module
+    // holds one, and nothing is asked (pulse::couplingLinesRegistered).
+    if (!pulse::couplingLinesRegistered.load(std::memory_order_relaxed))
+        [[likely]]
+      return false;
+    return askedCouplingLines();
+  }
+
+  [[gnu::noinline, gnu::cold]] bool askedCouplingLines() {
     if (saysCouplingLines_ < 0)
       __atomic_store_n(&saysCouplingLines_,
                        pulse::saysCouplingLines(*module_) ? 1 : 0,
