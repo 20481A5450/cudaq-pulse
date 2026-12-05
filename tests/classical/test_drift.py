@@ -463,8 +463,8 @@ def test_simulate_plays_the_true_values_and_moves_no_time():
     detuned = calm.replace(qudits=dict(aged.true_qudits))
     expected = pulse.simulate(program, levels=2, quantum_system=detuned).density_matrix
     for _ in range(2):
-        played = pulse.simulate(program, levels=2, quantum_system=aged)
-        np.testing.assert_allclose(played.density_matrix, expected, atol=1e-12)
+        at_age = pulse.simulate(program, levels=2, quantum_system=aged)
+        np.testing.assert_allclose(at_age.density_matrix, expected, atol=1e-12)
     # A program compiled for the system at an age plays its true values too.
     own = pulse.simulate(ramsey.lower(aged.qudits[0], 0.0), levels=2, shots_count=10, seed=1)
     np.testing.assert_allclose(own.density_matrix, expected, atol=1e-12)
@@ -488,9 +488,11 @@ def test_a_coupling_law_reaches_the_simulation():
     expected = pulse.simulate(
         program, levels=2, quantum_system=qs.replace(couplings=[Coupling((0, 1), 20e6)])
     ).density_matrix
-    played = pulse.simulate(program, levels=2, quantum_system=stronger).density_matrix
-    np.testing.assert_allclose(played, expected, atol=1e-12)
-    assert not np.allclose(played, pulse.simulate(program, levels=2).density_matrix, atol=1e-6)
+    stronger_rho = pulse.simulate(program, levels=2, quantum_system=stronger).density_matrix
+    np.testing.assert_allclose(stronger_rho, expected, atol=1e-12)
+    assert not np.allclose(
+        stronger_rho, pulse.simulate(program, levels=2).density_matrix, atol=1e-6
+    )
 
 
 def test_a_drift_and_a_system_at_an_age_pickle():
@@ -635,3 +637,64 @@ def test_a_law_of_ones_own_cannot_read_its_path_before_age_0():
             continue
         with pytest.raises(ValueError, match=r"w\(t\) is the path at an age of 0 or more"):
             drift(qs, age)
+
+
+def _own_rate(v, s, w):
+    return v + 1e-3 * w(s)
+
+
+@pytest.mark.parametrize(
+    ("law", "field"),
+    [
+        (OrnsteinUhlenbeck(1e3, 1 * pulse.ms), "frequency_hz"),
+        (RandomWalk(1e3, per=1 * pulse.ms), "frequency_hz"),
+        (LogWalk(0.01, per=1 * pulse.ms), "t1_us"),
+        (ConstantRate(1.0, per=1 * pulse.s), "frequency_hz"),
+        (Telegraph(0.5, 1 * pulse.ms), "t1_us"),
+        (_own_rate, "frequency_hz"),
+    ],
+    ids=["OrnsteinUhlenbeck", "RandomWalk", "LogWalk", "ConstantRate", "Telegraph", "own"],
+)
+def test_reads_at_increasing_ages_all_give_values(law, field):
+    qs = _target()
+    drift = Drift({0: {field: law}}, seed=0)
+    # Ages from a millisecond to a day, each read after the ones before it,
+    # and the pairs whose second read once fell past the grid's last block.
+    ages = [*np.geomspace(1e-3, 86400.0, 2000), 5014.5, 8520.7, 20055.0, 34079.7]
+    values = [getattr(drift(qs, a * pulse.s).true_qudits[0], field) for a in sorted(ages)]
+    assert all(math.isfinite(v) for v in values)
+    # The same values as a fresh drift reading each age alone.
+    for age in (5014.5, 34079.7):
+        fresh = Drift({0: {field: law}}, seed=0)
+        alone = getattr(fresh(qs, age * pulse.s).true_qudits[0], field)
+        assert alone == values[sorted(ages).index(age)]
+
+
+def test_a_telegraph_with_a_microsecond_dwell_reads_an_hour_quickly():
+    import time
+
+    qs = _target()
+    drift = Drift({0: {"t1_us": Telegraph(0.5, 1 * pulse.us)}}, seed=0)
+    started = time.perf_counter()
+    drift(qs, H)
+    drift(qs, H * 1.0001)
+    assert time.perf_counter() - started < 2.0
+
+
+class _Locked:
+    """A law of one's own that holds a lock: it cannot be copied."""
+
+    def __init__(self):
+        import threading
+
+        self.lock = threading.Lock()
+
+    def __call__(self, calibrated, seconds, w):
+        return calibrated + 1e3 * w(seconds)
+
+
+def test_a_law_of_ones_own_is_held_as_given():
+    law = _Locked()
+    drift = Drift({0: {"frequency_hz": law}}, seed=0)
+    assert drift.laws[0]["frequency_hz"] is law
+    assert drift(_target(), H).true_qudits[0].frequency_hz != 5e9

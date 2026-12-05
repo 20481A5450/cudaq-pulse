@@ -39,12 +39,14 @@ returning the value at that age: *calibrated* is the parameter's calibrated
 value, *seconds* the age and ``w(seconds)`` the parameter's own standard
 Brownian path (``w(0) == 0``, variance *seconds*), the same path at every
 read. A function defined at the top level of a module pickles; a lambda
-does not.
+does not. A ``Drift`` keeps dicts of its own, so a later change to the dicts
+it was given changes nothing; each law is held as given: the named laws are
+frozen, and a law of one's own that changes, or reads something that does,
+changes the drift.
 """
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import hashlib
 import math
@@ -136,10 +138,11 @@ _BLOCK = 256
 _COARSE = 20
 _FINE = 24
 _DEPTH = _COARSE + _FINE
-# Windows of a telegraph counted by one generator.
-_WINDOWS = 4096
+# A telegraph's tree of windows: children of a node, and levels below a top node.
+_WINDOWS = 1024
+_LEVELS = 3
 # Counter words: what a number is for.
-_GRID, _BRIDGE, _SWITCHES, _RATE, _POSITIONS = 1, 2, 3, 4, 5
+_GRID, _BRIDGE, _SWITCHES, _RATE, _POSITIONS, _SPLIT = 1, 2, 3, 4, 5, 6
 # Bridge values kept per path, for reads close in age; past this, forgotten.
 _KEPT = 1 << 16
 
@@ -181,8 +184,9 @@ class _GaussMarkov:
     def _extend(self, upto: int) -> np.ndarray:
         with self.lock:
             grid, size = self.grid, self.size
-            if upto >= len(grid):
-                # Grown by doubling: each value is copied a bounded number of times.
+            if upto + _BLOCK >= len(grid):
+                # Grown by doubling, with room for the whole blocks written
+                # below: each value is copied a bounded number of times.
                 grown = np.zeros(max(2 * len(grid), upto + _BLOCK + 1))
                 grown[:size] = grid[:size]
                 grid = grown
@@ -247,43 +251,64 @@ class _GaussMarkov:
 
 class _Switches:
     """Whether a telegraph is switched at an age: the parity of a Poisson
-    process of rate 1 / *dwell*, counted window by window of length *dwell*
-    (_WINDOWS windows to a generator), with each window's switches placed
-    by a generator of its own."""
+    process of rate 1 / *dwell*. Its switches are counted in a tree of
+    windows of length *dwell*: a top node of _WINDOWS**_LEVELS windows draws
+    its count, and each node splits its count among its _WINDOWS children
+    (a multinomial, from a generator of its own), so a read at any age
+    draws a few nodes; each window places its switches by a generator of
+    its own."""
 
-    __slots__ = ("before", "dwell", "key", "last", "lock")
+    __slots__ = ("before", "dwell", "key", "kept", "lock")
 
     def __init__(self, key: int, dwell: float) -> None:
         self.key = key
         self.dwell = dwell
-        # The switches before each group of windows.
+        # The switches before each top node.
         self.before = [0]
-        # The last group read: its index and its switches before each window.
-        self.last: tuple[int, np.ndarray] | None = None
+        # Each split node's switches before each child.
+        self.kept: dict[tuple[int, int], np.ndarray] = {}
         self.lock = threading.Lock()
 
-    def _counts(self, group: int) -> np.ndarray:
-        return _generator(self.key, _SWITCHES, group).poisson(1.0, _WINDOWS)
+    def _top(self, node: int) -> int:
+        return int(_generator(self.key, _SWITCHES, node).poisson(float(_WINDOWS**_LEVELS)))
+
+    def _split(self, level: int, node: int, count: int) -> np.ndarray:
+        """The switches before each child of *node* at *level* (top 0), of
+        its *count*."""
+        kept = self.kept.get((level, node))
+        if kept is None:
+            rng = _generator(self.key, _SPLIT, level, node)
+            children = rng.multinomial(count, np.full(_WINDOWS, 1.0 / _WINDOWS))
+            kept = np.concatenate(([0], np.cumsum(children)))
+            if len(self.kept) >= _KEPT // 64:
+                self.kept.clear()
+            self.kept[(level, node)] = kept
+        return kept
 
     def __call__(self, seconds: float) -> bool:
         k = int(_age(seconds) // self.dwell)
-        group, window = divmod(k, _WINDOWS)
+        top, inside_top = divmod(k, _WINDOWS**_LEVELS)
         before = self.before
-        if len(before) <= group:
+        if len(before) <= top + 1:
             with self.lock:
                 before = self.before
-                while len(before) <= group:
-                    before.append(before[-1] + int(self._counts(len(before) - 1).sum()))
-        last = self.last
-        if last is None or last[0] != group:
-            last = self.last = (group, np.concatenate(([0], np.cumsum(self._counts(group)))))
-        starts = last[1]
-        events = int(starts[window + 1] - starts[window])
+                while len(before) <= top + 1:
+                    before.append(before[-1] + self._top(len(before) - 1))
+        count = before[top + 1] - before[top]
+        switched = before[top]
+        node = top
+        for level in range(_LEVELS):
+            span = _WINDOWS ** (_LEVELS - 1 - level)
+            child, inside_top = divmod(inside_top, span)
+            starts = self._split(level, node, count)
+            switched += int(starts[child])
+            count = int(starts[child + 1] - starts[child])
+            node = node * _WINDOWS + child
         inside = 0
-        if events:
-            places = _generator(self.key, _POSITIONS, k).random(events)
+        if count:
+            places = _generator(self.key, _POSITIONS, k).random(count)
             inside = int(np.count_nonzero(places < seconds / self.dwell - k))
-        return bool((before[group] + int(starts[window]) + inside) % 2)
+        return bool((switched + inside) % 2)
 
 
 # ── The laws ──────────────────────────────────────────────────────────────
@@ -562,9 +587,10 @@ class Drift:
             seed = int(np.random.SeedSequence().entropy)  # type: ignore[arg-type]
         elif seed.__class__ is not int or seed < 0:
             raise InvalidTypeError(f"Drift's seed is a non-negative int or None, got {seed!r}")
-        # A copy of its own, so that a change to the caller's dicts changes
-        # nothing here, in a copy or in a pickle.
-        laws = copy.deepcopy(dict(laws))
+        # Dicts of its own, so that a change to the caller's dicts changes
+        # nothing here, in a copy or in a pickle; the laws themselves are
+        # held as given (the named ones are frozen).
+        laws = _own_dicts(laws)
         checked: dict[Any, dict[str, Any]] = {}
         pairs: set[frozenset[int]] = set()
         for target, fields in laws.items():
@@ -727,6 +753,11 @@ class Drift:
 
     def __repr__(self) -> str:
         return f"Drift({self._given!r}, seed={self._seed})"
+
+
+def _own_dicts(laws: Mapping[Any, Any]) -> dict[Any, Any]:
+    """*laws* with every nested dict copied and each law as given."""
+    return {k: _own_dicts(v) if isinstance(v, Mapping) else v for k, v in laws.items()}
 
 
 def _read_only(laws: Mapping[Any, Any]) -> Mapping[Any, Any]:
