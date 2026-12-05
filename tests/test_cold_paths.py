@@ -484,11 +484,11 @@ def test_simulating_without_shots_loads_no_random_generator(tmp_path):
 
 
 def test_a_system_without_drift_loads_no_drift_module(tmp_path):
-    # Parameter drift is loaded only by a system built with it.
+    # Drift is loaded only where a program asks for it.
     modules = ("cudaq_pulse.quantum_systems.drift",)
     code = _PLAIN + "p.simulate(low, shots_count=10, seed=1)\nlow.export_to_controller()\n"
     assert _loaded(code, tmp_path, modules) == []
-    drifting = _PLAIN + "p.quantum_system('transmon_surface17', parameter_drift=True)\n"
+    drifting = _PLAIN + "from cudaq_pulse.quantum_systems.drift import Drift\n"
     assert _loaded(drifting, tmp_path, modules) == list(modules)
 
 

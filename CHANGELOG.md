@@ -13,6 +13,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
+  (`cudaq_pulse.quantum_systems.drift`) holds laws on named parameters and a
+  seed, apart from any system; `drift(qs, age)` is `qs` at that age, which
+  compiles, fingerprints and exports as `qs` and whose `true_qudits` and new
+  `true_couplings` `simulate` plays. Laws are keyed as `replace` names the
+  values: a qudit's fields, its `"drive"` and `"readout"` fields, and a
+  coupling's `"strength_hz"` by its pair of qudits. `(seed, parameter, age)`
+  fixes each value: one history per parameter, read at any age in any order
+  and in any process. New laws `RandomWalk`, `ConstantRate` and `LogWalk`
+  join `OrnsteinUhlenbeck` and `Telegraph`, and a law may be a plain function
+  `(calibrated, seconds, w)`, `w` the parameter's own Brownian path. A
+  `Drift` keeps dicts of its own (a law of one's own is held as given; `seed`
+  is read-only), a
+  coupling named in both orders is refused, and an age far past a law's time
+  scale is quick (an hour of a millisecond process in milliseconds).
 - **Targets in the documentation.** A new "Targets" section of Learn holds
   each kind of device the library is built for, with the same pages for each:
   a target page, a page per shipped system, the target's tutorials and its
@@ -922,6 +937,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `ScheduledEvent` sets its fields without looking up `__setattr__` for
   each one, as the generated `__init__` of a frozen dataclass does; each
   event's fields and behaviour are unchanged.
+- **Drift has no clock** (see Added). Removed, with what replaces each:
+  `pulse.quantum_system(parameter_drift=..., parameter_drift_seed=...)` and
+  `qs.replace(parameter_drift=..., parameter_drift_seed=...)`: `drift =
+  Drift({i: ParameterDrift() for i in qs.physical_qudits}, seed=5)` (or laws
+  of your own) and `drift(qs, age)`; `qs.advance(duration)` and
+  `qs.parameter_drift_time`: an age you keep (`age += duration`) and
+  `drift(qs, age)`; `qs.parameter_drift`: `drift.laws`; `simulate(...,
+  reset_time=)`, which only moved the drift clock: the caller adds a call's
+  shots to its age (`simulate` moves no time); `ParameterDriftModel` (`start`
+  and `advance`): a law that is a plain function `(calibrated, seconds, w)`;
+  `TelegraphT1`: `Telegraph`, on any parameter; `ParameterDrift.start`,
+  `advance` and `correlation_time`: `ParameterDrift` is one qudit's typical
+  laws. A call no longer splits its shots into chunks of a correlation time.
+  The same seed gives other values than before.
 - **`compile()`, `@kernel` and kernel arguments raise library errors.** A
   `compile()` of something that is not a kernel, `@kernel` on something that
   is not a function, and a float argument that is not a real number now raise

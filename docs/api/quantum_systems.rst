@@ -113,7 +113,7 @@ Parameter drift
 ---------------
 
 .. automodule:: cudaq_pulse.quantum_systems.drift
-   :members: ParameterDrift, OrnsteinUhlenbeck, TelegraphT1, ParameterDriftModel
+   :members: Drift, OrnsteinUhlenbeck, Telegraph, RandomWalk, ConstantRate, LogWalk, ParameterDrift
 
 Calibrations and the transmon circuit model
 -------------------------------------------

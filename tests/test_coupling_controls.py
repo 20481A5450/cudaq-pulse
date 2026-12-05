@@ -320,13 +320,14 @@ def test_the_shipped_tunings_are_made_when_first_read():
         "built = pulse.quantum_system(name='b', qudits=qs.physical_qudits, couplings=[])\n"
         "pickle.dumps(built.replace(layout=[3, 10])), built.as_dict()\n"
         "qs.physical_qudits, qs.couplings, qs.coupling(qs.qudits[10], qs.qudits[3])\n"
-        "drifting = pulse.quantum_system('transmon_surface17', parameter_drift=True)\n"
         "@pulse.kernel\n"
         "def k(q):\n"
         "    drive(get_drive_line(q), square(20, 0.1))\n"
         "k.lower(qs.qudits[0]).mlir()\n"
         "print(loaded() or 'cudaq_pulse.quantum_systems.components' in sys.modules)\n"
         "print(type(qs.physical_qudits[3].tuning).__name__, loaded())\n"
+        "from cudaq_pulse.quantum_systems.drift import Drift, ParameterDrift\n"
+        "drifting = Drift({3: ParameterDrift()}, seed=1)(qs, 3600 * pulse.s)\n"
         "print(type(drifting.physical_qudits[3].tuning).__name__)\n"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
@@ -1279,16 +1280,30 @@ def test_a_changed_qudit_has_its_tuning_only_from_a_calibration(shipped):
     )
 
 
+_RATE_HZ = 2.0e5
+
+
+def _shifted(calibrated, seconds, w):
+    """A drift law of one's own (module level, so a drift pickles): the
+    calibrated value plus _RATE_HZ per second."""
+    return calibrated + _RATE_HZ * seconds
+
+
 def test_a_drifting_system_keeps_its_tunings(shipped):
+    from cudaq_pulse.quantum_systems.drift import Drift, ParameterDrift
+
     d4, x2 = shipped.physical_qudits[D4].tuning, shipped.physical_qudits[X2].tuning
     system = _pair(None, (d4, x2), 3.1e6)
-    drifting = system.replace(parameter_drift=True, parameter_drift_seed=3)
+    drift = Drift({0: ParameterDrift(), (0, 1): {"charge_coupling_hz": _shifted}}, seed=3)
+    drifting = drift(system, 2 * pulse.s)
     assert drifting.physical_qudits[0].tuning == d4
     assert drifting.couplings[0].charge_coupling_hz == 3.1e6
-    drifting.advance(2 * pulse.s)
+    # Its true values, the drifted qudit's and coupling's too, keep them.
+    assert drifting.true_qudits[0].tuning == d4
+    assert drifting.true_qudits[0].frequency_hz != system.physical_qudits[0].frequency_hz
     assert drifting.true_qudits[1].tuning == x2
-    built = _pair(None, (d4, x2), parameter_drift=True, parameter_drift_seed=3)
-    assert built.physical_qudits[0].tuning == d4
+    assert drifting.true_couplings[0].charge_coupling_hz == 3.1e6 + 2 * _RATE_HZ
+    assert drifting.fingerprint == system.fingerprint
     # Its variants, its system file and its pickle keep them too.
     moved = drifting.replace(layout=[1, 0])
     assert moved.physical_qudits[0].tuning == d4 and moved == system.replace(layout=[1, 0])
