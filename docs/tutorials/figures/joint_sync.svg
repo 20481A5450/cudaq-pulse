@@ -1,0 +1,323 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="486.34pt" height="134.12pt" viewBox="0 0 486.34 134.12" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">One sync in two controllers' parts</title>
+ <desc id="desc">Timeline of joint on the two toy controllers, in cycles of the 1 GHz clock: event 0, a gaussian on q0 from cycle 0 to 40; event 2, a square on q0 from cycle 40 to 80; event 3, a square on q2 from cycle 40 to 80. The sync, event 1, is in both controllers' parts at cycle 40, and both sequencers start their pulse there. A band of 1 cycle either side of it marks how far off each controller's start may land without a shared reference clock, more than the tolerance of 0, which is why the compiler refuses that control system.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 134.12
+L 486.34 134.12
+L 486.34 0
+L 0 0
+L 0 134.12
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 61.59 106.24
+L 482.21 106.24
+L 482.21 4.00
+L 61.59 4.00
+L 61.59 106.24
+z
+" style="fill: none"/>
+   </g>
+   <g id="line2d_1">
+    <path d="M 61.59 52.24
+L 482.21 52.24
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 61.59 106.24
+L 482.21 106.24
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 264.61 106.24
+L 275.03 106.24
+L 275.03 12.64
+L 264.61 12.64
+z
+" clip-path="url(#pcb5493a19a)" style="fill: #5c636a; opacity: 0.16"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_3">
+      <path d="M 61.59 106.24
+L 61.59 4.00
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+     </g>
+     <g id="line2d_4">
+      <defs>
+       <path id="m5b935c8b90" d="M 0 0
+L 0 3
+" style="stroke: #b8bdc2; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#m5b935c8b90" x="61.59" y="106.24" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="61.59" y="119.19" transform="rotate(-0 61.59 119.19)">0</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_5">
+      <path d="M 165.71 106.24
+L 165.71 4.00
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+     </g>
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="165.71" y="106.24" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="165.71" y="119.19" transform="rotate(-0 165.71 119.19)">20</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_7">
+      <path d="M 269.82 106.24
+L 269.82 4.00
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+     </g>
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="269.82" y="106.24" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="269.82" y="119.19" transform="rotate(-0 269.82 119.19)">40</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_9">
+      <path d="M 373.94 106.24
+L 373.94 4.00
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+     </g>
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="373.94" y="106.24" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="373.94" y="119.19" transform="rotate(-0 373.94 119.19)">60</text>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_11">
+      <path d="M 478.05 106.24
+L 478.05 4.00
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+     </g>
+     <g id="line2d_12">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="478.05" y="106.24" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_5">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="478.05" y="119.19" transform="rotate(-0 478.05 119.19)">80</text>
+     </g>
+    </g>
+    <g id="text_6">
+     <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="482.21" y="129.07" transform="rotate(-0 482.21 129.07)">time (ns)</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2"/>
+   <g id="FillBetweenPolyCollection_1">
+    <defs>
+     <path id="mb8a7654e59" d="M 61.59 -81.88
+L 61.59 -81.88
+L 64.19 -81.88
+L 74.60 -81.88
+L 79.81 -81.88
+L 90.22 -81.88
+L 100.63 -81.88
+L 126.66 -81.88
+L 137.07 -81.88
+L 147.49 -81.88
+L 152.69 -81.88
+L 157.90 -81.88
+L 163.10 -81.88
+L 168.31 -81.88
+L 173.51 -81.88
+L 178.72 -81.88
+L 183.93 -81.88
+L 189.13 -81.88
+L 199.54 -81.88
+L 209.95 -81.88
+L 230.78 -81.88
+L 241.19 -81.88
+L 251.60 -81.88
+L 256.81 -81.88
+L 267.22 -81.88
+L 269.82 -81.88
+L 269.82 -81.88
+L 269.82 -81.88
+L 267.22 -85.78
+L 256.81 -87.48
+L 251.60 -88.48
+L 241.19 -90.79
+L 230.78 -93.44
+L 209.95 -99.13
+L 199.54 -101.72
+L 189.13 -103.81
+L 183.93 -104.59
+L 178.72 -105.17
+L 173.51 -105.52
+L 168.31 -105.64
+L 163.10 -105.52
+L 157.90 -105.17
+L 152.69 -104.59
+L 147.49 -103.81
+L 137.07 -101.72
+L 126.66 -99.13
+L 100.63 -92.08
+L 90.22 -89.59
+L 79.81 -87.48
+L 74.60 -86.58
+L 64.19 -85.09
+L 61.59 -81.88
+z
+"/>
+    </defs>
+    <g clip-path="url(#pcb5493a19a)">
+     <use xlink:href="#mb8a7654e59" x="0" y="134.12" style="fill: #5b8c00; fill-opacity: 0.16"/>
+    </g>
+   </g>
+   <g id="FillBetweenPolyCollection_2">
+    <defs>
+     <path id="mca3577b073" d="M 269.82 -81.88
+L 269.82 -81.88
+L 272.42 -81.88
+L 475.45 -81.88
+L 478.05 -81.88
+L 478.05 -81.88
+L 478.05 -81.88
+L 475.45 -91.38
+L 272.42 -91.38
+L 269.82 -81.88
+z
+"/>
+    </defs>
+    <g clip-path="url(#pcb5493a19a)">
+     <use xlink:href="#mca3577b073" x="0" y="134.12" style="fill: #5b8c00; fill-opacity: 0.16"/>
+    </g>
+   </g>
+   <g id="FillBetweenPolyCollection_3">
+    <defs>
+     <path id="m55625fa50c" d="M 269.82 -27.88
+L 269.82 -27.88
+L 272.42 -27.88
+L 475.45 -27.88
+L 478.05 -27.88
+L 478.05 -27.88
+L 478.05 -27.88
+L 475.45 -37.38
+L 272.42 -37.38
+L 269.82 -27.88
+z
+"/>
+    </defs>
+    <g clip-path="url(#pcb5493a19a)">
+     <use xlink:href="#m55625fa50c" x="0" y="134.12" style="fill: #5b8c00; fill-opacity: 0.16"/>
+    </g>
+   </g>
+   <g id="line2d_13">
+    <path d="M 269.82 106.24
+L 269.82 12.64
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke-dasharray: 0.9,1.8; stroke-dashoffset: 0; stroke: #5c636a; stroke-width: 0.9"/>
+   </g>
+   <g id="line2d_14">
+    <path d="M 61.59 52.24
+L 64.19 49.02
+L 74.60 47.53
+L 79.81 46.63
+L 90.22 44.52
+L 100.63 42.03
+L 126.66 34.98
+L 137.07 32.39
+L 147.49 30.30
+L 152.69 29.52
+L 157.90 28.95
+L 163.10 28.59
+L 168.31 28.48
+L 173.51 28.59
+L 178.72 28.95
+L 183.93 29.52
+L 189.13 30.30
+L 199.54 32.39
+L 209.95 34.98
+L 230.78 40.67
+L 241.19 43.32
+L 251.60 45.63
+L 256.81 46.63
+L 267.22 48.33
+L 269.82 52.24
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke: #5b8c00; stroke-width: 1.4; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_15">
+    <path d="M 269.82 52.24
+L 272.42 42.73
+L 475.45 42.73
+L 478.05 52.24
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke: #5b8c00; stroke-width: 1.4; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_16">
+    <path d="M 269.82 106.24
+L 272.42 96.73
+L 475.45 96.73
+L 478.05 106.24
+" clip-path="url(#pcb5493a19a)" style="fill: none; stroke: #5b8c00; stroke-width: 1.4; stroke-linecap: round"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 61.59 106.24
+L 482.21 106.24
+" style="fill: none; stroke: #b8bdc2; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="55.28" y="42.56" transform="rotate(-0 55.28 42.56)">q0 drive</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="55.28" y="96.56" transform="rotate(-0 55.28 96.56)">q2 drive</text>
+   </g>
+   <g id="text_9">
+    <text style="font-weight: 700; font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="55.28" y="20.15" transform="rotate(-0 55.28 20.15)">controller 0</text>
+   </g>
+   <g id="text_10">
+    <text style="font-weight: 700; font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="55.28" y="74.15" transform="rotate(-0 55.28 74.15)">controller 1</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="165.71" y="24.18" transform="rotate(-0 165.71 24.18)">event 0: gaussian</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="373.94" y="24.18" transform="rotate(-0 373.94 24.18)">event 2: square</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="373.94" y="78.18" transform="rotate(-0 373.94 78.18)">event 3: square</text>
+   </g>
+   <g id="text_14">
+    <text style="font-size: 7.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="269.82" y="9.39" transform="rotate(-0 269.82 9.39)">sync</text>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="259.41" y="96.43" transform="rotate(-0 259.41 96.43)">without a shared clock: ±1 cycle, refused</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="286.48" y="8.95" transform="rotate(-0 286.48 8.95)">event 1 at cycle 40, in both parts</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pcb5493a19a">
+   <rect x="61.59" y="4.00" width="420.62" height="102.24"/>
+  </clipPath>
+ </defs>
+</svg>
