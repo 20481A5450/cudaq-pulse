@@ -13,11 +13,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
-- **Early validation of control-system scheduling limits.** Invalid types and
-  out-of-range values for `max_concurrent_drives`, `max_concurrent_readouts`
-  and `line_switch_penalty_cycles` now raise a focused error when a
-  `ControlSystem` is constructed.
-
 - **Targets in the documentation.** A new "Targets" section of Learn holds
   each kind of device the library is built for, with the same pages for each:
   a target page, a page per shipped system, the target's tutorials and its
@@ -1397,6 +1392,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a system that never asks for such a level does no new work.
 
 ### Fixed
+
+- **Early validation of control-system scheduling limits.** Invalid types and
+  out-of-range values for `max_concurrent_drives`, `max_concurrent_readouts`
+  and `line_switch_penalty_cycles` now raise a focused error when a
+  `ControlSystem` is constructed.
 
 - **`controller.evaluate_expression` refuses a term without its op, type or
   operands as documented.** A term whose `"type"` was missing or unknown, or
