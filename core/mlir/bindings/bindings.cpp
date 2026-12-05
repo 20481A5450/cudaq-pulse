@@ -1401,38 +1401,37 @@ struct ControllerEventWalk : ControllerExpressions {
       made = std::make_unique<pulse::TurnGrid>(turnGridOf(module));
     return *made;
   }
-  /// The phase of `frame` at cycle `at`. A tone at the frequency its phase
+  /// The phase of `tone` at cycle `at`. A tone at the frequency its phase
   /// is counted from holds its phase: that read is made in place, and only
   /// a detuned tone calls out.
-  LLVM_ATTRIBUTE_ALWAYS_INLINE pulse::Turns phaseAt(const Frame &frame,
+  LLVM_ATTRIBUTE_ALWAYS_INLINE pulse::Turns phaseAt(const Frame &tone,
                                                     int64_t at) const {
-    if (frame.frequencyHz == frame.frameFrequencyHz) [[likely]]
-      return frame.phase;
-    return detunedAt(frame, at);
+    if (tone.frequencyHz == tone.frameFrequencyHz) [[likely]]
+      return tone.phase;
+    return detunedAt(tone, at);
   }
-  LLVM_ATTRIBUTE_NOINLINE pulse::Turns detunedAt(const Frame &frame,
+  LLVM_ATTRIBUTE_NOINLINE pulse::Turns detunedAt(const Frame &tone,
                                                  int64_t at) const {
-    if (!frame.phase.known() || std::isnan(frame.frequencyHz) ||
-        std::isnan(frame.frameFrequencyHz))
+    if (!tone.phase.known() || std::isnan(tone.frequencyHz) ||
+        std::isnan(tone.frameFrequencyHz))
       return pulse::Turns::unknown();
     return turns().after(
-        frame.phase,
-        turns().perCycle(frame.frequencyHz, frame.frameFrequencyHz),
-        at - frame.cycles);
+        tone.phase, turns().perCycle(tone.frequencyHz, tone.frameFrequencyHz),
+        at - tone.cycles);
   }
-  /// The phase of `frame` at cycle `at` with a drive's own `offset`, in
+  /// The phase of `tone` at cycle `at` with a drive's own `offset`, in
   /// radians in (-pi, pi], rounded once. A tone nothing has changed, driven
   /// without a phase of its own, is at 0 without a call.
-  LLVM_ATTRIBUTE_ALWAYS_INLINE double radiansAt(const Frame &frame, int64_t at,
+  LLVM_ATTRIBUTE_ALWAYS_INLINE double radiansAt(const Frame &tone, int64_t at,
                                                 double offset) const {
-    if (offset == 0.0 && frame.phase.zero() &&
-        frame.frequencyHz == frame.frameFrequencyHz) [[likely]]
+    if (offset == 0.0 && tone.phase.zero() &&
+        tone.frequencyHz == tone.frameFrequencyHz) [[likely]]
       return 0.0;
-    return changedRadians(frame, at, offset);
+    return changedRadians(tone, at, offset);
   }
-  LLVM_ATTRIBUTE_NOINLINE double changedRadians(const Frame &frame, int64_t at,
+  LLVM_ATTRIBUTE_NOINLINE double changedRadians(const Frame &tone, int64_t at,
                                                 double offset) const {
-    pulse::Turns phase = phaseAt(frame, at);
+    pulse::Turns phase = phaseAt(tone, at);
     if (offset != 0.0)
       phase = turns().plus(phase, turns().value(offset));
     if (phase.zero()) [[likely]]
@@ -1441,10 +1440,10 @@ struct ControllerEventWalk : ControllerExpressions {
   }
   /// The tone at a change at `start` cycles, if that is later: it runs at
   /// its old frequency until then.
-  void advanceTo(Frame &frame, std::optional<int64_t> start) const {
-    if (start && *start > frame.cycles) {
-      frame.phase = phaseAt(frame, *start);
-      frame.cycles = *start;
+  void advanceTo(Frame &tone, std::optional<int64_t> start) const {
+    if (start && *start > tone.cycles) {
+      tone.phase = phaseAt(tone, *start);
+      tone.cycles = *start;
     }
   }
   /// Whether two arms leave a tone the same: without a detuning, the time
