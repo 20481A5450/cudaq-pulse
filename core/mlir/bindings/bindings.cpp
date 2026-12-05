@@ -10048,6 +10048,20 @@ PyObject *controllerNew(PyObject *, PyObject *args, PyObject *kwds) {
   return gObjectNew(reinterpret_cast<PyTypeObject *>(cls), gNoArgs, nullptr);
 }
 
+/// At import: Controller, the class whose __new__ is controller_new (its
+/// class body names it), which __new__ holds a class to.
+void takeCouplingLines(nb::handle cls) {
+  gControllerType = nb::handle(cls).inc_ref().ptr();
+}
+
+/// Once Controller is the dataclass: its __init__ becomes the one that
+/// takes the keyword, around the dataclass's own.
+void takeCouplingLinesInit(nb::handle cls) {
+  nb::object made = nb::getattr(cls, "__dict__")["__init__"];
+  gDataclassInit = made.inc_ref().ptr();
+  nb::setattr(cls, "__init__", nb::handle(gControllerInit));
+}
+
 /// Controller.__init__: the dataclass's, then the lines given.
 void controllerInit(nb::handle self, nb::args args, nb::kwargs kwargs) {
   PyObject *kwds = kwargs.ptr();
@@ -10697,31 +10711,20 @@ NB_MODULE(_cudaq_pulse_native, m) {
   if (!gObjectNew || !gCouplingLinesKey || !gPlainKey || !gNoArgs ||
       !controllerNewFunction)
     throw nb::python_error();
-  nb::object controllerNewObject = nb::steal(controllerNewFunction);
+  m.attr("controller_new") = nb::steal(controllerNewFunction);
   nb::object controllerInitObject =
       nb::cpp_function(&controllerInit, nb::is_method(), nb::name("__init__"),
                        nb::sig("def __init__(self, *args, **kwargs) -> None"));
   gControllerInit = controllerInitObject.inc_ref().ptr();
-  m.def(
-      "take_coupling_lines",
-      [controllerNewObject](nb::handle cls) {
-        // At import: the class whose __new__ takes the keyword.
-        gControllerType = nb::handle(cls).inc_ref().ptr();
-        nb::setattr(cls, "__new__", controllerNewObject);
-      },
-      "Give Controller the __new__ that takes coupling_lines=.",
-      nb::arg("cls"));
-  m.def(
-      "take_coupling_lines_init",
-      [](nb::handle cls) {
-        // Once Controller is the dataclass: its __init__ becomes the one
-        // that takes the keyword, around the dataclass's own.
-        nb::object made = nb::getattr(cls, "__dict__")["__init__"];
-        gDataclassInit = made.inc_ref().ptr();
-        nb::setattr(cls, "__init__", nb::handle(gControllerInit));
-      },
-      "Give Controller the __init__ that takes coupling_lines=.",
-      nb::arg("cls"));
+  m.def("take_coupling_lines", &takeCouplingLines,
+        nb::sig("def take_coupling_lines(cls: type) -> None"),
+        "Record Controller, whose __new__ (controller_new) takes "
+        "coupling_lines=.",
+        nb::arg("cls"));
+  m.def("take_coupling_lines_init", &takeCouplingLinesInit,
+        nb::sig("def take_coupling_lines_init(cls: type) -> None"),
+        "Give Controller the __init__ that takes coupling_lines=.",
+        nb::arg("cls"));
 
   m.def("freeze_type", &freezeType,
         nb::sig("def freeze_type(cls: type) -> None"),

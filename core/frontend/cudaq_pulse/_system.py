@@ -1096,6 +1096,8 @@ class Controller:
         coupling_lines: tuple[CouplingLine, ...] = field(default=(), kw_only=True)
     else:
         coupling_lines = ()
+        # Named here, so that the class is not changed after it is made.
+        from ._native._cudaq_pulse_native import controller_new as __new__
 
         @staticmethod
         def _when_made(cls: type) -> None:
@@ -1432,7 +1434,8 @@ class Controller:
 
 
 if not TYPE_CHECKING:
-    # Controller(..., coupling_lines=...) (see Controller.coupling_lines).
+    # Controller(..., coupling_lines=...) (see Controller.coupling_lines):
+    # the class its __new__ holds a class to.
     from ._native._cudaq_pulse_native import take_coupling_lines
 
     take_coupling_lines(Controller)
