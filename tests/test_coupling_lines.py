@@ -453,6 +453,18 @@ def test_an_oserror_mixin_takes_its_fields_as_keywords():
     assert (lines.clock_ghz, lines.coupling_lines) == (1.0, (CouplingLine(0),))
 
 
+def test_the_first_signature_read_names_every_field():
+    code = (
+        "import inspect, cudaq_pulse as pulse\n"
+        "first = inspect.signature(pulse.Controller)\n"
+        "print(list(first.parameters) == list(inspect.signature(pulse.Controller).parameters))\n"
+        "print('clock_ghz' in first.parameters, list(first.parameters)[-1])\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split() == ["True", "True", "coupling_lines"]
+
+
 def test_controller_new_without_a_class_raises_as_object_new_does():
     with pytest.raises(TypeError, match="not enough arguments"):
         pulse.Controller.__new__()

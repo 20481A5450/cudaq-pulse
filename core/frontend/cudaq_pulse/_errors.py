@@ -140,7 +140,12 @@ def _dataclass_when_used(*, frozen: bool) -> Callable[[type], type]:
 
     def wrap(cls: type) -> type:
         namespace = cls.__dict__
-        for name in _DATACLASS_NAMES.difference(namespace):
+        names = _DATACLASS_NAMES
+        if "_when_made" in namespace:
+            # Its hook may give it a signature: one read before the class
+            # is made makes it first, so that help() and inspect see it.
+            names = names | {"__signature__"}
+        for name in names.difference(namespace):
             setattr(cls, name, _WhenUsed((cls, name, None)))
         # The fields given a field(), found without a Python step per field:
         # this runs as the package is imported.
