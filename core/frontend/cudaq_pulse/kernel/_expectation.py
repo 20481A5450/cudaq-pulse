@@ -141,7 +141,7 @@ def traced(emitter: Any, call_args: list[Any]) -> Expected:
                 values.append(held.cells[0].value)
         lineless |= len(values) == before
     # A qudit none of whose lines is fetched yet: the statement names its
-    # qudits, and the lines fetched after it place it (1801).
+    # qudits, and the lines fetched after it place it.
     indices: list[int] | None = None
     if lineless:
         # The builder of every compile keeps each qudit's index, given or

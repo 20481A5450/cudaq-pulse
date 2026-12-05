@@ -8165,7 +8165,7 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
 }
 
 /// `withCalls`: the function's pulse.call ops are placed (scheduleWithCalls).
-/// Where a qudit's lines are fetched never moves a statement (1801): each
+/// Where a qudit's lines are fetched never moves a statement: each
 /// line acquisition after the function's first statement moves up to just
 /// before it, in the order they had (a fetch takes no time and does nothing
 /// else), and each statement takes the lines of its qudits fetched after it,

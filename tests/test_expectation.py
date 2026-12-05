@@ -1214,7 +1214,7 @@ def test_what_a_kernel_with_a_statement_returns_is_described_under_its_own_name(
         pulse.compile(gives_a_line).lower(QUBIT.qudits[0])
 
 
-# ── Where lines are fetched (read 2 of 8eb2c9834; ruling 1801) ───────
+# ── Where lines are fetched ───────────────────────────────────────────
 
 
 _POLICIES = ["asap", "alap", "rcp", "alap_rcp"]
