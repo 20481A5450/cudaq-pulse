@@ -1,0 +1,21 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The landing page's banner: the wide drawing, or on a phone the narrow one,
+ * whose code lines wrap so its text stays as large. Both images carry the
+ * same alt text and point to the same description; the hidden one is out of
+ * the accessibility tree. Print takes the wide one.
+ */
+
+@media not screen, screen and (min-width: 640.02px) {
+  .landing-banner-narrow {
+    display: none;
+  }
+}
+
+@media screen and (max-width: 640px) {
+  .landing-banner-wide {
+    display: none;
+  }
+}

@@ -1,6 +1,6 @@
 <p align="center">
   <img src="https://raw.githubusercontent.com/NVIDIA/cudaq-pulse/main/docs/_static/cudaq-pulse-banner.svg"
-       alt="CUDA-Q Pulse: a Python pulse kernel beside a timeline of drive, readout and GPU lanes. As the kernel describes it, a readout result goes to a decoder on a GPU over NVQLink within a latency budget, and the answer conditions the next drive pulse. What Runs Today says which parts of this run." width="100%">
+       alt="CUDA-Q Pulse: a Python pulse kernel above a timeline of drive, readout and GPU lanes. As the kernel describes it, a readout result goes to a decoder on a GPU over NVQLink within a latency budget, and the answer conditions the next drive pulse. What Runs Today says which parts of this run." width="100%">
 </p>
 
 <p align="center">

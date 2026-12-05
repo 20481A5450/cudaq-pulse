@@ -92,5 +92,11 @@ def _waveform_explorer(app, pagename, templatename, context, doctree):
         app.add_js_file("waveform-explorer.js", defer="defer")
 
 
+def _landing(app, pagename, templatename, context, doctree):
+    if pagename == "index":
+        app.add_css_file("landing.css")
+
+
 def setup(app):
     app.connect("html-page-context", _waveform_explorer)
+    app.connect("html-page-context", _landing)
