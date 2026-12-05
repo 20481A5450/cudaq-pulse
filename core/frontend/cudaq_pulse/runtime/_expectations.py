@@ -481,8 +481,11 @@ def statistics(result: SimulationResult) -> dict[int, tuple[Any, Any, Any]]:
     for j, number in enumerate(values.numbers):
         column = values.table[:, j]
         reached = ~np.isnan(column.real)
+        if not reached.any():
+            # After the simulation's window: no branch reached it.
+            continue
         weight = float(p[reached].sum())
-        if not reached.any() or weight <= 0.0:
+        if weight <= 0.0:
             out[number] = (math.nan, math.nan, 0 if values.shots is not None else 0.0)
             continue
         mean = complex(np.sum(p[reached] * column[reached]) / weight)
@@ -620,9 +623,23 @@ def inner(spec: Any) -> Any:
     return spec.value if spec.__class__ is Taken else spec
 
 
+def holds_expected(spec: Any) -> bool:
+    """Whether *spec*, what a kernel returned, holds an expectation."""
+    kind = spec.__class__
+    if kind is Expected:
+        return True
+    if kind is _Sequence:
+        return any(holds_expected(i) for i in spec.items)
+    if kind is tuple or kind is list:
+        return any(holds_expected(i) for i in spec)
+    if kind is dict:
+        return any(holds_expected(i) for i in spec.values())
+    return False
+
+
 def _stated(result: SimulationResult, which: int) -> Any:
     spec = inner(getattr(result.qudits, "returns", None))
-    if "_expected" not in vars(result) or spec is None:
+    if "_expected" not in vars(result) or not holds_expected(spec):
         return None
     stats = statistics(result)
 
@@ -637,8 +654,8 @@ def errors(result: SimulationResult) -> Any:
     """The stated error of each expectation the kernel returned, shaped as
     ``returned``: 0.0 from the density matrix; from trajectories, a bound
     at the confidence of four standard errors (NaN for one trajectory).
-    ``None`` in place of what is not an expectation, and for a result
-    that holds none."""
+    ``None`` in place of what is not an expectation, and where the kernel
+    returns none."""
     return _stated(result, 1)
 
 
@@ -646,8 +663,8 @@ def counts(result: SimulationResult) -> Any:
     """The weight each mean of ``returned`` is over, shaped as
     ``returned``: the number of shots that reached the expectation, or,
     without ``shots_count``, the probability of the branches that reached
-    it. ``None`` in place of what is not an expectation, and for a result
-    that holds none."""
+    it. ``None`` in place of what is not an expectation, and where the
+    kernel returns none."""
     return _stated(result, 2)
 
 

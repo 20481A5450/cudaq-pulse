@@ -4413,7 +4413,10 @@ private:
          llvm::zip(expectation.getLines(), expectation.getUpdatedLines())) {
       int64_t at = ready(line);
       readyAt[result] = at;
-      time = std::max(time, at + (offsets ? offsets[index] : 0));
+      // A line read part way through the drive that gives it places the
+      // statement once that drive is placed (where the passes write its start).
+      if (!offsets || offsets[index] == 0)
+        time = std::max(time, at);
       ++index;
     }
     record(expectation, time);
@@ -5199,19 +5202,26 @@ private:
         simulation::kLineOffsets);
     int64_t time = -1;
     unsigned index = 0;
+    bool within = false;
     for (auto [line, result] :
          llvm::zip(expectation.getLines(), expectation.getUpdatedLines())) {
       int64_t offset = offsets ? offsets[index] : 0;
       ++index;
+      within |= offset != 0;
       if (result.use_empty())
         continue;
       int64_t needed = late(result);
       if (needed >= kNever)
         continue;
       bound(line, needed);
-      time = std::max(time, needed + offset);
+      // A line read part way through the drive that gives it places the
+      // statement once that drive is placed (where the passes write its start).
+      if (offset == 0)
+        time = std::max(time, needed);
     }
-    record(expectation, time < 0 ? endOf(timelineOf(expectation)) : time);
+    record(expectation, time >= 0 ? time
+                        : within  ? 0
+                                  : endOf(timelineOf(expectation)));
   }
 
   mlir::LogicalResult backwardOp(mlir::Operation *op) {
@@ -7485,7 +7495,27 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         auto it = scheduler.samples.find(expectation);
         if (it == scheduler.samples.end() || it->second.size() != 1)
           return;
-        expectation.setStartCycles(it->second.front().start);
+        int64_t start = it->second.front().start;
+        // A line read part way through the drive that gives it: that
+        // drive's start, as placed, and the offset.
+        if (auto offsets = expectation->getAttrOfType<mlir::DenseI64ArrayAttr>(
+                simulation::kLineOffsets))
+          for (auto [index, line] : llvm::enumerate(expectation.getLines())) {
+            if (offsets[index] == 0)
+              continue;
+            mlir::Value given = line;
+            mlir::Operation *from = given.getDefiningOp();
+            while (from && mlir::isa<simulation::ExpectationOp>(from)) {
+              unsigned at = mlir::cast<mlir::OpResult>(given).getResultNumber();
+              given = from->getOperand(at);
+              from = given.getDefiningOp();
+            }
+            if (auto drive = mlir::dyn_cast_or_null<pulse::DriveOp>(from))
+              if (auto begins = drive.getStartCycles())
+                start = std::max(start, static_cast<int64_t>(*begins) +
+                                            offsets[index]);
+          }
+        expectation.setStartCycles(start);
         expectation.setDurationCycles(int64_t{0});
       });
     if (problems.empty())

@@ -108,9 +108,13 @@ def returned(self: SimulationResult) -> Any:
     qudits: Any = self.qudits
     if records is None or qudits.__class__ is tuple:
         if qudits.__class__ is not tuple and "_expected" in vars(self):
-            from ._expectations import returned_means
+            from ._expectations import holds_expected, inner, returned_means
 
-            return returned_means(self, _without_shots(getattr(qudits, "returns", None)))
+            spec = inner(getattr(qudits, "returns", None))
+            # A kernel that returns no expectation gives what it gives
+            # without one: nothing, without shots.
+            if holds_expected(spec):
+                return returned_means(self, _without_shots(spec))
         return None
     spec = getattr(qudits, "returns", None)
     if spec is None:
@@ -135,14 +139,15 @@ def returned(self: SimulationResult) -> Any:
         return records[:, i].copy()
 
     if "_expected" in vars(self):
-        from ._expectations import inner, returned_means
+        from ._expectations import holds_expected, inner, returned_means
 
         spec = inner(spec)
         if spec is None:
             return None
         if isinstance(spec, CompilationError):
             raise CompilationError(*spec.args, code=spec.code)
-        return returned_means(self, _shaped(spec, level, shots))
+        if holds_expected(spec):
+            return returned_means(self, _shaped(spec, level, shots))
     return _shaped(spec, level, shots)
 
 
@@ -175,8 +180,8 @@ def errors(self: SimulationResult) -> Any:
     the confidence of four standard errors of a normal mean (four standard
     errors where at least 30 trajectories carry the mean, else the larger
     of that and the empirical Bernstein bound; NaN for one trajectory).
-    ``None`` in place of a measurement or a number, and for a program that
-    takes no expectation (``expectation(...)``)."""
+    ``None`` in place of a measurement or a number, and for a kernel that
+    returns no expectation (``expectation(...)``)."""
     if "_expected" not in vars(self):
         return None
     from ._expectations import errors as stated
@@ -189,7 +194,7 @@ def counts(self: SimulationResult) -> Any:
     shaped as ``returned``: the number of shots (trajectories) that reached
     the statement, or, without ``shots_count``, the probability of the
     branches that reached it. ``None`` in place of a measurement or a
-    number, and for a program that takes no expectation."""
+    number, and for a kernel that returns no expectation."""
     if "_expected" not in vars(self):
         return None
     from ._expectations import counts as stated

@@ -729,6 +729,293 @@ def test_trajectories_too_few_for_the_jumps_are_refused_by_name():
         pulse.simulate(_decaying, q, initial_state=_fock(2), shots_count=3, seed=1)
 
 
+# ── Fusion across statements (read of 159568f86: B1-B3) ──────────────
+
+
+def _starts(lowered):
+    """Each statement's start and its line offsets, in program order."""
+    out = []
+    for x in lowered.mlir().splitlines():
+        if "simulation.expectation" not in x:
+            continue
+        start = x.split("start_cycles = ")[1].split(" ")[0]
+        offsets = (
+            x.split("line_offsets = array<i64: ")[1].split(">")[0] if "line_offsets" in x else ""
+        )
+        out.append((int(start), offsets))
+    return out
+
+
+@pytest.mark.parametrize("policy", ["asap", "alap"])
+def test_a_statement_in_a_fused_drive_that_starts_late_reads_it_where_the_first_drive_ended(policy):
+    # B1: drive(d0) waits for its tone, which another line plays first, so
+    # the fused drive starts at 40, not when its line is ready (0).
+    system = _system(0.0, 2)
+
+    @pulse.kernel
+    def taken(a, b):
+        d0, d1 = get_drive_line(a), get_drive_line(b)
+        drive(d1, square(40, 0.05), tone=d0.tone)
+        drive(d0, square(40, 0.1))
+        n = expectation(a, number)
+        drive(d0, square(40, 0.1))
+        return n
+
+    fused = pulse.compile(taken, schedule=policy).lower(*system.qudits)
+    apart = pulse.compile(taken, schedule=policy, passes=_PASSES).lower(*system.qudits)
+    assert [s for s, _ in _starts(fused)] == [s for s, _ in _starts(apart)] == [80]
+    want = pulse.simulate(apart, levels=8).returned
+    assert want == pytest.approx(1.0, abs=2e-3)
+    assert pulse.simulate(fused, levels=8).returned == pytest.approx(want, abs=1e-9)
+
+
+@pytest.mark.parametrize("policy", ["rcp", "alap_rcp", "asap", "alap"])
+def test_a_statement_in_a_fused_drive_that_waits_for_a_lane_reads_it_where_the_first_ended(policy):
+    # B1: under rcp the fifth drive waits for one of four lanes.
+    system = _system(0.0, 5)
+
+    @pulse.kernel
+    def taken(a, b, c, d, e):
+        lines = [get_drive_line(x) for x in (a, b, c, d, e)]
+        for i in range(4):
+            drive(lines[i], square(40, 0.02))
+        drive(lines[4], square(40, 0.1))
+        n = expectation(e, number)
+        drive(lines[4], square(40, 0.1))
+        return n
+
+    fused = pulse.compile(taken, schedule=policy).lower(*system.qudits)
+    apart = pulse.compile(taken, schedule=policy, passes=_PASSES).lower(*system.qudits)
+    assert [s for s, _ in _starts(fused)] == [s for s, _ in _starts(apart)]
+    want = pulse.simulate(apart, levels=3).returned
+    assert pulse.simulate(fused, levels=3).returned == pytest.approx(want, abs=1e-9)
+    if policy == "rcp":
+        assert want == pytest.approx(0.9234, abs=2e-3)
+
+
+def _shapes():
+    @pulse.kernel
+    def two(a):
+        d = get_drive_line(a)
+        drive(d, square(40, 0.1))
+        n1 = expectation(a, number)
+        n2 = expectation(a, number)
+        drive(d, square(40, 0.1))
+        return n1, n2
+
+    @pulse.kernel
+    def two_plain(a):
+        d = get_drive_line(a)
+        drive(d, square(40, 0.1))
+        drive(d, square(40, 0.1))
+
+    @pulse.kernel
+    def three(a):
+        d = get_drive_line(a)
+        drive(d, square(40, 0.1))
+        n1 = expectation(a, number)
+        drive(d, square(24, 0.1))
+        n2 = expectation(a, number)
+        drive(d, square(16, 0.1))
+        return n1, n2
+
+    @pulse.kernel
+    def three_plain(a):
+        d = get_drive_line(a)
+        drive(d, square(40, 0.1))
+        drive(d, square(24, 0.1))
+        drive(d, square(16, 0.1))
+
+    @pulse.kernel
+    def between(a):
+        d, r = get_drive_line(a), get_readout_line(a)
+        drive(d, square(40, 0.1))
+        n = expectation(a, number)
+        readout(r, square(32, 0.05))
+        drive(d, square(40, 0.1))
+        return n
+
+    @pulse.kernel
+    def between_plain(a):
+        d, r = get_drive_line(a), get_readout_line(a)
+        drive(d, square(40, 0.1))
+        readout(r, square(32, 0.05))
+        drive(d, square(40, 0.1))
+
+    return {
+        "two statements": (two, two_plain, [40, 40]),
+        "drive, statement, drive, statement, drive": (three, three_plain, [40, 64]),
+        "a readout between": (between, between_plain, None),
+    }
+
+
+@pytest.mark.parametrize("policy", ["asap", "alap", "rcp", "alap_rcp"])
+@pytest.mark.parametrize("shape", list(_shapes()))
+def test_drives_fuse_across_runs_of_statements_and_keep_their_place(shape, policy):
+    # B2 (two statements between the drives; d E d E d) and B3 (an op
+    # between the statement and the second drive keeps its place in the
+    # exports' order).
+    taken, plain, starts = _shapes()[shape]
+    q = OSCILLATOR.qudits[0]
+    fused = pulse.compile(taken, schedule=policy).lower(q)
+    without = pulse.compile(plain, schedule=policy).lower(q)
+    apart = pulse.compile(taken, schedule=policy, passes=_PASSES).lower(q)
+    assert _events(fused) == _events(without)
+    assert _exported(fused) == _exported(without)
+    assert [s for s, _ in _starts(fused)] == [s for s, _ in _starts(apart)]
+    if starts is not None:
+        assert [s for s, _ in _starts(fused)] == starts
+    got = pulse.simulate(fused, levels=10).returned
+    assert got == pytest.approx(pulse.simulate(apart, levels=10).returned, abs=1e-9)
+
+
+_SWEEP_STEP = st.one_of(
+    st.tuples(st.just("E"), st.sampled_from([0, 0, 1])),
+    st.tuples(
+        st.sampled_from(["drive0", "drive0", "drive1", "readout0", "readout1", "wait0", "sync"]),
+        st.integers(1, 6),
+        st.sampled_from([0.1, 0.1, 0.05]),
+    ),
+)
+
+
+def _sweep_source(steps, with_statements):
+    lines = [
+        "def k(q0, q1):",
+        "    d0, d1 = get_drive_line(q0), get_drive_line(q1)",
+        "    r0, r1 = get_readout_line(q0), get_readout_line(q1)",
+        "    taken = []",
+    ]
+    for step in steps:
+        if step[0] == "E":
+            if with_statements:
+                lines.append(f"    taken.append(expectation(q{step[1]}, number))")
+            continue
+        kind, size, amp = step
+        lines.append(
+            {
+                "drive0": f"    drive(d0, square({4 * size}, {amp}))",
+                "drive1": f"    drive(d1, square({4 * size}, {amp}))",
+                "readout0": f"    readout(r0, square({8 * size}, 0.05))",
+                "readout1": f"    readout(r1, square({8 * size}, 0.05))",
+                "wait0": f"    wait(d0, {4 * size})",
+                "sync": "    sync(d0, d1, r0, r1)",
+            }[kind]
+        )
+    lines.append("    return taken")
+    return "\n".join(lines)
+
+
+@given(
+    steps=st.lists(_SWEEP_STEP, min_size=2, max_size=8),
+    policy=st.sampled_from(["asap", "alap", "rcp", "alap_rcp"]),
+)
+@settings(max_examples=examples(60), deadline=None)
+@example(
+    steps=[
+        ("E", 0),
+        ("drive0", 4, 0.1),
+        ("drive0", 1, 0.1),
+        ("readout0", 3, 0.1),
+        ("E", 0),
+        ("drive0", 3, 0.1),
+    ],
+    policy="asap",
+)
+def test_mixed_programs_fuse_schedule_and_export_as_without_their_statements(steps, policy):
+    # Statements anywhere (several in a row too), drives of mixed amplitudes,
+    # readouts and other lines' ops between a statement and the next drive.
+    driven = (
+        {0, 1}
+        if any(s[0] == "sync" for s in steps)
+        else {int(s[0][-1]) for s in steps if s[0] != "E" and s[0][-1].isdigit()}
+    )
+    steps = [s for s in steps if s[0] != "E" or s[1] in driven]
+    if not any(s[0] == "E" for s in steps):
+        return
+    system = _system(-2.0e8, 2)
+    options = {"schedule": policy, "quantum_system": system}
+    taken = pulse.compile(_kernel(_sweep_source(steps, True)), **options).lower(*system.qudits)
+    plain = pulse.compile(_kernel(_sweep_source(steps, False)), **options).lower(*system.qudits)
+    apart = pulse.compile(_kernel(_sweep_source(steps, True)), passes=_PASSES, **options).lower(
+        *system.qudits
+    )
+    assert _events(taken) == _events(plain)
+    assert _exported(taken) == _exported(plain)
+    assert [s for s, _ in _starts(taken)] == [s for s, _ in _starts(apart)]
+
+
+# ── Unreturned statements and the window (read of 159568f86: B4, N1-N3) ──
+
+
+def test_an_unreturned_statement_leaves_returned_errors_and_counts_as_without_it():
+    @pulse.kernel
+    def taken(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, 0.05))
+        expectation(q, z)
+        sync(d, r)
+        return readout(r, square(32, 0.05))
+
+    @pulse.kernel
+    def plain(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, 0.05))
+        sync(d, r)
+        return readout(r, square(32, 0.05))
+
+    @pulse.kernel
+    def pair(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, 0.05))
+        expectation(q, z)
+        sync(d, r)
+        m = readout(r, square(32, 0.05))
+        return m, 3
+
+    q = QUBIT.qudits[0]
+    result = pulse.simulate(taken, q, levels=2)
+    assert result.returned is None
+    assert result.returned is pulse.simulate(plain, q, levels=2).returned
+    assert len(result.branches[0].values) == 1
+    for shots in (None, 20):
+        result = pulse.simulate(pair, q, levels=2, shots_count=shots, seed=4)
+        assert result.errors is None and result.counts is None
+
+
+def test_an_expectation_after_the_window_is_refused_when_read():
+    @pulse.kernel
+    def late(q):
+        d = get_drive_line(q)
+        drive(d, square(40, 0.1))
+        drive(d, square(40, 0.2))
+        return expectation(q, z)
+
+    result = pulse.simulate(late, QUBIT.qudits[0], levels=2, t_end=10.0)
+    with pytest.raises(pulse.ExecutionError, match="lengthen t_end"):
+        result.returned  # noqa: B018
+    assert result.errors is None and result.counts is None
+
+
+def test_a_qudit_driven_through_a_line_fetched_after_the_statement_is_not_refused():
+    # N1: its readout line is fetched before the statement, its drive line
+    # after it, and driven.
+    system = _system(-2.0e8, 2)
+
+    @pulse.kernel
+    def lazy(a, b):
+        d = get_drive_line(a)
+        get_readout_line(b)
+        drive(d, square(40, 0.1))
+        n = expectation(b, z)
+        drive(get_drive_line(b), square(40, 0.1))
+        return n
+
+    lowered = pulse.compile(lazy, schedule="asap").lower(*system.qudits)
+    # Under asap the statement stands where b's readout line is, at 0.
+    assert pulse.simulate(lowered, levels=2).returned == pytest.approx(1.0, abs=1e-6)
+
+
 # ── A dialect of its own, loaded where a program holds one ───────────
 
 
@@ -828,3 +1115,15 @@ def test_the_statement_stands_at_the_latest_of_its_lines():
     line = next(x for x in text.splitlines() if "simulation.expectation" in x)
     # The drive line comes free at 40, the readout line at 64.
     assert "start_cycles = 64" in line
+
+
+def test_what_a_kernel_with_a_statement_returns_is_described_under_its_own_name():
+    @pulse.kernel
+    def gives_a_line(q):
+        d = get_drive_line(q)
+        drive(d, square(8, 0.1))
+        expectation(q, z)
+        return d
+
+    with pytest.raises(pulse.CompilationError, match=r"gives_a_line\(\) returns a pulse"):
+        pulse.compile(gives_a_line).lower(QUBIT.qudits[0])

@@ -21,6 +21,7 @@ import struct
 from typing import Any, NoReturn
 
 from .._errors import CompilationError
+from . import _returned as _returned_module
 from .ir_builder import IRValue
 
 __all__: list[str] = []
@@ -179,26 +180,17 @@ _TAKING: dict[type, type] = {}
 
 
 def _taking(builder: Any) -> None:
-    """Make *builder*, at its first statement, give what the trace returned
-    as a ``Taken`` holding every statement's operator: the class of a
-    builder of a kernel that makes none is left as it is."""
+    """Make *builder*, at its first statement, keep what the trace returns
+    as a ``Taken`` holding every statement's operator, which
+    ``kernel._returned.described`` describes: the class of a builder of a
+    kernel that makes none is left as it is."""
     builder.expectation_operators = {}
     cls = builder.__class__
     taking = _TAKING.get(cls)
     if taking is None:
 
         def get(self: Any) -> Taken:
-            import sys
-
-            from ._returned import described
-
-            value = self.__dict__.get("_returned_value")
-            if value is not None:
-                # Read by _return_spec(builder, lowered, kernel).
-                kernel = sys._getframe(1).f_locals.get("kernel")
-                name = getattr(kernel, "__name__", "kernel")
-                value = described(value, self.readouts, name)
-            return Taken(value, self.expectation_operators)
+            return Taken(self.__dict__.get("_returned_value"), self.expectation_operators)
 
         def put(self: Any, value: Any) -> None:
             self.__dict__["_returned_value"] = value
@@ -249,3 +241,7 @@ def called(qudit: Any, operator: Any) -> Expected:
         "expectation() must be called inside a @cudaq_pulse.kernel function",
         code="unsupported_construct",
     )
+
+
+# kernel._returned.described takes a Taken from here on.
+_returned_module._TAKEN = Taken

@@ -14,8 +14,9 @@
 // drive line at 40, the readout line at 0), under alap when it is next
 // needed (the drive line at 40, the readout line at 28, where its readout
 // starts so that it ends with the last drive). The op stands at the latest.
-// Fused, the two drives are one of 60 cycles, as without the statement, which
-// takes the drive line before it and stands 40 cycles into it.
+// Fused, the two drives are one of 60 cycles where the first was, as without
+// the statement, which takes the fused drive's line and stands 40 cycles into
+// that drive.
 
 !d = !pulse.drive_line
 !r = !pulse.readout_line
@@ -35,8 +36,8 @@
 // ALAP: pulse.drive {{.*}}duration_cycles = 20{{.*}}start_cycles = 40
 // ALAP: pulse.readout {{.*}}duration_cycles = 32{{.*}}start_cycles = 28
 // FUSED-LABEL: func.func @taken
-// FUSED: simulation.expectation {{.*}}<{duration_cycles = 0 : i64, start_cycles = 40 : i64}> {{{.*}}simulation.line_offsets = array<i64: 40, 0>
 // FUSED: pulse.drive {{.*}}duration_cycles = 60{{.*}}start_cycles = 0
+// FUSED: simulation.expectation {{.*}}<{duration_cycles = 0 : i64, start_cycles = 40 : i64}> {{{.*}}simulation.line_offsets = array<i64: 40, 0>
 // FUSED-NOT: pulse.drive {{.*}}duration_cycles = 20
 func.func @taken() {
   %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit

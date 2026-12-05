@@ -9274,6 +9274,30 @@ private:
   /// then holds the lines it would hold without them, which the passes drop
   /// as they drop any line nothing uses. A statement of a qudit that
   /// nothing but statements touches is refused.
+  /// Whether an op other than a statement takes a line of `qudit` (its
+  /// qref) anywhere in the program, before or after any statement.
+  static bool drivenAnywhere(mlir::Value qudit) {
+    for (mlir::Operation *fetch : qudit.getUsers()) {
+      if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(fetch))
+        continue;
+      mlir::Value line = fetch->getResult(0);
+      while (true) {
+        auto users = line.getUsers();
+        if (users.empty())
+          break;
+        mlir::Operation *user = *users.begin();
+        auto statement = mlir::dyn_cast<simulation::ExpectationOp>(user);
+        if (!statement)
+          return true;
+        unsigned at = 0;
+        while (statement->getOperand(at) != line)
+          ++at;
+        line = statement->getResult(at);
+      }
+    }
+    return false;
+  }
+
   [[gnu::cold, gnu::noinline]] static void
   dropUntouchedLines(mlir::ModuleOp module) {
     llvm::SmallVector<simulation::ExpectationOp> found;
@@ -9317,9 +9341,16 @@ private:
         for (unsigned j = 0; j < count; ++j)
           kept |= !drop[j] && quditOf(j) && quditOf(j) == qudit;
         if (!kept) {
-          int64_t index = -1;
-          if (mlir::Operation *fetch = trace(op->getOperand(i)))
-            index = pulse::quditOf(fetch);
+          mlir::Operation *fetch = trace(op->getOperand(i));
+          if (fetch && drivenAnywhere(fetch->getOperand(0))) {
+            // Driven through lines fetched after the statement: the
+            // statement keeps the lines it took of the qudit.
+            for (unsigned j = 0; j < count; ++j)
+              if (quditOf(j) == qudit)
+                drop[j] = false;
+            continue;
+          }
+          int64_t index = fetch ? pulse::quditOf(fetch) : -1;
           std::string which =
               index >= 0 ? "qudit " + std::to_string(index) : "a qudit";
           throw Refused("expectation of " + which +
