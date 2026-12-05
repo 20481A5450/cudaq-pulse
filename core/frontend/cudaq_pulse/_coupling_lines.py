@@ -274,9 +274,34 @@ def with_lines(controller: Any, lines: Any) -> Any:
 
 
 def _checked_lines(controller: Any) -> None:
-    """The made class's ``__post_init__``: the controller's own, then its lines."""
-    controller._plain.__post_init__(controller)
+    """The made class's ``__post_init__``: the controller's own, then its
+    lines. Lines that come out empty (an empty iterator) make it a plain
+    controller, as ``with_coupling_lines`` gives one."""
+    plain = controller._plain
+    plain.__post_init__(controller)
     keep_lines(controller)
+    if not controller.coupling_lines:
+        object.__setattr__(controller, "__class__", plain)
+        object.__delattr__(controller, "coupling_lines")
+
+
+def given_lines(controller: Any, lines: Any) -> None:
+    """``Controller(..., coupling_lines=lines)`` once the controller is made
+    without them (``Controller.__init__``, in the native module): checked as
+    ``with_coupling_lines`` checks them; given some, the controller becomes
+    one of the class made for its own, which holds them."""
+    made: Any = made_class(controller.__class__)
+    object.__setattr__(controller, "__class__", made)
+    object.__setattr__(controller, "coupling_lines", lines)
+    try:
+        keep_lines(controller)
+    except BaseException:
+        object.__setattr__(controller, "__class__", made._plain)
+        object.__delattr__(controller, "coupling_lines")
+        raise
+    if not controller.coupling_lines:
+        object.__setattr__(controller, "__class__", made._plain)
+        object.__delattr__(controller, "coupling_lines")
 
 
 def _reduced(controller: Any) -> tuple[Any, ...]:

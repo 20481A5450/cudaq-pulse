@@ -9946,61 +9946,140 @@ void freezeType(nb::handle cls) {
   freezeOne(reinterpret_cast<PyTypeObject *>(cls.ptr()));
 }
 
-// Controller.__new__ (_system.Controller), which takes
-// Controller(..., coupling_lines=lines): with lines, an instance of the class
-// with_coupling_lines makes for the controller's class, whose __init__ then
-// takes them as its field; with none, a plain controller, the keyword taken
-// out of the keywords its __init__ then gets (the call's own dict). Any other
-// call is object.__new__'s, so a controller made without the keyword runs
-// no Python step more. A class with_coupling_lines made (its own namespace
-// names _plain) takes the keyword as its field. Not a metaclass, so a
-// subclass may mix in an ABC or a Protocol.
+// Controller(..., coupling_lines=lines) (_system.Controller). Controller's
+// __init__ is the function below (installed once the class is made the
+// dataclass): it calls the dataclass's own __init__ without the keyword, on
+// a copy of the keywords, then gives the controller its lines
+// (_coupling_lines.given_lines). A subclass's own __new__ or __init__ that
+// hands the keywords on reaches it. A dataclass subclass has an __init__ of
+// its own, which takes no such keyword: its __new__ (below) makes it of the
+// class with_coupling_lines makes for it, whose __init__ takes the lines as
+// its field. Any other construction is object.__new__'s and the dataclass's
+// __init__: no Python step more. Not a metaclass, so a subclass may mix in
+// an ABC or a Protocol.
 PyObject *gCouplingLinesKey = nullptr;
 PyObject *gPlainKey = nullptr;
 PyObject *gNoArgs = nullptr;
 newfunc gObjectNew = nullptr;
+// Controller, its dataclass __init__, and the __init__ below.
+PyObject *gControllerType = nullptr;
+PyObject *gDataclassInit = nullptr;
+PyObject *gControllerInit = nullptr;
+
+/// _coupling_lines.<name>(arguments...).
+template <typename... Args>
+PyObject *callCouplingLines(const char *name, const char *format,
+                            Args... arguments) {
+  PyObject *module = PyImport_ImportModule("cudaq_pulse._coupling_lines");
+  PyObject *result =
+      module ? PyObject_CallMethod(module, name, format, arguments...)
+             : nullptr;
+  Py_XDECREF(module);
+  return result;
+}
+
+/// Whether `cls`'s own __init__ is a dataclass's that takes no
+/// coupling_lines: the first class of its MRO that defines __init__ is a
+/// dataclass, it is not Controller (whose __init__ takes it), and `cls` is
+/// not a class with_coupling_lines made. -1 with an error set.
+int routedByNew(PyObject *cls) {
+  nb::object mro = nb::steal(PyObject_GetAttrString(cls, "__mro__"));
+  if (!mro)
+    return -1;
+  Py_ssize_t count = PyTuple_Size(mro.ptr());
+  for (Py_ssize_t i = 0; i < count; ++i) {
+    PyObject *base = PyTuple_GetItem(mro.ptr(), i);
+    nb::object own = nb::steal(PyObject_GetAttrString(base, "__dict__"));
+    if (!own)
+      return -1;
+    if (i == 0) {
+      int holds = PySequence_Contains(own.ptr(), gPlainKey);
+      if (holds != 0)
+        return holds < 0 ? -1 : 0;
+    }
+    nb::object key = nb::steal(PyUnicode_FromString("__init__"));
+    int defines = PySequence_Contains(own.ptr(), key.ptr());
+    if (defines < 0)
+      return -1;
+    if (!defines)
+      continue;
+    if (base == gControllerType)
+      return 0;
+    nb::object fields = nb::steal(PyUnicode_FromString("__dataclass_fields__"));
+    int dataclass = PySequence_Contains(own.ptr(), fields.ptr());
+    return dataclass < 0 ? -1 : dataclass;
+  }
+  return 0;
+}
 
 PyObject *controllerNew(PyObject *, PyObject *args, PyObject *kwds) {
   PyObject *cls = PyTuple_GetItem(args, 0);
   if (!cls)
     return nullptr;
+  if (!PyType_Check(cls) || !gControllerType ||
+      !PyType_IsSubtype(reinterpret_cast<PyTypeObject *>(cls),
+                        reinterpret_cast<PyTypeObject *>(gControllerType))) {
+    PyErr_Format(PyExc_TypeError,
+                 "Controller.__new__(X): X is not a subtype of Controller");
+    return nullptr;
+  }
   if (kwds) {
     PyObject *lines = PyDict_GetItemWithError(kwds, gCouplingLinesKey);
     if (lines) {
-      PyObject *own = PyObject_GetAttrString(cls, "__dict__");
-      if (!own)
+      // Made of the class with_coupling_lines makes when the __init__ the
+      // class runs is a dataclass's own, not Controller's (a dataclass
+      // subclass), and the class is not one with_coupling_lines made.
+      int route = routedByNew(cls);
+      if (route < 0)
         return nullptr;
-      int holds = PySequence_Contains(own, gPlainKey);
-      Py_DECREF(own);
-      if (holds < 0)
-        return nullptr;
-      if (!holds) {
-        int given = PyObject_IsTrue(lines);
-        if (given < 0)
+      if (route) {
+        PyObject *made = callCouplingLines("made_class", "(O)", cls);
+        if (!made)
           return nullptr;
-        if (!given) {
-          if (PyDict_DelItem(kwds, gCouplingLinesKey) < 0)
-            return nullptr;
-        } else {
-          PyObject *module =
-              PyImport_ImportModule("cudaq_pulse._coupling_lines");
-          PyObject *made =
-              module ? PyObject_CallMethod(module, "made_class", "(O)", cls)
-                     : nullptr;
-          Py_XDECREF(module);
-          if (!made)
-            return nullptr;
-          PyObject *obj = gObjectNew(reinterpret_cast<PyTypeObject *>(made),
-                                     gNoArgs, nullptr);
-          Py_DECREF(made);
-          return obj;
-        }
+        PyObject *obj = gObjectNew(reinterpret_cast<PyTypeObject *>(made),
+                                   gNoArgs, nullptr);
+        Py_DECREF(made);
+        return obj;
       }
     } else if (PyErr_Occurred()) {
       return nullptr;
     }
   }
   return gObjectNew(reinterpret_cast<PyTypeObject *>(cls), gNoArgs, nullptr);
+}
+
+/// Controller.__init__: the dataclass's, then the lines given.
+void controllerInit(nb::handle self, nb::args args, nb::kwargs kwargs) {
+  PyObject *kwds = kwargs.ptr();
+  PyObject *lines = PyDict_GetItemWithError(kwds, gCouplingLinesKey);
+  if (!lines && PyErr_Occurred())
+    throw nb::python_error();
+  Py_ssize_t count = PyTuple_Size(args.ptr());
+  nb::object all = nb::steal(PyTuple_New(count + 1));
+  if (!all)
+    throw nb::python_error();
+  PyTuple_SetItem(all.ptr(), 0, nb::handle(self).inc_ref().ptr());
+  for (Py_ssize_t i = 0; i < count; ++i)
+    PyTuple_SetItem(all.ptr(), i + 1,
+                    nb::handle(PyTuple_GetItem(args.ptr(), i)).inc_ref().ptr());
+  if (!lines) {
+    nb::object done = nb::steal(PyObject_Call(gDataclassInit, all.ptr(), kwds));
+    if (!done)
+      throw nb::python_error();
+    return;
+  }
+  nb::object given = nb::borrow(lines);
+  nb::object rest = nb::steal(PyDict_Copy(kwds));
+  if (!rest || PyDict_DelItem(rest.ptr(), gCouplingLinesKey) < 0)
+    throw nb::python_error();
+  nb::object done =
+      nb::steal(PyObject_Call(gDataclassInit, all.ptr(), rest.ptr()));
+  if (!done)
+    throw nb::python_error();
+  nb::object kept = nb::steal(
+      callCouplingLines("given_lines", "(OO)", self.ptr(), given.ptr()));
+  if (!kept)
+    throw nb::python_error();
 }
 
 PyMethodDef gControllerNewDef = {
@@ -10618,7 +10697,31 @@ NB_MODULE(_cudaq_pulse_native, m) {
   if (!gObjectNew || !gCouplingLinesKey || !gPlainKey || !gNoArgs ||
       !controllerNewFunction)
     throw nb::python_error();
-  m.attr("controller_new") = nb::steal(controllerNewFunction);
+  nb::object controllerNewObject = nb::steal(controllerNewFunction);
+  nb::object controllerInitObject =
+      nb::cpp_function(&controllerInit, nb::is_method(), nb::name("__init__"),
+                       nb::sig("def __init__(self, *args, **kwargs) -> None"));
+  gControllerInit = controllerInitObject.inc_ref().ptr();
+  m.def(
+      "take_coupling_lines",
+      [controllerNewObject](nb::handle cls) {
+        // At import: the class whose __new__ takes the keyword.
+        gControllerType = nb::handle(cls).inc_ref().ptr();
+        nb::setattr(cls, "__new__", controllerNewObject);
+      },
+      "Give Controller the __new__ that takes coupling_lines=.",
+      nb::arg("cls"));
+  m.def(
+      "take_coupling_lines_init",
+      [](nb::handle cls) {
+        // Once Controller is the dataclass: its __init__ becomes the one
+        // that takes the keyword, around the dataclass's own.
+        nb::object made = nb::getattr(cls, "__dict__")["__init__"];
+        gDataclassInit = made.inc_ref().ptr();
+        nb::setattr(cls, "__init__", nb::handle(gControllerInit));
+      },
+      "Give Controller the __init__ that takes coupling_lines=.",
+      nb::arg("cls"));
 
   m.def("freeze_type", &freezeType,
         nb::sig("def freeze_type(cls: type) -> None"),

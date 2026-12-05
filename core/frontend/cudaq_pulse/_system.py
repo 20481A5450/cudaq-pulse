@@ -1100,21 +1100,41 @@ class Controller:
         @staticmethod
         def _when_made(cls: type) -> None:
             """Run once the class is made the dataclass
-            (_errors._dataclass_when_used): its __init__'s signature names
-            coupling_lines, which __new__ takes (help, editors)."""
+            (_errors._dataclass_when_used): its __init__ becomes the native
+            one that takes coupling_lines around the dataclass's own, and
+            its signature (help, editors), and a subclass's, names it."""
             import inspect
 
-            init = cls.__dict__["__init__"]
-            signature = inspect.signature(init)
+            from ._native._cudaq_pulse_native import take_coupling_lines_init
+
+            made_init = cls.__dict__["__init__"]
+            take_coupling_lines_init(cls)
+            native_init = cls.__dict__["__init__"]
             keyword = inspect.Parameter(
                 "coupling_lines",
                 inspect.Parameter.KEYWORD_ONLY,
                 default=(),
                 annotation="tuple[CouplingLine, ...]",
             )
-            init.__signature__ = signature.replace(
-                parameters=[*signature.parameters.values(), keyword]
-            )
+
+            class _Signature:
+                # The signature of a class's construction: its __init__'s
+                # (the dataclass's for Controller's native one), without
+                # self, with coupling_lines where a dataclass's __init__
+                # does not name it (the class's __new__ takes it).
+                def __get__(self, instance: Any, owner: type) -> Any:
+                    if instance is not None:
+                        raise AttributeError("__signature__")
+                    init = owner.__init__
+                    found = inspect.signature(made_init if init is native_init else init)
+                    parameters = list(found.parameters.values())[1:]
+                    if (init is native_init or "__dataclass_fields__" in owner.__dict__) and all(
+                        p.name != "coupling_lines" for p in parameters
+                    ):
+                        parameters.append(keyword)
+                    return found.replace(parameters=parameters)
+
+            cls.__signature__ = _Signature()  # type: ignore[attr-defined]
 
     def with_coupling_lines(self, lines: Iterable[CouplingLine]) -> Controller:
         """This controller with the coupling lines *lines*: its outputs that
@@ -1413,10 +1433,10 @@ class Controller:
 
 if not TYPE_CHECKING:
     # Controller(..., coupling_lines=...) (see Controller.coupling_lines).
-    from ._native._cudaq_pulse_native import controller_new
+    from ._native._cudaq_pulse_native import take_coupling_lines
 
-    Controller.__new__ = controller_new
-    del controller_new
+    take_coupling_lines(Controller)
+    del take_coupling_lines
 
 
 def _longest_program(value: Any) -> float:

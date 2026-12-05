@@ -235,6 +235,86 @@ def test_a_controller_subclass_may_mix_in_an_abc_or_a_protocol():
     assert parameter.kind is inspect.Parameter.KEYWORD_ONLY and parameter.default == ()
 
 
+def test_controller_new_refuses_what_is_no_controller_class():
+    # Controller.__new__ is native: given something that is not a subclass
+    # of Controller it raises, as object.__new__ does, and never crashes.
+    code = (
+        "import cudaq_pulse as pulse\n"
+        "for given in (1, dict, list, None):\n"
+        "    try:\n"
+        "        pulse.Controller.__new__(given)\n"
+        "    except TypeError as error:\n"
+        "        print('TypeError', 'not a subtype of Controller' in str(error))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split() == ["TypeError", "True"] * 4
+
+
+def test_lines_that_come_out_empty_or_are_no_collection_are_as_with_coupling_lines():
+    plain = pulse.Controller(clock_ghz=1.0)
+    for empty in ((), [], iter(()), (line for line in ())):
+        made = pulse.Controller(clock_ghz=1.0, coupling_lines=empty)
+        assert made == plain and type(made) is pulse.Controller
+        assert "coupling_lines" not in vars(made)
+    for wrong in (None, 0, "", CouplingLine(0)):
+        with pytest.raises(pulse.InvalidTypeError) as given:
+            pulse.Controller(coupling_lines=wrong)
+        with pytest.raises(pulse.InvalidTypeError) as method:
+            pulse.Controller().with_coupling_lines(wrong)
+        assert str(given.value) == str(method.value)
+
+
+def test_the_keyword_leaves_the_callers_keywords_and_overrides_as_they_are():
+    import ctypes
+
+    lines = [CouplingLine(0)]
+    # A caller's own dict (as C code passes one) keeps its keys.
+    call = ctypes.pythonapi.PyObject_Call
+    call.restype = ctypes.py_object
+    call.argtypes = [ctypes.py_object, ctypes.py_object, ctypes.py_object]
+    keywords = {"clock_ghz": 1.0, "coupling_lines": ()}
+    assert call(pulse.Controller, (), keywords) == pulse.Controller(clock_ghz=1.0)
+    assert keywords == {"clock_ghz": 1.0, "coupling_lines": ()}
+
+    class Passes(pulse.Controller):
+        def __new__(cls, *args, **kwargs):
+            return super().__new__(cls, *args, **kwargs)
+
+    class Drops(pulse.Controller):
+        def __new__(cls, *args, **kwargs):
+            return super().__new__(cls)
+
+    class Tagged(pulse.Controller):
+        def __init__(self, *args, tag=0, **kwargs):
+            super().__init__(*args, **kwargs)
+            object.__setattr__(self, "tag", tag)
+
+    for cls in (Passes, Drops, Tagged):
+        assert type(cls()) is cls
+        assert type(cls(coupling_lines=())) is cls
+        made = cls(clock_ghz=1.0, coupling_lines=lines)
+        assert isinstance(made, cls) and made.coupling_lines == (CouplingLine(0),)
+        assert made == cls(clock_ghz=1.0).with_coupling_lines(lines)
+    tagged = Tagged(tag=5, coupling_lines=lines)
+    assert tagged.tag == 5 and tagged.coupling_lines == (CouplingLine(0),)
+    assert Tagged(tag=6).tag == 6
+
+
+def test_a_dataclass_subclass_signature_names_the_keyword():
+    import inspect
+
+    @dataclasses.dataclass(frozen=True)
+    class Racked(pulse.Controller):
+        serial: str = ""
+
+    parameters = inspect.signature(Racked).parameters
+    assert list(parameters)[-2:] == ["serial", "coupling_lines"]
+    assert parameters["coupling_lines"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert "clock_ghz" in inspect.signature(pulse.Controller).parameters
+    assert Racked(serial="a", coupling_lines=[CouplingLine(0)]).coupling_lines == (CouplingLine(0),)
+
+
 def test_the_module_loads_only_when_coupling_lines_are_used():
     code = (
         "import sys, cudaq_pulse as pulse\n"
