@@ -311,6 +311,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   there; nothing outside the round is traced again. A kernel without such
   an `if` decodes and traces as before, a `break` on a Python value
   included: what handles one is loaded only when a trace comes to one.
+- **What the kernel returned, for all shots.** A simulation with
+  `shots_count` now holds what the kernel returned, `result.returned`,
+  shaped as the kernel's `return` with a NumPy array of one entry per shot
+  in place of each number: a tuple or dict the kernel returned stays a tuple
+  or dict (`first, second = result.returned`), a list of numbers is one
+  array with a row per shot, and a number known at compile time is the array
+  that repeats it. A call of the kernel returns one shot's values as before.
+  `returned` is worked out from `records` when read: nothing is computed or
+  kept for it while the package is imported or a program is exported or
+  simulated, and it is `None` for a kernel that returns nothing and without
+  `shots_count`. A simulation whose window (`t_end`) ends before a
+  measurement the kernel returns, or that chooses a returned number, raises
+  `ExecutionError` naming that measurement when `returned` is read.
+  `postselect` gives it for the shots it keeps, and pickled
+  results and programs keep it. A kernel may now also return a number that
+  measurements made at its top level chose (`n = (1 if a else 0) + (1 if b
+  else 0)`; it was refused as "computed from a float parameter"), and a
+  dict of measurements (a call handed back the trace's values under its
+  keys). Not part of this: `emulation.emulate`, and a measurement or a
+  count made in a loop or branch.
+- **The -1 entries of `records`.** `records` holds -1 wherever a shot took
+  no measurement: a round after it left a loop, an arm of an `if` it did
+  not take. The kernels guide says so and gives the NumPy lines that read
+  around them (`records != -1`, `np.ma.masked_equal(records, -1)`,
+  `row[row != -1]`).
 - **`loop_exit="run_out"`.** A loop that is left when the program runs
   needs a control system that can leave a counted loop early, and none can
   yet, so such a kernel is refused ("this loop is left when the program
@@ -874,6 +899,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`compile()`, `@kernel` and kernel arguments raise library errors.** A
+  `compile()` of something that is not a kernel, `@kernel` on something that
+  is not a function, and a float argument that is not a real number now raise
+  `pulse.InvalidTypeError`; a `cache_size` or `CUDAQ_PULSE_CACHE_SIZE` that is
+  not a positive integer raises `pulse.InvalidValueError`. The messages are
+  unchanged, and `except TypeError` and `except ValueError` still catch them,
+  so `except pulse.PulseError` now does too.
 - **`Controller.max_fine_delay_ns` and `alignment_tolerance_cycles` errors
   name the value.** A value that is not a number, or a bool, now raises
   `pulse.InvalidTypeError`, and a NaN, an infinity or a negative number
@@ -1557,9 +1589,47 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Simulating part of such a system reads the same list. Every dressed
   level, tone, frequency, fingerprint, pickle and export is as before, and
   a system that never asks for such a level does no new work.
+- **A wait length out of range at call time is an `InvalidValueError`.**
+  A wait whose length is computed from float parameters, given a length
+  that is not finite, rounds to a negative number of cycles or falls
+  outside its bounds, and the program-length checks those lengths feed
+  ("with these wait lengths the program lasts more than ..."), raised a
+  bare `ValueError`, which is not a `PulseError`. They now raise
+  `InvalidValueError` with the same messages; it is a `ValueError`, so
+  existing handlers keep working (#565).
 
 ### Fixed
 
+- **Early validation of control-system scheduling limits.** Invalid types and
+  out-of-range values for `max_concurrent_drives`, `max_concurrent_readouts`
+  and `line_switch_penalty_cycles` now raise a focused error when a
+  `ControlSystem` is constructed.
+
+- **`compile(quantum_system=)` refuses what is not a quantum system.** A
+  registered name such as `"transmon_lattice:2"` or a qudit handle given as
+  `quantum_system=` without `control_system=` failed with an `AttributeError`
+  from inside `compile`. It is now an `InvalidTypeError` that names the type
+  it got, as with `control_system=`; for a name it says to make the system
+  with `pulse.quantum_system(name)`.
+- **`export_to_controller` checks `sample_rate_ghz` the same way in both
+  formats.** In format /1, a NaN, an infinity or a string failed inside the
+  arithmetic with a raw `ValueError`, `OverflowError` or `TypeError`, and a
+  rate of zero or `True` was "not a whole multiple of the clock"; format /2
+  let a string through as a raw `TypeError`. Both formats now check the rate
+  before using it: a value that is not a number, or a bool, raises
+  `InvalidTypeError`, and a NaN, an infinity, zero or a negative number
+  `InvalidValueError`, each naming the value. A rate that is not a whole
+  multiple of the clock in format /1 raises `InvalidValueError`, still a
+  `ValueError`.
+- **Close Matplotlib figure when `viz.save_schedule` fails.** `viz.save_schedule`
+  now closes its figure in a `finally` block so failed writes (such as an
+  unsupported file extension or missing directory) do not leak open figures.
+- **`controller.unroll` says what an exported program is.** A program that
+  is not a mapping, a mapping without a `"format"`, or a format /2 program
+  without one of the keys `unroll` reads failed with a `TypeError` or a
+  `KeyError`. It now raises `pulse.InvalidTypeError` for a program that is
+  not a mapping and `pulse.InvalidValueError` for the others, naming the
+  missing key. An export of either format unrolls as before.
 - **`controller.evaluate_expression` refuses a term without its op, type or
   operands as documented.** A term whose `"type"` was missing or unknown, or
   whose `"of"` was missing or not a list, failed with a bare `KeyError` or

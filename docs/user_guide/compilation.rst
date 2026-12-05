@@ -76,8 +76,58 @@ Return values
 
 A call returns what the kernel returns: ``None`` without a ``return``, a
 measurement's outcome (0, 1, ...) for a measurement made at the top level of
-the kernel, values known at compile time, or tuples and lists of these.
-Returning a value computed from a ``float`` parameter is an error.
+the kernel, a number such measurements chose (``ones = (1 if first else 0)
++ (1 if second else 0)``), values known at compile time, or tuples, lists
+and dicts of these. Returning a value computed from a ``float`` parameter,
+or a measurement made inside a loop or branch, is an error.
+
+A call is one shot. A simulation with ``shots_count`` runs many, and its
+result holds what the kernel returned for all of them, ``result.returned``,
+shaped as the kernel's ``return`` with a NumPy array of one entry per shot
+in place of each number:
+
+.. code-block:: python
+   :class: fragment
+
+   @pulse.kernel
+   def two_readouts(qubit):
+       d, r = get_drive_line(qubit), get_readout_line(qubit)
+       half = d.get_calibration(pulse.gates.X90)
+       ro = r.get_calibration(pulse.gates.READOUT)
+       drive(d, half)
+       sync(d, r)
+       first = readout(r, ro)
+       sync(d, r)
+       drive(d, half)
+       sync(d, r)
+       second = readout(r, ro)
+       ones = (1 if first else 0) + (1 if second else 0)
+       return {"levels": [first, second], "ones": ones}
+
+   print(two_readouts(qubit))
+   program = pulse.compile(two_readouts, control_system=control_system).lower(qubit)
+   result = pulse.simulate(program, levels=2, shots_count=2000, seed=7)
+   returned = result.returned
+   print(returned["levels"].shape, returned["levels"][:4].tolist())
+   print(returned["ones"][:8], np.bincount(returned["ones"]))
+
+.. code-block:: text
+
+   {'levels': [0, 1], 'ones': 1}
+   (2000, 2) [[0, 0], [0, 0], [0, 0], [0, 1]]
+   [0 0 0 1 2 0 2 1] [ 524 1002  474]
+
+The call's dict is one shot's (another call may print other levels). A tuple
+or dict the kernel returns stays a tuple or dict, so ``first, second =
+result.returned`` reads as ``first, second = kernel(qubit)`` does; a list of
+numbers is one array with a row per shot; a number known at compile time is
+the array that repeats it; and a value that is not a number (a ``str``,
+``None`` beside other values) is held as it is. ``returned`` is ``None`` for
+a kernel that returns nothing and without ``shots_count``, and it is worked
+out from ``records`` when read: a simulation computes and keeps nothing for
+it. A simulation whose window (``t_end``) ends before a measurement the
+kernel returns, or one that chooses a returned number, took no level of it:
+reading ``returned`` then raises ``ExecutionError`` naming the measurement.
 
 Quantum systems
 ---------------
