@@ -48,6 +48,9 @@ def PulseDialect : Dialect {
   let extraClassDeclaration = [{
     void registerTypes();
     void registerAttributes();
+    /// Registers the ops and the type of coupling lines, which initialize()
+    /// leaves out (pulse::registerCouplingLines, CouplingLines.h).
+    void addCouplingLines();
   }];
 }
 

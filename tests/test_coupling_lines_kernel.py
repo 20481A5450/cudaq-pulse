@@ -422,6 +422,37 @@ def test_a_check_of_limits_refuses_it_and_the_program_pickles():
         back.export_to_controller()
 
 
+def test_a_process_compiles_and_reads_programs_with_and_without_one_in_any_order():
+    # The ops of coupling lines are registered only in contexts made for a
+    # program that holds one (or after one): a process that compiled a
+    # program without one reads a pickled one, and compiles both kinds
+    # after it, each as in a process that never met the other.
+    lowered = detune.lower(A, D, 0.31)
+    code = (
+        "import pickle, sys\n"
+        "import cudaq_pulse as pulse\n"
+        "from tests.test_coupling_lines_kernel import A, D, _events, detune\n"
+        "from cudaq_pulse.ops import drive, gaussian, get_drive_line\n"
+        "@pulse.kernel\n"
+        "def plain(a):\n"
+        "    drive(get_drive_line(a), gaussian(40, 0.2, 10.0))\n"
+        "before = plain.lower(A).mlir()\n"
+        "back = pickle.loads(bytes.fromhex(sys.stdin.read()))\n"
+        "again = detune.lower(A, D, 0.31)\n"
+        "print(_events(back) == _events(again), back.mlir() == again.mlir(),\n"
+        "      plain.lower(A).mlir() == before,\n"
+        "      pulse.simulate(back, levels=2).density_matrix.shape)\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        input=pickle.dumps(lowered).hex(),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.split() == ["True", "True", "True", "(4,", "4)"]
+
+
 def test_emulating_a_pulse_on_a_coupling_line_is_refused_for_now():
     from cudaq_pulse.classical.emulation import emulate
 

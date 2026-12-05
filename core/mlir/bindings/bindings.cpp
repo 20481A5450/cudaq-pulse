@@ -71,6 +71,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 
+#include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 
@@ -3874,12 +3875,16 @@ public:
   std::tuple<std::string, std::string, bool, std::vector<std::string>>
   serialize() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    auto write = [](mlir::ModuleOp module) {
+    // A module that holds a coupling line says so in its producer string,
+    // so that load() reads it into a context that registers their ops.
+    const char *producer = saysCouplingLines()
+                               ? cudaq_pulse::kCoupledBytecodeProducer
+                               : cudaq_pulse::kBytecodeProducer;
+    auto write = [producer](mlir::ModuleOp module) {
       std::string bytes;
       llvm::raw_string_ostream os(bytes);
       if (mlir::failed(mlir::writeBytecodeToFile(
-              module, os,
-              mlir::BytecodeWriterConfig(cudaq_pulse::kBytecodeProducer))))
+              module, os, mlir::BytecodeWriterConfig(producer))))
         throw std::runtime_error("cannot write the module as bytecode");
       return bytes;
     };
@@ -7312,6 +7317,29 @@ public:
         pool.words >= limits.words) {
       pool.current = makeContext(cudaq_pulse::sharedContextDialects());
       pool.current->loadAllAvailableDialects();
+      if (pool.coupled)
+        pulse::registerCouplingLines(*pool.current);
+      pool.uses = 1;
+      pool.words = 0;
+      ++pool.created;
+    }
+    return pool.current;
+  }
+
+  /// acquire() for a program that holds a coupling line: a context that
+  /// registers their ops (pulse/CouplingLines.h). A context is given them
+  /// as it is made, before another thread can reach it, so the first such
+  /// program makes a new one, and so does every context made after it.
+  static std::shared_ptr<mlir::MLIRContext> acquireCoupled() {
+    const Budget limits = budget();
+    std::lock_guard<std::mutex> guard(lock());
+    auto &pool = state();
+    pool.coupled = true;
+    if (!pool.current || !pulse::holdsCouplingLines(*pool.current) ||
+        ++pool.uses > limits.modules || pool.words >= limits.words) {
+      pool.current = makeContext(cudaq_pulse::sharedContextDialects());
+      pool.current->loadAllAvailableDialects();
+      pulse::registerCouplingLines(*pool.current);
       pool.uses = 1;
       pool.words = 0;
       ++pool.created;
@@ -7358,6 +7386,8 @@ private:
     int64_t uses = 0;
     int64_t words = 0;
     int64_t created = 0;
+    // Whether a program with a coupling line asked for a context.
+    bool coupled = false;
   };
 
   static int64_t limit(const char *variable, int64_t fallback) {
@@ -7610,12 +7640,17 @@ public:
       int64_t slot_count,
       const std::optional<nb::ndarray<const double, nb::ndim<1>, nb::c_contig>>
           &readout_freqs) {
+    // In a context that registers the ops of coupling lines; this builder
+    // keeps its own for what else it builds.
+    std::shared_ptr<mlir::MLIRContext> context =
+        pulse::holdsCouplingLines(*ctx_) ? ctx_
+                                         : SharedContextPool::acquireCoupled();
     cudaq_pulse::CoupledFailure failure;
     cudaq_pulse::DecodedModule decoded = cudaq_pulse::decodeCoupled(
-        ctx_, lostLines_, stream, clock_ghz, qudit_count, qubit_freqs,
+        context, lostLines_, stream, clock_ghz, qudit_count, qubit_freqs,
         param_names, param_types, name, slot_count, readout_freqs, failure);
     throwCoupled(failure);
-    PulseModule result(ctx_, std::move(decoded.module));
+    PulseModule result(context, std::move(decoded.module));
     result.runTime_ = decoded.runTime;
     result.loops_ = decoded.loops;
     if (decoded.hasLength)
@@ -9306,11 +9341,16 @@ public:
     std::lock_guard<std::mutex> guard(lock_);
     SharedContextPool::charge(
         ctx_.get(), static_cast<int64_t>((module.size() + source.size()) / 8));
-    PulseModule result(
-        ctx_, parseModule(module, ctx_.get(), "cannot read a pickled module"));
+    // A module that holds a coupling line is read into a context that
+    // registers their ops: its bytecode says so (serialize()).
+    std::shared_ptr<mlir::MLIRContext> context = ctx_;
+    if (cudaq_pulse::writtenWithCouplingLines(module)) [[unlikely]]
+      context = SharedContextPool::acquireCoupled();
+    PulseModule result(context, parseModule(module, context.get(),
+                                            "cannot read a pickled module"));
     if (!source.empty())
       result.source_ =
-          parseModule(source, ctx_.get(), "cannot read a pickled module");
+          parseModule(source, context.get(), "cannot read a pickled module");
     result.runTime_ = runTime;
     for (const std::string &name : rewrites) {
       const pulse::RewriteStage *stage = pulse::findRewriteStage(name);
@@ -9331,14 +9371,30 @@ public:
       throw nb::python_error();
     return nb::steal(made);
   }
+  /// The context another compiler's module is read into: this builder's,
+  /// or for a module that names a coupling line, one that registers their
+  /// ops (pulse/CouplingLines.h).
+  std::shared_ptr<mlir::MLIRContext> foreignContext(nb::handle module) {
+    char *data = nullptr;
+    Py_ssize_t size = 0;
+    if (PyBytes_Check(module.ptr()) &&
+        PyBytes_AsStringAndSize(module.ptr(), &data, &size) == 0 &&
+        llvm::StringRef(data, size).contains("coupling_line")) [[unlikely]]
+      return SharedContextPool::acquireCoupled();
+    return ctx_;
+  }
   nb::object load_callables(nb::handle module) {
-    return loaded(cudaq_pulse::loader::callables(ctx_.get(), module.ptr()));
+    auto context = foreignContext(module);
+    return loaded(cudaq_pulse::loader::callables(context.get(), module.ptr()));
   }
   nb::object load_link_names(nb::handle module) {
-    return loaded(cudaq_pulse::loader::linkNames(ctx_.get(), module.ptr()));
+    auto context = foreignContext(module);
+    return loaded(cudaq_pulse::loader::linkNames(context.get(), module.ptr()));
   }
   nb::object load_submissions(nb::handle module) {
-    return loaded(cudaq_pulse::loader::submissions(ctx_.get(), module.ptr()));
+    auto context = foreignContext(module);
+    return loaded(
+        cudaq_pulse::loader::submissions(context.get(), module.ptr()));
   }
   PulseModule load_function(nb::handle module, nb::handle entry,
                             double clock_ghz, int64_t qudits,
@@ -9347,9 +9403,10 @@ public:
     Py_ssize_t size =
         PyBytes_Check(module.ptr()) ? PyBytes_Size(module.ptr()) : 0;
     SharedContextPool::charge(ctx_.get(), static_cast<int64_t>(size / 8));
-    return PulseModule(ctx_,
+    auto context = foreignContext(module);
+    return PulseModule(context,
                        cudaq_pulse::loader::function(
-                           ctx_.get(), module.ptr(), entry.ptr(), clock_ghz,
+                           context.get(), module.ptr(), entry.ptr(), clock_ghz,
                            qudits, latencies.ptr(), keys.ptr(), devices.ptr()));
   }
 
@@ -9498,6 +9555,15 @@ JITModule createJITModule(mlir::ModuleOp module,
 // the Python runtime
 // -----------------------------------------------------------------------
 class MLIRPipeline {
+  /// The ops of coupling lines registered in `ctx`, a context of this
+  /// pipeline's own that no other thread reaches, when `text` names one, so
+  /// that it parses and the passes refuse it in their own words.
+  static void registerCouplingLinesFor(const std::string &text,
+                                       mlir::MLIRContext &ctx) {
+    if (text.find("coupling_line") != std::string::npos) [[unlikely]]
+      pulse::registerCouplingLines(ctx);
+  }
+
 public:
   MLIRPipeline() : registry_(makeRegistry()) {}
 
@@ -9508,6 +9574,7 @@ public:
     ctx.loadAllAvailableDialects();
     mlir::registerBuiltinDialectTranslation(ctx);
     mlir::registerLLVMDialectTranslation(ctx);
+    registerCouplingLinesFor(pulse_mlir, ctx);
     auto module =
         parseModule(pulse_mlir, &ctx, "Failed to parse pulse MLIR text");
     mlir::PassManager pm(&ctx);
@@ -9532,6 +9599,7 @@ public:
     mlir::MLIRContext ctx;
     ctx.appendDialectRegistry(registry_);
     ctx.loadAllAvailableDialects();
+    registerCouplingLinesFor(pulse_mlir, ctx);
     auto module =
         parseModule(pulse_mlir, &ctx, "Failed to parse pulse MLIR text");
     mlir::PassManager pm(&ctx);
@@ -9560,6 +9628,7 @@ public:
   PulseModule parse_to_module(const std::string &mlir_text) {
     auto ctx = makeContext(registry_);
     ctx->loadAllAvailableDialects();
+    registerCouplingLinesFor(mlir_text, *ctx);
     auto module =
         parseModule(mlir_text, ctx.get(), "Failed to parse MLIR text");
     return PulseModule(ctx, std::move(module));
