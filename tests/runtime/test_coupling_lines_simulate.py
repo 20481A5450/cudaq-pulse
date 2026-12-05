@@ -317,3 +317,33 @@ def test_a_tuning_and_a_control_do_the_same_whatever_the_frequencies_are_measure
     # Bare frames carry through too, on either kind of system.
     bare = exchanged((5.0e9, 5.02e9), frames="bare")
     np.testing.assert_allclose(exchanged(offsets, frames="bare"), bare, atol=1e-12)
+
+
+def test_the_mapping_backend_is_made_by_the_simulate_function_itself(monkeypatch):
+    # The coupled simulation once ran a copy of _simulate_compiled with its
+    # own globals; on free-threaded Python the copy, sharing the code object
+    # of the original, sometimes read a wrong global under load (#628). The
+    # backend is passed in instead: the code that makes it runs with the
+    # module's globals, in the module's function.
+    import sys
+
+    from cudaq_pulse.runtime import _coupled
+    from cudaq_pulse.runtime import simulate as simulate_module
+
+    callers = []
+
+    class Seen(_coupled._MappingBackend):
+        def __init__(self, *args, **kwargs):
+            caller = sys._getframe(1)
+            callers.append((caller.f_code, caller.f_globals))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(_coupled, "_MappingBackend", Seen)
+    qs = _tuned()
+    psi = np.array([1.0, 1.0j, 0.0]) / math.sqrt(2.0)
+    rho = pulse.simulate(detune, qs.qudits[0], 0.0, 40, levels=3, initial_state=psi).density_matrix
+    np.testing.assert_allclose(rho, np.outer(psi, psi.conj()), atol=1e-9)
+    assert len(callers) == 1
+    code, names = callers[0]
+    assert code is simulate_module._simulate_compiled.__code__
+    assert names is vars(simulate_module)
