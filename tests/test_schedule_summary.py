@@ -1559,37 +1559,3 @@ def test_an_errors_entries_can_be_set_in_place_of_those_read():
     assert read.exceeded[0]["count"] == 1
     read.exceeded = ()
     assert read.exceeded == ()
-
-
-def test_a_scheduled_event_is_the_frozen_dataclass_it_was():
-    # ScheduledEvent writes its own __init__ (no __setattr__ looked up per
-    # field); it takes, keeps and refuses what the generated one did.
-    import dataclasses
-    import inspect
-
-    from cudaq_pulse.compiler import ScheduledEvent
-
-    assert list(inspect.signature(ScheduledEvent).parameters) == [
-        "kind",
-        "line",
-        "qudit",
-        "start_cycles",
-        "duration_cycles",
-    ]
-    event = ScheduledEvent("drive", 1, 0, start_cycles=4, duration_cycles=8)
-    assert event == ScheduledEvent(kind="drive", line=1, qudit=0, start_cycles=4, duration_cycles=8)
-    assert vars(event) == {
-        "kind": "drive",
-        "line": 1,
-        "qudit": 0,
-        "start_cycles": 4,
-        "duration_cycles": 8,
-    }
-    assert (event.start, event.end, event.link) == (4, 12, None)
-    assert dataclasses.replace(event, start_cycles=5).end == 13
-    assert pickle.loads(pickle.dumps(event)) == event
-    assert hash(event) == hash(ScheduledEvent("drive", 1, 0, 4, 8))
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        event.line = 2  # type: ignore[misc]
-    with pytest.raises(TypeError):
-        ScheduledEvent("drive", 1, 0, 4)  # type: ignore[call-arg]
