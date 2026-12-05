@@ -122,6 +122,18 @@ def test_a_registered_backend_takes_precedence_and_can_be_removed(installed):
         backends.register("not a name", Other)
 
 
+def test_unregistering_a_name_never_registered_does_nothing(installed):
+    available_before = backends.available()
+
+    assert backends.unregister("never_registered") is None
+    assert backends.available() == available_before
+
+    # "dummy" is installed but was never registered: unregister leaves it alone.
+    assert backends.unregister("dummy") is None
+    assert backends.available() == available_before
+    assert type(backends.get("dummy")).__name__ == "DummyBackend"
+
+
 def test_register_and_get_validate_name_and_factory(installed):
     registered_before = dict(backends._registered)
     available_before = backends.available()

@@ -714,6 +714,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   not a positive integer raises `pulse.InvalidValueError`. The messages are
   unchanged, and `except TypeError` and `except ValueError` still catch them,
   so `except pulse.PulseError` now does too.
+- **`Controller.max_fine_delay_ns` and `alignment_tolerance_cycles` errors
+  name the value.** A value that is not a number, or a bool, now raises
+  `pulse.InvalidTypeError`, and a NaN, an infinity or a negative number
+  `pulse.InvalidValueError`; both messages end with what was given, as
+  `Controller.alignment_tolerance_cycles must be a finite number >= 0, got
+  '2'`. Every value that built a controller before builds the same one.
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place
@@ -1394,6 +1400,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`controller.evaluate_expression` refuses a term without its op, type or
+  operands as documented.** A term whose `"type"` was missing or unknown, or
+  whose `"of"` was missing or not a list, failed with a bare `KeyError` or
+  `TypeError`, and an empty mapping was reported as `None is not a term of
+  the expression vocabulary`. Each now raises `pulse.InvalidValueError` that
+  shows the term and says what it lacks. Every expression that evaluated
+  before gives the same value.
 - **A program simulated again keeps nothing of its last system.** A program
   simulated with `quantum_system=` a system without couplings, thermal
   populations or readout crosstalk, after a simulation on a system with
@@ -2489,6 +2502,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Readout efficiency and assignment error checks.** Building a quantum system
   refuses a `DispersiveReadout` whose `efficiency`, `error_1to0` or `error_0to1`
   is not a finite number in `[0, 1]`.
+- **`transmon_lattice` refuses a frequency that is not a number.** A string or
+  `None` as `base_frequency_hz` or `frequency_range_hz` failed with a
+  `TypeError` from the arithmetic, and `True` was taken as 1 Hz. Both now raise
+  `InvalidTypeError`, for example
+  `base_frequency_hz must be a number of Hz, got '5e9'`.
+
 - **Readout frequency, dispersive shift and linewidth checks.** Building a
   quantum system refuses a `DispersiveReadout` whose `frequency_hz` is not a
   positive finite number of Hz, whose `dispersive_shift_hz` is not finite, or
