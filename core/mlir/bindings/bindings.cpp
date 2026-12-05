@@ -5321,6 +5321,158 @@ public:
     return next;
   }
 
+  /// The loops that run out their budget (pulse.run_out), in program order.
+  llvm::SmallVector<mlir::scf::ForOp> runOutLoops() {
+    llvm::SmallVector<mlir::scf::ForOp> loops;
+    module_->walk<mlir::WalkOrder::PreOrder>([&](mlir::scf::ForOp loop) {
+      if (loop->hasAttr(pulse::kRunOutAttr))
+        loops.push_back(loop);
+    });
+    return loops;
+  }
+
+  /// The trip counts of the loops around `op`, outermost first.
+  static std::vector<int64_t> tripsAround(mlir::Operation *op) {
+    std::vector<int64_t> trips;
+    for (mlir::Operation *up = op->getParentOp(); up; up = up->getParentOp())
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(up))
+        trips.push_back(pulse::constantTripCount(loop).value_or(-1));
+    std::reverse(trips.begin(), trips.end());
+    return trips;
+  }
+
+  /// Each loop that is left at run time and runs out its budget, in program
+  /// order: (budget, the trip counts of the loops around it).
+  std::vector<std::pair<int64_t, std::vector<int64_t>>> left_loops() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    std::vector<std::pair<int64_t, std::vector<int64_t>>> listed;
+    for (mlir::scf::ForOp loop : runOutLoops())
+      listed.emplace_back(pulse::constantTripCount(loop).value_or(-1),
+                          tripsAround(loop));
+    return listed;
+  }
+
+  using LeftRounds = std::tuple<int64_t, std::vector<int64_t>, int64_t, bool>;
+
+  /// For the shot whose measurements gave `path` (entries [the kernel's
+  /// readout number, the kernel's iteration..., level], as
+  /// SimulationResult.measurements names them): every execution the shot
+  /// began of a loop that is left at run time, as (the loop's number in
+  /// program order, the iteration of the loops around it, the rounds the
+  /// shot started, whether it left the loop). A round is started when the
+  /// loop has not been left as the round begins.
+  std::vector<LeftRounds>
+  left_rounds(const std::vector<std::vector<int64_t>> &path) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    bool calls = false;
+    module_->walk([&](classical::SubmitOp) { calls = true; });
+    if (calls)
+      throw std::invalid_argument(
+          "left_rounds: the program calls classical functions");
+    std::map<std::pair<int64_t, std::vector<int64_t>>, int64_t> levels;
+    for (const auto &entry : path) {
+      if (entry.size() < 2)
+        throw std::invalid_argument(
+            "left_rounds entries are [readout number, iteration..., level]");
+      levels[{entry.front(), {entry.begin() + 1, entry.end() - 1}}] =
+          entry.back();
+    }
+    llvm::DenseMap<mlir::Operation *, int64_t> position;
+    for (mlir::Operation *readout : readoutOps())
+      position.try_emplace(readout, static_cast<int64_t>(position.size()));
+    int64_t base = window_bases().first;
+    // Per loop: its number, the loops around it, and which of the values
+    // it carries is its bit: the one its round's guard tests
+    // (pulse-run-out-loops puts the round under `scf.if %left`), found by
+    // what the guard tests rather than by its place among the values.
+    struct Numbered {
+      int64_t number;
+      size_t depth;
+      unsigned bit;
+    };
+    llvm::DenseMap<mlir::Operation *, Numbered> numbered;
+    for (mlir::scf::ForOp loop : runOutLoops()) {
+      std::optional<unsigned> bit;
+      // The guard's condition is looked up among the values the loop
+      // carries rather than cast to a block argument: a cast instantiated
+      // here is the copy the whole module links, and GCC builds this one
+      // without inlining the test, which slows every cast elsewhere.
+      auto carriedValues = loop.getRegionIterArgs();
+      for (mlir::Operation &op : loop.getBody()->without_terminator())
+        if (auto guard = mlir::dyn_cast<mlir::scf::IfOp>(op))
+          if (auto tested = llvm::find(carriedValues, guard.getCondition());
+              tested != carriedValues.end()) {
+            bit = static_cast<unsigned>(tested - carriedValues.begin());
+            break;
+          }
+      if (!bit)
+        throw std::runtime_error("left_rounds: a loop that runs out its "
+                                 "budget has no round under its bit");
+      numbered.try_emplace(loop, Numbered{static_cast<int64_t>(numbered.size()),
+                                          tripsAround(loop).size(), *bit});
+    }
+    // The walk reads the path as it comes to each readout: the outcome the
+    // kernel's number and iteration of that execution name.
+    pulse::Path chosen;
+    pulse::BitWalker walker(clock(), chosen);
+    // Counting needs no tone: a change of a tone the walk cannot evaluate
+    // moves no op in time.
+    walker.toneValues = false;
+    walker.onReadout = [&](const pulse::Occurrence &occurrence,
+                           const pulse::MeasurementKey &key) {
+      auto level = levels.find(pulse::kernelReadoutKey(
+          occurrence.op, key.iteration, base + position.lookup(occurrence.op)));
+      if (level != levels.end())
+        chosen[key] = level->second;
+      return false;
+    };
+    // (loop number, iteration around it) -> (rounds started, left).
+    std::map<std::pair<int64_t, std::vector<int64_t>>, std::pair<int64_t, bool>>
+        counted;
+    walker.onBit = [&](mlir::Value target, double bit,
+                       const std::vector<int64_t> &iteration) {
+      mlir::Operation *owner = nullptr;
+      unsigned carried = 0;
+      bool entering = false;
+      // No cast that tests for a block argument (see above): a value no
+      // operation defines is one.
+      if (mlir::Operation *def = target.getDefiningOp()) {
+        owner = def;
+        carried = mlir::cast<mlir::OpResult>(target).getResultNumber();
+      } else {
+        auto argument = mlir::cast<mlir::BlockArgument>(target);
+        // A loop's region arguments: its counter, then what it carries.
+        if (argument.getArgNumber() == 0)
+          return;
+        owner = argument.getOwner()->getParentOp();
+        carried = argument.getArgNumber() - 1;
+        entering = true;
+      }
+      auto loop = owner ? numbered.find(owner) : numbered.end();
+      if (loop == numbered.end() || carried != loop->second.bit)
+        return;
+      int64_t number = loop->second.number;
+      size_t depth = loop->second.depth;
+      if (iteration.size() < depth)
+        return;
+      auto &[started, left] =
+          counted[{number, {iteration.begin(), iteration.begin() + depth}}];
+      if (entering)
+        started += bit == 0.0;
+      else
+        left = bit == 1.0;
+    };
+    auto function = getFuncOp();
+    if (!function)
+      throw std::runtime_error("no 'main' func in module");
+    if (!walker.run(function))
+      throw std::runtime_error(walker.error);
+    std::vector<LeftRounds> rounds;
+    for (const auto &[key, count] : counted)
+      rounds.emplace_back(key.first, key.second, count.first, count.second);
+    return rounds;
+  }
+
   using ReadoutDrive =
       std::tuple<int64_t, std::vector<int64_t>, double, double, double>;
 
@@ -9390,6 +9542,13 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "The kernel's number and iteration of each readout execution")
       .def("placeholders", &PulseModule::placeholders,
            "This module with unbound answers set to zero")
+      .def("left_loops", &PulseModule::left_loops,
+           "Each loop that is left at run time and runs out its budget: "
+           "(budget, the trip counts of the loops around it)")
+      .def("left_rounds", &PulseModule::left_rounds, nb::arg("path"),
+           nb::call_guard<nb::gil_scoped_release>(),
+           "On a path, by the kernel's readout numbers: (loop number, the "
+           "iteration around it, rounds started, whether the loop was left)")
       .def("segment_boundaries", &PulseModule::segment_boundaries,
            "The variable and blocking waits that start new segments")
       .def("timing_breaks", &PulseModule::timing_breaks,

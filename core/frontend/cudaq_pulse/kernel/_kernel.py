@@ -59,13 +59,7 @@ if typing.TYPE_CHECKING:
     from .._idle import IdleReplacement
 from ._schedule_blocks import root_schedule, validate_kernel_schedule, validate_max_duration
 from ._unroll import resolve_unroll_threshold
-from .ir_builder import (
-    CompilationError,
-    IRValue,
-    Parameter,
-    SymbolicValueError,
-    is_symbolic,
-)
+from .ir_builder import CompilationError, Parameter, SymbolicValueError
 
 CACHE_SIZE_ENV = "CUDAQ_PULSE_CACHE_SIZE"
 DEFAULT_CACHE_SIZE = 32
@@ -256,46 +250,26 @@ class _Sequence:
         self.items = items
 
 
-# What a call returns, from the value the trace returned: for a value
-# only the running program knows, the error calling the kernel raises.
-def _return_spec(value: Any, readouts: dict[int, int], name: str) -> Any:
-    if isinstance(value, IRValue):
-        if value.vtype == "measurement":
-            ordinal = readouts.get(value.vid)
-            if ordinal is None:
-                raise CompilationError(
-                    f"{name}() returns a measurement made inside a loop or branch; "
-                    "only measurements made at the top level of the kernel can be returned",
-                    code="runtime_value",
-                )
-            return _Measured(ordinal)
-        raise CompilationError(
-            f"{name}() returns a pulse {value.vtype} value; a kernel returns "
-            "measurements or values known at compile time",
-            code="unsupported_construct",
-        )
-    if is_symbolic(value):
-        from .ir_builder import contains_answer
+# What a call returns, from what the trace of *kernel* returned (*builder*):
+# for a value only the running program knows, the error calling the kernel
+# raises. A kernel that returns nothing comes through here and no further.
+# For any other, the qudits of the program *lowered* (a plain tuple when it
+# is compiled) hold the description from here on, so that every view of
+# the program, every result of simulating it and every pickle of either
+# has it (``result.returned``).
+def _return_spec(builder: Any, lowered: Any, kernel: Any) -> Any:
+    value = builder.returned
+    if value is not None:
+        # By its full name: a relative import works out the package first.
+        from cudaq_pulse.kernel._returned import _Holding, described
 
-        if contains_answer(value):
-            return CompilationError(
-                f"{name}() returns the answer of a classical call, which only the "
-                "running program has; called from Python, a kernel returns "
-                "measurements or values known at compile time",
-                code="runtime_value",
-            )
-        raise CompilationError(
-            f"{name}() returns a value computed from a float parameter, which is "
-            "only known when the kernel runs",
-            code="runtime_value",
-        )
-    if type(value) in (tuple, list):
-        items = tuple(_return_spec(v, readouts, name) for v in value)
-        for item in items:
-            if isinstance(item, CompilationError):
-                return item
-        if any(isinstance(i, (_Measured, _Sequence)) for i in items):
-            return _Sequence(type(value), items)
+        value = described(value, builder.readouts, kernel.__name__)
+        lowered.qudits = qudits = _Holding(lowered.qudits)
+        qudits.returns = value
+        if lowered._role is not None:
+            from ._returned import placed
+
+            placed(lowered, qudits)
     return value
 
 
@@ -874,7 +848,7 @@ class Kernel[**P]:
             promoted = self._promote(promote)
             if promoted:
                 _warn_static(self.__name__, [names[i] for i in promoted], operation, where)
-        returns = _return_spec(builder.returned, builder.readouts, self.__name__)
+        returns = _return_spec(builder, lowered, self)
         guard = build_guard(
             fn,
             impure=builder.impure,

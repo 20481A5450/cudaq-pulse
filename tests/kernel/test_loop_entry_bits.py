@@ -40,7 +40,7 @@ from pathlib import Path
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import controller
-from cudaq_pulse.kernel import _kernel, _loop_entries
+from cudaq_pulse.kernel import _loop_entries, _returned
 
 from tests.kernel.test_settled_tests import _DEVICE, _five, _plays_answers
 
@@ -550,14 +550,14 @@ def test_the_readouts_after_a_bit_in_a_kernel_that_had_read_nothing_out_have_pla
         + _at("m0 = readout(r, square(200, 0.05))\nsync(d, r)")
         + _at("m1 = readout(r, square(200, 0.05))\nreturn m0, m1")
     )
-    spec = _kernel._return_spec
+    spec = _returned.described
     seen = []
 
     def spying(value, readouts, name):
         seen.append(dict(readouts))
         return spec(value, readouts, name)
 
-    monkeypatch.setattr(_kernel, "_return_spec", spying)
+    monkeypatch.setattr(_returned, "described", spying)
     _compiled(source)
     monkeypatch.undo()
     assert seen

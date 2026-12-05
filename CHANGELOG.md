@@ -311,6 +311,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   there; nothing outside the round is traced again. A kernel without such
   an `if` decodes and traces as before, a `break` on a Python value
   included: what handles one is loaded only when a trace comes to one.
+- **What the kernel returned, for all shots.** A simulation with
+  `shots_count` now holds what the kernel returned, `result.returned`,
+  shaped as the kernel's `return` with a NumPy array of one entry per shot
+  in place of each number: a tuple or dict the kernel returned stays a tuple
+  or dict (`first, second = result.returned`), a list of numbers is one
+  array with a row per shot, and a number known at compile time is the array
+  that repeats it. A call of the kernel returns one shot's values as before.
+  `returned` is worked out from `records` when read: nothing is computed or
+  kept for it while the package is imported or a program is exported or
+  simulated, and it is `None` for a kernel that returns nothing and without
+  `shots_count`. A simulation whose window (`t_end`) ends before a
+  measurement the kernel returns, or that chooses a returned number, raises
+  `ExecutionError` naming that measurement when `returned` is read.
+  `postselect` gives it for the shots it keeps, and pickled
+  results and programs keep it. A kernel may now also return a number that
+  measurements made at its top level chose (`n = (1 if a else 0) + (1 if b
+  else 0)`; it was refused as "computed from a float parameter"), and a
+  dict of measurements (a call handed back the trace's values under its
+  keys). Not part of this: `emulation.emulate`, and a measurement or a
+  count made in a loop or branch.
+- **The -1 entries of `records`.** `records` holds -1 wherever a shot took
+  no measurement: a round after it left a loop, an arm of an `if` it did
+  not take. The kernels guide says so and gives the NumPy lines that read
+  around them (`records != -1`, `np.ma.masked_equal(records, -1)`,
+  `row[row != -1]`).
 - **`loop_exit="run_out"`.** A loop that is left when the program runs
   needs a control system that can leave a counted loop early, and none can
   yet, so such a kernel is refused ("this loop is left when the program
