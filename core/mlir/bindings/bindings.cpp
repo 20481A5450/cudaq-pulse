@@ -1444,6 +1444,20 @@ struct ControllerEventWalk : ControllerExpressions {
     pulse::Turns phase = phaseAt(tone, at);
     return offset != 0.0 ? turns().plus(phase, turns().value(offset)) : phase;
   }
+  /// A drive's phase `at` its start moved on by its `duration`: where it
+  /// ends, on its tone's own frame (a detuned tone gains phase at its
+  /// detuning from the frequency its phase is counted from).
+  pulse::Turns endOf(const Frame &tone, const pulse::Turns &at,
+                     int64_t duration) const {
+    if (tone.frequencyHz == tone.frameFrequencyHz)
+      return at;
+    if (!at.known() || std::isnan(tone.frequencyHz) ||
+        std::isnan(tone.frameFrequencyHz))
+      return pulse::Turns::unknown();
+    return turns().after(
+        at, turns().perCycle(tone.frequencyHz, tone.frameFrequencyHz),
+        duration);
+  }
   /// The tone at a change at `start` cycles, if that is later: it runs at
   /// its old frequency until then.
   void advanceTo(Frame &tone, std::optional<int64_t> start) const {
@@ -1470,10 +1484,12 @@ struct ControllerEventWalk : ControllerExpressions {
   llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
   std::vector<Event> result;
   /// With `exactPhases`, each drive's phase in turns, as `result` lists it
-  /// rounded: (its event, the phase), for a check that reads a kept loop's
-  /// later rounds from the rounds it lists (PulseModule::controller_events).
+  /// rounded, and where it ends (endOf): (its event, the phase at its start,
+  /// at its end), for a check that compares the phases of drives that touch
+  /// and reads a kept loop's later rounds from the rounds it lists
+  /// (PulseModule::controller_events).
   bool exactPhases = false;
-  std::vector<std::pair<size_t, pulse::Turns>> exact;
+  std::vector<std::tuple<size_t, pulse::Turns, pulse::Turns>> exact;
 
   /// With `track`, the arguments of `main` each event's tone frequency,
   /// frame phase and waveform depend on, parallel to `result`. A qref
@@ -2075,8 +2091,12 @@ struct ControllerEventWalk : ControllerExpressions {
       frequency = frame.frequencyHz;
       if (start) {
         phase = radiansAt(frame, *start, offset);
-        if (drive && exactPhases) [[unlikely]]
-          exact.emplace_back(result.size(), turnsAt(frame, *start, offset));
+        if (drive && exactPhases) [[unlikely]] {
+          pulse::Turns at = turnsAt(frame, *start, offset);
+          exact.emplace_back(result.size(), at,
+                             duration ? endOf(frame, at, *duration)
+                                      : pulse::Turns::unknown());
+        }
       }
       if (drive) {
         if (start && duration) {
@@ -4311,19 +4331,20 @@ public:
   }
 
   /// `walk`'s exact phases into the list `phases`: the b of the grid whose
-  /// turns they count (Turns.h), then (event, time, value) for each drive
-  /// whose phase is known, the turns being time / (b * 2^64) + value /
-  /// 2^128, each of time and value as its high and low 64 bits.
+  /// turns they count (Turns.h), then (event, start time, start value, end
+  /// time, end value) for each drive whose phases at its start and its end
+  /// are known, the turns being time / (b * 2^64) + value / 2^128, each
+  /// time and value as its high and low 64 bits.
   static void appendPhases(const ControllerEventWalk &walk, nb::handle phases) {
     auto out = nb::borrow<nb::list>(phases);
     out.append(nb::cast(walk.turns().b));
-    for (const auto &[index, turns] : walk.exact)
-      if (turns.known())
-        out.append(nb::make_tuple(index,
-                                  static_cast<uint64_t>(turns.time >> 64),
-                                  static_cast<uint64_t>(turns.time),
-                                  static_cast<uint64_t>(turns.value >> 64),
-                                  static_cast<uint64_t>(turns.value)));
+    auto high = [](pulse::Turns::Wide x) { return uint64_t(x >> 64); };
+    auto low = [](pulse::Turns::Wide x) { return uint64_t(x); };
+    for (const auto &[index, at, end] : walk.exact)
+      if (at.known() && end.known())
+        out.append(nb::make_tuple(
+            index, high(at.time), low(at.time), high(at.value), low(at.value),
+            high(end.time), low(end.time), high(end.value), low(end.value)));
   }
 
   /// `walk`'s repeats into the list `repeats` and its line periods into the

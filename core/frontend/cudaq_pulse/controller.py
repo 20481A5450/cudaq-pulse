@@ -944,9 +944,10 @@ def _walk(
     (``_clocks.own_run_time``), and the line events off its grid are
     returned as (index, start, duration) in program cycles, with the
     violations of what they compute at run time. *slots* gets the
-    runtime-qudit slot of each line (-1 for none). With *summary* and no
-    *own*, a list *phases* gets each drive's phase in exact turns
-    (``_line_limits._exact``)."""
+    runtime-qudit slot of each line (-1 for none). Without *own*, a list
+    *phases* gets each drive's phase in exact turns
+    (``_line_limits._exact``); without *summary* too, the events are then
+    those of the check walk playing every iteration."""
     if values:
         if lowered.parameters:
             raise ValueError(
@@ -960,7 +961,13 @@ def _walk(
     module = lowered._concrete()
     off_grid: Sequence[tuple[int, int, int]] = ()
     problems: list[str] = []
-    if summary is not None:
+    if summary is None and phases is not None and own is None:
+        with lowered._lock:
+            lines, events = module.controller_events(
+                _PARAMETERS, _AMPLITUDES, slots, None, None, segments, phases
+            )
+        frames: dict[str, Any] = {}
+    elif summary is not None:
         repeats, periods = summary
         with lowered._lock:
             if own is None:
@@ -981,7 +988,7 @@ def _walk(
                 )
                 for index, end in ends:
                     events[index]["end_cycles"] = end
-        frames: dict[str, Any] = {}
+        frames = {}
     else:
         # A check (without *values*) needs no value the export cannot name.
         with lowered._lock:
