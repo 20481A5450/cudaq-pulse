@@ -1395,6 +1395,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (0.5 left where a program simulated only on the uncoupled pair keeps
   1.0). Each simulation now writes all it describes, empty where there is
   nothing.
+- **The default step of `quantum_system=` follows the simulated system.**
+  The step took the rotation of each coupling from the system the program
+  was compiled for, while the simulation holds the couplings of the system
+  it runs on: a coupling that turns faster there got a step too coarse for
+  it, and a coupling that states its own operator called both operators.
+  The step now comes from the simulated system's couplings and qudits, the
+  step of a program compiled for it, and the operator is called once.
 - **A branch on what an earlier branch gave is simulated.** A measurement
   result read again in an arm of an `if` on a result (`if m: m =
   readout(...)`, in one arm or both), one of two results picked by an `if`
