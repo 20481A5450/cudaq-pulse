@@ -1676,3 +1676,28 @@ def test_a_refusal_in_a_program_with_a_coupling_line_is_a_compilation_error():
     system = _coupled_system()
     with pytest.raises(pulse.CompilationError, match="expectation of qudit 1, on which"):
         pulse.compile(unused, quantum_system=system).lower(system.qudits[0], system.qudits[1])
+
+
+def test_the_map_of_a_kernel_with_an_expectation_is_the_map_without_it():
+    # The statement leaves the state as it was, and the tone it passes over
+    # is the tone the map sees from: the map of the kernel is as without it.
+    @pulse.kernel
+    def plain(q):
+        d = get_drive_line(q)
+        drive(d, square(40, 0.05))
+        shift_phase(d.tone, 0.3)
+        drive(d, square(40, 0.03))
+
+    @pulse.kernel
+    def taken(q):
+        d = get_drive_line(q)
+        drive(d, square(40, 0.05))
+        n = expectation(q, z)
+        shift_phase(d.tone, 0.3)
+        drive(d, square(40, 0.03))
+        return n
+
+    q = QUBIT.qudits[0]
+    with_it = pulse.simulate_map(taken, q, levels=2)
+    without = pulse.simulate_map(plain, q, levels=2)
+    assert np.allclose(with_it.superoperator, without.superoperator, atol=1e-9)
