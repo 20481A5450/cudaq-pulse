@@ -10054,12 +10054,21 @@ void takeCouplingLines(nb::handle cls) {
   gControllerType = nb::handle(cls).inc_ref().ptr();
 }
 
+void controllerInit(nb::handle self, nb::args args, nb::kwargs kwargs);
+
 /// Once Controller is the dataclass: its __init__ becomes the one that
 /// takes the keyword, around the dataclass's own.
 void takeCouplingLinesInit(nb::handle cls) {
   nb::object made = nb::getattr(cls, "__dict__")["__init__"];
   gDataclassInit = made.inc_ref().ptr();
-  nb::setattr(cls, "__init__", nb::handle(gControllerInit));
+  // Made here, in the class's scope, so it has the class's __qualname__ and
+  // __module__ (Sphinx reads them).
+  nb::object init =
+      nb::cpp_function(&controllerInit, nb::scope(cls), nb::is_method(),
+                       nb::name("__init__"),
+                       nb::sig("def __init__(self, *args, **kwargs) -> None"));
+  gControllerInit = init.inc_ref().ptr();
+  nb::setattr(cls, "__init__", init);
 }
 
 /// Controller.__init__: the dataclass's, then the lines given.
@@ -10712,10 +10721,6 @@ NB_MODULE(_cudaq_pulse_native, m) {
       !controllerNewFunction)
     throw nb::python_error();
   m.attr("controller_new") = nb::steal(controllerNewFunction);
-  nb::object controllerInitObject =
-      nb::cpp_function(&controllerInit, nb::is_method(), nb::name("__init__"),
-                       nb::sig("def __init__(self, *args, **kwargs) -> None"));
-  gControllerInit = controllerInitObject.inc_ref().ptr();
   m.def("take_coupling_lines", &takeCouplingLines,
         nb::sig("def take_coupling_lines(cls: type) -> None"),
         "Record Controller, whose __new__ (controller_new) takes "

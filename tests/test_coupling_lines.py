@@ -301,6 +301,17 @@ def test_the_keyword_leaves_the_callers_keywords_and_overrides_as_they_are():
     assert Tagged(tag=6).tag == 6
 
 
+def test_controllers_init_and_new_name_their_class_and_module():
+    # Sphinx (napoleon) reads __qualname__ and __module__ of every member.
+    pulse.Controller()
+    init = pulse.Controller.__dict__["__init__"]
+    assert init.__qualname__ == "Controller.__init__"
+    assert isinstance(init.__module__, str)
+    new = pulse.Controller.__dict__["__new__"]
+    assert isinstance(new.__qualname__, str)
+    assert isinstance(new.__module__, str)
+
+
 def test_a_dataclass_subclass_signature_names_the_keyword():
     import inspect
 
