@@ -1674,7 +1674,7 @@ struct PulseToQOpPass
                           "simulated system gives no frequency for");
           return signalPassFailure();
         }
-        // The change of the exchange turns with the qudits' frames, as the
+        // The change of the exchange turns at the qudits' detuning, as the
         // static exchange does (see `exchange` above).
         const double detuning =
             (quditFreqHz[a] - quditFreqHz[c]) * 2.0 * M_PI * 1.0e-9;

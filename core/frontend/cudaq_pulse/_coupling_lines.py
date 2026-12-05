@@ -228,15 +228,12 @@ METHOD = "with_coupling_lines"
 _WITH_LINES: dict[type, type] = {}
 
 
-def with_lines(controller: Any, lines: Any) -> Any:
-    """``controller.with_coupling_lines(lines)``: *controller* with the
-    coupling lines *lines* in place of any it has, of the class made from
-    its own that holds them; the plain controller when *lines* is empty."""
+def made_class(plain: Any) -> type:
+    """The class of a controller of class *plain* that has coupling lines,
+    made the first time it is asked for: *plain* with the field
+    ``coupling_lines``."""
     import dataclasses
 
-    cls = controller.__class__
-    plain = getattr(cls, "_plain", cls)
-    values = {f.name: getattr(controller, f.name) for f in dataclasses.fields(plain) if f.init}
     made = _WITH_LINES.get(plain)
     if made is None:
         made = dataclasses.make_dataclass(
@@ -259,6 +256,19 @@ def with_lines(controller: Any, lines: Any) -> Any:
         )
         made.__qualname__ = plain.__qualname__
         made = _WITH_LINES.setdefault(plain, made)
+    return made
+
+
+def with_lines(controller: Any, lines: Any) -> Any:
+    """``controller.with_coupling_lines(lines)``: *controller* with the
+    coupling lines *lines* in place of any it has, of the class made from
+    its own that holds them; the plain controller when *lines* is empty."""
+    import dataclasses
+
+    cls = controller.__class__
+    plain = getattr(cls, "_plain", cls)
+    values = {f.name: getattr(controller, f.name) for f in dataclasses.fields(plain) if f.init}
+    made = made_class(plain)
     with_them = made(**values, coupling_lines=lines)
     return with_them if with_them.coupling_lines else plain(**values)
 

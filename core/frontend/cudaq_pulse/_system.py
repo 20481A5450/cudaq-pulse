@@ -67,11 +67,8 @@ if TYPE_CHECKING:
     from .compiler import ScheduledKernel, _MachineModel
     from .controller import WaveformMemoryScope
     from .quantum_systems.base import _Description
-
-    _ControllerMeta = type
 else:
     from ._errors import _dataclass_when_used
-    from ._native._cudaq_pulse_native import ControllerMeta as _ControllerMeta
 
 __all__ = [
     "SYSTEM_FORMAT",
@@ -845,7 +842,7 @@ class Processor:
 
 
 @_dataclass_when_used(frozen=True)
-class Controller(metaclass=_ControllerMeta):
+class Controller:
     """One controller: what it can play, its wiring and its processors;
     every limit is in its own clock cycles.
 
@@ -1089,16 +1086,35 @@ class Controller(metaclass=_ControllerMeta):
 
     # Not a field: a controller that has coupling lines is of a class made
     # from this one, which holds them (see with_coupling_lines), and
-    # Controller(..., coupling_lines=lines) is the controller made without
-    # them, with_coupling_lines(lines): the class's metaclass, written in the
-    # native module, takes the keyword, so that a controller made without it
-    # runs the code it ran before. Checkers see a keyword of the class.
+    # Controller(..., coupling_lines=lines) is such a controller: the class's
+    # __new__, written in the native module, takes the keyword, so that a
+    # controller made without it runs the code it ran before. Checkers, and
+    # the signature of __init__ (_keyword_in_signature), see a keyword.
     # (Not annotated where the class is made: an annotated name would be one
     # more entry for the dataclass to walk.)
     if TYPE_CHECKING:
-        coupling_lines: Sequence[CouplingLine] = field(default=(), kw_only=True)
+        coupling_lines: tuple[CouplingLine, ...] = field(default=(), kw_only=True)
     else:
         coupling_lines = ()
+
+        @staticmethod
+        def _when_made(cls: type) -> None:
+            """Run once the class is made the dataclass
+            (_errors._dataclass_when_used): its __init__'s signature names
+            coupling_lines, which __new__ takes (help, editors)."""
+            import inspect
+
+            init = cls.__dict__["__init__"]
+            signature = inspect.signature(init)
+            keyword = inspect.Parameter(
+                "coupling_lines",
+                inspect.Parameter.KEYWORD_ONLY,
+                default=(),
+                annotation="tuple[CouplingLine, ...]",
+            )
+            init.__signature__ = signature.replace(
+                parameters=[*signature.parameters.values(), keyword]
+            )
 
     def with_coupling_lines(self, lines: Iterable[CouplingLine]) -> Controller:
         """This controller with the coupling lines *lines*: its outputs that
@@ -1393,6 +1409,14 @@ class Controller(metaclass=_ControllerMeta):
     def _runs_loops(self) -> bool:
         """Whether a rolled loop's body counts once against ``max_pulses``."""
         return self.supports is None or "loop" in self.supports
+
+
+if not TYPE_CHECKING:
+    # Controller(..., coupling_lines=...) (see Controller.coupling_lines).
+    from ._native._cudaq_pulse_native import controller_new
+
+    Controller.__new__ = controller_new
+    del controller_new
 
 
 def _longest_program(value: Any) -> float:

@@ -102,11 +102,11 @@
 #if PULSE_COUPLED == 0
 namespace pulse {
 namespace coupled {
-/// The frame changes of a module that holds a coupling line: this file
-/// compiled as the variant that knows its ops (Variant.h). Whether it
-/// changed the module. With `place` each frame change gets its place;
-/// either way the marks are set again from the code.
-bool placeFrameChanges(mlir::ModuleOp module, bool place);
+/// The phase and frequency changes of the tones of a module that holds a
+/// coupling line: this file compiled as the variant that knows its ops
+/// (Variant.h). Whether it changed the module. With `place` each change gets
+/// its place; either way the marks are set again from the code.
+bool placeToneChanges(mlir::ModuleOp module, bool place);
 } // namespace coupled
 } // namespace pulse
 #endif
@@ -1070,7 +1070,7 @@ bool placeAndMark(mlir::ModuleOp module) {
   // A module that holds a coupling line is placed by the variant of this
   // file that knows its ops (Variant.h).
   if (pulse::saysCouplingLines(module)) [[unlikely]]
-    return pulse::coupled::placeFrameChanges(module, Place);
+    return pulse::coupled::placeToneChanges(module, Place);
 #endif
   mlir::MLIRContext *context = module.getContext();
   bool persistent = pulse::persistentFrames(module);
@@ -1197,7 +1197,7 @@ bool pulse::hasFrameChangeWork(mlir::Operation *op) {
 #else
 namespace pulse {
 inline namespace coupled {
-bool placeFrameChanges(mlir::ModuleOp module, bool place) {
+bool placeToneChanges(mlir::ModuleOp module, bool place) {
   return place ? ::placeAndMark<true>(module) : ::placeAndMark<false>(module);
 }
 } // namespace coupled

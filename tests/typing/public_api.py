@@ -265,9 +265,9 @@ tuned = pulse.Controller().with_coupling_lines(
     ]
 )
 assert_type(tuned, pulse.Controller)
-assert_type(tuned.coupling_lines, Sequence[CouplingLine])
+assert_type(tuned.coupling_lines, tuple[CouplingLine, ...])
 assert_type(
-    pulse.Controller(clock_ghz=1.0, coupling_lines=[pulse.controller.CouplingLine(0)]),
+    pulse.Controller(clock_ghz=1.0, coupling_lines=(pulse.controller.CouplingLine(0),)),
     pulse.Controller,
 )
 assert_type(pulse.controller.CouplingLine(0).qudits, tuple[int, ...])

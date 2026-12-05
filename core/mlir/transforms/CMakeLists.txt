@@ -33,7 +33,7 @@ add_mlir_dialect_library(CudaqPulsePulseTransforms
   ScheduleAlapCoupled.cpp
   ClassicalCheck.cpp
   FrameChanges.cpp
-  FrameChangesCoupled.cpp
+  ToneChangesCoupled.cpp
   LowerSelects.cpp
 
   DEPENDS

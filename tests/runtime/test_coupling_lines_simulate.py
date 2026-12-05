@@ -6,8 +6,8 @@ The REFERENCE is a small numpy model written here, independent of the
 simulator and of the components' own maps: the transmon circuit of
 ``transmon_model.TransmonCircuit`` for a flux-tuned qudit (not
 ``FluxTuning``'s own spectrum), a linear interpolation of the declared table
-for an exchange control, and ``expm`` of the Hamiltonian in the qudits'
-frames for the evolution (by its eigenvectors).
+for an exchange control, and ``expm`` of the Hamiltonian, rotating with
+the qudits' tones, for the evolution (by its eigenvectors).
 """
 
 from __future__ import annotations
@@ -89,8 +89,8 @@ def _reference_shifts(amplitude):
 
 def _reference_qutrit(amplitudes, dt_ns, psi):
     """The state after the qudit's levels are shifted by each of
-    *amplitudes* for *dt_ns*, in its frame at the idle frequency: there
-    its second level keeps the idle anharmonicity."""
+    *amplitudes* for *dt_ns*, rotating at the idle frequency: there its
+    second level keeps the idle anharmonicity."""
     n = np.diag([0.0, 1.0, 2.0])
     pairs = np.diag([0.0, 0.0, 1.0])  # n (n - 1) / 2
     for amplitude in amplitudes:
@@ -164,7 +164,7 @@ def test_an_exchange_control_turns_the_pairs_exchange_on(detuning_hz):
         initial_state=psi,
         dt_ns=0.01,
     ).density_matrix
-    # Reference: the one-excitation subspace {|1,0>, |0,1>} in the frame of
+    # Reference: the one-excitation subspace {|1,0>, |0,1>} rotating with
     # qudit 1, where qudit 0 is detuned by D: H = [[D, g], [g, 0]].
     g = 2.0 * math.pi * 1.0e-9 * j_hz
     d = 2.0 * math.pi * 1.0e-9 * detuning_hz
@@ -207,8 +207,9 @@ def exchange_later(a, b, amplitude, length, idle):
 
 
 def test_an_exchange_pulse_that_starts_later_keeps_its_phase():
-    # The pair is detuned, so the exchange turns in the qudits' frames from
-    # the program's start: the reference evolves both stretches in one frame.
+    # The pair is detuned, so the exchange turns at the detuning from the
+    # program's start: the reference evolves both stretches rotating with
+    # qudit 1 throughout.
     detuning_hz = 15.0e6
     qs = _pair(detuning_hz)
     amplitude, length, idle = 0.15, 20, 37
@@ -230,8 +231,8 @@ def test_an_exchange_pulse_that_starts_later_keeps_its_phase():
     g0 = radians * 1.0e6
     g1 = radians * float(np.interp(amplitude, _EXCHANGE.amplitudes, _EXCHANGE.exchange_hz))
     t0, t1 = idle / qs.clock_ghz, length / qs.clock_ghz
-    # In the lab-like frame of qudit 1: H = [[D, g], [g, 0]] on {|1,0>, |0,1>};
-    # the simulator's frame turns |1,0> back by D t.
+    # Rotating with qudit 1: H = [[D, g], [g, 0]] on {|1,0>, |0,1>}; the
+    # simulator, rotating with each qudit, turns |1,0> back by D t.
     state = np.array([1.0, 1.0], dtype=complex) / math.sqrt(2.0)
     state = _evolved(np.array([[d, g0], [g0, 0.0]]), t0) @ state
     state = _evolved(np.array([[d, g1], [g1, 0.0]]), t1) @ state

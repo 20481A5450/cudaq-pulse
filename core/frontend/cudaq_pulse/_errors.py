@@ -116,6 +116,10 @@ class _WhenUsed(tuple[type, str, Any]):
                 dataclass(frozen=True)(cls)
                 if init is not None:
                     cls.__init__ = init  # type: ignore[misc]
+                # What the class asks to run once it is made.
+                when_made = cls.__dict__.get("_when_made")
+                if when_made is not None:
+                    when_made(cls)
         value = cls.__dict__.get(name, self)
         if value is self:
             return getattr(owner or cls, name) if instance is None else getattr(instance, name)

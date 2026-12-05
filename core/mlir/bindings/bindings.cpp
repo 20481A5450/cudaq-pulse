@@ -457,9 +457,9 @@ enteringArm(mlir::Value value, mlir::Block *arm,
 }
 
 /// What a line or tone value is a version of: its line (a line's own tone
-/// stands for its line), or, for a tone that is a frame of its own, the
-/// pulse.tone that made the frame. Null when neither is found.
-inline mlir::Operation *lineOrFrame(LineTracer &trace, mlir::Value value) {
+/// stands for its line), or, for a tone of its own, the pulse.tone that made
+/// it. Null when neither is found.
+inline mlir::Operation *lineOrTone(LineTracer &trace, mlir::Value value) {
   if (mlir::Operation *line = trace(value))
     return line;
   while (mlir::Value before = pulse::linearPredecessor(value))
@@ -616,8 +616,8 @@ inline bool differentLines(mlir::Value then, mlir::Block *thenArm,
                            mlir::Block *elseArm,
                            llvm::function_ref<bool(mlir::Operation *)> kept) {
   LineTracer trace;
-  mlir::Operation *a = lineOrFrame(trace, then);
-  mlir::Operation *b = lineOrFrame(trace, other);
+  mlir::Operation *a = lineOrTone(trace, then);
+  mlir::Operation *b = lineOrTone(trace, other);
   if (!a || !b || a == b)
     return false;
   if (!mlir::isa<pulse::ToneOp>(a) || !mlir::isa<pulse::ToneOp>(b))
@@ -9946,17 +9946,24 @@ void freezeType(nb::handle cls) {
   freezeOne(reinterpret_cast<PyTypeObject *>(cls.ptr()));
 }
 
-// Controller's metaclass (_system.Controller), which takes
-// Controller(..., coupling_lines=lines): the controller made without the
-// keyword, then with_coupling_lines(lines). Any other call is type's own, so
-// a controller made without the keyword runs no Python step more than
-// without this metaclass. A class with_coupling_lines made (its own
-// namespace names _plain) takes the keyword as its field.
+// Controller.__new__ (_system.Controller), which takes
+// Controller(..., coupling_lines=lines): with lines, an instance of the class
+// with_coupling_lines makes for the controller's class, whose __init__ then
+// takes them as its field; with none, a plain controller, the keyword taken
+// out of the keywords its __init__ then gets (the call's own dict). Any other
+// call is object.__new__'s, so a controller made without the keyword runs
+// no Python step more. A class with_coupling_lines made (its own namespace
+// names _plain) takes the keyword as its field. Not a metaclass, so a
+// subclass may mix in an ABC or a Protocol.
 PyObject *gCouplingLinesKey = nullptr;
 PyObject *gPlainKey = nullptr;
-ternaryfunc gTypeCall = nullptr;
+PyObject *gNoArgs = nullptr;
+newfunc gObjectNew = nullptr;
 
-PyObject *controllerCall(PyObject *cls, PyObject *args, PyObject *kwds) {
+PyObject *controllerNew(PyObject *, PyObject *args, PyObject *kwds) {
+  PyObject *cls = PyTuple_GetItem(args, 0);
+  if (!cls)
+    return nullptr;
   if (kwds) {
     PyObject *lines = PyDict_GetItemWithError(kwds, gCouplingLinesKey);
     if (lines) {
@@ -9967,35 +9974,41 @@ PyObject *controllerCall(PyObject *cls, PyObject *args, PyObject *kwds) {
       Py_DECREF(own);
       if (holds < 0)
         return nullptr;
-      if (holds)
-        return gTypeCall(cls, args, kwds);
-      PyObject *rest = PyDict_Copy(kwds);
-      if (!rest)
-        return nullptr;
-      Py_INCREF(lines);
-      PyObject *plain = PyDict_DelItem(rest, gCouplingLinesKey) < 0
-                            ? nullptr
-                            : gTypeCall(cls, args, rest);
-      Py_DECREF(rest);
-      // "(O)": lines that are a tuple are the one argument.
-      PyObject *made = plain ? PyObject_CallMethod(plain, "with_coupling_lines",
-                                                   "(O)", lines)
-                             : nullptr;
-      Py_XDECREF(plain);
-      Py_DECREF(lines);
-      return made;
-    }
-    if (PyErr_Occurred())
+      if (!holds) {
+        int given = PyObject_IsTrue(lines);
+        if (given < 0)
+          return nullptr;
+        if (!given) {
+          if (PyDict_DelItem(kwds, gCouplingLinesKey) < 0)
+            return nullptr;
+        } else {
+          PyObject *module =
+              PyImport_ImportModule("cudaq_pulse._coupling_lines");
+          PyObject *made =
+              module ? PyObject_CallMethod(module, "made_class", "(O)", cls)
+                     : nullptr;
+          Py_XDECREF(module);
+          if (!made)
+            return nullptr;
+          PyObject *obj = gObjectNew(reinterpret_cast<PyTypeObject *>(made),
+                                     gNoArgs, nullptr);
+          Py_DECREF(made);
+          return obj;
+        }
+      }
+    } else if (PyErr_Occurred()) {
       return nullptr;
+    }
   }
-  return gTypeCall(cls, args, kwds);
+  return gObjectNew(reinterpret_cast<PyTypeObject *>(cls), gNoArgs, nullptr);
 }
 
-PyType_Slot gControllerMetaSlots[] = {{Py_tp_call, (void *)controllerCall},
-                                      {0, nullptr}};
-PyType_Spec gControllerMetaSpec = {
-    "cudaq_pulse._native._cudaq_pulse_native.ControllerMeta", 0, 0,
-    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, gControllerMetaSlots};
+PyMethodDef gControllerNewDef = {
+    "controller_new",
+    reinterpret_cast<PyCFunction>(
+        reinterpret_cast<void (*)(void)>(controllerNew)),
+    METH_VARARGS | METH_KEYWORDS,
+    "Controller.__new__: takes Controller(..., coupling_lines=...)."};
 
 // The span CUDA-Q passes a std::vector<bool> to a device function as.
 struct DecoderBits {
@@ -10591,16 +10604,21 @@ NB_MODULE(_cudaq_pulse_native, m) {
       "of a kernel's locals",
       nb::arg("mapping"), nb::arg("first"), nb::arg("second"));
 
-  gTypeCall =
-      reinterpret_cast<ternaryfunc>(PyType_GetSlot(&PyType_Type, Py_tp_call));
+  gObjectNew =
+      reinterpret_cast<newfunc>(PyType_GetSlot(&PyBaseObject_Type, Py_tp_new));
   gCouplingLinesKey = PyUnicode_InternFromString("coupling_lines");
   gPlainKey = PyUnicode_InternFromString("_plain");
-  PyObject *controllerMeta =
-      PyType_FromMetaclass(nullptr, m.ptr(), &gControllerMetaSpec,
-                           reinterpret_cast<PyObject *>(&PyType_Type));
-  if (!gTypeCall || !gCouplingLinesKey || !gPlainKey || !controllerMeta)
+  gNoArgs = PyTuple_New(0);
+  // Named by the module's name, which __module__ is (stubgen reads it).
+  nb::object moduleName = nb::steal(PyModule_GetNameObject(m.ptr()));
+  if (!moduleName)
     throw nb::python_error();
-  m.attr("ControllerMeta") = nb::steal(controllerMeta);
+  PyObject *controllerNewFunction =
+      PyCFunction_NewEx(&gControllerNewDef, nullptr, moduleName.ptr());
+  if (!gObjectNew || !gCouplingLinesKey || !gPlainKey || !gNoArgs ||
+      !controllerNewFunction)
+    throw nb::python_error();
+  m.attr("controller_new") = nb::steal(controllerNewFunction);
 
   m.def("freeze_type", &freezeType,
         nb::sig("def freeze_type(cls: type) -> None"),

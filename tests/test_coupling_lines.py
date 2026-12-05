@@ -195,6 +195,46 @@ def test_a_controller_takes_its_coupling_lines_as_a_keyword():
     assert boxed == Boxed(serial="a").with_coupling_lines(lines)
 
 
+def test_a_controller_subclass_may_mix_in_an_abc_or_a_protocol():
+    # Controller takes the keyword in its __new__, not by a metaclass, so a
+    # subclass may have another metaclass, as on main.
+    import abc
+    import inspect
+    from typing import Protocol, runtime_checkable
+
+    class Named(abc.ABC):
+        @abc.abstractmethod
+        def label(self) -> str: ...
+
+    @runtime_checkable
+    class Labelled(Protocol):
+        def label(self) -> str: ...
+
+    @dataclasses.dataclass(frozen=True)
+    class Box(pulse.Controller, Named):
+        serial: str = ""
+
+        def label(self) -> str:
+            return self.serial
+
+    @dataclasses.dataclass(frozen=True)
+    class Rack(pulse.Controller, Labelled):
+        serial: str = ""
+
+        def label(self) -> str:
+            return self.serial
+
+    for cls in (Box, Rack):
+        made = cls(serial="a", coupling_lines=[CouplingLine(0)])
+        assert isinstance(made, cls) and made.label() == "a"
+        assert made.coupling_lines == (CouplingLine(0),)
+        assert type(cls(serial="b")) is cls
+    assert isinstance(Box(), Named) and isinstance(Rack(), Labelled)
+    # help() and editors see the keyword.
+    parameter = inspect.signature(pulse.Controller).parameters["coupling_lines"]
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY and parameter.default == ()
+
+
 def test_the_module_loads_only_when_coupling_lines_are_used():
     code = (
         "import sys, cudaq_pulse as pulse\n"

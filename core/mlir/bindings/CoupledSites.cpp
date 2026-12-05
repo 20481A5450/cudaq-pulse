@@ -185,8 +185,8 @@ struct Walk {
   }
 
   /// Appends the node of the timed op `op`: one for a drive, readout, wait
-  /// or frame change, and for a pulse on a coupling line one per qudit the
-  /// line reaches.
+  /// or change of a tone, and for a pulse on a coupling line one per qudit
+  /// the line reaches.
   bool timed(mlir::Operation &op, bool pulsed, bool wait, bool coupling,
              PyObject *out) {
     std::optional<int64_t> start = pulse::scheduledStart(&op, iteration);
