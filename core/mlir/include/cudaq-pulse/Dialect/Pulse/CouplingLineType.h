@@ -5,7 +5,7 @@
 // PulseTypes.td: a context registers it with the ops of coupling lines, only
 // for a program that holds one (CouplingLines.h), and the dialect's
 // generated type parser and printer stay those of the other types.
-// Included after PulseTypes.h.inc wherever the dialect's types are.
+// Included beside PulseTypes.h.inc wherever the dialect's types are.
 
 #pragma once
 

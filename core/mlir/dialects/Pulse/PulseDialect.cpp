@@ -15,8 +15,8 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 
 #define GET_TYPEDEF_CLASSES
-#include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
@@ -50,8 +50,8 @@ Type PulseDialect::parseType(DialectAsmParser &parser) const {
   if (mnemonic == CouplingLineType::getMnemonic() &&
       holdsCouplingLines(*getContext()))
     return CouplingLineType::get(getContext());
-  parser.emitError(typeLoc) << "unknown  type `" << mnemonic
-                            << "` in dialect `" << getNamespace() << "`";
+  parser.emitError(typeLoc) << "unknown  type `" << mnemonic << "` in dialect `"
+                            << getNamespace() << "`";
   return {};
 }
 

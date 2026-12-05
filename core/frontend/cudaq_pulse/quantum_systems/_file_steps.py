@@ -34,7 +34,7 @@ def _as_dict(quantum_system: QuantumSystem) -> dict[str, Any]:
         found = {}
         for step in _STEPS:
             found.update(step(quantum_system))
-        quantum_system._file_steps = found
+        quantum_system.__dict__["_file_steps"] = found
     if found:
         # A copy: what as_dict returns is the caller's to change.
         data.update(copy.deepcopy(found))
@@ -49,5 +49,5 @@ _as_dict.__module__ = QuantumSystem.as_dict.__module__
 def add_step(step: Callable[[QuantumSystem], dict[str, Any]]) -> None:
     """Give the writer *step*; the first one installs the writer."""
     if not _STEPS:
-        QuantumSystem.as_dict = _as_dict  # type: ignore[method-assign]
+        QuantumSystem.as_dict = _as_dict  # type: ignore[method-assign, assignment]
     _STEPS.append(step)
