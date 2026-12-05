@@ -292,26 +292,34 @@ def _table_problems(
 
 def _interpolated(amplitudes: tuple[Any, ...], values: tuple[Any, ...], at: Any, unit: str) -> Any:
     """*values* at *at*, linear between *amplitudes*; an amplitude outside
-    them is an ``InvalidValueError``."""
+    them is an ``InvalidValueError``. A complex amplitude that is not real
+    (a drive at a coupling line's tone) gives the value at its modulus
+    turned by its phase, ``t(|A|) e^{i arg A}``; a real one, of any sign,
+    the value there, as before."""
     import numpy as np
 
     given = np.asarray(at)
+    turned = None
     if given.dtype.kind == "c":
         if np.any(given.imag):
-            raise InvalidValueError(
-                f"the table is given at real amplitudes{unit and ' (' + unit.strip() + ')'}; "
-                f"{at!r} has an imaginary part: give the phase of a drive at a coupling "
-                "line's tone with shift_phase(line.tone, ...), or make the control a "
-                "function of the complex amplitude"
-            )
-        given = given.real
+            # The real ones keep their own sign; the others are taken at
+            # their modulus and turned by their phase.
+            real = given.imag == 0
+            turned = np.where(real, 1.0 + 0j, np.exp(1j * np.angle(given)))
+            given = np.where(real, given.real, np.abs(given))
+        else:
+            given = given.real
     given = np.asarray(given, dtype=float)
     if given.size and (given.min() < amplitudes[0] or given.max() > amplitudes[-1]):
+        shown = f"{at!r}" if turned is None else f"{at!r} (at its modulus)"
         raise InvalidValueError(
             f"the table is given from {amplitudes[0]} to {amplitudes[-1]}{unit}; "
-            f"{at!r} is outside it"
+            f"{shown} is outside it"
         )
     found = np.interp(given, amplitudes, values)
+    if turned is not None:
+        found = found * turned
+        return complex(found) if given.ndim == 0 else found
     return float(found) if given.ndim == 0 else found
 
 
@@ -321,8 +329,10 @@ class Table(_Component):
     as a qudit's ``tuning``, ``values`` are its 0-1 frequency in Hz; as a
     coupling's ``control``, its exchange in Hz. Called with an amplitude (a
     float or an array), it gives the value there; an amplitude outside the
-    table is an ``InvalidValueError``. ``source`` says where the table comes
-    from. A system file holds it, which it does not a function."""
+    table is an ``InvalidValueError``. A complex amplitude that is not real
+    (a pulse at a coupling line's tone) gives the value at its modulus
+    turned by its phase, ``t(|A|) e^{i arg A}``. ``source`` says where the
+    table comes from. A system file holds it, which it does not a function."""
 
     __slots__ = ()
     _fields = ("amplitudes", "values", "source")
@@ -368,8 +378,10 @@ class ExchangeControl(_Component):
     the idle point, increasing, and spanning 0) is ``exchange_hz``, and
     linear between them. It moves no qudit's frequency. The exchange at 0 is
     the idle coupling, the coupling's ``strength_hz``. Called with an
-    amplitude (a float or an array), it gives the exchange there.
-    ``source`` says where the table comes from.
+    amplitude (a float or an array), it gives the exchange there; a complex
+    amplitude that is not real, the exchange at its modulus turned by its
+    phase, ``J(|A|) e^{i arg A}``. ``source`` says where the table comes
+    from.
     """
 
     __slots__ = ()

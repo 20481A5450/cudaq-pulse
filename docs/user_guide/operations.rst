@@ -148,7 +148,8 @@ references also has a tone, ``line.tone``, at the frequency it turns at:
 tone=line.tone)`` plays the waveform at that tone, a parametric pump: any
 waveform, complex too, which the coupling's ``control`` takes as it is
 (a function of the complex amplitude that gives Hz, complex where the
-rate has a phase). The phase and frequency ops change the tone as a drive
+rate has a phase; a ``Table`` or an ``ExchangeControl`` gives its value at
+the amplitude's modulus, turned by its phase). The phase and frequency ops change the tone as a drive
 line's, and a phase or frequency change of either qudit's drive tone (a
 virtual Z) turns the pump with it, scaled by the level change the operator
 makes of that qudit (``2 x`` for a ``shift_phase(x)`` of the storage of

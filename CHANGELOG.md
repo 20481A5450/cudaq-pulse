@@ -41,7 +41,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `a^2 b^dagger`, `2 x` for the storage and `-x` for the buffer); `set_phase`
   and `set_frequency` on such a drive tone are refused by name. `drive(line,
   waveform)` stays at baseband. Such a program compiles; simulating it is
-  not available yet, and export stays refused for coupling lines.
+  not available yet, and export stays refused for coupling lines. A `Table`
+  or `ExchangeControl` given a complex amplitude that is not real gives
+  `t(|A|) e^{i arg A}`; a real one keeps its value.
 - **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
   (`cudaq_pulse.quantum_systems.drift`) holds laws on named parameters and a
   seed, apart from any system; `drift(qs, age)` is `qs` at that age, which
