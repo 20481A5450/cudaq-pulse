@@ -36,6 +36,7 @@ from .._errors import (
     InvalidValueError,
     NotFoundError,
     UnsupportedError,
+    _count,
     _positive_int,
 )
 from .._native._cudaq_pulse_native import evaluate_callback
@@ -123,7 +124,7 @@ class Branch:
         return found
 
 
-@dataclass
+@dataclass(repr=False)
 class SimulationResult:
     """The ensemble final state, and per-shot records if shots were taken.
 
@@ -154,6 +155,20 @@ class SimulationResult:
     #: ``postselect`` made it.
     acceptance: float = 1.0
     _states: list[Any] = field(default_factory=list, repr=False)
+
+    def __repr__(self) -> str:
+        paths = len(self.branches)
+        parts = [
+            f"qudits {self.qudits}",
+            f"dims {self.dims}",
+            _count(len(self.measurements), "measurement"),
+            f"{paths} branch" if paths == 1 else f"{paths} branches",
+            "no records" if self.records is None else _count(len(self.records), "record"),
+            f"{self.times_ns[0]} to {self.times_ns[1]} ns",
+        ]
+        if self.acceptance != 1.0:
+            parts.append(f"acceptance {self.acceptance:g}")
+        return f"<SimulationResult {', '.join(parts)}>"
 
     def postselect(self, keep: Callable[[Branch], bool], /) -> SimulationResult:
         """The result over the branches *keep* accepts, a test of a
