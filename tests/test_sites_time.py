@@ -235,6 +235,37 @@ def test_rule_1_on_a_program_written_out_compares_each_op_with_its_neighbours(mo
     assert "carried 399.96 us..399.99 us by 'slm'" in refused(tree)
 
 
+def test_rule_1_on_a_long_measured_if_compares_each_op_with_its_own_arms_moves(monkeypatch):
+    # A long move of qudit 0 in the then arm; the else arm written out, 2000
+    # rounds of move, drive, move.
+    other = []
+    for j in range(2000):
+        t = 100 * j
+        other += [
+            mv(t, 30, (0,), (0,), (16,)),
+            dr(0, t + 40, 10),
+            mv(t + 60, 30, (0,), (16,), (0,), line=SLM),
+        ]
+    tree = [
+        branch([mv(0, 10**9, (0,), (0,), (16,)), mv(10**9, 10, (0,), (16,), (0,), line=SLM)], other)
+    ]
+    calls = []
+    plain = _sites_time._clash
+    monkeypatch.setattr(_sites_time, "_clash", lambda a, b: calls.append(1) or plain(a, b))
+    runs(tree)
+    assert len(calls) <= 2000
+
+
+def test_a_zone_line_reaches_the_qudit_whose_tone_it_sends():
+    # A drive on 'rydberg' at qudit 1's tone while qudit 1 is carried.
+    tree = [mv(0, 100, (1,), (1,), (3,)), op("drive", RYDBERG, 50, 10, tone=1, reach=((),))]
+    assert refused(tree).startswith(
+        "qudit 1 is carried 0 ns..100 ns by 'aod', and the drive on 'rydberg' at 50 ns "
+        "reaches qudit 1 meanwhile"
+    )
+    runs([mv(0, 100, (1,), (1,), (3,)), op("drive", RYDBERG, 100, 10, tone=1, reach=((),))])
+
+
 # Kept loops: the body is walked once; every round is compared.
 
 
@@ -651,29 +682,50 @@ def test_a_move_of_no_length_lands_as_it_leaves():
     assert found == [(0, 10, {0: 0}, {}), (10, 20, {0: 16}, {})]
 
 
-def test_segments_bound_the_moves_ahead_once(monkeypatch):
-    # A loop of many rounds, and moves written after it: the bounds of what
-    # is ahead are found once per list of ops, not per move run.
+def _held_while_reading(rounds):
+    """The peak memory of reading segments() of a loop of *rounds* rounds
+    followed by a move written after it that runs first, and the count."""
+    import tracemalloc
+
     tree = [
-        loop(10_000, mv(0, 10, (0,), (16,), (16,), shifts=(20,))),
-        *(mv(200_000 + 20 * k, 10, (1,), (1,), (1,), line=SLM) for k in range(200)),
+        loop(
+            rounds,
+            mv(0, 30, (0,), (0,), (3,), shifts=(100,)),
+            mv(40, 30, (0,), (3,), (0,), shifts=(100,)),
+        ),
+        mv(5, 10, (1,), (1,), (16,), line=SLM),
     ]
-    calls = []
-    plain = _sites_time._bounds
-    monkeypatch.setattr(_sites_time, "_bounds", lambda *args: calls.append(1) or plain(*args))
-    found = list(_sites_time.segments(tree, {0: 16, 1: 1}, then_arm))
-    assert len(found) == 2 * 10_000 + 2 * 200 - 1
-    assert len(calls) == 2
+    tracemalloc.start()
+    try:
+        count = sum(1 for _ in _sites_time.segments(tree, {0: 0, 1: 1}, then_arm))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    return peak, count
+
+
+def test_segments_hold_no_more_as_the_rounds_grow():
+    # Read in the order written, every move of the loop that runs after the
+    # move written after it was held (8 MB at 1e4 rounds).
+    peak, count = _held_while_reading(20_000)
+    assert count == 4 * 20_000 + 1
+    assert peak < 1_000_000
+
+
+@pytest.mark.level2
+def test_segments_of_a_million_rounds_hold_no_more():
+    peak, count = _held_while_reading(10**6)
+    assert count == 4 * 10**6 + 1
+    assert peak < 1_000_000
 
 
 def _choices(seed):
+    """An arm per (branch, rounds), the same however often and in whatever
+    order it is asked (segments() asks out of program order)."""
     import random
 
-    rng = random.Random(seed * 7919 + 1)
-    memo = {}
-
     def choose(branch, rounds):
-        return memo.setdefault((branch, rounds), rng.random() < 0.5)
+        return random.Random(str((seed, branch, rounds))).random() < 0.5
 
     return choose
 
@@ -1022,6 +1074,11 @@ def test_the_last_check_of_an_idle_fill_looks_at_moves():
     with pytest.raises(pulse.InternalError, match="a move carries it"):
         _idle_windows._clear_of_the_qudit(read_lines, items, "k")
     _idle_windows._clear_of_the_qudit(read_lines, items, "k", reaches_moving={0})
+
+
+def test_a_named_line_of_one_qudit_is_not_its_own_line():
+    lines = [("drive", (3,), "zone"), ("drive", (3,)), ("drive", 3)]
+    assert _idle_windows.read(_Tree(lines, []))[0] == [("drive", -1), ("drive", 3), ("drive", 3)]
 
 
 def test_idle_windows_read_lines_in_the_walks_form():

@@ -422,15 +422,10 @@ def test_segments_against_every_choice_of_arms(seed):
     except (CompilationError, UnsupportedError):
         return
     for c in range(4):
-        rng = random.Random(seed * 31 + c)
-        memo = {}
-
-        def choose(branch, rounds, memo=memo, rng=rng):
-            return memo.setdefault((branch, rounds), rng.random() < 0.5)
+        def choose(branch, rounds, salt=seed * 31 + c):
+            return random.Random(str((salt, branch, rounds))).random() < 0.5
 
         mine = my_segments(tree, START, choose)
-        memo.clear()
-        rng.seed(seed * 31 + c)
         assert list(segments(tree, START, choose)) == mine, (seed, c)
 
 

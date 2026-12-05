@@ -672,15 +672,17 @@ def read(module: Any) -> tuple[list[tuple[str, int]], list[Any]]:
 
 def _own_line(entry: Any) -> tuple[str, int]:
     """A line as ``(role, qudit)``: the qudit whose own line it is, or -1.
-    Lines may also come as ``(role, qudits[, name])``: a line of several
-    qudits (a broadcast or zone line), and a move line, are no qudit's own."""
+    Lines may also come as ``(role, qudits[, name])``: a named line (a zone
+    or other shared line, even of one qudit), a line of several qudits, and
+    a move line are no qudit's own."""
     role, held = str(entry[0]), entry[1]
     if role == "move":
         return role, -1
     if held.__class__ is int:
         return role, held
     if isinstance(held, (tuple, list)):
-        return role, int(held[0]) if len(held) == 1 else -1
+        named = len(entry) > 2 and entry[2] is not None
+        return role, int(held[0]) if len(held) == 1 and not named else -1
     return role, int(held)
 
 
@@ -2566,13 +2568,17 @@ def _clear_of_the_qudit(
     readout_of = {qudit: index for index, (role, qudit) in enumerate(lines) if role == "readout"}
     written: dict[int, list[_Event]] = {}
     busy: dict[int, list[_Event]] = {}
+    drive_of: dict[int, int] = {}
+    for index, (role, qudit) in enumerate(lines):
+        if role == "drive" and qudit >= 0:
+            drive_of.setdefault(qudit, index)
     for item in final:
         if item.__class__ is tuple:
             continue
         if item.kind == "move":
             for qudit in item.lines:
-                own = [i for i, line in enumerate(lines) if line == ("drive", qudit)]
-                if own and own[0] not in reaches_moving:
+                own = drive_of.get(qudit)
+                if own is not None and own not in reaches_moving:
                     busy.setdefault(qudit, []).append(item)
             continue
         if item.kind not in _PLAYS:
