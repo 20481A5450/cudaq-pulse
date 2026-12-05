@@ -322,6 +322,13 @@ first: :doc:`schedule_resources`.
 
          Transmons · Cat Qubits
 
+   .. grid-item-card:: Performance and Cost
+      :link: ../performance
+      :link-type: doc
+      :link-alt: Performance and Cost
+
+      What a compile costs and what it grows with, what a second call costs, and what checking and exporting a program cost, with the commands that measure them
+
 This group has a page of its own: :doc:`by_use_case/estimate_resources`.
 
 Simulate a device
