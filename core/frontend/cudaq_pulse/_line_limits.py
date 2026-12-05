@@ -343,9 +343,7 @@ class _Played:
         # unknown where the rounding of listed phases (_LISTED) may leave it
         # off by more than _SLACK_MOST.
         phase = event["phase_rad"]
-        self.phase: float | None = (
-            None if phase is None or slack > _SLACK_MOST else phase + turned
-        )
+        self.phase: float | None = None if phase is None or slack > _SLACK_MOST else phase + turned
         # How far that phase may be off for that rounding: 0 for a drive the
         # walk lists.
         self.slack = slack

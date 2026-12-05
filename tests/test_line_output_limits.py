@@ -1240,8 +1240,7 @@ def test_a_kept_loop_of_too_many_rounds_to_know_its_late_phases_takes_the_larges
     box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
     rounds = 10**16
     (text,) = [
-        str(v)
-        for v in _refused(_turned_across_pi(2.4, math.pi, rounds), box, Q[0]).violations
+        str(v) for v in _refused(_turned_across_pi(2.4, math.pi, rounds), box, Q[0]).violations
     ]
     end = 12 * rounds
     assert (
