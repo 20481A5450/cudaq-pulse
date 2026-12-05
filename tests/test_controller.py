@@ -648,6 +648,28 @@ def test_sample_waveform_refuses_a_rate_that_is_not_a_positive_finite_number(rat
     assert len(sample_waveform(node, 16, 2)) == 32
 
 
+@pytest.mark.parametrize(
+    ("duration", "rate", "error", "fragment"),
+    [
+        ("4", 1, pulse.InvalidTypeError, "str '4'"),
+        (True, 1, pulse.InvalidTypeError, "bool True"),
+        (0, 1, pulse.InvalidValueError, "0"),
+        (-1, 1, pulse.InvalidValueError, "-1"),
+        (math.nan, 1, pulse.InvalidValueError, "nan"),
+        (math.inf, 1, pulse.InvalidValueError, "inf"),
+        (-math.inf, 1, pulse.InvalidValueError, "-inf"),
+        (2.5, 1, pulse.InvalidValueError, "2.5"),
+    ],
+)
+def test_sample_waveform_refuses_an_invalid_duration_cycles(duration, rate, error, fragment):
+    node = {"shape": "square", "params": {"duration": 4.0, "amplitude": 0.1, "amplitude_imag": 0.0}}
+    with pytest.raises(error) as info:
+        sample_waveform(node, duration, rate)
+    message = str(info.value)
+    assert "duration_cycles" in message and fragment in message
+    assert len(sample_waveform(node, 5, 2.4)) == 12
+
+
 @pulse.kernel
 def two_amplitudes(q, a: float, b: float):
     d = get_drive_line(q)

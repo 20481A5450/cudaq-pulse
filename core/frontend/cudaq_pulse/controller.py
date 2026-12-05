@@ -711,9 +711,20 @@ def sample_waveform(
     runtime computes, or one whose parameters are not numbers.
     """
     from fractions import Fraction
+    from numbers import Real
 
     import numpy as np
 
+    if isinstance(duration_cycles, bool) or not isinstance(duration_cycles, Real):
+        raise InvalidTypeError(
+            "duration_cycles must be a real number, "
+            f"got {type(duration_cycles).__name__} {duration_cycles!r}"
+        )
+    duration = float(duration_cycles)
+    if not 0 < duration < math.inf:
+        raise InvalidValueError(
+            f"duration_cycles must be a positive finite number, got {duration_cycles!r}"
+        )
     rate = float(samples_per_cycle)
     if not 0 < rate < math.inf:
         raise InvalidValueError(
@@ -721,9 +732,20 @@ def sample_waveform(
         )
     # The rate as the decimal it is written as, so that rates such as 2.4
     # samples per cycle divide exactly.
+    rate_fraction = Fraction(repr(rate))
+    duration_fraction = (
+        Fraction(int(duration_cycles))
+        if isinstance(duration_cycles, int)
+        else Fraction(repr(duration))
+    )
+    if (duration_fraction * rate_fraction).denominator != 1:
+        raise InvalidValueError(
+            "duration_cycles must last a whole number of samples at "
+            f"samples_per_cycle={samples_per_cycle!r}, got {duration_cycles!r}"
+        )
     try:
         return _sample(  # type: ignore[no-any-return]
-            node, duration_cycles, Fraction(repr(rate)), np.empty
+            node, duration_cycles, rate_fraction, np.empty
         )
     except (TypeError, LookupError):
         error = _first_not_a_node(node)
