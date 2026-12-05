@@ -8,7 +8,9 @@ work grows with the program's operations, not with how often they run.
 A row is exact, or marked as not exact where the schedule does not fix the
 figure: a wait of run-time length or an answer in the stretch, a loop whose
 operations repeat with different periods, a branch whose arms keep the
-qudit busy for different lengths (the less busy arm is counted)."""
+qudit busy for different lengths (the less busy arm is counted), a module
+without the values of the float parameters that set its waits' lengths
+(they stand at their lowest)."""
 
 from __future__ import annotations
 
@@ -317,15 +319,23 @@ def rows(module: Any) -> list[QuditExposure]:
     return out
 
 
-def report(program: Any) -> Exposure:
-    """``ScheduledKernel.exposure`` of *program*."""
+def report(program: Any, module: Any = None) -> Exposure:
+    """``ScheduledKernel.exposure`` of *program*, read from its scheduled
+    *module*: by default the one its duration and its events are read from."""
+    if module is None:
+        # A call that binds wait lengths has a schedule of its own.
+        module = program._concrete() if program.rescheduled else program._module
     try:
         with program._lock:
-            found = rows(program._module)
+            found = rows(module)
     except UnsupportedError:
         raise UnsupportedError(
             "exposure: the program is not scheduled without its arguments' values"
         ) from None
+    if program.waits is not None and program.parameters:
+        # A module that still waits for its float values has the times of
+        # its lowest wait lengths.
+        found = [replace(row, exact=False) for row in found]
     system = program.quantum_system
     t1s, t2s = system._description.t1_times, system._description.t2_times
     out = []

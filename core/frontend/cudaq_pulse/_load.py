@@ -113,7 +113,11 @@ def load(
     function that is not scheduled is refused, unless *schedule* names the
     policy to schedule it with: ``"asap"``, ``"alap"``, ``"rcp"`` or
     ``"alap_rcp"``, as for ``compile`` (the two with resource limits take
-    them from the control system). The entry is then scheduled where a
+    them from the control system). As for ``compile``, a function that
+    ``"asap"`` or ``"alap"`` places past a limit of the control system on
+    how many drives or readouts play at once is scheduled with ``"rcp"`` or
+    ``"alap_rcp"`` instead, and the program's ``options.schedule`` names the
+    policy used. The entry is then scheduled where a
     compiled program is: on its qudits, with the control system's clocks on
     it. Only the entry is scheduled: a function it calls is kept as it is.
     A call in the entry that states no start is placed by the function it
@@ -168,6 +172,7 @@ def load(
         CompileOptions,
         _check_controller,
         _ClassicalFunctions,
+        _limits_policy,
         _lowered,
     )
 
@@ -335,7 +340,29 @@ def load(
         called = _ClassicalFunctions(stated)
         called.routes = routes
         program.classical = called
-    program = _check_controller(program)
+    if schedule is None:
+        program = _check_controller(program)
+    else:
+        try:
+            program = _check_controller(program)
+        except CompilationError as error:
+            # Placed past a concurrency limit by asap or alap: loaded again
+            # under the policy that keeps to the limits, as compile does.
+            placed_by = _limits_policy(error, options)
+            try:
+                return load(
+                    module,
+                    entry=entry,
+                    qudits=placed,
+                    control_system=control_system,
+                    classical=classical,
+                    links=links,
+                    schedule=placed_by,
+                )
+            except Exception:
+                # Placed by the limits, the program fails otherwise: the
+                # limit it is over is the error to give.
+                raise error from None
     # The schedule's length, counted in the module: no event is made for it.
     # A schedule of up to _LISTED_EVENTS events is a list of them, and the
     # count refuses the readout that list would.

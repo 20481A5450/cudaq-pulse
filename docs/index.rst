@@ -71,10 +71,10 @@ Then pick what you are doing
 
       Give your own qudits, couplings and calibrations, in Python or a system file.
 
-   .. grid-item-card:: Simulation
+   .. grid-item-card:: Simulate a device
       :link: simulation/index
       :link-type: doc
-      :link-alt: Simulation
+      :link-alt: Simulate a device
 
       Run a compiled program on a CPU or an NVIDIA GPU, or in virtual time against its classical services. Its CPU tutorial is "Your First Pulse Program". The calibrated CZ sends no pulse yet, so a simulated program has no entangling gate from it; a kernel can drive a flux pulse itself on a coupling line, on the CPU.
 
@@ -138,7 +138,6 @@ Project status
    :caption: Learn
 
    tutorials/index
-   targets/index
    user_guide/index
    simulation/index
 
