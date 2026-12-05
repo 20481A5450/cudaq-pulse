@@ -67,7 +67,7 @@ def _exact(phases: list[Any]) -> tuple[int, dict[int, tuple[int, int]]]:
     its start and at its end, each in [0, that). The walk counts a phase as
     time / (b * 2**64) + value / 2**128 turns (Turns.h): over b * 2**128
     both are whole."""
-    b = phases[0]
+    b: int = phases[0]
     whole = b << 128
 
     def turns(time_high: int, time_low: int, value_high: int, value_low: int) -> int:
