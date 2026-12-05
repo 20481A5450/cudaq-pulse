@@ -17,6 +17,8 @@ TOP_LEVEL = {
     "ScheduledKernel",
     "Pass",
     "simulate",
+    "simulate_map",
+    "KernelMap",
     "SimulationResult",
     "BranchCoverage",
     "quantum_system",

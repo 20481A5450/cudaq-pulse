@@ -1,0 +1,372 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""The map of a kernel: what one run does to any state, seen from the
+program's tones.
+
+``pulse.simulate_map(program)`` simulates the program from a basis of
+states and their pairwise superpositions of every simulated level and
+returns the linear map they make, a ``KernelMap``. ``simulate`` reports a
+state in each simulated qudit's own reference, which turns at the qudit's
+frequency in the simulated system; the map turns its output into the
+reference of the program's tones instead: each qudit's drive tone at the
+end of the program, its frequency and the phase changes the program made
+to it. So a qudit that the simulated system moves away from its tone shows
+the phase it gathers against that tone, which is what a gate's next pulse
+sees, and the maps of kernels run one after the other compose to the map
+of the whole.
+
+Its figures read the computational subspace (levels 0 and 1 of each
+qudit): ``error(ideal)``, ``leakage()`` and ``pauli_error(ideal)``.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import numpy.typing as npt
+
+from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError
+
+if TYPE_CHECKING:
+    from .._units import Time
+    from ..compiler import ScheduledKernel
+
+__all__ = ["KernelMap", "simulate_map"]
+
+_PAULI = {
+    "I": np.eye(2, dtype=complex),
+    "X": np.array([[0, 1], [1, 0]], dtype=complex),
+    "Y": np.array([[0, -1j], [1j, 0]], dtype=complex),
+    "Z": np.array([[1, 0], [0, -1]], dtype=complex),
+}
+
+
+def _rx(theta: float) -> npt.NDArray[np.complex128]:
+    c, s = math.cos(theta / 2), math.sin(theta / 2)
+    return np.array([[c, -1j * s], [-1j * s, c]], dtype=complex)
+
+
+def _ry(theta: float) -> npt.NDArray[np.complex128]:
+    c, s = math.cos(theta / 2), math.sin(theta / 2)
+    return np.array([[c, -s], [s, c]], dtype=complex)
+
+
+# The gates of pulse.gates whose ideal is known, by their name.
+_GATES: dict[str, Callable[[], npt.NDArray[np.complex128]]] = {
+    "x": lambda: _PAULI["X"],
+    "x90": lambda: _rx(math.pi / 2),
+    "y": lambda: _PAULI["Y"],
+    "y90": lambda: _ry(math.pi / 2),
+    "z": lambda: _PAULI["Z"],
+    "s": lambda: np.diag([1, 1j]).astype(complex),
+    "t": lambda: np.diag([1, np.exp(1j * math.pi / 4)]).astype(complex),
+    "cz": lambda: np.diag([1, 1, 1, -1]).astype(complex),
+}
+
+
+class KernelMap:
+    """What one run of a program does to any state of its qudits, seen from
+    the program's tones (``pulse.simulate_map`` makes one).
+
+    ``qudits`` are the program's qudits, the first the least significant
+    digit of a state, as in ``SimulationResult.density_matrix``, and
+    ``levels`` the levels each is simulated with. ``superoperator`` is the
+    map as a matrix on states flattened row by row
+    (``state.reshape(-1)``), over every simulated level. A map is called on
+    a state (a vector or a density matrix) to give the state after the run,
+    and ``second @ first`` is the map of *first* then *second*.
+
+    ``error(ideal)``, ``leakage()`` and ``pauli_error(ideal)`` read the
+    computational subspace, levels 0 and 1 of each qudit; *ideal* is a
+    unitary on it or a gate of ``pulse.gates`` (``X``, ``X90``, ``Y``,
+    ``Y90``, ``Z``, ``S``, ``T`` on one qudit, ``CZ`` on two)."""
+
+    __slots__ = ("_superoperator", "levels", "qudits")
+
+    qudits: tuple[int, ...]
+    levels: tuple[int, ...]
+
+    def __init__(
+        self,
+        superoperator: npt.ArrayLike,
+        qudits: Sequence[int],
+        levels: Sequence[int],
+    ) -> None:
+        dim = math.prod(levels)
+        matrix = np.array(superoperator, dtype=complex)
+        if matrix.shape != (dim * dim, dim * dim):
+            raise InvalidValueError(
+                f"a KernelMap of {len(levels)} qudits of {tuple(levels)} levels is a "
+                f"{dim * dim} x {dim * dim} matrix, got shape {matrix.shape}"
+            )
+        matrix.setflags(write=False)
+        self._superoperator = matrix
+        self.qudits = tuple(qudits)
+        self.levels = tuple(levels)
+
+    @property
+    def superoperator(self) -> npt.NDArray[np.complex128]:
+        """The map on states flattened row by row, over every simulated
+        level; read-only."""
+        return self._superoperator
+
+    def __call__(self, state: npt.ArrayLike) -> npt.NDArray[np.complex128]:
+        """The density matrix after the run, from *state* (a vector or a
+        density matrix over every simulated level)."""
+        rho = np.asarray(state, dtype=complex)
+        dim = math.prod(self.levels)
+        if rho.shape == (dim,):
+            rho = np.outer(rho, rho.conj())
+        if rho.shape != (dim, dim):
+            raise InvalidValueError(
+                f"the map acts on states of dimension {dim}, got shape {rho.shape}"
+            )
+        after: npt.NDArray[np.complex128] = (self._superoperator @ rho.reshape(-1)).reshape(
+            dim, dim
+        )
+        return after
+
+    def __matmul__(self, first: KernelMap) -> KernelMap:
+        if not isinstance(first, KernelMap):
+            return NotImplemented
+        if (first.qudits, first.levels) != (self.qudits, self.levels):
+            raise InvalidValueError(
+                "maps compose on the same qudits with the same levels: "
+                f"{first.qudits} at {first.levels} then {self.qudits} at {self.levels}"
+            )
+        return KernelMap(self._superoperator @ first._superoperator, self.qudits, self.levels)
+
+    def _computational(self) -> tuple[npt.NDArray[np.complex128], int]:
+        """The map from and to the computational subspace, and its dimension."""
+        n = len(self.levels)
+        d = 2**n
+        index = []
+        for i in range(d):
+            flat, stride = 0, 1
+            for k, levels in enumerate(self.levels):
+                flat += ((i >> k) & 1) * stride
+                stride *= levels
+            index.append(flat)
+        dim = math.prod(self.levels)
+        keep = [a * dim + b for a in index for b in index]
+        return self._superoperator[np.ix_(keep, keep)], d
+
+    def leakage(self) -> float:
+        """The mean population that leaves the computational subspace in one
+        run, from its maximally mixed state."""
+        block, d = self._computational()
+        kept = sum(block[i * d + i, k * d + k] for i in range(d) for k in range(d))
+        return float(1.0 - kept.real / d)
+
+    def _ideal(self, ideal: Any) -> npt.NDArray[np.complex128]:
+        d = 2 ** len(self.levels)
+        from ..gates import Gate
+
+        if isinstance(ideal, Gate):
+            if ideal.value not in _GATES:
+                raise InvalidValueError(
+                    f"{ideal!r} has no ideal unitary on the computational subspace; give the "
+                    "unitary as a matrix"
+                )
+            matrix = _GATES[ideal.value]()
+        elif isinstance(ideal, str):
+            raise InvalidTypeError(
+                f"the ideal gate is a unitary matrix or a gate of pulse.gates, got {ideal!r}"
+            )
+        else:
+            matrix = np.asarray(ideal, dtype=complex)
+        if matrix.shape != (d, d):
+            raise InvalidValueError(
+                f"the map is on {len(self.levels)} qudit(s): its ideal gate is {d} x {d}, "
+                f"got {ideal!r} of shape {matrix.shape}"
+            )
+        if not np.allclose(matrix.conj().T @ matrix, np.eye(d), atol=1e-9):
+            raise InvalidValueError(f"the ideal gate is not unitary: {ideal!r}")
+        return matrix
+
+    def error(self, ideal: Any) -> float:
+        """1 - the average gate fidelity of the run against *ideal* on the
+        computational subspace, leakage counted: ``F = (d F_pro + 1 - L) /
+        (d + 1)``, ``F_pro`` the process fidelity and ``L`` the leakage."""
+        block, d = self._computational()
+        u = self._ideal(ideal)
+        target = np.kron(u, u.conj())
+        process = float(np.real(np.trace(target.conj().T @ block))) / d**2
+        return float(1.0 - (d * process + 1.0 - self.leakage()) / (d + 1))
+
+    def pauli_error(self, ideal: Any) -> dict[str, float]:
+        """The probabilities of the Pauli errors that follow *ideal* in one
+        run (the Pauli twirl of the run with the ideal undone, on the
+        computational subspace), by label: ``"X"``, ``"Y"``, ``"Z"`` for one
+        qudit, ``"IX"`` to ``"ZZ"`` for two, the first letter the program's
+        first qudit. The labels come in the order ``cudaq.Pauli1`` and
+        ``cudaq.Pauli2`` take their probabilities. With the identity's share
+        they sum to ``1 - leakage()``."""
+        block, d = self._computational()
+        u = self._ideal(ideal)
+        after = block @ np.kron(u, u.conj()).conj().T  # the error after the ideal gate
+        n = len(self.levels)
+        labels = ["".join(p) for p in itertools.product("IXYZ", repeat=n)]
+
+        def operator(label: str) -> npt.NDArray[np.complex128]:
+            # The first letter is the first qudit, the least significant digit.
+            out = np.eye(1, dtype=complex)
+            for letter in label:
+                out = np.kron(_PAULI[letter], out)
+            return out
+
+        fidelity = {}
+        for label in labels:
+            p = operator(label)
+            image = (after @ p.reshape(-1)).reshape(d, d)
+            fidelity[label] = float(np.real(np.trace(p.conj().T @ image))) / d
+
+        def commute(a: str, b: str) -> bool:
+            clashes = sum(x != "I" and y != "I" and x != y for x, y in zip(a, b, strict=True))
+            return clashes % 2 == 0
+
+        return {
+            a: sum((1 if commute(a, b) else -1) * fidelity[b] for b in labels) / d**2
+            for a in labels[1:]
+        }
+
+    def __repr__(self) -> str:
+        return f"<KernelMap of qudits {self.qudits} at levels {self.levels}>"
+
+
+def _reference_turns(lowered: ScheduledKernel, played: Any, duration_ns: float) -> list[float]:
+    """For each qudit of *lowered*, the angle its own reference in *played*
+    has turned past its drive tone's by the program's end, for level 1 (level
+    k turns k times as far); 0 for a qudit without a drive line."""
+    exported = lowered.export_to_controller()
+    compiled = lowered.quantum_system
+    frequencies = compiled.frequencies
+    qudits = tuple(lowered.qudits)
+    reference: dict[int, int] = {}
+    for line in exported["lines"]:
+        q = line.get("qudit")
+        if line.get("role") != "drive" or q not in qudits or q in reference:
+            continue
+        if line.get("native_frequency_hz") == float(frequencies[q]):
+            reference[q] = line["line"]
+    tones = {q: (float(frequencies[q]), 0.0) for q in reference}
+    by_line = {line: q for q, line in reference.items()}
+    for event in exported["events"]:
+        # A drive carries its tone as the last change left it; only a change
+        # (a frame_update in the export) moves it.
+        q = by_line.get(event.get("line"))
+        if q is None or event.get("kind") != "frame_update":
+            continue
+        if event.get("conditions"):
+            raise UnsupportedError(
+                f"the program changes the tone of qudit {q}'s drive line inside a "
+                "measurement-conditioned branch, so its tone at the end depends on the "
+                "branch; simulate_map takes programs whose tones end one way"
+            )
+        tones[q] = (float(event["frequency_hz"]), float(event["phase_rad"]))
+    seconds = duration_ns * 1e-9
+    # Each simulated qudit's own reference turns at the frequency the
+    # simulation gives it (runtime._attributes): its frequency, moved where
+    # couplings to qudits left out of the simulation dress it.
+    description = played._description
+    own = {q: float(description.qudits[q]._frame_hz) for q in qudits}
+    if description.couplings:
+        from ..quantum_systems.base import layout_frequencies
+
+        own.update(layout_frequencies(description, qudits))
+    turns = []
+    for q in qudits:
+        if q not in tones:
+            turns.append(0.0)
+            continue
+        frequency, phase = tones[q]
+        turns.append(2 * math.pi * (own[q] - frequency) * seconds - phase)
+    return turns
+
+
+def simulate_map(
+    program: Any,
+    /,
+    *args: Any,
+    levels: int | dict[int, int] | None = None,
+    quantum_system: Any = None,
+    backend: str = "cpu",
+    dt_ns: float | Time | None = None,
+    integrator: str = "rk4",
+    dephasing: str = "t2_star",
+) -> KernelMap:
+    """The map of one run of *program*, seen from its tones (see
+    ``KernelMap``).
+
+    *program* and *args* are what ``simulate`` takes, and ``levels``,
+    ``quantum_system``, ``backend``, ``dt_ns``, ``integrator`` and
+    ``dephasing`` mean what they mean there. The map is built from
+    ``simulate`` of the program from L**2 states, L the levels of its
+    qudits multiplied together (9 for one transmon at three levels, 81 for
+    two). A measurement inside the program is kept unread: the map is that
+    of the run averaged over its outcomes.
+    """
+    from ..compiler import ScheduledKernel
+    from .simulate import simulate
+
+    if isinstance(program, ScheduledKernel):
+        lowered = program.bind(args) if args else program
+    else:
+        from ..kernel._kernel import CompiledKernel, Kernel
+
+        if not isinstance(program, (Kernel, CompiledKernel)):
+            raise InvalidTypeError(
+                "simulate_map() expects a kernel and its arguments, or the module of one "
+                f"call, as simulate() does; got {type(program).__name__}"
+            )
+        lowered = program.lower(*args)
+    options: dict[str, Any] = {
+        "levels": levels,
+        "quantum_system": quantum_system,
+        "backend": backend,
+        "dt_ns": dt_ns,
+        "integrator": integrator,
+        "dephasing": dephasing,
+    }
+
+    def run(state: npt.NDArray[np.complex128]) -> Any:
+        return simulate(lowered, initial_state=state, **options)
+
+    played = _simulated_system(lowered, quantum_system)
+    from ._attributes import _level_attributes
+
+    dims, _ = _level_attributes(played._description, tuple(lowered.qudits), levels)
+    dim = math.prod(dims)
+    basis = np.eye(dim, dtype=complex)
+    columns = np.zeros((dim * dim, dim * dim), dtype=complex)
+    diagonal = [np.asarray(run(basis[i]).density_matrix) for i in range(dim)]
+    for i in range(dim):
+        columns[:, i * dim + i] = diagonal[i].reshape(-1)
+        for j in range(i + 1, dim):
+            plus = np.asarray(run((basis[i] + basis[j]) / math.sqrt(2)).density_matrix)
+            turned = np.asarray(run((basis[i] + 1j * basis[j]) / math.sqrt(2)).density_matrix)
+            off = plus + 1j * turned - 0.5 * (1 + 1j) * (diagonal[i] + diagonal[j])
+            columns[:, i * dim + j] = off.reshape(-1)
+            columns[:, j * dim + i] = off.conj().T.reshape(-1)
+    turns = _reference_turns(lowered, played, float(lowered.duration))
+    phase = np.zeros(dim)
+    for flat in range(dim):
+        rest = flat
+        for k, levels_k in enumerate(dims):
+            phase[flat] += (rest % levels_k) * turns[k]
+            rest //= levels_k
+    u = np.exp(-1j * phase)
+    columns = (np.outer(u, u.conj()).reshape(-1))[:, None] * columns
+    return KernelMap(columns, tuple(lowered.qudits), dims)
+
+
+def _simulated_system(lowered: ScheduledKernel, quantum_system: Any) -> Any:
+    """The quantum system whose values the simulation of *lowered* plays."""
+    system = lowered.quantum_system if quantum_system is None else quantum_system
+    if getattr(system, "_drift", False):
+        return system._true_system()
+    return system

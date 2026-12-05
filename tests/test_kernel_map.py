@@ -1,0 +1,226 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""The map of a kernel, seen from the program's tones: its figures against
+closed forms (a detuned wait is a Z rotation, a decaying one amplitude
+damping), the tone reference against simulate's own, composition, the
+labels of the Pauli errors, and what it refuses."""
+
+from __future__ import annotations
+
+import math
+
+import cudaq_pulse as pulse
+import numpy as np
+import pytest
+from cudaq_pulse._errors import InvalidTypeError, InvalidValueError
+from cudaq_pulse.quantum_systems import PhysicalQudit
+from cudaq_pulse.quantum_systems.drift import Drift
+
+PI_AMP = math.pi / 20
+I2 = np.eye(2)
+
+
+def _target(t1_us=0.0, qudit_count=1, offset_hz=0.0):
+    qudits = {
+        i: PhysicalQudit(
+            index=i,
+            frequency_hz=5e9 + 1e8 * i + (offset_hz if i == 0 else 0.0),
+            anharmonicity_hz=-2e8,
+            t1_us=t1_us,
+            t2_star_us=0.0,
+        )
+        for i in range(qudit_count)
+    }
+    return pulse.quantum_system(name="sim", qudits=qudits)
+
+
+@pulse.kernel
+def idle(q, wait_ns: float):
+    wait(get_drive_line(q), wait_ns * pulse.ns)
+
+
+@pulse.kernel
+def half(q):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def half_wait_half(q, wait_ns: float):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, wait_ns * pulse.ns)
+    drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def phase_after_half(q, phase: float):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    shift_phase(d.tone, phase)
+
+
+@pulse.kernel
+def idle_pair(a, b, wait_ns: float):
+    wait(get_drive_line(a), wait_ns * pulse.ns)
+    wait(get_drive_line(b), wait_ns * pulse.ns)
+
+
+def test_a_detuned_wait_is_a_z_rotation_seen_from_the_tone():
+    calibrated = _target()
+    program = idle.lower(calibrated.qudits[0], 1000.0)
+    theta = 2 * math.pi * 100e3 * 1e-6
+    m = pulse.simulate_map(program, levels=2, quantum_system=_target(offset_hz=100e3))
+    assert m.qudits == (0,) and m.levels == (2,)
+    assert m.leakage() == pytest.approx(0.0, abs=1e-12)
+    assert m.error(I2) == pytest.approx(2 * math.sin(theta / 2) ** 2 / 3, rel=1e-6)
+    p = m.pauli_error(I2)
+    assert list(p) == ["X", "Y", "Z"]
+    assert p["Z"] == pytest.approx(math.sin(theta / 2) ** 2, rel=1e-6)
+    assert p["X"] == pytest.approx(0.0, abs=1e-12) and p["Y"] == pytest.approx(0.0, abs=1e-12)
+    # The rotation itself is the ideal: error 0 against it.
+    rz = np.diag([1, np.exp(1j * theta)])
+    assert min(m.error(rz), m.error(rz.conj())) == pytest.approx(0.0, abs=1e-9)
+    # simulate reports no phase at all from the move; the map shows the tone's.
+    plus = np.array([1, 1]) / math.sqrt(2)
+    reported = pulse.simulate(
+        program, levels=2, initial_state=plus, quantum_system=_target(offset_hz=100e3)
+    ).density_matrix
+    assert np.angle(reported[0, 1]) == pytest.approx(0.0, abs=1e-9)
+    assert np.angle(m(plus)[0, 1]) == pytest.approx(theta, rel=1e-6)
+
+
+def test_a_decaying_wait_is_amplitude_damping():
+    t1_us, wait_ns = 20.0, 5000.0
+    qs = _target(t1_us=t1_us)
+    m = pulse.simulate_map(idle, qs.qudits[0], wait_ns, levels=2)
+    gamma = 1 - math.exp(-wait_ns / 1e3 / t1_us)
+    p = m.pauli_error(I2)
+    assert p["X"] == pytest.approx(gamma / 4, rel=1e-4)
+    assert p["Y"] == pytest.approx(gamma / 4, rel=1e-4)
+    assert p["Z"] == pytest.approx((2 - gamma - 2 * math.sqrt(1 - gamma)) / 4, rel=1e-3)
+    # Of a channel that keeps the subspace: error = (2 / 3) (1 - p_I).
+    assert m.error(I2) == pytest.approx(2 / 3 * sum(p.values()), rel=1e-9)
+
+
+def test_figures_add_up_with_leakage_counted():
+    qs = pulse.quantum_system("transmon_surface17")
+
+    @pulse.kernel
+    def x_gate(q):
+        d = get_drive_line(q)
+        drive(d, d.get_calibration(pulse.gates.X))
+
+    m = pulse.simulate_map(x_gate, qs.qudits[4], levels=3)
+    assert m.levels == (3,) and m.superoperator.shape == (9, 9)
+    leak, p = m.leakage(), m.pauli_error(pulse.gates.X)
+    assert 1e-5 < leak < 1e-3
+    d = 2
+    p_identity = 1 - leak - sum(p.values())
+    assert m.error(pulse.gates.X) == pytest.approx(
+        (d * (1 - p_identity) + leak) / (d + 1), rel=1e-9
+    )
+    # A gate of pulse.gates and its matrix give the same figure.
+    assert m.error(pulse.gates.X) == m.error(np.array([[0, 1], [1, 0]]))
+    with pytest.raises(ValueError, match="read-only"):
+        m.superoperator[0, 0] = 1.0
+
+
+def test_maps_compose_to_the_whole_kernel():
+    calibrated = _target(t1_us=30.0)
+    moved = _target(t1_us=30.0, offset_hz=200e3)
+    q = calibrated.qudits[0]
+    whole = pulse.simulate_map(half_wait_half, q, 400.0, levels=3, quantum_system=moved)
+    first = pulse.simulate_map(half, q, levels=3, quantum_system=moved)
+    gap = pulse.simulate_map(idle, q, 400.0, levels=3, quantum_system=moved)
+    composed = first @ gap @ first
+    np.testing.assert_allclose(composed.superoperator, whole.superoperator, atol=1e-9)
+    ground = np.array([1, 0, 0])
+    assert composed(ground)[1, 1].real == pytest.approx(whole(ground)[1, 1].real, abs=1e-9)
+    with pytest.raises(ValueError, match="same qudits with the same levels"):
+        pulse.simulate_map(half, q, levels=2) @ first
+
+
+def test_the_tones_phase_changes_are_part_of_the_reference():
+    qs = _target()
+    q = qs.qudits[0]
+    plain = pulse.simulate_map(phase_after_half, q, 0.0, levels=2)
+    shifted = pulse.simulate_map(phase_after_half, q, math.pi / 2, levels=2)
+    rx = np.array([[1, -1j], [-1j, 1]]) / math.sqrt(2)
+    s = np.diag([1, 1j])
+    # shift_phase(pi / 2) after a pi / 2 pulse is the S gate after it.
+    assert shifted.error(s @ rx) == pytest.approx(plain.error(rx), abs=1e-9)
+    assert shifted.error(s.conj().T @ rx) > 0.5
+
+
+def test_two_qudits_label_the_first_qudit_first():
+    qs = _target(qudit_count=2)
+    moved = _target(qudit_count=2, offset_hz=200e3)  # only qudit 0 moves
+    m = pulse.simulate_map(
+        idle_pair, qs.qudits[0], qs.qudits[1], 1000.0, levels=2, quantum_system=moved
+    )
+    p = m.pauli_error(np.eye(4))
+    assert list(p) == [
+        "IX", "IY", "IZ", "XI", "XX", "XY", "XZ", "YI", "YX", "YY", "YZ", "ZI", "ZX", "ZY", "ZZ"
+    ]  # fmt: skip
+    theta = 2 * math.pi * 200e3 * 1e-6
+    assert p["ZI"] == pytest.approx(math.sin(theta / 2) ** 2, rel=1e-6)
+    assert p["IZ"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_a_map_reads_the_system_at_a_drift_age():
+    qs = _target()
+    drift = Drift({0: {"frequency_hz": lambda v, s, w: v + 1e5 * s}}, seed=0)
+    aged = drift(qs, 1 * pulse.s)  # 100 kHz above
+    program = idle.lower(qs.qudits[0], 1000.0)
+    from_age = pulse.simulate_map(program, levels=2, quantum_system=aged)
+    by_hand = pulse.simulate_map(program, levels=2, quantum_system=_target(offset_hz=100e3))
+    np.testing.assert_allclose(from_age.superoperator, by_hand.superoperator, atol=1e-12)
+
+
+def test_a_measured_branch_is_averaged_and_a_branch_that_turns_the_tone_is_refused():
+    @pulse.kernel
+    def reset(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        m = readout(r, square(40, 0.05))
+        sync(d, r)
+        if m:
+            drive(d, square(40, PI_AMP))
+
+    @pulse.kernel
+    def turned(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        m = readout(r, square(40, 0.05))
+        sync(d, r)
+        if m:
+            shift_phase(d.tone, 1.0)
+
+    qs = _target()
+    m = pulse.simulate_map(reset, qs.qudits[0], levels=2)
+    # Whatever it starts in, the qubit ends in |0> when its pi / 2 is
+    # undone by the outcome: here the map of a measure-and-flip.
+    assert np.trace(m(np.array([1, 0]))).real == pytest.approx(1.0, abs=1e-9)
+    with pytest.raises(pulse.UnsupportedError, match="inside a measurement-conditioned branch"):
+        pulse.simulate_map(turned, qs.qudits[0], levels=2)
+
+
+def test_a_map_says_what_it_cannot_take():
+    qs = _target()
+    m = pulse.simulate_map(half, qs.qudits[0], levels=2)
+    with pytest.raises(InvalidValueError, match="its ideal gate is 2 x 2"):
+        m.error(np.eye(4))
+    with pytest.raises(InvalidValueError, match="not unitary"):
+        m.error(np.ones((2, 2)))
+    with pytest.raises(InvalidValueError, match="no ideal unitary"):
+        m.error(pulse.gates.READOUT)
+    with pytest.raises(InvalidTypeError, match="a unitary matrix or a gate of pulse.gates"):
+        m.error("x")
+    with pytest.raises(InvalidTypeError, match="expects a kernel and its arguments"):
+        pulse.simulate_map("half")
+    with pytest.raises(InvalidValueError, match="acts on states of dimension 2"):
+        m(np.eye(3))
+    assert repr(m) == "<KernelMap of qudits (0,) at levels (2,)>"
