@@ -378,33 +378,6 @@ enum class Carried : uint8_t {
   Tone,
 };
 
-/// The qudits of `expectation`: those it names (simulation::kQudits) and
-/// those of its lines.
-[[gnu::cold]] static llvm::SmallVector<int64_t>
-expectationQudits(simulation::ExpectationOp expectation) {
-  llvm::SmallVector<int64_t> qudits;
-  if (auto named = expectation->getAttrOfType<mlir::DenseI64ArrayAttr>(
-          simulation::kQudits))
-    qudits.assign(named.asArrayRef().begin(), named.asArrayRef().end());
-  pulse::AllocationTracer trace;
-  for (mlir::Value line : expectation.getLines())
-    if (mlir::Operation *fetch = trace(line))
-      qudits.push_back(pulse::quditOf(fetch));
-  return qudits;
-}
-
-/// Whether a line of `expectation`'s qudits is fetched after it in its
-/// block.
-[[gnu::cold]] static bool fetchedAfter(simulation::ExpectationOp expectation) {
-  llvm::SmallVector<int64_t> qudits = expectationQudits(expectation);
-  for (mlir::Operation *op = expectation->getNextNode(); op;
-       op = op->getNextNode())
-    if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
-        llvm::is_contained(qudits, pulse::quditOf(op)))
-      return true;
-  return false;
-}
-
 static mlir::Value toneOperand(mlir::Operation *op) {
   if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op))
     return drive.getTone();
@@ -5562,11 +5535,9 @@ private:
       if (offset == 0)
         time = std::max(time, needed);
     }
-    // A statement that takes no line, or no line needed after it while a line
-    // of its qudits is fetched after it, stands at the start; the lines
-    // fetched after it place it where the passes write its start.
-    bool lineless = expectation.getLines().empty() ||
-                    (time < 0 && !within && fetchedAfter(expectation));
+    // A statement that takes no line stands at the start, as one that takes
+    // a line nothing used before it does under asap.
+    bool lineless = expectation.getLines().empty();
     record(expectation, time >= 0            ? time
                         : within || lineless ? 0
                                              : endOf(timelineOf(expectation)));
@@ -7816,69 +7787,6 @@ constexpr int64_t kRegroupRounds = 4;
 
 /// Schedule `region`, its schedule blocks done, in rounds until its schedule
 /// is affine.
-/// Where `value`, a line, is first used, as placed: the earliest start of
-/// the ops that take it, through the statements and syncs that give it on
-/// (a sync releases all its lines together), the loops that carry it (into
-/// their first round and on to their results) and the yields of branches
-/// and loops (to their results); nullopt where nothing placed takes it.
-[[gnu::cold]] static std::optional<int64_t> firstUse(mlir::Value value) {
-  std::optional<int64_t> first;
-  llvm::SmallVector<mlir::Value> work{value};
-  llvm::DenseSet<mlir::Value> seen;
-  while (!work.empty()) {
-    mlir::Value at = work.pop_back_val();
-    if (!seen.insert(at).second)
-      continue;
-    for (mlir::OpOperand &use : at.getUses()) {
-      mlir::Operation *user = use.getOwner();
-      if (mlir::isa<simulation::ExpectationOp>(user)) {
-        work.push_back(user->getResult(use.getOperandNumber()));
-        continue;
-      }
-      if (mlir::isa<pulse::SyncOp>(user)) {
-        llvm::append_range(work, user->getResults());
-        continue;
-      }
-      if (mlir::isa<mlir::scf::YieldOp>(user)) {
-        mlir::Operation *parent = user->getParentOp();
-        if (use.getOperandNumber() < parent->getNumResults())
-          work.push_back(parent->getResult(use.getOperandNumber()));
-        continue;
-      }
-      // A loop that carries the line: its first round's ops (placed in
-      // absolute time), and what it gives on after it.
-      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
-        unsigned at = use.getOperandNumber();
-        if (at >= loop.getNumControlOperands()) {
-          at -= loop.getNumControlOperands();
-          work.push_back(loop.getRegionIterArgs()[at]);
-          work.push_back(loop->getResult(at));
-        }
-        continue;
-      }
-      if (std::optional<int64_t> begins = pulse::scheduledStart(user, {}))
-        first = first ? std::min(*first, *begins) : *begins;
-    }
-  }
-  return first;
-}
-
-/// The latest first use (firstUse) of the lines of `expectation`'s qudits
-/// fetched after it in its block (0 for none): under the backward pass,
-/// where those lines, taken by the statement, would be needed.
-[[gnu::cold, gnu::noinline]] static int64_t
-linesFetchedAfter(simulation::ExpectationOp expectation) {
-  llvm::SmallVector<int64_t> qudits = expectationQudits(expectation);
-  int64_t latest = 0;
-  for (mlir::Operation *op = expectation->getNextNode(); op;
-       op = op->getNextNode())
-    if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
-        llvm::is_contained(qudits, pulse::quditOf(op)))
-      if (std::optional<int64_t> first = firstUse(op->getResult(0)))
-        latest = std::max(latest, *first);
-  return latest;
-}
-
 template <bool Gridded>
 static mlir::LogicalResult
 scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
@@ -7923,9 +7831,6 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       return mlir::failure();
     if (regrouped())
       continue;
-    // Whether the backward pass placed this round (not the forward schedule
-    // it gives way to).
-    bool placedBackward = isAlap;
     if (isAlap) {
       if (mlir::failed(scheduler.backward()))
         return mlir::failure();
@@ -7947,7 +7852,6 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         scheduler.mayPeelHead = false;
         if (mlir::failed(scheduler.forward()))
           return mlir::failure();
-        placedBackward = false;
       }
     }
 
@@ -8004,12 +7908,6 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         } else if (!expectation.getLines().empty()) {
           return;
         }
-        // Where a qudit's lines are fetched does not move the statement: a
-        // line of its qudits fetched after it places it as it would taken
-        // there. Under the backward pass that is where the line is first
-        // needed (under the forward pass, where it is free: the start).
-        if (placedBackward)
-          start = std::max(start, linesFetchedAfter(expectation));
         // A line read part way through the drive that gives it: that
         // drive's start, as placed, and the offset.
         if (auto offsets = expectation->getAttrOfType<mlir::DenseI64ArrayAttr>(
@@ -8267,6 +8165,113 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
 }
 
 /// `withCalls`: the function's pulse.call ops are placed (scheduleWithCalls).
+/// Where a qudit's lines are fetched never moves a statement (1801): each
+/// line acquisition after the function's first statement moves up to just
+/// before it, in the order they had (a fetch takes no time and does nothing
+/// else), and each statement takes the lines of its qudits fetched after it,
+/// handing each on to the op that used it. The program is then the one with
+/// those lines fetched first, which every pass places alike.
+[[gnu::cold, gnu::noinline]] static void
+hoistLateFetches(mlir::func::FuncOp function) {
+  mlir::Block &body = function.getBody().front();
+  llvm::SmallVector<simulation::ExpectationOp> statements;
+  for (mlir::Operation &op : body)
+    if (auto statement = mlir::dyn_cast<simulation::ExpectationOp>(op))
+      statements.push_back(statement);
+  if (statements.empty())
+    return;
+  mlir::Operation *first = statements.front();
+  // Each fetch after the first statement, with the number of statements
+  // before it.
+  llvm::SmallVector<std::pair<mlir::Operation *, size_t>> late;
+  size_t passed = 1;
+  for (mlir::Operation *op = first->getNextNode(); op; op = op->getNextNode()) {
+    if (mlir::isa<simulation::ExpectationOp>(op))
+      ++passed;
+    else if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
+      late.push_back({op, passed});
+  }
+  if (late.empty())
+    return;
+  for (auto [fetch, before] : late) {
+    // Its qudit comes up with it where it is made after the statement (a
+    // qudit_alloc, which takes nothing).
+    for (mlir::Value operand : fetch->getOperands())
+      if (mlir::Operation *made = operand.getDefiningOp())
+        if (made->getBlock() == &body && first->isBeforeInBlock(made) &&
+            made->getNumOperands() == 0)
+          made->moveBefore(first);
+    fetch->moveBefore(first);
+  }
+  mlir::OpBuilder builder(function.getContext());
+  for (size_t i = 0; i < statements.size(); ++i) {
+    simulation::ExpectationOp statement = statements[i];
+    // Its qudits: the qrefs its lines are fetched from, and those it names
+    // by index (simulation::kQudits).
+    llvm::SmallVector<mlir::Value> qrefs;
+    pulse::AllocationTracer trace;
+    for (mlir::Value line : statement.getLines())
+      if (mlir::Operation *fetch = trace(line))
+        qrefs.push_back(fetch->getOperand(0));
+    llvm::SmallVector<int64_t> named;
+    if (auto held = statement->getAttrOfType<mlir::DenseI64ArrayAttr>(
+            simulation::kQudits))
+      named.assign(held.asArrayRef().begin(), held.asArrayRef().end());
+    auto ofStatement = [&](mlir::Operation *fetch) {
+      if (llvm::is_contained(qrefs, fetch->getOperand(0)))
+        return true;
+      int64_t index = pulse::quditOf(fetch);
+      return index >= 0 && llvm::is_contained(named, index);
+    };
+    for (auto [fetch, before] : late) {
+      if (before <= i || !ofStatement(fetch))
+        continue;
+      // The line as it reaches this statement: through the earlier
+      // statements that took it.
+      mlir::Value line = fetch->getResult(0);
+      while (line.hasOneUse()) {
+        auto earlier =
+            mlir::dyn_cast<simulation::ExpectationOp>(*line.user_begin());
+        if (!earlier || !earlier->isBeforeInBlock(statement))
+          break;
+        unsigned at = 0;
+        while (earlier->getOperand(at) != line)
+          ++at;
+        line = earlier->getResult(at);
+      }
+      if (line.use_empty() ||
+          llvm::is_contained(statement->getOperands(), line))
+        continue;
+      llvm::SmallVector<mlir::Value> lines(statement.getLines());
+      llvm::SmallVector<mlir::Type> types(statement->getResultTypes());
+      lines.push_back(line);
+      types.push_back(line.getType());
+      builder.setInsertionPoint(statement);
+      auto taking = simulation::ExpectationOp::create(
+          builder, statement.getLoc(), types, lines, statement.getNumber(),
+          statement.getOperatorName(), /*start_cycles=*/{},
+          /*duration_cycles=*/{}, /*period_cycles=*/{});
+      for (mlir::NamedAttribute attribute : statement->getDiscardableAttrs())
+        taking->setAttr(attribute.getName(), attribute.getValue());
+      if (auto offsets = statement->getAttrOfType<mlir::DenseI64ArrayAttr>(
+              simulation::kLineOffsets)) {
+        llvm::SmallVector<int64_t> wider(offsets.asArrayRef());
+        wider.push_back(0);
+        taking->setAttr(simulation::kLineOffsets,
+                        builder.getDenseI64ArrayAttr(wider));
+      }
+      mlir::Value handed = taking->getResult(lines.size() - 1);
+      line.replaceUsesWithIf(handed, [&](mlir::OpOperand &use) {
+        return use.getOwner() != taking.getOperation();
+      });
+      for (unsigned k = 0; k + 1 < lines.size(); ++k)
+        statement->getResult(k).replaceAllUsesWith(taking->getResult(k));
+      statement->erase();
+      statements[i] = statement = taking;
+    }
+  }
+}
+
 static mlir::LogicalResult schedule(mlir::func::FuncOp function,
                                     Resources resources, bool isAlap,
                                     bool withCalls = false) {
@@ -8294,6 +8299,8 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
     });
     if (nested.wasInterrupted())
       return mlir::failure();
+    if (function.getBody().hasOneBlock())
+      hoistLateFetches(function);
   }
   return scheduleFunction(function, resources, isAlap, withCalls);
 }

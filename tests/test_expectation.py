@@ -905,18 +905,25 @@ _SWEEP_STEP = st.one_of(
 def _sweep_source(steps, with_statements):
     # ("late",) fetches q1's drive line there rather than first: a qudit whose
     # only line fetched before a statement is its readout line.
-    late = ("late",) in steps
+    # ("late2",): q1's drive and readout lines both fetched there.
+    late = ("late",) in steps or ("late2",) in steps
+    late2 = ("late2",) in steps
     lines = [
         "def k(q0, q1):",
         "    d0 = get_drive_line(q0)"
         if late
         else "    d0, d1 = get_drive_line(q0), get_drive_line(q1)",
-        "    r0, r1 = get_readout_line(q0), get_readout_line(q1)",
+        "    r0 = get_readout_line(q0)"
+        if late2
+        else "    r0, r1 = get_readout_line(q0), get_readout_line(q1)",
         "    taken = []",
     ]
     for step in steps:
         if step[0] == "late":
             lines.append("    d1 = get_drive_line(q1)")
+            continue
+        if step[0] == "late2":
+            lines.append("    d1, r1 = get_drive_line(q1), get_readout_line(q1)")
             continue
         if step[0] == "E":
             if with_statements:
@@ -990,10 +997,12 @@ def _sweep_source(steps, with_statements):
     policy="alap",
 )
 @example(steps=[("E", 1), ("drive0", 4, 0.1), ("late",), ("loop1", 2, 0.1)], policy="alap_rcp")
+@example(steps=[("E", 1), ("drive0", 2, 0.1), ("late2",), ("sync", 1, 0.1)], policy="alap")
+@example(steps=[("E", 1), ("drive0", 2, 0.1), ("late2",), ("sync", 1, 0.1)], policy="alap_rcp")
 def test_mixed_programs_fuse_schedule_and_export_as_without_their_statements(steps, policy):
     # Statements anywhere (several in a row too), drives of mixed amplitudes,
     # readouts and other lines' ops between a statement and the next drive.
-    held = _held(s[0] for s in steps if s[0] not in ("E", "late"))
+    held = _held(s[0] for s in steps if s[0] not in ("E", "late", "late2"))
     steps = [s for s in steps if s[0] != "E" or s[1] in held]
     if not any(s[0] == "E" for s in steps):
         return
@@ -1500,6 +1509,77 @@ def test_a_statement_before_any_line_of_its_qudit_is_placed_as_with_one(policy):
     assert got[True][2] == got[False][2]
     first = got[True][0][0] / system.clock_ghz
     assert got[True][1] == pytest.approx(math.exp(-first / 200.0), abs=2e-3)
+
+
+def _sync_last(shape, fetch):
+    """Read 5, L2: b's lines first used by a sync with nothing after it.
+    *fetch*: "early" (b's lines fetched first), "late" (b's drive line after
+    the statement) or "none" (b has no line before the statement)."""
+
+    def k(a, b):
+        d0 = get_drive_line(a)
+        r0 = get_readout_line(a)
+        if fetch != "none":
+            r1 = get_readout_line(b)
+        if fetch == "early":
+            d1 = get_drive_line(b)
+        if shape == "joint, loop of syncs":
+            n = expectation((a, b), number_of_the_second)
+            wait(d0, 4)
+            wait(d0, 4)
+        else:
+            n = expectation(b, number)
+            drive(d0, square(8, 0.0))
+        if fetch != "early":
+            d1 = get_drive_line(b)
+        if fetch == "none":
+            r1 = get_readout_line(b)
+        if shape == "sync(d0, d1)":
+            sync(d0, d1)
+        elif shape == "sync(d0, d1, r0, r1)":
+            sync(d0, d1, r0, r1)
+        else:
+            for _ in range(4):
+                sync(d0, d1)
+            readout(r0, square(8, 0.05))
+        return n
+
+    return pulse.kernel(unroll_threshold=0)(k)
+
+
+@pytest.mark.parametrize("policy", _POLICIES)
+@pytest.mark.parametrize("shape", ["sync(d0, d1)", "sync(d0, d1, r0, r1)", "joint, loop of syncs"])
+def test_a_late_line_whose_first_use_is_a_last_sync_places_the_statement_as_early(shape, policy):
+    system = _lossy_pair()
+    start = np.zeros(4)
+    start[2] = 1.0
+    got = {}
+    for fetch in ("early", "late", "none"):
+        lowered = pulse.compile(_sync_last(shape, fetch), schedule=policy).lower(*system.qudits)
+        got[fetch] = (
+            [s for s, _ in _starts(lowered)],
+            pulse.simulate(lowered, levels=2, initial_state=start).returned,
+        )
+    for fetch in ("late", "none"):
+        assert got[fetch][0] == got["early"][0], (shape, policy, fetch, got)
+        assert got[fetch][1] == pytest.approx(got["early"][1], abs=1e-9)
+    first = got["early"][0][0] / system.clock_ghz
+    assert got["early"][1] == pytest.approx(math.exp(-first / 200.0), abs=2e-3)
+    if policy.startswith("alap"):
+        assert got["early"][0] == [8]
+
+
+def test_a_statement_that_names_its_qudits_loads_back():
+    # F1: load keeps simulation.qudits (and the statement's other own
+    # attributes), so a printed statement that names its qudits reads back.
+    text = _TAKEN.replace(
+        'operator_name = "number__0"}',
+        'operator_name = "number__0", simulation.qudits = array<i64: 0>}',
+    )
+    assert "simulation.qudits" in text
+    loaded = pulse.load(text, entry="taken", qudits=[OSCILLATOR.qudits[0]])
+    line = next(x for x in loaded.mlir().splitlines() if "simulation.expectation" in x)
+    assert "simulation.qudits = array<i64: 0>" in line
 
 
 def test_a_frame_change_after_a_statement_after_a_wait_stays_where_it_is():

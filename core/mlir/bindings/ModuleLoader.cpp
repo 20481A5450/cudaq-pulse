@@ -916,7 +916,10 @@ public:
             (attribute.getName().getValue() == "classical.variable" &&
              isRunTimeWait(op, marked)) ||
             llvm::is_contained(own, attribute.getName()) ||
-            isDrivePhase(op, attribute))
+            isDrivePhase(op, attribute) ||
+            // A statement's qudits and line offsets are the program's.
+            (attribute.getName().getValue().starts_with("simulation.") &&
+             mlir::isa<simulation::ExpectationOp>(op)))
           attributes.append(attribute);
       op->setAttrs(attributes);
     });

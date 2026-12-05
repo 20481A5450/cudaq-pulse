@@ -144,16 +144,10 @@ def traced(emitter: Any, call_args: list[Any]) -> Expected:
     # qudits, and the lines fetched after it place it (1801).
     indices: list[int] | None = None
     if lineless:
-        known: dict[int, int] = getattr(builder, "_qref_to_qudit", {})
-        found = [known.get(one.vid) for one in named]
-        indices = [i for i in found if i is not None]
-        if len(indices) != len(found):
-            raise CompilationError(
-                "expectation() of a qudit none of whose lines the program has fetched "
-                "before it, in a program whose qudits are given when it runs: fetch one "
-                "first, as get_drive_line(q)",
-                code="unsupported_construct",
-            )
+        # The builder of every compile keeps each qudit's index, given or
+        # bound when the program runs (PackedIRBuilder._qref_to_qudit).
+        known: dict[int, int] = builder._qref_to_qudit
+        indices = [known[one.vid] for one in named]
     number = getattr(builder, "expectation_count", 0)
     builder.expectation_count = number + 1
     if number == 0:
