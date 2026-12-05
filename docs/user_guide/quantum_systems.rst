@@ -458,7 +458,10 @@ again with the same calibration takes what it built before. On
 its fingerprint, its pickles and its system file are as without them. A
 qudit of the same values at its index has the same tuning, whatever its
 label (a label is a name) and metadata; a qudit changed in any other value
-has none, unless a calibration gives it one.
+has none, unless a calibration gives it one. A system at a drift age
+(``drift(qs, age)``) is the exception: its true qudits and couplings keep
+the tunings, controls and g_c of the calibrated ones, the circuit being
+the device's at any age.
 
 What a calibration gives stays with the qudit and the coupling, without
 the calibration: a variant (``qs.replace(layout=...)``, ``clock_ghz=``,

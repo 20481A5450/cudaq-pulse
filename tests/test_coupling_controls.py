@@ -328,7 +328,7 @@ def test_the_shipped_tunings_are_made_when_first_read():
         "print(type(qs.physical_qudits[3].tuning).__name__, loaded())\n"
         "from cudaq_pulse.quantum_systems.drift import Drift, ParameterDrift\n"
         "drifting = Drift({3: ParameterDrift()}, seed=1)(qs, 3600 * pulse.s)\n"
-        "print(type(drifting.physical_qudits[3].tuning).__name__)\n"
+        "print(type(drifting.true_qudits[3].tuning).__name__)\n"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.split() == ["False", "FluxTuning", "True", "FluxTuning"]
@@ -1280,15 +1280,6 @@ def test_a_changed_qudit_has_its_tuning_only_from_a_calibration(shipped):
     )
 
 
-_RATE_HZ = 2.0e5
-
-
-def _shifted(calibrated, seconds, w):
-    """A drift law of one's own (module level, so a drift pickles): the
-    calibrated value plus _RATE_HZ per second."""
-    return calibrated + _RATE_HZ * seconds
-
-
 def test_a_drifting_system_keeps_its_tunings(shipped):
     from cudaq_pulse.quantum_systems.drift import Drift, ParameterDrift
 
@@ -1310,6 +1301,54 @@ def test_a_drifting_system_keeps_its_tunings(shipped):
     assert drifting.as_dict()["tunings"] == system.as_dict()["tunings"]
     back = pickle.loads(pickle.dumps(drifting))
     assert type(back) is type(drifting) and back.physical_qudits[0].tuning == d4
+
+
+_RATE_HZ = 2.0e5
+
+
+def _shifted(calibrated, seconds, w):
+    """A drift law of one's own (module level, so a drift pickles): the
+    calibrated value plus _RATE_HZ per second."""
+    return calibrated + _RATE_HZ * seconds
+
+
+@pulse.kernel
+def _tuned_then_driven(q):
+    drive(get_coupling_line(q), square(40, 0.2))
+    drive(get_drive_line(q), square(40, 0.1))
+
+
+def test_a_coupling_line_program_plays_each_drift_ages_true_values(shipped):
+    # Compiled once, simulated at drift ages in any order: each run plays
+    # the true values of its own age (the qudit's frequency, with its
+    # tuning kept), never those of an age simulated before it.
+    from cudaq_pulse.quantum_systems.drift import Drift
+
+    qs = _alone(shipped.physical_qudits[D4])
+    drift = Drift({D4: {"frequency_hz": _shifted}}, seed=1)
+    low = pulse.compile(_tuned_then_driven, quantum_system=qs).lower(qs.qudits[0])
+
+    def state(system):
+        return pulse.simulate(low, levels=2, quantum_system=system).density_matrix
+
+    def truth(seconds):
+        # The system whose calibrated values are that age's true ones,
+        # simulating the same compiled program.
+        true = drift(qs, seconds * pulse.s).true_qudits[D4]
+        assert true.tuning == qs.physical_qudits[D4].tuning
+        assert true.frequency_hz == qs.physical_qudits[D4].frequency_hz + _RATE_HZ * seconds
+        return qs.replace(qudits={D4: true})
+
+    ages = (0.0, 1.0, 2.0)
+    aged = {t: drift(qs, t * pulse.s) for t in ages}
+    expected = {t: state(truth(t)) for t in ages}
+    assert not np.allclose(expected[1.0], expected[0.0], atol=1e-6)
+    assert not np.allclose(expected[2.0], expected[1.0], atol=1e-6)
+    for order in (ages, ages[::-1], (ages[1], ages[0], ages[2], ages[1])):
+        for t in order:
+            np.testing.assert_allclose(state(aged[t]), expected[t], atol=1e-9)
+    # The age-0 system plays the calibrated values.
+    np.testing.assert_allclose(state(aged[0.0]), state(qs), atol=1e-9)
 
 
 def test_a_system_with_tunings_drives_at_its_dressed_frequencies():

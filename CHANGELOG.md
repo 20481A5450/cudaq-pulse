@@ -585,7 +585,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   system, its fingerprint, its pickles and its system file are what they
   were; a qudit of the same values at its index has the same tuning,
   whatever its label and metadata, and a qudit changed in any other value
-  has none unless a calibration gives it one. Nothing
+  has none unless a calibration gives it one; the true qudits and couplings
+  of a system at a drift age keep the calibrated ones' tunings, controls
+  and g_c. Nothing
   compiles, schedules, exports or simulates differently.
 - **Coupling lines in a kernel.** `get_coupling_line(*qudits)` fetches the
   line of a control of the quantum system, of one qudit the line that tunes
