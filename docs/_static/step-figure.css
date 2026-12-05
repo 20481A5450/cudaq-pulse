@@ -1,0 +1,94 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The tutorials' step figures (step-figure.js). Without the script the key
+ * still shows alone; with it, the still on show. The controls look like those
+ * of the animated figures (pulse-visual.css). Loaded only on a page that has
+ * a step figure.
+ */
+
+.step-figure .step-still:not(.step-key),
+.step-figure.step-live .step-still:not(.step-on) {
+  display: none;
+}
+
+.step-figure.step-live .step-still.step-on {
+  display: block;
+}
+
+/* The line under the picture: the step on show and what it says. It holds
+   three lines of text, five on a narrow screen, so the buttons under it stay
+   where they are from one step to the next. */
+.step-figure .step-figure-status {
+  min-height: 4.2em;
+  margin: 0.3rem 0;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  text-align: left;
+}
+
+@media (max-width: 719.98px) {
+  .step-figure .step-figure-status {
+    min-height: 7em;
+  }
+}
+
+.step-figure .step-figure-controls {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.step-figure .sf-button {
+  min-width: 24px;
+  min-height: 24px;
+  color: var(--pst-color-text-base, inherit);
+  background: var(--pst-color-surface, transparent);
+  border: 1px solid var(--pst-color-border, #c8c8c8);
+  border-radius: 0.25rem;
+  padding: 0.1rem 0.6rem;
+  font-size: max(0.875rem, 14px);
+}
+
+/* Wide enough for "Replay", its longest name, so the buttons after it stay
+   where they are when its name changes. */
+.step-figure .sf-toggle {
+  min-width: 5em;
+}
+
+.step-figure .sf-button[aria-disabled="true"] {
+  color: var(--pst-color-text-muted, #666666);
+  border-color: currentColor;
+  border-style: dashed;
+  cursor: default;
+}
+
+.step-figure .sf-range {
+  flex: 1 1 8rem;
+  min-height: 24px;
+  accent-color: var(--pst-color-primary, #76b900);
+}
+
+@media (forced-colors: active) {
+  .step-figure .sf-button[aria-disabled="true"] {
+    color: GrayText;
+  }
+}
+
+/* On paper: the key still, without the controls. */
+@media print {
+  .step-figure.step-live .step-still {
+    display: none;
+  }
+
+  .step-figure.step-live .step-still.step-key {
+    display: block;
+  }
+
+  .step-figure .step-figure-status,
+  .step-figure .step-figure-controls {
+    display: none;
+  }
+}

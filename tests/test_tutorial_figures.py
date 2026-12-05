@@ -15,9 +15,10 @@ To update a figure, run its script: ``python docs/tutorials/figures/<script>.py`
 The data a script writes for an animated figure (``<script>.json``) must match
 the committed file too, every number to within 1e-3.
 
-A ``themed-figure`` of a page, the fallback figure of a ``toy-flow`` and
-the still of a ``pulse-visual`` each have a ``-dark`` twin, both have a
-title and a description, and the page's ``:alt:`` is the description.
+A ``themed-figure`` of a page, the fallback figure of a ``toy-flow``, the
+still of a ``pulse-visual`` and each still of a ``step-figure`` have a
+``-dark`` twin, both have a title and a description, and the page's
+``:alt:`` is the description (of a step figure's key still).
 
 The scripts of guide and reference pages listed in ``_PAGE_SCRIPTS`` are
 rerun the same way, against the figures committed beside each script; none
@@ -93,11 +94,13 @@ def same_figure(a: str, b: str) -> bool:
 
 def _themed_figures(page: Path):
     """(light file, alt text) of each ``themed-figure`` of *page*, of the
-    ``:fallback:`` figure of each ``toy-flow``, and of each ``pulse-visual``'s
-    still, ``<scene>.svg`` next to its JSON."""
+    ``:fallback:`` figure of each ``toy-flow``, of each ``pulse-visual``'s
+    still, ``<scene>.svg`` next to its JSON, and of each still of a
+    ``step-figure``: the page's ``:alt:`` for its key still, and for the others
+    their own description, which the page shows as the reader steps to them."""
     lines = page.read_text().splitlines()
     for i, line in enumerate(lines):
-        m = re.match(r"\s*\.\. (themed-figure|toy-flow|pulse-visual):: (\S+)", line)
+        m = re.match(r"\s*\.\. (themed-figure|toy-flow|pulse-visual|step-figure):: (\S+)", line)
         if not m:
             continue
         options, key = {}, None
@@ -110,6 +113,15 @@ def _themed_figures(page: Path):
                 options[key] += " " + option.strip()
             else:
                 break
+        if m[1] == "step-figure":
+            series = Path(m[2])
+            count = int(options["steps"])
+            key = int(options.get("key", count))
+            for k in range(1, count + 1):
+                still = page.parent / series.with_name(f"{series.stem}-step{k:02d}{series.suffix}")
+                own = _desc(still)[1] if still.exists() else None
+                yield still, options.get("alt") if k == key else " ".join((own or "").split())
+            continue
         if m[1] == "themed-figure":
             light = m[2]
         elif m[1] == "toy-flow":

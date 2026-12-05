@@ -43,7 +43,8 @@ sys.path.remove(str(_EXT))
 _LONG = a11y.SHORT_ALT + 20
 _ALT = "A schedule on two lines. " + "The drive line plays and the readout line waits. " * 3
 _DIRECTIVE = re.compile(
-    r"^\.\. (image|figure|themed-figure|toy-flow|pulse-visual):: (\S+)\n((?:[ \t]+:[\w-]+:.*\n)+)",
+    r"^\.\. (image|figure|themed-figure|toy-flow|pulse-visual|step-figure):: (\S+)\n"
+    r"((?:[ \t]+:[\w-]+:.*\n)+)",
     re.M,
 )
 _THEMES = ("light", "dark")
@@ -52,8 +53,8 @@ _THEMES = ("light", "dark")
 def _figures() -> list[tuple[str, str, str, str]]:
     """(page, directive, image file, alt text) of each image of the docs that
     has an alt text, the file named from the docs folder as Sphinx names it.
-    A ``toy-flow`` shows its ``:fallback:`` and a ``pulse-visual`` the still
-    of its scene."""
+    A ``toy-flow`` shows its ``:fallback:``, a ``pulse-visual`` the still
+    of its scene and a ``step-figure`` its key still."""
     found = []
     for page in sorted(_DOCS.rglob("*.rst")):
         for kind, target, options in _DIRECTIVE.findall(page.read_text()):
@@ -62,6 +63,10 @@ def _figures() -> list[tuple[str, str, str, str]]:
                 target = option.get("fallback", "")
             elif kind == "pulse-visual":
                 target = str(PurePosixPath(target).with_name(option["scene"] + ".svg"))
+            elif kind == "step-figure":
+                series = PurePosixPath(target)
+                key = int(option.get("key", option["steps"]))
+                target = str(series.with_name(f"{series.stem}-step{key:02d}{series.suffix}"))
             if target and option.get("alt"):
                 file = (page.parent / target).relative_to(_DOCS).as_posix()
                 found.append((page.name, kind, file, option["alt"]))
