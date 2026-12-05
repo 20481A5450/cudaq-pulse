@@ -218,6 +218,16 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
          Core · A control system described in the file
 
+   .. grid-item-card:: ``neutral_atom/drive_line_slew.py``
+
+      A drive line that limits how fast its output may change, as a laser's modulator does: a square pulse refused at compile time, naming the line, the step and the limit, and a Gaussian of the same area kept
+
+      Source: :example:`neutral_atom/drive_line_slew.py <neutral_atom/drive_line_slew.py>`
+
+      .. card-footer::
+
+         Core · A control system described in the file
+
 See also :doc:`user_guide/control_systems`,
 :doc:`user_guide/writing_backends`, and
 :doc:`tutorials/isa_lowering` and :doc:`tutorials/isa_limits`
@@ -514,12 +524,45 @@ For people who run programs without control electronics. Run first:
 
          Core · A CPU
 
+   .. grid-item-card:: ``neutral_atom/transition_carriers.py``
+
+      An atom of three levels, each transition driven on a carrier of its own: ``line.tone`` for 0-1, ``line.tones[(1, 2)]`` for 1-2, each against the two-level closed form
+
+      Source: :example:`neutral_atom/transition_carriers.py <neutral_atom/transition_carriers.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``neutral_atom/decay_per_transition.py``
+
+      The Rydberg level's decay into both ground levels and each coherence's dephasing, stated transition by transition with ``t1_us`` and ``t2_star_us`` mappings, against closed forms
+
+      Source: :example:`neutral_atom/decay_per_transition.py <neutral_atom/decay_per_transition.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
+   .. grid-item-card:: ``neutral_atom/rydberg_blockade.py``
+
+      Two atoms driven at once on their 1-2 tones, with and without ``ResidualZZ(..., levels=(2, 2))``: the blockade, against the exact evolution of three pair states
+
+      Source: :example:`neutral_atom/rydberg_blockade.py <neutral_atom/rydberg_blockade.py>`
+
+      .. card-footer::
+
+         Core · A CPU
+
 The four ``cat/`` examples are the parts of the cat-qubit target that run
 today, a storage mode and its ancilla under ``OscillatorModel``; each
 checks its results against closed forms or numpy, and
 :doc:`targets/cat_qubits/tutorials/storage_mode` walks through them.
-Each target's page lists its examples too: :doc:`targets/transmons/index`
-and :doc:`targets/cat_qubits/index`.
+The three ``neutral_atom/`` examples here and
+``neutral_atom/drive_line_slew.py`` are the parts of the neutral-atom target
+that run today; :doc:`targets/neutral_atoms/target` walks through them.
+Each target's page lists its examples too: :doc:`targets/transmons/index`,
+:doc:`targets/cat_qubits/index` and :doc:`targets/neutral_atoms/index`.
 
 Examples in the other groups simulate too, each to check what its program
 does: ``30_control_systems_compared.py``, ``01_single_qubit_rabi.py``,
