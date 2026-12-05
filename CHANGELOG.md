@@ -1393,6 +1393,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`controller.evaluate_expression` refuses a term without its op, type or
+  operands as documented.** A term whose `"type"` was missing or unknown, or
+  whose `"of"` was missing or not a list, failed with a bare `KeyError` or
+  `TypeError`, and an empty mapping was reported as `None is not a term of
+  the expression vocabulary`. Each now raises `pulse.InvalidValueError` that
+  shows the term and says what it lacks. Every expression that evaluated
+  before gives the same value.
 - **A program simulated again keeps nothing of its last system.** A program
   simulated with `quantum_system=` a system without couplings, thermal
   populations or readout crosstalk, after a simulation on a system with
