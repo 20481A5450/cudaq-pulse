@@ -1231,6 +1231,25 @@ def test_a_kept_loop_whose_listed_phases_pass_pi_is_checked_as_if_they_did_not(r
 
 
 @pytest.mark.level0
+def test_a_kept_loop_of_too_many_rounds_to_know_its_late_phases_takes_the_largest_step():
+    import math
+
+    # After 10**16 rounds the rounding of the listed phases may leave the
+    # last round's phase rad off: the drive after the loop, turned by pi
+    # from it, is read as any phase, and its step as the most it can be.
+    box = _box(DriveLine(0, max_slew_per_ns=0.15), 1)
+    rounds = 10**16
+    (text,) = [
+        str(v)
+        for v in _refused(_turned_across_pi(2.4, math.pi, rounds), box, Q[0]).violations
+    ]
+    end = 12 * rounds
+    assert (
+        f"the drive at {end} changes by 0.2 per ns from the drive at {end - 8} it follows" in text
+    )
+
+
+@pytest.mark.level0
 def test_lines_of_their_own_periods_leave_a_summarized_loop_at_the_phases_of_every_round():
     import math
 

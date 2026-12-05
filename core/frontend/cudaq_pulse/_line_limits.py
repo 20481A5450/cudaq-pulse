@@ -63,6 +63,10 @@ _TWO_PI_BITS = 189
 # turned by its rounds times the difference of two listed phases, so it is
 # at most rounds * 2**-51 off, besides the rounding of the sum.
 _LISTED = 2.0**-51
+# The most that rounding (_LISTED, per round) may leave a late round's phase
+# off by and still count: past it, some 2.3e9 rounds, the drive's phase is
+# read as unknown and its steps as the most they can be.
+_SLACK_MOST = 1e-6
 
 
 def _turned(rounds: int, now: float, before: float) -> float:
@@ -335,11 +339,15 @@ class _Played:
         self.start: int = event["start_cycles"] + shift
         self.end: int = event["end_cycles"] + shift
         self.ctx = ctx
-        # Its tone's phase, the walk's turned by *turned* in later rounds.
+        # Its tone's phase, the walk's turned by *turned* in later rounds;
+        # unknown where the rounding of listed phases (_LISTED) may leave it
+        # off by more than _SLACK_MOST.
         phase = event["phase_rad"]
-        self.phase: float | None = None if phase is None else phase + turned
-        # How far that phase may be off for the rounding of listed phases
-        # (_LISTED): 0 for a drive the walk lists.
+        self.phase: float | None = (
+            None if phase is None or slack > _SLACK_MOST else phase + turned
+        )
+        # How far that phase may be off for that rounding: 0 for a drive the
+        # walk lists.
         self.slack = slack
         # Its violations of the slew limit and of the offset limit, each a
         # tuple of text and times (ints), in order.

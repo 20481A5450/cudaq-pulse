@@ -1415,6 +1415,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   does, is within the bound the backend program page states, modulo a
   turn, of the phase the flat export lists.
   `controller.check()` counts phases the same way.
+- **The slew check reads a kept loop's late rounds at their phases.** The
+  check read a late round of a kept loop as an earlier round turned by a
+  float product of its rounds and the step between rounds, some 1e-8 rad off
+  after 10**8 rounds. A drive after such a loop that turns the tone by a
+  whole turn (`shift_phase(d.tone, 2 * math.pi)` after 10**8 rounds of
+  `shift_phase(d.tone, 0.5)`) was taken as a step and refused, though it
+  plays on as one envelope. The turn is now reduced by whole turns in
+  integers and rounded once. Past some 2.3e9 rounds, where the rounding of
+  listed phases may leave a late round's phase more than 1e-6 rad off, the
+  check reads that phase as unknown and the step as the most it can be.
 - **A program simulated again keeps nothing of its last system.** A program
   simulated with `quantum_system=` a system without couplings, thermal
   populations or readout crosstalk, after a simulation on a system with
