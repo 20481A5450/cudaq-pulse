@@ -1397,6 +1397,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Simulating part of such a system reads the same list. Every dressed
   level, tone, frequency, fingerprint, pickle and export is as before, and
   a system that never asks for such a level does no new work.
+- **A wait length out of range at call time is an `InvalidValueError`.**
+  A wait whose length is computed from float parameters, given a length
+  that is not finite, rounds to a negative number of cycles or falls
+  outside its bounds, and the program-length checks those lengths feed
+  ("with these wait lengths the program lasts more than ..."), raised a
+  bare `ValueError`, which is not a `PulseError`. They now raise
+  `InvalidValueError` with the same messages; it is a `ValueError`, so
+  existing handlers keep working (#565).
 
 ### Fixed
 
