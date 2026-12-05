@@ -4,6 +4,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 //===----------------------------------------------------------------------===//
+//
+// Compiled twice (cudaq-pulse/Analysis/Variant.h): as itself, and with
+// PULSE_COUPLED 1 by ProgramTreeCoupled.cpp, the variant that knows the ops
+// of a coupling line. What only that variant has is under `#if
+// PULSE_COUPLED`, so the tree of a module without a coupling line is made
+// by the code that made it before coupling lines were read.
+//
+//===----------------------------------------------------------------------===//
 
 #include "ProgramTree.h"
 #include "llvm/ADT/DenseMap.h"
@@ -130,7 +138,12 @@ Ref opNumberOf(mlir::Operation &op) {
 }
 
 bool isLine(mlir::Type type) {
+#if PULSE_COUPLED
+  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::CouplingLineType>(type);
+#else
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(type);
+#endif
 }
 
 bool isTone(mlir::Type type) { return mlir::isa<pulse::ToneType>(type); }
@@ -157,12 +170,28 @@ public:
     for (mlir::Operation &top : *module.getBody())
       if (!called.contains(&top))
         top.walk([&](mlir::Operation *op) {
+#if PULSE_COUPLED
+          if (mlir::isa<pulse::GetCouplingLineOp>(op))
+            acquired.push_back(op);
+#endif
           if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
             acquired.push_back(op);
         });
     Ref lines = list();
     for (mlir::Operation *op : acquired) {
       lineIndex.try_emplace(op, Number{static_cast<int64_t>(lineIndex.size())});
+#if PULSE_COUPLED
+      // A coupling line is named by every qudit it acts on, in the order
+      // its fetch gives them, as lines() lists it: ("coupling", qudits).
+      if (mlir::isa<pulse::GetCouplingLineOp>(op)) {
+        Ref qudits = list();
+        for (int64_t qudit : pulse::couplingQudits(op))
+          append(qudits, number(qudit));
+        append(lines,
+               tuple(text("coupling"), Ref(PyList_AsTuple(qudits.get()))));
+        continue;
+      }
+#endif
       append(lines,
              tuple(text(mlir::isa<pulse::GetDriveLineOp>(op) ? "drive"
                                                              : "readout"),
@@ -285,6 +314,22 @@ private:
     for (mlir::Operation &op : block) {
       bool pulsed = mlir::isa<pulse::DriveOp, pulse::ReadoutOp>(op);
       bool wait = mlir::isa<pulse::WaitOp>(op);
+#if PULSE_COUPLED
+      // A pulse on a coupling line with no tone (pulse.drive_baseband): a
+      // drive on its line, of no tone (-1). A drive at a tone of a coupling
+      // line is a pulse.drive, and its node names that tone as any drive's.
+      if (mlir::isa<pulse::DriveBasebandOp>(op)) {
+        auto [start, shifts] = timing(op);
+        append(
+            out,
+            tuple(text("drive"), opNumberOf(op),
+                  number(indexOf(op.getOperand(0))), number(int64_t{-1}),
+                  std::move(start), number(pulse::scheduledDuration(&op)),
+                  std::move(shifts),
+                  truth(static_cast<bool>(op.getDiscardableAttr(variable)))));
+        continue;
+      }
+#endif
       if (pulsed || wait ||
           mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
                     pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op)) {
@@ -362,10 +407,24 @@ private:
 
 } // namespace
 
-PyObject *cudaq_pulse::programTree(mlir::ModuleOp module, bool calls) {
+#if PULSE_COUPLED
+PyObject *cudaq_pulse::coupledProgramTree(mlir::ModuleOp module, bool calls) {
   try {
     return Tree(module, calls).read().release();
   } catch (const PythonFailed &) {
     return nullptr;
   }
 }
+#else
+PyObject *cudaq_pulse::programTree(mlir::ModuleOp module, bool calls) {
+  // A module that holds a coupling line is read by the variant that knows
+  // its ops; the attribute is asked only once a context has registered them.
+  if (pulse::saysCouplingLines(module)) [[unlikely]]
+    return coupledProgramTree(module, calls);
+  try {
+    return Tree(module, calls).read().release();
+  } catch (const PythonFailed &) {
+    return nullptr;
+  }
+}
+#endif

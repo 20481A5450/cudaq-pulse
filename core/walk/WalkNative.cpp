@@ -17,12 +17,16 @@
 // context of this module's own that has the dialects of the main
 // extension's shared context. The Program it returns keeps that copy, so
 // that every later reading of the program reads it without reading the
-// module again.
+// module again. A module that holds a coupling line is read into a context
+// that registers their ops (cudaq-pulse/Dialect/Pulse/CouplingLines.h), as
+// the main extension reads a pickled one: its bytecode says so.
 //
 //===----------------------------------------------------------------------===//
 
 #include "ContextDialects.h"
 #include "ProgramTree.h"
+
+#include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
 
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
@@ -35,6 +39,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nb = nanobind;
@@ -54,10 +59,13 @@ namespace {
 /// of a reading (a collection of garbage), does not wait either: its module
 /// waits in `unfreed` for the next holder of the lock to free it.
 struct Context {
-  Context()
+  /// `coupled`: the context registers the ops of coupling lines.
+  explicit Context(bool coupled)
       : context(cudaq_pulse::sharedContextDialects(),
                 mlir::MLIRContext::Threading::DISABLED) {
     context.loadAllAvailableDialects();
+    if (coupled)
+      pulse::registerCouplingLines(context);
   }
 
   /// Frees the modules of programs freed while the lock was taken. The
@@ -111,13 +119,16 @@ private:
 /// extension's copies for a lowering (cudaq_pulse::copyForLowering), the
 /// thread replaces it once it has read 256 modules or 2^20 words of them
 /// (bytes / 8) into it, so that what the modules uniqued in it is freed
-/// with the programs read into it.
-std::shared_ptr<Context> readingContext(size_t bytes) {
+/// with the programs read into it. A module that holds a coupling line
+/// (`coupled`) is read into a context that registers their ops, which the
+/// thread keeps apart.
+std::shared_ptr<Context> readingContext(size_t bytes, bool coupled) {
   constexpr int kMostReads = 256;
   constexpr size_t kMostWords = size_t(1) << 20;
-  thread_local std::shared_ptr<Context> current;
+  thread_local std::shared_ptr<Context> plain, withCouplingLines;
+  std::shared_ptr<Context> &current = coupled ? withCouplingLines : plain;
   if (!current || current->reads >= kMostReads || current->words >= kMostWords)
-    current = std::make_shared<Context>();
+    current = std::make_shared<Context>(coupled);
   ++current->reads;
   current->words += bytes / 8;
   return current;
@@ -174,7 +185,9 @@ Program readProgram(nb::handle module) {
   // (module bytecode, source bytecode, ...): what pickling writes.
   nb::object state = module.attr("serialize")();
   nb::bytes bytes = nb::cast<nb::bytes>(state[0]);
-  std::shared_ptr<Context> context = readingContext(bytes.size());
+  std::shared_ptr<Context> context = readingContext(
+      bytes.size(), cudaq_pulse::writtenWithCouplingLines(
+                        std::string_view(bytes.c_str(), bytes.size())));
   mlir::OwningOpRef<mlir::ModuleOp> read;
   std::string failure;
   {
