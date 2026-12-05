@@ -29,7 +29,7 @@ from cudaq_pulse.classical import Link
 from cudaq_pulse.classical import calibration as cal
 from cudaq_pulse.classical.loop import EstimateLog, ParameterStore
 from cudaq_pulse.quantum_systems import transmon_surface17
-from cudaq_pulse.quantum_systems.drift import OrnsteinUhlenbeck, ParameterDrift, TelegraphT1
+from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck, Telegraph
 
 # square(pi_duration, pi_amp) is a pi pulse; at half the amplitude, a pi/2.
 pi_duration = 20 * pulse.ns
@@ -150,19 +150,24 @@ if __name__ == "__main__":
     print("\n=== 2. Tracking a drifting quantum system between shots ===")
     # T1 switches between its calibrated value and a quarter of it, and the
     # frequency wanders: drift far faster than a real chip's.
-    drift = ParameterDrift(
-        frequency=OrnsteinUhlenbeck(100e3, correlation_time=5 * pulse.s),
-        t1=TelegraphT1(low_fraction=0.25, dwell_time=2 * pulse.s),
-        amplitude=None,
+    drift = Drift(
+        {
+            0: {
+                "frequency_hz": OrnsteinUhlenbeck(100e3, correlation_time=5 * pulse.s),
+                "t1_us": Telegraph(low_fraction=0.25, dwell_time=2 * pulse.s),
+            }
+        },
+        seed=21,
     )
-    qpu = qs.replace(parameter_drift={0: drift}, parameter_drift_seed=21)
+    age = 0 * pulse.s
     shots = np.random.default_rng(21)
     store = ParameterStore(alpha=1.0, beta=10_000.0, mean_hz=0.0, sigma_hz=1e6)
     log = EstimateLog()
-    compiled = pulse.compile(t1_shot, quantum_system=qpu)
+    compiled = pulse.compile(t1_shot, quantum_system=qs)
     iterations, block = 6000, 150
     for i in range(iterations):
         alpha, beta, mean, sigma = store.values("alpha", "beta", "mean_hz", "sigma_hz")
+        qpu = drift(qs, age)  # the quantum system at this iteration's age
         true = qpu.true_qudits[0]
         # T1: excite, wait, measure.
         wait_ns = cal.t1_wait(alpha, beta)
@@ -179,7 +184,7 @@ if __name__ == "__main__":
                 "t1_us",
                 beta / alpha / 1e3,
                 truth=true.t1_us,
-                time_s=qpu.parameter_drift_time / pulse.s,
+                time_s=age / pulse.s,
             )
             log.record(i, "offset_hz", mean, uncertainty=sigma, truth=offset_hz)
             # Forget, to follow the drift.
@@ -188,7 +193,7 @@ if __name__ == "__main__":
         store.update(
             {"alpha": alpha, "beta": beta, "mean_hz": mean, "sigma_hz": sigma}, iteration=i
         )
-        qpu.advance(1 * pulse.ms)
+        age += 1 * pulse.ms
     for e in log.series("t1_us")[:6]:
         print(f"  t = {e.time_s:5.2f} s  T1 estimate {e.value:5.1f} us  true {e.truth:5.1f} us")
     split = qudit.t1_us * (1 + 0.25) / 2
@@ -204,7 +209,7 @@ if __name__ == "__main__":
     wait_ns = 8000
     t1_now = qpu.true_qudits[0].t1_us
     p_full = pulse.simulate(
-        compiled.lower(qpu.qudits[0], wait_ns, pi_duration, pi_amp), dt_ns=0.25
+        compiled.lower(qs.qudits[0], wait_ns, pi_duration, pi_amp), dt_ns=0.25, quantum_system=qpu
     ).level_population(1)
     print(
         f"  check at {wait_ns / 1e3:.0f} us: simulated P(1) = {p_full:.3f}, "

@@ -273,12 +273,11 @@ simulation data: no export carries it. A system file holds a mapping as
 What reads a qudit's T1 as one number reads the stated transitions: the
 readout model's decay window and IQ points take the decay ``(1, 0)``, the
 idle exposure report takes what leaves level 1 and the dephasing of the
-0-1 coherence, and the default reset wait is five times the slowest time in
-which the populations settle (T1 for a ladder). The readout readers take
+0-1 coherence. The readout readers take
 ``(1, 0)`` alone because a 1 that decays to 2 is not read as 0, while the
 exposure report counts every decay out of level 1, since each one loses the
-qubit's state. A drift of T1 (``TelegraphT1``) switches one number and is
-refused on such a qudit.
+qubit's state. A drift law moves one number and is refused on a T1 stated
+per transition.
 
 Qudit handles
 -------------
