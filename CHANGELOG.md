@@ -575,8 +575,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulates without a control system only: a controller's limits are not
   checked on a coupling line and such a program is not exported yet, so
   compiling for a control system, `export_to_controller` and
-  `export_to_emulator` raise an `UnsupportedError` that says to compile it
-  for a quantum system with no control system and to simulate it there.
+  `export_to_emulator` raise an `UnsupportedError` that says that
+  `pulse.simulate` simulates it, compiled for a quantum system with no
+  control system.
   Not yet
   either: its emulation (`classical.emulation.emulate`
   raises `UnsupportedError`), its operator forms (`lowered.mlir("qop")`,

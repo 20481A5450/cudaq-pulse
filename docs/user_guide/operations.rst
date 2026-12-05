@@ -173,9 +173,9 @@ a coupling line yet, and the formats of ``export_to_controller`` and
 ``export_to_emulator`` hold no pulse on one. Both
 raise ``UnsupportedError``, and so does compiling the kernel for a quantum
 system that has a control system (where the limits are checked: for a
-kernel whose check runs at each call, at the call); the error says to
-compile it for a quantum system with no control system and to simulate it
-there. ``classical.emulation.emulate`` does not
+kernel whose check runs at each call, at the call); the error says that
+``pulse.simulate`` simulates it, compiled for a quantum system with no
+control system. ``classical.emulation.emulate`` does not
 play a pulse on a coupling line yet either, and raises ``UnsupportedError``
 too, as do the program's operator forms (``lowered.mlir("qop")``,
 ``"cudm"``, ``"llvm"``), which ``simulate`` does not need for it, and its

@@ -337,8 +337,8 @@ refuseCouplingLines(mlir::ModuleOp module) {
         "without a control system only: a controller's limits are not "
         "checked on a coupling line and it is not exported yet (not in "
         "cudaq-pulse.controller/1, cudaq-pulse.controller/2 or "
-        "cudaq-pulse.emulation/1). Compile it for a quantum system with no "
-        "control system, and simulate it there");
+        "cudaq-pulse.emulation/1). pulse.simulate simulates it, compiled "
+        "for a quantum system with no control system");
 }
 
 /// Refuse a program that holds a coupling line where its operator program
