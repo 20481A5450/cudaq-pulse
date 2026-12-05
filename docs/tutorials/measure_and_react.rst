@@ -230,6 +230,23 @@ Take 1000 shots. The ``seed`` makes them repeatable:
       and a run of five alike is no surprise; only the share that read 1
       is fixed by the state.
 
+      .. themed-figure:: figures/parity_shots.svg
+         :alt: The 1000 shots of measure_parity, one square per shot in the order they were taken, 100 to a row. 500 read 1 and 500 read 0, with no pattern in which do.
+         :width: 100%
+
+         The same 1000 shots, one square each. The squares that stand out
+         read 1, an even photon number.
+
+      .. themed-figure:: figures/parity_photons.svg
+         :alt: The population of each photon number of the storage mode in measure_parity, from 0 to 9, even numbers as solid bars and odd numbers hatched. The coherent state of 2.23 photons on average is spread over both parities, 0.506 of it on even numbers, so the parity readout is close to a coin toss.
+         :width: 100%
+
+         The photon numbers of the storage mode, even and odd.
+
+      What to notice: the coherent state spreads over even and odd photon
+      numbers in near equal parts, which is why the parity readout is a
+      coin toss here; an even or odd cat would read one way every time.
+
 Branch on the outcome
 ---------------------
 
@@ -378,6 +395,12 @@ the controller takes while the shot runs.
         ready for the next parity measurement whichever parity it found;
       - 99.4% of the ancilla's population ends in ``|0>``.
 
+      .. themed-figure:: figures/parity_reset_outcomes.svg
+         :alt: The share of the parity measurement and reset's 1000 shots that read 1: 0.500 at the first readout, which reads the storage mode's parity, and 0.004 at the second, after the conditional pi pulse.
+         :width: 100%
+
+         The shots that read 1, before and after the reset.
+
 How the simulator follows both outcomes
 ---------------------------------------
 
@@ -444,6 +467,14 @@ Print the likely branches:
 
       Each branch's ``levels`` are what its readouts found, here the
       ancilla's. Both likely branches end with a second readout of 0.
+
+      .. themed-figure:: figures/parity_reset_branches.svg
+         :alt: The branches of the parity measurement and reset's simulation, by the outcome of each readout: first read 0 with probability 0.500; first read 1 with probability 0.500. Every likely branch reads 0 the second time; 0 then 0: 0.500, 1 then 0: 0.494, 1 then 1: 0.006.
+         :width: 100%
+
+         Every branch of the parity measurement and reset. Line widths
+         follow the probabilities: the two thick paths are the ones the loop
+         prints.
 
       The branches the loop skips hold the rare paths, such as an ancilla
       that decayed during the wait. Because every branch is followed, the
@@ -527,6 +558,13 @@ clock:
       read 1. On the other shots, its line idles for the same 40 cycles,
       and the second readout starts at cycle 1520 on every shot, so the
       program's timing doesn't depend on the outcome.
+
+      .. themed-figure:: figures/parity_reset_timeline.svg
+         :alt: Timeline of the parity measurement and reset on the storage mode's drive line and the ancilla's drive and readout lines. A push displaces the mode; the ancilla plays a pi/2 pulse, waits 480 ns, plays a second pi/2 pulse and is read out for 200 ns; then a pi pulse from 740 to 760 ns plays only if that readout read 1, and a second readout from 760 ns starts at the same time either way.
+         :width: 100%
+
+         The schedule of the parity measurement and reset, in nanoseconds.
+         The dashed π pulse is driven only when the parity readout reads 1.
 
 With a controller's feedback latency
 ------------------------------------

@@ -190,6 +190,12 @@ when each pulse is driven:
          drive      1      0
          drive      2      0
 
+      .. themed-figure:: figures/register_modes.svg
+         :alt: Timeline of displace_all on 3 drive lines, S1 drive, S2 drive, S3 drive. Each plays the same square pulse, all from 0 to 20 ns.
+         :width: 100%
+
+         ``displace_all`` on S1, S2 and S3.
+
       What to notice: each storage mode has its own drive line, so the
       three pulses are driven at the same time.
 
@@ -346,6 +352,12 @@ Compile with each and find the second qudit's pulse:
          alap: second mode's pulse at cycle [80]
          asap: second mode's pulse at cycle [0]
 
+      .. themed-figure:: figures/alap_asap_modes.svg
+         :alt: Two timelines of the uneven kernel on the storage modes S1 and S2. S1 plays three pulses and S2 one, and both readouts start at 60 ns. As late as possible, S2's pulse plays from 40 ns, right before the readouts; as early as possible, from 0 ns, and S2 then idles until it is measured.
+         :width: 100%
+
+         ``uneven`` under both policies, in nanoseconds of the 2 GHz clock.
+
       What to notice:
 
       - only the second mode's pulse moves;
@@ -424,6 +436,12 @@ Two coupled qubits
 
          chi, exact energies: -2.5074 MHz
          chi, formula:        -2.5600 MHz
+
+      .. themed-figure:: figures/dispersive_shift.svg
+         :alt: The storage mode's frequency with its transmon ancilla in |0> and in |1>. Through their 80 MHz coupling, the ancilla in |1> moves the mode by chi, -2.5074 MHz from the exact energies; the perturbative formula puts it at -2.5600 MHz.
+         :width: 80%
+
+         The mode's frequency with the transmon in each level.
 
       What to notice: the shift is megahertz, not kilohertz: here it is
       wanted, as the way an ancilla reads a cat's photon-number parity.
@@ -541,6 +559,19 @@ neighbour in its ground state and excited.
       What to notice: the simulated chi is the exact one to within a
       thousandth: the simulator evolves the coupled pair as it is, with no
       dispersive approximation, and the formula is off by 2%.
+
+      The same simulation at other idle times shows the phase growing in
+      step with the time, at the rate chi:
+
+      .. themed-figure:: figures/dispersive_ramsey.svg
+         :alt: The phase the storage mode's coherence gains with its ancilla in |1> rather than |0>, against the idle time from 0 to 1000 ns, simulated, beside the line of slope chi from the exact energies. The points sit on the line, never more than 0.020 radians off; at 1000 ns the phase is -15.73 radians.
+         :width: 100%
+
+         The phase the mode gains with the transmon in ``|1>``, against the
+         idle time.
+
+      What to notice: the points lie on one straight line through zero:
+      the phase grows at one steady rate, chi, from the very start.
 
 Where to go next
 ----------------

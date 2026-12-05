@@ -146,6 +146,12 @@ machine. It holds:
          OscillatorModel(levels={0: 30})
          [0.0, 4000000000.0, 8000000000.0, 12000000000.0]
 
+      .. themed-figure:: figures/storage_levels.svg
+         :alt: The 5 lowest of the 30 levels the simulator keeps for the storage mode, evenly spaced: every step is 4.000 GHz, the frequency the drive is tuned to, so a drive moves population up and down the whole ladder.
+         :width: 60%
+
+         The lowest levels the simulator keeps for this storage mode.
+
       What to notice: the levels are evenly spaced, 4 GHz apart. A drive
       tuned to the mode moves population up and down the whole ladder,
       not between two levels.
@@ -234,6 +240,15 @@ Each qudit has two lines:
       - the kernel returns the readout's outcome: a readout of the mode
         itself counts its photons, every photon number an outcome of its
         own.
+
+      .. themed-figure:: figures/displace_pulse.svg
+         :alt: The drive pulse of the displace kernel at amplitude 0.1: a square pulse 40 ns long, at one height from its start to its end.
+         :width: 100%
+
+         The drive pulse at amplitude 0.1, as the drive line plays it.
+
+      What to notice: the pulse is flat: on a linear mode its area alone sets how far it
+      displaces the state, whatever its shape.
 
 Inside a kernel, the operations are used by their bare names. Editors that
 use Pylance or pyright complete and check them with no setup (see
@@ -328,10 +343,31 @@ evolves it on the CPU, with the qudit's relaxation and dephasing included.
          7 photons: 0.060
          mean photon number: 4.000
 
+      .. themed-figure:: figures/displace_photons.svg
+         :alt: The population of each photon number of the storage mode after the 0.1 pulse, from 0 to 14 photons, beside a Poisson distribution of the same mean, 4.000 photons. Both peak at 3 and 4 photons, at 0.195, and the two never differ by as much as 0.001.
+         :width: 100%
+
+         The population of each photon number after the pulse, with a
+         Poisson distribution of the same mean.
+
       What to notice: the photon numbers follow a Poisson distribution of
       mean ``|beta|^2 = 4``, the mark of a coherent state, and the levels
       above 7 hold the rest. A cat qubit's two states are two such
       coherent states, of amplitudes ``beta`` and ``-beta``.
+
+      The simulation also returns the mode's density matrix, from which
+      its Wigner function follows, a picture of the state in the plane of
+      the complex amplitude:
+
+      .. themed-figure:: figures/displace_wigner.svg
+         :alt: The Wigner function of the storage mode at the end of the call, over the plane of the complex amplitude alpha. The readout counted the photons and so erased the coherent state's phase: what is left is a ring around the origin, highest at radius 1.88, near the square root of the mean photon number, 2.00, and the mean amplitude is 0.00.
+         :width: 60%
+
+         The Wigner function of the mode at the end of the call.
+
+      What to notice: the state is a ring, not the round peak of a coherent state at
+      ``beta``: the readout counted the photons, and a photon number has no
+      phase. The ring lies near the coherent state's ``|beta|``.
 
 Sweep the amplitude
 -------------------
@@ -401,6 +437,13 @@ An experiment repeats the program over a range of amplitudes:
          amplitude 0.05: mean photon number 1.000
          amplitude 0.10: mean photon number 4.000
          amplitude 0.15: mean photon number 9.000
+
+      .. themed-figure:: figures/displace_sweep.svg
+         :alt: The simulated mean photon number after the 40 ns square pulse, for drive amplitudes from 0 to 0.15, with the closed form (A T / 2) squared. It grows from 0.00 to 9.00 as the square of the amplitude, every simulated point on the curve, and has no maximum: a linear mode has no pi pulse.
+         :width: 100%
+
+         The mean photon number after the pulse, for each amplitude, with
+         the closed form.
 
       What to notice: the photon number grows as the square of the
       amplitude, ``|beta|^2 = (A T / 2)^2``. A linear mode has no π pulse:
@@ -484,6 +527,13 @@ evolution.
       ``records`` holds one row per shot and one column per readout, here
       the kernel's single readout. Each outcome is the number of photons
       that shot found.
+
+      .. themed-figure:: figures/displace_shots.svg
+         :alt: The photon numbers that 1000 sampled shots found, as the fraction of the shots at each number from 0 to 11, beside the simulated population of each. The shots scatter around the populations; their mean, 3.95 photons, is near the simulated mean of 4.000.
+         :width: 100%
+
+         The photon numbers the 1000 shots found, with the population of
+         each.
 
       What to notice: the shots scatter over the photon numbers, and their
       mean comes close to the mean photon number of 4 that the simulation
@@ -588,6 +638,14 @@ Then draw and save the schedule:
 
          figure = scheduled.timeline()
          figure.savefig("displace_schedule.svg")
+
+      .. themed-figure:: figures/displace_schedule.svg
+         :alt: Timeline of one call of the displace kernel on the storage mode: a 40 ns square drive pulse, then, where sync puts it, a 200 ns square readout pulse on the readout line.
+         :width: 100%
+
+         The schedule of one call, in nanoseconds: each pulse is its
+         envelope as the controller plays it. ``timeline()`` draws the
+         same schedule as bars, in clock cycles.
 
 The same program as MLIR
 ------------------------
