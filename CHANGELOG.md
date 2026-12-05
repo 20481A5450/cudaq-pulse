@@ -1386,6 +1386,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Close Matplotlib figure when `viz.save_schedule` fails.** `viz.save_schedule`
+  now closes its figure in a `finally` block so failed writes (such as an
+  unsupported file extension or missing directory) do not leak open figures.
 - **A program simulated again keeps nothing of its last system.** A program
   simulated with `quantum_system=` a system without couplings, thermal
   populations or readout crosstalk, after a simulation on a system with
