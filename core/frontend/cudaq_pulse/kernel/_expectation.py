@@ -11,8 +11,9 @@ operators a simulation needs (``runtime._expectations``).
 
 Not built yet, and refused by name: a statement in a loop, in an arm of an
 if, in a kernel called with a schedule of its own, or in a program whose idle
-windows are replaced. Refused: a qudit none of whose lines the program has
-fetched before it, and a qudit named twice.
+windows are replaced. Refused: a qudit named twice. A qudit none of whose
+lines is fetched yet is named by index (``simulation.qudits``); the lines
+fetched after the statement place it.
 """
 
 from __future__ import annotations
@@ -28,7 +29,8 @@ __all__: list[str] = []
 
 # OpCodes
 # [lines n, (in, out, line type) per line, number, the operator's name: its
-# length in bytes, then the bytes eight to a word]
+# length in bytes, then the bytes eight to a word; where a qudit it names has
+# no line yet, the count and indices of the qudits it names]
 _EXPECTATION = 49
 
 _LINE_TYPE_CODES = {"drive_line": 0, "readout_line": 1}
@@ -128,16 +130,25 @@ def traced(emitter: Any, call_args: list[Any]) -> Expected:
         raise _not_yet("in a loop")
     lines = emitter._lines
     values: list[IRValue] = []
+    lineless = False
     for one in named:
         before = len(values)
         for fetch in ("get_drive_line", "get_readout_line"):
             held = lines.held.get((one.vid, fetch))
             if held is not None:
                 values.append(held.cells[0].value)
-        if len(values) == before:
+        lineless |= len(values) == before
+    # A qudit none of whose lines is fetched yet: the statement names its
+    # qudits, and the lines fetched after it place it (1801).
+    indices: list[int] | None = None
+    if lineless:
+        known: dict[int, int] = getattr(builder, "_qref_to_qudit", {})
+        found = [known.get(one.vid) for one in named]
+        indices = [i for i in found if i is not None]
+        if len(indices) != len(found):
             raise CompilationError(
                 "expectation() of a qudit none of whose lines the program has fetched "
-                "before it: the statement stands where the qudit's lines are; fetch one "
+                "before it, in a program whose qudits are given when it runs: fetch one "
                 "first, as get_drive_line(q)",
                 code="unsupported_construct",
             )
@@ -149,7 +160,7 @@ def traced(emitter: Any, call_args: list[Any]) -> Expected:
     name = getattr(operator, "__name__", None) or type(operator).__name__
     symbol = "".join(c if c.isalnum() else "_" for c in name).strip("_") or "operator"
     operands = tuple(values)
-    results = _emitted(builder, operands, number, f"{symbol}__{number}")
+    results = _emitted(builder, operands, number, f"{symbol}__{number}", indices)
     lines.rebind_linear(emitter, "expectation", list(operands), results)
     return Expected(number, operator)
 
@@ -199,16 +210,23 @@ def _taking(builder: Any) -> None:
     builder.__class__ = taking
 
 
-def _emitted(builder: Any, operands: tuple[IRValue, ...], number: int, name: str) -> Any:
+def _emitted(
+    builder: Any,
+    operands: tuple[IRValue, ...],
+    number: int,
+    name: str,
+    qudits: list[int] | None = None,
+) -> Any:
     """The op's results, its record written by *builder*: here for a packed
     builder, which has no case for the op, so that a program without one
     loads none of this."""
     types = tuple(v.vtype for v in operands)
     if not hasattr(builder, "_record"):
         # The in-memory builder of the tests keeps every op as data.
-        return builder.emit(
-            "simulation.expectation", operands, types, {"number": number, "operator_name": name}
-        )
+        attributes: dict[str, Any] = {"number": number, "operator_name": name}
+        if qudits is not None:
+            attributes["simulation.qudits"] = qudits
+        return builder.emit("simulation.expectation", operands, types, attributes)
     vid = builder._next_id
     results = tuple(IRValue(vid + i, vtype) for i, vtype in enumerate(types))
     builder._next_id = vid + len(results)
@@ -219,6 +237,8 @@ def _emitted(builder: Any, operands: tuple[IRValue, ...], number: int, name: str
         words += (value.vid, result.vid, _LINE_TYPE_CODES[value.vtype])
     words += (number, len(encoded))
     words += [_WORD.unpack(padded[i : i + 8])[0] for i in range(0, len(padded), 8)]
+    if qudits is not None:
+        words += [len(qudits), *qudits]
     builder._record(_EXPECTATION, words)
     return results
 

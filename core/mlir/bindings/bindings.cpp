@@ -8670,12 +8670,17 @@ public:
       }
 
       case kOpExpectation: {
-        // [n, (in, out, line type) per line, number, name bytes, name words]
-        if (plen < 1 || p[0] < 1 || 3 + 3 * p[0] > plen)
+        // [n, (in, out, line type) per line, number, name bytes, name words,
+        // and, where a qudit it names has no line yet: k, the k qudits it
+        // names in order]
+        if (plen < 3 || p[0] < 0 || 3 + 3 * p[0] > plen)
           throw std::invalid_argument("packed: malformed expectation");
         int64_t n = p[0];
         int64_t number = p[1 + 3 * n], bytes = p[2 + 3 * n];
-        if (number < 0 || bytes < 0 || plen != 3 + 3 * n + (bytes + 7) / 8)
+        int64_t named = 3 + 3 * n + (bytes + 7) / 8;
+        if (number < 0 || bytes < 0 || plen < named ||
+            (plen > named && plen != named + 1 + p[named]) ||
+            (n == 0 && plen == named))
           throw std::invalid_argument("packed: malformed expectation");
         // Only a context of a program that takes expectations has the
         // simulation dialect: the program is built again from its first
@@ -8697,6 +8702,11 @@ public:
                             static_cast<size_t>(bytes)),
             /*start_cycles=*/{}, /*duration_cycles=*/{},
             /*period_cycles=*/{});
+        if (plen > named)
+          expectation->setAttr(
+              simulation::kQudits,
+              builder_->getDenseI64ArrayAttr(
+                  llvm::ArrayRef<int64_t>(p + named + 1, p[named])));
         for (int64_t j = 0; j < n; ++j)
           bind(p[2 + 3 * j], expectation.getResult(j));
         tookExpectation = true;
@@ -9284,10 +9294,31 @@ private:
   /// arm of a branch). Every use of each value is followed, through the
   /// statements, which give each line back.
   static bool heldAnywhere(mlir::Value qudit) {
-    llvm::SmallVector<mlir::Value> work;
+    llvm::SmallVector<mlir::Operation *> fetches;
     for (mlir::Operation *fetch : qudit.getUsers())
       if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(fetch))
-        llvm::append_range(work, fetch->getResults());
+        fetches.push_back(fetch);
+    return heldBy(fetches);
+  }
+
+  /// heldAnywhere() of the qudit numbered `index` in `module`, which a
+  /// statement names without taking a line of it.
+  static bool heldAnywhere(mlir::ModuleOp module, int64_t index) {
+    llvm::SmallVector<mlir::Operation *> fetches;
+    module.walk([&](mlir::Operation *op) {
+      if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
+          pulse::quditOf(op) == index)
+        fetches.push_back(op);
+    });
+    return heldBy(fetches);
+  }
+
+  /// Whether an op other than a statement takes a result of `fetches`, the
+  /// line acquisitions of one qudit, through the statements.
+  static bool heldBy(llvm::ArrayRef<mlir::Operation *> fetches) {
+    llvm::SmallVector<mlir::Value> work;
+    for (mlir::Operation *fetch : fetches)
+      llvm::append_range(work, fetch->getResults());
     llvm::DenseSet<mlir::Value> seen;
     while (!work.empty()) {
       mlir::Value value = work.pop_back_val();
@@ -9347,6 +9378,22 @@ private:
                       "lines (drive it, read it out, wait on it), or take "
                       "the expectation of a qudit the program uses");
       }
+      // So is a qudit it names without a line of it (its lines fetched after
+      // it, or none) that nothing but statements takes a line of.
+      if (auto names =
+              op->getAttrOfType<mlir::DenseI64ArrayAttr>(simulation::kQudits))
+        for (int64_t index : names.asArrayRef()) {
+          bool lined = false;
+          for (unsigned i = 0; i < count; ++i)
+            if (mlir::Operation *fetch = trace(op->getOperand(i)))
+              lined |= pulse::quditOf(fetch) == index;
+          if (lined || heldAnywhere(module, index))
+            continue;
+          throw Refused("expectation of qudit " + std::to_string(index) +
+                        ", on which the program does nothing: use one of its "
+                        "lines (drive it, read it out, wait on it), or take "
+                        "the expectation of a qudit the program uses");
+        }
       llvm::SmallVector<bool> drop(count, false);
       bool any = false;
       for (unsigned i = 0; i < count; ++i)

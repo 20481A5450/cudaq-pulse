@@ -238,7 +238,8 @@ def _kernel(text):
         "number": number,
     }
     exec(compile(text, "<generated>", "exec"), names)
-    return pulse.kernel(names["k"])
+    # Loops stay loops (a statement is never in one).
+    return pulse.kernel(unroll_threshold=0)(names["k"])
 
 
 _PASSES = [p for p in pulse.compiler.DEFAULT_PASSES if p is not Pass.FUSE_PULSES]
@@ -256,7 +257,7 @@ def _held(kinds):
     for kind in kinds:
         if kind == "sync":
             held |= {0, 1}
-        elif kind[-1:].isdigit() and kind[:-1] in ("drive", "readout", "wait", "phase"):
+        elif kind[-1:].isdigit() and kind[:-1] in ("drive", "readout", "wait", "phase", "loop"):
             held.add(int(kind[-1]))
     return held
 
@@ -340,13 +341,15 @@ def test_other_uses_are_refused():
         get_drive_line(q0)
         return expectation((q0, q1), number)
 
-    _refused(one_without_a_line, *_system(-2.0e8, 2).qudits, match="fetch one first")
+    _refused(
+        one_without_a_line, *_system(-2.0e8, 2).qudits, match="on which the program does nothing"
+    )
 
     @pulse.kernel
     def no_line(q):
         return expectation(q, z)
 
-    _refused(no_line, q, match="fetch one first")
+    _refused(no_line, q, match="on which the program does nothing")
 
     @pulse.kernel
     def matrix(q):
@@ -880,7 +883,18 @@ _SWEEP_STEP = st.one_of(
     st.tuples(st.just("E"), st.sampled_from([0, 0, 1])),
     st.tuples(
         st.sampled_from(
-            ["drive0", "drive0", "drive1", "readout0", "readout1", "wait0", "sync", "phase0"]
+            [
+                "drive0",
+                "drive0",
+                "drive1",
+                "readout0",
+                "readout1",
+                "wait0",
+                "sync",
+                "phase0",
+                "loop0",
+                "loop1",
+            ]
         ),
         st.integers(1, 6),
         st.sampled_from([0.1, 0.1, 0.05]),
@@ -918,6 +932,8 @@ def _sweep_source(steps, with_statements):
                 "wait0": f"    wait(d0, {4 * size})",
                 "sync": "    sync(d0, d1, r0, r1)",
                 "phase0": f"    shift_phase(d0.tone, {0.1 * size})",
+                "loop0": f"    for _ in range(3):\n        drive(d0, square({4 * size}, {amp}))",
+                "loop1": f"    for _ in range(3):\n        wait(d1, {4 * size})",
             }[kind]
         )
     lines.append("    return taken")
@@ -969,6 +985,11 @@ def _sweep_source(steps, with_statements):
     steps=[("drive0", 2, 0.1), ("E", 1), ("E", 0), ("late",), ("drive1", 3, 0.1)],
     policy="alap",
 )
+@example(
+    steps=[("drive0", 2, 0.1), ("E", 1), ("late",), ("sync", 1, 0.1), ("loop0", 3, 0.1)],
+    policy="alap",
+)
+@example(steps=[("E", 1), ("drive0", 4, 0.1), ("late",), ("loop1", 2, 0.1)], policy="alap_rcp")
 def test_mixed_programs_fuse_schedule_and_export_as_without_their_statements(steps, policy):
     # Statements anywhere (several in a row too), drives of mixed amplitudes,
     # readouts and other lines' ops between a statement and the next drive.
@@ -1376,6 +1397,109 @@ def test_a_qudit_driven_only_in_a_measured_if_is_taken(policy):
     assert _exported(taken) == _exported(without)
     got = pulse.simulate(taken, levels=2, initial_state=a_in_one).returned
     assert got == pytest.approx(-1.0, abs=2e-3)
+
+
+def _looped(shape, early):
+    """Read 4, L1: b's lines fetched before the statement (*early*) or after
+    it, their first use in a loop kept as a loop."""
+
+    def k(a, b):
+        d0 = get_drive_line(a)
+        r0 = get_readout_line(a)
+        if shape != "readouts":
+            r1 = get_readout_line(b)
+        if early:
+            d1 = get_drive_line(b)
+            if shape == "readouts":
+                r1 = get_readout_line(b)
+        n = expectation(b, number)
+        if shape == "later":
+            if not early:
+                d1 = get_drive_line(b)
+            sync(d0, d1, r0, r1)
+            wait(d1, 16)
+            for _ in range(4):
+                wait(d0, 12)
+            return n
+        drive(d0, square(80, 0.0))
+        if not early:
+            d1 = get_drive_line(b)
+            if shape == "readouts":
+                r1 = get_readout_line(b)
+        if shape == "phase":
+            shift_phase(d1.tone, 0.3)
+        if shape == "sync":
+            sync(d0, d1)
+        for _ in range(3):
+            if shape == "waits":
+                wait(d1, 8)
+            elif shape == "readouts":
+                readout(r1, square(8, 0.0))
+            else:
+                drive(d1, square(8, 0.0))
+        drive(d0, square(8, 0.0))
+        return n
+
+    return pulse.kernel(unroll_threshold=0)(k)
+
+
+@pytest.mark.parametrize("policy", _POLICIES)
+@pytest.mark.parametrize("shape", ["drives", "waits", "readouts", "phase", "sync", "later"])
+def test_a_line_fetched_late_whose_first_use_is_a_loop_places_the_statement_as_early(shape, policy):
+    system = _lossy_pair()
+    start = np.zeros(4)
+    start[2] = 1.0
+    got = {}
+    for early in (True, False):
+        lowered = pulse.compile(_looped(shape, early), schedule=policy).lower(*system.qudits)
+        got[early] = (
+            [s for s, _ in _starts(lowered)],
+            pulse.simulate(lowered, levels=2, initial_state=start).returned,
+        )
+    assert got[True][0] == got[False][0], (shape, policy)
+    assert got[True][1] == pytest.approx(got[False][1], abs=1e-9)
+    first = got[True][0][0] / system.clock_ghz
+    assert got[True][1] == pytest.approx(math.exp(-first / 200.0), abs=2e-3)
+    if policy.startswith("alap") and shape in ("drives", "waits", "readouts", "phase"):
+        assert got[True][0] == [64]
+
+
+def _fetched_at(early):
+    """Ruling 1811: b has no line before the statement (*early*: one is
+    fetched there)."""
+
+    def k(a, b):
+        d0 = get_drive_line(a)
+        if early:
+            d1 = get_drive_line(b)
+        n = expectation(b, number)
+        drive(d0, square(80, 0.0))
+        if not early:
+            d1 = get_drive_line(b)
+        drive(d1, square(8, 0.0))
+        return n
+
+    return pulse.kernel(k)
+
+
+@pytest.mark.parametrize("policy", _POLICIES)
+def test_a_statement_before_any_line_of_its_qudit_is_placed_as_with_one(policy):
+    system = _lossy_pair()
+    start = np.zeros(4)
+    start[2] = 1.0
+    got = {}
+    for early in (True, False):
+        lowered = pulse.compile(_fetched_at(early), schedule=policy).lower(*system.qudits)
+        got[early] = (
+            [s for s, _ in _starts(lowered)],
+            pulse.simulate(lowered, levels=2, initial_state=start).returned,
+            _exported(lowered),
+        )
+    assert got[True][0] == got[False][0]
+    assert got[True][1] == pytest.approx(got[False][1], abs=1e-9)
+    assert got[True][2] == got[False][2]
+    first = got[True][0][0] / system.clock_ghz
+    assert got[True][1] == pytest.approx(math.exp(-first / 200.0), abs=2e-3)
 
 
 def test_a_frame_change_after_a_statement_after_a_wait_stays_where_it_is():

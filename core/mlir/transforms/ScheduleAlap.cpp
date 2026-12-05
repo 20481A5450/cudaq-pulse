@@ -7422,8 +7422,9 @@ constexpr int64_t kRegroupRounds = 4;
 /// is affine.
 /// Where `value`, a line, is first used, as placed: the earliest start of
 /// the ops that take it, through the statements and syncs that give it on
-/// (a sync releases all its lines together) and the yields of branches and
-/// loops (to their results); nullopt where nothing placed takes it.
+/// (a sync releases all its lines together), the loops that carry it (into
+/// their first round and on to their results) and the yields of branches
+/// and loops (to their results); nullopt where nothing placed takes it.
 [[gnu::cold]] static std::optional<int64_t> firstUse(mlir::Value value) {
   std::optional<int64_t> first;
   llvm::SmallVector<mlir::Value> work{value};
@@ -7446,6 +7447,17 @@ constexpr int64_t kRegroupRounds = 4;
         mlir::Operation *parent = user->getParentOp();
         if (use.getOperandNumber() < parent->getNumResults())
           work.push_back(parent->getResult(use.getOperandNumber()));
+        continue;
+      }
+      // A loop that carries the line: its first round's ops (placed in
+      // absolute time), and what it gives on after it.
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
+        unsigned at = use.getOperandNumber();
+        if (at >= loop.getNumControlOperands()) {
+          at -= loop.getNumControlOperands();
+          work.push_back(loop.getRegionIterArgs()[at]);
+          work.push_back(loop->getResult(at));
+        }
         continue;
       }
       if (std::optional<int64_t> begins = pulse::scheduledStart(user, {}))
