@@ -42,8 +42,16 @@ def reset_timeline(page) -> None:
     )
 
 
-def reset_branches(page) -> None:
-    result = pulse.simulate(page["active_reset"], page["qubit"], shots_count=1000, seed=7)
+def reset_branches(
+    page,
+    kernel="active_reset",
+    args=("qubit",),
+    name="reset_branches",
+    what="the active reset's",
+    title="Every outcome the simulator follows",
+    rest_apart: bool = False,
+) -> None:
+    result = pulse.simulate(page[kernel], *(page[a] for a in args), shots_count=1000, seed=7)
     first: dict[int, float] = {}
     both: dict[tuple[int, int], float] = {}
     for b in result.branches:
@@ -104,18 +112,30 @@ def reset_branches(page) -> None:
         ax.set_ylim(-len(leaves) + 0.4, 1.1)
         return fig
 
-    alt = (
-        "The branches of the active reset's simulation, by the outcome of each readout: "
-        + "; ".join(f"first read {a} with probability {fmt(first[a])}" for a in outcomes)
-        + ". Every likely branch reads 0 the second time; "
-        + ", ".join(f"{leaf[0]} then {leaf[1]}: {fmt(both[leaf])}" for leaf in leaves)
-        + "."
-    )
-    save_themed(figure, "reset_branches", title="Every outcome the simulator follows", desc=alt)
+    def listed(chosen):
+        return ", ".join(f"{leaf[0]} then {leaf[1]}: {fmt(both[leaf])}" for leaf in chosen)
+
+    firsts = "; ".join(f"first read {a} with probability {fmt(first[a])}" for a in outcomes)
+    alt = f"The branches of {what} simulation, by the outcome of each readout: {firsts}"
+    if rest_apart:
+        likely = [leaf for leaf in leaves if both[leaf] > 0.01]
+        rest = [leaf for leaf in leaves if both[leaf] <= 0.01]
+        assert all(leaf[1] == 0 for leaf in likely), likely
+        alt += f". Every likely branch reads 0 the second time, {listed(likely)}"
+        alt += f"; the rest, {listed(rest)}." if rest else "."
+    else:
+        alt += f". Every likely branch reads 0 the second time; {listed(leaves)}."
+    save_themed(figure, name, title=title, desc=alt)
 
 
-def superposition_shots(page) -> None:
-    result = pulse.simulate(page["measure_superposition"], page["qubit"], shots_count=1000, seed=7)
+def superposition_shots(
+    page,
+    kernel="measure_superposition",
+    args=("qubit",),
+    name="superposition_shots",
+    title="A thousand shots of a π/2 pulse",
+) -> None:
+    result = pulse.simulate(page[kernel], *(page[a] for a in args), shots_count=1000, seed=7)
     outcomes = np.asarray(result.records)[:, 0]
     columns = 100
     rows = len(outcomes) // columns
@@ -143,17 +163,25 @@ def superposition_shots(page) -> None:
         return fig
 
     alt = (
-        f"The {len(outcomes)} shots of measure_superposition, one square per shot in the order "
+        f"The {len(outcomes)} shots of {kernel}, one square per shot in the order "
         f"they were taken, {columns} to a row. {ones} read 1 and {len(outcomes) - ones} read 0, "
         "with no pattern in which do."
     )
-    save_themed(figure, "superposition_shots", title="A thousand shots of a π/2 pulse", desc=alt)
+    save_themed(figure, name, title=title, desc=alt)
 
 
-def reset_outcomes(page) -> None:
-    result = pulse.simulate(page["active_reset"], page["qubit"], shots_count=1000, seed=7)
+def reset_outcomes(
+    page,
+    kernel="active_reset",
+    args=("qubit",),
+    name="reset_outcomes",
+    names=("first readout", "second readout"),
+    what="the active reset's",
+    before="after the pi/2 pulse",
+    title="Before and after the reset",
+) -> None:
+    result = pulse.simulate(page[kernel], *(page[a] for a in args), shots_count=1000, seed=7)
     first, second = np.asarray(result.records).mean(axis=0)
-    names = ("first readout", "second readout")
 
     def figure(p):
         fig, ax = plot_axes(p, height_in=1.3)
@@ -170,11 +198,91 @@ def reset_outcomes(page) -> None:
         return fig
 
     alt = (
-        f"The share of the active reset's 1000 shots that read 1: {first:.3f} at the first "
-        f"readout, after the pi/2 pulse, and {second:.3f} at the second, after the conditional "
+        f"The share of {what} 1000 shots that read 1: {first:.3f} at the first "
+        f"readout, {before}, and {second:.3f} at the second, after the conditional "
         "pi pulse."
     )
-    save_themed(figure, "reset_outcomes", title="Before and after the reset", desc=alt)
+    save_themed(figure, name, title=title, desc=alt)
+
+
+def parity_photons(page) -> None:
+    levels = np.asarray(
+        pulse.simulate(page["measure_parity"], page["storage"], page["ancilla"]).level_populations(
+            page["storage"]
+        )
+    )
+    shown = 10
+    n = np.arange(shown)
+    even = float(levels[0::2].sum())
+
+    def figure(p):
+        fig, ax = plot_axes(p, height_in=2.3)
+        for parity, color, hatch, word in ((0, p.q, None, "even"), (1, p.readout, "////", "odd")):
+            ax.bar(
+                n[parity::2],
+                levels[parity:shown:2],
+                width=0.6,
+                color=color if hatch is None else "none",
+                edgecolor=color,
+                hatch=hatch,
+                lw=1.0,
+                zorder=2,
+            )
+            k = parity + 2
+            end_label(ax, n[k], levels[k], word, color, dx=0, dy=8, ha="center", va="bottom")
+        ax.set_xticks(n)
+        ax.set_xlim(-0.6, shown - 0.4)
+        ax.set_ylim(0, levels.max() * 1.35)
+        ax.set_xlabel("photon number of the storage mode")
+        ax.set_ylabel("population")
+        ax.text(
+            shown - 0.5,
+            levels.max() * 1.25,
+            f"even in all: {even:.3f}",
+            ha="right",
+            fontsize=8.5,
+            color=p.q,
+        )
+        return fig
+
+    mean = float(np.dot(np.arange(len(levels)), levels))
+    alt = (
+        f"The population of each photon number of the storage mode in measure_parity, from 0 to "
+        f"{shown - 1}, even numbers as solid bars and odd numbers hatched. The coherent state of "
+        f"{mean:.2f} photons on average is spread over both parities, {even:.3f} of it on even "
+        "numbers, so the parity readout is close to a coin toss."
+    )
+    save_themed(figure, "parity_photons", title="The parities the readout tells apart", desc=alt)
+
+
+def parity_reset_timeline(page) -> None:
+    timeline = Timeline.of(page["parity_and_reset"].lower(page["storage"], page["ancilla"]))
+    drives = sorted(
+        (pl for pl in timeline.pulses if pl.kind == "drive"), key=lambda pl: pl.start_ns
+    )
+    readouts = [pl for pl in timeline.pulses if pl.kind == "readout"]
+    push, *turns, flip = drives
+    words = {(push.lane, round(push.start_ns, 3)): "push"}
+    words |= {(pl.lane, round(pl.start_ns, 3)): "π/2" for pl in turns}
+    words[(flip.lane, round(flip.start_ns, 3))] = ("π if read 1", "right")
+    words |= {
+        (pl.lane, round(pl.start_ns, 3)): w
+        for pl, w in zip(readouts, ("parity", "check"), strict=True)
+    }
+    alt = (
+        "Timeline of the parity measurement and reset on the storage mode's drive line and the "
+        "ancilla's drive and readout lines. A push displaces the mode; the ancilla plays a pi/2 "
+        f"pulse, waits {turns[1].start_ns - turns[0].end_ns:g} ns, plays a second pi/2 pulse and "
+        f"is read out for {readouts[0].end_ns - readouts[0].start_ns:g} ns; then a pi pulse from "
+        f"{flip.start_ns:g} to {flip.end_ns:g} ns plays only if that readout read 1, and a "
+        f"second readout from {readouts[1].start_ns:g} ns starts at the same time either way."
+    )
+    save_themed(
+        lambda p: draw(timeline, p, pulse_labels=words, syncs="none"),
+        "parity_reset_timeline",
+        title="The schedule of the parity measurement and reset",
+        desc=alt,
+    )
 
 
 def main() -> None:
@@ -185,5 +293,35 @@ def main() -> None:
     reset_branches(page)
 
 
+def cat_qubits() -> None:
+    page = page_namespace("measure_and_react.rst", target="cat-qubits")
+    pair = ("storage", "ancilla")
+    superposition_shots(
+        page, "measure_parity", pair, "parity_shots", title="A thousand parity readouts"
+    )
+    parity_photons(page)
+    reset_outcomes(
+        page,
+        "parity_and_reset",
+        pair,
+        "parity_reset_outcomes",
+        names=("parity readout", "second readout"),
+        what="the parity measurement and reset's",
+        before="which reads the storage mode's parity",
+        title="Before and after the ancilla's reset",
+    )
+    parity_reset_timeline(page)
+    reset_branches(
+        page,
+        "parity_and_reset",
+        pair,
+        "parity_reset_branches",
+        what="the parity measurement and reset's",
+        title="Every outcome of the parity measurement and reset",
+        rest_apart=True,
+    )
+
+
 if __name__ == "__main__":
     main()
+    cat_qubits()

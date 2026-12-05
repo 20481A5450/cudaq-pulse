@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import copy
 import math
+import numbers
 import operator
 import os
 import sys
@@ -607,8 +608,21 @@ def _kind(expression: Mapping[str, Any], inner: bool = False) -> Any:
         raise InvalidValueError("only a whole expression has terms, not a term of it")
     op = expression.get("op")
     if op not in _EXPRESSION_TERMS:
+        if "op" not in expression:
+            raise InvalidValueError(
+                f'term {expression!r} has no "op"; the ops are those of ExpressionTerm'
+            )
         raise InvalidValueError(f"{op!r} is not a term of the expression vocabulary")
-    return _TYPES[expression["type"]]
+    name = expression.get("type")
+    kind = _TYPES.get(name) if type(name) is str else None
+    if kind is None:
+        what = 'no "type"' if "type" not in expression else f"type {name!r}"
+        raise InvalidValueError(f"term {expression!r} has {what}; the types are int, float, bool")
+    of = expression.get("of")
+    if not isinstance(of, (list, tuple)):
+        what = 'no "of"' if "of" not in expression else f'"of" {of!r}, not a list of operands'
+        raise InvalidValueError(f"term {expression!r} has {what}")
+    return kind
 
 
 def _leaf(
@@ -1106,10 +1120,21 @@ def export(
     ``ValueError``. Without runtime qudits, each line has the frequency of
     its own tone (``_native_frequencies``).
     """
+    if sample_rate_ghz is not None:
+        _check_sample_rate(sample_rate_ghz)
     program = _export(lowered, sample_rate_ghz, controller, version)
     if lowered._role is None or lowered._role.slots == 0:
         _native_frequencies(program, lowered.quantum_system)
     return program
+
+
+def _check_sample_rate(rate: Any) -> None:
+    """Refuse an export's *rate*, its ``sample_rate_ghz``, that is not a
+    positive, finite number."""
+    if type(rate) is not float and (isinstance(rate, bool) or not isinstance(rate, numbers.Real)):
+        raise InvalidTypeError(f"sample_rate_ghz must be a positive number, got {rate!r}")
+    if not 0 < float(rate) < math.inf:
+        raise InvalidValueError(f"sample_rate_ghz must be a positive number, got {rate!r}")
 
 
 def _native_frequencies(program: dict[str, Any], quantum_system: Any) -> None:
@@ -1348,8 +1373,6 @@ def _export_structured(
     own_rate = None if limits is None else limits.sample_rate_ghz
     rate = clock if own_rate is None else own_rate
     if sample_rate_ghz is not None:
-        if not sample_rate_ghz > 0:
-            raise InvalidValueError(f"sample_rate_ghz must be positive, got {sample_rate_ghz}")
         if own_rate is not None and sample_rate_ghz != own_rate:
             raise InvalidValueError(
                 f"sample_rate_ghz={sample_rate_ghz}; the controller samples at {own_rate} GHz"
@@ -1502,6 +1525,11 @@ def _with_runtime(
     return out
 
 
+# The keys of a format /2 program that ``unroll`` reads from every program,
+# in the order it reads them.
+_UNROLL_READS = ("lines", "waveforms", "events", "controller", "links")
+
+
 def unroll(program: Mapping[str, Any]) -> dict[str, Any]:
     """A format /2 export in format /1: every event once per loop iteration.
 
@@ -1513,10 +1541,18 @@ def unroll(program: Mapping[str, Any]) -> dict[str, Any]:
     for one phase); branches are
     numbered in the order they first appear.
     """
+    what = 'unroll() takes an exported program (a mapping with a "format")'
+    if not isinstance(program, Mapping):
+        raise InvalidTypeError(f"{what}, got {type(program).__name__}")
+    if "format" not in program:
+        raise InvalidValueError(f'{what}, got a mapping without "format"')
     if program["format"] == FORMAT:
         return dict(program)
     if program["format"] != _STRUCTURED:
         raise InvalidValueError(f"cannot unroll format {program['format']!r}")
+    for key in _UNROLL_READS:
+        if key not in program:
+            raise InvalidValueError(f"cannot unroll a format /2 program without {key!r}")
     flat_lines, handle_of, handles = _handles(program)
     qudit_of = {line["line"]: line["qudits"][0] for line in program["lines"]}
     waveforms = [
@@ -1930,7 +1966,7 @@ def _add_samples(
     if ratio is None:
         per_cycles = round(sample_rate_ghz / clock)
         if per_cycles < 1 or abs(sample_rate_ghz / clock - per_cycles) > 1e-9:
-            raise ValueError(
+            raise InvalidValueError(
                 f"sample_rate_ghz={sample_rate_ghz} is not a whole multiple of the "
                 f"{clock} GHz clock"
             )

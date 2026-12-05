@@ -707,6 +707,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`compile()`, `@kernel` and kernel arguments raise library errors.** A
+  `compile()` of something that is not a kernel, `@kernel` on something that
+  is not a function, and a float argument that is not a real number now raise
+  `pulse.InvalidTypeError`; a `cache_size` or `CUDAQ_PULSE_CACHE_SIZE` that is
+  not a positive integer raises `pulse.InvalidValueError`. The messages are
+  unchanged, and `except TypeError` and `except ValueError` still catch them,
+  so `except pulse.PulseError` now does too.
+- **`Controller.max_fine_delay_ns` and `alignment_tolerance_cycles` errors
+  name the value.** A value that is not a number, or a bool, now raises
+  `pulse.InvalidTypeError`, and a NaN, an infinity or a negative number
+  `pulse.InvalidValueError`; both messages end with what was given, as
+  `Controller.alignment_tolerance_cycles must be a finite number >= 0, got
+  '2'`. Every value that built a controller before builds the same one.
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place
@@ -1384,6 +1397,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Simulating part of such a system reads the same list. Every dressed
   level, tone, frequency, fingerprint, pickle and export is as before, and
   a system that never asks for such a level does no new work.
+- **A wait length out of range at call time is an `InvalidValueError`.**
+  A wait whose length is computed from float parameters, given a length
+  that is not finite, rounds to a negative number of cycles or falls
+  outside its bounds, and the program-length checks those lengths feed
+  ("with these wait lengths the program lasts more than ..."), raised a
+  bare `ValueError`, which is not a `PulseError`. They now raise
+  `InvalidValueError` with the same messages; it is a `ValueError`, so
+  existing handlers keep working (#565).
 
 ### Fixed
 
@@ -1425,6 +1446,32 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   integers and rounded once. Past some 2.3e9 rounds, where the rounding of
   listed phases may leave a late round's phase more than 1e-6 rad off, the
   check reads that phase as unknown and the step as the most it can be.
+- **`export_to_controller` checks `sample_rate_ghz` the same way in both
+  formats.** In format /1, a NaN, an infinity or a string failed inside the
+  arithmetic with a raw `ValueError`, `OverflowError` or `TypeError`, and a
+  rate of zero or `True` was "not a whole multiple of the clock"; format /2
+  let a string through as a raw `TypeError`. Both formats now check the rate
+  before using it: a value that is not a number, or a bool, raises
+  `InvalidTypeError`, and a NaN, an infinity, zero or a negative number
+  `InvalidValueError`, each naming the value. A rate that is not a whole
+  multiple of the clock in format /1 raises `InvalidValueError`, still a
+  `ValueError`.
+- **Close Matplotlib figure when `viz.save_schedule` fails.** `viz.save_schedule`
+  now closes its figure in a `finally` block so failed writes (such as an
+  unsupported file extension or missing directory) do not leak open figures.
+- **`controller.unroll` says what an exported program is.** A program that
+  is not a mapping, a mapping without a `"format"`, or a format /2 program
+  without one of the keys `unroll` reads failed with a `TypeError` or a
+  `KeyError`. It now raises `pulse.InvalidTypeError` for a program that is
+  not a mapping and `pulse.InvalidValueError` for the others, naming the
+  missing key. An export of either format unrolls as before.
+- **`controller.evaluate_expression` refuses a term without its op, type or
+  operands as documented.** A term whose `"type"` was missing or unknown, or
+  whose `"of"` was missing or not a list, failed with a bare `KeyError` or
+  `TypeError`, and an empty mapping was reported as `None is not a term of
+  the expression vocabulary`. Each now raises `pulse.InvalidValueError` that
+  shows the term and says what it lacks. Every expression that evaluated
+  before gives the same value.
 - **A program simulated again keeps nothing of its last system.** A program
   simulated with `quantum_system=` a system without couplings, thermal
   populations or readout crosstalk, after a simulation on a system with
@@ -2520,6 +2567,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Readout efficiency and assignment error checks.** Building a quantum system
   refuses a `DispersiveReadout` whose `efficiency`, `error_1to0` or `error_0to1`
   is not a finite number in `[0, 1]`.
+- **`transmon_lattice` refuses a frequency that is not a number.** A string or
+  `None` as `base_frequency_hz` or `frequency_range_hz` failed with a
+  `TypeError` from the arithmetic, and `True` was taken as 1 Hz. Both now raise
+  `InvalidTypeError`, for example
+  `base_frequency_hz must be a number of Hz, got '5e9'`.
+
 - **Readout frequency, dispersive shift and linewidth checks.** Building a
   quantum system refuses a `DispersiveReadout` whose `frequency_hz` is not a
   positive finite number of Hz, whose `dispersive_shift_hz` is not finite, or
