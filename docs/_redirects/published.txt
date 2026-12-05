@@ -1584,6 +1584,7 @@ tutorials/adaptive_calibration.html#simulate-a-few-shots
 tutorials/adaptive_calibration.html#the-estimator
 tutorials/adaptive_calibration.html#the-tracking-kernel
 tutorials/adaptive_calibration.html#where-to-go-next
+tutorials/by_use_case/simulate.html#simulation
 tutorials/classical_calls.html
 tutorials/classical_calls.html#call-it-with-a-deadline
 tutorials/classical_calls.html#calling-classical-code-during-quantum-runtime
@@ -1699,6 +1700,7 @@ tutorials/idle_replacement.html#idle-replacement-echoing-a-readout-s-crosstalk
 tutorials/idle_replacement.html#the-conditional-phase
 tutorials/idle_replacement.html#the-crosstalk
 tutorials/index.html
+tutorials/index.html#simulation
 tutorials/index.html#tutorials
 tutorials/isa_limits.html
 tutorials/isa_limits.html#a-branch-on-another-controller-s-readout
@@ -1922,6 +1924,7 @@ tutorials/t_state_injection.html#tomography
 tutorials/t_state_injection.html#when-the-answers-are-due
 tutorials/t_state_injection.html#where-to-go-next
 tutorials/t_state_injection.html#why-t-states
+use_cases.html#simulation
 user_guide/classical_calls.html
 user_guide/classical_calls.html#a-calibration-chain-on-the-controller
 user_guide/classical_calls.html#calibrating-while-the-qpu-runs
