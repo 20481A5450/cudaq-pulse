@@ -987,6 +987,35 @@ def test_a_shipped_qudit_given_another_label_keeps_its_circuit_in_any_process(sh
         assert [float(x) for x in out.stdout.split()] == [here, here]
 
 
+def test_a_shipped_qudit_given_metadata_keeps_its_circuit_in_any_process(shipped):
+    # Metadata does not make a quantum system differ: the shipped D4 given
+    # metadata reads D4's circuit as D4 does, here and pickled into one
+    # worker beside it in either order.
+    d4 = shipped.physical_qudits[D4]
+    noted = d4.replace(metadata={"note": "x"})
+    assert noted.tuning == d4.tuning
+    a, b = _alone(d4), _alone(noted)
+    assert a == b
+    here = round(_phase(a), 6)
+    assert round(_phase(b), 6) == here
+    code = (
+        "import sys, pickle\n"
+        "from tests.test_coupling_controls import _phase\n"
+        "for sent in sys.stdin.read().split():\n"
+        "    print(round(_phase(pickle.loads(bytes.fromhex(sent))), 6))\n"
+    )
+    for order in ((a, b), (b, a)):
+        out = subprocess.run(
+            [sys.executable, "-c", code],
+            input="\n".join(pickle.dumps(one).hex() for one in order),
+            capture_output=True,
+            text=True,
+            check=True,
+            cwd=Path(__file__).resolve().parents[1],
+        )
+        assert [float(x) for x in out.stdout.split()] == [here, here]
+
+
 def test_threads_that_read_system_files_at_once_each_read_theirs():
     # A system file that lists what a calibration gave, read by 16 threads at
     # once in a fresh process (on a free-threaded CPython, without the GIL,

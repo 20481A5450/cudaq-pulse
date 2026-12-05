@@ -983,9 +983,16 @@ def _calibrated_tuning(qudit: PhysicalQudit) -> FluxTuning | None:
         if built is None:
             continue
         label = built.label
+        # Neither the label nor the metadata makes a qudit another one (the
+        # metadata is the user's: it does not make a quantum system differ).
         if not (
             built is qudit
-            or built == (qudit if qudit.label == label else qudit.replace(label=label))
+            or built
+            == (
+                qudit
+                if qudit.label == label and qudit.metadata == built.metadata
+                else qudit.replace(label=label, metadata=built.metadata)
+            )
         ):
             continue
         given = dict(circuits).get(label)
