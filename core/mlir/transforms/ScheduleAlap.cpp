@@ -6923,7 +6923,8 @@ static std::optional<NotAffine> periodMismatch(mlir::Region &region,
 /// The schedule blocks in `region` that no other block in it encloses, once
 /// each line in it, outside those blocks, has one timeline
 /// (checkOneAcquisition).
-static mlir::FailureOr<llvm::SmallVector<pulse::ScheduleBlockOp>>
+[[gnu::always_inline]] static inline mlir::FailureOr<
+    llvm::SmallVector<pulse::ScheduleBlockOp>>
 placeableBlocks(mlir::Region &region) {
   llvm::SmallVector<pulse::ScheduleBlockOp> blocks;
   mlir::WalkResult walk =
@@ -7855,15 +7856,26 @@ static bool holdsControllers(mlir::Operation *op) {
          pulse::blocksOnCalls(module);
 }
 
-/// `Calls` where the region's function holds wrappers of pulse.call ops
-/// (pulse::wrapCalls); a function without calls is scheduled by the code
-/// that knows of none.
-template <bool Calls>
 static mlir::LogicalResult
 scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
                const pulse::LineGrid &grid,
-               const pulse::Controllers &controllers) {
+               const pulse::Controllers &controllers);
+static mlir::LogicalResult
+scheduleRegionWithCalls(mlir::Region &region, mlir::Operation *root,
+                        Resources resources, bool isAlap, bool classical,
+                        const Timelines &timelines, const pulse::LineGrid &grid,
+                        const pulse::Controllers &controllers);
+
+/// `Calls` where the region's function holds wrappers of pulse.call ops
+/// (pulse::wrapCalls): scheduleRegionWithCalls; a function without calls is
+/// scheduled by the code that knows of none, scheduleRegion.
+template <bool Calls>
+[[gnu::always_inline]] static inline mlir::LogicalResult
+scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
+                 Resources resources, bool isAlap, bool classical,
+                 const Timelines &timelines, const pulse::LineGrid &grid,
+                 const pulse::Controllers &controllers) {
   auto blocks = placeableBlocks(region);
   if (mlir::failed(blocks))
     return mlir::failure();
@@ -7871,7 +7883,7 @@ scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
     // A call's wrapper states its definition's shape already.
     if (Calls && block->hasAttr(pulse::kCallProxyAttr)) [[unlikely]]
       continue;
-    if (mlir::failed(scheduleRegion<Calls>(
+    if (mlir::failed((Calls ? scheduleRegionWithCalls : scheduleRegion)(
             block.getBody(), block, latencyOf(resources),
             block.getPolicy() == pulse::SchedulePolicy::ALAP, classical,
             timelines, grid, controllers)))
@@ -7902,6 +7914,24 @@ scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
   return mlir::success();
 }
 
+static mlir::LogicalResult
+scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
+               bool isAlap, bool classical, const Timelines &timelines,
+               const pulse::LineGrid &grid,
+               const pulse::Controllers &controllers) {
+  return scheduleRegionOf<false>(region, root, resources, isAlap, classical,
+                                 timelines, grid, controllers);
+}
+
+static mlir::LogicalResult
+scheduleRegionWithCalls(mlir::Region &region, mlir::Operation *root,
+                        Resources resources, bool isAlap, bool classical,
+                        const Timelines &timelines, const pulse::LineGrid &grid,
+                        const pulse::Controllers &controllers) {
+  return scheduleRegionOf<true>(region, root, resources, isAlap, classical,
+                                timelines, grid, controllers);
+}
+
 /// Whether `function` holds a pulse.call.
 static bool holdsCall(mlir::func::FuncOp function) {
   return function
@@ -7913,13 +7943,12 @@ static bool holdsCall(mlir::func::FuncOp function) {
       .wasInterrupted();
 }
 
-/// schedule() of a function with a body; `Calls` where its pulse.call ops
-/// are to be placed. Without, it is part of schedule(), which is all a
-/// module without calls runs.
-template <bool Calls>
+/// schedule() of a function with a body; `withCalls` where its pulse.call
+/// ops are to be placed. One copy, inlined into schedule(), so that a
+/// module without calls runs the code it ran before calls were placed.
 [[gnu::always_inline]] static inline mlir::LogicalResult
-scheduleFunction(mlir::func::FuncOp function, Resources &resources,
-                 bool isAlap) {
+scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
+                 bool withCalls) {
   // The passes time the ops of one block, in their order.
   if (!function.getBody().hasOneBlock())
     return function.emitError(
@@ -7975,7 +8004,7 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources,
   // An outcome waits for its readout to end on the delayed line, its fine
   // delay rounded up.
   resources.readoutDelays = clocks.readoutReady;
-  bool calls = Calls && holdsCall(function);
+  bool calls = withCalls && holdsCall(function);
   if (calls) [[unlikely]] {
     const pulse::Controllers controllers(clocks);
     auto module = function->getParentOfType<mlir::ModuleOp>();
@@ -8000,14 +8029,9 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources,
   int64_t waited = waitedLatency(
       function, readoutLatencyOf(resources, pulse::Controllers(clocks)));
   // A function without calls is scheduled as in a module without any.
-  if (mlir::failed(calls ? scheduleRegion<true>(
-                               function.getBody(), function, resources, isAlap,
-                               data, timelines, pulse::LineGrid(clocks),
-                               pulse::Controllers(clocks))
-                         : scheduleRegion<false>(
-                               function.getBody(), function, resources, isAlap,
-                               data, timelines, pulse::LineGrid(clocks),
-                               pulse::Controllers(clocks))) ||
+  if (mlir::failed((calls ? scheduleRegionWithCalls : scheduleRegion)(
+          function.getBody(), function, resources, isAlap, data, timelines,
+          pulse::LineGrid(clocks), pulse::Controllers(clocks))) ||
       mlir::failed(checkProgramBudget(function, waited)) ||
       mlir::failed(checkDelayedLength(function, clocks)) ||
       mlir::failed(checkProgramLimits(function, clocks, waited)))
@@ -8021,21 +8045,23 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources,
   return mlir::success();
 }
 
+/// `withCalls`: the function's pulse.call ops are placed (scheduleWithCalls).
 static mlir::LogicalResult schedule(mlir::func::FuncOp function,
-                                    Resources resources, bool isAlap) {
+                                    Resources resources, bool isAlap,
+                                    bool withCalls = false) {
   // A declaration has no body to schedule.
   if (function.isExternal())
     return mlir::success();
   // A pass on one function reads no other function, so it places no
   // pulse.call: the pass on the module does (scheduleModule).
-  if (mlir::failed(pulse::refuseCalls(function))) [[unlikely]]
+  if (!withCalls && mlir::failed(pulse::refuseCalls(function))) [[unlikely]]
     return mlir::failure();
   // Nor a loop that is left at run time.
   if (pulse::leaveIfVerified() &&
       mlir::failed(pulse::refuseLeaveIf(function, "the schedule passes")))
       [[unlikely]]
     return mlir::failure();
-  return scheduleFunction<false>(function, resources, isAlap);
+  return scheduleFunction(function, resources, isAlap, withCalls);
 }
 
 /// A module that holds pulse.call ops. A function some call of the module
@@ -8052,13 +8078,8 @@ static mlir::LogicalResult scheduleWithCalls(mlir::ModuleOp module,
   for (auto function : module.getOps<mlir::func::FuncOp>()) {
     if (function.isExternal() || called.contains(function))
       continue;
-    // As the pass on one function: no loop that is left at run time.
-    if (pulse::leaveIfVerified() &&
-        mlir::failed(pulse::refuseLeaveIf(function, "the schedule passes")))
-        [[unlikely]]
-      return mlir::failure();
-    Resources own = resources;
-    if (mlir::failed(scheduleFunction<true>(function, own, isAlap)))
+    // As the pass on one function, with its calls placed.
+    if (mlir::failed(schedule(function, resources, isAlap, /*withCalls=*/true)))
       return mlir::failure();
   }
   return mlir::success();
