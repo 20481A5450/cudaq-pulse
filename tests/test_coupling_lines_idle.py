@@ -253,7 +253,7 @@ def test_a_fill_does_not_fetch_a_coupling_line():
         compiled.replace_idle(_rule(tuning_fill)).lower(A, D)
     message = str(raised.value)
     assert "fill tuning_fill() fetches a coupling line" in message
-    assert "drives and waits on its own qudit's drive line" in message
+    assert "drives and waits on drive lines, each at that line's tone" in message
 
 
 def test_a_readout_and_a_coupling_pulse_each_end_a_window_of_the_qudit():

@@ -120,6 +120,9 @@ class Sites:
         self.lengths: dict[tuple[int, int], int] = {}
         # The (qudit, window) a fill traced into writes nothing for.
         self.nothing: set[tuple[int, int]] = set()
+        # By (qudit, window) once the fill has been traced: the other
+        # qudits whose drive lines it drives, each with its length there.
+        self.reached: dict[tuple[int, int], dict[int, int]] = {}
 
     def attach(self, builder: Any, tracer: type[PulseIREmitter] | None) -> type[PulseIREmitter]:
         """Record what *builder* is given from here on; returns the tracer
@@ -137,6 +140,7 @@ class Sites:
         self.done.clear()
         self.lengths.clear()
         self.nothing.clear()
+        self.reached.clear()
         self.busy = False
         self.inserting = self.filling = None
         emit = builder.emit
@@ -239,27 +243,42 @@ class Sites:
 
 class _Filling:
     """The fill being traced into a window: what it may do (drive and wait
-    on its own qudit's drive line, at that line's tone, and shift the
-    tone's phase by constants that add up to zero) and how long it is."""
+    on its own qudit's drive line and on other qudits' drive lines, each at
+    its line's tone, and shift those tones' phases by constants that add up
+    to zero on each) and how long it is on each line."""
 
-    __slots__ = ("name", "line", "tone", "ops", "drives")
+    __slots__ = ("name", "line", "tone", "qudits", "ops", "drives")
 
-    def __init__(self, name: str, line: Any, tone: Any) -> None:
+    def __init__(self, name: str, line: Any, tone: Any, qudits: dict[int, int]) -> None:
         self.name = name
         self.line = line
         self.tone = tone
-        # (cursor of the buffer, what, value): "length" in cycles, "phase"
-        # in radians, "for" with a trip count, "end".
-        self.ops: list[tuple[int, str, Any]] = []
+        # The trace's qudit of each qudit value, by its id.
+        self.qudits = qudits
+        # (cursor of the buffer, what, value, qudit): "length" in cycles,
+        # "phase" in radians, "for" with a trip count, "end"; the qudit of
+        # the other drive line a length or phase is on, else None.
+        self.ops: list[tuple[int, str, Any, int | None]] = []
         # The cursors of the pulses it plays.
         self.drives: list[int] = []
 
     def refuse(self, what: str) -> CompilationError:
         return CompilationError(
             f"idle replacement: fill {self.name}() {what}; in this version a fill drives and "
-            "waits on its own qudit's drive line, at that line's tone, and nothing else",
+            "waits on drive lines, each at that line's tone, and nothing else",
             code="unsupported_construct",
         )
+
+    def _other(self, chan: Any, what: str) -> int:
+        """The qudit of *chan*, the drive line of another qudit; else the
+        refusal of *what*."""
+        held = None if chan is None else chan.held
+        if held is None or len(held.key) != 2 or held.key[1] != "get_drive_line":
+            raise self.refuse(what)
+        qudit = self.qudits.get(held.key[0])
+        if qudit is None or qudit < 0:
+            raise self.refuse(what)
+        return qudit
 
     def take(
         self,
@@ -271,36 +290,50 @@ class _Filling:
     ) -> None:
         """Check the op the fill emits, and note what it adds."""
         if kind == "pulse.drive":
-            if operands[0].chan is not self.line:
-                raise self.refuse("drives another line than its qudit's drive line")
-            if operands[2].chan is not self.tone:
+            chan = operands[0].chan
+            other = None
+            if chan is not self.line:
+                other = self._other(chan, "drives a line that is not a drive line")
+            if operands[2].chan is not (self.tone if other is None else chan.held.cells[1]):
                 raise self.refuse("plays a tone that is not its drive line's own")
             cycles = durations.get(operands[1].vid)
             if cycles.__class__ is not int:
                 raise self.refuse("plays a waveform whose length is not known when it compiles")
-            self.ops.append((mark, "length", cycles))
+            self.ops.append((mark, "length", cycles, other))
             self.drives.append(mark)
         elif kind == "pulse.wait":
-            if operands[0].chan is not self.line:
-                raise self.refuse("waits on another line than its qudit's drive line")
+            chan = operands[0].chan
+            other = None
+            if chan is not self.line:
+                other = self._other(chan, "waits on a line that is not a drive line")
             cycles = attrs.get("duration", 0)
             if cycles.__class__ is not int or attrs.get("bounds") is not None:
                 raise self.refuse("waits a length that is not a whole number of cycles")
-            self.ops.append((mark, "length", cycles))
+            self.ops.append((mark, "length", cycles, other))
         elif kind == "pulse.shift_phase":
             phase = attrs.get("phase_rad", 0.0)
-            if operands[0].chan is not self.tone or not isinstance(phase, (int, float)):
+            chan = operands[0].chan
+            other = None
+            if chan is not self.tone:
+                if chan is None or chan.index != 1:
+                    raise self.refuse("shifts a phase that is not a number, or of another tone")
+                other = self._other(chan.held.cells[0], "shifts the phase of another tone")
+            if not isinstance(phase, (int, float)):
                 raise self.refuse("shifts a phase that is not a number, or of another tone")
-            self.ops.append((mark, "phase", float(phase)))
+            self.ops.append((mark, "phase", float(phase), other))
         elif kind == "scf.for":
             trips = max(0, -(-(attrs.get("ub", 0) - attrs.get("lb", 0)) // attrs.get("step", 1)))
-            self.ops.append((mark, "for", trips))
+            self.ops.append((mark, "for", trips, None))
         elif kind == "scf.for_end":
-            self.ops.append((mark, "end", None))
+            self.ops.append((mark, "end", None, None))
         elif kind == "scf.yield":
             pass
         elif kind in _LETTERS or kind.startswith("scf.") or kind in _ACQUIRING:
             raise self.refuse(f"uses {kind.removeprefix('pulse.').removeprefix('scf.')}")
+
+    def reached(self) -> set[int]:
+        """The other qudits on whose drive lines it plays or waits."""
+        return {who for _, what, _, who in self.ops if who is not None and what == "length"}
 
     def undo(self, cursor: int) -> None:
         ops = self.ops
@@ -316,7 +349,7 @@ class _Filling:
         drives = set(self.drives)
         stack = [1]
         count = 0
-        for mark, what, value in self.ops:
+        for mark, what, value, _ in self.ops:
             if what == "for":
                 stack.append(stack[-1] * value)
             elif what == "end":
@@ -325,17 +358,20 @@ class _Filling:
                 count += stack[-1]
         return count
 
-    def totals(self) -> tuple[int, float]:
-        """Its length in cycles and the phase it leaves its tone shifted
-        by, a loop's body counted once per iteration."""
+    def totals(self, qudit: int | None = None) -> tuple[int, float]:
+        """Its length in cycles and the phase it leaves the tone shifted
+        by, on its own drive line or on *qudit*'s, a loop's body counted
+        once per iteration."""
         stack: list[list[Any]] = [[1, 0, 0.0]]
-        for _, what, value in self.ops:
+        for _, what, value, who in self.ops:
             if what == "for":
                 stack.append([value, 0, 0.0])
             elif what == "end":
                 trips, length, phase = stack.pop()
                 stack[-1][1] += trips * length
                 stack[-1][2] += trips * phase
+            elif who != qudit:
+                continue
             elif what == "length":
                 stack[-1][1] += value
             else:
@@ -343,8 +379,9 @@ class _Filling:
         return int(stack[0][1]), float(stack[0][2])
 
 
-# What a fill may not make: a line or a tone it does not have yet.
-_ACQUIRING = ("pulse.get_drive_line", "pulse.get_readout_line", "pulse.tone")
+# What a fill may not make: a readout line or a tone of its own. It may
+# take another qudit's drive line (made as the kernel would make it).
+_ACQUIRING = ("pulse.get_readout_line", "pulse.tone")
 
 
 class _SiteTracer:
@@ -472,11 +509,12 @@ class _SiteTracer:
             self._emit_pulse_call("wait", [line.value, window])
             return
         qudit = builder._qref_to_qudit.get(held.key[0])
+        key = (qudit, window)
         length = None
         if rule.align != "start":
             # The wait before the fill is as long as the fill leaves over:
             # the fill is traced once to learn its length, and undone.
-            length = sites.lengths.get((qudit, window))
+            length = sites.lengths.get(key)
             if length is None:
                 channels = self._lines.held  # type: ignore[attr-defined]
                 count, values = len(channels), _channel_values(channels)
@@ -485,30 +523,81 @@ class _SiteTracer:
                 builder.rollback(checkpoint)
                 _restore_channels(channels, count, values)
                 self._refresh_lines()  # type: ignore[attr-defined]
-                sites.lengths[qudit, window] = length
-            spare = window - length
+                sites.lengths[key] = length
+            # The fill is as long as its longest line.
+            spare = window - max([length, *sites.reached[key].values()])
             lead = spare if rule.align == "end" else spare // 2
             grid_of = getattr(builder, "line_grid", None)
             if grid_of is not None and qudit is not None and rule.align != "end":
                 # Centred, the fill starts on a timestep of its line: half
                 # of what it leaves over, rounded down to one.
                 lead -= lead % grid_of("drive", qudit)
-            if lead:
-                self._emit_pulse_call("wait", [line.value, lead])
         else:
             lead = 0
+        reached = sites.reached.get(key)
+        if reached is None:
+            # Aligned at the start and not traced yet: traced here, and
+            # again after the sync below if it drives another qudit's line.
+            channels = self._lines.held  # type: ignore[attr-defined]
+            count, values = len(channels), _channel_values(channels)
+            checkpoint = builder.checkpoint()
+            traced = self._traced_fill(held, window, qudit)
+            reached = sites.reached[key]
+            if not reached:
+                self._completed(line, [], window, traced, lead)
+                return
+            builder.rollback(checkpoint)
+            _restore_channels(channels, count, values)
+            self._refresh_lines()  # type: ignore[attr-defined]
+        others = [self._other_line(other) for other in reached]
+        if others:
+            # Every line it plays on starts the window where its own does.
+            self._emit_pulse_call("sync", [line.value, *(cell.value for cell in others)])
+        if lead:
+            for cell in (line, *others):
+                self._emit_pulse_call("wait", [cell.value, lead])
         traced = self._traced_fill(held, window, qudit)
-        if length is not None and traced != length:
+        if (length is not None and traced != length) or sites.reached[key] != reached:
             raise CompilationError(
                 f"idle replacement: fill {rule.fill.__name__}() has another length each time "
                 "it is traced; a fill must trace the same way every time",
                 code="unsupported_construct",
             )
+        self._completed(
+            line, list(zip(others, reached.values(), strict=True)), window, traced, lead
+        )
+
+    def _completed(
+        self, line: Any, others: list[tuple[Any, int]], window: int, traced: int, lead: int
+    ) -> None:
+        """Complete the fill traced into a window with waits to its end,
+        on its own line (*traced* cycles long) and on each other qudit's
+        line in *others* (with its length there); those lines meet its own
+        again at the end."""
         if window - traced - lead:
             self._emit_pulse_call("wait", [line.value, window - traced - lead])
+        for cell, cycles in others:
+            if window - cycles - lead:
+                self._emit_pulse_call("wait", [cell.value, window - cycles - lead])
+        if others:
+            self._emit_pulse_call("sync", [line.value, *(cell.value for cell, _ in others)])
+
+    def _other_line(self, qudit: int) -> Any:
+        """The line of *qudit*'s drive channel, made here as the kernel makes
+        it when the trace holds none yet."""
+        from .kernel.ir_builder import IRValue
+
+        qudits = self.b._qref_to_qudit  # type: ignore[attr-defined]
+        for key, held in self._lines.held.items():  # type: ignore[attr-defined]
+            if len(key) == 2 and key[1] == "get_drive_line" and qudits.get(key[0]) == qudit:
+                return held.cells[0]
+        vid = next(vid for vid, index in qudits.items() if index == qudit)
+        line, _ = self._emit_pulse_call("get_drive_line", [IRValue(vid, "qref")])
+        return line.chan
 
     def _traced_fill(self, held: Any, window: int, qudit: int) -> int:
-        """Trace the fill here; its length in cycles."""
+        """Trace the fill here; its length in cycles on its own line. The
+        other qudits whose lines it drives are noted in ``Sites.reached``."""
         from .kernel.ir_builder import IRValue
 
         builder: Any = self.b  # type: ignore[attr-defined]
@@ -517,7 +606,7 @@ class _SiteTracer:
         name = fill.__name__
         line, tone = held.cells
         calls, readouts = len(builder.classical), builder._n_readouts
-        filling = sites.filling = _Filling(name, line, tone)
+        filling = sites.filling = _Filling(name, line, tone, builder._qref_to_qudit)
         try:
             if getattr(fill, "schedule", None) is not None:
                 raise filling.refuse("has a schedule= of its own")
@@ -527,6 +616,24 @@ class _SiteTracer:
             sites.filling = None
         if len(builder.classical) != calls or builder._n_readouts != readouts:
             raise filling.refuse("calls a classical function or reads out")
+        reached: dict[int, int] = {}
+        for other in sorted(filling.reached() - {qudit}):
+            cycles, shifted = filling.totals(other)
+            if abs(shifted) > 1e-9:
+                raise filling.refuse(
+                    f"leaves the phase of qudit {other}'s tone shifted by {shifted:g} rad (its "
+                    "shifts must add up to zero)"
+                )
+            if cycles > window:
+                raise CompilationError(
+                    f"idle replacement: fill {name}() takes {cycles} cycles on qudit {other}'s "
+                    f"drive line, {cycles - window} more than its window of {window} cycles on "
+                    f"qudit {qudit}",
+                    fix="shorten the fill, or raise threshold= so that this window is left alone",
+                    code="invalid_duration",
+                )
+            reached[other] = cycles
+        sites.reached[qudit, window] = reached
         length, phase = filling.totals()
         if not filling.pulses():
             # It plays no pulse here: the window is planned again as left
@@ -2117,6 +2224,7 @@ def plan(
     refused: frozenset[tuple[int, int]] = frozenset(),
     earlier: dict[tuple[int, int], str] | None = None,
     nothing: frozenset[tuple[int, int]] = frozenset(),
+    busy: dict[tuple[int, int], str] | None = None,
 ) -> tuple[Plan, IdleWindows]:
     """What to write for *rule* into the gaps *found*, and the windows with
     what is done in each; *forward* says whether the schedule places
@@ -2126,7 +2234,8 @@ def plan(
     *earlier* (the reasons a plan without *allowed* gave the windows it did
     not fill) for that reason, any other as not tried (``UNTRIED``). A window whose length the fill
     writes nothing for on its qudit (*nothing*, as (qudit, cycles)) is left
-    alone and says so."""
+    alone and says so, and so is one in *busy* (by (qudit, end), with the
+    reason: what ``reaching`` found of the other qudits its fill drives)."""
     planned = Plan(pads)
     name = "a wait" if pads else f"{rule.fill.__name__}()"
     rows: list[IdleWindow] = []
@@ -2173,6 +2282,10 @@ def plan(
                             f"left alone: {rule.fill.__name__}() plays no pulse in a window "
                             f"of {part[1] - part[0]} cycles"
                         )
+            if busy:
+                for part in parts:
+                    if reasons[part] is None and (qudit, part[1]) in busy:
+                        reasons[part] = busy[qudit, part[1]]
             fills = {part for part in parts if reasons[part] is None}
             held = False
             if allowed is not None:
@@ -2234,6 +2347,213 @@ def plan(
     return planned, IdleWindows(rows)
 
 
+def _not_plain(gap: Gap) -> str | None:
+    """Why another qudit's fill may not drive the line of *gap*'s qudit in
+    it, or None: it must be the same in every round, in no arm, after no
+    wait of run-time length, with the tone's frequency as the system gives
+    it (as for a window of the qudit's own)."""
+    qudit = gap.qudit
+    if gap.branched():
+        return f"qudit {qudit}'s idle time there is in or next to an arm of a branch"
+    if gap.barrier:
+        return (
+            f"qudit {qudit}'s idle time there comes after a wait whose length is known only "
+            "when the program runs"
+        )
+    if gap.detuned:
+        return f"the kernel changed the frequency of qudit {qudit}'s tone"
+    if gap.holes or gap.varies or gap.uneven or gap.wraps():
+        return f"qudit {qudit}'s idle time there differs between rounds"
+    return None
+
+
+def reaching(
+    lines: list[tuple[str, int]],
+    items: list[Any],
+    windows: Iterable[IdleWindow],
+    reached: dict[tuple[int, int], dict[int, int]],
+    name: str,
+) -> dict[tuple[int, int], str]:
+    """The windows to leave alone, by (qudit, end), with the reason, among
+    the filled *windows* of the program read as *lines* and *items*, whose
+    fills drive the drive lines of the other qudits in *reached* (by
+    (qudit, cycles)): such a line must be idle over the whole window,
+    two windows' fills must not drive one line in one of its idle
+    stretches (both are left alone), and a window whose line another
+    window's fill drives is not filled again."""
+    filled = [w for w in windows if w.filled and reached.get((w.qudit, w.cycles))]
+    if not filled:
+        return {}
+    found = gaps(lines, items)
+    readouts = {qudit for role, qudit in lines if role in ("readout", "coupling")}
+    reasons: dict[tuple[int, int], str] = {}
+    # By other qudit: the windows whose fills drive its line, and the idle
+    # stretch of it each lies in.
+    driven: dict[int, list[tuple[IdleWindow, Gap | None]]] = {}
+    for w in filled:
+        for other in reached[w.qudit, w.cycles]:
+            stretch = None
+            for gap in found.get(other, ()):
+                for start, end in gap.idle():
+                    if start <= w.start and w.end <= end:
+                        stretch = gap
+            if other in found and stretch is None:
+                busy = _busy(found[other], w.start, w.end)
+                held = (
+                    f"qudit {other} is busy from {busy[0]} to {busy[1]}"
+                    if busy[0] < busy[1]
+                    else _cut(found[other], w.start, w.end, other)
+                )
+                reasons[w.qudit, w.end] = (
+                    f"left alone: {name} drives qudit {other}'s drive line, and {held}"
+                )
+                continue
+            why = None if stretch is None else _not_plain(stretch)
+            if why is not None:
+                reasons[w.qudit, w.end] = (
+                    f"left alone: {name} drives qudit {other}'s drive line, and {why}"
+                )
+                continue
+            # Every round of the window, which the stretch was found for the
+            # first of.
+            if other in found or other in readouts:
+                read = _read_during(lines, items, other, _window_event(found, w))
+                if read is not None:
+                    reasons[w.qudit, w.end] = (
+                        f"left alone: {name} drives qudit {other}'s drive line, and qudit "
+                        f"{other} is busy from {read[0]} to {read[1]}"
+                    )
+                    continue
+            driven.setdefault(other, []).append((w, stretch))
+    rows = {(w.qudit, w.end): w for w in windows}
+    for other, by in driven.items():
+        for w, stretch in by:
+            for v, again in by:
+                if v is w:
+                    continue
+                if (again is stretch and stretch is not None) or (
+                    v.start < w.end and w.start < v.end
+                ):
+                    reasons[w.qudit, w.end] = (
+                        f"left alone: {name} drives qudit {other}'s drive line, which the fill of "
+                        f"qudit {v.qudit}'s window from {v.start} to {v.end} drives too"
+                    )
+            # The other qudit's own windows in that stretch: its line is not
+            # idle there any more.
+            for own in rows.values():
+                if own.qudit != other or not own.filled:
+                    continue
+                inside = (
+                    stretch is not None and stretch.start <= own.start and own.end <= stretch.end
+                )
+                if inside or (own.start < w.end and w.start < own.end):
+                    reasons.setdefault(
+                        (own.qudit, own.end),
+                        f"left alone: the fill of qudit {w.qudit}'s window from {w.start} to "
+                        f"{w.end} drives this qudit's drive line",
+                    )
+    return reasons
+
+
+def _busy(listed: list[Gap], start: int, end: int) -> tuple[int, int]:
+    """The first stretch of *start* to *end* that no idle part of *listed*
+    covers."""
+    at = start
+    for low, high in sorted(part for gap in listed for part in gap.idle()):
+        if high <= at:
+            continue
+        if low > at:
+            return at, min(low, end)
+        at = high
+        if at >= end:
+            break
+    return at, end
+
+
+def _cut(listed: list[Gap], start: int, end: int, qudit: int) -> str:
+    """Why *start* to *end*, which the gaps in *listed* cover with no time
+    busy in it, is not one idle stretch of *qudit*: where a change of its
+    tone, or a sync of its line, cuts it."""
+    cuts = sorted(
+        (low, what)
+        for gap in listed
+        for _, low, high, what in gap.inner
+        if low == high and start <= low <= end
+    )
+    # A change of the tone first: a sync often meets where it is made.
+    for low, what in cuts:
+        if what == "frame":
+            return f"the kernel changed the phase of qudit {qudit}'s tone at {low}"
+        if what == "frequency":
+            return f"the kernel changed the frequency of qudit {qudit}'s tone at {low}"
+    for low, what in cuts:
+        if what == "sync":
+            return f"a sync of qudit {qudit}'s drive line meets at {low}"
+    return f"qudit {qudit}'s idle time there is not one stretch"
+
+
+def _window_event(found: dict[int, list[Gap]], window: IdleWindow) -> _Event:
+    """*window*'s first execution as an event of the loops around it: those
+    that hold both ends of the qudit's gap it lies in."""
+    path: tuple[tuple[int, int, int], ...] = ()
+    shifts: tuple[int, ...] = ()
+    for gap in found.get(window.qudit, ()):
+        if not any(start <= window.start and window.end <= end for start, end in gap.idle()):
+            continue
+        ends = [event for event in (gap.lo, gap.hi) if event is not None]
+        depth = min((len(event.path) for event in ends), default=0)
+        for at in range(depth):
+            if any(event.path[at][0] != ends[0].path[at][0] for event in ends):
+                break
+            loop, _, trips = ends[0].path[at]
+            path += ((loop, 0, trips),)
+            shifts += (ends[0].shifts[at],)
+        break
+    return _Event(None, "window", -1, -1, window.start, window.end, shifts, path, ())
+
+
+def _first(event: _Event) -> int:
+    """Where *event* starts in the first iteration of every loop around it."""
+    return event.start - sum(
+        copy * shift for (_, copy, _), shift in zip(event.path, event.shifts, strict=True)
+    )
+
+
+def _read_during(
+    lines: list[tuple[str, int]], items: list[Any], qudit: int, window: _Event
+) -> tuple[int, int] | None:
+    """Where *qudit* is busy while *window* runs, in any iteration of the
+    loops around either, if it is: an op on its drive line, its readout, a
+    coupling line that reaches it, or a pulse at its tone from another
+    line. The first and last cycle of that inside the window's first
+    execution, or of all its executions when it meets a later one."""
+    for item in items:
+        if (
+            item.__class__ is tuple
+            or item.kind not in ("drive", "readout", "wait")
+            or not 0 <= item.line < len(lines)
+        ):
+            continue
+        role, owner = lines[item.line]
+        mine = owner == qudit and (
+            role == "drive" or (role in ("readout", "coupling") and item.kind == "readout")
+        )
+        if not mine and item.kind != "wait" and 0 <= item.tone < len(lines):
+            mine = item.tone != item.line and lines[item.tone] == ("drive", qudit)
+        if mine and _overlap(window, item):
+            low = _first(item)
+            high = low + item.end - item.start
+            high += sum(
+                (trips - 1) * shift
+                for (_, _, trips), shift in zip(item.path, item.shifts, strict=True)
+            )
+            if low < window.end and window.start < high:
+                return max(low, window.start), min(high, window.end)
+            # It meets a later execution of the window.
+            return low, high
+    return None
+
+
 # ---------------------------------------------------------------- the proof
 
 
@@ -2270,7 +2590,7 @@ def prove(
     must run as many times as the windows it fills report."""
     filled_lines, final = read(module)
     if filled_lines != lines:
-        raise InternalError("idle replacement: the filled program has other lines")
+        lines = _same_lines(lines, filled_lines, final)
     base = [item for item in base if item.__class__ is tuple or item.kind != "shift_phase"]
     # The kernel's own ops, and of the loops only those that hold some.
     loops = {
@@ -2339,6 +2659,41 @@ def prove(
     _clear_of_the_qudit(lines, final, name)
     if runs:
         _runs_as_reported(final, runs, loops, name)
+
+
+def _same_lines(
+    lines: list[tuple[str, int]], filled: list[tuple[str, int]], final: list[Any]
+) -> list[tuple[str, int]]:
+    """*lines* with the drive lines a fill made after them, and each item of
+    *final* (the filled program, whose *filled* lines may come in another
+    order: a fill takes another qudit's line where the kernel had not yet)
+    numbered by them. Any other difference is not the kernel's program."""
+    place = {line: index for index, line in enumerate(lines)}
+    made = [line for line in filled if line not in place]
+    kept = set(filled)
+    if (
+        len(kept) != len(filled)
+        or any(line not in kept for line in lines)
+        or any(role != "drive" for role, _ in made)
+    ):
+        raise InternalError("idle replacement: the filled program has other lines")
+    order = [*lines, *made]
+    index = {line: k for k, line in enumerate(order)}
+    moved = [index[line] for line in filled]
+    first = len(lines)
+    for item in final:
+        if item.__class__ is tuple:
+            continue
+        if item.kind == "sync":
+            item.lines = tuple(moved[line] for line in item.lines)
+            continue
+        if item.line >= 0:
+            item.line = moved[item.line]
+            if item.line >= first and (item.site is None or item.site >= 0):
+                raise InternalError("idle replacement: the filled program has other lines")
+        if item.tone >= 0:
+            item.tone = moved[item.tone]
+    return order
 
 
 # The most executions of a program's ops that are listed one by one.
@@ -2498,11 +2853,6 @@ def _overlap(a: _Event, b: _Event) -> bool:
     """Whether some execution of *a* overlaps some execution of *b*, over
     every iteration of the loops around them."""
 
-    def first(event: _Event) -> int:
-        return event.start - sum(
-            copy * shift for (_, copy, _), shift in zip(event.path, event.shifts, strict=True)
-        )
-
     terms = []
     shared = True
     for depth in range(max(len(a.path), len(b.path))):
@@ -2520,7 +2870,7 @@ def _overlap(a: _Event, b: _Event) -> bool:
             terms.append((b.shifts[depth], 1 - other[2], 0))
     terms = sorted((term for term in terms if term[0] > 0), reverse=True)
     # a starts before b ends, and ends after b starts.
-    return _meets(first(a) - first(b), terms, a.start - a.end, b.end - b.start)
+    return _meets(_first(a) - _first(b), terms, a.start - a.end, b.end - b.start)
 
 
 def _clear_of_the_qudit(lines: list[tuple[str, int]], final: list[Any], name: str) -> None:
