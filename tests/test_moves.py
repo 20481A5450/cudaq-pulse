@@ -926,3 +926,167 @@ def test_simulate_runs_to_the_end_of_the_last_move():
     # A move is ideal: the qudit's state does not change, and time passes
     # until the move ends.
     assert "to 40200.0 ns" in repr(result)
+
+
+# ── A drive line that reaches qudits in transit ───────────────────────────
+
+POLICIES = [pytest.param("asap", marks=pytest.mark.level0), "alap", "rcp", "alap_rcp"]
+
+REACHING = pulse.Controller(
+    clock_ghz=1.0,
+    drive_lines=[DriveLine(0, reaches_moving=True), DriveLine(1), DriveLine(2), DriveLine(3)],
+    readout_lines=list(range(4)),
+    move_lines=[LINE],
+)
+
+
+@pytest.mark.level0
+def test_a_drive_line_says_it_reaches_moving_qudits_and_keeps_its_other_keywords():
+    import pickle
+
+    plain = DriveLine(0)
+    line = DriveLine(0, reaches_moving=True)
+    assert line.reaches_moving and not plain.reaches_moving
+    assert isinstance(line, DriveLine) and line.qudits == (0,) and tuple(line) == tuple(plain)
+    assert line != plain and line == DriveLine(0, reaches_moving=True)
+    assert DriveLine(0, reaches_moving=False) == plain
+    assert repr(line) == "DriveLine(0, reaches_moving=True)"
+    shared = DriveLine([0, 1, 2], 4.0, broadcast=True, frequency_hz=5.0e9, reaches_moving=True)
+    assert shared.broadcast and shared.frequency_hz == 5.0e9 and shared.delay_ns == 4.0
+    assert repr(shared).endswith(", reaches_moving=True)") and shared.reaches_moving
+    limited = DriveLine(1, max_slew_per_ns=0.2, reaches_moving=True)
+    assert limited.max_slew_per_ns == 0.2 and limited.reaches_moving
+    assert limited != DriveLine(1, max_slew_per_ns=0.2)
+    assert limited != DriveLine(1, max_slew_per_ns=0.3, reaches_moving=True)
+    for made in (line, shared, limited):
+        assert pickle.loads(pickle.dumps(made)) == made
+        assert type(pickle.loads(pickle.dumps(made))) is type(made)
+
+
+@pytest.mark.level0
+def test_only_a_drive_line_says_it_reaches_moving_qudits_and_only_with_a_bool():
+    with pytest.raises(InvalidValueError, match="ReadoutLine states no reaches_moving"):
+        pulse.controller.ReadoutLine(0, reaches_moving=True)
+    with pytest.raises(InvalidTypeError, match="reaches_moving is True or False, got 'yes'"):
+        DriveLine(0, reaches_moving="yes")
+
+
+@pytest.mark.level0
+def test_a_system_file_holds_a_line_that_reaches_moving_qudits():
+    import json
+
+    controller = pulse.Controller(
+        drive_lines=[
+            DriveLine(0, reaches_moving=True),
+            DriveLine(1, max_slew_per_ns=0.2, reaches_moving=True),
+            DriveLine([2, 3], broadcast=True, reaches_moving=True),
+            4,
+        ],
+        readout_lines=[0, 1, 2, 3, 4],
+    )
+    system = pulse.ControlSystem(controllers=[controller])
+    qs = pulse.quantum_system("transmon_surface17", layout=[0, 1, 2, 3, 4], control_system=system)
+    data = qs.as_dict()
+    (written,) = data["control_system"]["controllers"]
+    assert written["drive_lines"] == [
+        {"qudit": 0, "reaches_moving": True},
+        {"qudit": 1, "max_slew_per_ns": 0.2, "reaches_moving": True},
+        {"qudits": [2, 3], "broadcast": True, "reaches_moving": True},
+        4,
+    ]
+    back = pulse.QuantumSystem.from_dict(json.loads(json.dumps(data)))
+    assert back.control_system.controllers[0] == controller
+    assert [line.reaches_moving for line in back.control_system.controllers[0].drive_lines] == [
+        True,
+        True,
+        True,
+        False,
+    ]
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("delay", [0.0, 4.0])
+def test_the_exports_list_a_line_that_reaches_moving_qudits_as_its_plain_line(delay):
+    # reaches_moving is in a system file alone: a program's exports are
+    # those of the same system whose line does not say it.
+    import json
+
+    @pulse.kernel
+    def rabi(q):
+        drive(get_drive_line(q), square(16, 0.1))
+
+    def exports(first):
+        controller = pulse.Controller(
+            clock_ghz=1.0, drive_lines=[first, DriveLine(1, delay_ns=delay)], readout_lines=[0, 1]
+        )
+        qs = pulse.quantum_system(
+            "transmon_surface17",
+            layout=[0, 1],
+            control_system=pulse.ControlSystem(controllers=[controller]),
+        )
+        low = pulse.compile(rabi, quantum_system=qs).lower(qs.qudits[0])
+        # Format /2 is written for a controller without line delays.
+        return [
+            json.dumps(low.export_to_controller(version=v), sort_keys=True, default=repr)
+            for v in ((1,) if delay else (1, 2))
+        ]
+
+    reaching, plain = exports(DriveLine(0, reaches_moving=True)), exports(DriveLine(0))
+    assert reaching == plain
+    assert "reaches_moving" not in "".join(reaching)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_drive_on_a_line_that_reaches_moving_qudits_may_play_while_they_are_carried(policy):
+    # Qudit 0 is carried 0..40 us; its drive line says it reaches it then.
+    low = lowered(drive_in_transit, box=REACHING, schedule=policy)
+    (drive_event,) = [e for e in low.schedule if e.kind == "drive"]
+    out = moves_of(low._module.site_tree()[1])[0]
+    assert drive_event.start_cycles < out[4] + out[5]
+    assert drive_event.start_cycles + drive_event.duration_cycles > out[4]
+    # The same program on lines that do not is refused, naming the qudits.
+    with pytest.raises(pulse.CompilationError, match="qudits 0, 1 are carried"):
+        lowered(drive_in_transit, schedule=policy)
+
+
+@pulse.kernel
+def kept_cycle_reaching(a, b, c, d):
+    mover = get_move_line()
+    raman = get_drive_line(a)
+    for _ in range(1000):
+        move(mover, a, b, to=(16, 17))
+        drive(raman, square(200, 0.1))
+        move(mover, a, b, to=(0, 1))
+
+
+@pulse.kernel
+def kept_cycle_reaching_other(a, b, c, d):
+    mover = get_move_line()
+    other = get_drive_line(b)
+    for _ in range(1000):
+        move(mover, a, b, to=(16, 17))
+        drive(other, square(200, 0.1))
+        move(mover, a, b, to=(0, 1))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_kept_loop_drives_a_qudit_in_transit_on_a_line_that_reaches_it(policy):
+    low = lowered(kept_cycle_reaching, box=REACHING, schedule=policy)
+    assert low.mlir().count("scf.for") == 1
+    assert low.duration >= 1000 * 80_000 * pulse.ns
+    # Qudit 1's line does not reach it in transit: the loop is refused.
+    with pytest.raises(pulse.CompilationError, match="are carried"):
+        lowered(kept_cycle_reaching_other, box=REACHING, schedule=policy)
+
+
+@pytest.mark.level0
+def test_the_lines_that_reach_moving_qudits_come_from_the_controllers_drive_lines():
+    lines = [("drive", 0), ("move", 0), ("drive", 1), ("readout", 0)]
+
+    class Box:
+        drive_lines = REACHING.drive_lines
+
+    class Machine:
+        controller = Box
+
+    assert _move_lines.reaching(lines, Machine) == frozenset({0})

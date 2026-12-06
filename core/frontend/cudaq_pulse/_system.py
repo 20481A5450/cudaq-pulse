@@ -91,6 +91,8 @@ _PLAYED = frozenset({"drive", "readout"})
 # controller and a control system look for them only after; a control
 # system that states none is never checked against them.
 _LIMITED: set[type] = set()
+# The classes of drive lines that reach qudits in transit (_move_lines).
+_REACHING: set[type] = set()
 # Those limits, the keywords a line and its controller state them by.
 _LINE_LIMITS = ("max_slew_per_ns", "max_frequency_offset_hz")
 
@@ -176,6 +178,12 @@ class _Line(tuple[Any, ...]):
             controller's (``Controller.max_frequency_offset_hz``)."""
             ...
 
+        @property
+        def reaches_moving(self) -> bool:
+            """Whether a drive on it may reach its qudits while a move
+            carries them (``DriveLine(..., reaches_moving=True)``)."""
+            ...
+
     else:
         # A line that states one of these limits is of a class of its own
         # (_line_limits), which reads them.
@@ -193,6 +201,12 @@ class _Line(tuple[Any, ...]):
             frequency, in Hz, as the line states it; ``None``: its
             controller's (``Controller.max_frequency_offset_hz``)."""
             return None
+
+        @property
+        def reaches_moving(self):
+            """Whether a drive on it may reach its qudits while a move
+            carries them (``DriveLine(..., reaches_moving=True)``)."""
+            return False
 
         @property
         def qudit(self):
@@ -244,7 +258,26 @@ class _Line(tuple[Any, ...]):
         frequency_hz: float | None = None,
         max_slew_per_ns: float | None = None,
         max_frequency_offset_hz: float | None = None,
+        reaches_moving: bool = False,
     ) -> Self:
+        if reaches_moving:
+            # A line that reaches qudits in transit is of a class of its own
+            # (_move_lines).
+            from ._move_lines import reaching_line
+
+            made: Self = reaching_line(
+                cls(
+                    qudits,
+                    delay_ns,
+                    max_concurrent_tones=max_concurrent_tones,
+                    broadcast=broadcast,
+                    frequency_hz=frequency_hz,
+                    max_slew_per_ns=max_slew_per_ns,
+                    max_frequency_offset_hz=max_frequency_offset_hz,
+                ),
+                reaches_moving,
+            )
+            return made
         name = cls.__name__
         if qudits.__class__ is not int:
             if (
@@ -363,7 +396,13 @@ class DriveLine(_Line):
     the slew is that of the sum of their tones. ``math.inf`` states no
     limit, in place of the controller's. A drive past either is a
     ``ControllerLimitError`` naming the line, the limit, the drive and its
-    time. No export lists them."""
+    time. No export lists them.
+
+    ``reaches_moving=True`` says that a drive on the line reaches its qudits
+    while a move line carries them (``MoveLine``): a drive on any other line
+    whose qudits a move carries while it plays is a ``CompilationError``
+    naming the qudits and the move line. Only drive lines say it. A system
+    file holds it in the line's entry as ``"reaches_moving": true``."""
 
     __slots__ = ()
     _role = "drive"
@@ -1377,6 +1416,10 @@ class Controller:
             from ._line_limits import file_data
 
             file_data(self, data)
+        if _REACHING and not _REACHING.isdisjoint(map(type, self.drive_lines)):
+            from ._move_lines import file_data as reaching_data
+
+            reaching_data(self, data)
         return data
 
     def _as_limits(self) -> dict[str, Any]:
@@ -3871,7 +3914,8 @@ class _Reader:
         "delay_ns": 4.0}``, or a shared line ``{"qudits": [0, 1, 2, 3],
         "max_concurrent_tones": 4, "delay_ns": 12.0}``; either with the
         limits of its output it states (``"max_slew_per_ns"``,
-        ``"max_frequency_offset_hz"``)."""
+        ``"max_frequency_offset_hz"``) and, on a drive line,
+        ``"reaches_moving": true``."""
         if not isinstance(data, Mapping):
             return data
         if "qudits" in data:
@@ -3882,6 +3926,7 @@ class _Reader:
                 "broadcast",
                 "frequency_hz",
                 *_LINE_LIMITS,
+                "reaches_moving",
             )
             entry = self.mapping(data, path, known)
             if entry is None:
@@ -3889,7 +3934,7 @@ class _Reader:
             return self.build(
                 path, cls, **_infinite_limits({k: v for k, v in entry.items() if k in known})
             )
-        entry = self.mapping(data, path, ("qudit", "delay_ns", *_LINE_LIMITS))
+        entry = self.mapping(data, path, ("qudit", "delay_ns", *_LINE_LIMITS, "reaches_moving"))
         if entry is None or self.missing(entry, path, {"qudit": "give its qudit, as 5"}):
             return None
         given = _infinite_limits(dict(entry))

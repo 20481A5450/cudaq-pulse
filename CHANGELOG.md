@@ -27,6 +27,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and names the `sync` that fixes a program that breaks a rule. A program that
   moves qudits compiles and is scheduled; it has no export (formats /1 and /2
   have no event for a move).
+- **A drive line that reaches qudits while they move.** `DriveLine(...,
+  reaches_moving=True)` says that a drive on the line reaches its qudits
+  while a move line carries them, so compile takes such a drive where it
+  refuses one on any other line. The line keeps every other keyword (shared,
+  broadcast, the limits of its output), and a system file holds it as
+  `"reaches_moving": true`. A readout line does not take it.
 - **A loaded function takes its values as arguments, and a program is
   rebound by name.** `pulse.load(..., values={"amplitude": 0.25})` loads a
   function whose `f64` and `i64` arguments the module names in

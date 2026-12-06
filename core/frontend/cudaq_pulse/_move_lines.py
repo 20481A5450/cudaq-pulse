@@ -3,8 +3,9 @@
 """``MoveLine``: a line of a controller that carries qudits between sites.
 
 Loaded the first time ``cudaq_pulse.controller.MoveLine`` is read, a
-controller is given ``move_lines``, or a kernel takes a move line, so that a
-program without moves imports none of it.
+controller is given ``move_lines``, a kernel takes a move line, or a drive
+line says it reaches qudits in transit (``DriveLine(...,
+reaches_moving=True)``), so that a program without moves imports none of it.
 """
 
 from __future__ import annotations
@@ -44,6 +45,10 @@ class MoveLine:
     ``shortest_ns`` (and ``path`` where the motion is not straight at
     constant speed). ``name`` is how a kernel names the line among several
     (``None``: the only one).
+
+    While a move carries a qudit, a drive or readout that reaches it is
+    refused, unless the drive is on a line that says it reaches moving
+    qudits (``DriveLine(..., reaches_moving=True)``).
     """
 
     __slots__ = ("_name",)
@@ -83,6 +88,105 @@ class MoveLine:
     def __repr__(self) -> str:
         named = "" if self._name is None else f"name={self._name!r}"
         return f"{type(self).__name__}({named})"
+
+
+# ── Drive lines that reach qudits in transit ────────────────────────────────
+
+# By line class, the class of its lines that reach qudits in transit.
+_CLASSES: dict[type, type] = {}
+
+
+class _ReachesMoving(tuple[Any, ...]):
+    """What a drive line that reaches qudits in transit adds to its class
+    (``DriveLine(..., reaches_moving=True)``): the flag, in its equality (by
+    class), repr, pickle and system file data. ``_inner`` is the class of
+    the same line without it: a plain, broadcast or limited line's."""
+
+    __slots__ = ()
+    _inner: type
+
+    @property
+    def reaches_moving(self) -> bool:
+        return True
+
+    def _without(self) -> Any:
+        """The line without the flag."""
+        inner: Any = tuple.__new__(self._inner, tuple(self))
+        held = getattr(self, "__dict__", None)
+        if held:
+            inner.__dict__.update(held)
+        return inner
+
+    def __repr__(self) -> str:
+        return repr(self._without())[:-1] + ", reaches_moving=True)"
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (reaching_line, (self._without(), True))
+
+    def _undelayed(self) -> Any:
+        return reaching_line(self._without()._undelayed(), True)
+
+    def _data(self) -> Any:
+        """The line as the controller exports list it: without the flag,
+        which a system file alone holds (``_file_data``)."""
+        return self._without()._data()
+
+    def _file_data(self) -> dict[str, Any]:
+        inner = self._without()
+        written = getattr(inner, "_file_data", None)
+        return _flagged(inner._data() if written is None else written())
+
+
+def _flagged(data: Any) -> dict[str, Any]:
+    flagged: dict[str, Any] = dict(data) if isinstance(data, dict) else {"qudit": data}
+    flagged["reaches_moving"] = True
+    return flagged
+
+
+def reaching_line(line: Any, reaches_moving: Any) -> Any:
+    """*line* (a ``DriveLine``, made with every other keyword it was given)
+    stating that it reaches qudits in transit (``reaches_moving=True``)."""
+    if reaches_moving is not True:
+        raise InvalidTypeError(
+            f"{type(line).__name__}.reaches_moving is True or False, got {reaches_moving!r}"
+        )
+    if line._role != "drive":
+        raise InvalidValueError(
+            "ReadoutLine states no reaches_moving: a drive line (DriveLine) says that it "
+            "reaches qudits while a move carries them"
+        )
+    base = type(line)
+    if isinstance(line, _ReachesMoving):
+        return line
+    cls = _CLASSES.get(base)
+    if cls is None:
+        cls = type(
+            base.__name__,
+            (_ReachesMoving, base),
+            {"__module__": base.__module__, "__qualname__": base.__qualname__, "_inner": base},
+        )
+        _CLASSES[base] = cls
+        from ._system import _LIMITED, _REACHING
+
+        _REACHING.add(cls)
+        if base in _LIMITED:
+            _LIMITED.add(cls)
+    made: Any = tuple.__new__(cls, tuple(line))
+    held = getattr(line, "__dict__", None)
+    if held:
+        made.__dict__.update(held)
+    return made
+
+
+def file_data(controller: Any, data: dict[str, Any]) -> None:
+    """*data*, ``controller.as_dict()``, with the drive lines that reach
+    qudits in transit saying so (``"reaches_moving": true``)."""
+    data["drive_lines"] = [
+        line._file_data()
+        if isinstance(line, _ReachesMoving)
+        else (line._file_data() if hasattr(line, "_file_data") else line._data())
+        for line in controller.drive_lines
+    ]
 
 
 def move_lines(value: Any) -> tuple[MoveLine, ...]:
