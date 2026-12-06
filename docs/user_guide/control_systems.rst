@@ -1110,7 +1110,9 @@ Such a program is not exported: ``export_to_controller`` (formats 1 and
 do not change; a backend is to read it through the typed walk of the
 scheduled program. Not yet: a qudit that a call binds (a parameter
 annotated ``Qudit``) beside a coupling line, a controller with
-``update_buses`` that plays the program, and a program of more than
+``update_buses`` that plays the program, any controller of the system with
+``space_updates=True`` (spacing the updates walks the whole program before
+the check runs), and a program of more than
 2,000,000 pulses, readouts, waits, syncs and tone changes (each loop round
 and both arms of a measured ``if`` counted), which its check walks one at
 a time; each is an ``UnsupportedError`` that says so. The controller's

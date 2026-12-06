@@ -719,7 +719,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and `max_volts`. A controller's `supports` is asked of a pulse or wait
   on a coupling line. Still refused, by name: its exports, and, compiled
   for a control system, a qudit that a call binds beside a coupling line,
-  a controller with `update_buses` that plays the program, and a program
+  a controller with `update_buses` that plays the program, any controller
+  of the system with `space_updates=True` (spacing runs before the check
+  and walks the whole program), and a program
   of more than 2,000,000 pulses, readouts, waits, syncs and tone changes,
   each loop round and both arms of a measured `if` counted (its check
   walks each).
