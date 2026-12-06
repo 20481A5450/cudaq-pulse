@@ -163,7 +163,8 @@ function that holds a call. A measurement the call returns is usable where
 its readout's would be with the function's operations in place. Under
 resource limits a function with more pulses at once than may run at once is
 scheduled again under them as a private copy beside it
-(``@x.limit<drives>.<readouts>``, stating ``pulse.scheduled_from`` and
+(``@x.limit<drives>.<readouts>``, with ``.lat<cycles>`` where a readout
+holds its line for a feedback latency, stating ``pulse.scheduled_from`` and
 ``pulse.lane_limits``), and its calls run the copy. In C++,
 ``pulse::CallOp::getCalledFunction()`` gives the function a call runs and
 ``getDefinition()`` the function that one was made of.

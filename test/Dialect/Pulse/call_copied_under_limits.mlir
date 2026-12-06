@@ -43,7 +43,7 @@ func.func private @both(%a: !d, %at: !t, %b: !d, %bt: !t) -> (!d, !t, !d, !t) at
 // ASAP-NOT: limit
 // ALAP-NOT: limit
 // COPY-LABEL: func.func private @both.limit1.2(
-// COPY-SAME: attributes {pulse.lane_limits = array<i64: 1, 2, 0>, pulse.length_cycles = 80 : i64, pulse.schedule_state = #pulse.schedule_state<timed>, pulse.scheduled_from = @both}
+// COPY-SAME: attributes {pulse.lane_limits = array<i64: 1, 2, 0, 0>, pulse.length_cycles = 80 : i64, pulse.schedule_state = #pulse.schedule_state<timed>, pulse.scheduled_from = @both}
 // COPY: pulse.drive {{.*}}<{duration_cycles = 40 : i64, start_cycles = 0 : i64}>
 // COPY: pulse.drive {{.*}}<{duration_cycles = 40 : i64, start_cycles = 40 : i64}>
 // COPY: pulse.shift_phase {{.*}}<{duration_cycles = 0 : i64, start_cycles = 80 : i64}>
@@ -51,7 +51,7 @@ func.func private @both(%a: !d, %at: !t, %b: !d, %bt: !t) -> (!d, !t, !d, !t) at
 
 // A switch penalty is the third number of the name.
 // PENALTY-LABEL: func.func private @both.limit1.2.4(
-// PENALTY-SAME: pulse.lane_limits = array<i64: 1, 2, 4>, pulse.length_cycles = 84 : i64
+// PENALTY-SAME: pulse.lane_limits = array<i64: 1, 2, 4, 0>, pulse.length_cycles = 84 : i64
 // PENALTY: pulse.drive {{.*}}<{duration_cycles = 40 : i64, start_cycles = 0 : i64}>
 // PENALTY: pulse.drive {{.*}}<{duration_cycles = 40 : i64, start_cycles = 44 : i64}>
 

@@ -4775,7 +4775,8 @@ public:
 
   /// The copies of definitions the schedule passes made in the module, by
   /// name: (the definition each was made of, {"lane_limits": (drives,
-  /// readouts, switch penalty)} with what it was scheduled under).
+  /// readouts, switch penalty, feedback latency)} with what it was scheduled
+  /// under; the latency is 0 for a definition that reads nothing out).
   nb::dict scheduled_definitions() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     nb::dict made;

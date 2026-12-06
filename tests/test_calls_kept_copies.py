@@ -67,16 +67,18 @@ def drives(name: str, count: int, cycles: int, amplitude: float = 0.25) -> str:
     )
 
 
-def readouts(name: str, count: int, cycles: int, hold: bool = False) -> str:
+def readouts(name: str, count: int, cycles: int, hold: bool = False, records: bool = False) -> str:
     """A readout gate of *count* qudits. It takes both lines of each qudit:
     the drive line meets the readout line in a sync, so the readout comes
     after the qudit's gates, and then the readout line reads out from
     cycle 0. With *hold*, a second sync after the readout holds the drive
-    line until the readout ends."""
+    line until the readout ends. With *records*, it returns the
+    measurements after the lines, in the order of the qudits."""
     params = ", ".join(
         f"%d{k}: {_D}, %dt{k}: {_T}, %r{k}: {_R}, %rt{k}: {_T}" for k in range(count)
     )
     types = ", ".join([_D, _T, _R, _T] * count)
+    out_types = types + "".join(", !pulse.measurement" for _ in range(count) if records)
     body = "".join(
         f"    %s{k}:2 = pulse.sync %d{k}, %r{k} : {_D}, {_R} -> {_D}, {_R}\n"
         f"    %r{k}x, %rt{k}x, %m{k} = pulse.readout %s{k}#1, %w, %rt{k}, iq {_at(0, cycles)}"
@@ -88,12 +90,14 @@ def readouts(name: str, count: int, cycles: int, hold: bool = False) -> str:
         f"%e{k}#0, %dt{k}, %e{k}#1, %rt{k}x" if hold else f"%s{k}#0, %dt{k}, %r{k}x, %rt{k}x"
         for k in range(count)
     )
+    if records:
+        results += "".join(f", %m{k}" for k in range(count))
     return (
-        f"  func.func private @{name}({params}) -> ({types}) attributes"
+        f"  func.func private @{name}({params}) -> ({out_types}) attributes"
         f" {{pulse.length_cycles = {cycles} : i64, {_TIMED}}} {{\n"
         + _numbers(cycles, 0.1)
         + body
-        + f"    return {results} : {types}\n  }}\n"
+        + f"    return {results} : {out_types}\n  }}\n"
     )
 
 
@@ -575,7 +579,7 @@ def test_two_limits_give_two_copies_and_one_limit_shares_its_copy():
     two = scheduled(three, "rcp", max_drives=2, max_readouts=3, switch_penalty=8)
     assert functions(one) == ["three", "three.limit1.2", "shot"]
     assert functions(two) == ["three", "three.limit2.3.8", "shot"]
-    assert "pulse.lane_limits = array<i64: 2, 3, 8>, pulse.length_cycles = 88 : i64" in two
+    assert "pulse.lane_limits = array<i64: 2, 3, 8, 0>, pulse.length_cycles = 88 : i64" in two
     first = re.search(r"  func\.func private @three\.limit1\.2\(.*?\n  \}\n", one, re.S).group(0)
     # The first copy kept in the module: scheduled again under two drives,
     # the module gets the second beside it; under one drive, it is run.
@@ -588,8 +592,8 @@ def test_two_limits_give_two_copies_and_one_limit_shares_its_copy():
     assert "pulse.call @three.limit1.2(" in reused
     module = native.MLIRPipeline().parse_to_module(again)
     assert module.scheduled_definitions() == {
-        "three.limit1.2": ("three", {"lane_limits": (1, 2, 0)}),
-        "three.limit2.2": ("three", {"lane_limits": (2, 2, 0)}),
+        "three.limit1.2": ("three", {"lane_limits": (1, 2, 0, 0)}),
+        "three.limit2.2": ("three", {"lane_limits": (2, 2, 0, 0)}),
     }
 
 
@@ -605,7 +609,9 @@ def test_a_backend_sees_the_copy_each_call_runs(system):
         ("pair.limit1.1", "pair", (("line", 0), ("tone", 0), ("line", 1), ("tone", 1))),
         ("pair.limit1.1", "pair", (("line", 0), ("tone", 0), ("line", 1), ("tone", 1))),
     ]
-    assert module.scheduled_definitions() == {"pair.limit1.1": ("pair", {"lane_limits": (1, 1, 0)})}
+    assert module.scheduled_definitions() == {
+        "pair.limit1.1": ("pair", {"lane_limits": (1, 1, 0, 0)})
+    }
     nodes, definitions, _ = tree = module.event_tree(10_000)
     assert set(definitions) == {"pair", "pair.limit1.1"}
     assert [node[1] for node in nodes if node[0] == "call"] == ["pair.limit1.1", "pair.limit1.1"]
@@ -624,11 +630,9 @@ def test_a_backend_sees_the_copy_each_call_runs(system):
     assert plain.scheduled_definitions() == {}
 
 
-def test_a_readout_gate_copied_holds_each_drive_line_to_its_own_sync():
-    """A readout gate of two qudits under one readout at once: its copy
-    reads the second qudit out after the first, and syncs that qudit's
-    drive line there, so a drive after the call on that line waits for it,
-    while the first qudit's drive line is free from the copy's start."""
+def measure_shot() -> str:
+    """A readout gate of two qudits called once, then a drive on each
+    qudit's drive line."""
     text = (
         "module {\n"
         + readouts("measure", 2, 64)
@@ -648,9 +652,175 @@ def test_a_readout_gate_copied_holds_each_drive_line_to_its_own_sync():
         f"    %x1, %xt1 = pulse.drive %m#4, %w, %m#5 : {_DRIVES}\n"
         "    return\n  }\n}\n"
     )
-    kept = scheduled(text, "rcp", max_drives=4, max_readouts=1)
+    return text
+
+
+def test_a_readout_gate_copied_holds_each_drive_line_to_its_own_sync():
+    """A readout gate of two qudits under one readout at once: its copy
+    reads the second qudit out after the first, and syncs that qudit's
+    drive line there, so a drive after the call on that line waits for it,
+    while the first qudit's drive line is free from the copy's start."""
+    kept = scheduled(measure_shot(), "rcp", max_drives=4, max_readouts=1)
     copy = re.search(r"func\.func private @measure\.limit4\.1\(.*?\n  \}\n", kept, re.S).group(0)
     assert re.findall(r"start_cycles = (\d+)", copy) == ["0", "64"]
     shot = kept[kept.index("func.func @shot(") :]
     starts = [int(s) for s in re.findall(r"pulse\.drive .*start_cycles = (\d+)", shot)]
     assert starts == [0, 64]
+
+
+def _rr_shot(kept: bool) -> str:
+    """Drives a and b at once, reads r out, syncs a with r and drives a
+    again: as one call of @rr (*kept*), or the same operations written in
+    place."""
+    ops = (
+        f"    %a1, %at1 = pulse.drive %a, %w, %at{{at0}} : {_DRIVES}\n"
+        f"    %b1, %bt1 = pulse.drive %b, %w, %bt{{at0}} : {_DRIVES}\n"
+        f"    %r1, %rt1, %m = pulse.readout %r, %wr, %rt, iq{{read}}"
+        f" : {_R}, !pulse.waveform, {_T} -> {_R}, {_T}, !pulse.measurement\n"
+        f"    %s:2 = pulse.sync %a1, %r1 : {_D}, {_R} -> {_D}, {_R}\n"
+        f"    %a2, %at2 = pulse.drive %s#0, %w, %at1{{at100}} : {_DRIVES}\n"
+    )
+    waves = (
+        _numbers(40)
+        + "    %nr = arith.constant 100 : i64\n"
+        + "    %wr = pulse.square %nr, %amp, %zero : i64, f64, f64 -> !pulse.waveform\n"
+    )
+    lines = (
+        f"    %a, %at = pulse.get_drive_line %qa : (!pulse.qudit) -> ({_D}, {_T})\n"
+        f"    %b, %bt = pulse.get_drive_line %qb : (!pulse.qudit) -> ({_D}, {_T})\n"
+        f"    %r, %rt = pulse.get_readout_line %qa : (!pulse.qudit) -> ({_R}, {_T})\n"
+    )
+    head = "  func.func @shot(%qa: !pulse.qudit, %qb: !pulse.qudit) {\n"
+    if not kept:
+        return (
+            "module {\n"
+            + head
+            + lines
+            + waves
+            + ops.format(at0="", read="", at100="")
+            + "    return\n  }\n}\n"
+        )
+    types = ", ".join([_D, _T, _D, _T, _R, _T])
+    rr = (
+        f"  func.func private @rr(%a: {_D}, %at: {_T}, %b: {_D}, %bt: {_T}, %r: {_R},"
+        f" %rt: {_T}) -> ({types}) attributes {{pulse.length_cycles = 140 : i64, {_TIMED}}} {{\n"
+        + waves
+        + ops.format(at0=" " + _at(0, 40), read=" " + _at(0, 100), at100=" " + _at(100, 40))
+        + f"    return %a2, %at2, %b1, %bt1, %s#1, %rt1 : {types}\n  }}\n"
+    )
+    return (
+        "module {\n"
+        + rr
+        + head
+        + lines
+        + f"    %c:6 = pulse.call @rr(%a, %at, %b, %bt, %r, %rt) : ({types}) -> ({types})\n"
+        + "    return\n  }\n}\n"
+    )
+
+
+@pytest.mark.parametrize("latency", (0, 50))
+@pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
+def test_a_copy_holds_a_readout_line_for_the_latency_as_in_place(policy, latency):
+    """@rr drives two lines at once, over one drive at once, so its call
+    runs a copy. The copy's readout holds its line for the feedback latency
+    as the same operations written in place do: the drive after the sync
+    with the readout line starts at the readout's end plus the latency. The
+    copy's name and limits state the latency. Under "rcp" the program is
+    the one written in place; under "alap_rcp" the operations written in
+    place float to the end, and the copy, scheduled forward, does not."""
+    limits = {"max_drives": 1, "max_readouts": 1, "readout_latency": latency}
+    kept = native.MLIRPipeline().parse_to_module(scheduled(_rr_shot(True), policy, **limits))
+    name = "rr.limit1.1" + (f".lat{latency}" if latency else "")
+    assert kept.scheduled_definitions() == {name: ("rr", {"lane_limits": (1, 1, 0, latency)})}
+    kept.run_passes(["pulse-expand-calls", "pulse-verify"])
+    written = sorted((kind, start, cycles) for kind, _, _, start, cycles in kept.events())
+    assert written == [
+        ("drive", 0, 40),
+        ("drive", 40, 40),
+        ("drive", 100 + latency, 40),
+        ("readout", 0, 100),
+    ]
+    if policy == "rcp":
+        in_place = native.MLIRPipeline().parse_to_module(_rr_shot(False))
+        in_place.schedule(policy, **limits)
+        assert written == sorted(
+            (kind, start, cycles) for kind, _, _, start, cycles in in_place.events()
+        )
+
+
+def test_a_copy_of_a_definition_without_readouts_is_the_same_for_every_latency():
+    """The latency changes nothing in a copy that reads nothing out: one
+    name, one copy, whatever the latency."""
+    for latency in (0, 30):
+        kept = scheduled(_pair_shot(), "rcp", max_drives=1, max_readouts=1, readout_latency=latency)
+        assert [name for name in functions(kept) if ".limit" in name] == ["pair.limit1.1"]
+        assert "pulse.lane_limits = array<i64: 1, 1, 0, 0>" in kept
+
+
+def test_a_copy_made_of_a_function_not_in_the_module_is_refused():
+    """A copy whose pulse.scheduled_from names no function of the module is
+    not copied again from itself."""
+    text = (
+        _pair_shot()
+        .replace("func.func private @pair(", "func.func private @pair.limit2.1(")
+        .replace("pulse.call @pair(", "pulse.call @pair.limit2.1(")
+    )
+    text = re.sub(
+        r"(func\.func private @pair\.limit2\.1\(.*?attributes \{)",
+        r"\1pulse.lane_limits = array<i64: 2, 1, 0, 0>, pulse.scheduled_from = @pair, ",
+        text,
+        count=1,
+        flags=re.S,
+    )
+    module = native.MLIRPipeline().parse_to_module(text)
+    with pytest.raises(Exception, match="a copy made of @pair, which has no body"):
+        module.schedule("rcp", max_drives=1, max_readouts=1)
+    assert ".limit2.1.limit" not in module.print()
+
+
+def test_measurements_a_copy_returns_reach_a_decoder_after_its_readouts():
+    """Eight ancillas read out by one call that returns their eight
+    measurements, sent in one message to a decoder. Under two readouts at
+    once the call runs a copy whose readouts follow each other in pairs;
+    the message leaves once the copy's last readout is known, not where the
+    definition's readouts, all at once, would end."""
+    from tests.test_calls_kept_records import LINKED, SYNDROMES, _links
+
+    count = 8
+    types = ", ".join([_D, _T, _R, _T] * count)
+    records = ", ".join(["!pulse.measurement"] * count)
+    args = ", ".join(f"%d{k}, %dt{k}, %r{k}, %rt{k}" for k in range(count))
+    shot = [f"module{LINKED} {{\n", SYNDROMES, readouts("measure", count, 64, records=True)]
+    shot.append(
+        "  func.func @shot(" + ", ".join(f"%q{k}: !pulse.qudit" for k in range(count)) + ") {\n"
+    )
+    for k in range(count):
+        shot.append(
+            f"    %d{k}, %dt{k} = pulse.get_drive_line %q{k} : (!pulse.qudit) -> ({_D}, {_T})\n"
+            f"    %r{k}, %rt{k} = pulse.get_readout_line %q{k} : (!pulse.qudit) -> ({_R}, {_T})\n"
+        )
+    measured = ", ".join(f"%m#{4 * count + k}" for k in range(count))
+    shot.append(
+        f"    %m:{5 * count} = pulse.call @measure({args}) : ({types}) -> ({types}, {records})\n"
+        "    %link = classical.get_link {device = 0 : i64} : !classical.link\n"
+        f"    %sent:2 = classical.submit %link, @syndromes({measured})"
+        f" : ({records}) -> (!classical.link, !classical.future)\n"
+        "    return\n  }\n}\n"
+    )
+    system = pulse.quantum_system("transmon_surface17")
+    program = pulse.load(
+        "".join(shot),
+        entry="shot",
+        qudits=system.qudits[:count],
+        control_system=_links(),
+        schedule="rcp",
+    )
+    exported = program.export_to_controller()
+    readouts_ = [e for e in exported["events"] if e["kind"] == "readout"]
+    assert len(readouts_) == count
+    assert most_at_once(program.schedule, "readout") == 2
+    last = max(e["end_cycles"] for e in readouts_)
+    assert last == 4 * 64
+    (call,) = exported["calls"]
+    assert call["submit_cycles"] >= last
+    assert call["due_cycles"] > call["submit_cycles"]

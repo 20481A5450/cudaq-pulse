@@ -59,9 +59,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   copy of it under the limits, and its calls run the copy: a private
   function directly after it, named after it and the limits
   (`@layer.limit4.2` for four drives and two readouts at once, a switch
-  penalty a third number), stating `pulse.scheduled_from` and
+  penalty a third number, `.lat50` for the feedback latency a function
+  that reads out is scheduled with), stating `pulse.scheduled_from` and
   `pulse.lane_limits`. Each line keeps its operations in the function's
-  order; only their starts move, and the call lasts the copy's length. All
+  order; only their starts move, a readout holds its line for the latency
+  as in place, and the call lasts the copy's length. All
   calls of the function share one copy, named and written alike in every
   process; the function itself is unchanged. `pulse-expand-calls` and
   `load` write the calls out from the copy. In C++,

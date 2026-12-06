@@ -8285,9 +8285,11 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
                  "the schedule passes do not place a pulse.call ")
              << refused << " yet";
     Readiness readiness = readinessOf(resources, controllers);
-    const int64_t limits[] = {resources.maxDrives, resources.maxReadouts,
-                              resources.switchPenalty};
     readiness.holdsLines = resources.enabled;
+    // A copy under the limits holds a readout's line for the latency, as
+    // the operations in place do.
+    const int64_t limits[] = {resources.maxDrives, resources.maxReadouts,
+                              resources.switchPenalty, readiness.latency};
     if (mlir::failed(pulse::wrapCalls(
             function,
             [&](pulse::ScheduleBlockOp block) {

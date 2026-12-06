@@ -946,15 +946,18 @@ Under ``"rcp"`` and ``"alap_rcp"`` the function a call runs may have more
 drives or readouts at once than the control system runs at once. The call
 then runs a copy of it scheduled again under the limits: its operations
 alone, from cycle 0, each as early as its lines and the free drive and
-readout units allow, then its phase and frequency changes placed. Each line
+readout units allow, each readout holding its line for the feedback latency
+as in place, then its phase and frequency changes placed. Each line
 keeps its operations in the function's order and only their starts move,
 so the copy may last longer than the function, and the call lasts the
 copy's length. The copy is a private function of the module, directly after
 the function, named after it and the limits: ``@layer.limit4.2`` is
 ``@layer`` scheduled for four drives and two readouts at once, and a switch
-penalty is a third number (``@layer.limit4.2.8``). It states
+penalty is a third number (``@layer.limit4.2.8``). A function that reads
+out is scheduled with the feedback latency as well, and a latency that is
+not 0 ends the name (``@measure.limit4.2.lat50``). The copy states
 ``pulse.scheduled_from = @layer`` and ``pulse.lane_limits = array<i64: 4, 2,
-0>``. Every call of the function shares one copy, with the same name and
+0, 0>`` (drives, readouts, switch penalty, latency). Every call of the function shares one copy, with the same name and
 text in every process, and a copy the module already holds for the same
 limits is run as it is. The function itself is not changed, and it is not a
 program of its own once no call runs it. A function that keeps the limits,

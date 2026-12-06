@@ -773,7 +773,9 @@ def CallOp : PulseOp<"call", [
     start. A callee with more pulses at once than may run at once is
     scheduled again under the limits, as a copy beside it: a private
     function named after it and the limits (`@x.limit1.2` for one drive and
-    two readouts at once, a switch penalty a third number), which states
+    two readouts at once, a switch penalty a third number, `.lat50` for a
+    feedback latency a callee that reads out holds its readout line for),
+    which states
     `pulse.scheduled_from = @x` and `pulse.lane_limits`. The call then runs
     the copy and lasts its length; every call of the callee shares one
     copy, and the callee itself stays as it is written.

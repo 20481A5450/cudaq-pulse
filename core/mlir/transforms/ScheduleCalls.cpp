@@ -28,10 +28,12 @@
 // Under resource limits a definition may have more drives or readouts at
 // once than may run at once. A call of it runs a copy instead: the
 // definition's operations scheduled again, alone and from cycle 0, under
-// the limits, each as early as its lines and lanes allow, then its phase
-// and frequency changes placed. The copy is a private function directly
-// after the definition, named after it and the limits (@both.limit1.2: one
-// drive and two readouts at once; a switch penalty is a third number), and
+// the limits, each as early as its lines and lanes allow and each readout
+// holding its line for the feedback latency, then its phase and frequency
+// changes placed. The copy is a private function directly after the
+// definition, named after it and the limits (@both.limit1.2: one drive and
+// two readouts at once; a switch penalty is a third number, and a latency
+// .lat<cycles> where the definition reads out), and
 // states the definition it was made of and the limits
 // (pulse.scheduled_from, pulse.lane_limits). It is made once per module and
 // limits, and every call of the definition shares it. The definition itself
@@ -320,7 +322,7 @@ Footprint footprintOf(CallOp call, mlir::func::FuncOp callee,
 }
 
 /// Whether the drives and readouts a footprint lists (`pulses`) keep
-/// `limits`, (drives, readouts, switch penalty): at no instant does the
+/// `limits`, (drives, readouts, switch penalty, ...): at no instant does the
 /// function have more of a kind at once than may run at once, each pulse
 /// holding its lane to the end of the penalty. Taken in the order of their
 /// starts, each on the lane free first, they then find a lane each.
@@ -340,21 +342,25 @@ bool fitsLimits(llvm::ArrayRef<int64_t> pulses,
 }
 
 /// The name of the copy of `definition` scheduled under `limits`:
-/// @x.limit<drives>.<readouts>, and the switch penalty after them where it
-/// is not 0. The same on every run, and readable without a table.
+/// @x.limit<drives>.<readouts>, the switch penalty after them where it is
+/// not 0, and .lat<cycles> where the feedback latency a readout holds its
+/// line for is not 0. The same on every run, and readable without a table.
 std::string copyName(llvm::StringRef definition,
                      llvm::ArrayRef<int64_t> limits) {
   std::string name = definition.str() + ".limit" + std::to_string(limits[0]) +
                      "." + std::to_string(limits[1]);
   if (limits[2] != 0)
     name += "." + std::to_string(limits[2]);
+  if (limits[3] != 0)
+    name += ".lat" + std::to_string(limits[3]);
   return name;
 }
 
 /// `definition` scheduled again under `limits`, as a function named `name`
 /// that is in no module yet: its operations alone in a program of their
 /// own, each line on a qudit of its own, scheduled from cycle 0 forward by
-/// the schedule pass under the limits, then its phase and frequency changes
+/// the schedule pass under the limits (drives, readouts, switch penalty,
+/// feedback latency), then its phase and frequency changes
 /// placed by pulse-frame-changes; it records where its last operation ends.
 /// Each
 /// operation keeps every attribute but its place, and each line its order
@@ -439,7 +445,8 @@ mlir::func::FuncOp scheduleCopy(mlir::func::FuncOp definition,
   mlir::PassManager pm(context);
   pm.enableVerifier(false);
   pm.addPass(createPulseScheduleModulePass(
-      /*limits=*/true, limits[0], limits[1], /*readoutLatency=*/0, limits[2],
+      /*limits=*/true, limits[0], limits[1], /*readoutLatency=*/limits[3],
+      limits[2],
       /*isAlap=*/false));
   pm.addPass(createPulseFrameChangesPass());
   if (mlir::failed(pm.run(*scratch)))
@@ -503,9 +510,23 @@ copyUnderLimits(CallOp call, mlir::func::FuncOp callee,
   auto module = callee->getParentOfType<mlir::ModuleOp>();
   mlir::func::FuncOp definition = callee;
   if (auto from =
-          callee->getAttrOfType<mlir::FlatSymbolRefAttr>(kScheduledFromAttr))
-    if (auto source = module.lookupSymbol<mlir::func::FuncOp>(from))
-      definition = source;
+          callee->getAttrOfType<mlir::FlatSymbolRefAttr>(kScheduledFromAttr)) {
+    // A copy is made of its definition again, never of itself.
+    auto source = module.lookupSymbol<mlir::func::FuncOp>(from);
+    if (!source || source.isExternal())
+      return call.emitError("calls @")
+             << call.getCallee() << ", a copy made of @" << from.getValue()
+             << ", which has no body in this module";
+    definition = source;
+  }
+  // A readout holds its line for the feedback latency after it ends; in a
+  // definition without one the latency changes nothing, and its copy is
+  // the same for every latency.
+  int64_t key[] = {limits[0], limits[1], limits[2], limits[3]};
+  if (!definition.walk([](ReadoutOp) { return mlir::WalkResult::interrupt(); })
+           .wasInterrupted())
+    key[3] = 0;
+  limits = key;
   std::string name = copyName(definition.getSymName(), limits);
   auto refuse = [&]() {
     return call.emitError("calls @")

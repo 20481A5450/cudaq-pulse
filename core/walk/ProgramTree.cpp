@@ -155,12 +155,23 @@ public:
                                                        "classical.variable")),
         device(
             mlir::StringAttr::get(module->getContext(), "classical.device")) {
-    if (calls)
-      module.walk([&](pulse::CallOp call) {
-        if (auto target =
-                module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr()))
-          called.try_emplace(target.getOperation());
-      });
+    if (!calls)
+      return;
+    module.walk([&](pulse::CallOp call) {
+      if (auto target =
+              module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr()))
+        called.try_emplace(target.getOperation());
+    });
+    // A copy the schedule passes made under the limits, and the function it
+    // was made of, are definitions too, also where no call runs that
+    // function any more (its calls run the copy).
+    for (mlir::Operation &top : *module.getBody())
+      if (auto from = top.getAttrOfType<mlir::FlatSymbolRefAttr>(
+              pulse::kScheduledFromAttr)) [[unlikely]] {
+        called.try_emplace(&top);
+        if (auto source = module.lookupSymbol<mlir::func::FuncOp>(from))
+          called.try_emplace(source.getOperation());
+      }
   }
 
   Ref read() {

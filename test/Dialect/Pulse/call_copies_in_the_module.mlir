@@ -28,14 +28,14 @@ func.func private @three(%a: !d, %at: !t, %b: !d, %bt: !t, %c: !d, %ct: !t) -> (
 
 // The copy one drive at once made, kept by the module.
 // CHECK-LABEL: func.func private @three.limit1.2(
-// CHECK-SAME: pulse.lane_limits = array<i64: 1, 2, 0>, pulse.length_cycles = 120 : i64
+// CHECK-SAME: pulse.lane_limits = array<i64: 1, 2, 0, 0>, pulse.length_cycles = 120 : i64
 // SECOND-LABEL: func.func private @three.limit2.2(
-// SECOND-SAME: attributes {pulse.lane_limits = array<i64: 2, 2, 0>, pulse.length_cycles = 80 : i64, pulse.schedule_state = #pulse.schedule_state<timed>, pulse.scheduled_from = @three}
+// SECOND-SAME: attributes {pulse.lane_limits = array<i64: 2, 2, 0, 0>, pulse.length_cycles = 80 : i64, pulse.schedule_state = #pulse.schedule_state<timed>, pulse.scheduled_from = @three}
 // SECOND: pulse.drive {{.*}}start_cycles = 0 : i64
 // SECOND: pulse.drive {{.*}}start_cycles = 0 : i64
 // SECOND: pulse.drive {{.*}}start_cycles = 40 : i64
 // REUSED-NOT: @three.limit2
-func.func private @three.limit1.2(%a: !d, %at: !t, %b: !d, %bt: !t, %c: !d, %ct: !t) -> (!d, !t, !d, !t, !d, !t) attributes {pulse.lane_limits = array<i64: 1, 2, 0>, pulse.length_cycles = 120 : i64, pulse.schedule_state = #pulse.schedule_state<timed>, pulse.scheduled_from = @three} {
+func.func private @three.limit1.2(%a: !d, %at: !t, %b: !d, %bt: !t, %c: !d, %ct: !t) -> (!d, !t, !d, !t, !d, !t) attributes {pulse.lane_limits = array<i64: 1, 2, 0, 0>, pulse.length_cycles = 120 : i64, pulse.schedule_state = #pulse.schedule_state<timed>, pulse.scheduled_from = @three} {
   %n = arith.constant 40 : i64
   %amp = arith.constant 0.25 : f64
   %zero = arith.constant 0.0 : f64
