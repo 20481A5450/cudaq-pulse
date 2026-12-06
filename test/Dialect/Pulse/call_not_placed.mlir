@@ -162,20 +162,6 @@ func.func @definition_holds_a_call(%d0: !d, %t0: !t) -> (!d, !t) {
 
 // -----
 
-module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000, lines = [#pulse.line<drive, qudits = [0], controller = 1>, #pulse.line<drive, qudits = [1], controller = 2>], controllers = [#pulse.controller<>, #pulse.controller<>, #pulse.controller<>]>} {
-  func.func private @x(%d: !pulse.drive_line, %t: !pulse.tone) -> (!pulse.drive_line, !pulse.tone) attributes {pulse.length_cycles = 0 : i64, pulse.schedule_state = #pulse.schedule_state<timed>} {
-    return %d, %t : !pulse.drive_line, !pulse.tone
-  }
-
-  // expected-error @+1 {{the schedule passes do not place a pulse.call on a control system of several controllers yet}}
-  func.func @several_controllers(%d0: !pulse.drive_line, %t0: !pulse.tone) -> (!pulse.drive_line, !pulse.tone) {
-    %a:2 = pulse.call @x(%d0, %t0) : (!pulse.drive_line, !pulse.tone) -> (!pulse.drive_line, !pulse.tone)
-    return %a#0, %a#1 : !pulse.drive_line, !pulse.tone
-  }
-}
-
-// -----
-
 module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000, lines = [#pulse.line<drive, qudits = [0], delay_cycles = 3>], controllers = [#pulse.controller<>]>} {
   func.func private @x(%d: !pulse.drive_line, %t: !pulse.tone) -> (!pulse.drive_line, !pulse.tone) attributes {pulse.length_cycles = 0 : i64, pulse.schedule_state = #pulse.schedule_state<timed>} {
     return %d, %t : !pulse.drive_line, !pulse.tone

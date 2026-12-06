@@ -23,7 +23,7 @@ import math
 import numbers
 import operator
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -1211,6 +1211,35 @@ class _CpuBackend(_Backend):
         return stepper.idle(state, steps - stepper.done)
 
 
+# The latest modules with values put in (``_with_values``), by the module
+# they were made from and the values: the module itself is kept with them,
+# so its id stands for it.
+_VALUES_PUT_IN: dict[tuple[int, bytes], tuple[Any, Any]] = {}
+_VALUES_PUT_IN_LOCK = threading.Lock()
+
+
+def _with_values(compiled: Any, arguments: Sequence[float]) -> Any:
+    """*compiled*'s module with *arguments* put in and its schedule as it
+    is (``with_values``, ``fold_arithmetic``), shared by the calls that put
+    in the same values."""
+    from .._programs import _bits
+
+    module = compiled._module
+    key = (id(module), _bits(tuple(arguments)))
+    found = _VALUES_PUT_IN.get(key)
+    if found is not None and found[0] is module:
+        return found[1]
+    with compiled._lock:
+        made = module.with_values(list(arguments))
+    # Each interval lowers the module: its arithmetic of values done once.
+    made.fold_arithmetic()
+    with _VALUES_PUT_IN_LOCK:
+        while len(_VALUES_PUT_IN) >= 4:
+            del _VALUES_PUT_IN[next(iter(_VALUES_PUT_IN))]
+        _VALUES_PUT_IN[key] = (module, made)
+    return made
+
+
 def _simulate_compiled(
     compiled: Any,
     target: Any,
@@ -1231,9 +1260,15 @@ def _simulate_compiled(
     latency_branching: bool = False,
     sampled: bool = False,
     cpu_backend: Callable[..., _Backend] = _CpuBackend,
+    values_put_in: bool = False,
 ) -> SimulationResult:
     # *cpu_backend* makes the CPU backend: the coupled simulation passes one
-    # that maps pulses on coupling lines (runtime/_coupled.py).
+    # that maps pulses on coupling lines (runtime/_coupled.py), which reads
+    # their samples from the waveforms' values. With *values_put_in*, a
+    # program whose float values set no length is simulated with them put
+    # into its module as it was scheduled: its pulses play at the times it
+    # was compiled with, and its measurements are numbered as it numbers
+    # them.
     #
     # A cached specialization's module is shared by every call of it, from
     # any thread: an interval sets the module attributes it lowers with and
@@ -1258,6 +1293,9 @@ def _simulate_compiled(
         )
         arguments = []
         lock = threading.RLock()
+    elif values_put_in and compiled.waits is None and arguments:
+        module = _with_values(compiled, arguments)
+        arguments = []
     elif backend == "gpu" or compiled.waits is not None:
         module = compiled._concrete()
     elif compiled.carriers:

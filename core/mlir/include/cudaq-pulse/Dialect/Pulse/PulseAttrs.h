@@ -107,6 +107,12 @@ inline constexpr llvm::StringLiteral kScheduledFromAttr =
 /// and the cycles a lane rests between two pulses.
 inline constexpr llvm::StringLiteral kLaneLimitsAttr = "pulse.lane_limits";
 
+/// On a copy scheduled for lines whose controllers start operations on
+/// grids: the grid of each of its line arguments, in their order (the
+/// program cycles between the instants that line's controller can start an
+/// operation).
+inline constexpr llvm::StringLiteral kLineGridsAttr = "pulse.line_grids";
+
 /// The function attribute that says how far a function is scheduled.
 inline constexpr llvm::StringLiteral kScheduleStateAttr =
     "pulse.schedule_state";

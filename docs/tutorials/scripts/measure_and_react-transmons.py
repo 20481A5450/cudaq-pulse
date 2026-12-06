@@ -136,7 +136,10 @@ for event in delayed.schedule:
 #   readout    1160    600
 
 
-for name, program in (("no control system", scheduled), ("200 ns feedback", delayed)):
+for name, program in (
+    ("no control system", scheduled),
+    ("200 ns feedback", delayed),
+):
     ground = pulse.simulate(program).level_population(0)
     print(f"{name:18} ground state at the end: {ground:.4f}")
 
