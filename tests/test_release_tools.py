@@ -27,6 +27,7 @@ def _load(name):
     spec.loader.exec_module(module)
     return module
 
+
 def test_limited_api_reads_project_setting():
     import tomllib
 
@@ -40,6 +41,7 @@ def test_limited_api_reads_project_setting():
 
     assert tool.limited_api() == expected
 
+
 def test_limited_api_with_temporary_project_file(tmp_path, monkeypatch):
     tool = _load("check-limited-api")
     project_file = tmp_path / "pyproject.toml"
@@ -51,6 +53,7 @@ def test_limited_api_with_temporary_project_file(tmp_path, monkeypatch):
     project_file.write_text('[tool.scikit-build.wheel]\npy-api = "abi3"\n')
     with pytest.raises(SystemExit, match="is not cp3XX"):
         tool.limited_api()
+
 
 @pytest.mark.parametrize(
     "flag, value",
