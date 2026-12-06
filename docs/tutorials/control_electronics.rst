@@ -306,7 +306,14 @@ Read the reset:
    print(dict(program.channels))
    for step in program.steps:
        shape = step.waveform["shape"]
-       print(step.kind, step.channel, step.start, step.length, shape, step.condition)
+       print(
+           step.kind,
+           step.channel,
+           step.start,
+           step.length,
+           shape,
+           step.condition,
+       )
 
 .. code-block:: text
    :class: output
@@ -567,7 +574,12 @@ The reset's listing, read back, has the times of the schedule:
 .. code-block:: python
 
    for event in read_back(listing):
-       print(event["kind"], event["line"], event["start_cycles"], event["duration_cycles"])
+       print(
+           event["kind"],
+           event["line"],
+           event["start_cycles"],
+           event["duration_cycles"],
+       )
 
 .. code-block:: text
    :class: output
