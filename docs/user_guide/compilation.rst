@@ -892,8 +892,10 @@ lines are free and only the readout waits for the lane. So the call can
 start later than in place under ``"rcp"``, and under ``"alap_rcp"`` either
 way. Its readout line is held as in place: the next readout on the line
 starts no earlier than the feedback latency after the call's readout ends.
-Under ``"alap_rcp"`` a gate after the function's last readout call may end
-with that hold rather than with the last pulse. Two qudits read out with
+Under ``"alap_rcp"`` the program ends with its last readout call's hold, so
+the operations placed against the end (on any qudit) may end up to the
+feedback latency later than with the same readouts written in place. Two
+qudits read out with
 one readout lane, then a 40-cycle gate on the second qudit (``rcp``):
 
 .. list-table::
