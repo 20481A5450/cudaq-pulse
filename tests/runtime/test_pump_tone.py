@@ -134,6 +134,7 @@ def _rwa_map(params):
     # The callback's angle is phase + rate (t - start): at t = start it is
     # the phase of P e^{i rate t} there.
     _MAPPED["calls"].append((what, tone_hz, phase, qudits, amplitudes))
+    _MAPPED.setdefault("starts", []).append(start)
     return [*head, *samples.tolist()]
 
 
@@ -146,6 +147,7 @@ def rwa(monkeypatch):
     simulator lane builds."""
     _MAPPED.clear()
     _MAPPED["calls"] = []
+    _MAPPED["starts"] = []
 
     def mapped(self, params):
         _MAPPED["system"] = self._target
@@ -155,9 +157,10 @@ def rwa(monkeypatch):
     return _MAPPED
 
 
-def _run(kernel, qs, *args, psi0):
+def _run(kernel, qs, *args, psi0, schedule=None):
     s, b = qs.qudits[0], qs.qudits[1]
-    lowered = pulse.compile(kernel, quantum_system=qs).lower(s, b, *args)
+    given = {} if schedule is None else {"schedule": schedule}
+    lowered = pulse.compile(kernel, quantum_system=qs, **given).lower(s, b, *args)
     rho = pulse.simulate(lowered, initial_state=np.outer(psi0, psi0.conj())).density_matrix
     return np.asarray(rho)
 
@@ -303,3 +306,232 @@ def test_the_exchange_line_has_a_tone_at_the_detuning(rwa):
     pulse.simulate(lowered, initial_state=np.outer(psi0, psi0.conj()))
     assert {call[0] for call in rwa["calls"]} == {5}
     assert rwa["calls"][0][1] == pytest.approx(3.0e8)
+
+
+# Following counts each change of a qudit's drive tone from its own place on
+# the timeline, not from where the kernel writes it nor where the pump tone
+# stands: a phase change from where its tone is free (the end of the tone's
+# latest pulse or change), a frequency change from where it is made. The
+# pump's phase at each of its pulses is read from what the lowering hands
+# the simulator; the programs are scheduled as soon as possible.
+_TWO_PI_NS = 2.0 * math.pi * 1.0e-9
+
+
+def _pump_phases(rwa):
+    """(start ns, tone phase, tone Hz) of each pumped pulse, once each."""
+    seen = {}
+    for (_, tone_hz, phase, _, _), start in zip(rwa["calls"], rwa["starts"], strict=True):
+        seen.setdefault(round(start, 6), (start, phase, tone_hz))
+    return [seen[k] for k in sorted(seen)]
+
+
+def _off_lab(start, phase):
+    """The pump's phase at *start* less the phase of 2 GHz from t = 0."""
+    x = phase - _TWO_PI_NS * 2.0e9 * start
+    return (x + math.pi) % (2.0 * math.pi) - math.pi
+
+
+@pulse.kernel
+def late_frequency(s, b, hz: float):
+    # The storage plays 0-50 ns, then its tone moves by hz at 50 ns; the pump
+    # plays at 80 ns. The pump gains 2 hz from 50 ns, not from 0.
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    drive(ds, square(100, 0.01))
+    sync(ds, p)
+    shift_frequency(ds.tone, hz)
+    drive(ds, square(60, 0.01))
+    wait(p, 60)
+    drive(p, square(40, 1.0), tone=t)
+
+
+def test_a_frequency_change_is_followed_from_the_time_it_is_made(rwa):
+    _run(late_frequency, _system(), 1.0e6, psi0=_fock(2, 0), schedule="asap")
+    ((start, phase, tone_hz),) = _pump_phases(rwa)
+    assert start == pytest.approx(80.0)
+    assert _off_lab(start, phase) == pytest.approx(_TWO_PI_NS * 2.0e6 * 30.0, abs=1e-9)
+    assert tone_hz == pytest.approx(2.0e9 + 2.0e6, rel=1e-12)
+
+
+@pulse.kernel
+def z_beside_pump(s, b, theta: float, first: int):
+    # The pump plays 30-50 ns (as late as possible), the storage's Z is made
+    # at 50 ns: after the pump on the timeline, written before or after it.
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    drive(ds, square(100, 0.01))
+    if first:
+        shift_phase(ds.tone, theta)
+        drive(p, square(40, 1.0), tone=t)
+    else:
+        drive(p, square(40, 1.0), tone=t)
+        shift_phase(ds.tone, theta)
+
+
+def test_a_z_made_after_a_pump_does_not_turn_it_wherever_it_is_written(rwa):
+    psi0 = _fock(2, 0)
+    plain = _run(z_beside_pump, _system(), 0.0, 0, psi0=psi0, schedule="alap")
+    for first in (1, 0):
+        rwa["calls"].clear()
+        rwa["starts"].clear()
+        turned = _run(z_beside_pump, _system(), 0.7, first, psi0=psi0, schedule="alap")
+        ((start, phase, _),) = _pump_phases(rwa)
+        assert start == pytest.approx(30.0)
+        assert _off_lab(start, phase) == pytest.approx(0.0, abs=1e-9)
+        assert np.abs(turned - plain).max() < 1e-12
+
+
+@pulse.kernel
+def reordered(s, b, theta_s: float, theta_b: float, hand: float, last):
+    # On the timeline: both qudits play 0-50 ns, then a Z on each (at 50 ns),
+    # a first pump at 0-20 ns (written after the Zs, played before them), a
+    # second pump at 100-120 ns, then the storage again. *hand* turns the
+    # second pump and *last* is the last storage pulse's amplitude: turned by
+    # hand, e^{-i x} 0.3, as the storage's Z turns it.
+    ds = get_drive_line(s)
+    db = get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    drive(ds, square(100, 0.3))
+    drive(db, square(100, 0.02))
+    shift_phase(ds.tone, theta_s)
+    shift_phase(db.tone, theta_b)
+    drive(p, square(40, 1.0), tone=t)
+    wait(p, 160)
+    shift_phase(t, hand)
+    drive(p, square(40, 1.0), tone=t)
+    sync(ds, p)
+    drive(ds, square(100, last))
+
+
+@pytest.mark.parametrize(("theta_s", "theta_b"), [(0.7, 0.0), (0.0, 0.45), (0.7, 0.45)])
+def test_a_z_turns_only_the_pumps_after_it_on_the_timeline(rwa, theta_s, theta_b):
+    # The Z on the storage (buffer) turns the pump by 2 x (-x) from 50 ns: the
+    # same state as no Z, the second pump turned by hand and the storage's own
+    # pulse after it turned as the Z turns it. The first pump, written after
+    # the Zs but played before them, is not turned.
+    qs = _system()
+    psi0 = _fock(2, 0)
+    followed = _run(reordered, qs, theta_s, theta_b, 0.0, 0.3, psi0=psi0, schedule="asap")
+    starts = [start for start, _, _ in _pump_phases(rwa)]
+    by_hand = _run(
+        reordered,
+        qs,
+        0.0,
+        0.0,
+        2.0 * theta_s - theta_b,
+        complex(0.3 * np.exp(-1j * theta_s)),
+        psi0=psi0,
+        schedule="asap",
+    )
+    assert starts == pytest.approx([0.0, 100.0])
+    assert np.abs(followed - by_hand).max() < 1e-10
+    # Not a test that passes anyway: the program without the Zs differs.
+    plain = _run(reordered, qs, 0.0, 0.0, 0.0, 0.3, psi0=psi0, schedule="asap")
+    assert np.abs(followed - plain).max() > 1e-3
+
+
+@pulse.kernel
+def changes_each_round(s, b, theta: float, hz: float, rounds: int):
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    for _ in range(rounds):
+        drive(ds, square(40, 0.01))
+        shift_phase(ds.tone, theta)
+        shift_frequency(ds.tone, hz)
+        sync(ds, p)
+        drive(p, square(40, 1.0), tone=t)
+
+
+def test_a_kept_loop_follows_each_rounds_changes_at_their_times(rwa):
+    qs = _system()
+    lowered = pulse.compile(changes_each_round, quantum_system=qs, schedule="asap").lower(
+        qs.qudits[0], qs.qudits[1], 0.3, 1.0e5, 12
+    )
+    assert "scf.for" in lowered.mlir()
+    pulse.simulate(lowered, initial_state=np.outer(_fock(2, 0), _fock(2, 0).conj()))
+    pumps = _pump_phases(rwa)
+    assert len(pumps) == 12
+    starts = [start for start, _, _ in pumps]
+    for k, (start, phase, tone_hz) in enumerate(pumps):
+        # Round j's changes are made where the storage's pulse of round j
+        # ends, which is where round j's pump starts.
+        gained = sum(start - starts[j] for j in range(k + 1))
+        expected = 2.0 * 0.3 * (k + 1) + 2.0 * _TWO_PI_NS * 1.0e5 * gained
+        assert (_off_lab(start, phase) - expected + math.pi) % (2.0 * math.pi) - math.pi == (
+            pytest.approx(0.0, abs=1e-9)
+        )
+        assert tone_hz == pytest.approx(2.0e9 + 2.0e5 * (k + 1), rel=1e-12)
+
+
+@pulse.kernel
+def z_in_a_measured_if(s, b, theta: float):
+    ds = get_drive_line(s)
+    db = get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    if readout(get_readout_line(b), square(40, 0.01)):
+        shift_phase(db.tone, theta)
+    sync(ds, db, p, get_readout_line(b))
+    drive(p, square(40, 1.0), tone=t)
+
+
+def test_a_change_in_a_measured_if_is_followed_on_its_path_only(rwa):
+    qs = _system()
+    lowered = pulse.compile(z_in_a_measured_if, quantum_system=qs).lower(
+        qs.qudits[0], qs.qudits[1], 0.4
+    )
+    # From |0, 1> the readout of the buffer is 1, from |0, 0> it is 0.
+    for psi0, turned in ((_fock(0, 1), -0.4), (_fock(0, 0), 0.0)):
+        rwa["calls"].clear()
+        rwa["starts"].clear()
+        pulse.simulate(lowered, initial_state=np.outer(psi0, psi0.conj()))
+        ((start, phase, _),) = _pump_phases(rwa)
+        assert _off_lab(start, phase) == pytest.approx(turned, abs=1e-9)
+
+
+@pulse.kernel
+def z_during_pump(s, b):
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    drive(p, square(400, 1.0), tone=t)
+    drive(ds, square(40, 0.01))
+    shift_phase(ds.tone, 0.2)
+    drive(ds, square(40, 0.01))
+
+
+def test_a_change_made_while_the_pump_plays_is_refused_by_name(rwa):
+    with pytest.raises(
+        Exception, match=r"drive tone of qudit 0 is made at 20 ns, while this drive"
+    ):
+        _run(z_during_pump, _system(), psi0=_fock(2, 0), schedule="asap")
+
+
+@pulse.kernel
+def stepped(s, b, rounds: int):
+    get_drive_line(s)
+    get_drive_line(b)
+    p = get_coupling_line(s, b)
+    shift_phase(p.tone, 0.3)
+    for _ in range(rounds):
+        drive(p, square(200, 0.8), tone=p.tone)
+        shift_phase(p.tone, 0.25)
+
+
+def test_a_pump_tone_changed_before_a_kept_loop_and_in_it_compiles(rwa):
+    qs = _system()
+    lowered = pulse.compile(stepped, quantum_system=qs).lower(qs.qudits[0], qs.qudits[1], 12)
+    assert "scf.for" in lowered.mlir()
+    pulse.simulate(lowered, initial_state=np.outer(_fock(2, 0), _fock(2, 0).conj()))
+    for k, (start, phase, _) in enumerate(_pump_phases(rwa)):
+        assert _off_lab(start, phase) == pytest.approx(
+            ((0.3 + 0.25 * k) + math.pi) % (2.0 * math.pi) - math.pi, abs=1e-9
+        )

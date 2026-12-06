@@ -68,7 +68,8 @@ inline constexpr llvm::StringLiteral kCouplingLinesAttr =
 /// coupling's operator turns (a pump): `array<i64: a, scale a, b, scale b>`,
 /// the line's qudits and the level change the operator makes of each, signed
 /// so that a phase change x of a qudit's drive tone turns the pump tone by
-/// scale * x (pulse-verify writes those copies, FollowTones.cpp).
+/// scale * x from the change's place on the timeline (the lowering to the
+/// simulator counts them, PulseToQOp.cpp).
 inline constexpr llvm::StringLiteral kCouplingToneAttr = "pulse.coupling_tone";
 
 /// Whether a context of the process has registered the type and ops of

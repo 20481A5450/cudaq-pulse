@@ -76,6 +76,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -1442,6 +1443,43 @@ struct PulseToQOpPass
     std::conditional_t<Coupled, SmallVector<pulse::coupled::Occurrence>,
                        std::monostate>
         couplingPulses;
+    // The changes of the drive tones a coupling line's tone follows, by
+    // qudit: when, and by how much (phase in rad, frequency in Hz).
+    struct FollowedChange {
+      double ns, phase, hz;
+      bool known;
+    };
+    std::conditional_t<Coupled, std::map<int64_t, std::vector<FollowedChange>>,
+                       std::monostate>
+        followed;
+    std::conditional_t<Coupled, pulse::coupled::ToneRoots, std::monostate>
+        followRoots;
+    std::conditional_t<Coupled, llvm::SmallDenseSet<int64_t, 4>, std::monostate>
+        followedSet;
+    if constexpr (Coupled)
+      module.walk([&](pulse::ToneOp tone) {
+        if (auto said = tone->getAttrOfType<DenseI64ArrayAttr>(
+                pulse::kCouplingToneAttr);
+            said && said.size() == 4)
+          for (unsigned k = 0; k < 2; ++k)
+            if (said[2 * k + 1] != 0)
+              followedSet.insert(said[2 * k]);
+      });
+    // The qudits whose drive tone `tone` is, that a coupling line's tone
+    // follows (none for any other tone).
+    auto followedQudits = [&](Value tone) {
+      SmallVector<int64_t, 2> qudits;
+      if constexpr (Coupled) {
+        auto line = dyn_cast_or_null<pulse::GetDriveLineOp>(followRoots(tone));
+        if (!line)
+          return qudits;
+        for (Value operand : line->getOperands())
+          if (auto alloc = operand.getDefiningOp<pulse::QuditAllocOp>())
+            if (followedSet.count(alloc.getQuditAttr().getInt()))
+              qudits.push_back(alloc.getQuditAttr().getInt());
+      }
+      return qudits;
+    };
     if constexpr (Coupled) {
       pulse::coupled::Path taken;
       for (const auto &[key, outcome] : path)
@@ -1458,6 +1496,30 @@ struct PulseToQOpPass
             (windowStart && endNs <= *windowStart))
           return;
         couplingPulses.push_back(o);
+      };
+      // The changes of the drive tones of the qudits a coupling line's tone
+      // follows (pulse.coupling_tone), with the time each is made: the
+      // pump's phase and frequency at each of its pulses count them.
+      // A phase change counts from where its tone is free, the end of the
+      // tone's latest pulse or change, wherever the program writes it or a
+      // pass folds it into the tone's next pulse; a frequency change from
+      // where it is made, as its own tone gains phase from there.
+      second.onToneChange = [&](Operation *op, double freeNs, double madeNs,
+                                const pulse::Affine &value) {
+        bool phase = isa<pulse::ShiftPhaseOp>(op);
+        if (!phase && !isa<pulse::ShiftFrequencyOp>(op))
+          return;
+        for (int64_t q : followedQudits(op->getOperand(0)))
+          followed[q].push_back(
+              {phase ? freeNs : madeNs, phase ? value.constant : 0.0,
+               phase ? 0.0 : value.constant, value.isConstant()});
+      };
+      second.onDrive = [&](const pulse::coupled::Occurrence &o) {
+        // A phase change folded into a drive: from where its tone was free.
+        if (auto folded = o.op->getAttrOfType<FloatAttr>("frame_phase_offset"))
+          for (int64_t q : followedQudits(o.op->getOperand(2)))
+            followed[q].push_back(
+                {o.tone.timeNs, folded.getValueAsDouble(), 0.0, true});
       };
       if (!second.run(mainFunc)) {
         second.errorOp->emitError(second.error);
@@ -1811,13 +1873,55 @@ struct PulseToQOpPass
         // what it gained off its frame frequency since its last change, and
         // its frame frequency's turn since t = 0 (driveTiming, without the
         // qudit's frame), with a folded phase change.
-        const double toneHz = tone.frequencyHz.constant;
+        double toneHz = tone.frequencyHz.constant;
         const double frameHz = tone.frameFrequencyHz.constant;
-        const double phase = tone.phase.constant +
-                             (toneHz - frameHz) * (2.0 * M_PI) * 1.0e-9 *
-                                 (startNs - tone.timeNs) +
-                             frameHz * (2.0 * M_PI) * 1.0e-9 * startNs +
-                             phaseOffsetOf(o.op);
+        double phase = tone.phase.constant +
+                       (toneHz - frameHz) * (2.0 * M_PI) * 1.0e-9 *
+                           (startNs - tone.timeNs) +
+                       frameHz * (2.0 * M_PI) * 1.0e-9 * startNs +
+                       phaseOffsetOf(o.op);
+        // Following: each change of a followed drive tone made by the pulse's
+        // start turns the pump by its scale times the change (a change of
+        // frequency also by the phase it gained since); one made while the
+        // pulse plays is refused.
+        if (Operation *pump = followRoots(o.op->getOperand(2));
+            pump && isa<pulse::ToneOp>(pump)) {
+          DenseI64ArrayAttr said =
+              pump->getAttrOfType<DenseI64ArrayAttr>(pulse::kCouplingToneAttr);
+          const double endNs = startNs + durationNs;
+          for (unsigned k = 0; said && said.size() == 4 && k < 2; ++k) {
+            const double scale = static_cast<double>(said[2 * k + 1]);
+            auto changes = followed.find(said[2 * k]);
+            if (scale == 0.0 || changes == followed.end())
+              continue;
+            for (const FollowedChange &change : changes->second) {
+              if (change.ns > startNs + 1e-9) {
+                if (change.ns < endNs - 1e-9) {
+                  char at[32];
+                  std::snprintf(at, sizeof at, "%g", change.ns);
+                  o.op->emitError("a phase or frequency change of the drive "
+                                  "tone of qudit ")
+                      << said[2 * k] << " is made at " << at
+                      << " ns, while this drive at the tone of its coupling "
+                         "line, which follows it, plays; make it before or "
+                         "after the drive";
+                  return signalPassFailure();
+                }
+                continue;
+              }
+              if (!change.known) {
+                o.op->emitError("a change of a drive tone a coupling line's "
+                                "tone follows is simulated from its value: "
+                                "give the kernel's float arguments");
+                return signalPassFailure();
+              }
+              phase +=
+                  scale * (change.phase + change.hz * (2.0 * M_PI) * 1.0e-9 *
+                                              (startNs - change.ns));
+              toneHz += scale * change.hz;
+            }
+          }
+        }
         auto unmapped = [&](double what, double sign, double rate,
                             int32_t quadrature) {
           WaveformCallbackData callback{

@@ -36,10 +36,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `drive(line, waveform, tone=line.tone)` plays at it (`pulse.drive` on a
   `!pulse.coupling_line`, at a `pulse.tone` marked `pulse.coupling_tone`),
   any complex waveform, and `shift_phase` / `shift_frequency` change it. A
-  phase or frequency change of either qudit's drive tone is copied onto the
-  pump's, scaled by the level change the operator makes of the qudit (for
-  `a^2 b^dagger`, `2 x` for the storage and `-x` for the buffer); `set_phase`
-  and `set_frequency` on such a drive tone are refused by name. `drive(line,
+  phase or frequency change of either qudit's drive tone turns the pump,
+  scaled by the level change the operator makes of the qudit (for
+  `a^2 b^dagger`, `2 x` for the storage and `-x` for the buffer), from the
+  change's own place on the timeline (a phase change from where its tone is
+  free, a frequency change from where it is made); a change made while a
+  pump pulse plays, and `set_phase` and `set_frequency` on such a drive
+  tone, are refused by name. `drive(line,
   waveform)` stays at baseband. Such a program compiles; simulating it is
   not available yet, and export stays refused for coupling lines. A `Table`
   or `ExchangeControl` given a complex amplitude that is not real gives

@@ -247,6 +247,11 @@ public:
 #if PULSE_COUPLED
   /// Called for every occurrence of a pulse on a coupling line.
   std::function<void(const Occurrence &)> onCouplingDrive;
+  /// Called for every execution of a phase or frequency change of a tone,
+  /// before it is applied, with its value and two times (ns): where its tone
+  /// is free (the end of its latest pulse or change), and where it is made.
+  std::function<void(mlir::Operation *, double, double, const Affine &)>
+      onToneChange;
 #endif
   /// Whether the walk is asked for tone states. One that is not passes over
   /// a phase or frequency change it cannot evaluate, which moves no op in
@@ -427,6 +432,9 @@ private:
                         "kernel's float arguments");
       }
       ToneState &tone = toneOf(op->getOperand(0));
+#if PULSE_COUPLED
+      const double freeNs = tone.timeNs;
+#endif
       // The frame runs at its old frequency until the change: after a wait,
       // that is later than its tone's latest drive.
       if (auto start = scheduledStart(op, iteration)) {
@@ -437,6 +445,10 @@ private:
           tone.timeNs = changeNs;
         }
       }
+#if PULSE_COUPLED
+      if (onToneChange)
+        onToneChange(op, freeNs, tone.timeNs, *value);
+#endif
       if (name == "pulse.shift_phase")
         tone.phase += *value;
       else if (name == "pulse.set_phase")

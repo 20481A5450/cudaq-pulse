@@ -58,6 +58,9 @@ _COUPLING_TONE = 50
 # line, result tone, start, duration).
 _DRIVE_COUPLING_TONED = 51
 _TONE = "tone"
+# The key of a coupling line's tone among the trace's held tones, after the
+# line's: a pair, as a drive line's transition tone's (lower, upper) is.
+_PUMP = ("pump", "tone")
 
 _FETCH = "get_coupling_line"
 _F64, _I64 = struct.Struct("=d"), struct.Struct("=q")
@@ -223,7 +226,7 @@ class _LineTones(Mapping[tuple[int, int], IRValue]):
 class _Pump:
     """What the tone of a coupling line of two qudits is: its frequency in
     Hz, the qudits (*a*, *b*, the coupling's order), the scale each qudit's
-    drive tone's phase changes are copied onto it with, and the level
+    drive tone's phase changes turn it by, and the level
     change of the operator's part it is at (``line.tones``' key)."""
 
     __slots__ = ("frequency_hz", "qudits", "scales", "key")
@@ -349,7 +352,7 @@ def line_tone(emitter: Any, line: IRValue) -> IRValue:
     whole program, as a drive line's is."""
     held, _ = _line_qudits(emitter, line)
     lines = emitter._lines
-    key = (*held.key, _TONE)
+    key = (*held.key, _PUMP)
     tone = lines.held.get(key)
     if tone is not None:
         lines.share(tone)
@@ -667,7 +670,7 @@ def drive(emitter: PulseIREmitter, fname: str, call_args: list[Any]) -> tuple[An
     if tone is not None:
         own = None
         if line.__class__ is IRValue and line.chan is not None:
-            own = emitter._lines.held.get((*line.chan.held.key, _TONE))
+            own = emitter._lines.held.get((*line.chan.held.key, _PUMP))
         if (
             tone.__class__ is not IRValue
             or tone.vtype != _TONE
