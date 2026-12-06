@@ -13,12 +13,13 @@ import cudaq_pulse as pulse
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
 from cudaq_pulse.summary import summary
 
+longest = 100 * pulse.us
 box = pulse.Controller(
     max_pulses=64,
     max_instructions=400,
     waveform_memory_samples=1024,
     max_frequencies_per_line=2,
-    max_program_duration=100 * pulse.us,
+    max_program_duration=longest,
     feedback_latency_cycles=200,
 )
 control_system = pulse.ControlSystem(
@@ -96,7 +97,7 @@ used = {
     ),
     "max_program_duration (ns)": (
         row["duration_cycles"] / row["clock_ghz"],
-        float(box.max_program_duration),
+        float(longest),
     ),
 }
 for limit, (value, bound) in used.items():
@@ -165,7 +166,7 @@ except pulse.CompilationError as error:
 period = summary(
     compiled.lower(10, ancilla, *data)
 )["loops"][0]["period_cycles"]
-most_cycles = float(box.max_program_duration) * system.clock_ghz
+most_cycles = float(longest) * system.clock_ghz
 most = int(most_cycles // period)
 print(f"a round is {period} cycles; at most {most} rounds")
 
