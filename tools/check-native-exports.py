@@ -7,10 +7,11 @@ Usage:
     python tools/check-native-exports.py PACKAGE_ROOT [--max-exports N]
 
 PACKAGE_ROOT contains the ``cudaq_pulse`` package (``build/dev/python`` or
-``site-packages``). For the Python extension and every runtime library under
+``site-packages``). For the two Python extensions (the main one and the
+walk's, which a program loads on first use) and every runtime library under
 ``cudaq_pulse/lib`` it prints the file size and the number of exported
 (dynamic, defined) symbols, then the median time of ``import cudaq_pulse`` in
-fresh interpreters. With ``--max-exports``, exits 1 if the extension exports
+fresh interpreters. With ``--max-exports``, exits 1 if an extension exports
 more symbols than that.
 """
 
@@ -58,27 +59,33 @@ def main() -> int:
     args = parser.parse_args()
 
     package = args.root / "cudaq_pulse"
-    extensions = sorted((package / "_native").glob("_cudaq_pulse_native*"))
-    extensions = [p for p in extensions if p.suffix in (".so", ".pyd")]
-    if len(extensions) != 1:
-        print(f"expected one native extension in {package / '_native'}, found {extensions}")
-        return 1
-    extension = extensions[0]
+    extensions = []
+    for folder, name in (("_native", "_cudaq_pulse_native"), ("backends", "_walk_native")):
+        found = sorted((package / folder).glob(f"{name}*"))
+        found = [p for p in found if p.suffix in (".so", ".pyd")]
+        if len(found) != 1:
+            print(f"expected one {name} extension in {package / folder}, found {found}")
+            return 1
+        extensions += found
     runtimes = sorted(p for p in (package / "lib").glob("*") if p.suffix in (".so", ".dylib"))
 
     failed = False
     print(f"{'library':48s} {'size (MB)':>10s} {'exports':>8s}")
-    for library in [extension, *runtimes]:
+    for library in [*extensions, *runtimes]:
         symbols = exported_symbols(library)
         print(f"{library.name:48s} {library.stat().st_size / 2**20:10.1f} {len(symbols):8d}")
-        if library == extension:
+        if library in extensions:
             if len(symbols) <= 20:
                 print("  " + ", ".join(symbols))
             if args.max_exports is not None and len(symbols) > args.max_exports:
                 print(f"  FAIL: {len(symbols)} exports, more than {args.max_exports}")
                 failed = True
 
-    for module in ("cudaq_pulse._native._cudaq_pulse_native", "cudaq_pulse"):
+    for module in (
+        "cudaq_pulse._native._cudaq_pulse_native",
+        "cudaq_pulse",
+        "cudaq_pulse.backends._walk_native",
+    ):
         print(f"import {module}: {import_ms(args.root, module, args.samples):.1f} ms (median)")
     return 1 if failed else 0
 

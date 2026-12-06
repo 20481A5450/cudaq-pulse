@@ -24,8 +24,8 @@ from .ir_builder import CompilationError, IRValue, Parameter, is_symbolic
 # index, result] and [line, result line, cycles, n, n qudits, n from-sites,
 # n to-sites].
 # OpCodes
-_ALLOC_MOVE = 51
-_MOVE = 52
+_ALLOC_MOVE = 52
+_MOVE = 53
 
 
 def _extend_tracer() -> None:

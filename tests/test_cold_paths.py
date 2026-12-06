@@ -558,7 +558,16 @@ _FIRST_COMPILE = {
     # kernel._coupling (16). What traces a coupling line is in
     # kernel._coupling, which also writes what the tracer's tables and its
     # sync say of one when it loads.
-    # And 163 nodes (31,462 -> 31,625): the one table of the kinds of line
+    # And 16 nodes (31,462 -> 31,478): an if whose arms end the function
+    # tests the names of its arms for the one an arm that returned a value
+    # sets, and hands that if to kernel._returned_arms (loaded there), in
+    # place of putting the stack back and taking the length of its
+    # instructions (12); an arm that returns a value is handed there, in
+    # place of the refusal, with the tracer and the value (4). And 6
+    # (31,478 -> 31,484): that if hands kernel._returned_arms its arms' names
+    # and its test, so that a kernel whose arms return two of its
+    # measurements is refused for that, with the measurements to return.
+    # And 163 nodes (31,484 -> 31,647): the one table of the kinds of line
     # wait() and sync() take, and take_timed_line, by which kernel/_coupling.py
     # and kernel/_moves.py add theirs when they load (in place of each
     # patching the tracer's tables); get_move_line and move, names of the
@@ -566,7 +575,7 @@ _FIRST_COMPILE = {
     # (loaded there) where a name is neither in the table nor range, and
     # their keywords handed over as one argument. None of it runs in a
     # program that takes neither a coupling line nor a move line.
-    "cudaq_pulse.kernel._emitter": 31_625,
+    "cudaq_pulse.kernel._emitter": 31_647,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

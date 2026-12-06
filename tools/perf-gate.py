@@ -119,6 +119,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -344,11 +345,24 @@ def _environment(python: str) -> dict[str, str]:
     return env
 
 
+# What a measured process gets as PATH: the same in every run, whatever the
+# job's PATH is (it runs nothing it looks up; Valgrind is given by its path).
+RUN_PATH = "/usr/bin:/bin"
+
+
+def run_dir() -> Path:
+    """The measured processes' own folder (their HOME, the marks library),
+    at the same path in every run of a checkout: the path strings a process
+    starts with are hashed and allocated before a case runs, and a folder
+    named at random moved a case's count by up to 0.67% between runs."""
+    return ROOT / "build" / "perf-gate"
+
+
 def _run_env(pythonpath: str, home: str) -> dict[str, str]:
-    """A fixed environment: the process sees the same variables, and so the
-    same stack layout, in every run."""
+    """A fixed environment: the process sees the same variables, with the
+    same values, and so the same stack and heap layout, in every run."""
     return {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": RUN_PATH,
         "HOME": home,
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
@@ -508,7 +522,7 @@ def _callgrind(
     directory.mkdir(parents=True)
     command = [
         *prefix,
-        "valgrind",
+        shutil.which("valgrind") or "valgrind",
         "--tool=callgrind",
         "--instr-atstart=no",
         "--cache-sim=yes",
@@ -594,9 +608,9 @@ def measure_instructions(
     python: str, env: dict[str, str], processes: int, workdir: Path, dumps: Path
 ) -> tuple[dict[str, Measured], list[Difference], bool]:
     """Each case's instructions per repetition in *processes* identical
-    runs, made side by side (their dumps in *dumps*), how far each dump's
-    summary is above its totals, and whether address randomization was
-    off."""
+    runs, made side by side (their dumps in *dumps*; the marks library in
+    *workdir*, the run folder), how far each dump's summary is above its
+    totals, and whether address randomization was off."""
     marks = _build_marks(workdir)
     prefix = _no_aslr()
     with concurrent.futures.ThreadPoolExecutor(processes) as pool:
@@ -1595,13 +1609,57 @@ def native_base_scope(commit: str) -> str:
     return f"the change touches {', '.join(refused[:3])}" if refused else ""
 
 
+# Beside the tree's built package, the name it waits under while the base's
+# stands in its place.
+ASIDE = ".perf-gate-tree"
+
+
+def stage_package(built: Path, checkout: Path, root: Path, staged: Path) -> None:
+    """Lays out the new directory *staged* as the package built at *built* in
+    the checkout *checkout*, to run from the tree *root*: a link into the
+    checkout's FRONTEND points at the same file under *root*'s (other links
+    are kept), every other file is copied, and nothing byte-compiled is
+    taken (it names the path it was compiled from)."""
+    frontends = {checkout / FRONTEND, checkout.resolve() / FRONTEND}
+    staged.mkdir()
+    for folder, dirs, files in os.walk(built):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        here = Path(folder)
+        for name in [*dirs, *sorted(f for f in files if not f.endswith(".pyc"))]:
+            path = here / name
+            to = staged / path.relative_to(built)
+            if path.is_symlink():
+                target = Path(os.readlink(path))
+                for frontend in frontends:
+                    if target.is_absolute() and target.is_relative_to(frontend):
+                        target = root / FRONTEND / target.relative_to(frontend)
+                        break
+                to.symlink_to(target)
+            elif path.is_dir():
+                to.mkdir()
+            else:
+                shutil.copy2(path, to)
+
+
 def measure_native_base(
-    commit: str, python: str, workdir: Path, dumps: Path
+    commit: str, python: str, pythonpath: str, workdir: Path, dumps: Path
 ) -> tuple[NativeBase | None, str]:
     """Each case's count, Python work and calls on the base, checked out
-    beside the tree and built as the job builds it; or None and why not."""
+    beside the tree, built as the job builds it, and run from the tree's
+    paths: its FRONTEND sources replace the tree's, and its built package
+    the tree's at *pythonpath* (stage_package; the tree's waits beside it,
+    ASIDE), so that the same path strings, environment and working
+    directory run it. The tree is restored after it, a file only the base
+    has removed (FRONTEND must have no uncommitted or untracked change, so
+    that nothing of the tree's is). Or None and why not."""
     if "CUDAQ_PULSE_KEEP_SYMBOLS" not in (_git("show", f"{commit}:CMakeLists.txt") or ""):
         return None, "the base cannot keep its extension's symbols (it predates the option)"
+    if _git("status", "--porcelain", "--", FRONTEND) != "":
+        return None, f"{FRONTEND} differs from HEAD's, or git cannot tell"
+    tree_python = Path(pythonpath)
+    aside = tree_python.with_name(tree_python.name + ASIDE)
+    if aside.exists() or aside.is_symlink():
+        return None, f"{aside} is in the way"
     source = workdir / "base-tree"
     if _git("worktree", "add", "--detach", str(source), commit) is None:
         return None, f"git cannot check out the base {commit[:8]}"
@@ -1614,16 +1672,45 @@ def measure_native_base(
             build_tree(source, build, python)
         except (OSError, subprocess.CalledProcessError) as e:
             return None, f"the base could not be built: {e}"
-        pythonpath = str(build / "python")
         if not has_symbols(build / "python"):
             return None, "the base's extension has no symbols"
-        env = _run_env(pythonpath, str(workdir))
         try:
-            _byte_compile(python, env, pythonpath)
-            measured, _, _ = measure_instructions(python, env, 1, workdir, dumps)
-            work, why = measure_python_work(python, env)
-        except (GateError, subprocess.CalledProcessError) as e:
-            return None, f"the base could not be measured: {str(e).splitlines()[0]}"
+            if _git("restore", f"--source={commit}", "--worktree", "--", FRONTEND) is None:
+                return None, f"git cannot check out the base's {FRONTEND}"
+            try:
+                tree_python.rename(aside)
+            except OSError as e:
+                return None, f"the tree's package cannot make way for the base's: {e}"
+            try:
+                stage_package(build / "python", source, ROOT, tree_python)
+                # A link left into the base's folder would run it from there
+                # again: a path that differs from the tree's.
+                folders = (str(source), str(source.resolve()))
+                stray = [
+                    link
+                    for link in tree_python.rglob("*")
+                    if link.is_symlink() and os.readlink(link).startswith(folders)
+                ]
+                if stray:
+                    raise GateError(f"the base's package links into its checkout: {stray[0]}")
+                env = _run_env(pythonpath, str(run_dir() / "home"))
+                _byte_compile(python, env, pythonpath)
+                measured, _, _ = measure_instructions(python, env, 1, run_dir(), dumps)
+                work, why = measure_python_work(python, env)
+            except (GateError, OSError, subprocess.CalledProcessError) as e:
+                return None, f"the base could not be measured: {str(e).splitlines()[0]}"
+            finally:
+                try:
+                    if tree_python.exists():
+                        shutil.rmtree(tree_python)
+                finally:
+                    aside.rename(tree_python)
+        finally:
+            if (
+                _git("restore", "--source=HEAD", "--worktree", "--", FRONTEND) is None
+                or _git("clean", "-fdq", "--", FRONTEND) is None
+            ):
+                raise GateError(f"git cannot restore {FRONTEND} after measuring the base")
         if work is None:
             return None, f"on the base, {why}"
         calls = case_calls(dumps / "run0")
@@ -1990,7 +2077,12 @@ native base comparison:
   failure the base could judge, the gate checks the base out beside the
   tree, builds it as the job builds the tree (--build, with the
   extension's symbols kept: the same code, with names), and runs it once
-  under Callgrind (2 to 3 minutes in all). A row is layout only when the
+  under Callgrind (2 to 3 minutes in all) from the tree's own paths: for
+  that run the base's Python sources stand in the tree's, and its built
+  package in the tree's build (stage_package), so the base and the tree
+  run with the same path strings, environment and working directory (the
+  path strings alone, hashed and allocated as the process starts, move a
+  case's count by up to 0.5%). A row is layout only when the
   case ran the same Python work on the base and every named function
   outside the layout classes was called as many times in the tree as on
   the base; it passes as "layout" when its count is at most 0.4% above
@@ -2106,6 +2198,15 @@ def main() -> int:
         parser.error("--strict gates a run on its counts: not with --sizes-only or --update")
 
     pythonpath = str((ROOT / args.pythonpath).resolve())
+    aside = Path(pythonpath + ASIDE)
+    if aside.exists() or aside.is_symlink():
+        sys.exit(
+            f"perf gate: {aside} is the tree's package, set aside by a run stopped while it "
+            f"measured a base: move it back to {pythonpath} (the package there is the base's)"
+        )
+    # A run stopped while the base stands in the tree's place (a cancelled
+    # job, timeout) puts the tree back as it leaves.
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     baseline = json.loads(args.baseline.read_text()) if args.baseline.exists() else {}
     environment = _environment(args.python)
     # Instruction counts that cannot be right fail the gate in every mode.
@@ -2114,7 +2215,12 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="perf-gate-") as tmp:
         workdir = Path(tmp)
-        env = _run_env(pythonpath, str(workdir))
+        # The run folder starts empty: what an earlier run left in its HOME
+        # is not this run's.
+        if run_dir().exists():
+            shutil.rmtree(run_dir())
+        (run_dir() / "home").mkdir(parents=True)
+        env = _run_env(pythonpath, str(run_dir() / "home"))
         _byte_compile(args.python, env, pythonpath)
         sizes, tolerances = _structural(args.python, env)
         instructions = None
@@ -2136,7 +2242,7 @@ def main() -> int:
             dumps = args.dumps.resolve() if args.dumps else workdir / "callgrind"
             try:
                 instructions, differences, no_aslr = measure_instructions(
-                    args.python, env, args.processes, workdir, dumps
+                    args.python, env, args.processes, run_dir(), dumps
                 )
             except GateError as e:
                 problems.append(f"Callgrind: {e}")
@@ -2169,7 +2275,7 @@ def main() -> int:
                             env,
                             pythonpath,
                             args.processes,
-                            workdir,
+                            run_dir(),
                             dumps / "base",
                         )
                         if base is not None:
@@ -2183,7 +2289,11 @@ def main() -> int:
                             why = "this tree's extension has no symbols (build it with --build)"
                         if not why:
                             native, why = measure_native_base(
-                                args.base_commit, args.python, workdir, dumps / "native-base"
+                                args.base_commit,
+                                args.python,
+                                pythonpath,
+                                workdir,
+                                dumps / "native-base",
                             )
                             tree_calls = case_calls(dumps / "run0")
                         if why:

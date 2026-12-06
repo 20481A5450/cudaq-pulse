@@ -1074,8 +1074,73 @@ system's (see "Tuning and coupling controls" in the quantum systems
 guide). The line holds what the
 installation adds: ``amplitude_per_volt``, the amplitude at the device (in
 the unit of the tuning or control it reaches, flux quanta for a ``FluxTuning``)
-per volt at the output; ``max_volts``, the most the output plays; and its
-``delay_ns``.
+per volt at the output; ``max_volts``, the most the output plays;
+``max_volts_per_ns``, the most its output changes in one ns; and its
+``delay_ns``. A line that states ``max_volts`` or ``max_volts_per_ns``
+states ``amplitude_per_volt`` too, else building it is an
+``InvalidValueError``: the limits are in volts and a program's samples in
+the unit of the component.
+
+A program that holds a coupling line compiles for the control system. The
+controller that declares the line schedules it, with its delay, and the
+line is held to that controller's timing and counting limits as a drive
+line is: its timestep and sample rate, ``instruction_cycles`` and
+``min_idle_cycles``, ``min_pulse_cycles`` and ``max_pulse_cycles``, its
+waveform memory, and with the controller's other lines ``max_pulses``,
+``max_instructions``, ``max_program_duration`` and
+``feedback_latency_cycles``. Where the output differs from the controller's
+drive outputs, the line states its own ``sample_rate_ghz``,
+``cycles_per_timestep``, ``min_idle_cycles`` (``0``: pulses back to back,
+as a net-zero flux pulse plays), ``min_pulse_cycles``, ``max_pulse_cycles``
+or ``waveform_memory_samples`` (a memory of its own), in the controller's
+cycles, in place of the controller's for that line; a line with a
+timestep of its own is scheduled on it. ``Controller.max_amplitude`` and
+``Controller.max_slew_per_ns``, in a drive's full scale, never bind a
+coupling line, nor do the limits of a tone, and a pulse on one takes none
+of the drives a control system plays at once
+(``max_concurrent_drives``). Its own limits in volts are checked through
+``amplitude_per_volt``: the peak of each pulse against ``max_volts``, and
+the change between two samples it plays, from idle and into idle at its
+ends included, against ``max_volts_per_ns``. A program past one is a
+``ControllerLimitError`` naming the line::
+
+    line 0 (coupling of qudit 0): the drive at 0 reaches 0.596154 V; the line plays at most 0.5 V (CouplingLine(0).max_volts; 0.31 at 0.52 per volt)
+    line 0 (coupling of qudit 0): the drive at 0 changes by 0.62 V per ns from idle at its start; the line plays at most 0.5 V per ns (CouplingLine(0).max_volts_per_ns)
+
+An amplitude that a float argument sets is checked with each call's
+values. ``lowered.lines`` shows a coupling line's ``controller``,
+``output_qudits``, ``delay_ns``, ``amplitude_per_volt`` and ``max_volts``.
+Such a program is not exported: ``export_to_controller`` (formats 1 and
+2) and ``export_to_emulator`` raise ``UnsupportedError``, as their formats
+do not change; a backend is to read it through the typed walk of the
+scheduled program. Not yet: a qudit that a call binds (a parameter
+annotated ``Qudit``) beside a coupling line, a controller with
+``update_buses`` that plays the program, any controller of the system with
+``space_updates=True`` (spacing the updates walks the whole program before
+the check runs), and, where the check walks every execution (below), a
+program of more than 2,000,000 pulses, readouts, waits, syncs and tone
+changes (each loop round and both arms of a measured ``if`` counted); each
+is an ``UnsupportedError`` that says so. The controller's
+``supports`` is asked of a pulse or wait on a coupling line as of one on a
+drive line (``"play"``, ``"wait"``, ``"branch"``, ``"forward_outcome"``).
+
+A long kept loop whose rounds repeat is checked as on any other program,
+from a few of its rounds: its first, its second, which stands for every
+round between the first and the last, and its last, every round counted
+toward ``max_pulses`` and waveform memory. A loop of 1e8 rounds compiles in
+milliseconds. The check walks every execution instead where the check of
+the other limits does (as the slew check of a drive line does for a loop
+that changes a tone), and where its coupling lines' rounds cannot be read
+from a few of them: a loop's rounds overlap in time on a coupling line,
+another pulse on the line plays while the loop's later rounds run (from its
+third round on, as in the other arm of a measured ``if`` that lasts that
+long), a loop moves a coupling line by other than whole timesteps of the
+line or whole cycles of its controller, a later round is checked otherwise
+than the second (the check compares the third and the last but one with
+it), a pulse on a coupling line in a loop has no start yet, or a
+measurement read on another controller must be compared with more than
+10,000 violations of the rest of the check. The refusal past 2,000,000
+records says which of the two walks it.
 
 A quantum system checks its control system's coupling lines when it is
 built: a line that reaches a qudit with no tuning, a pair that is not
@@ -1089,8 +1154,8 @@ no two acting on the same qudits. They are a set: a controller keeps them
 in the order of their qudits, and controllers given the same lines in any
 order are equal. In a system file a
 coupling line is ``{"qudits": [1, 2], "amplitude_per_volt": 0.31}`` in its
-controller's ``coupling_lines``, which ``as_dict()`` of a controller that
-has lines lists. The ``limits`` of ``export_to_controller()`` hold no
+controller's ``coupling_lines``, with each limit it states by its keyword,
+which ``as_dict()`` of a controller that has lines lists. The ``limits`` of ``export_to_controller()`` hold no
 coupling line: an export for a controller that has some is, byte for byte,
 the export for the controller without them.
 

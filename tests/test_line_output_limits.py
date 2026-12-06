@@ -1676,6 +1676,101 @@ def test_random_programs_whose_tones_cross_are_checked_as_the_line_plays_them(se
     assert wrong == []
 
 
+_NESTED_STEPS = [3e6, -7.5e6, 2e7, -4.5e7, 1.1e8]
+
+
+def _nested_program(r, i):
+    """A program of one line whose outer loop starts each round by changing
+    the tones an inner loop drives (by 3 MHz to 110 MHz, or a phase), with
+    changes and drives before and after: its source."""
+
+    def drive(tone):
+        on = "" if tone == "T0" else f", tone={tone}"
+        return f"drive(d, square({r.choice([3, 5, 8])}, 0.1){on})"
+
+    def changes(n, tones):
+        out = []
+        for _ in range(n):
+            tone, k = r.choice(tones), r.random()
+            if k < 0.6:
+                out.append(f"shift_frequency({tone}, {r.choice(_NESTED_STEPS)!r})")
+            elif k < 0.8:
+                out.append(f"shift_phase({tone}, {r.choice([0.3, -1.1, math.pi / 2])!r})")
+            else:
+                out.append(f"set_phase({tone}, {r.choice([0.0, 0.7, -2.0])!r})")
+        return out
+
+    tones = ["T0", "T1", "T2"]
+    inner = [r.choice(tones) for _ in range(r.randrange(1, 4))]
+    changed = sorted(set(inner))
+    lines = [f"def k{i}(q):", "    d = get_drive_line(q)", "    T0 = d.tone"]
+    lines += ["    T1 = d.tones[(1, 2)]", "    T2 = d.tones[(0, 2)]"]
+    lines += ["    " + drive(r.choice(tones)) for _ in range(r.randrange(0, 3))]
+    if r.random() < 0.5:
+        lines.append(f"    wait(d, {r.choice([7, 30, 101])})")
+    lines += ["    " + x for x in changes(r.randrange(0, 3), changed)]
+    lines.append(f"    for _ in range({r.choice([2, 3, 5])}):")
+    body = changes(r.randrange(1, 3), changed)
+    if r.random() < 0.4:
+        body.append(f"wait(d, {r.choice([2, 6])})")
+    body.append(f"for _ in range({r.choice([2, 3])}):")
+    for tone in inner:
+        body.append("    " + drive(tone))
+        if r.random() < 0.4:
+            body.append(f"    wait(d, {r.choice([1, 4, 9])})")
+    others = [t for t in tones if t not in changed]
+    if others and r.random() < 0.5:
+        body.append(drive(r.choice(others)))
+    lines += ["        " + x for x in body]
+    if r.random() < 0.5:
+        lines += ["    " + x for x in [*changes(1, changed), drive(r.choice(changed))]]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [pytest.param(1, marks=pytest.mark.level0)]
+    + [pytest.param(seed, marks=pytest.mark.level1) for seed in range(2, 6)],
+)
+def test_random_nested_loops_drive_at_the_phases_written_out(seed):
+    # A change at the start of an outer round is made where the line reaches
+    # it, before the inner loop's first drive, kept as written out; with
+    # steps of MHz the phase it gains in between is far above the tolerance.
+    # Where the kept loop drives at other cycles than the loop written out,
+    # the phases are not compared (about a third of the programs).
+    import random
+
+    plain = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1])]
+    )
+    count, compared, wrong = 120, 0, []
+    for i in range(count):
+        source = _nested_program(random.Random(seed * 100043 + i), i)
+        scope = {}
+        exec("from cudaq_pulse.ops import *\n" + source, scope)  # noqa: S102
+        drives = []
+        for threshold in (0, 10**6):
+            kernel = pulse.kernel(scope[f"k{i}"], unroll_threshold=threshold)
+            lowered = pulse.compile(kernel, control_system=plain).lower(Q[0])
+            drives.append(
+                [
+                    (e["start_cycles"], e["frequency_hz"], e["phase_rad"])
+                    for e in lowered.export_to_controller(version=1)["events"]
+                    if e["kind"] == "drive"
+                ]
+            )
+        kept, written_out = drives
+        if [row[:2] for row in kept] != [row[:2] for row in written_out]:
+            continue
+        compared += 1
+        for (start, _, a), (_, _, b) in zip(kept, written_out, strict=True):
+            if abs(math.remainder(a - b, 2 * math.pi)) > 1e-6:
+                wrong.append((i, start, a, b, source))
+                break
+    assert compared > count // 2
+    assert wrong == []
+
+
 # A 60-digit pi, for the reference below.
 _PI = Fraction("3.14159265358979323846264338327950288419716939937510582097494")
 

@@ -27,6 +27,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and names the `sync` that fixes a program that breaks a rule. A program that
   moves qudits compiles and is scheduled; it has no export (formats /1 and /2
   have no event for a move).
+- **A loaded function takes its values as arguments, and a program is
+  rebound by name.** `pulse.load(..., values={"amplitude": 0.25})` loads a
+  function whose `f64` and `i64` arguments the module names in
+  `pulse.param_names`, one name per value argument in argument order, and
+  passes them on to the calls that take them, placed or placed by
+  `schedule=`, so one function loads with any numbers. A value not given, a
+  name the function does not take, a float for an `i64`, a number that is
+  not real and finite, and a module that does not name each value argument
+  once are refused by name. A value that sets a length (an `i64`, or an
+  `f64` that reaches a wait's or a waveform's length or a loop's bounds, also
+  through a loop that carries it or a branch that gives it) is put in when
+  the function loads, before its schedule is checked, so a placed loop may
+  count a value; one that sets a length known only when the program runs is
+  refused, naming the value and the function; the others stay float parameters, as a compiled kernel's
+  do (`program.generic.parameters`, `program.arguments`).
+  `program.rebind({"amplitude": 0.3})`, on a loaded or a compiled program,
+  gives the program with new numbers for some of its values and the others
+  kept, sharing its module: nothing is compiled or scheduled again, every
+  start stays, and amplitudes, phases and frequencies follow. A new number
+  for a value that sets a length is refused, naming it; its unchanged number
+  is taken. The entry may have
+  any name.
+
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
   a program from a basis of states of every simulated level and returns a
@@ -698,13 +721,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `coupling_cycles` of each qudit the line reaches, in a `coupling`
   column of its own that the table shows where a row has some: it is not
   drive time and not idle time. A program that holds a coupling line
-  compiles and
-  simulates without a control system only: a controller's limits are not
-  checked on a coupling line and such a program is not exported yet, so
-  compiling for a control system, `export_to_controller` and
-  `export_to_emulator` raise an `UnsupportedError` that says that
-  `pulse.simulate` simulates it, compiled for a quantum system with no
-  control system.
+  compiles for a control system (see "Coupling lines of a controller") and
+  is not exported: `export_to_controller` (formats 1 and 2) and
+  `export_to_emulator` raise an `UnsupportedError` that says a backend is
+  to read it through the typed walk of the scheduled program.
   Not yet
   either: its emulation (`classical.emulation.emulate`
   raises `UnsupportedError`), its operator forms (`lowered.mlir("qop")`,
@@ -735,9 +755,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is shortened where a pulse moves a frequency fast. On the CPU backend;
   the GPU backend and a qudit that a call binds are `UnsupportedError`
   for now. The schedulers place a pulse on a
-  coupling line on its controller's grid among several controllers, and
-  its `delay_ns` later; a program compiled for a control system is still
-  refused after scheduling until the limits of coupling lines are checked.
+  coupling line on its controller's grid among several controllers, or on
+  the line's own timestep, and its `delay_ns` later.
 - **Coupling lines of a controller.**
   `controller.with_coupling_lines([...])`, or
   `pulse.Controller(..., coupling_lines=[...])` as it is made, gives a
@@ -747,7 +766,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   qudit 0's own tuning and `CouplingLine((1, 2))` that of the control of
   the coupling of qudits 1 and 2. `amplitude_per_volt` converts volts at
   the output to the amplitude at the device, `max_volts` is the most the
-  output plays, and `delay_ns` is the line's delay. A quantum system
+  output plays, `max_volts_per_ns` the most it changes in one ns (either
+  of the two needs `amplitude_per_volt`, else an `InvalidValueError`), and
+  `delay_ns` is the line's delay. A quantum system
   refuses a line that reaches a qudit with no tuning, a pair with no
   control of its own (for a pair coupled through charge, naming the lines
   that reach its qudits), three or more qudits, or what
@@ -763,6 +784,60 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   A controller checks its lines where it is built (each a `CouplingLine`,
   no two on the same qudits); they are a set, kept in the order of their
   qudits.
+- **A program that holds a coupling line compiles for a control system.**
+  The controller that declares the line schedules it, with its delay, and
+  checks it against its limits as it checks a drive line: its timestep and
+  sample rate, instruction spacing and `min_idle_cycles`,
+  `min_pulse_cycles` and `max_pulse_cycles`, its waveform memory, and with
+  its other lines `max_pulses`, `max_instructions`, `max_program_duration`
+  and `feedback_latency_cycles`. A `CouplingLine` may state its own
+  `sample_rate_ghz`, `cycles_per_timestep` (the line is then scheduled on
+  it), `min_idle_cycles` (`0` for pulses back to back),
+  `min_pulse_cycles`, `max_pulse_cycles` and `waveform_memory_samples`, in
+  place of its controller's; system files keep them.
+  `Controller.max_amplitude`, `Controller.max_slew_per_ns` and the limits
+  of a tone never bind a coupling line, and a pulse on one takes none of
+  the drives a control system plays at once. The line's own `max_volts`
+  and `max_volts_per_ns` are checked through `amplitude_per_volt`; an
+  amplitude a float argument sets, with each call's values. A program past
+  a limit is a `ControllerLimitError` naming the line
+  (`line 0 (coupling of qudit 0): the drive at 0 reaches 0.596154 V; the
+  line plays at most 0.5 V (CouplingLine(0).max_volts; 0.31 at 0.52 per
+  volt)`), and `controller.check` checks it. `lowered.lines` shows the
+  line's `controller`, `output_qudits`, `delay_ns`, `amplitude_per_volt`
+  and `max_volts`. A controller's `supports` is asked of a pulse or wait
+  on a coupling line. Still refused, by name: its exports, and, compiled
+  for a control system, a qudit that a call binds beside a coupling line,
+  a controller with `update_buses` that plays the program, any controller
+  of the system with `space_updates=True` (spacing runs before the check
+  and walks the whole program), and, where its check walks every
+  execution (below), a program of more than 2,000,000 pulses, readouts,
+  waits, syncs and tone changes, each loop round and both arms of a
+  measured `if` counted.
+  Programs without coupling lines compile, check and export as before.
+- **A long kept loop beside a coupling line is checked from a few of its
+  rounds.** The check of a program that holds a coupling line reads a
+  rolled loop whose rounds repeat as the check of any other program does:
+  its events once, each limit of the coupling lines (volts and volts per
+  ns across pulses and the loop's back edge, the line's timestep, sample
+  rate, spacing and pulse lengths, waveform memory, `max_pulses`, a shared
+  memory, `max_program_duration`, feedback latency and `supports`) from
+  its first round, its second standing for every round between the first
+  and the last, and its last, every round counted. A loop of 1e8 rounds
+  with pulses on a coupling line in a measured `if` compiles and is
+  checked in milliseconds and a few tens of MB, where its walk of every
+  round took about 22 us and 2.5 KB a round and was refused past 2,000,000
+  records; violations past 10,000 are built when read, as for any program.
+  The check walks every execution, up to the 2,000,000 records above,
+  where the check of the other limits does (as the slew check of a drive
+  line does for a loop that changes a tone), and where the coupling lines'
+  rounds cannot be read from a few of them: a loop's rounds overlap in time
+  on a coupling line, another pulse on the line plays while its later
+  rounds run, a loop moves a coupling line by other than whole timesteps or
+  controller cycles, a later round is checked otherwise than the second, a
+  pulse on a coupling line in a loop has no start yet, or a measurement
+  read on another controller must be compared with more than 10,000
+  violations of the rest of the check. The refusal says which.
 - **Post-selection.** `SimulationResult.postselect(keep)` is the result
   over the branches the test `keep` accepts (a function of a `Branch`, as
   `lambda b: b.answers("herald")[-1]`): their state, normalized, their
@@ -1001,6 +1076,40 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A `transmon_lattice` name with a qudit count that is not a whole number
+  says what it got.** `pulse.quantum_system("transmon_lattice:-1")`, `:4.0`
+  or `:four` said the system needs a qudit count; it now says
+  `quantum system 'transmon_lattice' takes a qudit count of 1 or more, got
+  '-1'; e.g. transmon_lattice:4 or transmon_lattice:4:ring`. A name without
+  a count keeps its message, and so do `--quantum-system` and
+  `CUDAQ_PULSE_QUANTUM_SYSTEM`, which read the same names.
+- **Arms of a measurement-conditioned `if` may return values of their
+  own.** `if result: return 0` then `return 1`, an `if`/`else` with a
+  `return` of its own in each arm, nested such `if`s, `return 0 if result
+  else 1`, and helpers written so, were refused (`a function returns one
+  value whichever arm runs`). The function now returns the number the
+  measurement chose, as a name set in each arm is chosen, and the kernel
+  compiles to the program of the one that sets a number in each arm and
+  returns it once after the `if`; a simulation returns it for every shot.
+  Arms that return values an `if` cannot choose between (a tuple, a string,
+  a measurement made in an arm, a different measurement in each arm),
+  a value in one arm and none in the other, and a return inside a `for`
+  loop are refused with the reason, and the message says why: which arm
+  runs is known only when the program runs, so the function must return
+  one value whichever arm runs. The fix for a return in a loop is the loop
+  that keeps the value of the first round whose test holds in a name, in
+  the kernel's own words where its source has them. An error about a
+  number a helper's arms returned names it by the call: `the value pick()
+  returns from the measurement-conditioned if at line 3`. Kernels without
+  such arms trace as before, and do no more work.
+- **A `SimulationResult` prints on one line.** Its `repr` printed the whole
+  density matrix, every measurement, every branch and the records, 3,244
+  characters over 45 lines for two qudits of three levels. It now prints
+  what the result is, in the style of the other public objects:
+  `<SimulationResult qudits (0, 1), dims (3, 3), 0 measurements, 1 branch,
+  no records, 0.0 to 16.0 ns>`, with `acceptance` added after a
+  `postselect` that dropped branches. The fields and equality are
+  unchanged.
 - **Dividing a time by zero names the expression.** `10 * pulse.ns / 0`
   said `Fraction(1, 0)`, and `//`, `%` and `divmod` by a zero time spoke of
   integers; each now raises `ZeroDivisionError` that names what was
@@ -1768,6 +1877,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A tone changed before the kept loop that first plays it has the phases
+  of the written-out loop.** A frequency or phase change on a tone of its
+  own (a transition tone, `d.tones[(1, 2)]`) that had not played yet, whose
+  first drive is in a loop the program keeps, was placed at cycle 0 instead
+  of where the line reaches it: after `wait(d, 1001)` and
+  `set_frequency(t, 5.3e9)` on a 4.7 GHz 1-2 tone, the kept loop's drives
+  counted the 0.6 GHz detuning from cycle 0, 2.51 rad from those of the same
+  loop written out. The change is now placed on the line the loop plays the
+  tone on, after the waits before it there and no later than that drive; a
+  change after a kept loop is made on the line the tone last played on
+  inside it, or before it when the loop only changes the tone. The tone
+  counts its phase from its own frequency until it is retuned, so both forms
+  export the same phases and simulate to the same state.
+- **A quantum system of one qudit says "1 qudit".** Its `repr`, the `repr`
+  of a quantum system with parameter drift and the doctor's "Process quantum
+  system" line said `1 qudits`; they now say `1 qudit`, as
+  `<QuantumSystem transmon_lattice:1 (1 qudit)>`. Two or more qudits print
+  as before.
 - **A program with a coupling line simulates correctly on free-threaded
   CPython.** Its simulation ran a copy of the simulate function: the same
   code object with other globals. Free-threaded CPython 3.14 caches the

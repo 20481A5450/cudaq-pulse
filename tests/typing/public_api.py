@@ -132,6 +132,9 @@ assert_type(pulse.simulate(lowered, shots_count=10), pulse.SimulationResult)
 assert_type(lowered.generic, pulse.ScheduledKernel)
 assert_type(pulse.simulate(lowered.generic, 0.7), pulse.SimulationResult)
 assert_type(lowered.generic.bind([0.7]), pulse.ScheduledKernel)
+# A program's values are rebound by name, the schedule kept.
+assert_type(lowered.rebind({"amp": 0.7}), pulse.ScheduledKernel)
+lowered.rebind([0.7])  # type: ignore[arg-type]
 # Whether a call's values or new line delays scheduled the program again, read-only.
 assert_type(lowered.rescheduled, bool)
 lowered.rescheduled = False  # type: ignore[misc]

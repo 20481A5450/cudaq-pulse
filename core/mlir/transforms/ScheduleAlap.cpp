@@ -8850,6 +8850,24 @@ controllerLengths(mlir::func::FuncOp function,
     // The controller of the line's allocation, where the op plays on a line
     // and the control system gives the line one (as playsElsewhere).
     int64_t owner = -1;
+#if PULSE_COUPLED
+    if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                  pulse::DriveBasebandOp>(op))
+      if (mlir::Operation *allocation = trace(op->getOperand(0))) {
+        // A coupling line names its controller on its acquisition.
+        if (mlir::isa<pulse::GetCouplingLineOp>(allocation)) {
+          owner = pulse::couplingFact(allocation, "controller", -1);
+        } else {
+          int64_t qudit = pulse::quditOf(allocation);
+          const llvm::SmallVector<int64_t> &owners =
+              mlir::isa<pulse::GetDriveLineOp>(allocation)
+                  ? clocks.driveOwner
+                  : clocks.readoutOwner;
+          if (qudit >= 0 && qudit < static_cast<int64_t>(owners.size()))
+            owner = owners[qudit];
+        }
+      }
+#else
     if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op))
       if (mlir::Operation *allocation = trace(op->getOperand(0))) {
         int64_t qudit = pulse::quditOf(allocation);
@@ -8859,6 +8877,7 @@ controllerLengths(mlir::func::FuncOp function,
         if (qudit >= 0 && qudit < static_cast<int64_t>(owners.size()))
           owner = owners[qudit];
       }
+#endif
     if (owner < 0) {
       lengths.shared = std::max(lengths.shared, end);
       return;

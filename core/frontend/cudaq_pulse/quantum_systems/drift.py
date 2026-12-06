@@ -59,7 +59,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .._device import QuantumSystem, Qudit, _Handles
-from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError
+from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _count
 from .._units import Time
 from .base import (
     Coupling,
@@ -909,7 +909,7 @@ class _DriftingQuantumSystem(QuantumSystem):
 
     def __repr__(self) -> str:
         return (
-            f"<QuantumSystem {self.name} ({len(self.layout)} qudits) at drift age "
+            f"<QuantumSystem {self.name} ({_count(len(self.layout), 'qudit')}) at drift age "
             f"{Time(self._age_ns)}>"
         )
 

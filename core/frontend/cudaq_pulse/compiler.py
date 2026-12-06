@@ -1393,6 +1393,28 @@ class ScheduledKernel:
 
         return plot_schedule(self, figsize=figsize, title=title)
 
+    def rebind(self, values: Mapping[str, float]) -> ScheduledKernel:
+        """This program with new numbers for some of its float values, by
+        name (``generic.parameters``), and the others as they are, sharing
+        its module: nothing is compiled or scheduled again, every start stays
+        where it is, and the amplitudes, phases and frequencies computed from
+        a value follow it. The program itself is unchanged.
+
+        A program from ``load`` names the values its function takes
+        (``pulse.param_names``); a compiled kernel names its float
+        parameters. A module without values (``generic``) takes all of them.
+        A name the program does not have is an ``InvalidValueError``, and so
+        is a new number for a value that sets a length (a wait's or a
+        waveform's): a loaded program's lengths were put in when it was
+        loaded, and a compiled kernel whose float values set a wait's length
+        is scheduled again by ``generic.bind(values)``. A number that is not
+        real is an ``InvalidTypeError``, and a NaN or an infinity an
+        ``InvalidValueError``. A program with list or qudit parameters is an
+        ``UnsupportedError``."""
+        from ._named_values import rebind
+
+        return rebind(self, values)
+
     # Read-only: a copy is the module itself.
     def __copy__(self) -> ScheduledKernel:
         return self
@@ -1950,6 +1972,28 @@ def build(
             return _placed_by_limits(
                 error, fn, trace_args, parameters, target, options, slots, role, max_duration_cycles
             )
+        except NotImplementedError as refused:
+            # The walks of the check refuse a program that holds a coupling
+            # line (an UnsupportedError); its own check walks it.
+            from ._coupling_limits import checked
+            from ._coupling_limits import refused as coupled
+
+            if not coupled(refused):
+                raise
+            try:
+                lowered = checked(lowered)
+            except CompilationError as error:
+                return _placed_by_limits(
+                    error,
+                    fn,
+                    trace_args,
+                    parameters,
+                    target,
+                    options,
+                    slots,
+                    role,
+                    max_duration_cycles,
+                )
         if scheduled and module is not unspaced and fine_delays is not None and role is None:
             # Kept for a compile with only other line delays.
             lowered._unspaced = unspaced
@@ -2327,7 +2371,17 @@ def _spaced(
         return module
     from ._bus_spacing import spaced
 
-    return spaced(module, spacing, target, args, waits)
+    try:
+        return spaced(module, spacing, target, args, waits)
+    except NotImplementedError as refused:
+        from ._coupling_limits import BUSES
+        from ._coupling_limits import refused as coupled
+        from ._errors import UnsupportedError
+
+        if not coupled(refused):
+            raise
+        # Spacing walks the program; one that holds a coupling line is refused by name.
+        raise UnsupportedError(BUSES) from None
 
 
 # The drives and readouts *lowered* plays at once past the limits its
@@ -2447,16 +2501,25 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
     result.classical = lowered.classical
     result.runtime_selects = lowered.runtime_selects
     result._reused_trace = True
-    if options.schedule not in _PLACED_BY_LIMITS:
-        checked = _check_controller(result)
-    else:
-        from .controller import ControllerLimitError
-
-        try:
+    try:
+        if options.schedule not in _PLACED_BY_LIMITS:
             checked = _check_controller(result)
-        except ControllerLimitError:
-            # Placed past a limit: a full compile places it by the limits.
+        else:
+            from .controller import ControllerLimitError
+
+            try:
+                checked = _check_controller(result)
+            except ControllerLimitError:
+                # Placed past a limit: a full compile places it by the limits.
+                return None
+    except NotImplementedError as refused:
+        # A program that holds a coupling line: its delays are its own
+        # acquisitions', so a full compile schedules it again.
+        from ._coupling_limits import refused as coupled
+
+        if coupled(refused):
             return None
+        raise
     if module is not unspaced:
         checked._unspaced = unspaced
     return checked

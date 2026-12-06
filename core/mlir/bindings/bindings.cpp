@@ -236,9 +236,9 @@ constexpr int kOpStandIn = 46;
 constexpr int kOpLeavePoint = 47;
 constexpr int kOpLeaveValues = 48;
 constexpr int kOpExpectation = 49;
-// 50 is another record's.
-constexpr int kOpAllocMove = 51;
-constexpr int kOpMove = 52;
+// 50 and 51 are other records'.
+constexpr int kOpAllocMove = 52;
+constexpr int kOpMove = 53;
 // A payload length of 0xFF means the length is in the next word.
 constexpr int kExtendedPayload = 0xFF;
 
@@ -382,17 +382,20 @@ struct KernelRefused : std::runtime_error {
 using pulse::holdsCouplingLine;
 
 /// Refuse a program that holds a coupling line where a controller's program
-/// is walked, for an export or a check of a controller's limits.
+/// is walked for an export. The check of a controller's limits takes this
+/// refusal for its own walk of the program (coupled_controller_program,
+/// cudaq_pulse._coupling_limits), which knows the text's start.
 LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) inline void
 refuseCouplingLines(mlir::ModuleOp module) {
   if (holdsCouplingLine(module)) [[unlikely]]
     throw Unsupported(
-        "this program holds a coupling line, which compiles and simulates "
-        "without a control system only: a controller's limits are not "
-        "checked on a coupling line and it is not exported yet (not in "
+        "this program holds a coupling line, which is not exported: not in "
         "cudaq-pulse.controller/1, cudaq-pulse.controller/2 or "
-        "cudaq-pulse.emulation/1). pulse.simulate simulates it, compiled "
-        "for a quantum system with no control system");
+        "cudaq-pulse.emulation/1, whose formats do not change. A backend is "
+        "to read such a program through the typed walk of the scheduled "
+        "program, which is not available yet. It compiles for a control "
+        "system, which checks its controller's limits, and pulse.simulate "
+        "simulates it");
 }
 
 /// Refuse a program that holds a coupling line where its operator program
@@ -1795,7 +1798,14 @@ struct ControllerEventWalk : ControllerExpressions {
     return it->second;
   }
 
+#if PULSE_BINDINGS_COUPLED
+  // A program that holds a coupling line, walked for the check of its
+  // controller's limits (PulseModule::coupled_controller_events): its
+  // coupling lines are traced as lines too.
+  LineTracer trace;
+#else
   pulse::AllocationTracer trace;
+#endif
   pulse::ToneRoots toneRoots;
   llvm::SmallVector<int64_t, 2> iteration;
   std::vector<Condition> branches;
@@ -2306,9 +2316,15 @@ struct ControllerEventWalk : ControllerExpressions {
   void timed(mlir::Operation *op) {
     requireExportedMode(op);
     mlir::Operation *allocation = trace(op->getOperand(0));
+#if PULSE_BINDINGS_COUPLED
+    int64_t qubit = allocation ? eventQudit(allocation) : -1;
+    auto start = line_timing::scheduledStart(op, iteration);
+    auto duration = line_timing::scheduledDuration(op);
+#else
     int64_t qubit = allocation ? pulse::quditOf(allocation) : -1;
     auto start = pulse::scheduledStart(op, iteration);
     auto duration = pulse::scheduledDuration(op);
+#endif
     std::vector<WaveformNode> nodes;
     double frequency = kUnknown, phase = kUnknown;
     if (!mlir::isa<pulse::WaitOp>(op)) {
@@ -2528,6 +2544,34 @@ struct ControllerEventWalk : ControllerExpressions {
         std::move(mode), timeoutNs);
   }
 
+#if PULSE_BINDINGS_COUPLED
+  /// A pulse on a coupling line: a drive event with no tone, on its line.
+  void baseband(mlir::Operation *op) {
+    mlir::Operation *allocation = trace(op->getOperand(0));
+    auto start = line_timing::scheduledStart(op, iteration);
+    auto duration = line_timing::scheduledDuration(op);
+    std::vector<WaveformNode> nodes;
+    waveform(op->getOperand(1), nodes);
+    if (track) {
+      dependencies.emplace_back();
+      natives.push_back(-1);
+    }
+    auto [line, inserted] = reached.try_emplace(allocation, 0);
+    reachedTo(line, inserted,
+              start && duration && line->second
+                  ? std::optional<int64_t>(
+                        std::max(*line->second, *start + *duration))
+                  : std::nullopt);
+    segmentOf(op);
+    result.emplace_back(
+        "drive", lineOf(allocation), allocation ? eventQudit(allocation) : -1,
+        start, duration,
+        std::vector<int64_t>(iteration.begin(), iteration.end()),
+        std::move(nodes), kUnknown, kUnknown, branches, std::vector<int64_t>{},
+        std::vector<int64_t>{}, std::string(), std::string(), kUnknown);
+  }
+#endif
+
   template <bool RunTime>
   void step(mlir::Operation *op) {
     llvm::StringRef name = op->getName().getStringRef();
@@ -2535,6 +2579,12 @@ struct ControllerEventWalk : ControllerExpressions {
       timed<RunTime>(op);
       return;
     }
+#if PULSE_BINDINGS_COUPLED
+    if (mlir::isa<pulse::DriveBasebandOp>(op)) {
+      baseband(op);
+      return;
+    }
+#endif
     if (auto barrier = mlir::dyn_cast<pulse::SyncOp>(op)) {
       sync(barrier);
       return;
@@ -4295,12 +4345,82 @@ public:
     throwCoupled(failure);
     return nb::steal<nb::object>(tree);
   }
+
+  /// controller_program() of a module that holds a coupling line, for the
+  /// check of its controller's limits: its coupling lines are lines of the
+  /// walk (role "coupling", the lowest of their qudits), a pulse on one a
+  /// "drive" event with no tone. Every execution is listed, in program
+  /// cycles or, with `own`, as controller_program() gives them; a value
+  /// the export has no term for is {"unknown": ...}. The exports never read
+  /// this walk: they refuse such a program.
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) nb::object
+  coupled_controller_program(
+      nb::handle parameters, nb::handle amplitudes,
+      std::optional<std::tuple<int64_t, int64_t, int64_t>> own) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (!saysCouplingLines())
+      throw std::invalid_argument("coupled_controller_program: the module "
+                                  "holds no coupling line");
+    cudaq_pulse::CoupledFailure failure;
+    PyObject *program = cudaq_pulse::coupledControllerProgram(
+        ctx_, *module_, runTime_, parameters.ptr(), amplitudes.ptr(), own,
+        failure);
+    throwCoupled(failure);
+    if (!program)
+      throw nb::python_error();
+    return nb::steal<nb::object>(program);
+  }
+
+  /// controller_events() (or, with `own`, (num, den, grid),
+  /// controller_events_on()) of a module that holds a coupling line, for the
+  /// check of its controller's limits: its coupling lines are lines of the
+  /// walk as in coupled_controller_program(). With a list `repeats` a long
+  /// rolled loop whose iterations repeat has its events once, as
+  /// controller_events() gives them; with a list `phases`, the phases of its
+  /// drives (a pulse on a coupling line has none). The exports never read it.
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) nb::object
+  coupled_controller_events(
+      nb::handle parameters, nb::handle amplitudes, nb::object slots,
+      nb::object repeats, nb::object periods, nb::object phases,
+      std::optional<std::tuple<int64_t, int64_t, int64_t>> own) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (!saysCouplingLines())
+      throw std::invalid_argument("coupled_controller_events: the module "
+                                  "holds no coupling line");
+    if (own && !phases.is_none())
+      throw std::invalid_argument("coupled_controller_events: phases are "
+                                  "given in program cycles only");
+    cudaq_pulse::CoupledFailure failure;
+    PyObject *events = cudaq_pulse::coupledControllerEvents(
+        ctx_, *module_, runTime_, parameters.ptr(), amplitudes.ptr(),
+        slots.ptr(), repeats.ptr(), periods.ptr(), phases.ptr(), own, failure);
+    throwCoupled(failure);
+    if (!events)
+      throw nb::python_error();
+    return nb::steal<nb::object>(events);
+  }
+
+  /// How many records coupled_controller_program() makes of a module that
+  /// holds a coupling line: its pulses (on any line, a coupling line's
+  /// included), readouts, waits, syncs, tone changes and classical calls,
+  /// each loop's body once per round, both arms of a branch; None past
+  /// 2**63. Counted without walking the program, so that the check can
+  /// refuse one too large to walk before it grows.
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) std::optional<int64_t>
+  coupled_executions() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    int64_t counted = cudaq_pulse::coupledExecutions(*module_);
+    if (counted < 0)
+      return std::nullopt;
+    return counted;
+  }
 #else
   /// For one walk of a module this PulseModule does not own: borrow() takes
   /// it, giveBack() hands it back, so that this PulseModule never destroys
   /// it (BorrowedModule).
-  void borrow(mlir::ModuleOp module) {
+  void borrow(mlir::ModuleOp module, bool runTime = true) {
     module_ = mlir::OwningOpRef<mlir::ModuleOp>(module);
+    runTime_ = runTime;
   }
   void giveBack() { (void)module_.release(); }
 
@@ -5111,6 +5231,26 @@ public:
   void controllerEvents(ControllerEventWalk &walk,
                         std::vector<ControllerLine> &lines,
                         std::vector<int64_t> *slots) {
+#if PULSE_BINDINGS_COUPLED
+    // The walk of coupled_controller_events(): a coupling line is a line
+    // of the program, numbered in allocation order as lines() numbers it.
+    module_->walk([&](mlir::Operation *op) {
+      if constexpr (RunTime)
+        walk.scan(op);
+      if (!mlir::isa<PULSE_LINE_FETCHES>(op))
+        return;
+      if (!walk.lineIndex
+               .try_emplace(op, static_cast<int64_t>(walk.lineIndex.size()))
+               .second)
+        return;
+      lines.emplace_back(mlir::isa<pulse::GetDriveLineOp>(op)     ? "drive"
+                         : mlir::isa<pulse::GetReadoutLineOp>(op) ? "readout"
+                                                                  : "coupling",
+                         eventQudit(op));
+      if (slots)
+        slots->push_back(lineSlot(op));
+    });
+#else
     if (saysCouplingLines()) [[unlikely]]
       refuseCouplingLines(*module_);
     module_->walk([&](mlir::Operation *op) {
@@ -5128,6 +5268,7 @@ public:
       if (slots)
         slots->push_back(lineSlot(op));
     });
+#endif
     walk.block<RunTime>(*module_->getBody());
   }
 
@@ -5208,6 +5349,26 @@ public:
                       ControllerWaveforms *waveforms,
                       std::vector<int64_t> *slots = nullptr) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+#if PULSE_BINDINGS_COUPLED
+    // The walk of coupled_controller_program(): a coupling line is a line
+    // of the program, numbered in allocation order as lines() numbers it.
+    module_->walk([&](mlir::Operation *op) {
+      if (walk.runTime)
+        walk.scan(op);
+      if (!mlir::isa<PULSE_LINE_FETCHES>(op))
+        return;
+      if (!walk.lineIndex
+               .try_emplace(op, static_cast<int64_t>(walk.lineIndex.size()))
+               .second)
+        return;
+      lines.emplace_back(mlir::isa<pulse::GetDriveLineOp>(op)     ? "drive"
+                         : mlir::isa<pulse::GetReadoutLineOp>(op) ? "readout"
+                                                                  : "coupling",
+                         eventQudit(op));
+      if (slots)
+        slots->push_back(lineSlot(op));
+    });
+#else
     if (saysCouplingLines()) [[unlikely]]
       refuseCouplingLines(*module_);
     module_->walk([&](mlir::Operation *op) {
@@ -5225,6 +5386,7 @@ public:
       if (slots)
         slots->push_back(lineSlot(op));
     });
+#endif
     walk.block(*module_->getBody());
     if (waveforms)
       for (const ControllerRecord &r : walk.result)
@@ -6945,6 +7107,38 @@ public:
       bindSlots(*result.source_, slots);
       dropQrefArguments(*result.source_);
     }
+    return result;
+  }
+
+  /// This module with its float arguments replaced by `f64_args`, in order,
+  /// and its schedule as it is: a loaded program's values, which set no
+  /// length, put in without scheduling it again.
+  [[gnu::cold, gnu::noinline]] PulseModule
+  with_values(const std::vector<double> &f64_args) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    auto owning = mlir::OwningOpRef<mlir::ModuleOp>(module_->clone());
+    auto funcOp = owning->lookupSymbol<mlir::func::FuncOp>("main");
+    if (!funcOp)
+      throw std::runtime_error("with_values: no 'main' func in module");
+    mlir::Block &entryBlock = funcOp.getBody().front();
+    if (entryBlock.getNumArguments() != f64_args.size() ||
+        !llvm::all_of(entryBlock.getArgumentTypes(),
+                      [](mlir::Type type) { return type.isF64(); }))
+      throw std::invalid_argument(
+          "with_values: main takes other arguments than one f64 per value");
+    mlir::OpBuilder builder(ctx_.get());
+    builder.setInsertionPointToStart(&entryBlock);
+    for (auto [arg, value] : llvm::zip(entryBlock.getArguments(), f64_args))
+      arg.replaceAllUsesWith(mlir::arith::ConstantFloatOp::create(
+          builder, funcOp.getLoc(), builder.getF64Type(),
+          llvm::APFloat(value)));
+    dropArguments(funcOp);
+    PulseModule result(ctx_, std::move(owning));
+    result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
+    result.runTime_ = runTime_;
+    if (verified_ == version_.load())
+      result.verified();
     return result;
   }
 
@@ -9270,12 +9464,16 @@ public:
       case kOpAllocCoupling:
 #if PULSE_BINDINGS_COUPLED
       {
-        // (count, result, qudits...[, controller, delay_cycles]): the
-        // line of the control of the qudits, and what the control system
-        // says of it (the controller that drives it among several, -1
-        // for none; its delay in program cycles).
-        bool facts = plen >= 5 && p[0] + 4 == plen;
+        // (count, result, qudits...[, controller, delay_cycles
+        // [, grid_cycles]]): the line of the control of the qudits, and
+        // what the control system says of it (the controller that drives
+        // it among several, -1 for none; its delay in program cycles; its
+        // own timestep in program cycles, where it states one).
+        bool grid = plen >= 6 && p[0] + 5 == plen;
+        bool facts = grid || (plen >= 5 && p[0] + 4 == plen);
         if (plen < 3 || p[0] < 1 || !(p[0] + 2 == plen || facts))
+          throw std::invalid_argument("packed: malformed coupling line");
+        if (grid && p[4 + p[0]] < 1)
           throw std::invalid_argument("packed: malformed coupling line");
         llvm::SmallVector<mlir::Value, 2> qudits;
         for (int64_t j = 0; j < p[0]; ++j)
@@ -9291,6 +9489,9 @@ public:
                           mlir::IntegerAttr::get(i64, controller));
           if (int64_t delay = p[3 + p[0]]; delay != 0)
             line->setAttr("delay_cycles", mlir::IntegerAttr::get(i64, delay));
+          if (grid)
+            line->setAttr("grid_cycles",
+                          mlir::IntegerAttr::get(i64, p[4 + p[0]]));
         }
         bind(p[1], line.getLine());
         break;
@@ -10833,9 +11034,9 @@ private:
 struct BorrowedModule {
   PulseModule held;
   BorrowedModule(const std::shared_ptr<mlir::MLIRContext> &context,
-                 mlir::ModuleOp module)
+                 mlir::ModuleOp module, bool runTime = true)
       : held(context, mlir::OwningOpRef<mlir::ModuleOp>()) {
-    held.borrow(module);
+    held.borrow(module, runTime);
   }
   ~BorrowedModule() { held.giveBack(); }
   BorrowedModule(const BorrowedModule &) = delete;
@@ -10909,6 +11110,82 @@ cudaq_pulse::coupledEventTree(const std::shared_ptr<mlir::MLIRContext> &context,
   BorrowedModule borrowed(context, module);
   runCoupled(failure, [&] { tree = borrowed.held.event_tree(limit); });
   return tree.release().ptr();
+}
+
+PyObject *cudaq_pulse::coupledControllerEvents(
+    const std::shared_ptr<mlir::MLIRContext> &context, mlir::ModuleOp module,
+    bool runTime, PyObject *parameters, PyObject *amplitudes, PyObject *slots,
+    PyObject *repeats, PyObject *periods, PyObject *phases,
+    const std::optional<std::tuple<int64_t, int64_t, int64_t>> &own,
+    CoupledFailure &failure) {
+  nb::object events;
+  BorrowedModule borrowed(context, module, runTime);
+  runCoupled(failure, [&] {
+    nb::object slotList = nb::borrow(slots), repeatList = nb::borrow(repeats),
+               periodList = nb::borrow(periods);
+    if (own) {
+      auto [num, den, grid] = *own;
+      events = borrowed.held.controller_events_on(
+          nb::handle(parameters), nb::handle(amplitudes), num, den, grid,
+          slotList, repeatList, periodList);
+    } else {
+      events = borrowed.held.controller_events(
+          nb::handle(parameters), nb::handle(amplitudes), slotList, repeatList,
+          periodList, nb::none(), nb::borrow(phases));
+    }
+  });
+  return events.release().ptr();
+}
+
+int64_t cudaq_pulse::coupledExecutions(mlir::ModuleOp module) {
+  auto add = [](uint64_t a, uint64_t b) {
+    return checkedAdd(a, b).value_or(UINT64_MAX);
+  };
+  std::function<uint64_t(mlir::Block &)> count =
+      [&](mlir::Block &block) -> uint64_t {
+    uint64_t n = 0;
+    for (mlir::Operation &op : block) {
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+        int64_t trips = pulse::constantTripCount(loop).value_or(0);
+        if (trips > 0)
+          n = add(n, checkedMul(static_cast<uint64_t>(trips),
+                                count(*loop.getBody()))
+                         .value_or(UINT64_MAX));
+        continue;
+      }
+      llvm::StringRef name = op.getName().getStringRef();
+      if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                    pulse::DriveBasebandOp, pulse::SyncOp, classical::SubmitOp,
+                    classical::WaitOp>(op) ||
+          name == "pulse.shift_phase" || name == "pulse.set_phase" ||
+          name == "pulse.shift_frequency" || name == "pulse.set_frequency")
+        n = add(n, 1);
+      for (mlir::Region &region : op.getRegions())
+        for (mlir::Block &nested : region)
+          n = add(n, count(nested));
+    }
+    return n;
+  };
+  uint64_t counted = count(*module.getBody());
+  return counted > static_cast<uint64_t>(INT64_MAX)
+             ? -1
+             : static_cast<int64_t>(counted);
+}
+
+PyObject *cudaq_pulse::coupledControllerProgram(
+    const std::shared_ptr<mlir::MLIRContext> &context, mlir::ModuleOp module,
+    bool runTime, PyObject *parameters, PyObject *amplitudes,
+    const std::optional<std::tuple<int64_t, int64_t, int64_t>> &own,
+    CoupledFailure &failure) {
+  nb::object program;
+  BorrowedModule borrowed(context, module, runTime);
+  runCoupled(failure, [&] {
+    program = borrowed.held.controller_program(
+        nb::handle(parameters), nb::handle(amplitudes), /*segments=*/false,
+        /*rolled=*/false, nb::none(), own, nb::none(),
+        /*exportable=*/false, nb::none());
+  });
+  return program.release().ptr();
 }
 
 void cudaq_pulse::raiseUnsupported(const char *what) {
@@ -11384,6 +11661,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "This module with its runtime qudits bound to carriers and its "
            "float arguments kept; with schedule, scheduled again when its "
            "control system lists a line of a carrier")
+      .def("with_values", &PulseModule::with_values, nb::arg("f64_args"),
+           "This module with its float arguments replaced by these values, "
+           "its schedule as it is")
       .def("controller_native_tones", &PulseModule::controller_native_tones,
            nb::arg("summarize") = false, nb::arg("unsynced") = false,
            "For each event of controller_program(), not rolled: the qref "
@@ -11425,6 +11705,25 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "The lines and the events of the program, for a controller; a "
            "list `slots` gets each line's runtime-qudit slot, a list `ids` "
            "each event's op number (with_holds)")
+      .def("coupled_controller_events", &PulseModule::coupled_controller_events,
+           nb::arg("parameters"), nb::arg("amplitudes"),
+           nb::arg("slots").none() = nb::none(),
+           nb::arg("repeats").none() = nb::none(),
+           nb::arg("periods").none() = nb::none(),
+           nb::arg("phases").none() = nb::none(),
+           nb::arg("own").none() = nb::none(),
+           "controller_events() of a program that holds a coupling line, for "
+           "the check of its controller's limits: summarized with `repeats`, "
+           "with the phases of its drives with `phases`, and with `own`, "
+           "controller_events_on()")
+      .def("coupled_executions", &PulseModule::coupled_executions,
+           "How many records coupled_controller_program() makes, counted "
+           "without walking the program; None past 2**63")
+      .def("coupled_controller_program",
+           &PulseModule::coupled_controller_program, nb::arg("parameters"),
+           nb::arg("amplitudes"), nb::arg("own").none() = nb::none(),
+           "controller_program() of a program that holds a coupling line, "
+           "for the check of its controller's limits")
       .def("controller_check", &PulseModule::controller_check,
            nb::call_guard<nb::gil_scoped_release>(), nb::arg("issue"),
            nb::arg("gap"), nb::arg("samples_num"), nb::arg("samples_den"),
