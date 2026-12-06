@@ -355,6 +355,8 @@ def test_workflow_pins(tmp_path):
         "      - uses: ./.github/actions/local\n"
     )
     assert len(check(bad)) == 3
+    assert check(tmp_path / "missing.yml") == []
+    assert check(tmp_path) == []
 
 
 def test_release_hygiene(tmp_path):
@@ -461,6 +463,12 @@ def test_license_header_accepts_the_spdx_pair(tmp_path, header):
     path = tmp_path / "f"
     path.write_text("\n".join([*header, "", "code"]) + "\n")
     assert _load("check-license-headers").problem(path) is None
+
+
+def test_license_header_skips_missing_paths_and_directories(tmp_path):
+    problem = _load("check-license-headers").problem
+    assert problem(tmp_path / "missing") is None
+    assert problem(tmp_path) is None
 
 
 @pytest.mark.parametrize(
