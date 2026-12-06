@@ -1943,6 +1943,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
+  in scalar divide".** Each drive term that plays throughout raised one
+  `RuntimeWarning`, while a Python float was silent; the states were already
+  the same (#642).
 - **`controller.sample_waveform` validates `duration_cycles`.** A non-real or
   boolean `duration_cycles` now raises `pulse.InvalidTypeError` naming it, and
   zero, negative, NaN, infinite or non-whole-sample durations raise
