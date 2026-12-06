@@ -48,6 +48,9 @@ struct ClockAttributes {
   llvm::SmallVector<int64_t> controllerGrid;
   /// Whether some coupling line of the module has a delay.
   bool couplingDelayed = false;
+  /// The least common multiple of the timesteps coupling lines state for
+  /// themselves (their acquisitions' `grid_cycles`); 0 for none.
+  int64_t couplingGrid = 0;
 #endif
 
   ClockAttributes() = default;
@@ -59,6 +62,9 @@ struct ClockAttributes {
       module->walk([&](GetCouplingLineOp line) {
         couplingDelayed |=
             couplingFact(line.getOperation(), "delay_cycles", 0) != 0;
+        if (int64_t own = couplingFact(line.getOperation(), "grid_cycles", 0);
+            own > 0)
+          couplingGrid = couplingGrid ? std::lcm(couplingGrid, own) : own;
       });
 #endif
     if (!system)
@@ -122,6 +128,10 @@ public:
         readout(attrs.readoutGrid) {
 #if PULSE_COUPLED
     controllers = attrs.controllerGrid;
+    if (attrs.couplingGrid) {
+      common = std::lcm(common, attrs.couplingGrid);
+      ownGrids = true;
+    }
 #endif
   }
 
@@ -134,7 +144,7 @@ public:
   /// Whether lines have different grids, so `of` traces them.
   bool perLine() const {
 #if PULSE_COUPLED
-    if (!controllers.empty())
+    if (!controllers.empty() || ownGrids)
       return true;
 #endif
     return !drive.empty() || !readout.empty();
@@ -150,8 +160,10 @@ public:
       return fallback;
 #if PULSE_COUPLED
     if (mlir::isa<GetCouplingLineOp>(allocation)) {
-      // The grid of the controller that drives it; of no known one, every
-      // controller's.
+      // The timestep it states for itself; else the grid of the controller
+      // that drives it; of no known one, every controller's.
+      if (int64_t own = couplingFact(allocation, "grid_cycles", 0); own > 0)
+        return own;
       int64_t owner = couplingFact(allocation, "controller", -1);
       return owner >= 0 && owner < static_cast<int64_t>(controllers.size())
                  ? controllers[owner]
@@ -183,6 +195,8 @@ private:
   llvm::SmallVector<int64_t> drive, readout;
 #if PULSE_COUPLED
   llvm::SmallVector<int64_t> controllers;
+  /// Whether some coupling line states a timestep of its own.
+  bool ownGrids = false;
 #endif
 };
 

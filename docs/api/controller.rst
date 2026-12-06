@@ -30,7 +30,9 @@ Export and limits
    :members: qudits, qudit, delay_ns, max_concurrent_tones
 
 .. autoclass:: cudaq_pulse.controller.CouplingLine
-   :members: qudits, amplitude_per_volt, max_volts, delay_ns
+   :members: qudits, amplitude_per_volt, max_volts, max_volts_per_ns, delay_ns,
+             sample_rate_ghz, cycles_per_timestep, min_idle_cycles, min_pulse_cycles,
+             max_pulse_cycles, waveform_memory_samples
 
 .. autoclass:: cudaq_pulse.controller.UpdateBus
    :members: as_dict

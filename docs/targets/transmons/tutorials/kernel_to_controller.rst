@@ -295,6 +295,16 @@ the running process instead:
    0 drive line 0 gaussian at 5e+09 Hz
    40 readout line 1 square at 5e+09 Hz
 
+Step through what ``emit`` and ``run`` do with the program:
+
+.. step-figure:: ../../../tutorials/figures/text_backend.svg
+   :steps: 5
+   :alt: The artifact is the 2 lines emit gave: 0 drive line 0 gaussian at 5e+09 Hz; 40 readout line 1 square at 5e+09 Hz. run gives them back once per shot, here for 1 shot. The export's 3 events went through emit's checks: its format was read, the drive and the readout each gave a line and the sync was skipped. Anything else, such as a pulse inside a branch, is refused, as 8 of the validation corpus's programs are.
+
+   ``TextBackend.emit`` on the exported program: the format first, then
+   each event, and the check each one meets. What ``emit`` does with an
+   event is what it does with a program of that event alone.
+
 Validate it
 -----------
 

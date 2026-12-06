@@ -42,8 +42,9 @@ add_custom_command(
 add_custom_target(CudaqPulseSourceStamp DEPENDS "${_cudaq_pulse_source_stamp}")
 add_dependencies(_cudaq_pulse_native CudaqPulseSourceStamp)
 
-# The source of the Pulse and Classical dialects, which pulse.load holds a
-# bytecode module that states one to (see cmake/CudaqPulseDialectSource.cmake).
+# The source of the Pulse, Classical and Simulation dialects, which
+# pulse.load holds a bytecode module that states one to (see
+# cmake/CudaqPulseDialectSource.cmake).
 set(_cudaq_pulse_dialect_source "${CMAKE_BINARY_DIR}/python/cudaq_pulse/_dialect_source.py")
 add_custom_command(
   OUTPUT "${_cudaq_pulse_dialect_source}"
@@ -72,6 +73,8 @@ add_dependencies(_cudaq_pulse_native CudaqPulseBuiltinsStub)
 set(_cudaq_pulse_build_targets
   _cudaq_pulse_native
   _cudaq_pulse_native_stub
+  _walk_native
+  _walk_native_stub
   CudaqPulsePythonStaging
   CudaqPulseSourceStamp
   CudaqPulseDialectSource)
@@ -111,7 +114,7 @@ configure_file(
 add_custom_target(pulse DEPENDS ${_cudaq_pulse_build_targets})
 
 include(CudaqPulseNotices)
-set(_cudaq_pulse_shipped_binaries _cudaq_pulse_native)
+set(_cudaq_pulse_shipped_binaries _cudaq_pulse_native _walk_native)
 foreach(_major IN LISTS CUDAQ_PULSE_CUDA_MAJORS)
   list(APPEND _cudaq_pulse_shipped_binaries cudm_runtime_cu${_major})
 endforeach()

@@ -65,10 +65,74 @@ def test_a_line_is_named_by_the_set_of_its_qudits():
     assert group.qudits == (3, 4, 5) and group == CouplingLine(range(3, 6))
     assert repr(group) == "CouplingLine((3, 4, 5))"
     assert CouplingLine([3]) == CouplingLine(3) == CouplingLine((3,))
-    assert CouplingLine(0) != 0 and CouplingLine(0) != CouplingLine(0, max_volts=1.0)
+    assert CouplingLine(0) != 0
+    assert CouplingLine(0) != CouplingLine(0, amplitude_per_volt=0.5, max_volts=1.0)
     for line in (own, pair, group):
         assert pickle.loads(pickle.dumps(line)) == line
         assert eval(repr(line), {"CouplingLine": CouplingLine}) == line
+
+
+def test_a_line_states_limits_of_its_own():
+    """A line states the limits its output has in place of its
+    controller's (decision 343) and its slew in volts per ns (1822); they
+    are kept, shown, compared, pickled and written to a system file."""
+    line = CouplingLine(
+        (1, 0),
+        amplitude_per_volt=0.52,
+        max_volts=0.5,
+        max_volts_per_ns=0.1,
+        sample_rate_ghz=1.0,
+        cycles_per_timestep=4,
+        min_idle_cycles=0,
+        min_pulse_cycles=8,
+        max_pulse_cycles=400,
+        waveform_memory_samples=2048.0,
+    )
+    assert (line.max_volts_per_ns, line.sample_rate_ghz, line.cycles_per_timestep) == (
+        0.1,
+        1.0,
+        4,
+    )
+    assert (line.min_idle_cycles, line.min_pulse_cycles, line.max_pulse_cycles) == (0, 8, 400)
+    assert line.waveform_memory_samples == 2048 and type(line.waveform_memory_samples) is int
+    assert repr(line) == (
+        "CouplingLine((0, 1), amplitude_per_volt=0.52, max_volts=0.5, max_volts_per_ns=0.1, "
+        "sample_rate_ghz=1.0, cycles_per_timestep=4, min_idle_cycles=0, min_pulse_cycles=8, "
+        "max_pulse_cycles=400, waveform_memory_samples=2048)"
+    )
+    assert eval(repr(line), {"CouplingLine": CouplingLine}) == line
+    assert pickle.loads(pickle.dumps(line)) == line
+    assert line != CouplingLine((0, 1), amplitude_per_volt=0.52, max_volts=0.5)
+    plain = CouplingLine(0)
+    assert plain.max_volts_per_ns is None and plain.cycles_per_timestep is None
+    assert plain.min_idle_cycles is None and plain.waveform_memory_samples is None
+    # A pickle of a line made before it had limits of its own still loads.
+    from cudaq_pulse._coupling_lines import _rebuilt
+
+    assert _rebuilt((0,), 0.52, 1.0, 2.0) == CouplingLine(
+        0, amplitude_per_volt=0.52, max_volts=1.0, delay_ns=2.0
+    )
+    # A system file holds them.
+    box = pulse.Controller().with_coupling_lines([line])
+    assert box.as_dict()["coupling_lines"] == [
+        {
+            "qudits": [0, 1],
+            "amplitude_per_volt": 0.52,
+            "max_volts": 0.5,
+            "max_volts_per_ns": 0.1,
+            "sample_rate_ghz": 1.0,
+            "cycles_per_timestep": 4,
+            "min_idle_cycles": 0,
+            "min_pulse_cycles": 8,
+            "max_pulse_cycles": 400,
+            "waveform_memory_samples": 2048,
+        }
+    ]
+    own = CouplingLine((1, 2), amplitude_per_volt=0.5, max_volts_per_ns=0.2, min_pulse_cycles=4)
+    qs = _system([pulse.Controller().with_coupling_lines([own])])
+    assert pulse.QuantumSystem.from_dict(qs.as_dict()) == qs
+    read = pulse.QuantumSystem.from_dict(qs.as_dict()).control_system.controllers[0]
+    assert read.coupling_lines == (own,)
 
 
 def test_a_line_is_read_only():
@@ -100,9 +164,54 @@ def test_a_line_is_read_only():
             "amplitude_per_volt",
         ),
         (
-            lambda: CouplingLine(0, max_volts=-1.0),
+            lambda: CouplingLine(0, amplitude_per_volt=0.5, max_volts=-1.0),
             pulse.InvalidValueError,
             r"CouplingLine\(0\).max_volts is the most volts the output plays",
+        ),
+        (
+            lambda: CouplingLine(0, max_volts=1.0),
+            pulse.InvalidValueError,
+            r"CouplingLine\(0\) declares max_volts but no amplitude_per_volt",
+        ),
+        (
+            lambda: CouplingLine(0, max_volts_per_ns=1.0),
+            pulse.InvalidValueError,
+            r"CouplingLine\(0\) declares max_volts_per_ns but no amplitude_per_volt",
+        ),
+        (
+            lambda: CouplingLine(0, amplitude_per_volt=0.5, max_volts_per_ns=0),
+            pulse.InvalidValueError,
+            r"CouplingLine\(0\).max_volts_per_ns is the most the output changes in one ns",
+        ),
+        (
+            lambda: CouplingLine(0, cycles_per_timestep=0),
+            pulse.InvalidValueError,
+            r"CouplingLine\(0\).cycles_per_timestep must be an int of at least 1, or None; got 0",
+        ),
+        (
+            lambda: CouplingLine(0, min_idle_cycles=-1),
+            pulse.InvalidValueError,
+            r"CouplingLine\(0\).min_idle_cycles must be an int of at least 0",
+        ),
+        (
+            lambda: CouplingLine(0, min_pulse_cycles=1.5),
+            pulse.InvalidValueError,
+            r"CouplingLine\(0\).min_pulse_cycles must be an int of at least 0",
+        ),
+        (
+            lambda: CouplingLine(0, min_pulse_cycles=8, max_pulse_cycles=4),
+            pulse.InvalidValueError,
+            r"CouplingLine\(0\).max_pulse_cycles must be at least its min_pulse_cycles \(8\)",
+        ),
+        (
+            lambda: CouplingLine(0, waveform_memory_samples=0),
+            pulse.InvalidValueError,
+            r"CouplingLine\(0\).waveform_memory_samples must be an int of at least 1",
+        ),
+        (
+            lambda: CouplingLine(0, sample_rate_ghz=-1.0),
+            pulse.InvalidValueError,
+            r"CouplingLine\(0\).sample_rate_ghz is the rate its output plays samples at",
         ),
         (
             lambda: CouplingLine(0, delay_ns=-1.0),
@@ -609,9 +718,11 @@ def test_an_export_is_byte_for_byte_what_it_is_without_the_controllers_coupling_
         return readout(get_readout_line(q), square(200, 0.05))
 
     plain = pulse.Controller()
-    wired = plain.with_coupling_lines([CouplingLine(3, max_volts=1.0), CouplingLine(4)])
+    wired = plain.with_coupling_lines(
+        [CouplingLine(3, amplitude_per_volt=0.5, max_volts=1.0), CouplingLine(4)]
+    )
     assert wired.as_dict()["coupling_lines"] == [
-        {"qudits": [3], "max_volts": 1.0},
+        {"qudits": [3], "amplitude_per_volt": 0.5, "max_volts": 1.0},
         {"qudits": [4]},
     ]
     assert wired._as_limits() == plain._as_limits()
@@ -634,7 +745,10 @@ def test_an_export_is_byte_for_byte_what_it_is_without_the_controllers_coupling_
         "transmon_surface17", control_system=pulse.ControlSystem(controllers=[wired])
     )
     listed = qs.as_dict()["control_system"]["controllers"][0]["coupling_lines"]
-    assert listed == [{"qudits": [3], "max_volts": 1.0}, {"qudits": [4]}]
+    assert listed == [
+        {"qudits": [3], "amplitude_per_volt": 0.5, "max_volts": 1.0},
+        {"qudits": [4]},
+    ]
     assert pulse.QuantumSystem.from_dict(qs.as_dict()) == qs
 
 
