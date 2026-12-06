@@ -68,6 +68,7 @@ numbers of 16 bytes.
          import math
 
          import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems import SimulationModel
          from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
 
          system = pulse.quantum_system("transmon_surface17")
@@ -106,7 +107,9 @@ numbers of 16 bytes.
 
 
          program = check.lower(ancilla, *data)
-         dims = [system.model.levels_of(q) for q in program.qudits]
+         model = system.model
+         assert isinstance(model, SimulationModel)
+         dims = [model.levels_of(q) for q in program.qudits]
          dimension = math.prod(dims)
 
          print([names[q] for q in program.qudits], dims)
@@ -137,6 +140,7 @@ numbers of 16 bytes.
              OscillatorModel,
              PhysicalQudit,
              ResidualZZ,
+             SimulationModel,
          )
 
 
@@ -190,7 +194,9 @@ numbers of 16 bytes.
          system = mode_and_ancilla(20)
          names = {q.index: q.label for q in system.physical_qudits.values()}
          program = check.lower(system.qudit("storage"), system.qudit("ancilla"))
-         dims = [system.model.levels_of(q) for q in program.qudits]
+         model = system.model
+         assert isinstance(model, SimulationModel)
+         dims = [model.levels_of(q) for q in program.qudits]
          dimension = math.prod(dims)
 
          print([names[q] for q in program.qudits], dims)
