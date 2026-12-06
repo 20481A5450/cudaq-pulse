@@ -32,6 +32,7 @@ from .ir_builder import (
     IRValue,
     UndecidableComparison,
     contains_answer,
+    same_number,
 )
 
 if TYPE_CHECKING:
@@ -392,7 +393,9 @@ def _one_per_outcome(
         from ._chosen_numbers import outside
 
         a, b = _in_arm(a, cond, True), _in_arm(b, cond, False)
-        if a is b or (a.__class__ is b.__class__ and a.__class__ in (int, float, bool) and a == b):
+        if a is b or (
+            a.__class__ is b.__class__ and a.__class__ in (int, float, bool) and same_number(a, b)
+        ):
             # One value whatever *cond* is: it may be a choice an arm made.
             return outside(a, scope)
     return _Choice(cond, a, b, name, line, scope)
@@ -441,7 +444,11 @@ def _chosen_by(tree: Any, a: Any, b: Any, like: _Choice) -> Any:
     if then is other:
         return then
     cls = then.__class__
-    if cls is other.__class__ and (cls is int or cls is float or cls is bool) and then == other:
+    if (
+        cls is other.__class__
+        and (cls is int or cls is float or cls is bool)
+        and same_number(then, other)
+    ):
         return then
     return _like(like, cond, then, other)
 

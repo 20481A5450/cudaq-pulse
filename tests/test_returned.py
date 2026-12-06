@@ -10,6 +10,7 @@ shot, with the levels the shot recorded as the readouts' results.
 from __future__ import annotations
 
 import copy
+import math
 import pickle
 
 import cudaq_pulse as pulse
@@ -234,6 +235,33 @@ def test_the_number_each_arm_returns_is_returned_as_when_set_in_the_arms():
         np.testing.assert_array_equal(result.returned, np.where(a != 0, 0, 1))
         returned[name] = (program.mlir(), result.returned.tolist())
     assert len(set(map(repr, returned.values()))) == 1
+
+
+# Zeros of the two signs, which == does not tell apart and 1 / x does.
+_SIGNED = {
+    "names": "if a:\n        v = 0.0\n    else:\n        v = -0.0\n    return v",
+    "returns of nested arms": (
+        "if a:\n        if b:\n            return 0.0\n        return -0.0\n    return 0.0"
+    ),
+    "an if on a number two results chose": (
+        "n = (1 if a else 0) + (1 if b else 0)\n    if n:\n        v = -0.0\n"
+        "    else:\n        v = 0.0\n    return v"
+    ),
+    "an if on two results inside an arm": (
+        "if c:\n        if a and b:\n            v = 0.0\n        else:\n            v = -0.0\n"
+        "    else:\n        v = 1.0\n    return v"
+    ),
+}
+
+
+@pytest.mark.level0
+def test_zeros_of_two_signs_are_returned_shot_by_shot():
+    for name, body in _SIGNED.items():
+        program = pulse.compile(pulse.kernel(_kernel(body)), control_system=CS).lower(Q0)
+        result = pulse.simulate(program, levels=2, shots_count=SHOTS, seed=7)
+        signs = [math.copysign(1.0, _as_python(body, row)) for row in result.records.tolist()]
+        assert len(set(signs)) == 2, name
+        np.testing.assert_array_equal(np.copysign(1.0, result.returned), signs, err_msg=name)
 
 
 def test_a_choice_is_on_any_level_but_zero():

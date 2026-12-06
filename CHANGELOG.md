@@ -1960,6 +1960,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Measured arms that leave 0.0 and -0.0 give each its own.** The arms of
+  a measurement-conditioned if that set a name to `0.0` and `-0.0`, or
+  return them (`if result: return 0.0`, then `return -0.0`), gave the first
+  arm's zero whichever arm ran, as `0.0 == -0.0`: a call and every shot of
+  `result.returned` read `0.0`, where the program means `-0.0` when the
+  result is 0 (`math.copysign` and `1 / x` tell them apart). The same held
+  in nested arms, for arithmetic on a number the measurement chose
+  (`x * 0.0` with `x = 1.0 if result else -1.0`), and for an if on a number
+  several results chose. The if now chooses between the two zeros, as
+  between any two numbers, and an op that reads such a name reads the zero
+  its arm left; equal numbers of one sign are still one value, and NaN,
+  ints and floats are chosen as before. Arms that leave `1+0j` and `1-0j`
+  are refused, as two other complex numbers are, where the first was kept.
 - **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
   in scalar divide".** Each drive term that plays throughout raised one
   `RuntimeWarning`, while a Python float was silent; the states were already

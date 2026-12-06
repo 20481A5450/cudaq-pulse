@@ -81,6 +81,7 @@ from .ir_builder import (
     _UndecidableComparisons,
     contains_answer,
     is_symbolic,
+    same_number,
 )
 from .packed_ir_builder import MAX_CUSTOM_SAMPLES
 
@@ -761,7 +762,11 @@ def _choose(cond: IRValue, then: Any, other: Any, like: _Choice, scope: tuple[in
     if then is other:
         return then
     cls = then.__class__
-    if cls is other.__class__ and (cls is int or cls is float or cls is bool) and then == other:
+    if (
+        cls is other.__class__
+        and (cls is int or cls is float or cls is bool)
+        and same_number(then, other)
+    ):
         return then
     chosen = _Choice(cond, then, other, like.name, like.line, scope)
     if like.vtype == "condition" and all(
@@ -2830,7 +2835,7 @@ class PulseIREmitter:
                         self._one_arm[name] = (prog, index)
                     except AttributeError:
                         self._one_arm = {name: (prog, index)}
-                elif type(a) is type(b) and isinstance(a, _SCALARS) and a == b:
+                elif type(a) is type(b) and isinstance(a, _SCALARS) and same_number(a, b):
                     merged[name] = a
                 else:
                     try:

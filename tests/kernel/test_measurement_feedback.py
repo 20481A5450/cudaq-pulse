@@ -419,6 +419,68 @@ def test_a_number_each_arm_returns_is_the_number_the_measurement_chose():
     assert kernel(Q[0]) in (0, 1) and nested(Q[0]) in (0, 1, 2)
 
 
+def _signed(spec):
+    """*spec* with each number by its class and each float by its bits:
+    0.0 apart from -0.0, NaN as NaN."""
+    if type(spec) is tuple:
+        return tuple(map(_signed, spec))
+    if type(spec) is float:
+        return ("float", "nan" if spec != spec else spec.hex())
+    if type(spec) is complex:
+        return ("complex", _signed(spec.real), _signed(spec.imag))
+    return (type(spec).__name__, spec)
+
+
+_R0, _R1 = ("readout", 0), ("readout", 1)
+
+
+@pytest.mark.parametrize(
+    ("body", "spec"),
+    [
+        # Each arm returns a zero of its own sign, or sets a name to it.
+        (_arms("return 0.0", "return -0.0"), ("chosen", _R0, 0.0, -0.0)),
+        (_arms("return -0.0", "return 0.0"), ("chosen", _R0, -0.0, 0.0)),
+        (_arms("v = 0.0", "v = -0.0") + "    return v\n", ("chosen", _R0, 0.0, -0.0)),
+        ("    v = 0.0\n    if m:\n        v = -0.0\n    return v\n", ("chosen", _R0, -0.0, 0.0)),
+        ("    return 0.0 if m else -0.0\n", ("chosen", _R0, 0.0, -0.0)),
+        # Nested arms.
+        (
+            "    if m:\n        if m2:\n            return 0.0\n        return -0.0\n"
+            "    return 0.0\n",
+            ("chosen", _R0, ("chosen", _R1, 0.0, -0.0), 0.0),
+        ),
+        (
+            "    if m:\n        if m2:\n            v = -0.0\n        else:\n            v = 0.0\n"
+            "    else:\n        v = -0.0\n    return v\n",
+            ("chosen", _R0, ("chosen", _R1, -0.0, 0.0), -0.0),
+        ),
+        # Arithmetic on a number the measurement chose, one arm's an int.
+        ("    x = 1.0 if m else -1.0\n    return x * 0.0\n", ("chosen", _R0, 0.0, -0.0)),
+        ("    x = 0 if m else -0.0\n    return x * 1.0\n", ("chosen", _R0, 0.0, -0.0)),
+        # As before: an int and a float, NaN, one number in both arms.
+        (_arms("return 0", "return -0.0"), ("chosen", _R0, 0, -0.0)),
+        (_arms("return 1", "return 1.0"), ("chosen", _R0, 1, 1.0)),
+        (_arms("return float('nan')", "return 0.0"), ("chosen", _R0, float("nan"), 0.0)),
+        (_arms("return -0.0", "return -0.0"), -0.0),
+        (_arms("return 0.5", "return 0.5"), 0.5),
+    ],
+)
+def test_zeros_of_two_signs_in_the_arms_are_two_values(body, spec):
+    # 0.0 == -0.0, but 1 / x and math.copysign tell them apart.
+    assert _signed(_returned(_measured(body))) == _signed(spec)
+
+
+def test_complex_numbers_whose_parts_are_zeros_of_two_signs_are_refused_as_two():
+    # An if does not choose between complex numbers; these two are two.
+    with pytest.raises(CompilationError) as e:
+        _compile(_measured(_arms("return complex(1.0, 0.0)", "return complex(1.0, -0.0)")))
+    assert "leave complex (1+0j) and complex (1-0j) on it" in str(e.value)
+    assert e.value.code == "runtime_value"
+    # One complex number in both arms is still one value.
+    one = _measured(_arms("return complex(1.0, -0.0)", "return complex(1.0, -0.0)"))
+    assert _signed(_returned(one)) == _signed(complex(1.0, -0.0))
+
+
 def test_two_measurements_the_arms_return_are_refused_for_what_they_are():
     for body in ("    if m:\n        return m\n    return m2\n", _arms("return m", "return m2")):
         with pytest.raises(CompilationError) as e:
