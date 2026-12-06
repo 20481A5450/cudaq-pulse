@@ -7008,6 +7008,56 @@ public:
     return result;
   }
 
+  /// Folds the float arithmetic (addf, subf, mulf, divf, negf) whose
+  /// operands are constants, as values put in by with_values() leave it,
+  /// in walk order (an op's operands are folded before it): no loop,
+  /// branch or timed op changes, so the schedule stays as it is.
+  void fold_arithmetic() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    llvm::SmallVector<mlir::Operation *> ops;
+    module_->walk([&](mlir::Operation *op) {
+      if (mlir::isa<mlir::arith::AddFOp, mlir::arith::SubFOp,
+                    mlir::arith::MulFOp, mlir::arith::DivFOp,
+                    mlir::arith::NegFOp>(op))
+        ops.push_back(op);
+    });
+    mlir::OpBuilder builder(ctx_.get());
+    bool folded = false;
+    for (mlir::Operation *op : ops) {
+      if (!op->getResult(0).getType().isF64())
+        continue;
+      llvm::APFloat x(0.0), y(0.0);
+      if (!mlir::matchPattern(op->getOperand(0), mlir::m_ConstantFloat(&x)))
+        continue;
+      bool unary = mlir::isa<mlir::arith::NegFOp>(op);
+      if (!unary &&
+          !mlir::matchPattern(op->getOperand(1), mlir::m_ConstantFloat(&y)))
+        continue;
+      double a = x.convertToDouble(), b = unary ? 0.0 : y.convertToDouble();
+      double value = a / b;
+      if (unary)
+        value = -a;
+      else if (mlir::isa<mlir::arith::AddFOp>(op))
+        value = a + b;
+      else if (mlir::isa<mlir::arith::SubFOp>(op))
+        value = a - b;
+      else if (mlir::isa<mlir::arith::MulFOp>(op))
+        value = a * b;
+      builder.setInsertionPoint(op);
+      op->getResult(0).replaceAllUsesWith(mlir::arith::ConstantFloatOp::create(
+          builder, op->getLoc(), builder.getF64Type(), llvm::APFloat(value)));
+      op->erase();
+      folded = true;
+    }
+    if (!folded)
+      return;
+    // A fold keeps a verified module valid: it is not verified again.
+    bool verified = verified_ == version_.load();
+    changed();
+    if (verified)
+      this->verified();
+  }
+
   /// This module with its float arguments replaced by `f64_args`, in order,
   /// and its schedule as it is: a loaded program's values, which set no
   /// length, put in without scheduling it again.
@@ -11501,6 +11551,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "This module with its runtime qudits bound to carriers and its "
            "float arguments kept; with schedule, scheduled again when its "
            "control system lists a line of a carrier")
+      .def("fold_arithmetic", &PulseModule::fold_arithmetic,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "Fold the arithmetic of constants in place; the schedule stays")
       .def("with_values", &PulseModule::with_values, nb::arg("f64_args"),
            "This module with its float arguments replaced by these values, "
            "its schedule as it is")

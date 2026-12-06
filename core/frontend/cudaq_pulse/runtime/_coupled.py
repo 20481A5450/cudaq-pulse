@@ -94,6 +94,7 @@ def _compiled(system: Any, lowered: Any) -> Any:
     return functools.partial(
         _simulate._simulate_compiled,
         cpu_backend=functools.partial(_MappingBackend, system, lowered),
+        values_put_in=True,
     )
 
 
@@ -115,7 +116,8 @@ class _MappingBackend(_simulate._CpuBackend):
     ) -> None:
         if arguments:
             # A pulse's samples are read from its waveform's values: the
-            # program with its float arguments substituted.
+            # program with its float arguments substituted (simulate() gives
+            # the program with them put in where they set no length).
             module, arguments = compiled._concrete(), []
         super().__init__(module, dims, dt_ns, base, lock, arguments)
         self.module = _Mapping(module, target)
