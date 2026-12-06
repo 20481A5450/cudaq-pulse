@@ -110,6 +110,7 @@
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
+#include "cudaq-pulse/Analysis/ToneChanges.h"
 #include "cudaq-pulse/Analysis/Turns.h"
 
 // This file is compiled twice (BindingsCoupled.h): as the extension's
@@ -12106,6 +12107,51 @@ NB_MODULE(_cudaq_pulse_native, m) {
   m.def("shared_context_stats", &SharedContextPool::stats,
         "(contexts created, builders on the current context, its packed "
         "words)");
+  m.def(
+      "_tone_pulses",
+      [](int64_t clock_period_fs, double native_hz,
+         const std::vector<std::tuple<std::string, double, int64_t>> &steps) {
+        // The tone-state core of cudaq-pulse/Analysis/ToneChanges.h on one
+        // tone, for its tests: (op, value, count) steps, where a change op
+        // adds its change `count` times to the pending ones, "power" raises
+        // the pending changes to `count`, and "pulse" starts a pulse at
+        // cycle `count` and lists (frequency_hz, phase_rad) there.
+        pulse::TurnGrid grid(clock_period_fs, 1);
+        pulse::ToneFrequency native = pulse::ToneFrequency::ofHertz(native_hz);
+        pulse::ToneAtPulse state = pulse::ToneAtPulse::reset(native);
+        pulse::ToneChange pending;
+        int64_t previous = 0;
+        std::vector<std::tuple<double, double>> pulses;
+        for (const auto &[op, value, count] : steps) {
+          pulse::ToneChange change;
+          if (op == "pulse") {
+            state = state.atPulse(count - previous, pending, native, grid);
+            previous = count;
+            pending = {};
+            pulses.emplace_back(state.frequency.hertz(),
+                                grid.radians(state.phase));
+            continue;
+          }
+          if (op == "power") {
+            pending = pending.power(count);
+            continue;
+          }
+          if (op == "shift_phase")
+            change = pulse::ToneChange::shiftPhase(grid.value(value));
+          else if (op == "set_phase")
+            change = pulse::ToneChange::setPhase(grid.value(value));
+          else if (op == "shift_frequency")
+            change = pulse::ToneChange::shiftFrequency(value);
+          else if (op == "set_frequency")
+            change = pulse::ToneChange::setFrequency(value);
+          else
+            throw nb::value_error(("no tone step " + op).c_str());
+          pending.then(change.power(count));
+        }
+        return pulses;
+      },
+      nb::arg("clock_period_fs"), nb::arg("native_hz"), nb::arg("steps"),
+      "(frequency_hz, phase_rad) of one tone at each pulse of `steps`");
   m.def(
       "_canonical_pattern_audit",
       [](std::vector<std::string> held) {
