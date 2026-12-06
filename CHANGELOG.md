@@ -987,6 +987,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A `SimulationResult` prints on one line.** Its `repr` printed the whole
+  density matrix, every measurement, every branch and the records, 3,244
+  characters over 45 lines for two qudits of three levels. It now prints
+  what the result is, in the style of the other public objects:
+  `<SimulationResult qudits (0, 1), dims (3, 3), 0 measurements, 1 branch,
+  no records, 0.0 to 16.0 ns>`, with `acceptance` added after a
+  `postselect` that dropped branches. The fields and equality are
+  unchanged.
 - **Dividing a time by zero names the expression.** `10 * pulse.ns / 0`
   said `Fraction(1, 0)`, and `//`, `%` and `divmod` by a zero time spoke of
   integers; each now raises `ZeroDivisionError` that names what was
