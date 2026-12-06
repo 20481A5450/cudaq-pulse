@@ -53,6 +53,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `SimulationResult` docstring and the simulation page now say which
   reference `density_matrix` is in: an idle on a moved qudit shows no phase
   there.
+- **A function a call runs may have more pulses at once than may run at
+  once.** Under `rcp` and `alap_rcp` such a function was refused ("has 9
+  drives at once, and 4 may run at once"). The schedule passes now schedule a
+  copy of it under the limits, and its calls run the copy: a private
+  function directly after it, named after it and the limits
+  (`@layer.limit4.2` for four drives and two readouts at once, a switch
+  penalty a third number, `.lat50` for the feedback latency a function
+  that reads out is scheduled with), stating `pulse.scheduled_from` and
+  `pulse.lane_limits`. Each line keeps its operations in the function's
+  order; only their starts move, a readout holds its line for the latency
+  as in place, and the call lasts the copy's length. All
+  calls of the function share one copy, named and written alike in every
+  process; the function itself is unchanged. `pulse-expand-calls` and
+  `load` write the calls out from the copy. In C++,
+  `pulse::CallOp::getCalledFunction()` and `getDefinition()` give the
+  function a call runs and the function that one was made of. A copy for
+  lines whose controller starts operations less often than every program
+  cycle is not made yet: such a call is refused, naming the controller's
+  step.
 - **A pump at a coupling line's tone.** The coupling line of two qudits
   whose coupling's operator turns in their references (`operator=`, or the
   model's exchange) has a tone, `line.tone`, at `|p f_a + q f_b|`;

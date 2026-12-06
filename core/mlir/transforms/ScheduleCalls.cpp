@@ -25,6 +25,21 @@
 // A measurement a call returns is usable where its readout's would be with
 // the operations in place: the readout's end, plus the feedback latency.
 //
+// Under resource limits a definition may have more drives or readouts at
+// once than may run at once. A call of it runs a copy instead: the
+// definition's operations scheduled again, alone and from cycle 0, under
+// the limits, each as early as its lines and lanes allow and each readout
+// holding its line for the feedback latency, then its phase and frequency
+// changes placed. The copy is a private function directly after the
+// definition, named after it and the limits (@both.limit1.2: one drive and
+// two readouts at once; a switch penalty is a third number, and a latency
+// .lat<cycles> where the definition reads out), and
+// states the definition it was made of and the limits
+// (pulse.scheduled_from, pulse.lane_limits). It is made once per module and
+// limits, and every call of the definition shares it. The definition itself
+// is never changed, and stays a definition when no call runs it any more
+// (calledFunctions).
+//
 // Reached by the schedule pass on a module that holds pulse.call ops
 // (ScheduleAlap.cpp, scheduleWithCalls) and by the pass that places phase
 // and frequency changes (FrameChanges.cpp) on such a module: both run on
@@ -37,12 +52,14 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/Pass/PassManager.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
 
+#include <string>
 #include <tuple>
 
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
@@ -63,8 +80,10 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
+#include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
+#include "cudaq-pulse/Transforms/Passes.h"
 
 namespace pulse {
 
@@ -75,7 +94,10 @@ namespace pulse {
 extern const char kCallProxyAttr[] = "pulse.call_proxy";
 extern const char kCallPulsesAttr[] = "pulse.call_pulses";
 
-/// The functions the pulse.call ops of `module` run.
+/// The definitions of `module`: the functions its pulse.call ops run, the
+/// copies the schedule passes made (pulse.scheduled_from), and the
+/// functions those were made of, which stay definitions when no call runs
+/// them any more.
 llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module) {
   mlir::SymbolTable symbols(module);
   llvm::SmallPtrSet<mlir::Operation *, 8> called;
@@ -83,6 +105,13 @@ llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module) {
     if (mlir::Operation *target = symbols.lookup(call.getCallee()))
       called.insert(target);
   });
+  for (mlir::Operation &op : *module.getBody())
+    if (auto from = op.getAttrOfType<mlir::FlatSymbolRefAttr>(
+            kScheduledFromAttr)) [[unlikely]] {
+      called.insert(&op);
+      if (mlir::Operation *source = symbols.lookup(from.getValue()))
+        called.insert(source);
+    }
   return called;
 }
 
@@ -292,25 +321,274 @@ Footprint footprintOf(CallOp call, mlir::func::FuncOp callee,
   return found;
 }
 
+/// Whether the drives and readouts a footprint lists (`pulses`) keep
+/// `limits`, (drives, readouts, switch penalty, ...): at no instant does the
+/// function have more of a kind at once than may run at once, each pulse
+/// holding its lane to the end of the penalty. Taken in the order of their
+/// starts, each on the lane free first, they then find a lane each.
+bool fitsLimits(llvm::ArrayRef<int64_t> pulses,
+                llvm::ArrayRef<int64_t> limits) {
+  size_t count = pulses.size() / 3;
+  for (size_t i = 0; i < count; ++i) {
+    bool readout = pulses[3 * i] != 0;
+    int64_t at = pulses[3 * i + 1], together = 0;
+    for (size_t j = 0; j < count; ++j)
+      together += (pulses[3 * j] != 0) == readout && pulses[3 * j + 1] <= at &&
+                  at < pulses[3 * j + 1] + pulses[3 * j + 2] + limits[2];
+    if (together > limits[readout ? 1 : 0])
+      return false;
+  }
+  return true;
+}
+
+/// The name of the copy of `definition` scheduled under `limits`:
+/// @x.limit<drives>.<readouts>, the switch penalty after them where it is
+/// not 0, and .lat<cycles> where the feedback latency a readout holds its
+/// line for is not 0. The same on every run, and readable without a table.
+std::string copyName(llvm::StringRef definition,
+                     llvm::ArrayRef<int64_t> limits) {
+  std::string name = definition.str() + ".limit" + std::to_string(limits[0]) +
+                     "." + std::to_string(limits[1]);
+  if (limits[2] != 0)
+    name += "." + std::to_string(limits[2]);
+  if (limits[3] != 0)
+    name += ".lat" + std::to_string(limits[3]);
+  return name;
+}
+
+/// `definition` scheduled again under `limits`, as a function named `name`
+/// that is in no module yet: its operations alone in a program of their
+/// own, each line on a qudit of its own, scheduled from cycle 0 forward by
+/// the schedule pass under the limits (drives, readouts, switch penalty,
+/// feedback latency), then its phase and frequency changes
+/// placed by pulse-frame-changes; it records where its last operation ends.
+/// Each
+/// operation keeps every attribute but its place, and each line its order
+/// of operations. Null, after the errors of the passes, where that fails.
+mlir::func::FuncOp scheduleCopy(mlir::func::FuncOp definition,
+                                llvm::ArrayRef<int64_t> limits,
+                                llvm::StringRef name) {
+  mlir::MLIRContext *context = definition.getContext();
+  mlir::Location loc = definition.getLoc();
+  mlir::Block &body = definition.getBody().front();
+  unsigned count = definition.getNumArguments();
+
+  // A tone stands with the line the definition first drives or reads it
+  // out on; any other tone with a line of its own.
+  llvm::SmallVector<int, 8> toneOf(count, -1);
+  llvm::SmallVector<bool, 8> paired(count, false);
+  auto argumentOf = [&](mlir::Value value) {
+    while (mlir::Value before = linearPredecessor(value))
+      value = before;
+    auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+    return argument && argument.getOwner() == &body
+               ? static_cast<int>(argument.getArgNumber())
+               : -1;
+  };
+  for (mlir::Operation &op : body) {
+    if (!mlir::isa<DriveOp, ReadoutOp>(op))
+      continue;
+    int line = argumentOf(op.getOperand(0));
+    int tone = argumentOf(op.getOperand(2));
+    if (line >= 0 && tone >= 0 && toneOf[line] < 0 && !paired[tone]) {
+      toneOf[line] = tone;
+      paired[tone] = true;
+    }
+  }
+
+  // The program: the definition's numbers, then a qudit per line and per
+  // tone that stands with none.
+  llvm::SmallVector<mlir::Type, 8> inputs;
+  for (mlir::Type type : definition.getArgumentTypes())
+    if (!isLineOrTone(type))
+      inputs.push_back(type);
+  size_t numbers = inputs.size();
+  for (auto [index, type] : llvm::enumerate(definition.getArgumentTypes()))
+    if (isLine(type) || (mlir::isa<ToneType>(type) && !paired[index]))
+      inputs.push_back(QuditType::get(context));
+  mlir::OwningOpRef<mlir::ModuleOp> scratch(mlir::ModuleOp::create(loc));
+  auto host = mlir::func::FuncOp::create(
+      loc, name, mlir::FunctionType::get(context, inputs, {}));
+  scratch->push_back(host);
+  mlir::Block *entry = host.addEntryBlock();
+  mlir::OpBuilder builder = mlir::OpBuilder::atBlockEnd(entry);
+  mlir::IRMapping mapping;
+  size_t number = 0, qudit = numbers;
+  auto acquire = [&](bool drive, mlir::Type line) {
+    mlir::OperationState state(loc, drive ? "pulse.get_drive_line"
+                                          : "pulse.get_readout_line");
+    state.addOperands({entry->getArgument(qudit++)});
+    state.addTypes({line, ToneType::get(context)});
+    return builder.create(state);
+  };
+  for (auto [index, parameter] : llvm::enumerate(body.getArguments())) {
+    mlir::Type type = parameter.getType();
+    if (!isLineOrTone(type)) {
+      mapping.map(parameter, entry->getArgument(number++));
+    } else if (isLine(type)) {
+      mlir::Operation *acquired = acquire(mlir::isa<DriveLineType>(type), type);
+      mapping.map(parameter, acquired->getResult(0));
+      if (toneOf[index] >= 0)
+        mapping.map(body.getArgument(toneOf[index]), acquired->getResult(1));
+    }
+  }
+  for (auto [index, parameter] : llvm::enumerate(body.getArguments()))
+    if (mlir::isa<ToneType>(parameter.getType()) && !paired[index])
+      mapping.map(
+          parameter,
+          acquire(/*drive=*/true, DriveLineType::get(context))->getResult(1));
+  size_t prelude = entry->getOperations().size();
+  for (mlir::Operation &op : body.without_terminator())
+    setTiming(builder.clone(op, mapping), std::nullopt, std::nullopt, {});
+  mlir::func::ReturnOp::create(builder, loc);
+
+  mlir::PassManager pm(context);
+  pm.enableVerifier(false);
+  pm.addPass(createPulseScheduleModulePass(
+      /*limits=*/true, limits[0], limits[1], /*readoutLatency=*/limits[3],
+      limits[2],
+      /*isAlap=*/false));
+  pm.addPass(createPulseFrameChangesPass());
+  if (mlir::failed(pm.run(*scratch)))
+    return {};
+
+  // The definition again, each operation with the place it has there.
+  auto copy = mlir::cast<mlir::func::FuncOp>(definition->clone());
+  copy.setSymName(name);
+  copy.setPrivate();
+  auto placed = std::next(entry->begin(), static_cast<ptrdiff_t>(prelude));
+  int64_t end = 0;
+  for (mlir::Operation &op : copy.getBody().front().without_terminator()) {
+    if (placed == entry->end() || placed->getName() != op.getName()) {
+      copy->destroy();
+      return {};
+    }
+    std::optional<int64_t> start = startCycles(&*placed);
+    std::optional<int64_t> duration = durationCycles(&*placed);
+    setTiming(&op, start, duration, {});
+    if (start)
+      end = std::max(end, *start + duration.value_or(0));
+    ++placed;
+  }
+  mlir::Type i64 = mlir::IntegerType::get(context, 64);
+  copy->setAttr(kLengthCyclesAttr, mlir::IntegerAttr::get(i64, end));
+  copy->setAttr(kScheduleStateAttr,
+                ScheduleStateAttr::get(context, ScheduleState::Timed));
+  copy->setAttr(kScheduledFromAttr,
+                mlir::FlatSymbolRefAttr::get(context, definition.getSymName()));
+  copy->setAttr(kLaneLimitsAttr, mlir::DenseI64ArrayAttr::get(context, limits));
+  return copy;
+}
+
+/// Puts `copy`, made of `definition`, in the module: directly after the
+/// definition, its copies in the order of their names, so the module reads
+/// the same whichever is made first.
+void insertCopy(mlir::func::FuncOp definition, mlir::func::FuncOp copy) {
+  mlir::Operation *before = definition->getNextNode();
+  for (; before; before = before->getNextNode()) {
+    auto function = mlir::dyn_cast<mlir::func::FuncOp>(before);
+    auto from =
+        before->getAttrOfType<mlir::FlatSymbolRefAttr>(kScheduledFromAttr);
+    if (!function || !from || from.getValue() != definition.getSymName() ||
+        function.getSymName() > copy.getSymName())
+      break;
+  }
+  mlir::Block *module = definition->getBlock();
+  module->getOperations().insert(
+      before ? mlir::Block::iterator(before) : module->end(), copy);
+}
+
+/// The copy of `callee` scheduled under `limits` that `call` runs, as its
+/// own schedule has more pulses at once than may run at once: the one the
+/// module holds by its name, or one made now and put after the definition.
+/// A copy's own copy is made of the definition it was made of. Fails, with
+/// an error at `call`, where the module holds a function of that name that
+/// is not such a copy, or the definition cannot be scheduled again.
+[[gnu::cold, gnu::noinline]] mlir::FailureOr<mlir::func::FuncOp>
+copyUnderLimits(CallOp call, mlir::func::FuncOp callee,
+                llvm::ArrayRef<int64_t> limits) {
+  auto module = callee->getParentOfType<mlir::ModuleOp>();
+  mlir::func::FuncOp definition = callee;
+  if (auto from =
+          callee->getAttrOfType<mlir::FlatSymbolRefAttr>(kScheduledFromAttr)) {
+    // A copy is made of its definition again, never of itself.
+    auto source = module.lookupSymbol<mlir::func::FuncOp>(from);
+    if (!source || source.isExternal())
+      return call.emitError("calls @")
+             << call.getCallee() << ", a copy made of @" << from.getValue()
+             << ", which has no body in this module";
+    definition = source;
+  }
+  // A readout holds its line for the feedback latency after it ends; in a
+  // definition without one the latency changes nothing, and its copy is
+  // the same for every latency.
+  int64_t key[] = {limits[0], limits[1], limits[2], limits[3]};
+  if (!definition.walk([](ReadoutOp) { return mlir::WalkResult::interrupt(); })
+           .wasInterrupted())
+    key[3] = 0;
+  limits = key;
+  std::string name = copyName(definition.getSymName(), limits);
+  auto refuse = [&]() {
+    return call.emitError("calls @")
+           << call.getCallee()
+           << ", which has more pulses at once than may run at once, ";
+  };
+  // A copy's operations would start where the limits put them, also
+  // between the instants such a controller starts one.
+  if (LineGrid(module).enabled())
+    return refuse() << "on lines whose controller starts operations every "
+                    << LineGrid(module).lcm()
+                    << " cycles; the schedule passes do not schedule a "
+                       "definition again for such lines yet";
+  if (auto found = module.lookupSymbol<mlir::func::FuncOp>(name)) {
+    auto from =
+        found->getAttrOfType<mlir::FlatSymbolRefAttr>(kScheduledFromAttr);
+    auto stated =
+        found->getAttrOfType<mlir::DenseI64ArrayAttr>(kLaneLimitsAttr);
+    if (found.isExternal() || !from ||
+        from.getValue() != definition.getSymName() || !stated ||
+        stated.asArrayRef() != limits ||
+        found.getFunctionType() != definition.getFunctionType())
+      return refuse() << "and the module holds a @" << name << " that is not @"
+                      << definition.getSymName()
+                      << " scheduled again under these limits";
+    if (mlir::failed(checkPlaceable(call, found)))
+      return mlir::failure();
+    return found;
+  }
+  mlir::func::FuncOp copy = scheduleCopy(definition, limits, name);
+  if (!copy)
+    return refuse() << "and @" << definition.getSymName()
+                    << " cannot be scheduled again under the limits";
+  insertCopy(definition, copy);
+  return copy;
+}
+
 } // namespace
 
 /// Wraps every pulse.call of `function` in a pulse.schedule_block that
 /// states its definition's footprint (measured once per definition with
-/// `writeShape`, the schedule passes' own) and holds the call alone. Fails,
-/// with an error, at a call the passes do not place. With `readoutDelays`
-/// (a readout line's record is ready later than its readout ends, by
-/// qudit), the footprint of a definition that returns a measurement is
-/// measured at each call, on the call's own lines.
+/// `writeShape`, the schedule passes' own) and holds the call alone. Under
+/// resource limits, `laneLimits` (drives, readouts, switch penalty), a call
+/// whose definition has more pulses at once than may run at once is made
+/// to run the definition's copy under the limits (copyUnderLimits). With
+/// `readoutDelays` (a readout line's record is ready later than its readout
+/// ends, by qudit), the footprint of a function that returns a measurement
+/// is measured at each call, on the call's own lines, on the function the
+/// call runs. Fails, with an error, at a call the passes do not place.
 mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
           llvm::function_ref<void(ScheduleBlockOp)> writeShape,
-          bool readoutDelays) {
+          llvm::ArrayRef<int64_t> laneLimits, bool readoutDelays) {
   llvm::SmallVector<CallOp> calls;
   function.walk([&](CallOp call) { calls.push_back(call); });
   if (calls.empty())
     return mlir::success();
   auto module = function->getParentOfType<mlir::ModuleOp>();
   llvm::DenseMap<mlir::Operation *, Footprint> footprints;
+  // By the function a call names, the function it runs: that function, or
+  // its copy under the limits.
+  llvm::DenseMap<mlir::Operation *, mlir::func::FuncOp> runs;
   mlir::UnitAttr unit = mlir::UnitAttr::get(function.getContext());
   for (CallOp call : calls) {
     if (call.getStartCycles())
@@ -324,15 +602,31 @@ wrapCalls(mlir::func::FuncOp function,
     if (!callee || callee.isExternal())
       return call.emitError("calls @")
              << call.getCallee() << ", which has no body in this module";
-    auto [found, fresh] = footprints.try_emplace(callee.getOperation());
-    if (fresh) {
+    auto [known, first] = runs.try_emplace(callee.getOperation(), callee);
+    if (first) {
       if (mlir::failed(checkPlaceable(call, callee)))
         return mlir::failure();
-      found->second = footprintOf(call, callee, writeShape);
-    } else if (readoutDelays && returnsRecord(callee)) [[unlikely]] {
-      found->second = footprintOf(call, callee, writeShape);
+      Footprint own = footprintOf(call, callee, writeShape);
+      if (!laneLimits.empty() &&
+          !fitsLimits(
+              mlir::cast<mlir::DenseI64ArrayAttr>(own.pulses).asArrayRef(),
+              laneLimits)) [[unlikely]] {
+        mlir::FailureOr<mlir::func::FuncOp> copy =
+            copyUnderLimits(call, callee, laneLimits);
+        if (mlir::failed(copy))
+          return mlir::failure();
+        known->second = *copy;
+        own = footprintOf(call, *copy, writeShape);
+      }
+      footprints[known->second] = own;
+    } else if (readoutDelays && returnsRecord(known->second)) [[unlikely]] {
+      footprints[known->second] = footprintOf(call, known->second, writeShape);
     }
-    const Footprint &footprint = found->second;
+    mlir::func::FuncOp runner = known->second;
+    if (runner != callee) [[unlikely]]
+      call.setCalleeAttr(mlir::FlatSymbolRefAttr::get(function.getContext(),
+                                                      runner.getSymName()));
+    const Footprint &footprint = footprints.find(runner)->second;
 
     mlir::Location loc = call.getLoc();
     mlir::OpBuilder builder(call);
@@ -700,7 +994,7 @@ mlir::LogicalResult standIn(CallOp call, const Spans &spans,
 
 /// In `standing`, a copy of a module with calls: each call of a function
 /// that is not itself called is replaced by what stands for it on its lines
-/// and tones (standIn), and the functions calls run are taken out. For the
+/// and tones (standIn), and the definitions are taken out. For the
 /// pass that places frame changes, which then sees where each tone is free
 /// without the definitions' operations. False where a call cannot be stood
 /// in for; a failure, with an error, where that call returns a measurement:
@@ -716,6 +1010,15 @@ mlir::FailureOr<bool> standInForCalls(mlir::ModuleOp standing) {
             standing.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr()))
       callees.insert(target);
   });
+  // A copy, and a definition no call runs any more as its copy runs
+  // instead, are no programs either.
+  for (auto function : standing.getOps<mlir::func::FuncOp>())
+    if (auto from = function->getAttrOfType<mlir::FlatSymbolRefAttr>(
+            kScheduledFromAttr)) [[unlikely]] {
+      callees.insert(function);
+      if (auto source = standing.lookupSymbol<mlir::func::FuncOp>(from))
+        callees.insert(source);
+    }
   struct Pulses {
     llvm::SmallVector<Driven, 2> driven;
     llvm::SmallVector<Read, 1> reads;

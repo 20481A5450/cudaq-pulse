@@ -979,6 +979,37 @@ Under ``"alap_rcp"``, which places from the end, the difference can fall
 the other way (0 against 8 in the same rounds). Whether the call returns
 its measurement changes nothing here: it is placed the same.
 
+Under ``"rcp"`` and ``"alap_rcp"`` the function a call runs may have more
+drives or readouts at once than the control system runs at once. The call
+then runs a copy of it scheduled again under the limits: its operations
+alone, from cycle 0, each as early as its lines and the free drive and
+readout units allow, each readout holding its line for the feedback latency
+as in place, then its phase and frequency changes placed. Each line
+keeps its operations in the function's order and only their starts move,
+so the copy may last longer than the function, and the call lasts the
+copy's length. The copy is a private function of the module, directly after
+the function, named after it and the limits: ``@layer.limit4.2`` is
+``@layer`` scheduled for four drives and two readouts at once, and a switch
+penalty is a third number (``@layer.limit4.2.8``). A function that reads
+out is scheduled with the feedback latency as well, and a latency that is
+not 0 ends the name (``@measure.limit4.2.lat50``). The copy states
+``pulse.scheduled_from = @layer`` and ``pulse.lane_limits = array<i64: 4, 2,
+0, 0>`` (drives, readouts, switch penalty, latency). Every call of the function shares one copy, with the same name and
+text in every process, and a copy the module already holds for the same
+limits is run as it is. The function itself is not changed, and it is not a
+program of its own once no call runs it. A function that keeps the limits,
+and every function under ``"asap"`` and ``"alap"``, runs as it is written.
+On lines whose controller starts operations less often than every cycle
+of the program clock no copy is made yet, and such a call is refused,
+naming the controller's step.
+
+A backend sees the copy where it sees the call. The module the schedule
+passes leave keeps its calls, each naming the function it runs, the copy
+included; ``pulse-expand-calls`` writes each call out from that function and
+removes the copies and the functions they were made of. ``load`` writes the
+calls out the same way, so a loaded program, its export and its simulation
+hold the copy's operations, each later by its call's start.
+
 A call of another function of the module is a placed ``pulse.call``: it
 states its start and its length (``start_cycles`` and ``duration_cycles``,
 with one ``period_cycles`` entry per loop around it), and is written in

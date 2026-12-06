@@ -4554,12 +4554,7 @@ public:
   nb::object callEventTree() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     mlir::ModuleOp module = *module_;
-    llvm::SmallPtrSet<mlir::Operation *, 8> called;
-    module.walk([&](pulse::CallOp call) {
-      if (auto target =
-              module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr()))
-        called.insert(target);
-    });
+    llvm::SmallPtrSet<mlir::Operation *, 8> called = definitionsOf(module);
     llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
     nb::list qudits;
     for (mlir::Operation &function : *module.getBody())
@@ -4695,6 +4690,117 @@ public:
       definitions[nb::str(function.getSymName().str().c_str())] = nodes;
     }
     return nb::make_tuple(root, definitions, qudits);
+  }
+
+  /// The definitions of a module with calls: the functions its calls run,
+  /// the copies the schedule passes made (pulse.scheduled_from), and the
+  /// functions those were made of, also where no call runs them any more.
+  /// Every other function is a program.
+  static llvm::SmallPtrSet<mlir::Operation *, 8>
+  definitionsOf(mlir::ModuleOp module) {
+    llvm::SmallPtrSet<mlir::Operation *, 8> called;
+    module.walk([&](pulse::CallOp call) {
+      if (auto target =
+              module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr()))
+        called.insert(target);
+    });
+    for (mlir::Operation &op : *module.getBody())
+      if (auto from = op.getAttrOfType<mlir::FlatSymbolRefAttr>(
+              pulse::kScheduledFromAttr)) [[unlikely]] {
+        called.insert(&op);
+        if (auto source = module.lookupSymbol<mlir::func::FuncOp>(from))
+          called.insert(source);
+      }
+    return called;
+  }
+
+  /// For each pulse.call of the programs of the module (definitionsOf), in
+  /// the order event_tree() gives their call nodes: (the function it runs,
+  /// the definition that function was made of, its operands), the two the
+  /// same name where the call runs no copy. The operands are what the call
+  /// gives for each parameter of the function, in their order: ("line", n)
+  /// and ("tone", n) with the number of the line where it is called (a
+  /// tone's: the line it was acquired with; -1 for one acquired elsewhere),
+  /// and ("number", value) with the value of a constant, else None.
+  nb::list call_operands() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    mlir::ModuleOp module = *module_;
+    llvm::SmallPtrSet<mlir::Operation *, 8> called = definitionsOf(module);
+    llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
+    for (mlir::Operation &function : *module.getBody())
+      if (!called.contains(&function))
+        function.walk([&](mlir::Operation *op) {
+          if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
+            lineIndex.try_emplace(op, static_cast<int64_t>(lineIndex.size()));
+        });
+    pulse::AllocationTracer trace;
+    auto nameOf = [](mlir::Operation *function) -> nb::object {
+      if (!function)
+        return nb::none();
+      auto name = function->getAttrOfType<mlir::StringAttr>(
+          mlir::SymbolTable::getSymbolAttrName());
+      return name ? nb::object(nb::str(name.getValue().str().c_str()))
+                  : nb::none();
+    };
+    nb::list calls;
+    for (mlir::Operation &op : *module.getBody()) {
+      auto function = mlir::dyn_cast<mlir::func::FuncOp>(op);
+      if (!function || function.isExternal() || called.contains(&op))
+        continue;
+      function.walk<mlir::WalkOrder::PreOrder>([&](pulse::CallOp call) {
+        nb::list operands;
+        for (mlir::Value argument : call.getArgs()) {
+          mlir::Type type = argument.getType();
+          if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                        pulse::ToneType>(type)) {
+            mlir::Operation *allocation = trace(argument);
+            operands.append(nb::make_tuple(
+                mlir::isa<pulse::ToneType>(type) ? "tone" : "line",
+                allocation ? lineIndex.lookup(allocation) : int64_t(-1)));
+            continue;
+          }
+          mlir::Attribute constant;
+          nb::object value = nb::none();
+          if (mlir::matchPattern(argument, mlir::m_Constant(&constant))) {
+            if (auto real = mlir::dyn_cast<mlir::FloatAttr>(constant))
+              value = nb::cast(real.getValueAsDouble());
+            else if (auto whole = mlir::dyn_cast<mlir::IntegerAttr>(constant))
+              value = nb::cast(whole.getInt());
+          }
+          operands.append(nb::make_tuple("number", std::move(value)));
+        }
+        calls.append(nb::make_tuple(nameOf(call.getCalledFunction()),
+                                    nameOf(call.getDefinition()),
+                                    nb::tuple(operands)));
+      });
+    }
+    return calls;
+  }
+
+  /// The copies of definitions the schedule passes made in the module, by
+  /// name: (the definition each was made of, {"lane_limits": (drives,
+  /// readouts, switch penalty, feedback latency)} with what it was scheduled
+  /// under; the latency is 0 for a definition that reads nothing out).
+  nb::dict scheduled_definitions() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    nb::dict made;
+    for (auto function : module_->getOps<mlir::func::FuncOp>()) {
+      auto from = function->getAttrOfType<mlir::FlatSymbolRefAttr>(
+          pulse::kScheduledFromAttr);
+      if (!from)
+        continue;
+      nb::dict key;
+      if (auto limits = function->getAttrOfType<mlir::DenseI64ArrayAttr>(
+              pulse::kLaneLimitsAttr)) {
+        nb::list each;
+        for (int64_t limit : limits.asArrayRef())
+          each.append(limit);
+        key["lane_limits"] = nb::tuple(each);
+      }
+      made[nb::str(function.getSymName().str().c_str())] =
+          nb::make_tuple(nb::str(from.getValue().str().c_str()), key);
+    }
+    return made;
   }
 
   /// The events the exposure of the module's classical calls asks about:
@@ -11664,6 +11770,13 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("event_tree", &PulseModule::event_tree, nb::arg("limit"),
            "events(), or past `limit` events the ops once each with the "
            "loops they repeat in")
+      .def("call_operands", &PulseModule::call_operands,
+           "Per pulse.call, in the order of event_tree()'s call nodes: the "
+           "function it runs, the definition that was made of, and its "
+           "lines, tones and numbers in the function's parameter order")
+      .def("scheduled_definitions", &PulseModule::scheduled_definitions,
+           "By name, the copies of definitions the schedule passes made: "
+           "(the definition each was made of, what it was scheduled under)")
       .def("call_events", &PulseModule::call_events, nb::arg("listed"),
            nb::arg("per_call"),
            "event_tree() for the exposure of the module's classical calls: "
