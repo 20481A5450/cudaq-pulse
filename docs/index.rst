@@ -76,6 +76,13 @@ Then pick what you are doing
 
       Give your own qudits, couplings and calibrations, in Python or a system file.
 
+   .. grid-item-card:: Estimate resources
+      :link: tutorials/schedule_resources
+      :link-type: doc
+      :link-alt: Estimate resources
+
+      Read what a program takes before it runs: its length and lines, how much of each controller limit it uses, a round's stages, and how large its simulation is.
+
    .. grid-item-card:: Simulate a device
       :link: simulation/index
       :link-type: doc
@@ -91,7 +98,7 @@ Then pick what you are doing
       Read the MLIR dialects and add passes of your own.
 
 :doc:`use_cases` is the full list: every tutorial, guide page, reference
-page and example under these six, in reading order.
+page and example under these seven, in reading order.
 
 Each kind of device the library is built for has its pages under
 :doc:`targets/index`: the device and how it maps onto the library, its
