@@ -479,35 +479,71 @@ def _many(rounds, drives):
     return many
 
 
-@pytest.mark.parametrize(
-    ("rounds", "drives", "counted"),
-    [
-        (666_667, True, "2,000,001"),
-        (1_000_001, False, "2,000,002"),
-        (100_000_000, False, "200,000,000"),
-        (100_000_000, True, "300,000,000"),
-    ],
-)
-def test_a_program_of_more_executions_than_the_check_walks_is_refused_by_name(
-    rounds, drives, counted
-):
-    """Its pulses on coupling lines and their waits are counted, before
-    any is walked: a loop of 1e8 rounds is refused at once."""
+@pytest.mark.parametrize(("rounds", "drives"), [(1_000_001, False), (100_000_000, True)])
+def test_a_long_kept_loop_is_checked_from_a_few_of_its_rounds(rounds, drives):
+    """Its pulses on coupling lines are checked in every round, without a
+    walk of every round: a loop of 1e8 rounds compiles at once."""
+    import resource
+    import time
+
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    start = time.perf_counter()
+    line = CouplingLine(0, amplitude_per_volt=1.0, max_volts=1.0, max_volts_per_ns=1.0)
+    lowered = _lower(_many(rounds, drives), _box(line, max_pulses=10**9), unroll_threshold=0)
+    assert pulse.controller.check(lowered) == []
+    # Each of its rounds is past a limit, each violation listed when read.
+    short = _box(CouplingLine(0, min_pulse_cycles=20))
+    with pytest.raises(pulse.controller.ControllerLimitError) as raised:
+        _lower(_many(rounds, drives), short, unroll_threshold=0)
+    violations = raised.value.violations
+    assert len(violations) == rounds
+    assert violations[-1] == (
+        f"line 0 (coupling of qudit 0): the drive at {32 * (rounds - 1)} lasts 16 cycles; the "
+        "line plays none shorter than 20 (CouplingLine(0).min_pulse_cycles)"
+    )
+    assert violations[0].startswith("line 0 (coupling of qudit 0): the drive at 0 lasts 16")
+    assert time.perf_counter() - start < 30.0
+    # Well under a GB more (a walk of every round takes ~2.5 KB a record).
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 1_000_000
+
+
+def _arms(rounds):
+    """A kept loop in one arm of a measured if and a pulse on its coupling
+    line in the other, at once: its rounds are not read from a few of them."""
+
+    @pulse.kernel
+    def arms(a, b):
+        c = get_coupling_line(a)
+        m = readout(get_readout_line(b), square(32, 0.05))
+        if m:
+            for _ in range(rounds):
+                drive(c, square(16, 0.1))
+        else:
+            drive(c, square(32, 0.1))
+
+    return arms
+
+
+def test_a_program_of_more_executions_than_the_check_walks_is_refused_by_name():
+    """Where its loops' rounds are not read from a few of them, its pulses
+    on coupling lines are counted before any is walked."""
     import resource
 
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     with pytest.raises(pulse.UnsupportedError) as raised:
-        _lower(_many(rounds, drives), _box(CouplingLine(0)), unroll_threshold=0)
+        _lower(_arms(3_000_000), _box(CouplingLine(0)), unroll_threshold=0)
     message = str(raised.value)
-    assert f"at most 2,000,000 of them yet, and this one has {counted};" in message, message
-    assert "both arms of a measured if counted" in message
-    # Refused before the walk grows: well under a GB more (the walk takes ~2.5 KB a record).
+    assert "at most 2,000,000 of them yet, and this one has 3,000,002;" in message, message
+    assert "where the rounds of its loops cannot be read from a few of them" in message
     assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 1_000_000
+    # Fewer rounds are walked one at a time, and checked as a summary would.
+    lowered = _lower(_arms(100), _box(CouplingLine(0)), unroll_threshold=0)
+    assert pulse.controller.check(lowered) == []
 
 
 @pytest.mark.level2
 def test_one_round_under_the_limit_compiles():
-    lowered = _lower(_many(1_000_000, False), _box(CouplingLine(0)), unroll_threshold=0)
+    lowered = _lower(_arms(1_999_998), _box(CouplingLine(0)), unroll_threshold=0)
     assert lowered._module.coupled_executions() == 2_000_000
 
 

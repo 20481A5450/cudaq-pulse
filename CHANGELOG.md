@@ -773,11 +773,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   for a control system, a qudit that a call binds beside a coupling line,
   a controller with `update_buses` that plays the program, any controller
   of the system with `space_updates=True` (spacing runs before the check
-  and walks the whole program), and a program
-  of more than 2,000,000 pulses, readouts, waits, syncs and tone changes,
-  each loop round and both arms of a measured `if` counted (its check
-  walks each).
+  and walks the whole program), and, where its check walks every
+  execution (below), a program of more than 2,000,000 pulses, readouts,
+  waits, syncs and tone changes, each loop round and both arms of a
+  measured `if` counted.
   Programs without coupling lines compile, check and export as before.
+- **A long kept loop beside a coupling line is checked from a few of its
+  rounds.** The check of a program that holds a coupling line reads a
+  rolled loop whose rounds repeat as the check of any other program does:
+  its events once, each limit of the coupling lines (volts and volts per
+  ns across pulses and the loop's back edge, the line's timestep, sample
+  rate, spacing and pulse lengths, waveform memory, `max_pulses`, a shared
+  memory, `max_program_duration`, feedback latency and `supports`) from
+  its first round, its second standing for every round between the first
+  and the last, and its last, every round counted. A loop of 1e8 rounds
+  with pulses on a coupling line in a measured `if` compiles and is
+  checked in milliseconds and a few tens of MB, where its walk of every
+  round took about 22 us and 2.5 KB a round and was refused past 2,000,000
+  records; violations past 10,000 are built when read, as for any program.
+  Where its rounds cannot be read from a few of them (a loop's rounds
+  overlap in time on a coupling line, or another pulse on it plays while
+  the loop runs), the check walks every execution, up to the 2,000,000
+  records above.
 - **Post-selection.** `SimulationResult.postselect(keep)` is the result
   over the branches the test `keep` accepts (a function of a `Branch`, as
   `lambda b: b.answers("herald")[-1]`): their state, normalized, their
