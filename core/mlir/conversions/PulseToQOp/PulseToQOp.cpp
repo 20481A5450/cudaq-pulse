@@ -1454,6 +1454,8 @@ struct PulseToQOpPass
         followed;
     std::conditional_t<Coupled, pulse::coupled::ToneRoots, std::monostate>
         followRoots;
+    // The refusal of a followed change its kept loop could not place.
+    std::string unplaced;
     std::conditional_t<Coupled, llvm::SmallDenseSet<int64_t, 4>, std::monostate>
         followedSet;
     if constexpr (Coupled)
@@ -1508,10 +1510,21 @@ struct PulseToQOpPass
         bool phase = isa<pulse::ShiftPhaseOp>(op);
         if (!phase && !isa<pulse::ShiftFrequencyOp>(op))
           return;
-        for (int64_t q : followedQudits(op->getOperand(0)))
+        for (int64_t q : followedQudits(op->getOperand(0))) {
+          // A change the rounds of its kept loop cannot place at one time
+          // each: what turns a pump would be a guess.
+          if (auto why = op->getAttrOfType<StringAttr>(pulse::kUnplacedAttr);
+              why && unplaced.empty())
+            unplaced = "a phase or frequency change of the drive tone of "
+                       "qudit " +
+                       std::to_string(q) + ", which a coupling line's tone " +
+                       "follows, is made " + why.getValue().str() +
+                       "; sync its line with the coupling line just before "
+                       "it, or write the loop out (unroll_threshold)";
           followed[q].push_back({madeNs, phase ? value.constant : 0.0,
                                  phase ? 0.0 : value.constant,
                                  value.isConstant()});
+        }
       };
       second.onDrive = [&](const pulse::coupled::Occurrence &o) {
         // A phase change folded into a drive (pulse-fold-phases leaves those
@@ -1523,6 +1536,13 @@ struct PulseToQOpPass
       };
       if (!second.run(mainFunc)) {
         second.errorOp->emitError(second.error);
+        return signalPassFailure();
+      }
+      if (!unplaced.empty()) {
+        mainFunc->emitError(unplaced);
+        // For a caller that raises it as a CompilationError.
+        module->setAttr(pulse::kRefusalAttr,
+                        StringAttr::get(module.getContext(), unplaced));
         return signalPassFailure();
       }
     }

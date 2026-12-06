@@ -78,6 +78,11 @@ inline constexpr llvm::StringLiteral kCouplingToneAttr = "pulse.coupling_tone";
 /// leaves it in place and the tone changes pass places it where its line is.
 inline constexpr llvm::StringLiteral kFollowedAttr = "pulse.followed";
 
+/// On such a change in a kept loop that the tone changes pass cannot place
+/// where the loop's rounds written out place it, at one time in each round:
+/// why, which simulating a pump that follows it gives in its refusal.
+inline constexpr llvm::StringLiteral kUnplacedAttr = "pulse.unplaced";
+
 /// Whether a context of the process has registered the type and ops of
 /// coupling lines (PulseDialect::addCouplingLines, CouplingLinesDialect.cpp).
 /// Until one has, no module holds one, and saysCouplingLines asks nothing of

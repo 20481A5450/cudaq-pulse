@@ -17,7 +17,9 @@ the rotating-wave term of a pump on resonance (6 x 3 levels, g = 2 MHz,
 
 from __future__ import annotations
 
+import linecache
 import math
+import random
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -25,6 +27,7 @@ import pytest
 from cudaq_pulse._errors import CompilationError, UnsupportedError
 from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
 from cudaq_pulse.runtime import _coupled
+from cudaq_pulse.runtime import simulate as _simulate
 
 _DS, _DB = 6, 3
 _HEADER = 10
@@ -835,3 +838,317 @@ def test_a_z_after_a_sync_turns_only_the_pumps_after_the_sync(rwa, schedule, thr
     assert [_off_lab(start, phase) for start, phase, _ in pumps] == pytest.approx(
         [0.0, 0.6, 1.2], abs=1e-9
     )
+
+
+# Random pump-tone programs: kept loops (single and nested), measured arms,
+# syncs of several lines, phase and frequency changes of both qudits'
+# drive tones before and after pumps. Each compiles kept and written out
+# under every schedule policy: the pumps' records are the same, or the kept
+# form is refused by name; never a silent difference.
+
+_LINES = ("ds", "db", "p", "r")
+
+
+def _random_statements(rng, depth, armed, count):
+    out = []
+    for _ in range(count):
+        roll = rng.random()
+        if roll < 0.12 and depth < 2:
+            body = _random_statements(rng, depth + 1, armed, rng.randint(2, 5))
+            out.append((f"for _ in range({rng.choice((2, 3))}):", body))
+        elif roll < 0.2 and not armed:
+            body = _random_statements(rng, depth, True, rng.randint(1, 3))
+            out.append(("if readout(r, square(64, 0.05)):", body))
+        elif roll < 0.4:
+            amplitude = rng.choice((0.5, 1.0))
+            out.append(f"drive(p, square({rng.choice((20, 40, 60))}, {amplitude}), tone=t)")
+        elif roll < 0.5:
+            line, amplitude = rng.choice((("ds", 0.05), ("db", 0.02)))
+            out.append(f"drive({line}, square({rng.choice((20, 40, 60))}, {amplitude}))")
+        elif roll < 0.68:
+            tone = rng.choice(("ds", "db"))
+            out.append(f"shift_phase({tone}.tone, {rng.choice((0.1, 0.2, 'x', 'y'))})")
+        elif roll < 0.74:
+            tone = rng.choice(("ds", "db"))
+            out.append(f"shift_frequency({tone}.tone, {rng.choice((1.0e5, -2.0e5))})")
+        elif roll < 0.92:
+            lines = rng.sample(_LINES, rng.randint(2, 4))
+            out.append(f"sync({', '.join(lines)})")
+        else:
+            out.append(f"wait({rng.choice(_LINES)}, {rng.choice((10, 20))})")
+    return out
+
+
+def _source(statements, indent):
+    text = []
+    for statement in statements:
+        if isinstance(statement, tuple):
+            head, body = statement
+            text.append(" " * indent + head)
+            text.extend(_source(body, indent + 4))
+        else:
+            text.append(" " * indent + statement)
+    return text
+
+
+def _kernel(text, name):
+    source = (
+        "def program(s, b, x: float, y: float):\n"
+        "    ds = get_drive_line(s)\n"
+        "    db = get_drive_line(b)\n"
+        "    r = get_readout_line(b)\n"
+        "    p = get_coupling_line(s, b)\n"
+        "    t = p.tone\n" + text + "\n"
+    )
+    linecache.cache[name] = (len(source), None, source.splitlines(True), name)
+    space: dict = {}
+    exec(compile(source, name, "exec"), globals(), space)
+    return pulse.kernel(space["program"]), source
+
+
+def _random_program(seed):
+    """A kernel (s, b) of random statements with a kept loop and a pump in
+    it, its source, and the kernel without its phase and frequency changes
+    (the same timeline)."""
+    rng = random.Random(seed)
+    while True:
+        statements = _random_statements(rng, 0, False, rng.randint(3, 6))
+        text = "\n".join(_source(statements, 4))
+        if "for _" in text and "tone=t" in text and "shift_" in text:
+            break
+    kernel, source = _kernel(text, f"<pump program {seed}>")
+    unchanged = "\n".join(
+        line.split("shift_")[0] + "pass" if "shift_" in line else line for line in text.splitlines()
+    )
+    plain, _ = _kernel(unchanged, f"<pump program {seed} without changes>")
+    return kernel, source, plain
+
+
+def _pump_records(rwa, clock_ghz):
+    """Each pumped pulse's (start ns, end ns, tone phase off the lab, tone
+    Hz, amplitude), each path's; pulses one after the other at one tone and
+    amplitude as one (the written-out rounds' pulses can be fused)."""
+    found = sorted(
+        {
+            (
+                round(start, 6),
+                round(start + len(amplitudes) / clock_ghz, 6),
+                round(_off_lab(start, phase), 9),
+                round(hz, 3),
+                round(complex(amplitudes[0]).real, 9),
+            )
+            for (_, hz, phase, _, amplitudes), start in zip(
+                rwa["calls"], rwa["starts"], strict=True
+            )
+        }
+    )
+    merged: list = []
+    for record in found:
+        if merged:
+            start, end, phase, hz, amplitude = merged[-1]
+            # Where the last pulse's tone is at this one's start.
+            gained = 2.0 * math.pi * (hz - 2.0e9) * 1.0e-9 * (record[0] - start)
+            turn = (phase + gained - record[2] + math.pi) % (2.0 * math.pi) - math.pi
+            if end == record[0] and abs(turn) < 1e-7 and (hz, amplitude) == record[3:]:
+                merged[-1] = (start, record[1], phase, hz, amplitude)
+                continue
+        merged.append(record)
+    return merged
+
+
+def _same_records(a, b):
+    if len(a) != len(b):
+        return False
+    for (s0, e0, p0, f0, a0), (s1, e1, p1, f1, a1) in zip(a, b, strict=True):
+        turn = (p0 - p1 + math.pi) % (2.0 * math.pi) - math.pi
+        if abs(s0 - s1) > 1e-6 or abs(e0 - e1) > 1e-6 or abs(turn) > 1e-7:
+            return False
+        if abs(f0 - f1) > 1e-3 or abs(a0 - a1) > 1e-9:
+            return False
+    return True
+
+
+@pytest.fixture
+def records_only(rwa, monkeypatch):
+    """Simulation that maps each interval's pulses (the pumps' records) and
+    leaves the state as it was: the records do not depend on it. The
+    measured arms are both taken from a state with the buffer at 0 and 1."""
+
+    def mapped_only(self, state, entries, t0, t1):
+        with self.lock:
+            self.module.set_attributes(
+                self.base, _simulate._interval_attributes(entries, t0, t1, 1)
+            )
+            program = self.module.operator_program(self.arguments)
+        # Each pulse's term: its start and size.
+        for term in program[1]:
+            params = term[3]
+            if isinstance(params, (list, tuple)) and params:
+                rwa["terms"].append((round(float(params[0]), 6), len(params)))
+        return state
+
+    monkeypatch.setattr(_coupled._MappingBackend, "evolve", mapped_only)
+    rwa["terms"] = []
+    return rwa
+
+
+_PATH = "no outcome on the path"
+
+
+def _outcome(rwa, kernel, schedule, threshold, args=(0.3, -0.25)):
+    """The pump records of *kernel* compiled under *schedule* with
+    *threshold*, or the CompilationError that refuses it."""
+    rwa["calls"].clear()
+    rwa["starts"].clear()
+    rwa.setdefault("terms", []).clear()
+    qs = _system()
+    rho0 = 0.5 * (
+        np.outer(_fock(2, 0), _fock(2, 0).conj()) + np.outer(_fock(2, 1), _fock(2, 1).conj())
+    )
+    try:
+        options = {} if threshold is None else {"unroll_threshold": threshold}
+        lowered = pulse.compile(kernel, quantum_system=qs, schedule=schedule, **options).lower(
+            qs.qudits[0], qs.qudits[1], *args
+        )
+        pulse.simulate(lowered, initial_state=rho0)
+    except CompilationError as error:
+        return error
+    except RuntimeError as error:
+        # On main, simulating a kept loop with a measured arm in a program
+        # with a coupling line and float arguments stops here.
+        if "no outcome on pulse.path" not in str(error):
+            raise
+        return _PATH
+    return _pump_records(rwa, qs.clock_ghz)
+
+
+def _timeline(rwa, kernel, schedule, threshold):
+    """The pumps' times and every pulse's term (start, size) of *kernel*."""
+    records = _outcome(rwa, kernel, schedule, threshold)
+    if not isinstance(records, list):
+        return str(records), []
+    return sorted({(start, end) for start, end, *_ in records}), sorted(set(rwa["terms"]))
+
+
+def _compare_random_programs(rwa, seeds):
+    """How many of the programs of *seeds*, each under the four policies,
+    give the same pumps kept and written out, are refused kept by name, are
+    refused both ways, or play their pulses at other times kept than written
+    out (a kept loop's rounds take one period on every line, and pulses one
+    after the other written out can be fused), or stop with an error (as
+    main does at a kept loop's measured arm with float arguments): those are
+    not compared."""
+    counts = dict.fromkeys(("same", "refused", "both", "retimed", "unsimulated"), 0)
+    for seed in seeds:
+        kernel, source, plain = _random_program(seed)
+        for schedule in ("asap", "alap", "rcp", "alap_rcp"):
+            written = _outcome(rwa, kernel, schedule, 1_000_000)
+            kept = _outcome(rwa, kernel, schedule, 0)
+            if _PATH in (written, kept):
+                counts["unsimulated"] += 1
+                continue
+            refusal = isinstance(kept, CompilationError)
+            if refusal and isinstance(written, CompilationError):
+                counts["both"] += 1
+                continue
+            if refusal and "qudit" in str(kept) and "sync its line" in str(kept):
+                counts["refused"] += 1
+                continue
+            if not refusal and not isinstance(written, CompilationError):
+                if _same_records(kept, written):
+                    counts["same"] += 1
+                    continue
+                # The changes can move pulses too (they keep pulses apart
+                # that would be fused).
+                if {r[:2] for r in kept} != {r[:2] for r in written}:
+                    counts["retimed"] += 1
+                    continue
+            # Any other outcome holds only where the kept loop moves the pumps.
+            timeline = [_timeline(rwa, plain, schedule, t) for t in (1_000_000, 0)]
+            assert timeline[0] != timeline[1], (
+                schedule,
+                source,
+                kept,
+                written,
+            )
+            counts["retimed"] += 1
+    return counts
+
+
+def test_random_pump_programs_kept_and_written_out_agree_or_are_refused(records_only):
+    counts = _compare_random_programs(records_only, range(40))
+    assert sum(counts.values()) == 160
+    assert counts["same"] >= 40
+
+
+@pytest.mark.level2
+@pytest.mark.parametrize("block", range(20))
+def test_many_random_pump_programs_kept_and_written_out_agree_or_are_refused(records_only, block):
+    _compare_random_programs(records_only, range(1000 + 25 * block, 1025 + 25 * block))
+
+
+@pulse.kernel
+def sync_of_four_lines(s, b, x: float, y: float):
+    # A sync of the storage, buffer, coupling and readout lines, then Zs on
+    # both qudits: the Zs turn the pumps after the sync, under every policy.
+    ds = get_drive_line(s)
+    db = get_drive_line(b)
+    r = get_readout_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    for _ in range(3):
+        drive(p, square(40, 1.0), tone=t)
+        drive(db, square(60, 0.02))
+        sync(ds, db, p, r)
+        shift_phase(ds.tone, x)
+        shift_phase(db.tone, y)
+        drive(ds, square(20, 0.05))
+
+
+@pulse.kernel
+def synced_in_an_inner_loop(s, b, x: float, y: float):
+    # The inner rounds' syncs and Zs, then a Z and the storage in the outer.
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    for _ in range(2):
+        for _ in range(2):
+            drive(p, square(40, 1.0), tone=t)
+            sync(ds, p)
+            shift_phase(ds.tone, x)
+        shift_phase(ds.tone, y)
+        drive(ds, square(20, 0.05))
+
+
+@pulse.kernel
+def synced_after_a_measured_pump(s, b, x: float, y: float):
+    # The coupling line's length depends on a measurement before the sync.
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    r = get_readout_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    for _ in range(2):
+        drive(p, square(40, 1.0), tone=t)
+        sync(p, r)
+        if readout(r, square(64, 0.05)):
+            drive(p, square(40, 0.7), tone=t)
+        sync(ds, p)
+        shift_phase(ds.tone, x)
+        drive(ds, square(20, 0.05))
+
+
+@pytest.mark.parametrize("threshold", [0, None])
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+@pytest.mark.parametrize(
+    "kernel", [sync_of_four_lines, synced_in_an_inner_loop, synced_after_a_measured_pump]
+)
+def test_a_kept_loop_after_a_sync_gives_the_pumps_its_rounds_written_out_do(
+    records_only, schedule, kernel, threshold
+):
+    written = _outcome(records_only, kernel, schedule, 1_000_000)
+    kept = _outcome(records_only, kernel, schedule, threshold)
+    assert not isinstance(written, CompilationError), written
+    assert not isinstance(kept, CompilationError), kept
+    assert _same_records(kept, written), (kept, written)
