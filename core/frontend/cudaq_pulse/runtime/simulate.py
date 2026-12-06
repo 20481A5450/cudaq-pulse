@@ -1345,6 +1345,12 @@ def _simulate_compiled(
             end = Schedule(events[0], ScheduledEvent).latest_end(timed_only=True)
             assert end is not None
             latest = end
+        if module.moves:
+            # The moves and the waits on move lines, which no event lists: a
+            # program that ends with a move ends when that move does.
+            from .._move_lines import latest_end
+
+            latest = max(latest, latest_end(module))
         t_end = latest / clock_ghz
     if t_end < t_start:
         raise InvalidValueError(f"t_end ({t_end}) must not precede t_start ({t_start})")
@@ -1827,6 +1833,11 @@ def _step_range(support: tuple[float, float], t0: float, h: float, steps: int) -
     """The steps, of an interval from *t0* in steps of *h*, that a drive term
     with this support can be nonzero on."""
     start, end = support
+    # As Python floats: a term that plays throughout ends at
+    # sys.float_info.max, and dividing that by a NumPy float (a NumPy t_end
+    # makes h one) overflows with a RuntimeWarning, where a Python float
+    # gives inf silently.
+    t0, h = float(t0), float(h)
     # Clamped as floats first: a term that plays throughout has a huge or
     # infinite duration.
     lo = int(math.floor(min(max((start - t0) / h - 1, 0.0), float(steps))))

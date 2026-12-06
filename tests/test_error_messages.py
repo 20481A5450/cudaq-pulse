@@ -47,9 +47,14 @@ def test_an_op_called_outside_a_kernel_is_a_compilation_error_naming_it(name):
         for p in inspect.signature(op).parameters.values()
         if p.default is p.empty and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
     ]
+    keywords = {
+        p.name: None
+        for p in inspect.signature(op).parameters.values()
+        if p.default is p.empty and p.kind is p.KEYWORD_ONLY
+    }
     message = rf"^{name}\(\) must be called inside a @cudaq_pulse\.kernel function$"
     with pytest.raises(pulse.CompilationError, match=message):
-        op(*[None] * len(required))
+        op(*[None] * len(required), **keywords)
 
 
 @pytest.mark.parametrize("handles", [list, tuple])

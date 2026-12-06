@@ -112,8 +112,8 @@ def _traced(kernel, monkeypatch):
     seen = []
     real = iw.gaps
 
-    def spy(lines, items):
-        found = real(lines, items)
+    def spy(lines, items, *reaching):
+        found = real(lines, items, *reaching)
         seen.append(_shape(found))
         return found
 

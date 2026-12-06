@@ -96,6 +96,7 @@ if TYPE_CHECKING:
     from ._controller_cost import usage as usage
     from ._coupling_lines import CouplingLine as CouplingLine
     from ._device import QuantumSystem
+    from ._move_lines import MoveLine as MoveLine
     from ._op_classes import ExpressionTerm as ExpressionTerm
     from ._op_classes import OpClass as OpClass
     from ._op_tables import OpCounts as OpCounts
@@ -121,6 +122,7 @@ __all__ = [
     "FunctionUsage",
     "LimitExceeded",
     "LinkUsage",
+    "MoveLine",
     "OpClass",
     "OpCounts",
     "OpCycles",
@@ -1222,7 +1224,7 @@ def _export(
             program = _export_structured(lowered, sample_rate_ghz, emulation, role)
             if not system._shares:
                 return program
-            return system._shares.structured(program, system)  # type: ignore[no-any-return]
+            return system._shares.structured(program, system, lowered)  # type: ignore[no-any-return]
         if controller is not None:
             _controller_index(controller, 1)
         return _export_structured(lowered, sample_rate_ghz, emulation, role)
@@ -1252,7 +1254,7 @@ def _export(
             if violations:
                 raise _limit_error(lowered, violations)
         if system._shares:
-            tone_slots = system._shares.flat(system, lines, events)
+            tone_slots = system._shares.flat(system, lines, events, lowered)
     elif limits is not None:
         _check_at_export(lowered, limits, clocks, (lines, events, frames, off, problems))
     if clocks is None:
@@ -2219,7 +2221,7 @@ class _Parts:
             # From the whole program, in program cycles: a shared line is one
             # controller's, and its slots are those of every export of the
             # program.
-            self.tone_slots = system._shares.flat(system, self.lines, events)
+            self.tone_slots = system._shares.flat(system, self.lines, events, lowered)
         role = lowered._role
         if role is not None:
             plan = role.export_plan
@@ -3841,6 +3843,7 @@ class ControllerNames(Protocol):
     if TYPE_CHECKING:
         CouplingLine: type[CouplingLine]
         DriveLine: type[DriveLine]
+        MoveLine: type[MoveLine]
         ReadoutLine: type[ReadoutLine]
         UpdateBus: type[UpdateBus]
         ExpressionTerm: type[ExpressionTerm]
@@ -3912,6 +3915,7 @@ class _Loaded(str):
 _ELSEWHERE = {
     "CouplingLine": "cudaq_pulse._coupling_lines",
     "DriveLine": "cudaq_pulse._system",
+    "MoveLine": "cudaq_pulse._move_lines",
     "ReadoutLine": "cudaq_pulse._system",
     "UpdateBus": "cudaq_pulse._system",
     "ExpressionTerm": "cudaq_pulse._op_classes",
@@ -3954,6 +3958,7 @@ class _ControllerModule(types.ModuleType):
         OpCycles: Any
         CouplingLine: Any
         DriveLine: Any
+        MoveLine: Any
         ReadoutLine: Any
         UpdateBus: Any
 
@@ -3971,6 +3976,7 @@ class _ControllerModule(types.ModuleType):
     OpCycles = _Loaded("OpCycles")
     CouplingLine = _Loaded("CouplingLine")
     DriveLine = _Loaded("DriveLine")
+    MoveLine = _Loaded("MoveLine")
     ReadoutLine = _Loaded("ReadoutLine")
     UpdateBus = _Loaded("UpdateBus")
 

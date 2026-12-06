@@ -1173,6 +1173,11 @@ class ScheduledKernel:
             from ._loops import Schedule
 
             end = Schedule(events[0], ScheduledEvent).latest_end()
+        if end is not None and module.moves:
+            # The moves and the waits on move lines, which no event lists.
+            from ._move_lines import latest_end
+
+            end = max(end, latest_end(module))
         if end is None:
             raise ValueError(
                 "the module is scheduled when it has the values of its float "
@@ -1222,9 +1227,14 @@ class ScheduledKernel:
 
         # The module schedule reads, which numbers the lines of its events.
         module = self._concrete() if self.rescheduled or self.carriers else self._module
+        from ._system import _Line
+
         with self._lock:
             rows = module.lines()
-        return table(rows, self.quantum_system, self.options.machine)
+            # A qudit with two lines of a role has them only on a control
+            # system with named lines: each is told by its place there.
+            places = module.line_places() if _Line._named else None
+        return table(rows, self.quantum_system, self.options.machine, places)
 
     def segments(self) -> list[Segment]:
         """The segments of the program, separated by variable and blocking waits.
@@ -1342,7 +1352,15 @@ class ScheduledKernel:
         """The program for a controller emulator: its schedule by segment, its
         calls and the manifest of its classical functions (see
         ``cudaq_pulse.classical.emulation``). On a control system of several
-        controllers, that of the one *controller* indexes, in its cycles."""
+        controllers, that of the one *controller* indexes, in its cycles.
+        A program that moves qudits has none: no event of it is a move."""
+        if self._module.moves:
+            from ._errors import UnsupportedError
+
+            raise UnsupportedError(
+                "export_to_emulator(): the program moves qudits (move() on a move line), "
+                "and the emulator's program has no event for a move"
+            )
         from .classical.wire import _emulation_export as export
 
         return export(self, controller)
@@ -1889,6 +1907,14 @@ def build(
         if not plain:
             unspaced = module
             module = _spaced(module, machine, target, schedule_args, builder.variable_waits)
+            # A move line is a control system's: only such a program has one.
+            if vars(builder).get("moves"):
+                # Where the qudits are over time, against the schedule:
+                # nothing reaches a qudit in transit, a site holds one qudit
+                # at a time, and one qudit's moves run as written.
+                from ._move_lines import confirm
+
+                confirm(module, machine, target.clock_ghz, vars(builder)["moves"])
     metrics.schedule_ms = (time.perf_counter() - t0) * 1000
     metrics.total_ms = metrics.trace_ms + metrics.ffi_ms + metrics.passes_ms + metrics.schedule_ms
 
@@ -1932,6 +1958,12 @@ def build(
             scheduled=scheduled,
             waits=waits,
         )
+    if waits is not None and scheduled and not plain and vars(builder).get("moves"):
+        # Each call's values schedule the program again: each schedule is
+        # checked for where the qudits are over time, as the one above.
+        from ._move_lines import checked_waits
+
+        lowered.waits = checked_waits(waits, lowered, vars(builder)["moves"])
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)

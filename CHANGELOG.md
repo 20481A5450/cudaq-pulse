@@ -13,6 +13,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Qudits that move between sites.** A controller lists the lines that carry
+  qudits from site to site (`Controller(move_lines=[...])`, each a
+  `cudaq_pulse.controller.MoveLine` that states its own rules:
+  `shortest_ns(positions, at, moving)` and `path(start, end, s)`). A kernel
+  takes one with `get_move_line()` and writes `move(line, q0, q1, to=(16,
+  17))`, with an optional `duration=`. The compiler follows where each qudit
+  sits in the order the kernel is written, through loops (a loop stays one
+  loop when each round begins where the first does) and the arms of measured
+  ifs; a move shorter than its line allows is a `ControllerLimitError`. After
+  scheduling it checks that nothing reaches a qudit while it is carried, that
+  a site holds one qudit at a time and that one qudit's moves run as written,
+  and names the `sync` that fixes a program that breaks a rule. A program that
+  moves qudits compiles and is scheduled; it has no export (formats /1 and /2
+  have no event for a move).
+- **A drive line that reaches qudits while they move.** `DriveLine(...,
+  reaches_moving=True)` says that a drive on the line reaches its qudits
+  while a move line carries them, so compile takes such a drive where it
+  refuses one on any other line. The line keeps every other keyword (shared,
+  broadcast, the limits of its output), and a system file holds it as
+  `"reaches_moving": true`. A readout line does not take it.
 - **A loaded function takes its values as arguments, and a program is
   rebound by name.** `pulse.load(..., values={"amplitude": 0.25})` loads a
   function whose `f64` and `i64` arguments the module names in
@@ -53,6 +73,44 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `SimulationResult` docstring and the simulation page now say which
   reference `density_matrix` is in: an idle on a moved qudit shows no phase
   there.
+- **A function a call runs may have more pulses at once than may run at
+  once.** Under `rcp` and `alap_rcp` such a function was refused ("has 9
+  drives at once, and 4 may run at once"). The schedule passes now schedule a
+  copy of it under the limits, and its calls run the copy: a private
+  function directly after it, named after it and the limits
+  (`@layer.limit4.2` for four drives and two readouts at once, a switch
+  penalty a third number, `.lat50` for the feedback latency a function
+  that reads out is scheduled with), stating `pulse.scheduled_from` and
+  `pulse.lane_limits`. Each line keeps its operations in the function's
+  order; only their starts move, a readout holds its line for the latency
+  as in place, and the call lasts the copy's length. All
+  calls of the function share one copy, named and written alike in every
+  process; the function itself is unchanged. `pulse-expand-calls` and
+  `load` write the calls out from the copy. In C++,
+  `pulse::CallOp::getCalledFunction()` and `getDefinition()` give the
+  function a call runs and the function that one was made of. A copy for
+  lines whose controller starts operations less often than every program
+  cycle is not made yet: such a call is refused, naming the controller's
+  step.
+- **A pump at a coupling line's tone.** The coupling line of two qudits
+  whose coupling's operator turns in their references (`operator=`, or the
+  model's exchange) has a tone, `line.tone`, at `|p f_a + q f_b|`;
+  `drive(line, waveform, tone=line.tone)` plays at it (`pulse.drive` on a
+  `!pulse.coupling_line`, at a `pulse.tone` marked `pulse.coupling_tone`),
+  any complex waveform, and `shift_phase` / `shift_frequency` change it. A
+  phase or frequency change of either qudit's drive tone turns the pump,
+  scaled by the level change the operator makes of the qudit (for
+  `a^2 b^dagger`, `2 x` for the storage and `-x` for the buffer), from where
+  the program places the change on the timeline (such a change is not folded
+  into a later pulse); a change placed while a pump pulse plays, and
+  `set_phase` and `set_frequency` on such a drive tone, are refused by name. `drive(line,
+  waveform)` stays at baseband. `simulate` takes such a program in the
+  rotating-wave form: of the pulse's real modulation `2 Re(G e^{-i theta})`,
+  `G = control(A) - control(0)`, each part of the operator keeps the half
+  that turns at `|w| - f` and drops the half at `|w| + f`. Export stays
+  refused for coupling lines. A `Table`
+  or `ExchangeControl` given a complex amplitude that is not real gives
+  `t(|A|) e^{i arg A}`; a real one keeps its value.
 - **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
   (`cudaq_pulse.quantum_systems.drift`) holds laws on named parameters and a
   seed, apart from any system; `drift(qs, age)` is `qs` at that age, which
@@ -281,6 +339,54 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   pulse that drives such a coupling (it is on at `strength_hz` throughout),
   and so no pumped process and no cat-qubit target. Couplings given no
   operator, and every system, program and result without one, are unchanged.
+- **A fill drives other qudits' idle drive lines.** An `IdleReplacement` fill
+  may drive and wait on other qudits' drive lines, each at its own tone, when
+  each of those lines is idle over the whole window: every line it plays on
+  starts and ends the window with the qudit's own. A window is left alone,
+  and its `result` says why, when such a line is busy in it, when the fills
+  of two windows drive one line in one of its idle stretches, or when it is
+  that line's own window. Programs without idle replacement compile as they
+  did.
+- **A kernel names a qudit it was not given.** A qudit handle a kernel reads
+  from a global or a closure (`qs.qudits[2]`) is that qudit, and a dict keyed
+  by qudit handles may be read with one of the kernel's qudits
+  (`BUFFER[q]`). A kernel whose qudits are runtime (annotated `Qudit` or
+  `Register`) still names qudits by its parameters only. Programs that compiled
+  before compile as they did.
+- **Named lines, and lines that state their transition, Rabi rate and
+  calibrations.** `DriveLine(..., name="ef")` and `ReadoutLine(...,
+  name="feed")` name a line, and a kernel takes it by name:
+  `get_drive_line(q, line="ef")`, `get_readout_line(q, line="feed")`, or the
+  whole line without a qudit, `get_drive_line(line="raman")` (of a line with
+  a tone per qudit, a tuple of its qudits' lines), so a kernel with no qudit
+  parameters can drive a broadcast line. Two lines of a role may now reach
+  one qudit (on one controller, with one delay), where `Controller` raised
+  "lists a carrier twice" or "choosing between lines is not supported yet":
+  at most one of them unnamed, the qudit's own, which `get_drive_line(q)`
+  takes; where all are named, `get_drive_line(q)` is a `CompilationError`
+  naming them. Of lines that reach other qudits too, only broadcast lines
+  over the same qudits may share a qudit (a named broadcast line beside a
+  shared line over the same qudits is refused), and an update bus may not
+  list a qudit that two lines of its role reach. A drive line's
+  `transition=(1, 2)` puts its tone at that
+  transition's frequency, `amplitude_scale_rad_per_ns=` is the Rabi rate of
+  that transition, which the simulator uses in place of the qudit's `Drive`
+  (a simulation model with `_drives_one_transition = True` drives that
+  transition alone), and `calibrations={pulse.gates.X90: DragPulse(...)}`
+  are what `line.get_calibration(gate)` gives, also on a broadcast line,
+  where it was refused; the qudit's calibrations are the fallback, and on a
+  broadcast line its qudits' when they all publish the same one. A readout
+  line's `transition=` says which levels its probe distinguishes. Each drive
+  line has its own output limits: a limit one line states is not its
+  qudit's other line's, two lines of one qudit are two outputs, a line's
+  tone offset is measured from its own transition's frequency, and a named
+  line may state `max_slew_per_ns=` and `max_frequency_offset_hz=` too. On a
+  qudit with a carrier per transition, a tone that names no transition
+  drives the one its line states, at the line's Rabi rate with matrix
+  element 1. Lines with none of these are the objects they were; the
+  controller exports gain no key, and a system file writes what a line
+  states. Idle replacement gives no fill to a qudit that two of the
+  program's drive lines reach. Example `32_qutrit_second_line.py`.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
@@ -610,8 +716,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tuning is its fifth argument (`PhysicalQudit(0, 5.0e9, 50.0, 30.0, f)`)
   and a coupling's control and charge coupling follow its operator
   (`Coupling((0, 1), 4.0e6, {}, None, g)`); the arguments taken by position
-  before keep their places. A coupling given `operator=` takes no control or
-  charge coupling yet. A tuning gives the
+  before keep their places. A coupling given `operator=` takes a control
+  too (`Coupling((0, 1), 0.0, operator=f, control=g)`): a pulse on its
+  coupling line adds `2 pi (g(A) - g(0)) (O + O^dagger)` at baseband, each
+  part of `O` turning in the qudits' references as its static term does; it
+  takes no charge coupling. A tuning gives the
   qudit's 0-1 frequency in Hz, or the frequency and the anharmonicity as a pair; a
   control gives the pair's exchange in Hz, and at amplitude 0 the
   coupling's `strength_hz`, which the system checks when it is built
@@ -1914,6 +2023,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   after its other lines' violations (and, holding a coupling line, after the
   plain lines' and before the coupling lines'); the violations were the
   same. It now comes first, as compiling for that controller lists it.
+- **A long program that changes a tone no drive plays with compiles in time
+  linear in its length.** Scheduling placed each phase or frequency change by
+  looking down the rest of the tone's changes for a drive, and back up them
+  for where they start, so a written-out program that changes a tone every
+  round and never drives it (beside a coupling line or not) took time in the
+  square of its rounds: 2.1 s at 6,400 rounds where 1,600 took 0.16 s. Each
+  value's answer is now found once; 6,400 rounds compile in 0.5 s, with the
+  same MLIR, schedule and exports. Fixed #648.
+
+- **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
+  in scalar divide".** Each drive term that plays throughout raised one
+  `RuntimeWarning`, while a Python float was silent; the states were already
+  the same (#642).
 - **`controller.sample_waveform` validates `duration_cycles`.** A non-real or
   boolean `duration_cycles` now raises `pulse.InvalidTypeError` naming it, and
   zero, negative, NaN, infinite or non-whole-sample durations raise

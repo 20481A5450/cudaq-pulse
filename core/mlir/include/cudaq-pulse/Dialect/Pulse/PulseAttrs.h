@@ -95,6 +95,18 @@ inline std::optional<int64_t> programBudget(mlir::Operation *module) {
 /// lasts at least that long.
 inline constexpr llvm::StringLiteral kLengthCyclesAttr = "pulse.length_cycles";
 
+/// On a function the schedule passes made of a definition by scheduling it
+/// again (a copy, which a call runs where the definition's own schedule
+/// does not fit): the definition it was made of, a symbol. The definition
+/// itself stays as it is written.
+inline constexpr llvm::StringLiteral kScheduledFromAttr =
+    "pulse.scheduled_from";
+
+/// On a copy scheduled under resource limits: (drives, readouts, switch
+/// penalty in cycles), the most drives and readouts that may run at once
+/// and the cycles a lane rests between two pulses.
+inline constexpr llvm::StringLiteral kLaneLimitsAttr = "pulse.lane_limits";
+
 /// The function attribute that says how far a function is scheduled.
 inline constexpr llvm::StringLiteral kScheduleStateAttr =
     "pulse.schedule_state";

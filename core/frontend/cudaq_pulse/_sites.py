@@ -602,8 +602,21 @@ def _qudit_index(tracer: PulseIREmitter, value: Any) -> int:
     return int(index)
 
 
-def _sites_known(to: Any, count: int) -> tuple[int, ...]:
+def _qudits_text(indices: Sequence[int]) -> str:
+    # "qudit 0" or "qudits 0, 1", for the messages.
+    return ("qudit " if len(indices) == 1 else "qudits ") + ", ".join(map(str, indices))
+
+
+def _line_text(line: Any) -> str:
+    # The move line as the messages name it.
+    name = getattr(line, "name", None)
+    return f"move line {name!r}" if name else "the move line"
+
+
+def _sites_known(to: Any, indices: Sequence[int], line: Any = None) -> tuple[int, ...]:
     from .kernel.ir_builder import IRValue
+
+    count = len(indices)
 
     try:
         given = tuple(to)
@@ -614,8 +627,9 @@ def _sites_known(to: Any, count: int) -> tuple[int, ...]:
         if s.__class__ is not int:
             if s.__class__ is IRValue:
                 raise CompilationError(
-                    f"move(): to= holds {s!r}; a destination site must be known when the "
-                    "kernel is traced (an int), not decided when the program runs",
+                    f"move() of {_qudits_text(indices)} on {_line_text(line)}: to= holds "
+                    f"{s!r}; a destination site must be known when the kernel is traced "
+                    "(an int), not decided when the program runs",
                     code="runtime_value",
                 )
             if isinstance(s, bool) or not hasattr(type(s), "__index__"):
@@ -672,7 +686,7 @@ def moved(
             f"move() lists qudit {twice[0]} twice; a statement moves each qudit once",
             code="wrong_argument",
         )
-    targets = _sites_known(to, len(indices))
+    targets = _sites_known(to, indices, line)
     if duration is not None and (
         duration.__class__ is bool
         or not isinstance(duration, numbers.Real)
@@ -764,7 +778,8 @@ def moved(
     elif duration + 1e-9 < shortest:
         raise ControllerLimitError(
             [
-                f"a move on {name} lasts {duration:g} ns and the line needs at least "
+                f"a move of {_qudits_text(indices)} on {name} lasts {duration:g} ns and "
+                f"the line needs at least "
                 f"{shortest:g} ns for it{where(longest_on)}; give duration= at least that, "
                 "or leave it out"
             ]

@@ -33,6 +33,8 @@ void PulseDialect::addCouplingLines() {
   __atomic_store_n(&couplingLinesRegistered, true, __ATOMIC_RELAXED);
   addTypes<CouplingLineType>();
   addOperations<GetCouplingLineOp, DriveBasebandOp>();
+  // Those of move lines with them (MoveLinesDialect.cpp).
+  addMoveLines();
 }
 
 } // namespace pulse

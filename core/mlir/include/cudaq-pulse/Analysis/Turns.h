@@ -133,17 +133,38 @@ public:
     return slot.turns;
   }
 
-  /// What a tone at `frequencyHz`, counted from `fromHz`, gains per cycle.
-  Wide perCycle(double frequencyHz, double fromHz) const {
-    if (frequencyHz == lastFrequency && fromHz == lastFrom)
-      return lastRate;
-    __int128 difference = fixed(frequencyHz) - fixed(fromHz);
+  /// `hertz` * 2^64, rounded to a whole number; a frequency of 2^62 Hz or
+  /// more counts as 0.
+  static __int128 fixed(double hertz) {
+    if (hertz == 0.0 || !std::isfinite(hertz))
+      return 0;
+    int exponent = 0;
+    double fraction = std::frexp(hertz, &exponent);
+    auto mantissa = static_cast<__int128>(std::ldexp(fraction, 53));
+    int shift = exponent - 53 + 64;
+    if (shift >= 0)
+      return shift > 73 ? 0 : mantissa * (__int128{1} << shift);
+    if (shift < -60)
+      return 0;
+    return (mantissa + (__int128{1} << (-shift - 1))) >> -shift;
+  }
+
+  /// What a tone gains per cycle at `difference` 2^-64 Hz above the
+  /// frequency its phase is counted from.
+  Wide rateOf(__int128 difference) const {
     Wide size = difference < 0 ? static_cast<Wide>(-difference)
                                : static_cast<Wide>(difference);
     Wide rate = size % modulus;
     if (difference < 0 && rate)
       rate = modulus - rate;
-    rate = scaled(rate, a);
+    return scaled(rate, a);
+  }
+
+  /// What a tone at `frequencyHz`, counted from `fromHz`, gains per cycle.
+  Wide perCycle(double frequencyHz, double fromHz) const {
+    if (frequencyHz == lastFrequency && fromHz == lastFrom)
+      return lastRate;
+    Wide rate = rateOf(fixed(frequencyHz) - fixed(fromHz));
     lastFrequency = frequencyHz;
     lastFrom = fromHz;
     lastRate = rate;
@@ -331,21 +352,6 @@ private:
         lower(h1) + lower(l2) + (h0 >> 64) + (l1 >> 64) + (first >> 64);
     uint64_t sum = third + static_cast<uint64_t>(second >> 64);
     return sum < third;
-  }
-  /// `hertz` * 2^64, rounded to a whole number; a frequency of 2^62 Hz or
-  /// more counts as 0.
-  static __int128 fixed(double hertz) {
-    if (hertz == 0.0 || !std::isfinite(hertz))
-      return 0;
-    int exponent = 0;
-    double fraction = std::frexp(hertz, &exponent);
-    auto mantissa = static_cast<__int128>(std::ldexp(fraction, 53));
-    int shift = exponent - 53 + 64;
-    if (shift >= 0)
-      return shift > 73 ? 0 : mantissa * (__int128{1} << shift);
-    if (shift < -60)
-      return 0;
-    return (mantissa + (__int128{1} << (-shift - 1))) >> -shift;
   }
   [[gnu::always_inline]] Wide sum(Wide x, Wide y) const {
     Wide s = x + y;

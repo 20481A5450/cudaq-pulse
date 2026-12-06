@@ -114,6 +114,27 @@ def GetCouplingLineOp : PulseOp<"get_coupling_line", [Pure]> {
   let hasVerifier = 1;
 }
 
+def GetMoveLineOp : PulseOp<"get_move_line", [Pure]> {
+  let summary = "Get a move line of the control system";
+  let description = [{
+    Move line `line` of the control system: its index among the move lines
+    of the controllers, in their order. It starts at time 0 and, as any
+    line, is a linear value: each op that uses it returns the updated line.
+    It belongs to no qudit: it carries the qudits each `pulse.move` names.
+    Its module has the unit attribute `pulse.moves`.
+
+    ```mlir
+    %mover = pulse.get_move_line {line = 0 : i64} : !pulse.move_line
+    ```
+  }];
+  let arguments = (ins ConfinedAttr<I64Attr, [IntNonNegative]>:$line);
+  let results = (outs MoveLineType:$result);
+  let assemblyFormat = "attr-dict `:` qualified(type($result))";
+  // The module says it takes a move line (pulse.moves): what reads a
+  // program asks the module that, not its ops.
+  let hasVerifier = 1;
+}
+
 //===----------------------------------------------------------------------===//
 // Tone operations
 //===----------------------------------------------------------------------===//
@@ -293,14 +314,20 @@ def DriveOp : PulseOp<"drive", []> {
     phase. Advances line time by pulse duration. Returns the updated drive
     line and tone. The tone's frame is as the frame changes before the drive
     on that tone left it: a change takes effect at the next pulse.
+
+    On a coupling line (`!pulse.coupling_line`, in a module that holds
+    one) the op plays the waveform at the line's own tone: the `pulse.tone`
+    marked `pulse.coupling_tone` for the line's two qudits, at the frequency
+    the coupling's operator turns at (a pump). `pulse-verify` checks that the
+    tone is that one and that the updated line is a coupling line.
   }];
   let arguments = !con((ins
-    DriveLineType:$line,
+    DrivenLineType:$line,
     WaveformType:$pulse,
     ToneType:$tone
   ),
                        PulseTimingArgs);
-  let results = (outs DriveLineType:$updated_line, ToneType:$updated_tone);
+  let results = (outs DrivenLineType:$updated_line, ToneType:$updated_tone);
   let assemblyFormat = [{
     $line `,` $pulse `,` $tone `` custom<Timing>("getOperationName()", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` qualified(type($line))
     `,` qualified(type($pulse)) `,` qualified(type($tone))
@@ -466,6 +493,41 @@ def WaitOp : PulseOp<"wait", [AllTypesMatch<["line", "updated_line"]>]> {
   let hasVerifier = 1;
   let hasFolder = 1;
   let hasCanonicalizer = 1;
+}
+
+def MoveOp : PulseOp<"move", []> {
+  let summary = "Carry qudits from their sites to others on a move line";
+  let description = [{
+    Carries `qudits` from `from_sites` to `to_sites`, one site of each per
+    qudit in their order, as one operation of `duration` on the move line,
+    which it holds for the whole duration as a wait does. A site is an index
+    of the quantum system's sites. The frontend states where each qudit is
+    when the move starts, from the moves before it in program order;
+    `from_sites` holds -1 for a qudit whose site there depends on the
+    outcomes of measurements the program branched on. A move changes no
+    tone, and takes no lane of a line that plays pulses. After scheduling,
+    the compiler checks that nothing reaches a qudit while it is carried
+    (the module attribute `pulse.moves` marks a module that has moves).
+
+    ```mlir
+    %d = pulse.duration_from_int %c : (i64) -> !pulse.duration
+    %mover1 = pulse.move %mover0, %d, %q0, %q1
+        {from_sites = array<i64: 0, 1>, to_sites = array<i64: 16, 17>}
+        : (!pulse.move_line, !pulse.duration, !pulse.qudit, !pulse.qudit)
+        -> !pulse.move_line
+    ```
+  }];
+  let arguments = !con((ins
+    MoveLineType:$line,
+    DurationType:$duration,
+    Variadic<QuditType>:$qudits,
+    DenseI64ArrayAttr:$from_sites,
+    DenseI64ArrayAttr:$to_sites
+  ),
+                       PulseTimingArgs);
+  let results = (outs MoveLineType:$updated_line);
+  let assemblyFormat = "$line `,` $duration (`,` $qudits^)? `` custom<Timing>(\"getOperationName()\", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` functional-type(operands, results)";
+  let hasVerifier = 1;
 }
 
 def SyncOp : PulseOp<"sync", []> {
@@ -770,8 +832,15 @@ def CallOp : PulseOp<"call", [
     usable where its readout's would be with the callee's operations in
     place: the readout's end, then the feedback latency. Under resource
     limits a call takes a lane for each of the callee's pulses at one
-    start, and a callee with more pulses at once than may run at once is
-    refused.
+    start. A callee with more pulses at once than may run at once is
+    scheduled again under the limits, as a copy beside it: a private
+    function named after it and the limits (`@x.limit1.2` for one drive and
+    two readouts at once, a switch penalty a third number, `.lat50` for a
+    feedback latency a callee that reads out holds its readout line for),
+    which states
+    `pulse.scheduled_from = @x` and `pulse.lane_limits`. The call then runs
+    the copy and lasts its length; every call of the callee shares one
+    copy, and the callee itself stays as it is written.
 
     ```mlir
     func.func private @x90(%d: !pulse.drive_line, %t: !pulse.tone)
@@ -790,6 +859,16 @@ def CallOp : PulseOp<"call", [
     $callee `(` $args `)` `` custom<Timing>("getOperationName()", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` functional-type($args, results)
   }];
   let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    /// The function this call runs: the function its callee names, a
+    /// definition or a copy the schedule passes made of one. Null where the
+    /// module has none of that name.
+    ::mlir::Operation *getCalledFunction();
+    /// The definition the function this call runs was made of: the function
+    /// a copy names in `pulse.scheduled_from`, or the called function itself
+    /// where it is no copy. Null where the module has neither.
+    ::mlir::Operation *getDefinition();
+  }];
 }
 
 def LeaveIfOp : PulseOp<"leave_if", []> {
