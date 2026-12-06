@@ -58,14 +58,16 @@ def load(
     classical: Sequence[Any] = (),
     links: Mapping[int | str, str] | None = None,
     schedule: str | None = None,
+    values: Mapping[str, float] | None = None,
 ) -> ScheduledKernel:
     """The compiled program of *entry*, a scheduled function of *module*.
 
     *module* is the assembly or the bytecode of an MLIR module of the Pulse
     dialect, written by any compiler. *entry* names a function in it that
-    takes one ``!pulse.qudit`` per qudit it plays on and nothing else, gets
-    its lines from them (``pulse.get_drive_line``, ``pulse.get_readout_line``)
-    and is scheduled: every timed operation has its ``start_cycles`` and
+    takes its values and one ``!pulse.qudit`` per qudit it plays on, gets
+    its lines from the qudits (``pulse.get_drive_line``,
+    ``pulse.get_readout_line``) and is scheduled: every timed operation has
+    its ``start_cycles`` and
     ``duration_cycles``, in cycles of the quantum system's clock, and the
     function is marked ``pulse.schedule_state = #pulse.schedule_state<timed>``.
     A call in it states its start (``pulse.start_cycles``) and is written in
@@ -88,10 +90,27 @@ def load(
     Assembly states no source, and bytecode that states none is read as it
     is given.
 
-    *qudits* gives, for each argument in order, the qudit of the quantum
-    system it plays on; their quantum system is the program's. The lines get
-    that system's frequencies. *control_system* is as for ``compile``; without
-    it, the quantum system's own control system is used.
+    *qudits* gives, for each ``!pulse.qudit`` argument in order, the qudit
+    of the quantum system it plays on; their quantum system is the
+    program's. The lines get that system's frequencies. *control_system* is
+    as for ``compile``; without it, the quantum system's own control system
+    is used.
+
+    A value argument is an ``f64`` or an ``i64`` that the module names in
+    its ``pulse.param_names``, a list of one name per value argument in
+    argument order, so that one function loads with any numbers. *values*
+    gives each by its name (``values={"amplitude": 0.25}``): a value not
+    given, a name the function does not take, a float for an ``i64``, or a
+    number that is not real and finite is refused. The function passes its
+    values on to the calls that take them. A value that sets a length (an
+    ``i64``, or an ``f64`` that reaches the length of a wait or of a
+    waveform, or a loop's bounds) is put in when the function is loaded, as
+    a constant of the program. Every other value stays a float parameter of
+    the program, as a compiled kernel's float parameters do:
+    ``program.generic.parameters`` names them, ``program.arguments`` holds
+    their numbers, and
+    ``program.rebind({"amplitude": 0.3})`` gives the program with another
+    number, its schedule as it is.
 
     The classical functions the function calls are the module's
     ``classical.callable`` declarations: their types, latency, link and
@@ -207,6 +226,11 @@ def load(
     carriers = tuple(qudit.index for qudit in placed)
     if len(set(carriers)) != len(carriers):
         raise InvalidValueError("load(qudits=) names a qudit twice")
+    numbers: dict[str, int | float] = {}
+    if values is not None:
+        from ._named_values import given_values
+
+        numbers = given_values(values, entry)
 
     if control_system is None:
         control_system = target.control_system
@@ -258,10 +282,13 @@ def load(
     # latency. Their links and dispatch keys are the control system's.
     stated = [_stated_function(*row, given=given.get(row[0])) for row in declared]
     routes = _target_keys(stated, machine)
+    named: Any = entry if schedule is None else (entry, options.schedule)
+    if numbers:
+        named = (entry, "" if schedule is None else options.schedule, numbers)
     try:
         generic: Any = builder.load_function(
             text,
-            entry if schedule is None else (entry, options.schedule),
+            named,
             target.clock_ghz,
             len(placed),
             {
@@ -328,13 +355,15 @@ def load(
     # module: the export gives each as a frame update.
     bound.mark_frame_updates()
     metrics = CompileMetrics(quantum_system=target.name)
+    # The values that set no length stay the function's float arguments.
+    kept: tuple[str, ...] = tuple(bound.param_names()) if numbers else ()
     program = _lowered(
         bound,
         clocks,
         fine_delays,
         quantum_system=target,
         metrics=metrics,
-        parameters=(),
+        parameters=kept,
         qudits=tuple(sorted(carriers)),
         options=options,
     )
@@ -360,11 +389,16 @@ def load(
                     classical=classical,
                     links=links,
                     schedule=placed_by,
+                    values=values,
                 )
             except Exception:
                 # Placed by the limits, the program fails otherwise: the
                 # limit it is over is the error to give.
                 raise error from None
+    if numbers:
+        from ._named_values import loaded
+
+        program = loaded(program, numbers, kept)
     # The schedule's length, counted in the module: no event is made for it.
     # A schedule of up to _LISTED_EVENTS events is a list of them, and the
     # count refuses the readout that list would.

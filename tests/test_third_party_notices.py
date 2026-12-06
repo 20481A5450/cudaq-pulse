@@ -226,6 +226,9 @@ def _wheel(
         "cudaq_pulse/ops/__init__.py": "__all__ = []\n",
         "cudaq_pulse/_native/_cudaq_pulse_native.pyi": "",
         "cudaq_pulse/_native/_cudaq_pulse_native.abi3.so": "",
+        "cudaq_pulse/backends/__init__.py": "",
+        "cudaq_pulse/backends/_walk_native.pyi": "",
+        "cudaq_pulse/backends/_walk_native.abi3.so": "",
         "cudaq_pulse/quantum_systems/calibrations/transmon_surface17.json": "{}",
     }
     for name in checker._LICENSES:
@@ -264,6 +267,22 @@ def _problems(checker, path):
 
 def test_a_complete_wheel_passes(tmp_path, checker):
     assert _problems(checker, _wheel(tmp_path, checker)) == []
+
+
+@pytest.mark.parametrize(
+    "dropped",
+    ["cudaq_pulse/backends/_walk_native.abi3.so", "cudaq_pulse/backends/_walk_native.pyi"],
+)
+def test_the_walks_extension_and_its_stub_are_required(tmp_path, checker, dropped):
+    problems = _problems(checker, _wheel(tmp_path, checker, drop=[dropped]))
+    assert len(problems) == 1
+    assert "_walk_native" in problems[0]
+
+
+def test_the_backends_package_is_required(tmp_path, checker):
+    dropped = "cudaq_pulse/backends/__init__.py"
+    problems = _problems(checker, _wheel(tmp_path, checker, drop=[dropped]))
+    assert problems == [f"missing {dropped}"]
 
 
 def test_our_own_gpu_runtime_is_not_a_cuda_library(tmp_path, checker):

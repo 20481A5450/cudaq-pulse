@@ -526,6 +526,24 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    for amplitude in (0.1, 0.2, 0.3):
        result = pulse.simulate(program, amplitude, t_end=20 * pulse.ns)
 
+``.rebind(values)``
+   The program with new numbers for some of its float values, by name
+   (``generic.parameters``), and the others as they are, sharing its module.
+   Nothing is compiled or scheduled again: every start stays where it is,
+   and the amplitudes, phases and frequencies computed from a value follow
+   it. The program itself does not change. A program ``pulse.load`` read
+   names the values its function takes (:ref:`loaded-values`); a compiled
+   kernel names its float parameters. A name the program does not have is
+   refused, and so is a new number for a value that sets a length: a
+   compiled kernel whose float values set a wait's length is scheduled again
+   by ``generic.bind(values)`` instead.
+
+.. code-block:: python
+
+   call = rabi.lower(q, 0.3, duration, sigma)
+   stronger = call.rebind({"amplitude": 0.35})
+   assert [e.start_cycles for e in stronger.schedule] == [e.start_cycles for e in call.schedule]
+
 ``.rescheduled``
    Whether a call's float values set a wait length, so its times come from
    scheduling the module again with them bound (see :ref:`wait-lengths`),
@@ -617,10 +635,11 @@ backends take.
    program = pulse.load(text, entry="round", qudits=[system.qudits[2], system.qudits[0]])
    program.export_to_controller()
 
-The function named by ``entry`` takes one ``!pulse.qudit`` per qudit it plays
-on, gets its lines from them and is scheduled: every timed operation has its
-``start_cycles`` and ``duration_cycles``, in cycles of the quantum system's
-clock. ``qudits`` gives the qudit of each argument, in order, and the lines
+The function named by ``entry`` takes its values (:ref:`loaded-values`) and
+one ``!pulse.qudit`` per qudit it plays on, gets its lines from the qudits
+and is scheduled: every timed operation has its ``start_cycles`` and
+``duration_cycles``, in cycles of the quantum system's clock. ``qudits``
+gives the qudit of each ``!pulse.qudit`` argument, in order, and the lines
 get that system's frequencies.
 
 ``load`` keeps the schedule as written and does not schedule again. It does
@@ -931,6 +950,73 @@ returns the lines and tones it plays on, is scheduled, records its length
 (``pulse.length_cycles``) and holds no loop; a call that lasts longer than
 its callee holds the callee's lines until its end. A ``func.call`` is
 refused.
+
+.. _loaded-values:
+
+Values of a loaded function
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A function may take its numbers as arguments, so that one function loads
+with any system's numbers. A value argument is an ``f64`` or an ``i64``, and
+the module names each in ``pulse.param_names``, one name per value argument
+in argument order; the qudits are the ``!pulse.qudit`` arguments, wherever
+they stand. ``values=`` gives each value by its name, and the function
+passes it on to the calls that take it:
+
+.. code-block:: text
+
+   module attributes {pulse.param_names = ["q0.pi_amplitude", "q0.drag_beta"]} {
+     func.func private @x(%amp: f64, %beta: f64, %d: !pulse.drive_line, %t: !pulse.tone) -> (...)
+         attributes {pulse.length_cycles = 40 : i64, ...} { ... pulse.drag %n, %amp, %sigma, %beta ... }
+     func.func @shot(%pi0: f64, %beta0: f64, %q0: !pulse.qudit) {
+       %d, %t = pulse.get_drive_line %q0 : ...
+       %d1, %t1 = pulse.call @x(%pi0, %beta0, %d, %t) : (f64, f64, ...) -> (...)
+       ...
+     }
+   }
+
+.. code-block:: python
+
+   program = pulse.load(
+       text,
+       entry="shot",
+       qudits=[system.qudits[0]],
+       schedule="asap",
+       values={"q0.pi_amplitude": 0.25, "q0.drag_beta": 0.5},
+   )
+   print(program.generic.parameters, program.arguments)
+
+   recalibrated = program.rebind({"q0.pi_amplitude": 0.31})
+   assert [e.start_cycles for e in recalibrated.schedule] == [
+       e.start_cycles for e in program.schedule
+   ]
+
+.. code-block:: text
+
+   ('q0.pi_amplitude', 'q0.drag_beta') (0.25, 0.5)
+
+A value not given, a name the function does not take, a float for an
+``i64``, and a number that is not real and finite are refused, naming the
+value and the function; so is a module that does not name each value
+argument once. A value that sets a length, an ``i64`` or an ``f64`` that
+reaches the length of a wait or of a waveform or the bounds of a loop
+(through arithmetic, a loop that carries it, a branch that gives it, or a
+call), is put in when the function loads, before its schedule is read: the
+program's schedule holds every length, and a placed loop may count a
+value. A value that sets a length known only when the program runs (through
+a branch taken at run time or a number a loop changes) is refused, naming
+the value and the function. The other values stay float parameters of the
+program, as a compiled kernel's do: ``program.generic.parameters`` names
+them and ``program.arguments`` holds their numbers.
+
+``program.rebind(values)`` gives the program with new numbers for some of
+them, the others kept. Nothing is loaded, compiled or scheduled again: the
+program shares its module, every start stays where it is, and what is
+computed from a value (an amplitude, a phase, a frequency) follows it in
+the schedule, the export and a simulation. A new number for a value that
+sets a length is refused, naming it: load the function again with it. Its
+number as loaded is taken, so ``program.generic.rebind(values)`` with every
+value gives the program again.
 
 Threads
 -------
