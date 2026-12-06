@@ -200,7 +200,11 @@ def cat_wigner(page) -> None:
     names = ("even cat", "odd cat")
     x = np.linspace(-3.2, 3.2, 65)
     y = np.linspace(-2.4, 2.4, 49)
-    values = {name: wigner(np.outer(states[name], states[name].conj()), x, y) for name in names}
+    # Exact symmetric ties decide whether contourpy closes a path, so round them away.
+    values = {
+        name: np.round(wigner(np.outer(states[name], states[name].conj()), x, y), 10)
+        for name in names
+    }
     # The two cats' extremes tie at 2/pi; the outermost level must not sit on that tie.
     top = 1.01 * max(float(np.abs(v).max()) for v in values.values())
     levels = np.linspace(-top, top, 13)
