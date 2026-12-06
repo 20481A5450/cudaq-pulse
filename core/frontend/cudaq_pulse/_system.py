@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from ._move_lines import MoveLine
     from ._op_classes import OpClass
     from ._op_tables import OpCycles
+    from ._shot_time import Shot
     from .compiler import ScheduledKernel, _MachineModel
     from .controller import WaveformMemoryScope
     from .quantum_systems.base import _Description
@@ -1176,6 +1177,12 @@ class Controller:
     takes one with ``get_move_line()``. None by default; names are unique
     among them. A move line's rules are code: ``as_dict()`` and a system file
     cannot hold a controller that has move lines, and no export lists them.
+    ``shot``: what one shot costs the controller beside its program, a
+    ``cudaq_pulse.controller.Shot`` of its overhead between shots, the
+    transfer of each readout's result and the period its shots start on
+    (``None`` by default: nothing). ``ScheduledKernel.shot_duration`` adds
+    them up. ``as_dict()`` and a system file hold it when it is stated, and
+    no export lists it.
     """
 
     clock_ghz: float | None = None
@@ -1214,6 +1221,7 @@ class Controller:
     max_slew_per_ns: float | None = None
     max_frequency_offset_hz: float | None = None
     move_lines: Sequence[MoveLine] = ()
+    shot: Shot | None = None
 
     if TYPE_CHECKING:
         # peer_latency_cycles as an outcome counts it: 0 where none is stated.
@@ -1514,6 +1522,10 @@ class Controller:
             from ._move_lines import move_lines
 
             object.__setattr__(self, "move_lines", move_lines(self.move_lines))
+        if self.shot is not None:
+            from ._shot_time import shot_of
+
+            object.__setattr__(self, "shot", shot_of(self.shot))
 
     def __hash__(self) -> int:
         # The limits of its lines' output only tell equal controllers apart.
@@ -1559,6 +1571,9 @@ class Controller:
             from ._move_lines import file_data as reaching_data
 
             reaching_data(self, data)
+        # What a shot costs it, where stated: in no export.
+        if self.shot is not None:
+            data["shot"] = self.shot.as_dict()
         return data
 
     def _as_limits(self) -> dict[str, Any]:

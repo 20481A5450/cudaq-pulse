@@ -13,6 +13,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **How long one shot takes on the device.**
+  `scheduled.shot_duration(reset=...)` gives, as a time, what one shot costs
+  the device beside the program, so that a planner can budget device time:
+  the program to the latest it can end (`timing.latest_end_cycles`, each wait
+  known only when it runs at its highest; a wait with no highest is refused
+  by name), then the reset, then the controller's own time, rounded up to its
+  shot period. `reset` is 0 by default (a program that resets its qudits
+  itself), a time or a number of ns, or `"relax"` with `residual=`: the wait
+  after which every qudit the program uses, left wholly excited, is within
+  `residual` of its thermal population p, the longest of `T1 ln((1 - p) /
+  residual)` from the quantum system's T1 and thermal populations (a qudit
+  that states no T1 is refused by name). A readout resonator still emptying
+  when the program ends (`DispersiveReadout.depletion_ns`) counts where it
+  outlasts the reset. A controller states its own part in one optional
+  value, `Controller(shot=cudaq_pulse.controller.Shot(overhead=...,
+  result_transfer=..., period=...))`, each a time or a number of ns: its time
+  between shots, its time per readout a shot makes (each round of a loop
+  counts, read without walking the rounds), and a clock its shots start on.
+  Of several controllers the slowest counts, and periods that differ meet at
+  their least common multiple, refused by name where that is not a whole
+  number of program-clock cycles. A resonator empties after its readout's
+  latest end, each round of a wait whose length is an answer before it
+  counted at its highest. `as_dict()` and a system file hold the shot, as
+  `"shot"`, only where it is stated; no export lists it, and a controller
+  without one is made, written and exported as before.
+  `print(scheduled.timing)` shows each part of a shot without a reset where a
+  controller states one.
+
 - **Qudits that move between sites.** A controller lists the lines that carry
   qudits from site to site (`Controller(move_lines=[...])`, each a
   `cudaq_pulse.controller.MoveLine` that states its own rules:

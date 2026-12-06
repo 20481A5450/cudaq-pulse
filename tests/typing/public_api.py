@@ -26,6 +26,7 @@ from cudaq_pulse.controller import (
     CouplingLine,
     DriveLine,
     ExpressionTerm,
+    Shot,
     WaveformMemoryScope,
 )
 from cudaq_pulse.ops import Waveform
@@ -128,6 +129,13 @@ pulse.compile(rabi, schedule=1)  # type: ignore[arg-type]
 
 # Loaded lazily at runtime, but fully typed for checkers.
 assert_type(pulse.simulate(lowered, shots_count=10), pulse.SimulationResult)
+# One shot's time on the device.
+assert_type(lowered.shot_duration(), pulse.Time)
+assert_type(lowered.shot_duration(reset=200 * pulse.us), pulse.Time)
+assert_type(lowered.shot_duration(reset="relax", residual=1e-3), pulse.Time)
+lowered.shot_duration(residual="low")  # type: ignore[arg-type]
+assert_type(pulse.Controller(shot=pulse.controller.Shot(overhead=2 * pulse.us)).shot, Shot | None)
+assert_type(pulse.controller.Shot(period=1 * pulse.us).period, float | pulse.Time | None)
 # Every module has a generic one, which binds a call's new values.
 assert_type(lowered.generic, pulse.ScheduledKernel)
 assert_type(pulse.simulate(lowered.generic, 0.7), pulse.SimulationResult)

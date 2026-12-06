@@ -1188,6 +1188,42 @@ class ScheduledKernel:
             return Time(end / self.quantum_system.clock_ghz)
         return _time(end * denominator, numerator)
 
+    def shot_duration(
+        self, reset: float | Time | str = 0.0, *, residual: float | None = None
+    ) -> Time:
+        """How long one shot of the program takes on the device, as a time
+        (``float()`` is in ns), for a planner to budget device time:
+
+        - the program to the latest it can end (``timing.latest_end_cycles``:
+          each wait whose length is known only when it runs at its highest,
+          so the longest shot; a program with a wait of no highest has none,
+          an ``InvalidValueError`` naming the wait);
+        - then *reset*, the wait the qudits are given before the next shot:
+          0 (the default, for a program that resets them itself), a time or
+          a number of ns, or ``"relax"``, the wait after which every qudit
+          the program uses, left wholly excited, has relaxed to within
+          *residual* of its thermal population ``p``: the longest of ``T1
+          ln((1 - p) / residual)`` over those qudits, from the quantum
+          system's T1 and thermal populations (a qudit that states no T1 is
+          an ``InvalidValueError`` naming it). Where a readout's resonator
+          is still emptying (``DispersiveReadout.depletion_ns``) after the
+          program ends, from the readout's own latest end, the longer of
+          the two counts;
+        - then each controller's ``shot`` (``Controller(shot=Shot(...))``):
+          its ``overhead``, and its ``result_transfer`` for each readout it
+          makes in a shot (a loop's rounds each count, and so do both arms
+          of a measured ``if``), of the controller that takes longest;
+        - rounded up to a whole number of the controllers' ``period``, where
+          they state one (of several that differ, their least common
+          multiple, an ``InvalidValueError`` where that is not a whole
+          number of program-clock cycles).
+
+        ``print(program.timing)`` shows each part, without a reset, where a
+        controller states a ``shot``."""
+        from ._shot_time import shot
+
+        return Time(shot(self, reset, residual).total)
+
     @property
     def schedule(self) -> Sequence[ScheduledEvent]:
         """The drives, readouts and waits with their timing.

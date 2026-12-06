@@ -173,6 +173,79 @@ starts between ``min_shift_cycles`` and ``max_shift_cycles`` later
 its ``wait``: ``"bounded"``, ``"timeout"`` or ``"blocking"`` (see
 :doc:`backend_program`).
 
+.. _timing-one-shot:
+
+How long one shot takes on the device
+-------------------------------------
+
+A program runs once per shot, and a device spends more on a shot than the
+program: the qudits must be reset before the next one, a readout's resonator
+must empty, and the controller takes time of its own between shots.
+``ScheduledKernel.shot_duration`` adds it up, so that a planner can budget
+device time:
+
+.. code-block:: python
+   :class: fragment
+
+   from cudaq_pulse.controller import Shot
+
+   controller = pulse.Controller(
+       feedback_latency_cycles=200,
+       shot=Shot(
+           overhead=2 * pulse.us,  # to arm again, take the next trigger
+           result_transfer=50 * pulse.ns,  # per readout of a shot
+           period=1 * pulse.us,  # shots start on this clock
+       ),
+   )
+   scheduled = pulse.compile(program, control_system=controller).lower(q)
+   scheduled.shot_duration()                         # the program resets itself
+   scheduled.shot_duration(reset=200 * pulse.us)     # a wait for relaxation
+   scheduled.shot_duration(reset="relax", residual=1e-3)
+
+Each is a time; ``shots * float(scheduled.shot_duration(...))`` is the device
+time of a run in ns. A shot is:
+
+- the program to the latest it can end, ``timing.latest_end_cycles``: a
+  wait whose length is an answer counts at its highest, so this is the
+  longest shot. A program with a wait of no highest length has none, and
+  ``shot_duration`` names the wait;
+- then the reset: 0 by default (a program that resets its qudits, as with
+  a measured ``if``, needs no more), a time, or ``"relax"``, the wait after
+  which every qudit the program uses, left wholly excited, is within
+  ``residual`` of its thermal population ``p``: the longest of ``T1 ln((1 -
+  p) / residual)``, from the quantum system's T1 and thermal populations.
+  A qudit with no T1 is refused by name. Where a readout's resonator is
+  still emptying when the program ends (``DispersiveReadout.depletion_ns``,
+  else ln(100) / kappa, from the readout's own latest end), the longer of
+  that and the reset counts;
+- then the overhead of the controller's ``shot``, and its
+  ``result_transfer`` for each readout a shot makes (each round of a loop
+  counts; both arms of a measured ``if`` count, the most a shot can make). Of several controllers,
+  the one that takes longest counts;
+- rounded up to a whole number of the shot's ``period``, where a
+  controller states one. Several controllers with different periods meet
+  at their least common multiple (0.5 and 0.75 ns at 1.5 ns), refused by
+  name where that is not a whole number of program-clock cycles.
+
+The feedback turnaround is part of the program already: a schedule waits
+``feedback_latency_cycles`` after a readout before anything that depends on
+it. ``print(scheduled.timing)`` shows each part of a shot without a reset,
+where a controller states a ``shot``:
+
+.. code-block:: text
+   :class: output
+
+   exact: no point where timing can move
+   one shot, without a reset (shot_duration(reset=...) adds one): 4000 ns
+     program, to its latest end: 1140 ns
+     controller overhead: 2000 ns
+     result transfer, 2 readouts: 100 ns
+     on a shot period of 1000 ns: 4000 ns
+
+The ``Shot`` is the controller's own: ``as_dict()`` and a system file hold
+it, as ``"shot"``, only where a controller states one, and no export lists
+it. A controller without one is made, written and exported as before.
+
 Where such a point cannot be
 ----------------------------
 
