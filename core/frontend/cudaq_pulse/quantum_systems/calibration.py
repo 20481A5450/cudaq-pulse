@@ -318,7 +318,7 @@ class Calibration:
             ):
                 return target
         from ._from_calibration import made_by, mark, marked
-        from .base import Coupling, DispersiveReadout, _Calibrations
+        from .base import Coupling, DispersiveReadout, _Calibrations, _two_state_confusion
         from .transmon import _calibrated_pulses
 
         made_here = made_by(self)
@@ -366,7 +366,7 @@ class Calibration:
                     changes["calibrations"] = mark(calibrations, self, extra, q.label)
                 readout = q.readout
                 if errors is not None and readout.__class__ is DispersiveReadout:
-                    changes["readout"] = readout.replace(error_0to1=errors[0], error_1to0=errors[1])
+                    changes["readout"] = readout.replace(confusion=_two_state_confusion(*errors))
                 if changes:
                     q = q.replace(**changes)
             calibrated[i] = q

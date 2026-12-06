@@ -1097,7 +1097,9 @@ def test_a_calibration_that_is_not_shipped_is_written_with_its_data(tmp_path):
 
 
 def test_a_qudit_s_drive_and_readout_round_trip_through_the_system_file():
-    readout = DispersiveReadout(frequency_hz=7.1e9, linewidth_hz=1e6, error_1to0=0.02)
+    readout = DispersiveReadout(
+        frequency_hz=7.1e9, linewidth_hz=1e6, confusion=[[1, 0], [0.02, 0.98]]
+    )
     qudits = {
         0: PhysicalQudit(
             0,

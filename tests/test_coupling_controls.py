@@ -243,16 +243,17 @@ def test_a_charge_coupling_is_made_through_its_qudits_tunings(shipped):
 
 def test_the_published_system_and_untuned_systems_are_unchanged():
     published = transmon_surface17(calibration=None)
-    # The shipped system has the fingerprint it always had: its tunings follow
-    # from its calibration, which is in it.
+    # The shipped system's fingerprint: its tunings follow from its
+    # calibration, which is in it; it changed once, when its readouts came to
+    # state their assignment errors as a confusion matrix.
     assert pulse.quantum_system("transmon_surface17").fingerprint == (
-        "c206f28b5e1c7f2351cc47c17f36449b"
+        "27b8d67383fb02d91563be0399c358f9"
     )
     # Fingerprints of systems without tunings, as before tunings existed.
     assert pulse.quantum_system("transmon_lattice:3").fingerprint == (
         "9814de8af8ac7d098baf74228631cfd4"
     )
-    assert published.fingerprint == "acdf23ba20dd32bca283e0e63696d9af"
+    assert published.fingerprint == "4883a0a9567fc7c2b58d1ef919154605"
     assert _pair().fingerprint == "0cc289b040d470cdc776a0bc3d7526ca"
     # A qudit and a coupling without them are of their classes, as they were.
     plain = _pair()

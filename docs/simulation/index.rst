@@ -45,8 +45,12 @@ of ``pulse.simulate`` that choose what the model includes
   default) or its Hahn-echo T2 (``"t2_echo"``), which every simulated qudit
   must have.
 - ``readout``: ``"ideal"`` (the default) reports the measured level.
-  ``"model"`` reports through each qubit's assignment errors, and
-  ``"model_with_decay"`` adds relaxation during the readout window.
+  ``"model"`` reports through each qudit's assignment error, the
+  ``confusion`` matrix of its ``DispersiveReadout``, and
+  ``"model_with_decay"`` adds relaxation during the readout window. A
+  mapping from qudits to matrices, ``readout={q: [[0.98, 0.02], [0.1,
+  0.9]]}``, gives those qudits' matrices for this simulation alone (see
+  `Readout errors`_).
 - ``levels``: levels per qudit. By default each qudit has the levels its
   quantum system's simulation model declares for it (3 for a
   ``TransmonModel``); an int sets every qudit's, and a dict by quantum
@@ -291,8 +295,9 @@ Hardware runs nothing for the statement: the exports and controllers take
 the program as if it were not there. In MLIR it is ``simulation.expectation``,
 in a dialect of its own that a program loads only when it holds one. A
 statement in a loop or in an arm of an ``if``, a kernel called with a schedule
-of its own, the GPU backend, ``readout="model"``, ``branches="sampled"`` and
-classical calls are refused by name for now. Two square drives that the
+of its own, the GPU backend, ``branches="sampled"`` and classical calls are
+refused by name for now. Under a readout model a branch is a path of reported
+levels and true ones, and its values are those of its true state. Two square drives that the
 passes join into one are joined across a statement too, which then reads the
 joined drive where the first one ended. A statement the kernel does not return
 is simulated as well: its values are in each branch's ``values``. Where a
@@ -300,6 +305,49 @@ qudit's lines are fetched never moves a statement. An expectation of a qudit
 whose lines only statements take (no drive, readout, wait, sync or phase
 change) is refused when the kernel compiles; a qudit the program only waits
 on is left to decay.
+
+Readout errors
+~~~~~~~~~~~~~~
+
+A readout's assignment error is the ``confusion`` of its
+``DispersiveReadout``: one row per true level, one column per reported
+level, ``confusion[k][r]`` the chance that level ``k`` is reported ``r``.
+Each row is a distribution; the matrix may be rectangular, as a
+discriminator of two outcomes is for a transmon of three levels:
+
+.. code-block:: python
+
+   from cudaq_pulse.quantum_systems import DispersiveReadout
+
+   two_outcomes = DispersiveReadout(
+       confusion=[
+           [0.98, 0.02],  # |0>
+           [0.10, 0.90],  # |1>
+           [0.25, 0.75],  # |2>, read by a discriminator of two outcomes
+       ]
+   )
+
+A level past the last row, or a qudit without a matrix, is reported as
+itself. Under ``readout="model"`` the state is projected on the true level,
+and everything the program does next follows the reported one, as on a
+device: a measured ``if`` takes the arm of the reported level, a classical
+call receives it, and ``records`` and ``returned`` hold it.
+``result.true_records`` holds, row for row with ``records``, the level each
+qudit was in; with ``readout="ideal"`` it is ``records``. A seed gives the
+same rows of both every run.
+
+``readout={q: matrix}`` gives a qudit's matrix for one simulation, in place
+of its quantum system's, so a sweep of the error needs no new quantum
+system. Here the active reset above, whose arm follows a wrong report too:
+
+.. code-block:: python
+
+   for error in (0.0, 0.01, 0.05):
+       matrix = [[1 - error, error], [error, 1 - error]]
+       swept = pulse.simulate(
+           scheduled, readout={qs.qudits[0]: matrix}, shots_count=1000, seed=7
+       )
+       wrong = (swept.records != swept.true_records).mean()   # about error
 
 What is not modeled
 -------------------
@@ -314,7 +362,7 @@ What is not modeled
   system states.
 - A readout is simulated as a measurement at the end of its pulse. It
   reports the measured level unless ``readout="model"`` sends the outcome
-  through the qudit's assignment errors.
+  through the qudit's confusion matrix.
 - The qudits a program gets no line on are left out, with their couplings,
   as classical spectators in their ground state.
 - The counter-rotating terms of drives and couplings are dropped.

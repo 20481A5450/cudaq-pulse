@@ -50,7 +50,9 @@ _NEGLIGIBLE = 1e-14
 
 @dataclass
 class _Leaf:
-    """One branch of the call tree: its state, path, shots and calls."""
+    """One branch of the call tree: its state, path (the reported level of
+    each measurement), shots and calls, and the true level of each
+    measurement (``truth``, by the path's keys)."""
 
     state: Any
     path: list[tuple[tuple[int, tuple[int, ...]], int]]
@@ -58,59 +60,81 @@ class _Leaf:
     weight: float
     calls: list[CallRecord]
     end: float = 0.0
+    truth: Mapping[tuple[int, tuple[int, ...]], int] | None = None
 
 
 class ReadoutModel:
-    """Per-qudit assignment matrices: P(report r | true k).
+    """Per-qudit assignment: what each true level is reported as, with its
+    probability.
 
-    For a qubit, its ``DispersiveReadout`` gives ``error_1to0`` (|1>
-    reported 0) and ``error_0to1`` (|0> reported 1); without a readout it
-    is ideal, and another readout is ``UnsupportedError``. With
-    ``decay=True`` relaxation during the readout window (the
-    ``duration_ns`` of its ``READOUT`` calibration) adds
-    1 - exp(-t / (2 T1)) to the |1> -> 0 error. Higher levels are reported
-    as themselves.
+    A qudit's ``DispersiveReadout`` gives its ``confusion`` (row ``k``:
+    true level ``k``, column ``r``: reported ``r``), or *matrices*, by
+    quantum system qudit index, give one in its place (``simulate(...,
+    readout={q: matrix})``, checked there); without a readout, or a matrix,
+    it is ideal, and another readout is ``UnsupportedError``. A level past
+    the matrix's last row is reported as itself. With ``decay=True``
+    relaxation during the readout window (the ``duration_ns`` of its
+    ``READOUT`` calibration) reports a ``|1>`` that decays, with probability
+    1 - exp(-t / (2 T1)), as 0: row 1 becomes that mixture of itself and a
+    certain 0.
     """
 
     def __init__(
-        self, target: Any, qudits: Sequence[int], dims: Sequence[int], decay: bool
+        self,
+        target: Any,
+        qudits: Sequence[int],
+        dims: Sequence[int],
+        decay: bool,
+        matrices: Mapping[int, Any] | None = None,
     ) -> None:
         from cudaq_pulse.quantum_systems.base import DispersiveReadout
 
-        self.matrices: dict[int, np.ndarray] = {}
+        self.columns: dict[int, list[list[tuple[int, float]]]] = {}
         for position, qudit in enumerate(qudits):
             q = target.qudits[qudit]
             r = q.readout
             d = dims[position]
-            m = np.eye(d)
-            if r is None:
-                self.matrices[position] = m
-                continue
-            if not isinstance(r, DispersiveReadout):
-                from .._errors import UnsupportedError
+            given = None if matrices is None else matrices.get(qudit)
+            if given is None:
+                if r is None:
+                    confusion = None
+                elif not isinstance(r, DispersiveReadout):
+                    from .._errors import UnsupportedError
 
-                raise UnsupportedError(
-                    f"no readout model for {type(r).__name__} (qudit {qudit}): reported "
-                    "outcomes come from a DispersiveReadout's errors"
-                )
-            to0, to1 = float(r.error_1to0), float(r.error_0to1)
-            pulse = q._calibrations.get("readout")
+                    raise UnsupportedError(
+                        f"no readout model for {type(r).__name__} (qudit {qudit}): reported "
+                        "outcomes come from a DispersiveReadout's confusion"
+                    )
+                else:
+                    confusion = r.confusion
+            else:
+                confusion = given
+            rows = [list(row) for row in confusion] if confusion is not None else []
+            pulse = q._calibrations.get("readout") if r is not None else None
             window = None if pulse is None else pulse.duration_ns
-            if decay and window is not None:
+            if decay and window is not None and d >= 2:
                 t1 = q.t1_us
                 if t1.__class__ is MappingProxyType:
                     # Stated per transition: a 1 is read as 0 by its decay 1 -> 0.
                     t1 = t1.get((1, 0), 0.0)
                 if t1 > 0:
-                    to0 = to0 + (1 - to0) * (1 - math.exp(-float(window) / (2e3 * t1)))
-            if d >= 2:
-                m[0, 0], m[1, 0] = 1 - to1, to1
-                m[0, 1], m[1, 1] = to0, 1 - to0
-            self.matrices[position] = m
+                    lost = 1 - math.exp(-float(window) / (2e3 * t1))
+                    while len(rows) < 2:
+                        k = len(rows)
+                        rows.append([1.0 if r_ == k else 0.0 for r_ in range(max(2, k + 1))])
+                    row = rows[1]
+                    rows[1] = [
+                        (1 - lost) * p + (lost if r_ == 0 else 0.0) for r_, p in enumerate(row)
+                    ]
+            self.columns[position] = [
+                [(r_, float(p)) for r_, p in enumerate(rows[k]) if p > 0]
+                if k < len(rows)
+                else [(k, 1.0)]
+                for k in range(d)
+            ]
 
     def reports(self, position: int, true_level: int) -> list[tuple[int, float]]:
-        column = self.matrices[position][:, true_level]
-        return [(r, float(p)) for r, p in enumerate(column) if p > 0]
+        return self.columns[position][true_level]
 
 
 def _schedule_end(module: Any, clock_ghz: float) -> float:
@@ -441,7 +465,7 @@ def simulate_tree(
                 )
             return
         if found is None or found[4] > end_here:
-            leaves.append(_Leaf(state, path, count, weight, calls, max(t, end_here)))
+            leaves.append(_Leaf(state, path, count, weight, calls, max(t, end_here), truth))
             return
         index, iteration, qudit, start, end = found
         key = (index, tuple(iteration))

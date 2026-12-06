@@ -383,12 +383,15 @@ def test_the_calibrated_pulses_and_readout_errors_reach_the_quantum_system(cal):
         assert x12.amplitude == pytest.approx(math.pi / (math.sqrt(2.0) * area), rel=0.01)
         readout = qs.physical_qudits[qudit.index].readout
         error = cal.value("readout", "assignment", q.label, "error_0to1")
-        assert (readout.error_0to1, readout.error_1to0) == (error, error)
+        if error:
+            assert readout.confusion == ((1 - error, error), (error, 1 - error))
+        else:
+            assert readout.confusion is None
         bare = published.qudit(q.label)
         assert bare.get_calibration(pulse.gates.X).beta_ns == 0.0
         with pytest.raises(pulse.NotFoundError, match=r"X \(1, 2\)"):
             bare.get_calibration(pulse.gates.X, transition=(1, 2))
-        assert published.physical_qudits[bare.index].readout.error_1to0 == 0.0
+        assert published.physical_qudits[bare.index].readout.confusion is None
 
 
 def test_the_shipped_quantum_system_is_the_published_one_calibrated(cal):

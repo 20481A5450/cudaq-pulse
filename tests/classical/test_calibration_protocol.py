@@ -103,7 +103,7 @@ def test_adaptive_t1_tracks_the_papers_device_on_the_controller():
         t1_us=160.0,
         t2_star_us=100.0,
         thermal_population=0.0,
-        readout=qudit.readout.replace(error_1to0=0.11, error_0to1=0.14),
+        readout=qudit.readout.replace(confusion=[[0.86, 0.14], [0.11, 0.89]]),
     )
     target = base.replace(qudits={**base.physical_qudits, 0: device_qudit})
     dev, q = _device(target)

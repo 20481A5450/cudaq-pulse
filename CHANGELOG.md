@@ -13,6 +13,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Readout errors of any shape, and each shot's true levels.** A readout's
+  assignment error is a matrix, `DispersiveReadout(confusion=...)`: one row
+  per true level and one column per reported level, `confusion[k][r]` the
+  chance that level `k` is reported `r`. Each row must be a distribution (a
+  quantum system refuses one that is not, at its path), and the matrix may be
+  rectangular: `[[0.98, 0.02], [0.1, 0.9], [0.25, 0.75]]` reads a third level
+  with a discriminator of two outcomes. A level past the last row is reported
+  as itself. Under `simulate(..., readout="model")` the state is projected on
+  the true level and everything after follows the reported one, as on a
+  device: a measured `if` takes the reported level's arm whatever the
+  matrix's size, a classical call receives it, and `records` and `returned`
+  hold it. `result.true_records` holds, row for row with `records`, the level
+  each qudit was in (with `readout="ideal"` it is `records`); a seed gives
+  the same rows of both. `simulate(..., readout={q: matrix})` gives qudits
+  their matrices for one simulation, by index or handle, checked by name.
+  A program that takes an expectation now simulates under a readout model;
+  its values are those of each branch's true state. The default stays
+  `readout="ideal"`.
 - **How long one shot takes on the device.**
   `scheduled.shot_duration(reset=...)` gives, as a time, what one shot costs
   the device beside the program, so that a planner can budget device time:
@@ -260,8 +278,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `simulation.expectation`, in a dialect of its own that is loaded only for a
   program that holds one, so programs without it compile, schedule, simulate
   and export as before. A statement in a loop or an arm of an if, the GPU
-  backend, `readout="model"`, `branches="sampled"` and classical calls are
-  refused by name for now. The name is not yet in `ops.__all__`: a kernel
+  backend, `branches="sampled"` and classical calls are refused by name for
+  now. The name is not yet in `ops.__all__`: a kernel
   imports it (`from cudaq_pulse.ops import expectation`). The T-state
   injection tutorial's helper that reads `<Z>` from the branches is now named
   `bloch_component`.
@@ -1216,6 +1234,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulator is unchanged.
 
 ### Changed
+
+- **`DispersiveReadout(confusion=...)` replaces `error_1to0` and
+  `error_0to1`.** The two assignment errors of a qubit are the matrix
+  `[[1 - error_0to1, error_0to1], [error_1to0, 1 - error_1to0]]`; the
+  shipped `transmon_surface17` states its calibrated errors so, and a qudit
+  with no assignment error has no matrix (`None`). A system file written
+  with the two errors reads them as that matrix, with no new format; one
+  that states both forms is refused. A system with a `DispersiveReadout`
+  takes a new fingerprint, of its matrix. The estimators of
+  `cudaq_pulse.classical.calibration` still take the two errors as numbers.
+  `model_with_decay` reads a `|1>` that decays during the window as 0, as
+  before, now as a mixture of row 1 and a certain 0.
 
 - **A `transmon_lattice` name with a qudit count that is not a whole number
   says what it got.** `pulse.quantum_system("transmon_lattice:-1")`, `:4.0`

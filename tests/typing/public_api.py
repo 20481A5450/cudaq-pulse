@@ -139,6 +139,9 @@ assert_type(pulse.controller.Shot(period=1 * pulse.us).period, float | pulse.Tim
 # Every module has a generic one, which binds a call's new values.
 assert_type(lowered.generic, pulse.ScheduledKernel)
 assert_type(pulse.simulate(lowered.generic, 0.7), pulse.SimulationResult)
+# Readout errors by qudit for one simulation, and each shot's true levels.
+modelled = pulse.simulate(lowered, readout={0: [[0.9, 0.1], [0.2, 0.8]]}, shots_count=10)
+assert_type(modelled.true_records, npt.NDArray[np.int64] | None)
 assert_type(lowered.generic.bind([0.7]), pulse.ScheduledKernel)
 # A program's values are rebound by name, the schedule kept.
 assert_type(lowered.rebind({"amp": 0.7}), pulse.ScheduledKernel)
@@ -310,6 +313,8 @@ pulse.controller(3)  # type: ignore[arg-type]
 readout = DispersiveReadout(frequency_hz=7.0e9, linewidth_hz=1.0e6)
 assert_type(readout.frequency_hz, float | None)
 assert_type(readout.efficiency, float)
+assert_type(readout.confusion, tuple[tuple[float, ...], ...] | None)
+DispersiveReadout(confusion=[[0.98, 0.02], [0.1, 0.9]])
 assert_type(readout.replace(linewidth_hz=2.0e6), DispersiveReadout)
 DispersiveReadout(7.0e9)  # type: ignore[call-arg]
 DispersiveReadout(photon_number=4.0)  # type: ignore[call-arg]

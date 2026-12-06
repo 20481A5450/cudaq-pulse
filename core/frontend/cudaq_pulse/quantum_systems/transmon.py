@@ -27,6 +27,7 @@ from .base import (
     ReadoutPulse,
     _Calibrations,
     _Description,
+    _two_state_confusion,
 )
 
 if TYPE_CHECKING:
@@ -172,14 +173,14 @@ def _build_surface17(calibration: Calibration | None) -> _Description:
         pulses, idle_exchange = calibration._qudit_pulses(), calibration._idle_exchange
     for index, q in enumerate(_k.QUDITS):
         given = calibrations[q.label[0]]
-        error_0to1 = error_1to0 = 0.0
+        confusion = None
         values = pulses.get(q.label)
         if values is not None:
             beta, pulse, errors = values
             if beta is not None or pulse is not None:
                 given = _calibrated_pulses(given, beta, pulse, made)
             if errors is not None:
-                error_0to1, error_1to0 = errors
+                confusion = _two_state_confusion(*errors)
         qudits[index] = PhysicalQudit(
             index=index,
             frequency_hz=q.idle_frequency_hz,
@@ -194,8 +195,7 @@ def _build_surface17(calibration: Calibration | None) -> _Description:
                 frequency_hz=q.readout_frequency_hz,
                 dispersive_shift_hz=q.dispersive_shift_hz,
                 linewidth_hz=q.kappa_eff_hz,
-                error_1to0=error_1to0,
-                error_0to1=error_0to1,
+                confusion=confusion,
             ),
             calibrations=given,
         )

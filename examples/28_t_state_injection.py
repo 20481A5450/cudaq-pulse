@@ -300,7 +300,7 @@ def transmon(index, frequency_hz, thermal_population=0.0):
         t2_star_us=80.0,
         anharmonicity_hz=-2.2e8,
         thermal_population=thermal_population,
-        readout=DispersiveReadout(error_1to0=0.01, error_0to1=0.005),
+        readout=DispersiveReadout(confusion=[[0.995, 0.005], [0.01, 0.99]]),
         calibrations={
             pulse.gates.X: DragPulse(duration_ns=40.0, sigma_ns=10.0),
             pulse.gates.READOUT: ReadoutPulse(duration_ns=300.0, amplitude=0.05),

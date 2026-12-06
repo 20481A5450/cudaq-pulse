@@ -58,7 +58,7 @@ def test_a_component_is_a_read_only_value():
     assert a == b and hash(a) == hash(b)
     assert a != DispersiveReadout(frequency_hz=7e9) and a != MicrowaveDrive()
     assert repr(a) == "DispersiveReadout(frequency_hz=7000000000.0, linewidth_hz=1000000.0)"
-    assert (a.frequency_hz, a.efficiency, a.error_1to0, a.depletion_ns) == (7e9, 0.5, 0.0, None)
+    assert (a.frequency_hz, a.efficiency, a.confusion, a.depletion_ns) == (7e9, 0.5, None, None)
     with pytest.raises(AttributeError, match="is read-only"):
         a.linewidth_hz = 2e6  # type: ignore[misc]
     with pytest.raises(AttributeError):
@@ -85,8 +85,7 @@ def test_the_components_hold_physics_and_not_tuned_pulses():
         "dispersive_shift_hz",
         "linewidth_hz",
         "efficiency",
-        "error_1to0",
-        "error_0to1",
+        "confusion",
         "depletion_ns",
     )
     for tuned in ("x_amplitude", "x_duration_ns", "x_sigma_ns"):
