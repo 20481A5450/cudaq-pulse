@@ -1762,6 +1762,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A quantum system of one qudit says "1 qudit".** Its `repr`, the `repr`
+  of a quantum system with parameter drift and the doctor's "Process quantum
+  system" line said `1 qudits`; they now say `1 qudit`, as
+  `<QuantumSystem transmon_lattice:1 (1 qudit)>`. Two or more qudits print
+  as before.
 - **A program with a coupling line simulates correctly on free-threaded
   CPython.** Its simulation ran a copy of the simulate function: the same
   code object with other globals. Free-threaded CPython 3.14 caches the
