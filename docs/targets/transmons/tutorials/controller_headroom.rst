@@ -50,8 +50,12 @@ illustrative, not those of an instrument:
        max_program_duration=100 * pulse.us,
        feedback_latency_cycles=200,
    )
-   control_system = pulse.ControlSystem(controllers=[box], max_concurrent_drives=4)
-   system = pulse.quantum_system("transmon_surface17").replace(control_system=control_system)
+   control_system = pulse.ControlSystem(
+       controllers=[box], max_concurrent_drives=4
+   )
+   system = pulse.quantum_system("transmon_surface17").replace(
+       control_system=control_system
+   )
 
    names = {q.index: q.label for q in system.physical_qudits.values()}
    ancilla = system.qudit("Z2")
@@ -129,14 +133,20 @@ controller's fields:
            max(line["tones"] for line in lines),
            box.max_frequencies_per_line,
        ),
-       "max_concurrent_drives": (row["lanes"]["drive"]["peak"], row["lanes"]["drive"]["most"]),
+       "max_concurrent_drives": (
+           row["lanes"]["drive"]["peak"],
+           row["lanes"]["drive"]["most"],
+       ),
        "max_program_duration (ns)": (
            row["duration_cycles"] / row["clock_ghz"],
            float(box.max_program_duration),
        ),
    }
    for limit, (value, bound) in used.items():
-       print(f"{limit:26} {value:>8g} of {bound:>8g}  ({100 * value / bound:5.1f}%)")
+       print(
+           f"{limit:26} {value:>8g} of {bound:>8g}  "
+           f"({100 * value / bound:5.1f}%)"
+       )
 
 .. code-block:: text
    :class: output
@@ -175,14 +185,23 @@ past in ``exceeded``. A controller that holds 6 pulses, with 2 lanes:
 .. code-block:: python
 
    small = pulse.Controller(max_pulses=6, feedback_latency_cycles=200)
-   two_lanes = pulse.ControlSystem(controllers=[small], max_concurrent_drives=2)
+   two_lanes = pulse.ControlSystem(
+       controllers=[small], max_concurrent_drives=2
+   )
    tight = system.replace(control_system=two_lanes)
    handles = [tight.qudit(names[q.index]) for q in data]
    refused = pulse.compile(rounds_of, quantum_system=tight, schedule="asap")
 
    row = summary(refused, 1, tight.qudit("Z2"), *handles)
    for entry in row["exceeded"]:
-       print(entry["where"], entry["limit"], entry["value"], "of", entry["bound"], entry["unit"])
+       print(
+           entry["where"],
+           entry["limit"],
+           entry["value"],
+           "of",
+           entry["bound"],
+           entry["unit"],
+       )
 
 .. code-block:: text
    :class: output
@@ -206,9 +225,16 @@ sets how many rounds the compiler writes out:
 
    for rounds in (10, 100):
        kept = compiled.lower(rounds, ancilla, *data)
-       print(rounds, "rounds kept in a loop:", kept.metrics.op_count, "operations held")
+       print(
+           rounds,
+           "rounds kept in a loop:",
+           kept.metrics.op_count,
+           "operations held",
+       )
 
-   written_out = pulse.compile(rounds_of, quantum_system=system, unroll_threshold=1000)
+   written_out = pulse.compile(
+       rounds_of, quantum_system=system, unroll_threshold=1000
+   )
    try:
        written_out.lower(20, ancilla, *data)
    except pulse.CompilationError as error:
@@ -227,12 +253,17 @@ program over the period:
 
 .. code-block:: python
 
-   period = summary(compiled.lower(10, ancilla, *data))["loops"][0]["period_cycles"]
+   period = summary(
+       compiled.lower(10, ancilla, *data)
+   )["loops"][0]["period_cycles"]
    most_cycles = float(box.max_program_duration) * system.clock_ghz
    most = int(most_cycles // period)
    print(f"a round is {period} cycles; at most {most} rounds")
 
-   print(summary(compiled.lower(most, ancilla, *data))["duration_cycles"], "cycles")
+   print(
+       summary(compiled.lower(most, ancilla, *data))["duration_cycles"],
+       "cycles",
+   )
    try:
        compiled.lower(most + 1, ancilla, *data)
    except pulse.CompilationError as error:
@@ -270,7 +301,10 @@ keeps loops rolled and lists each waveform once. Their size, as JSON:
        flat = len(json.dumps(many.export_to_controller()))
        structured = len(json.dumps(many.export_to_controller(version=2)))
        sizes[rounds] = (flat, structured)
-       print(f"{rounds:>4} rounds: /1 {flat:>9,} bytes, /2 {structured:>6,} bytes")
+       print(
+           f"{rounds:>4} rounds: /1 {flat:>9,} bytes, "
+           f"/2 {structured:>6,} bytes"
+       )
 
 .. code-block:: text
    :class: output

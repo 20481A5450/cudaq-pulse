@@ -72,8 +72,11 @@ the probability ``1 - exp(-t / T1)`` that an excited qudit relaxes, and
 
 
          def qpu(feedback_ns):
-             """transmon_surface17 under a controller with this much feedback latency."""
-             controller = pulse.Controller(feedback_latency_cycles=round(2 * feedback_ns))
+             """transmon_surface17 under a controller with this much feedback
+             latency."""
+             controller = pulse.Controller(
+                 feedback_latency_cycles=round(2 * feedback_ns)
+             )
              control_system = pulse.ControlSystem(controllers=[controller])
              return pulse.quantum_system("transmon_surface17").replace(
                  control_system=control_system
@@ -83,7 +86,8 @@ the probability ``1 - exp(-t / T1)`` that an excited qudit relaxes, and
          system = qpu(100)
          names = {q.index: q.label for q in system.physical_qudits.values()}
          cz_ns = max(
-             c.get_calibration(pulse.gates.CZ).duration_ns for c in system.couplings
+             c.get_calibration(pulse.gates.CZ).duration_ns
+             for c in system.couplings
          )
 
 
@@ -245,24 +249,36 @@ system's description:
 
 
          def budget(program, system):
-             """Per qudit: idle decay, idle dephasing, the pulse-time bound and readout error."""
+             """Per qudit: idle decay, idle dephasing, the pulse-time bound and
+             readout error."""
              clock_ghz = system.clock_ghz
              rows = {}
              for row in program.exposure:
                  qudit = system.physical_qudits[row.qudit]
-                 busy_us = (row.drive_cycles + row.readout_cycles) / clock_ghz / 1000
+                 busy_us = (
+                     (row.drive_cycles + row.readout_cycles) / clock_ghz / 1000
+                 )
                  pulses = -math.expm1(-busy_us / qudit.t1_us)
                  reads = 0.0
                  if row.readout_cycles and qudit.readout is not None:
-                     reads = max(qudit.readout.error_1to0, qudit.readout.error_0to1)
+                     reads = max(
+                         qudit.readout.error_1to0, qudit.readout.error_0to1
+                     )
                  rows[qudit.label] = (row.decay, row.dephasing, pulses, reads)
              return rows
 
 
          rows = budget(program, system)
-         print(f"{'qudit':5} {'decay':>9} {'dephase':>9} {'pulses':>9} {'readout':>9} {'sum':>9}")
+         print(
+             f"{'qudit':5} {'decay':>9} {'dephase':>9} "
+             f"{'pulses':>9} {'readout':>9} {'sum':>9}"
+         )
          for label, parts in rows.items():
-             print(f"{label:5}" + "".join(f" {part:9.2e}" for part in parts) + f" {sum(parts):9.2e}")
+             print(
+                 f"{label:5}"
+                 + "".join(f" {part:9.2e}" for part in parts)
+                 + f" {sum(parts):9.2e}"
+             )
 
       .. code-block:: text
          :class: output
@@ -290,24 +306,36 @@ system's description:
       .. code-block:: python
 
          def budget(program, system):
-             """Per qudit: idle decay, idle dephasing, the pulse-time bound and readout error."""
+             """Per qudit: idle decay, idle dephasing, the pulse-time bound and
+             readout error."""
              clock_ghz = system.clock_ghz
              rows = {}
              for row in program.exposure:
                  qudit = system.physical_qudits[row.qudit]
-                 busy_us = (row.drive_cycles + row.readout_cycles) / clock_ghz / 1000
+                 busy_us = (
+                     (row.drive_cycles + row.readout_cycles) / clock_ghz / 1000
+                 )
                  pulses = -math.expm1(-busy_us / qudit.t1_us)
                  reads = 0.0
                  if row.readout_cycles and qudit.readout is not None:
-                     reads = max(qudit.readout.error_1to0, qudit.readout.error_0to1)
+                     reads = max(
+                         qudit.readout.error_1to0, qudit.readout.error_0to1
+                     )
                  rows[qudit.label] = (row.decay, row.dephasing, pulses, reads)
              return rows
 
 
          rows = budget(program, system)
-         print(f"{'qudit':7} {'decay':>9} {'dephase':>9} {'pulses':>9} {'readout':>9} {'sum':>9}")
+         print(
+             f"{'qudit':7} {'decay':>9} {'dephase':>9} "
+             f"{'pulses':>9} {'readout':>9} {'sum':>9}"
+         )
          for label, parts in rows.items():
-             print(f"{label:7}" + "".join(f" {part:9.2e}" for part in parts) + f" {sum(parts):9.2e}")
+             print(
+                 f"{label:7}"
+                 + "".join(f" {part:9.2e}" for part in parts)
+                 + f" {sum(parts):9.2e}"
+             )
 
       .. code-block:: text
          :class: output
@@ -348,9 +376,14 @@ every qudit waits longer in it:
          for feedback_ns in (100, 400):
              slower = qpu(feedback_ns)
              longer = round_on(slower)
-             data_rows = [r for r in longer.exposure if names[r.qudit].startswith("D")]
+             data_rows = [
+                 r for r in longer.exposure if names[r.qudit].startswith("D")
+             ]
              mean = sum(r.decay for r in data_rows) / len(data_rows)
-             print(f"{feedback_ns} ns of feedback: {float(longer.duration):g} ns, mean data decay {mean:.2e}")
+             print(
+                 f"{feedback_ns} ns of feedback: {float(longer.duration):g} ns, "
+                 f"mean data decay {mean:.2e}"
+             )
 
       .. code-block:: text
          :class: output
@@ -364,11 +397,22 @@ every qudit waits longer in it:
       .. code-block:: python
 
          for feedback_ns in (100, 400):
-             controller = pulse.Controller(feedback_latency_cycles=round(2 * feedback_ns))
-             slower = system.replace(control_system=pulse.ControlSystem(controllers=[controller]))
-             longer = check.lower(slower.qudit("storage"), slower.qudit("ancilla"))
-             mode = next(r for r in longer.exposure if names[r.qudit] == "storage")
-             print(f"{feedback_ns} ns of feedback: {float(longer.duration):g} ns, storage decay {mode.decay:.2e}")
+             controller = pulse.Controller(
+                 feedback_latency_cycles=round(2 * feedback_ns)
+             )
+             slower = system.replace(
+                 control_system=pulse.ControlSystem(controllers=[controller])
+             )
+             longer = check.lower(
+                 slower.qudit("storage"), slower.qudit("ancilla")
+             )
+             mode = next(
+                 r for r in longer.exposure if names[r.qudit] == "storage"
+             )
+             print(
+                 f"{feedback_ns} ns of feedback: {float(longer.duration):g} ns, "
+                 f"storage decay {mode.decay:.2e}"
+             )
 
       .. code-block:: text
          :class: output
@@ -399,12 +443,21 @@ over ``N`` rounds, the chance that a qudit decays at least once is
 
 
          z2 = system.qudit("Z2")
-         data = [system.qudit(names[d]) for layer in CZ_LAYERS for a, d in layer if a == z2.index]
+         data = [
+             system.qudit(names[d])
+             for layer in CZ_LAYERS
+             for a, d in layer
+             if a == z2.index
+         ]
          many = rounds_of.lower(100, z2, *data)
          for row in many.exposure:
              if names[row.qudit] == "D5":
                  at_least_once = 1 - (1 - row.decay) ** row.rounds
-                 print(f"D5, loop {row.loop}: {row.rounds} rounds, {row.decay:.2e} a round, {at_least_once:.2f} at least once")
+                 print(
+                     f"D5, loop {row.loop}: {row.rounds} rounds, "
+                     f"{row.decay:.2e} a round, "
+                     f"{at_least_once:.2f} at least once"
+                 )
 
       .. code-block:: text
          :class: output
@@ -430,7 +483,11 @@ over ``N`` rounds, the chance that a qudit decays at least once is
          for row in many.exposure:
              if names[row.qudit] == "storage":
                  at_least_once = 1 - (1 - row.decay) ** row.rounds
-                 print(f"storage, loop {row.loop}: {row.rounds} rounds, {row.decay:.2e} a round, {at_least_once:.2f} at least once")
+                 print(
+                     f"storage, loop {row.loop}: {row.rounds} rounds, "
+                     f"{row.decay:.2e} a round, "
+                     f"{at_least_once:.2f} at least once"
+                 )
 
       .. code-block:: text
          :class: output
@@ -466,7 +523,9 @@ wait a float sets, and compare:
       .. code-block:: python
 
          d5 = system.qudit("D5")
-         idle_cycles = next(r.idle_cycles for r in program.exposure if names[r.qudit] == "D5")
+         idle_cycles = next(
+             r.idle_cycles for r in program.exposure if names[r.qudit] == "D5"
+         )
          idle_ns = idle_cycles / system.clock_ghz
 
 
@@ -478,8 +537,13 @@ wait a float sets, and compare:
          held = hold.lower(d5, idle_ns)
          decay = held.exposure[0].decay
          thermal = system.physical_qudits[d5.index].thermal_population
-         relaxed = pulse.simulate(held, initial_state=[0.0, 1.0], levels=2).level_population(0)
-         print(f"idle {idle_ns:g} ns: decay {decay:.4e}, (1 - p) x decay {(1 - thermal) * decay:.4e}")
+         relaxed = pulse.simulate(
+             held, initial_state=[0.0, 1.0], levels=2
+         ).level_population(0)
+         print(
+             f"idle {idle_ns:g} ns: decay {decay:.4e}, "
+             f"(1 - p) x decay {(1 - thermal) * decay:.4e}"
+         )
          print(f"simulated P(0): {relaxed:.4e}")
 
       .. code-block:: text
@@ -498,7 +562,11 @@ wait a float sets, and compare:
 
          import numpy as np
 
-         idle_cycles = next(r.idle_cycles for r in program.exposure if names[r.qudit] == "storage")
+         idle_cycles = next(
+             r.idle_cycles
+             for r in program.exposure
+             if names[r.qudit] == "storage"
+         )
          idle_ns = idle_cycles / system.clock_ghz
 
 
@@ -508,14 +576,20 @@ wait a float sets, and compare:
 
 
          beta, levels = 2.0, 20
-         amplitudes = np.array([beta**k / math.sqrt(math.factorial(k)) for k in range(levels)])
+         amplitudes = np.array(
+             [beta**k / math.sqrt(math.factorial(k)) for k in range(levels)]
+         )
          start = amplitudes / np.linalg.norm(amplitudes)
          number = np.diag(np.arange(levels, dtype=float))
 
          held = hold.lower(storage, idle_ns)
          rho = pulse.simulate(held, initial_state=start).density_matrix
          lost = beta**2 - float(np.real(np.trace(rho @ number)))
-         print(f"idle {idle_ns:g} ns: n x exposure {beta**2 * held.exposure[0].decay:.4e}, simulated {lost:.4e}")
+         print(
+             f"idle {idle_ns:g} ns: "
+             f"n x exposure {beta**2 * held.exposure[0].decay:.4e}, "
+             f"simulated {lost:.4e}"
+         )
 
       .. code-block:: text
          :class: output

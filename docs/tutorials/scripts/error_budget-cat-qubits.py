@@ -80,24 +80,36 @@ print(program.exposure)
 
 # %% A budget per qubit
 def budget(program, system):
-    """Per qudit: idle decay, idle dephasing, the pulse-time bound and readout error."""
+    """Per qudit: idle decay, idle dephasing, the pulse-time bound and
+    readout error."""
     clock_ghz = system.clock_ghz
     rows = {}
     for row in program.exposure:
         qudit = system.physical_qudits[row.qudit]
-        busy_us = (row.drive_cycles + row.readout_cycles) / clock_ghz / 1000
+        busy_us = (
+            (row.drive_cycles + row.readout_cycles) / clock_ghz / 1000
+        )
         pulses = -math.expm1(-busy_us / qudit.t1_us)
         reads = 0.0
         if row.readout_cycles and qudit.readout is not None:
-            reads = max(qudit.readout.error_1to0, qudit.readout.error_0to1)
+            reads = max(
+                qudit.readout.error_1to0, qudit.readout.error_0to1
+            )
         rows[qudit.label] = (row.decay, row.dephasing, pulses, reads)
     return rows
 
 
 rows = budget(program, system)
-print(f"{'qudit':7} {'decay':>9} {'dephase':>9} {'pulses':>9} {'readout':>9} {'sum':>9}")
+print(
+    f"{'qudit':7} {'decay':>9} {'dephase':>9} "
+    f"{'pulses':>9} {'readout':>9} {'sum':>9}"
+)
 for label, parts in rows.items():
-    print(f"{label:7}" + "".join(f" {part:9.2e}" for part in parts) + f" {sum(parts):9.2e}")
+    print(
+        f"{label:7}"
+        + "".join(f" {part:9.2e}" for part in parts)
+        + f" {sum(parts):9.2e}"
+    )
 
 # Prints:
 #   qudit       decay   dephase    pulses   readout       sum
@@ -107,11 +119,22 @@ for label, parts in rows.items():
 
 # %% A slower control system
 for feedback_ns in (100, 400):
-    controller = pulse.Controller(feedback_latency_cycles=round(2 * feedback_ns))
-    slower = system.replace(control_system=pulse.ControlSystem(controllers=[controller]))
-    longer = check.lower(slower.qudit("storage"), slower.qudit("ancilla"))
-    mode = next(r for r in longer.exposure if names[r.qudit] == "storage")
-    print(f"{feedback_ns} ns of feedback: {float(longer.duration):g} ns, storage decay {mode.decay:.2e}")
+    controller = pulse.Controller(
+        feedback_latency_cycles=round(2 * feedback_ns)
+    )
+    slower = system.replace(
+        control_system=pulse.ControlSystem(controllers=[controller])
+    )
+    longer = check.lower(
+        slower.qudit("storage"), slower.qudit("ancilla")
+    )
+    mode = next(
+        r for r in longer.exposure if names[r.qudit] == "storage"
+    )
+    print(
+        f"{feedback_ns} ns of feedback: {float(longer.duration):g} ns, "
+        f"storage decay {mode.decay:.2e}"
+    )
 
 # Prints:
 #   100 ns of feedback: 880 ns, storage decay 8.40e-04
@@ -129,7 +152,11 @@ many = rounds_of.lower(100, storage, ancilla)
 for row in many.exposure:
     if names[row.qudit] == "storage":
         at_least_once = 1 - (1 - row.decay) ** row.rounds
-        print(f"storage, loop {row.loop}: {row.rounds} rounds, {row.decay:.2e} a round, {at_least_once:.2f} at least once")
+        print(
+            f"storage, loop {row.loop}: {row.rounds} rounds, "
+            f"{row.decay:.2e} a round, "
+            f"{at_least_once:.2f} at least once"
+        )
 
 # Prints:
 #   storage, loop None: 1 rounds, 2.00e-05 a round, 0.00 at least once
@@ -139,7 +166,11 @@ for row in many.exposure:
 # %% Check the idle error against a simulation
 import numpy as np
 
-idle_cycles = next(r.idle_cycles for r in program.exposure if names[r.qudit] == "storage")
+idle_cycles = next(
+    r.idle_cycles
+    for r in program.exposure
+    if names[r.qudit] == "storage"
+)
 idle_ns = idle_cycles / system.clock_ghz
 
 
@@ -149,14 +180,20 @@ def hold(mode, wait_ns: float):
 
 
 beta, levels = 2.0, 20
-amplitudes = np.array([beta**k / math.sqrt(math.factorial(k)) for k in range(levels)])
+amplitudes = np.array(
+    [beta**k / math.sqrt(math.factorial(k)) for k in range(levels)]
+)
 start = amplitudes / np.linalg.norm(amplitudes)
 number = np.diag(np.arange(levels, dtype=float))
 
 held = hold.lower(storage, idle_ns)
 rho = pulse.simulate(held, initial_state=start).density_matrix
 lost = beta**2 - float(np.real(np.trace(rho @ number)))
-print(f"idle {idle_ns:g} ns: n x exposure {beta**2 * held.exposure[0].decay:.4e}, simulated {lost:.4e}")
+print(
+    f"idle {idle_ns:g} ns: "
+    f"n x exposure {beta**2 * held.exposure[0].decay:.4e}, "
+    f"simulated {lost:.4e}"
+)
 
 # Prints:
 #   idle 740 ns: n x exposure 2.9589e-03, simulated 2.9591e-03

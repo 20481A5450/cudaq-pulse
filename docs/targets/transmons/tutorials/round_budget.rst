@@ -48,12 +48,17 @@ rule. The numbers are illustrative, not those of a device:
 
 
    def qpu(feedback_ns):
-       """transmon_surface17 under a controller with this much feedback latency."""
+       """transmon_surface17 under a controller with this much feedback
+       latency."""
        control_system = pulse.ControlSystem(
-           controllers=[pulse.Controller(feedback_latency_cycles=round(2 * feedback_ns))],
+           controllers=[
+               pulse.Controller(feedback_latency_cycles=round(2 * feedback_ns))
+           ],
            links={"decoder": pulse.Link(feedback_ns=50)},
        )
-       return pulse.quantum_system("transmon_surface17").replace(control_system=control_system)
+       return pulse.quantum_system("transmon_surface17").replace(
+           control_system=control_system
+       )
 
 
    system = qpu(100)
@@ -87,7 +92,9 @@ late, the outcome itself, says so:
 
        sync(a, r)
        outcome = readout(r, r.get_calibration(pulse.gates.READOUT))
-       in_time, answer = decode.submit([outcome]).result(timeout=timeout_ns * pulse.ns)
+       in_time, answer = decode.submit([outcome]).result(
+           timeout=timeout_ns * pulse.ns
+       )
        sync(a, r, *lines)
        if answer if in_time else outcome:
            drive(lines[0], lines[0].get_calibration(pulse.gates.X))
@@ -102,7 +109,9 @@ late, the outcome itself, says so:
            for a, d in layer
            if a == ancilla.index
        ]
-       return pulse.compile(corrected, quantum_system=system).lower(timeout_ns, ancilla, *data)
+       return pulse.compile(corrected, quantum_system=system).lower(
+           timeout_ns, ancilla, *data
+       )
 
 
    program = round_on(system, 1000)
@@ -139,7 +148,10 @@ its answer is due:
    }
    for stage, (start, end) in stages.items():
        print(f"{stage:23} {(end - start) / clock:7.1f} ns")
-   print(f"{'the round':23} {sum(end - start for start, end in stages.values()) / clock:7.1f} ns")
+   print(
+       f"{'the round':23} "
+       f"{sum(end - start for start, end in stages.values()) / clock:7.1f} ns"
+   )
 
 .. code-block:: text
    :class: output

@@ -24,7 +24,8 @@ data = [
     if a == ancilla.index
 ]
 cz_ns = max(
-    c.get_calibration(pulse.gates.CZ).duration_ns for c in system.couplings
+    c.get_calibration(pulse.gates.CZ).duration_ns
+    for c in system.couplings
 )
 
 
@@ -109,14 +110,22 @@ for levels in (2, 3):
         started = time.perf_counter()
         pulse.simulate(flips, levels=levels)
         seconds = time.perf_counter() - started
-        print(f"{k} qudits of {levels} levels, D = {levels**k}: {seconds:.3f} s")
+        print(
+            f"{k} qudits of {levels} levels, "
+            f"D = {levels**k}: {seconds:.3f} s"
+        )
 
 
 # %% On a GPU
 gpu_bytes = 80e9
 for levels in (2, 3):
-    most = max(k for k in range(1, 30) if 16 * (levels**k) ** 2 <= gpu_bytes)
-    print(f"{levels} levels: up to {most} qudits in 80 GB, the state alone")
+    most = max(
+        k for k in range(1, 30) if 16 * (levels**k) ** 2 <= gpu_bytes
+    )
+    print(
+        f"{levels} levels: up to {most} qudits in 80 GB, "
+        "the state alone"
+    )
 
 # Prints:
 #   2 levels: up to 16 qudits in 80 GB, the state alone

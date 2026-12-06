@@ -80,7 +80,8 @@ numbers of 16 bytes.
              if a == ancilla.index
          ]
          cz_ns = max(
-             c.get_calibration(pulse.gates.CZ).duration_ns for c in system.couplings
+             c.get_calibration(pulse.gates.CZ).duration_ns
+             for c in system.couplings
          )
 
 
@@ -289,7 +290,9 @@ them on readouts alone, at 2 levels:
              r = get_readout_line(aux)
              d = get_drive_line(aux)
              for _ in range(n):
-                 drive(d, square(quarter_ns * pulse.ns, (math.pi / 2) / quarter_ns))
+                 drive(
+                     d, square(quarter_ns * pulse.ns, (math.pi / 2) / quarter_ns)
+                 )
                  sync(d, r)
                  readout(r, square(200 * pulse.ns, 0.05))
                  sync(d, r)
@@ -343,7 +346,10 @@ faster than ``D * D``, as each step multiplies matrices of that size:
                  started = time.perf_counter()
                  pulse.simulate(flips, levels=levels)
                  seconds = time.perf_counter() - started
-                 print(f"{k} qudits of {levels} levels, D = {levels**k}: {seconds:.3f} s")
+                 print(
+                     f"{k} qudits of {levels} levels, "
+                     f"D = {levels**k}: {seconds:.3f} s"
+                 )
 
       On a 128-core x86-64 Linux host with ``OMP_NUM_THREADS=2``, Python
       3.12 and this page's build, on 2026-12-05, it printed (each a 40 ns
@@ -464,8 +470,13 @@ has no GPU. From sizes alone:
 
          gpu_bytes = 80e9
          for levels in (2, 3):
-             most = max(k for k in range(1, 30) if 16 * (levels**k) ** 2 <= gpu_bytes)
-             print(f"{levels} levels: up to {most} qudits in 80 GB, the state alone")
+             most = max(
+                 k for k in range(1, 30) if 16 * (levels**k) ** 2 <= gpu_bytes
+             )
+             print(
+                 f"{levels} levels: up to {most} qudits in 80 GB, "
+                 "the state alone"
+             )
 
       .. code-block:: text
          :class: output
@@ -485,8 +496,12 @@ has no GPU. From sizes alone:
       .. code-block:: python
 
          gpu_bytes = 80e9
-         most = max(n for n in range(2, 100_000) if 16 * (2 * n) ** 2 <= gpu_bytes)
-         print(f"a storage mode of up to {most:,} levels with its ancilla in 80 GB")
+         most = max(
+             n for n in range(2, 100_000) if 16 * (2 * n) ** 2 <= gpu_bytes
+         )
+         print(
+             f"a storage mode of up to {most:,} levels with its ancilla in 80 GB"
+         )
 
       .. code-block:: text
          :class: output
@@ -525,7 +540,9 @@ take:
 
       .. code-block:: python
 
-         print(16 * dimension, "bytes")  # 640 bytes, for the mode and its ancilla
+         print(
+             16 * dimension, "bytes"
+         )  # 640 bytes, for the mode and its ancilla
 
 Where to go next
 ----------------

@@ -95,7 +95,9 @@ def reads(aux, n: int):
     r = get_readout_line(aux)
     d = get_drive_line(aux)
     for _ in range(n):
-        drive(d, square(quarter_ns * pulse.ns, (math.pi / 2) / quarter_ns))
+        drive(
+            d, square(quarter_ns * pulse.ns, (math.pi / 2) / quarter_ns)
+        )
         sync(d, r)
         readout(r, square(200 * pulse.ns, 0.05))
         sync(d, r)
@@ -132,12 +134,18 @@ for levels in (10, 20, 40, 80):
 
 # %% On a GPU
 gpu_bytes = 80e9
-most = max(n for n in range(2, 100_000) if 16 * (2 * n) ** 2 <= gpu_bytes)
-print(f"a storage mode of up to {most:,} levels with its ancilla in 80 GB")
+most = max(
+    n for n in range(2, 100_000) if 16 * (2 * n) ** 2 <= gpu_bytes
+)
+print(
+    f"a storage mode of up to {most:,} levels with its ancilla in 80 GB"
+)
 
 # Prints:
 #   a storage mode of up to 35,355 levels with its ancilla in 80 GB
 
 
 # %% A state vector instead
-print(16 * dimension, "bytes")  # 640 bytes, for the mode and its ancilla
+print(
+    16 * dimension, "bytes"
+)  # 640 bytes, for the mode and its ancilla
