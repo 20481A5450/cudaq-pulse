@@ -102,6 +102,9 @@ PyObject *coupledControllerProgram(
     const std::optional<std::tuple<int64_t, int64_t, int64_t>> &own,
     CoupledFailure &failure);
 
+/// PulseModule::coupled_executions() of such a module: -1 past INT64_MAX.
+int64_t coupledExecutions(mlir::ModuleOp module);
+
 /// Sets the Python error for what a program asks that is not available yet
 /// (cudaq_pulse.UnsupportedError) and for what the compiler refuses of a
 /// kernel (cudaq_pulse.CompilationError): where the bindings' exception

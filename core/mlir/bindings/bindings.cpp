@@ -4148,6 +4148,21 @@ public:
       throw nb::python_error();
     return nb::steal<nb::object>(program);
   }
+
+  /// How many records coupled_controller_program() makes of a module that
+  /// holds a coupling line: its pulses (on any line, a coupling line's
+  /// included), readouts, waits, syncs, tone changes and classical calls,
+  /// each loop's body once per round, both arms of a branch; None past
+  /// 2**63. Counted without walking the program, so that the check can
+  /// refuse one too large to walk before it grows.
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) std::optional<int64_t>
+  coupled_executions() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    int64_t counted = cudaq_pulse::coupledExecutions(*module_);
+    if (counted < 0)
+      return std::nullopt;
+    return counted;
+  }
 #else
   /// For one walk of a module this PulseModule does not own: borrow() takes
   /// it, giveBack() hands it back, so that this PulseModule never destroys
@@ -10162,6 +10177,41 @@ cudaq_pulse::coupledEventTree(const std::shared_ptr<mlir::MLIRContext> &context,
   return tree.release().ptr();
 }
 
+int64_t cudaq_pulse::coupledExecutions(mlir::ModuleOp module) {
+  auto add = [](uint64_t a, uint64_t b) {
+    return checkedAdd(a, b).value_or(UINT64_MAX);
+  };
+  std::function<uint64_t(mlir::Block &)> count =
+      [&](mlir::Block &block) -> uint64_t {
+    uint64_t n = 0;
+    for (mlir::Operation &op : block) {
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+        int64_t trips = pulse::constantTripCount(loop).value_or(0);
+        if (trips > 0)
+          n = add(n, checkedMul(static_cast<uint64_t>(trips),
+                                count(*loop.getBody()))
+                         .value_or(UINT64_MAX));
+        continue;
+      }
+      llvm::StringRef name = op.getName().getStringRef();
+      if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                    pulse::DriveBasebandOp, pulse::SyncOp, classical::SubmitOp,
+                    classical::WaitOp>(op) ||
+          name == "pulse.shift_phase" || name == "pulse.set_phase" ||
+          name == "pulse.shift_frequency" || name == "pulse.set_frequency")
+        n = add(n, 1);
+      for (mlir::Region &region : op.getRegions())
+        for (mlir::Block &nested : region)
+          n = add(n, count(nested));
+    }
+    return n;
+  };
+  uint64_t counted = count(*module.getBody());
+  return counted > static_cast<uint64_t>(INT64_MAX)
+             ? -1
+             : static_cast<int64_t>(counted);
+}
+
 PyObject *cudaq_pulse::coupledControllerProgram(
     const std::shared_ptr<mlir::MLIRContext> &context, mlir::ModuleOp module,
     bool runTime, PyObject *parameters, PyObject *amplitudes,
@@ -10673,6 +10723,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "The lines and the events of the program, for a controller; a "
            "list `slots` gets each line's runtime-qudit slot, a list `ids` "
            "each event's op number (with_holds)")
+      .def("coupled_executions", &PulseModule::coupled_executions,
+           "How many records coupled_controller_program() makes, counted "
+           "without walking the program; None past 2**63")
       .def("coupled_controller_program",
            &PulseModule::coupled_controller_program, nb::arg("parameters"),
            nb::arg("amplitudes"), nb::arg("own").none() = nb::none(),

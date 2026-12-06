@@ -198,28 +198,44 @@ def _controllers(lowered: ScheduledKernel) -> tuple[Any, ...]:
     return () if machine.controller is None else (machine.controller,)
 
 
-def _refuse_unsupported(lowered: ScheduledKernel, controllers: Sequence[Any] = ()) -> None:
+def _refuse_unsupported(lowered: ScheduledKernel, controllers: Sequence[Any] | None = None) -> None:
     """Refuses by name what the check of a program that holds a coupling
-    line does not do yet."""
+    line does not do yet: a qudit that a call binds, a controller that plays
+    the program and has update buses (*controllers*, else those that play
+    its lines), and more records than the check walks one at a time,
+    counted before any is made."""
     if lowered._role is not None:
         raise UnsupportedError(
             "a program that holds a coupling line and binds qudits when it is called (a "
             "parameter annotated Qudit) does not compile for a control system yet; pass the "
             "qudits as static arguments"
         )
-    buses(controllers or _controllers(lowered))
+    buses(_playing(lowered) if controllers is None else controllers)
     module = lowered._module
     with lowered._lock:
-        executions = module.event_count(-1)
+        executions = module.coupled_executions()
     if executions is None or executions > MAX_EXECUTIONS:
+        counted = "more than 2**63" if executions is None else f"{executions:,}"
         raise UnsupportedError(
             "a program that holds a coupling line is checked against its controller's limits "
-            "one execution of its operations at a time, at most "
-            f"{MAX_EXECUTIONS:,} of them yet, and this one plays "
-            f"{'more than 2**63' if executions is None else f'{executions:,}'} (a loop's "
-            "rounds each count); give its loops fewer rounds, or compile it with no control "
-            "system to simulate it"
+            "one pulse, readout, wait, sync and tone change at a time, each loop round and "
+            f"both arms of a measured if counted, at most {MAX_EXECUTIONS:,} of them yet, and "
+            f"this one has {counted}; give its loops fewer rounds, or compile it with no "
+            "control system to simulate it"
         )
+
+
+def _playing(lowered: ScheduledKernel) -> list[Any]:
+    """The controllers that play a line of *lowered*."""
+    controllers = _controllers(lowered)
+    machine = lowered.options.machine
+    system = machine._system
+    if machine.controller is not None and len(controllers) <= 1:
+        return [machine.controller]
+    if system is not None and system._plays_everything:
+        return list(controllers[:1])
+    owners = {row.controller for row in lowered.lines if row.controller is not None}
+    return [controllers[index] for index in sorted(owners) if index < len(controllers)]
 
 
 # Why a program that holds a coupling line does not compile for a controller with update buses.
@@ -274,7 +290,7 @@ def _check(lowered: ScheduledKernel, limits: Controller | None) -> list[str]:
     machine = lowered.options.machine
     limits = limits if limits is not None else machine.controller
     other = limits is not machine.controller
-    _refuse_unsupported(lowered, (limits,) if other else ())
+    _refuse_unsupported(lowered, (limits,) if other else None)
     over: Sequence[str] = []
     if not other and (machine.controller is not None or machine._system is not None):
         over = _over_concurrency(_plain_view(lowered, _owners(lowered)))[0]
@@ -345,6 +361,7 @@ def _call_violations(view: ScheduledKernel) -> list[str]:
     from .compiler import _over_concurrency
     from .controller import _system_call_violations
 
+    _refuse_unsupported(view)
     seen = _plain_view(view, _owners(view))
     found = list(_system_call_violations(seen))
     over = _over_concurrency(seen)[0]
@@ -464,7 +481,7 @@ def _coupling_violations(
         out.extend(label(owner, text) for text in texts)
 
     if any(c is not None and c.supports is not None for c in controllers):
-        out.extend(_capabilities(lowered, lines, events, rows, controllers, owner_of))
+        out.extend(_capabilities(lowered, lines, events, rows, controllers, owner_of, set(found)))
 
     # The counts a controller keeps of all its lines.
     for owner, controller in enumerate(controllers):
@@ -528,12 +545,14 @@ def _capabilities(
     rows: Any,
     controllers: Sequence[Any],
     owner_of: Any,
+    said: set[str],
 ) -> list[str]:
     """What the pulses and waits on coupling lines need of their controller
     that it does not support (``Controller.supports``): ``"play"`` or
     ``"wait"``, ``"branch"`` in a measured branch, and ``"forward_outcome"``
     of the controller that reads a measurement it depends on; as the check
-    of a drive line words it."""
+    of a drive line words it, and each once: none of *said*, what the rest of
+    the check found."""
     from ._system import _DESCRIBE, _NEEDS, _label
 
     machine = lowered.options.machine
@@ -542,7 +561,6 @@ def _capabilities(
     several = len(controllers) > 1
     coupling = {line["line"] for line in lines if line["role"] == "coupling"}
     found: list[str] = []
-    said: set[str] = set()
 
     def need(index: int | None, capability: str, event: Mapping[str, Any]) -> None:
         if index is None:

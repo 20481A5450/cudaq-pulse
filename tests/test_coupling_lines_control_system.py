@@ -408,6 +408,49 @@ def test_what_a_controller_supports_is_asked_of_a_coupling_line():
     ), violations
 
 
+def test_a_measurement_forwarded_for_both_lines_is_named_once():
+    @pulse.kernel
+    def both(a, b):
+        r = get_readout_line(b)
+        c = get_coupling_line(a)
+        d = get_drive_line(a)
+        m = readout(r, square(40, 0.05))
+        if m:
+            drive(c, square(32, 0.1))
+            drive(d, square(32, 0.1))
+
+    first = pulse.Controller(
+        drive_lines=[1], readout_lines=[1], supports=["play", "readout", "branch"]
+    )
+    second = pulse.Controller(drive_lines=[0], supports=["play", "branch"]).with_coupling_lines(
+        [CouplingLine(0)]
+    )
+    violations = _refused(both, first, second, schedule="rcp")
+    assert len(violations) == len(set(violations)) == 1, violations
+    assert "'forward_outcome'" in violations[0]
+
+
+def test_update_buses_of_a_controller_that_plays_none_of_it_do_not_refuse_it():
+    from cudaq_pulse.controller import UpdateBus
+
+    bus = [UpdateBus(drive_lines=[2], cycles_per_update=8)]
+    playing = pulse.Controller(drive_lines=[0, 1]).with_coupling_lines([CouplingLine(0)])
+    idle = pulse.Controller(drive_lines=[2], update_buses=bus)
+    qs = pulse.quantum_system(
+        name="three",
+        qudits={
+            i: PhysicalQudit(
+                i, 5.0e9 + 1.0e8 * i, 50.0, 30.0, anharmonicity_hz=-3.0e8, tuning=_TUNING
+            )
+            for i in range(3)
+        },
+        clock_ghz=1.0,
+        control_system=pulse.ControlSystem(controllers=[playing, idle]),
+    )
+    lowered = pulse.compile(flux, quantum_system=qs).lower(qs.qudits[0], qs.qudits[1])
+    assert pulse.controller.check(lowered) == []
+
+
 def test_a_controller_with_update_buses_is_refused_by_name():
     from cudaq_pulse.controller import UpdateBus
 
@@ -421,17 +464,50 @@ def test_a_controller_with_update_buses_is_refused_by_name():
         )
 
 
-def test_a_program_of_more_executions_than_the_check_walks_is_refused_by_name():
+def _many(rounds, drives):
     @pulse.kernel
     def many(a, b):
         c = get_coupling_line(a)
         d = get_drive_line(b)
-        for _ in range(3_000_000):
-            drive(d, square(16, 0.1))
+        for _ in range(rounds):
+            if drives:
+                drive(d, square(16, 0.1))
             drive(c, square(16, 0.1))
+            wait(c, 16)
 
-    with pytest.raises(pulse.UnsupportedError, match="at most 2,000,000 of them yet"):
-        _lower(many, _box(CouplingLine(0)), unroll_threshold=0)
+    return many
+
+
+@pytest.mark.parametrize(
+    ("rounds", "drives", "counted"),
+    [
+        (666_667, True, "2,000,001"),
+        (1_000_001, False, "2,000,002"),
+        (100_000_000, False, "200,000,000"),
+        (100_000_000, True, "300,000,000"),
+    ],
+)
+def test_a_program_of_more_executions_than_the_check_walks_is_refused_by_name(
+    rounds, drives, counted
+):
+    """Its pulses on coupling lines and their waits are counted, before
+    any is walked: a loop of 1e8 rounds is refused at once."""
+    import resource
+
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    with pytest.raises(pulse.UnsupportedError) as raised:
+        _lower(_many(rounds, drives), _box(CouplingLine(0)), unroll_threshold=0)
+    message = str(raised.value)
+    assert f"at most 2,000,000 of them yet, and this one has {counted};" in message, message
+    assert "both arms of a measured if counted" in message
+    # Refused before the walk grows: well under a GB more (the walk takes ~2.5 KB a record).
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 1_000_000
+
+
+@pytest.mark.level2
+def test_one_round_under_the_limit_compiles():
+    lowered = _lower(_many(1_000_000, False), _box(CouplingLine(0)), unroll_threshold=0)
+    assert lowered._module.coupled_executions() == 2_000_000
 
 
 def test_a_refusal_of_the_check_shows_no_internal_error():

@@ -719,8 +719,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and `max_volts`. A controller's `supports` is asked of a pulse or wait
   on a coupling line. Still refused, by name: its exports, and, compiled
   for a control system, a qudit that a call binds beside a coupling line,
-  a controller with `update_buses`, and a program of more than 2,000,000
-  executions of its operations (its check walks each).
+  a controller with `update_buses` that plays the program, and a program
+  of more than 2,000,000 pulses, readouts, waits, syncs and tone changes,
+  each loop round and both arms of a measured `if` counted (its check
+  walks each).
   Programs without coupling lines compile, check and export as before.
 - **Post-selection.** `SimulationResult.postselect(keep)` is the result
   over the branches the test `keep` accepts (a function of a `Branch`, as
