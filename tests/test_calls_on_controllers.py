@@ -10,6 +10,7 @@ controller reaches another before a call there plays on it.
 
 from __future__ import annotations
 
+import itertools
 import re
 
 import cudaq_pulse as pulse
@@ -301,6 +302,62 @@ def test_a_readout_gate_on_one_controller_feeds_a_call_on_another(policy):
     read = next(e for e in kept.schedule if e.kind == "readout")
     driven = next(e for e in kept.schedule if e.kind == "drive")
     assert driven.start_cycles > read.end + 48
+
+
+def unclocked() -> pulse.ControlSystem:
+    """``two_controllers`` without a shared reference clock, one drive at a
+    time: each controller's starts are known only to a cycle of its own."""
+    return pulse.ControlSystem(
+        controllers=[
+            _controller([0, 2, 3], clock_ghz=2.4, peer_latency_cycles=10),
+            _controller([1], clock_ghz=2.0, peer_latency_cycles=10),
+        ],
+        max_concurrent_drives=1,
+    )
+
+
+GRIDS[unclocked] = GRIDS[two_controllers]
+
+
+def turns(calls: bool) -> str:
+    """@x on qudit 0, qudit 1 and qudit 0 again, as calls or written in
+    place: under one drive at a time the lane passes between the two
+    controllers twice."""
+    body = "".join(
+        f"    %d{q}, %t{q} = pulse.get_drive_line %q{q} : (!pulse.qudit) -> ({D}, {T})\n"
+        for q in range(2)
+    ) + ("" if calls else _square("x", 60, 0.25))
+    state = {0: ("%d0", "%t0"), 1: ("%d1", "%t1")}
+    for k, q in enumerate((0, 1, 0)):
+        line, tone = state[q]
+        body += (
+            f"    %o{k}:2 = pulse.call @x({line}, {tone}) : ({D}, {T}) -> ({D}, {T})\n"
+            if calls
+            else f"    %o{k}:2 = pulse.drive {line}, %wx, {tone} : {DRIVE}\n"
+        )
+        state[q] = (f"%o{k}#0", f"%o{k}#1")
+    return (
+        "module {\n"
+        + (X if calls else "")
+        + "  func.func @shot(%q0: !pulse.qudit, %q1: !pulse.qudit, %q2: !pulse.qudit) {\n"
+        + body
+        + "    return\n  }\n}\n"
+    )
+
+
+@pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
+def test_without_a_shared_clock_each_pulse_of_a_call_keeps_its_lane_gap(policy):
+    """Controllers without a shared reference clock: a drive of a call takes
+    the lane the other controller's drive held last only as long after it
+    as their starts may be apart, on its grid, as the drive written in place
+    does."""
+    kept = load(turns(calls=True), unclocked, policy)
+    assert events(kept) == events(load(turns(calls=False), unclocked, policy))
+    assert on_grids(kept, unclocked)
+    drives = sorted(kept.schedule, key=lambda e: e.start_cycles)
+    for before, after in itertools.pairwise(drives):
+        assert after.start_cycles > before.end
+    assert list(controller.check(kept)) == []
 
 
 def _as_written(program, machine):

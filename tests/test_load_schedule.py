@@ -195,23 +195,10 @@ def test_calls_on_several_controllers_are_placed_as_their_drives_are(case, polic
     an answer that crosses controllers: the program whose drives are calls
     is the program with a drive of the definition's in the place of each.
     These controllers share no reference clock, so their starts are known to
-    a cycle of their own: under resource limits the calls are refused."""
+    a cycle of their own: under resource limits each drive of a call waits on
+    a lane the other controller held last as a drive in place does."""
     _, text, qudits, machine, controllers = compiled_and_text(case, policy)
     bare = unscheduled(text)
-    if "rcp" in policy:
-        with pytest.raises(
-            pulse.CompilationError,
-            match="do not place a pulse.call under resource limits on controllers whose "
-            r"starts are not known exactly \(start_uncertainty_cycles\) yet",
-        ):
-            pulse.load(
-                with_calls(bare),
-                entry="main",
-                qudits=qudits,
-                control_system=machine,
-                schedule=policy,
-            )
-        return
     loaded = [
         pulse.load(form, entry="main", qudits=qudits, control_system=machine, schedule=policy)
         for form in (with_calls(bare), with_drives(bare))

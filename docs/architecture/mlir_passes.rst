@@ -173,7 +173,13 @@ the least common multiple of its lines' grids, and a call whose function
 does not fit them runs a copy of the function scheduled again for them, the
 same way, named after it and the grid of each line argument
 (``@two.grid4``, ``@cx.grid4.3``; under limits followed by the limits'
-part), and stating ``pulse.line_grids`` too.
+part), and stating ``pulse.line_grids`` too. Under limits on controllers
+whose starts are not known exactly, a copy under the limits is scheduled
+on the controllers of the call's lines, so each of its pulses takes a lane
+another controller held last only as long after it as their starts may be
+apart; it is named after those spreads (``.spread`` and the spread of each
+line argument with itself and each later one) and states
+``pulse.line_spreads``.
 
 pulse-schedule-asap, pulse-schedule-alap
    Place each operation as early, or as late, as its dependencies allow; a

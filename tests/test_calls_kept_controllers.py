@@ -19,6 +19,7 @@ operation starts on its line's grid.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import math
 import re
@@ -119,9 +120,10 @@ def by_line(events: list) -> dict:
     return lines
 
 
-def compare(index: int, policy: str) -> str:
-    """Compares program *index* under *policy*; how closely it matched."""
-    program, machine = PROGRAMS[index], MACHINES[index]
+def compare(index: int, policy: str, machine: Machine | None = None) -> str:
+    """Compares program *index* under *policy*, on its machine or on
+    *machine*; how closely it matched."""
+    program, machine = PROGRAMS[index], machine or MACHINES[index]
     text = program.text("kept", machine)
     kept = scheduled(text, policy)
     printed = kept.print()
@@ -173,6 +175,143 @@ def test_the_comparisons_cover_what_they_are_for():
     for policy in POLICIES:
         assert (policy, "equal") in outcomes
     assert ("alap", "same order") in outcomes
+
+
+def uncertain(index: int) -> Machine:
+    """Program *index*'s machine with starts each known to 1 to 3 cycles: no
+    shared reference clock."""
+    machine = MACHINES[index]
+    return dataclasses.replace(
+        machine, uncertainty=tuple(1 + (index + c) % 3 for c in range(len(machine.grids)))
+    )
+
+
+@pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
+def test_under_limits_a_call_keeps_each_controllers_lane_gap(policy):
+    """On controllers whose starts are not known exactly, a drive or readout
+    of a call takes a lane another controller held last only as long after
+    as the two starts may be apart, as one written in place does: the
+    programs schedule as their gates written out, exactly where each gate's
+    lines share a grid. The gaps move calls in many of them."""
+    moved = 0
+    for index in range(len(PROGRAMS)):
+        outcome = compare(index, policy, uncertain(index))
+        if PROGRAMS[index].rigid and one_grid_per_gate(PROGRAMS[index], MACHINES[index]):
+            assert outcome == "equal", (index, policy)
+        text = PROGRAMS[index].text("kept", uncertain(index))
+        known = PROGRAMS[index].text("kept", MACHINES[index])
+        moved += seen(written_out(scheduled(text, policy))) != seen(
+            written_out(scheduled(known, policy))
+        )
+    assert moved > 40, moved
+
+
+def _two_readouts(form: str, grids: tuple[int, int], uncertainty: tuple[int, int]) -> str:
+    """Two readouts at once, of qudit 0 (controller 0) and qudit 1
+    (controller 1): a call of a definition that reads both out at its start,
+    or the same readouts written in place."""
+    lines = ", ".join(
+        f"#pulse.line<{kind}, qudits = [{q}], controller = {q}>"
+        for q in range(2)
+        for kind in ("drive", "readout")
+    )
+    controllers = ", ".join(
+        "#pulse.controller<"
+        + ", ".join(
+            ([f"grid_cycles = {grid}"] if grid > 1 else [])
+            + ([f"start_uncertainty_cycles = {off}"] if off else [])
+        )
+        + ">"
+        for grid, off in zip(grids, uncertainty, strict=True)
+    )
+    r, t, m = "!pulse.readout_line", "!pulse.tone", "!pulse.measurement"
+    wave = (
+        "    %n = arith.constant 100 : i64\n"
+        "    %a = arith.constant 0.05 : f64\n"
+        "    %z = arith.constant 0.0 : f64\n"
+        "    %w = pulse.square %n, %a, %z : i64, f64, f64 -> !pulse.waveform\n"
+    )
+
+    def read(line, tone, name, at=""):
+        return (
+            f"    {name}, {name}t, {name}m = pulse.readout {line}, %w, {tone}, iq{at}"
+            f" : {r}, !pulse.waveform, {t} -> {r}, {t}, {m}\n"
+        )
+
+    definition = (
+        f"  func.func private @two(%l0: {r}, %t0: {t}, %l1: {r}, %t1: {t}) -> ({r}, {t}, {r}, {t})"
+        " attributes {pulse.length_cycles = 100 : i64, pulse.schedule_state ="
+        " #pulse.schedule_state<timed>} {\n"
+        + wave
+        + read("%l0", "%t0", "%x", " <{duration_cycles = 100 : i64, start_cycles = 0 : i64}>")
+        + read("%l1", "%t1", "%y", " <{duration_cycles = 100 : i64, start_cycles = 0 : i64}>")
+        + f"    return %x, %xt, %y, %yt : {r}, {t}, {r}, {t}\n  }}\n"
+    )
+    body = "".join(
+        f"    %q{q} = pulse.qudit_alloc {{qudit = {q} : i64}} : !pulse.qudit\n"
+        f"    %r{q}, %t{q} = pulse.get_readout_line %q{q} : (!pulse.qudit) -> ({r}, {t})\n"
+        for q in range(2)
+    )
+    if form == "kept":
+        body += (
+            f"    %c:4 = pulse.call @two(%r0, %t0, %r1, %t1) : ({r}, {t}, {r}, {t})"
+            f" -> ({r}, {t}, {r}, {t})\n"
+            f"    %d:4 = pulse.call @two(%c#2, %c#3, %c#0, %c#1) : ({r}, {t}, {r}, {t})"
+            f" -> ({r}, {t}, {r}, {t})\n"
+        )
+    else:
+        body += (
+            wave
+            + read("%r0", "%t0", "%x")
+            + read("%r1", "%t1", "%y")
+            + read("%y", "%yt", "%u")
+            + read("%x", "%xt", "%v")
+        )
+    return (
+        "module attributes {pulse.control_system = #pulse.control_system<"
+        f"clock_period_fs = 1000000, lines = [{lines}], controllers = [{controllers}]>}} {{\n"
+        + (definition if form == "kept" else "")
+        + "  func.func @kernel() {\n"
+        + body
+        + "    return\n  }\n}\n"
+    )
+
+
+@pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
+@pytest.mark.parametrize("grids", ((1, 1), (1, 2)))
+@pytest.mark.parametrize("uncertainty", ((0, 1), (3, 0), (5, 5)))
+def test_a_copy_under_limits_keeps_each_controllers_lane_gap(policy, grids, uncertainty):
+    """One readout at a time on two controllers whose starts are not known
+    exactly: a call of a definition that reads both out at once runs a copy
+    under the limits scheduled on the controllers of its lines, so the
+    second readout takes the lane the first held only as long after it as
+    their starts may be apart, as written in place. The copy is named after
+    that spread; on one grid the call with its lines the other way round
+    runs the same copy (the spreads are the same both ways)."""
+    if policy == "alap_rcp" and grids != (1, 1):
+        # A call is one unit: under alap the operations written in place
+        # move apart inside it on lines of different grids.
+        pytest.skip("alap on lines of different grids")
+    limits = {"max_drives": 2, "max_readouts": 1}
+
+    def schedule(text):
+        module = native.MLIRPipeline().parse_to_module(text)
+        module.schedule(policy, **limits)
+        module.run_passes(["pulse-verify"])
+        return module
+
+    kept = schedule(_two_readouts("kept", grids, uncertainty))
+    in_place = schedule(_two_readouts("in_place", grids, uncertainty))
+    assert sorted(written_out(kept).events()) == sorted(in_place.events())
+    spread = sum(uncertainty)
+    copies = kept.scheduled_definitions()
+    assert len(copies) == (1 if grids[0] == grids[1] else 2), copies
+    for name, (source, stated) in copies.items():
+        assert source == "two"
+        assert stated["line_spreads"] == (0, spread, 0)
+        assert name.endswith(f".spread0.{spread}.0")
+    starts = sorted(e[3] for e in in_place.events())
+    assert starts[1] - starts[0] >= 100 + spread
 
 
 def _starts(function: str) -> list[tuple[str, str]]:

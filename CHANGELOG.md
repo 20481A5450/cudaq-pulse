@@ -70,9 +70,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   changed, and every call that needs the copy runs it. A sync of lines on
   different grids is placed on their common grid, as in place. On one
   controller with a coarse grid a call no longer puts its definition's
-  operations off the grid. Still refused: calls on lines with a delay, in a
-  program with a longest duration, and under `rcp`/`alap_rcp` on
-  controllers whose starts are not known exactly.
+  operations off the grid. Under `rcp`/`alap_rcp` on controllers whose
+  starts are not known exactly, each pulse of a call keeps its controller's
+  gap on a lane another controller held last, as a pulse in place does; a
+  copy under the limits is scheduled on the controllers of the call's lines
+  and states how far apart their starts may be (`pulse.line_spreads`,
+  `.spread` in its name; `scheduled_definitions()` gives it as
+  `"line_spreads"`). Still refused: calls on lines with a delay and in a
+  program with a longest duration.
 
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates

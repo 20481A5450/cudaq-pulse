@@ -224,10 +224,13 @@ class Machine:
     """A control system of several controllers: the cycles between the
     instants each can start an operation (``grids``), and the controller
     of each qudit's drive and readout line (``owners``; None for a qudit
-    whose lines no controller lists, which are on every grid)."""
+    whose lines no controller lists, which are on every grid), and how
+    many cycles each controller's starts may be off by (``uncertainty``;
+    none by default)."""
 
     grids: tuple[int, ...]
     owners: tuple[int | None, ...]
+    uncertainty: tuple[int, ...] = ()
 
     def grid(self, qudit: int) -> int:
         """The grid of the lines of *qudit*."""
@@ -241,9 +244,15 @@ class Machine:
             if owner is not None
             for kind in ("drive", "readout")
         )
+        uncertainty = self.uncertainty or (0,) * len(self.grids)
         controllers = ", ".join(
-            "#pulse.controller<" + (f"grid_cycles = {grid}" if grid > 1 else "") + ">"
-            for grid in self.grids
+            "#pulse.controller<"
+            + ", ".join(
+                ([f"grid_cycles = {grid}"] if grid > 1 else [])
+                + ([f"start_uncertainty_cycles = {off}"] if off else [])
+            )
+            + ">"
+            for grid, off in zip(self.grids, uncertainty, strict=True)
         )
         return (
             "pulse.control_system = #pulse.control_system<clock_period_fs = 1000000,"

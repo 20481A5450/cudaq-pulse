@@ -920,10 +920,16 @@ A call is one unit: the operations of its definition keep their places
 relative to each other. Where the lines of a gate are on different grids,
 the operations written in place may move apart inside it under ``"alap"``,
 ``"rcp"`` or ``"alap_rcp"``, and the two schedules differ there; each line
-plays the same operations in the same order. Calls on lines with a delay,
-in a program with a longest duration, and under ``"rcp"`` or ``"alap_rcp"``
-on controllers whose starts are not known exactly (no shared reference
-clock, or a clock skew), are refused.
+plays the same operations in the same order. Under ``"rcp"`` or
+``"alap_rcp"`` on controllers whose starts are not known exactly (no shared
+reference clock, or a clock skew), each drive or readout of a call takes a
+lane another controller's pulse held last only as long after it as the two
+starts may be apart, as a pulse written in place does. A definition with
+more pulses at once than the lanes allow runs a copy scheduled under the
+limits on the controllers of the call's lines, named after how far apart
+the starts of each two of them may be (``@mz2.limit2.1.spread0.2.0``) and
+stating ``pulse.line_spreads``. Calls on lines with a delay and in a program
+with a longest duration are refused.
 
 A readout is a gate like any other: the function a call runs may return
 the measurement its readout makes, and whatever reads it (a branch, a
