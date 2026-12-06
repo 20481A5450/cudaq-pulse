@@ -916,7 +916,9 @@ reaches the length of a wait or of a waveform or the bounds of a loop
 (through arithmetic, a loop that carries it, a branch that gives it, or a
 call), is put in when the function loads, before its schedule is read: the
 program's schedule holds every length, and a placed loop may count a
-value. The other values stay float parameters of the
+value. A value that sets a length known only when the program runs (through
+a branch taken at run time or a number a loop changes) is refused, naming
+the value and the function. The other values stay float parameters of the
 program, as a compiled kernel's do: ``program.generic.parameters`` names
 them and ``program.arguments`` holds their numbers.
 

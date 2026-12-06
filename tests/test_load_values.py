@@ -659,3 +659,124 @@ module attributes {{pulse.param_names = ["gap", "amp"]}} {{
     ]
     with pytest.raises(pulse.InvalidValueError, match="'gap' sets a length"):
         program.rebind({"gap": 4.0})
+
+
+def _calls_echo(placed: bool) -> str:
+    """A shot that calls echo, a function with its own schedule that waits
+    *gap* cycles between two drives; the shot is placed when *placed*."""
+
+    def at(start: int, cycles: int) -> str:
+        return _at(start, cycles) if placed else ""
+
+    timed = f" attributes {{{TIMED}}}" if placed else ""
+    return f"""
+module attributes {{pulse.param_names = ["gap", "amp"]}} {{
+  func.func private @echo(%g: f64, %a: f64, %d: !pulse.drive_line, %t: !pulse.tone) -> ({T})
+      attributes {{pulse.length_cycles = 40 : i64, {TIMED}}} {{
+    %zero = arith.constant 0.0 : f64
+    %n = arith.constant 16 : i64
+    %w = pulse.square %n, %a, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t{_at(0, 16)} : {DRIVEN} -> {T}
+    %cycles = arith.fptosi %g : f64 to i64
+    %length = pulse.duration_from_int %cycles : (i64) -> !pulse.duration
+    %d2 = pulse.wait %d1, %length{_at(16, 8)} : {WAITED}
+    %d3, %t3 = pulse.drive %d2, %w, %t1{_at(24, 16)} : {DRIVEN} -> {T}
+    return %d3, %t3 : {T}
+  }}
+  func.func @shot(%gap: f64, %amp: f64, %q: !pulse.qudit){timed} {{
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> ({T})
+    %d1, %t1 = pulse.call @echo(%gap, %amp, %d, %t){at(0, 40)} : (f64, f64, {T}) -> ({T})
+    return
+  }}
+}}
+"""
+
+
+@pytest.mark.parametrize("placed", [True, False], ids=["placed", "unplaced"])
+def test_a_value_sets_a_length_in_a_called_function(system, placed):
+    more = {} if placed else {"schedule": "asap"}
+    program = pulse.load(
+        _calls_echo(placed),
+        entry="shot",
+        qudits=system.qudits[:1],
+        values={"gap": 8.0, "amp": 0.1},
+        **more,
+    )
+    assert program.generic.parameters == ("amp",)
+    assert timing(program) == [("drive", 0, 0, 16), ("wait", 0, 16, 8), ("drive", 0, 24, 16)]
+    # The marks the loader puts on the values while it folds them are gone.
+    assert "pulse.value_of" not in program.generic.mlir()
+    with pytest.raises(pulse.InvalidValueError, match="'gap' sets a length"):
+        program.rebind({"gap": 24.0})
+    assert program.rebind({"amp": 0.2}).arguments == (0.2,)
+
+
+# A wait whose length a value sets through what is known only when the
+# program runs: a branch on a measurement, and a number a loop changes.
+_MEASURED = f"""
+    %r, %rt = pulse.get_readout_line %q : (!pulse.qudit) -> ({R})
+    %r1, %rt1, %m = pulse.readout %r, %w, %rt, iq
+        : !pulse.readout_line, !pulse.waveform, !pulse.tone -> {R}, !pulse.measurement
+    %bit = pulse.is_set %m : !pulse.measurement -> i1
+    %s:2 = pulse.sync %d, %r1 : !pulse.drive_line, !pulse.readout_line
+        -> !pulse.drive_line, !pulse.readout_line
+    %gap2 = scf.if %bit -> f64 {{
+      scf.yield %gap : f64
+    }} else {{
+      %other = arith.constant 24.0 : f64
+      scf.yield %other : f64
+    }}{_WAIT}
+    %d2 = pulse.wait %s#0, %length : {WAITED}"""
+
+_SELECTED = _MEASURED.replace(
+    """    %gap2 = scf.if %bit -> f64 {
+      scf.yield %gap : f64
+    } else {
+      %other = arith.constant 24.0 : f64
+      scf.yield %other : f64
+    }""",
+    """    %other = arith.constant 24.0 : f64
+    %gap2 = arith.select %bit, %gap, %other : f64""",
+)
+assert _SELECTED != _MEASURED
+
+_CHANGING = f"""
+    %one = arith.constant 1.0 : f64
+    %o:3 = scf.for %i = %c0 to %c2 step %c1 iter_args(%a = %d, %b = %t, %gap2 = %gap)
+        -> ({T}, f64) {{
+      %d1, %t1 = pulse.drive %a, %w, %b : {DRIVEN} -> {T}{_WAIT}
+      %d2 = pulse.wait %d1, %length : {WAITED}
+      %next = arith.addf %gap2, %one : f64
+      scf.yield %d2, %t1, %next : {T}, f64
+    }}"""
+
+
+@pytest.mark.parametrize(
+    "body, how",
+    [
+        (_MEASURED, "a branch taken at run time"),
+        (_SELECTED, "a branch taken at run time"),
+        (_CHANGING, "a changing loop value"),
+    ],
+    ids=["measured-branch", "measured-select", "changing-loop"],
+)
+def test_a_length_known_only_when_the_program_runs_is_refused_by_name(system, body, how):
+    text = f"""
+module attributes {{pulse.param_names = ["gap", "amp"]}} {{
+  func.func @shot(%gap: f64, %amp: f64, %q: !pulse.qudit) {{{_SQUARE}{body}
+    return
+  }}
+}}
+"""
+    with pytest.raises(
+        pulse.CompilationError,
+        match=rf"the value 'gap' of entry 'shot' sets the length of pulse\.wait at loc\(.*\) "
+        rf"through {how}, which is known only when the program runs",
+    ):
+        pulse.load(
+            text,
+            entry="shot",
+            qudits=system.qudits[:1],
+            schedule="asap",
+            values={"gap": 8.0, "amp": 0.1},
+        )

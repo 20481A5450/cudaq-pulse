@@ -75,6 +75,9 @@ namespace {
 /// functions its calls run beside it: the name the function had. writeCalls
 /// takes it away.
 constexpr llvm::StringLiteral kLoadedEntryAttr = "pulse.loaded_entry";
+/// The name of the value a constant was put in for, or computed from, while
+/// the function loads: what a length that cannot be fixed is refused by.
+constexpr llvm::StringLiteral kValueOfAttr = "pulse.value_of";
 
 /// What load() is given for a value argument of the entry: a number, and
 /// whether it was given as an int (`whole`).
@@ -802,8 +805,11 @@ public:
     // checked and scheduled below counts with them: a loop's bounds among
     // them. The others stay arguments, named in the loaded module.
     mlir::ArrayAttr keptNames;
+    bool putIn = false;
     if (!valued.empty())
-      keptNames = bindValues(*source, found, valued, names, given);
+      keptNames = bindValues(*source, found, valued, names, given, putIn);
+    if (putIn)
+      refuseRunTimeLengths(found, entry);
     refuseUnsupported(found, /*called=*/false);
     // With a policy to schedule it by, the function is one that is not
     // scheduled, and its caller schedules what this returns.
@@ -864,10 +870,16 @@ public:
     module->push_back(main);
     // What the calls wrote starts a call's start later, each level adding
     // its own: it is held to the range again.
-    bool keepsCalls = false;
+    bool keepsCalls = false, wrote = false;
     if (!schedule.empty())
       keepsCalls = keepCalled(*source, *module, main, entry);
-    else if (writeCalls(*source, *module, main, entry))
+    else
+      wrote = writeCalls(*source, *module, main, entry);
+    // A value a call passes on reaches the lengths of the operations it
+    // wrote: they are folded too, and the marks of the values go.
+    if (putIn)
+      putInLengths(main, entry, wrote, keepsCalls);
+    if (wrote)
       refuseUnsupported(main, /*called=*/false, /*written=*/true);
     // One walk finds the links the function gets and what its lines, tones,
     // links and qudits go through. An operation of the Pulse dialect makes
@@ -1183,7 +1195,7 @@ private:
   [[gnu::cold, gnu::noinline]] mlir::ArrayAttr
   bindValues(mlir::ModuleOp module, mlir::func::FuncOp main,
              llvm::ArrayRef<unsigned> valued, llvm::ArrayRef<std::string> names,
-             const GivenValues &given) {
+             const GivenValues &given, bool &putIn) {
     mlir::Block &body = main.getBody().front();
     mlir::OpBuilder builder(ctx_);
     builder.setInsertionPointToStart(&body);
@@ -1203,13 +1215,140 @@ private:
                 : mlir::Value(mlir::arith::ConstantFloatOp::create(
                       builder, main.getLoc(), builder.getF64Type(),
                       llvm::APFloat(value.number)));
+      constant.getDefiningOp()->setAttr(kValueOfAttr,
+                                        builder.getStringAttr(name));
       argument.replaceAllUsesWith(constant);
       fixed.set(index);
     }
     (void)main.eraseArguments(fixed);
-    if (fixed.any())
+    putIn = fixed.any();
+    if (putIn)
       foldLengths(main);
     return kept.empty() ? mlir::ArrayAttr() : builder.getArrayAttr(kept);
+  }
+
+public:
+  /// Once the calls of `main` are written out (`wrote`), folds the lengths
+  /// the values put in reach through them, refuses one that is still not a
+  /// constant, and takes the marks of the values away. While its calls are
+  /// kept for the schedule passes (`kept`), the marks stay until writeCalls
+  /// writes them out.
+  [[gnu::cold, gnu::noinline]] static void
+  putInLengths(mlir::func::FuncOp main, const std::string &entry, bool wrote,
+               bool kept) {
+    if (wrote)
+      foldLengths(main);
+    refuseRunTimeLengths(main, entry);
+    if (!kept)
+      main.walk([](mlir::Operation *op) { op->removeAttr(kValueOfAttr); });
+  }
+
+private:
+  /// Whether `value` is known when the program loads: a constant, or
+  /// computed from constants by an operation without regions (`known`
+  /// holds what was found).
+  static bool knownAtLoad(mlir::Value value,
+                          llvm::DenseMap<mlir::Value, bool> &known) {
+    if (mlir::matchPattern(value, mlir::m_Constant()))
+      return true;
+    auto [at, added] = known.try_emplace(value, false);
+    if (!added)
+      return at->second;
+    mlir::Operation *made = value.getDefiningOp();
+    bool computed = made && made->getNumRegions() == 0 &&
+                    made->getNumOperands() > 0 &&
+                    llvm::all_of(made->getOperands(), [&](mlir::Value operand) {
+                      return knownAtLoad(operand, known);
+                    });
+    known[value] = computed;
+    return computed;
+  }
+  /// Refuses a length in `function` that a value put in sets (a marked
+  /// constant reaches it) and that is still not a constant: it hangs on
+  /// what is known only when the program runs. A length is a wait's that is
+  /// not a pulse.variable_wait, a waveform's, and a loop's bounds and step.
+  [[gnu::cold, gnu::noinline]] static void
+  refuseRunTimeLengths(mlir::func::FuncOp function, const std::string &entry) {
+    llvm::DenseMap<mlir::Value, bool> known;
+    auto check = [&](mlir::Operation *op, mlir::Value length) {
+      if (knownAtLoad(length, known))
+        return;
+      // Back from the length to a marked constant, through what computes
+      // it, and how: a branch or a loop on the way.
+      llvm::SmallVector<std::pair<mlir::Value, const char *>, 8> open{
+          {length, nullptr}};
+      llvm::DenseSet<mlir::Value> seen;
+      while (!open.empty()) {
+        auto [value, how] = open.pop_back_val();
+        if (!seen.insert(value).second)
+          continue;
+        const char *branch = how ? how : "a branch taken at run time";
+        const char *loop = how ? how : "a changing loop value";
+        if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value)) {
+          mlir::Operation *owner = argument.getOwner()->getParentOp();
+          if (auto forOp = mlir::dyn_cast<mlir::scf::ForOp>(owner)) {
+            unsigned number = argument.getArgNumber();
+            if (number == 0)
+              continue;
+            mlir::Operation *yield = forOp.getBody()->getTerminator();
+            open.push_back({forOp.getInitArgs()[number - 1], loop});
+            open.push_back({yield->getOperand(number - 1), loop});
+          } else if (mlir::isa<pulse::ScheduleBlockOp>(owner) &&
+                     argument.getArgNumber() < owner->getNumOperands()) {
+            open.push_back({owner->getOperand(argument.getArgNumber()), how});
+          }
+          continue;
+        }
+        mlir::Operation *made = value.getDefiningOp();
+        if (auto mark = made->getAttrOfType<mlir::StringAttr>(kValueOfAttr)) {
+          std::string where;
+          llvm::raw_string_ostream os(where);
+          op->getLoc().print(os);
+          throw std::invalid_argument(
+              "load: the value '" + mark.getValue().str() + "' of entry '" +
+              entry + "' sets the length of " +
+              op->getName().getStringRef().str() + " at " + where +
+              " through " + (how ? how : "a number computed at run time") +
+              ", which is known only when the program runs");
+        }
+        unsigned number = mlir::cast<mlir::OpResult>(value).getResultNumber();
+        if (auto ifOp = mlir::dyn_cast<mlir::scf::IfOp>(made)) {
+          open.push_back({ifOp.thenYield()->getOperand(number), branch});
+          if (ifOp.elseBlock())
+            open.push_back({ifOp.elseYield()->getOperand(number), branch});
+          continue;
+        }
+        if (auto forOp = mlir::dyn_cast<mlir::scf::ForOp>(made)) {
+          open.push_back({forOp.getInitArgs()[number], loop});
+          open.push_back(
+              {forOp.getBody()->getTerminator()->getOperand(number), loop});
+          continue;
+        }
+        bool select = made->getName().getStringRef() == "arith.select";
+        for (mlir::Value operand : made->getOperands())
+          if (operand.getType().isIntOrIndexOrFloat() ||
+              mlir::isa<pulse::DurationType>(operand.getType()))
+            open.push_back({operand, select ? branch : how});
+      }
+    };
+    function.walk([&](mlir::Operation *op) {
+      if (mlir::isa<pulse::WaitOp>(op)) {
+        if (!op->hasAttr("pulse.variable_wait"))
+          check(op, op->getOperand(1));
+      } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+        for (mlir::Value bound :
+             {loop.getLowerBound(), loop.getUpperBound(), loop.getStep()})
+          check(op, bound);
+      } else if (op->getNumResults() == 1 &&
+                 mlir::isa<pulse::WaveformType>(op->getResult(0).getType()) &&
+                 op->getName().getStringRef() != "pulse.scale") {
+        for (mlir::Value operand : op->getOperands())
+          if (!mlir::isa<pulse::WaveformType>(operand.getType())) {
+            check(op, operand);
+            break;
+          }
+      }
+    });
   }
   /// Folds in `main` what is computed from constants to the constant a
   /// writer would state, which the schedule reads: arithmetic, a number a
@@ -1234,6 +1373,15 @@ private:
           mlir::OpBuilder before(op);
           llvm::SmallVector<mlir::Value, 1> folded;
           if (mlir::succeeded(before.tryFold(op, folded)) && !folded.empty()) {
+            // A constant computed from a value is marked with its name.
+            mlir::Attribute mark;
+            for (mlir::Value operand : op->getOperands())
+              if (!mark)
+                mark = operand.getDefiningOp()->getAttr(kValueOfAttr);
+            for (mlir::Value value : folded)
+              if (mlir::Operation *made = value.getDefiningOp();
+                  mark && made && !made->hasAttr(kValueOfAttr))
+                made->setAttr(kValueOfAttr, mark);
             op->replaceAllUsesWith(folded);
             op->erase();
             changed = true;
@@ -1712,7 +1860,15 @@ bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {
   std::string entry = loaded.getValue().str();
   main->removeAttr(kLoadedEntryAttr);
   Loader loader(ctx);
-  if (loader.writeCalls(module, module, main, entry))
+  bool wrote = loader.writeCalls(module, module, main, entry);
+  // Values put in when the function loaded reach what the calls wrote.
+  bool marked = false;
+  main.walk([&](mlir::arith::ConstantOp constant) {
+    marked |= constant->hasAttr(kValueOfAttr);
+  });
+  if (marked)
+    Loader::putInLengths(main, entry, wrote, /*kept=*/false);
+  if (wrote)
     Loader::refuseUnsupported(main, /*called=*/false, /*written=*/true,
                               /*bound=*/true);
   return true;

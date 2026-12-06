@@ -25,7 +25,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `f64` that reaches a wait's or a waveform's length or a loop's bounds, also
   through a loop that carries it or a branch that gives it) is put in when
   the function loads, before its schedule is checked, so a placed loop may
-  count a value; the others stay float parameters, as a compiled kernel's
+  count a value; one that sets a length known only when the program runs is
+  refused, naming the value and the function; the others stay float parameters, as a compiled kernel's
   do (`program.generic.parameters`, `program.arguments`).
   `program.rebind({"amplitude": 0.3})`, on a loaded or a compiled program,
   gives the program with new numbers for some of its values and the others
