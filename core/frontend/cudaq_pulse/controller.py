@@ -757,7 +757,7 @@ def sample_waveform(
     # The rate as the decimal it is written as, so that rates such as 2.4
     # samples per cycle divide exactly.
     try:
-        return _sample(  # type: ignore[no-any-return]
+        return _sample(
             node, cycles, Fraction(repr(rate)), np.empty
         )
     except (TypeError, LookupError):
