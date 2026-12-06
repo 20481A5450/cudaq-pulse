@@ -9,6 +9,7 @@ import re
 
 import cudaq_pulse as pulse
 import pytest
+from cudaq_pulse.ops import expectation
 
 from tests._handles import Q, ladder_target
 
@@ -191,3 +192,128 @@ def a_list_read_with_a_qudit(q):
 def test_only_a_dict_is_read_with_a_qudit():
     with pytest.raises(pulse.CompilationError, match=r"list\[qudit\]: a qudit is not an index"):
         pulse.compile(a_list_read_with_a_qudit).lower(Q[0])
+
+
+def _coupled(name="handles-coupled", base_hz=5.0e9):
+    """Two tunable qudits joined by a coupling line."""
+    from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+    from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
+
+    tuning = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.0)
+    exchange = ExchangeControl(
+        unit="flux_quantum", amplitudes=(-0.4, 0.0, 0.4), exchange_hz=(9.0e6, 4.0e6, 9.0e6)
+    )
+    return pulse.quantum_system(
+        name=name,
+        qudits={
+            i: PhysicalQudit(
+                i, base_hz + 1.0e8 * i, 50.0, 30.0, anharmonicity_hz=-3.0e8, tuning=tuning
+            )
+            for i in range(2)
+        },
+        couplings=[Coupling((0, 1), 4.0e6, control=exchange)],
+    )
+
+
+CS = _coupled()
+PAIR = {CS.qudits[0]: CS.qudits[1]}
+
+
+@pulse.kernel
+def coupled_given(s, b):
+    drive(get_coupling_line(s, b), square(40, 0.1))
+    drive(get_coupling_line(b), square(40, 0.1))
+
+
+@pulse.kernel
+def coupled_from_a_dict(s):
+    drive(get_coupling_line(s, PAIR[s]), square(40, 0.1))
+    drive(get_coupling_line(PAIR[s]), square(40, 0.1))
+
+
+@pulse.kernel
+def coupled_from_a_name(s):
+    b = PAIR[s]
+    drive(get_coupling_line(b, s), square(40, 0.1))
+    drive(get_coupling_line(b), square(40, 0.1))
+
+
+@pytest.mark.parametrize("kernel", [coupled_from_a_dict, coupled_from_a_name])
+def test_a_handle_names_a_qudit_of_a_coupling_line(kernel):
+    assert _program(kernel, CS.qudits[0]) == _program(coupled_given, *CS.qudits)
+
+
+def test_a_handle_of_another_system_in_a_coupling_line_is_refused_by_place():
+    elsewhere = _coupled("handles-coupled-elsewhere", 5.5e9).qudits[1]
+
+    @pulse.kernel
+    def from_elsewhere(s):
+        drive(get_coupling_line(s, elsewhere), square(40, 0.1))
+
+    with pytest.raises(
+        pulse.CompilationError,
+        match=r"get_coupling_line\(\): argument 2 is qudit 1 of handles-coupled-elsewhere, "
+        r"and the kernel compiles for handles-coupled",
+    ):
+        pulse.compile(from_elsewhere).lower(CS.qudits[0])
+
+
+def _number(a):
+    return a.conj().T @ a
+
+
+def _both(a, b):
+    return _number(a) @ _number(b)
+
+
+@pulse.kernel
+def expected_given(s, b):
+    drive(get_drive_line(s), square(40, 0.1))
+    drive(get_drive_line(b), square(40, 0.1))
+    return expectation(b, _number)
+
+
+@pulse.kernel
+def expected_from_a_dict(s):
+    drive(get_drive_line(s), square(40, 0.1))
+    drive(get_drive_line(PAIR[s]), square(40, 0.1))
+    return expectation(PAIR[s], _number)
+
+
+@pulse.kernel
+def expected_of_both(s):
+    drive(get_drive_line(s), square(40, 0.1))
+    drive(get_drive_line(PAIR[s]), square(40, 0.1))
+    return expectation((s, PAIR[s]), _both)
+
+
+@pulse.kernel
+def expected_of_both_given(s, b):
+    drive(get_drive_line(s), square(40, 0.1))
+    drive(get_drive_line(b), square(40, 0.1))
+    return expectation((s, b), _both)
+
+
+def test_a_handle_names_the_qudit_of_an_expectation():
+    assert _program(expected_from_a_dict, CS.qudits[0]) == _program(expected_given, *CS.qudits)
+    assert _program(expected_of_both, CS.qudits[0]) == _program(
+        expected_of_both_given, *CS.qudits
+    )
+
+
+def test_a_fill_that_fetches_a_coupling_line_by_a_handle_is_refused():
+    @pulse.kernel
+    def pairs(s, window):
+        drive(get_coupling_line(s, PAIR[s]), square(window, 0.1))
+
+    @pulse.kernel
+    def plain(a, b):
+        da, db = get_drive_line(a), get_drive_line(b)
+        drive(da, square(40, 0.1))
+        drive(db, square(400, 0.1))
+        sync(da, db)
+        drive(da, square(40, 0.1))
+
+    rule = pulse.IdleReplacement(pairs, threshold=100 * pulse.ns, qudits=[CS.qudits[0]])
+    with pytest.raises(pulse.CompilationError, match=r"fill pairs\(\) fetches a coupling line"):
+        pulse.compile(plain, schedule="asap").replace_idle(rule).lower(*CS.qudits)

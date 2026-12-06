@@ -123,10 +123,13 @@ qudits. Each is that qudit of the quantum system the kernel compiles for:
    def pump(s, duration):
        drive(get_drive_line(BUFFER[s]), square(duration, 0.2))
 
-This holds for a kernel specialized on which qudits it gets. A kernel whose
-qudits are runtime (annotated ``Qudit`` or ``Register``) names qudits by its
-parameters only, and a handle of another quantum system, or a dict without a
-key for the qudit, is a ``CompilationError``.
+Such a handle goes wherever the kernel's own qudits go: ``get_drive_line``,
+``get_readout_line``, ``get_coupling_line`` (as in
+``get_coupling_line(s, BUFFER[s])``) and ``expectation``. This holds for a
+kernel specialized on which qudits it gets. A kernel whose qudits are
+runtime (annotated ``Qudit`` or ``Register``) names qudits by its parameters
+only, and a handle of another quantum system, or a dict without a key for the
+qudit, is a ``CompilationError``.
 
 The kernel language (``get_drive_line``, ``drive``, ``gaussian``, ...) lives
 in ``cudaq_pulse.ops``; inside a kernel its names are used bare, as above.

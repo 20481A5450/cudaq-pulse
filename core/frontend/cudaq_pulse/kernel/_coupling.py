@@ -96,6 +96,13 @@ def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[An
         )
     for place, qudit in enumerate(call_args):
         if qudit.__class__ is not IRValue or qudit.vtype != "qref":
+            # A handle read from a global or a closure names that qudit.
+            from ._qudit_handles import qudit_ref
+
+            ref = qudit_ref(emitter, "get_coupling_line", qudit, place + 1)
+            if ref is not None:
+                call_args[place] = ref
+                continue
             from ._emitter import _describe
 
             raise CompilationError(

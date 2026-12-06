@@ -32,9 +32,9 @@ def _bound_at_call(emitter: Any) -> bool:
     return any(index < 0 for index in emitter.b._qref_to_qudit.values())
 
 
-def qudit_ref(emitter: Any, fname: str, value: Any) -> IRValue | None:
-    """The kernel's qudit that the handle *value*, given to *fname*, names;
-    None when *value* is no qudit handle."""
+def qudit_ref(emitter: Any, fname: str, value: Any, place: int = 1) -> IRValue | None:
+    """The kernel's qudit that the handle *value*, given to *fname* as its
+    argument *place*, names; None when *value* is no qudit handle."""
     if value.__class__ is not Qudit:
         return None
     for held in emitter.locals.values():
@@ -43,7 +43,7 @@ def qudit_ref(emitter: Any, fname: str, value: Any) -> IRValue | None:
         if held.__class__ in (list, tuple) and any(item is value for item in held):
             return None
     target = _target(emitter)
-    where = f"{fname}(): argument 1 is qudit {value.index} of {value.quantum_system.name}"
+    where = f"{fname}(): argument {place} is qudit {value.index} of {value.quantum_system.name}"
     if target is None:
         raise CompilationError(
             f"{where}; a kernel names a qudit by its handle only when it compiles for a "
