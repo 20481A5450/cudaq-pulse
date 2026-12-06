@@ -1027,6 +1027,129 @@ def _diverged_error(
     return error
 
 
+class _Backend:
+    """Interval evolution and projection for one state representation.
+
+    *base* holds the module attributes of the target and levels, in MLIR
+    syntax without braces; every interval sets them, then its own. The text
+    of *base* is the same in every interval: the module's context parses it
+    once.
+    """
+
+    # Whether evolve_together runs states as one batch; if not, a walk
+    # gains nothing by gathering siblings first.
+    batches = False
+
+    def __init__(
+        self, module: Any, dims: tuple[int, ...], dt_ns: float, base: str, lock: Any
+    ) -> None:
+        self.module = module
+        self.dims = dims
+        self.dim = math.prod(dims)
+        self.dt_ns = dt_ns
+        self.base = "{" + base + "}"
+        self.lock = lock
+
+    def steps(self, t0: float, t1: float) -> int:
+        return max(1, math.ceil((t1 - t0) / self.dt_ns - 1e-9))
+
+    def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
+        return state
+
+    def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
+        raise NotImplementedError
+
+    def evolve_together(
+        self, states: list[Any], paths: list[list[list[int]]], t0: float, t1: float
+    ) -> list[Any]:
+        """Evolve each state along its path (``evolve``) over the same window."""
+        return [self.evolve(s, e, t0, t1) for s, e in zip(states, paths, strict=True)]
+
+    @staticmethod
+    def project(state: Any, dims: tuple[int, ...], qudit: int, level: int) -> Any:
+        mask = _level_mask(dims, qudit, level)
+        if state.ndim == 1:
+            return state * mask
+        return state * np.outer(mask, mask)
+
+    @staticmethod
+    def weight(state: Any) -> float:
+        if state.ndim == 1:
+            return float(np.vdot(state, state).real)
+        return float(np.trace(state).real)
+
+    @staticmethod
+    def density(state: Any) -> npt.NDArray[np.complex128]:
+        if state.ndim == 1:
+            return np.asarray(np.outer(state, state.conj()))
+        return np.asarray(state)
+
+
+class _CpuBackend(_Backend):
+    """Fixed-step RK4 on the density matrix: the reference for the GPU path.
+
+    The lowering takes the float arguments as values, so a call with new
+    values lowers no differently from the last one.
+    """
+
+    def __init__(
+        self,
+        module: Any,
+        dims: tuple[int, ...],
+        dt_ns: float,
+        base: str,
+        lock: Any,
+        arguments: list[float],
+    ) -> None:
+        super().__init__(module, dims, dt_ns, base, lock)
+        self.arguments = arguments
+
+    def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
+        return self.density(state)
+
+    def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
+        steps = self.steps(t0, t1)
+        with self.lock:
+            self.module.set_attributes(self.base, _interval_attributes(entries, t0, t1, steps))
+            _, hamiltonian, collapse, *_ = self.module.operator_program(self.arguments)
+        static = np.zeros((self.dim, self.dim), dtype=np.complex128)
+        driven = []
+        for re, im, kind, params, factors in hamiltonian:
+            if kind:
+                # An unrolled program lists every pulse it plays; only those
+                # that overlap the interval act in it.
+                start, end = _propagate.support(params)
+                if end <= t0 or start >= t1:
+                    continue
+                driven.append((kind, params, _full_operator(factors, self.dims)))
+            else:
+                static += (re + 1j * im) * _full_operator(factors, self.dims)
+        jumps = [(re + 1j * im) * _full_operator(f, self.dims) for re, im, _, _, f in collapse]
+        decay = sum((c.conj().T @ c for c in jumps), np.zeros_like(static))
+        if t1 <= t0:
+            return state
+        h = (t1 - t0) / steps
+        stepper = _Stepper(self.dims, static, driven, jumps, decay, h)
+        if self.dims[1:] and any(k == 1 and p[1] >= 1e300 for k, p, _ in driven):
+            # Couplings of detuned qudits play throughout: idle stretches
+            # are propagated in the frame that turns with them.
+            from ._idle import step_through
+
+            rho = step_through(stepper, self.dims, state, t0, steps, self.dt_ns)
+            if rho is not None:
+                return rho
+        if driven:
+            ranges = stepper.ranges(t0, steps)
+            if len(ranges) > _APART_RANGES:
+                # Drives apart from each other: each stretch of them asks
+                # only its own terms.
+                return stepper.play_apart(state, t0, steps, ranges)
+            for lo, hi in ranges:
+                state = stepper.idle(state, lo - stepper.done)
+                state = stepper.play(state, t0, lo, hi)
+        return stepper.idle(state, steps - stepper.done)
+
+
 def _simulate_compiled(
     compiled: Any,
     target: Any,
@@ -1046,7 +1169,11 @@ def _simulate_compiled(
     readout: str = "ideal",
     latency_branching: bool = False,
     sampled: bool = False,
+    cpu_backend: Callable[..., _Backend] = _CpuBackend,
 ) -> SimulationResult:
+    # *cpu_backend* makes the CPU backend: the coupled simulation passes one
+    # that maps pulses on coupling lines (runtime/_coupled.py).
+    #
     # A cached specialization's module is shared by every call of it, from
     # any thread: an interval sets the module attributes it lowers with and
     # reads the lowering under the module's lock, in one step. The GPU path,
@@ -1129,7 +1256,7 @@ def _simulate_compiled(
         state = _thermal_state(target, qudits, dims, state)
     engine: _Backend
     if backend == "cpu":
-        engine = _CpuBackend(module, dims, dt_ns, base, lock, arguments)
+        engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
     else:
         # A program with classical calls lowers only with their answers
         # bound: the backend lowers its placeholders, as each interval does.
@@ -1543,64 +1670,6 @@ def _interval_attributes(entries: list[list[int]], t0: float, t1: float, steps: 
     )
 
 
-class _Backend:
-    """Interval evolution and projection for one state representation.
-
-    *base* holds the module attributes of the target and levels, in MLIR
-    syntax without braces; every interval sets them, then its own. The text
-    of *base* is the same in every interval: the module's context parses it
-    once.
-    """
-
-    # Whether evolve_together runs states as one batch; if not, a walk
-    # gains nothing by gathering siblings first.
-    batches = False
-
-    def __init__(
-        self, module: Any, dims: tuple[int, ...], dt_ns: float, base: str, lock: Any
-    ) -> None:
-        self.module = module
-        self.dims = dims
-        self.dim = math.prod(dims)
-        self.dt_ns = dt_ns
-        self.base = "{" + base + "}"
-        self.lock = lock
-
-    def steps(self, t0: float, t1: float) -> int:
-        return max(1, math.ceil((t1 - t0) / self.dt_ns - 1e-9))
-
-    def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
-        return state
-
-    def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
-        raise NotImplementedError
-
-    def evolve_together(
-        self, states: list[Any], paths: list[list[list[int]]], t0: float, t1: float
-    ) -> list[Any]:
-        """Evolve each state along its path (``evolve``) over the same window."""
-        return [self.evolve(s, e, t0, t1) for s, e in zip(states, paths, strict=True)]
-
-    @staticmethod
-    def project(state: Any, dims: tuple[int, ...], qudit: int, level: int) -> Any:
-        mask = _level_mask(dims, qudit, level)
-        if state.ndim == 1:
-            return state * mask
-        return state * np.outer(mask, mask)
-
-    @staticmethod
-    def weight(state: Any) -> float:
-        if state.ndim == 1:
-            return float(np.vdot(state, state).real)
-        return float(np.trace(state).real)
-
-    @staticmethod
-    def density(state: Any) -> npt.NDArray[np.complex128]:
-        if state.ndim == 1:
-            return np.asarray(np.outer(state, state.conj()))
-        return np.asarray(state)
-
-
 def _keep_map(key: Any, propagator: npt.NDArray[np.complex128], h: float) -> None:
     """Cache the RK4 map *propagator* of steps of *h*, unless it diverges.
 
@@ -1930,71 +1999,6 @@ class _Stepper:
         if not _bounded(rho, start):
             raise _DivergedError(h)
         return rho
-
-
-class _CpuBackend(_Backend):
-    """Fixed-step RK4 on the density matrix: the reference for the GPU path.
-
-    The lowering takes the float arguments as values, so a call with new
-    values lowers no differently from the last one.
-    """
-
-    def __init__(
-        self,
-        module: Any,
-        dims: tuple[int, ...],
-        dt_ns: float,
-        base: str,
-        lock: Any,
-        arguments: list[float],
-    ) -> None:
-        super().__init__(module, dims, dt_ns, base, lock)
-        self.arguments = arguments
-
-    def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
-        return self.density(state)
-
-    def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
-        steps = self.steps(t0, t1)
-        with self.lock:
-            self.module.set_attributes(self.base, _interval_attributes(entries, t0, t1, steps))
-            _, hamiltonian, collapse, *_ = self.module.operator_program(self.arguments)
-        static = np.zeros((self.dim, self.dim), dtype=np.complex128)
-        driven = []
-        for re, im, kind, params, factors in hamiltonian:
-            if kind:
-                # An unrolled program lists every pulse it plays; only those
-                # that overlap the interval act in it.
-                start, end = _propagate.support(params)
-                if end <= t0 or start >= t1:
-                    continue
-                driven.append((kind, params, _full_operator(factors, self.dims)))
-            else:
-                static += (re + 1j * im) * _full_operator(factors, self.dims)
-        jumps = [(re + 1j * im) * _full_operator(f, self.dims) for re, im, _, _, f in collapse]
-        decay = sum((c.conj().T @ c for c in jumps), np.zeros_like(static))
-        if t1 <= t0:
-            return state
-        h = (t1 - t0) / steps
-        stepper = _Stepper(self.dims, static, driven, jumps, decay, h)
-        if self.dims[1:] and any(k == 1 and p[1] >= 1e300 for k, p, _ in driven):
-            # Couplings of detuned qudits play throughout: idle stretches
-            # are propagated in the frame that turns with them.
-            from ._idle import step_through
-
-            rho = step_through(stepper, self.dims, state, t0, steps, self.dt_ns)
-            if rho is not None:
-                return rho
-        if driven:
-            ranges = stepper.ranges(t0, steps)
-            if len(ranges) > _APART_RANGES:
-                # Drives apart from each other: each stretch of them asks
-                # only its own terms.
-                return stepper.play_apart(state, t0, steps, ranges)
-            for lo, hi in ranges:
-                state = stepper.idle(state, lo - stepper.done)
-                state = stepper.play(state, t0, lo, hi)
-        return stepper.idle(state, steps - stepper.done)
 
 
 class _GpuBackend(_Backend):
