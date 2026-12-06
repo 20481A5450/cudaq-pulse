@@ -5017,9 +5017,9 @@ private:
 
   /// Where a call's wrapper started at `start` ends with the lines it holds
   /// past its end after a readout, as place() holds one; noted as a tail.
-  [[gnu::cold, gnu::noinline]] int64_t
-  heldTailOf(pulse::ScheduleBlockOp block, const BlockShape &shape,
-             int64_t start) {
+  [[gnu::cold, gnu::noinline]] int64_t heldTailOf(pulse::ScheduleBlockOp block,
+                                                  const BlockShape &shape,
+                                                  int64_t start) {
     int64_t end = start + shape.length;
     for (auto [result, offset] : llvm::zip(block.getOutputs(), shape.out))
       if (offset > shape.length &&
