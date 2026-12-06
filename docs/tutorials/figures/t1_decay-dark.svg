@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="442.94pt" height="183.74pt" viewBox="0 0 442.94 183.74" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">T1 decay of D1</title>
- <desc id="desc">Excited-state population of D1 after waits from 0 to 60 microseconds, falling from 0.97 toward the thermal population of 0.021. A straight-line fit to the log of the excess gives T1 = 29.3 microseconds; the exponential the model's 29.1 microseconds predicts runs through the points.</desc>
+ <desc id="desc">Excited-state population of D1 after waits from 0 to 60 microseconds, falling from 0.97 toward the thermal population of 0.021. A straight-line fit to the log of the excess gives T1 = 29.3 microseconds; the exponential the model's 29.1 microseconds predicts runs through the points. A mark at the fitted T1 shows where the fit's excess has fallen to 1/e of its start, a population of 0.365.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>
@@ -213,6 +213,24 @@ L 434.65 132.10
 " clip-path="url(#p5f9ff73dc3)" style="fill: none; stroke: #b4bac1; stroke-linecap: round"/>
    </g>
    <g id="line2d_22">
+    <path d="M 229.35 152.86
+L 229.35 146.99
+" clip-path="url(#p5f9ff73dc3)" style="fill: none; stroke: #eeeeee; stroke-width: 1.2; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_23">
+    <defs>
+     <path id="m0b075d9525" d="M -0 2.82
+L 2.82 0
+L 0 -2.82
+L -2.82 -0
+z
+" style="stroke: #000000; stroke-opacity: 0; stroke-linejoin: miter"/>
+    </defs>
+    <g clip-path="url(#p5f9ff73dc3)">
+     <use xlink:href="#m0b075d9525" x="229.35" y="99.33" style="fill: #eeeeee; stroke: #000000; stroke-opacity: 0; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="line2d_24">
     <defs>
      <path id="m41128e7345" d="M 0 1.8
 C 0.47 1.8 0.93 1.61 1.27 1.27
@@ -260,12 +278,15 @@ L 434.65 152.86
 " style="fill: none; stroke: #5a6066; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="text_16">
-    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="434.65" y="144.98" transform="rotate(-0 434.65 144.98)">thermal population 0.021</text>
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="236.35" y="94.54" transform="rotate(-0 236.35 94.54)">excess down to 1/e at T1</text>
    </g>
    <g id="text_17">
-    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #76b900" x="141.33" y="64.01" transform="rotate(-0 141.33 64.01)">simulated, fitted T1 = 29.3 µs</text>
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="434.65" y="144.98" transform="rotate(-0 434.65 144.98)">thermal population 0.021</text>
    </g>
    <g id="text_18">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #76b900" x="141.33" y="64.01" transform="rotate(-0 141.33 64.01)">simulated, fitted T1 = 29.3 µs</text>
+   </g>
+   <g id="text_19">
     <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="244.51" y="116.52" transform="rotate(-0 244.51 116.52)">model T1 = 29.1 µs</text>
    </g>
   </g>
