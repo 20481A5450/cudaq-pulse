@@ -864,6 +864,40 @@ the readout ends.
 A loop whose rounds hold such calls stays rolled, and may carry the
 measurement to the next round or out of the loop.
 
+Under the policies with resource limits (``"rcp"`` and ``"alap_rcp"``) a
+call takes all its lanes at one start, its sync included: it starts where
+every pulse of its function finds a lane free. A readout call therefore
+starts where its readout finds a readout lane, and its sync with it, so it
+can start later than the same readout written in place, where the sync is
+placed as soon as both lines are free and only the readout waits for the
+lane. Two qudits read out with one readout lane, then a 40-cycle gate on
+the second qudit (``rcp``):
+
+.. list-table::
+   :header-rows: 1
+
+   * - the readouts
+     - first readout
+     - second readout
+     - gate on the second qudit
+   * - as calls
+     - call at 0
+     - call at 64 (its sync at 64)
+     - 64
+   * - written in place
+     - readout at 0
+     - sync at 0, readout at 64
+     - 0
+
+The second readout starts at 64 either way; with the call, the second
+qudit's drive line is held from 64, so the gate after it waits. In three
+rounds of a distance-3 surface code's size (17 qudits, eight readouts a
+round, 4 drive and 2 readout lanes) the same rule starts a drive on one
+ancilla at cycle 292, against 208 with the readouts written in place.
+Under ``"alap_rcp"``, which places from the end, the difference can fall
+the other way (0 against 8 in the same rounds). Whether the call returns
+its measurement changes nothing here: it is placed the same.
+
 A call of another function of the module is a placed ``pulse.call``: it
 states its start and its length (``start_cycles`` and ``duration_cycles``,
 with one ``period_cycles`` entry per loop around it), and is written in

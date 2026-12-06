@@ -174,6 +174,10 @@ pulse-schedule-rcp
    ``readout-latency`` cycles after it ends, and a unit stays busy
    ``switch-penalty`` cycles after each operation. ``alap=true`` gives the
    ``alap_rcp`` policy. ``pulse.compile`` takes these from the ``ControlSystem``.
+   A ``pulse.call`` takes all its lanes at one start, its function's syncs
+   included, so a readout call can start later than the same readout
+   written in place, whose sync is placed before the readout waits for a
+   lane (:doc:`../user_guide/compilation`, the calls of a loaded function).
 
 pulse-inline-schedule-blocks
    Inlines every ``pulse.schedule_block``, ignoring its policy
