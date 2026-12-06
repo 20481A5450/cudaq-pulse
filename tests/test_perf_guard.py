@@ -2093,26 +2093,26 @@ def _child_cpu_seconds(command: list[str], repeats: int = 3) -> float:
 def test_callees_of_many_definitions_are_made_in_linear_time(tmp_path):
     # Each callee is looked up and added in one table of the module: a
     # lookup that walked the module for each would take the square of the
-    # definitions. The pass is timed against reading and printing the same
-    # module, which is linear, at 2,000 and at 32,000 definitions: in one
-    # table the share grows little (1.1 to 2 times, also with the machine
-    # loaded past its cores), and with a walk for each lookup it grows with
-    # the definitions (tens of times). The share, not the time, is compared,
-    # so that a load that slows the larger module's reading slows its pass
-    # as much.
+    # definitions. The time the pass adds to reading and printing the module,
+    # on one thread, is compared at 2,000 and at 32,000 definitions: 16 times
+    # the definitions, about 17 times the time in one table, and hundreds of
+    # times with a walk for each lookup. On one thread, so that the CPU time
+    # of a pool of threads, which grows with the machine and its load, does
+    # not hide it.
     opt = shutil.which("cudaq-pulse-opt", path=str(_BUILD_BIN)) or shutil.which("cudaq-pulse-opt")
     if opt is None:
         missing("cudaq-pulse-opt", "cudaq-pulse-opt is not built or on PATH")
-    share = {}
+    added = {}
     for n in (2000, 32000):
         module = tmp_path / f"definitions_{n}.mlir"
         module.write_text("module {\n" + "".join(_definition(i, True) for i in range(n)) + "}\n")
         out = tmp_path / f"callees_{n}.mlir"
-        made = _child_cpu_seconds([opt, "--pulse-make-callees", str(module), "-o", str(out)])
+        one = [opt, "--mlir-disable-threading", str(module)]
+        made = _child_cpu_seconds([*one, "--pulse-make-callees", "-o", str(out)])
         assert out.read_text().count("func.func private @g") == 2 * n
-        read = _child_cpu_seconds([opt, str(module), "-o", str(tmp_path / f"read_{n}.mlir")])
-        share[n] = made / read
-    assert share[32000] < share[2000] * 4, share
+        read = _child_cpu_seconds([*one, "-o", str(tmp_path / f"read_{n}.mlir")])
+        added[n] = max(made - read, 0.0)
+    assert added[32000] < max(added[2000], 0.01) * 32, added
 
 
 def _calls_of_definitions(n: int) -> tuple[str, Any]:
@@ -2146,17 +2146,22 @@ def _calls_of_definitions(n: int) -> tuple[str, Any]:
 @pytest.mark.scaling
 def test_the_definitions_a_shot_calls_are_resolved_in_linear_time():
     # pulse.load makes the callee of each definition a shot calls, before
-    # it reads the module: in the time of the definitions, not of their
-    # square. (The rest of a load of a shot of thousands of distinct
-    # callees is timed with the schedule passes, not here.)
+    # it reads the module, with the lines the control system lists for each
+    # qudit, which it finds by following each line back to its qudit: in the
+    # time of the definitions, not of their square. (The rest of a load of a
+    # shot of thousands of distinct callees is timed with the schedule
+    # passes, not here.)
     from cudaq_pulse._calibration_definitions import resolve
     from cudaq_pulse.compiler import CompileOptions
+
+    # A control system that lists the qudit's lines, so that they are looked up.
+    listed = ControlSystem(controllers=[Controller(drive_lines=[0], readout_lines=[0])])
+    machine = CompileOptions.make(control_system=listed).machine
 
     def run(n: int) -> Callable[[], object]:
         shot, system = _calls_of_definitions(n)
         text = shot.encode()
         definitions = system.mlir_definitions
-        machine = CompileOptions.make(control_system=system.control_system).machine
 
         def resolved() -> object:
             out = resolve(text, definitions, "shot", (0,), machine)
@@ -2165,4 +2170,4 @@ def test_the_definitions_a_shot_calls_are_resolved_in_linear_time():
 
         return resolved
 
-    _assert_linear("the definitions a shot calls", {n: run(n) for n in (1000, 4000)}, 6)
+    _assert_linear("the definitions a shot calls", {n: run(n) for n in (2000, 8000)}, 6)

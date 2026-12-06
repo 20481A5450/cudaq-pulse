@@ -23,6 +23,8 @@
 #include "mlir/Pass/PassRegistry.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/SHA256.h"
@@ -100,7 +102,71 @@ std::string digestOf(llvm::StringRef text) {
 struct Qudit {
   mlir::Operation *drive = nullptr, *readout = nullptr;
   mlir::BlockArgument driveLine, driveTone, readoutLine, readoutTone;
+  /// The drive line is only synced with the qudit's other lines, and its
+  /// controller has none: the callee leaves it out.
+  bool dropDrive = false;
 };
+
+/// The drive line `acquisition` gets and each version of it the syncs make,
+/// with those syncs in block order; empty where a version is used by
+/// anything but a sync, or the tone is used: a drive line that is only
+/// synced with other lines.
+llvm::SmallVector<mlir::Operation *> onlySynced(mlir::Operation *acquisition) {
+  llvm::SmallVector<mlir::Operation *> syncs;
+  if (!acquisition->getResult(1).use_empty())
+    return {};
+  llvm::SmallVector<mlir::Value> versions{acquisition->getResult(0)};
+  while (!versions.empty()) {
+    mlir::Value version = versions.pop_back_val();
+    for (mlir::OpOperand &use : version.getUses()) {
+      if (!mlir::isa<SyncOp>(use.getOwner()))
+        return {};
+      syncs.push_back(use.getOwner());
+      versions.push_back(use.getOwner()->getResult(use.getOperandNumber()));
+    }
+  }
+  llvm::sort(syncs, [](mlir::Operation *a, mlir::Operation *b) {
+    return a->isBeforeInBlock(b);
+  });
+  syncs.erase(std::unique(syncs.begin(), syncs.end()), syncs.end());
+  syncs.insert(syncs.begin(), acquisition);
+  return syncs;
+}
+
+/// Takes the drive line of `synced` (onlySynced: its acquisition, then its
+/// syncs) out: each sync keeps its other lines, a sync left with one line
+/// goes, and the acquisition goes.
+void dropSynced(llvm::ArrayRef<mlir::Operation *> synced) {
+  llvm::DenseSet<mlir::Value> versions{synced.front()->getResult(0)};
+  for (mlir::Operation *sync : synced.drop_front()) {
+    llvm::SmallVector<mlir::Value> kept;
+    llvm::SmallVector<mlir::OpResult> results;
+    for (auto [operand, result] :
+         llvm::zip(sync->getOperands(), sync->getResults())) {
+      if (versions.contains(operand)) {
+        versions.insert(result);
+        continue;
+      }
+      kept.push_back(operand);
+      results.push_back(result);
+    }
+    if (kept.size() <= 1) {
+      if (!kept.empty())
+        results.front().replaceAllUsesWith(kept.front());
+      continue;
+    }
+    mlir::OpBuilder builder(sync);
+    mlir::OperationState state(sync->getLoc(), SyncOp::getOperationName());
+    state.addOperands(kept);
+    for (mlir::Value line : kept)
+      state.addTypes(line.getType());
+    mlir::Operation *fewer = builder.create(state);
+    for (auto [old, now] : llvm::zip(results, fewer->getResults()))
+      old.replaceAllUsesWith(now);
+  }
+  for (mlir::Operation *op : llvm::reverse(synced))
+    op->erase();
+}
 
 } // namespace
 
@@ -189,9 +255,15 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
     if (!qudit.drive && !qudit.readout)
       return refuse() << "gets no line of its qudit " << place
                       << "; a definition plays on each qudit it takes";
-    if (qudit.drive && !has.drive)
-      return refuse() << "drives its qudit " << place
-                      << ", whose controller has no drive line for it";
+    if (qudit.drive && !has.drive) {
+      // A drive line the definition only syncs with the qudit's readout
+      // line: left out where the qudit has none, as a readout written in
+      // place has no drive line to sync with.
+      if (!qudit.readout || onlySynced(qudit.drive).empty())
+        return refuse() << "drives its qudit " << place
+                        << ", whose controller has no drive line for it";
+      qudit.dropDrive = true;
+    }
     if (qudit.readout && !has.readout)
       return refuse() << "reads out its qudit " << place
                       << ", whose controller has no readout line for it";
@@ -206,6 +278,11 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
   mlir::IRMapping mapping;
   definition.getBody().cloneInto(&made->getBody(), mapping);
   mlir::Block &entry = made->getBody().front();
+  for (Qudit &qudit : found)
+    if (qudit.dropDrive) {
+      dropSynced(onlySynced(mapping.lookup(qudit.drive)));
+      qudit.drive = nullptr;
+    }
   auto take = [&](mlir::Operation *acquisition, mlir::Type line,
                   mlir::BlockArgument &lineArgument,
                   mlir::BlockArgument &toneArgument) {

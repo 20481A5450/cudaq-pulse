@@ -214,7 +214,6 @@ def events(program) -> list[tuple]:
 # ── The block ───────────────────────────────────────────────────────────────
 
 
-@pytest.mark.level0
 def test_the_block_is_read_as_the_systems_definitions_and_written_back(system, plain, tmp_path):
     assert list(system.mlir_definitions) == ["cx", "mz", "x"]
     assert system.mlir_definitions["x"] == X
@@ -330,7 +329,6 @@ def load(system, text: str, **more):
     return pulse.load(text, entry="shot", qudits=system.qudits[:2], values=VALUES, **more)
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_shot_of_definitions_is_the_shot_with_the_gates_in_place(system, policy):
     called = load(system, SHOT, schedule=policy)
@@ -515,6 +513,20 @@ def test_a_callee_takes_the_lines_the_control_system_has_for_its_qudit(plain):
         schedule="asap",
     )
     assert [(e.kind, e.qudit) for e in program.schedule] == [("drive", 0), ("readout", 1)]
+    # The usual readout gate gets the drive line too, only to sync it with
+    # the readout: on qudit 1, which has none, it is left out, and the shot
+    # loads as the one of the readout gate without it.
+    with_mz = pulse.QuantumSystem.from_dict(with_block(plain, block({"x": X, "mz": MZ})))
+    synced = pulse.load(
+        _READ_1.replace("@mr(", "@mz("),
+        entry="shot",
+        qudits=with_mz.qudits[:2],
+        values={"ro": 0.1, "amp": 0.25},
+        control_system=machine,
+        schedule="asap",
+    )
+    assert list(synced.schedule) == list(program.schedule)
+    assert synced.export_to_controller() == program.export_to_controller()
     # A gate that drives qudit 1 is refused by the line it lacks.
     drives_1 = _READ_1.replace("%q0 : (!pulse.qudit)", "%q1 : (!pulse.qudit)", 1)
     with pytest.raises(
@@ -535,3 +547,78 @@ def test_a_module_that_does_not_parse_says_where_beside_definitions(system):
     broken = SHOT.replace("%bit = pulse.is_set %m", "%bit = pulse.is_set %nowhere", 1)
     with pytest.raises(CompilationError, match=r'loc\("-":\d+:\d+\): use of undeclared SSA value'):
         load(system, broken, schedule="asap")
+
+
+# A gate whose drive starts at its cycle 1: off a controller's grid of 4.
+LATE = (
+    _ALIASES
+    + """module {
+  func.func @late(%amp: f64, %q: !pulse.qudit) TIMED {
+    %n = arith.constant 16 : i64
+    %zero = arith.constant 0.0 : f64
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t <{duration_cycles = 16 : i64, start_cycles = 1 : i64}>
+        : !d, !pulse.waveform, !t -> !d, !t
+    return
+  }
+}""".replace("TIMED", _TIMED)
+)
+# Qudit 0's lines on a controller of grid 4, qudit 1's on one of grid 3.
+_GRIDS = (
+    "pulse.control_system = #pulse.control_system<clock_period_fs = 1000000, lines = ["
+    "#pulse.line<drive, qudits = [0], controller = 0>, "
+    "#pulse.line<readout, qudits = [0], controller = 0>, "
+    "#pulse.line<drive, qudits = [1], controller = 1>, "
+    "#pulse.line<readout, qudits = [1], controller = 1>], "
+    "controllers = [#pulse.controller<grid_cycles = 4>, #pulse.controller<grid_cycles = 3>]>"
+)
+
+
+@pytest.mark.parametrize(
+    ("policy", "limits", "copies"),
+    [
+        ("asap", {}, {"late.5c90b2c8.grid4": ("late.5c90b2c8", {"line_grids": (4,)})}),
+        (
+            "rcp",
+            {"max_drives": 1, "max_readouts": 1},
+            {
+                "cx.2fddadb8.grid4.3.limit1.1": (
+                    "cx.2fddadb8",
+                    {"lane_limits": (1, 1, 0, 0), "line_grids": (4, 3)},
+                ),
+                "late.5c90b2c8.grid4.limit1.1": (
+                    "late.5c90b2c8",
+                    {"lane_limits": (1, 1, 0, 0), "line_grids": (4,)},
+                ),
+            },
+        ),
+    ],
+)
+def test_a_callee_off_its_lines_grids_runs_its_copy_named_after_it(policy, limits, copies):
+    """A callee whose schedule does not fit the grids of a call's lines, or
+    the lane limits, runs a copy for them, named after the callee (its
+    digest included), then the grids, then the limits."""
+    text = SHOT.replace("module attributes {", "module attributes {" + _GRIDS + ", ")
+    text = text.replace(", %q0: !pulse.qudit, %q1: !pulse.qudit)", ")")
+    text = text.replace(
+        "    %c0 = arith.constant 0 : index\n",
+        "    %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit\n"
+        "    %q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit\n"
+        "    %c0 = arith.constant 0 : index\n",
+        1,
+    )
+    text = text.replace(
+        "      %e0, %f0 = pulse.call @x(%a, %x0, %y0)",
+        "      %l0, %l1 = pulse.call @late(%a, %x0, %y0) : (f64, !d, !t) -> (!d, !t)\n"
+        "      %e0, %f0 = pulse.call @x(%a, %l0, %l1)",
+    )
+    resolved = native.resolve_definitions(text.encode(), dict(DEFINITIONS, late=LATE)).decode()
+    module = native.MLIRPipeline().parse_to_module(resolved)
+    module.schedule(policy, **limits)
+    module.run_passes(["pulse-verify"])
+    assert module.scheduled_definitions() == copies
+    printed = module.print()
+    for name, (source, _) in copies.items():
+        assert f"pulse.call @{name}(" in printed
+        assert f"pulse.call @{source}(" not in printed

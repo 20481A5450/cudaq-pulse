@@ -102,8 +102,9 @@ list them, or read one's text.
 
 ``as_dict()`` writes the block back, ``replace`` keeps it, and a pickled
 system carries it. A ``replace`` that changes the program clock checks the
-definitions again, and refuses one that states another clock. Two systems with different definitions are not equal;
-their ``fingerprint`` is the same, as no compiled kernel reads a definition.
+definitions again, and refuses one that states another clock. Two systems
+with different definitions are not equal; their ``fingerprint`` is the
+same, as no compiled kernel reads a definition.
 
 Load a shot of the device's gates
 ---------------------------------
@@ -159,9 +160,11 @@ function of the module nor a definition of the system, is refused. A
 module that holds its own function of a definition's name runs it only
 where it is the function the definition makes; another one is refused,
 naming the function. The lines a call passes for each qudit are those its
-controller has: a readout definition on a qudit with no drive line takes
-its readout line alone, and a definition that drives a qudit with no drive
-line is refused, naming the line it lacks.
+controller has. On a qudit with no drive line, a readout definition takes
+its readout line alone: a drive line it gets only to sync with the
+readout is left out, since a readout written in place there has no drive
+line to wait for. A definition that drives such a qudit is refused,
+naming the line it lacks.
 
 The function a call runs
 ------------------------

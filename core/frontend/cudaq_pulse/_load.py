@@ -121,7 +121,8 @@ def load(
     definition's ``f64`` and ``i64`` values, then for each of its qudits the
     drive line and tone and the readout line and tone it uses; a readout
     definition takes its qudit's drive line too where the control system has
-    one, and its readout follows what that line played. A definition that
+    one, and its readout follows what that line played; where it has none,
+    a drive line the definition only syncs is left out. A definition that
     drives a qudit the control system has no drive line for is refused. A
     call that passes other types, and a call of a name that is neither a
     function of the module nor a definition, are refused; so is a module

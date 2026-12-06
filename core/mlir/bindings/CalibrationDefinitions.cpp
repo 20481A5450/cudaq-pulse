@@ -254,10 +254,10 @@ private:
 };
 
 /// The lines each qudit of `definition` has on its controller, as `call`
-/// passes them: the qudit of the first line it passes for each, looked up
-/// in `lines` (by the place of the entry's qudit argument). Empty, both
-/// lines for each, where a qudit is not found or the call does not pass
-/// the lines the definition gets.
+/// passes them: the qudit of the first line it passes for each (its drive
+/// line, or its readout line where it passes no drive line), looked up in
+/// `lines` (by the place of the entry's qudit argument). Empty, both lines
+/// for each, where a qudit is not found.
 llvm::SmallVector<pulse::QuditLines>
 linesOf(pulse::CallOp call, mlir::func::FuncOp definition,
         const std::vector<std::pair<bool, bool>> &lines,
@@ -275,20 +275,15 @@ linesOf(pulse::CallOp call, mlir::func::FuncOp definition,
   for (mlir::BlockArgument qudit : definition.getArguments()) {
     if (!mlir::isa<pulse::QuditType>(qudit.getType()))
       continue;
-    bool drives = false, readsOut = false;
-    for (mlir::Operation *user : qudit.getUsers()) {
-      drives |= mlir::isa<pulse::GetDriveLineOp>(user);
+    bool readsOut = false;
+    for (mlir::Operation *user : qudit.getUsers())
       readsOut |= mlir::isa<pulse::GetReadoutLineOp>(user);
-    }
     mlir::Value first = lineAt(at);
     if (!first)
       return {};
-    bool driveFirst = mlir::isa<pulse::DriveLineType>(first.getType());
-    if (drives && !driveFirst)
-      return {};
-    // A drive line where the definition drives the qudit, or reads it out
-    // and the call passes one; then the readout line where it reads out.
-    at += 2 * ((drives || (readsOut && driveFirst)) + readsOut);
+    // The drive line where the call passes one, then the readout line where
+    // the definition reads the qudit out: the qudit is that of the first.
+    at += 2 * (mlir::isa<pulse::DriveLineType>(first.getType()) + readsOut);
     int64_t place = qudits(first);
     if (place < 0 || static_cast<size_t>(place) >= lines.size())
       return {};
@@ -331,7 +326,7 @@ resolveDefinitions(const std::string &text, const Definitions &given,
   // its qudits.
   std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>> read;
   std::map<std::pair<std::string, std::string>, mlir::func::FuncOp> made;
-  std::set<std::string> own;
+  std::set<std::pair<std::string, std::string>> own;
   QuditsOfLines qudits(symbols.lookup<mlir::func::FuncOp>(entry));
   bool resolved = false;
   for (pulse::CallOp call : calls) {
@@ -368,8 +363,9 @@ resolveDefinitions(const std::string &text, const Definitions &given,
     auto held = symbols.lookup<mlir::func::FuncOp>(name);
     if (held && !held.isExternal()) {
       // The module's own function of the definition's name: run as it is
-      // only where it is the function the definition makes.
-      if (own.count(name))
+      // only where it is the function the definition makes, for each set
+      // of lines it is called with.
+      if (own.count({name, key}))
         continue;
       bool same = false;
       if (definition) {
@@ -392,7 +388,7 @@ resolveDefinitions(const std::string &text, const Definitions &given,
             " as another function; " + callerOf(call) + " calls @" + name +
             ": rename the module's function, or leave it out to run the "
             "definition");
-      own.insert(name);
+      own.insert({name, key});
       continue;
     }
     if (!callee) {
@@ -423,14 +419,16 @@ resolveDefinitions(const std::string &text, const Definitions &given,
     return {};
   // The declarations of the definitions the module called, now called by
   // no op: the uses of every symbol, found in one walk.
+  // Where an op's uses of symbols are not known, every declaration stays.
   llvm::StringSet<> used;
-  if (auto uses = mlir::SymbolTable::getSymbolUses(*module))
+  if (auto uses = mlir::SymbolTable::getSymbolUses(*module)) {
     for (const mlir::SymbolTable::SymbolUse &use : *uses)
       used.insert(use.getSymbolRef().getRootReference().getValue());
-  for (const auto &item : read)
-    if (auto declared = symbols.lookup<mlir::func::FuncOp>(item.first);
-        declared && declared.isExternal() && !used.contains(item.first))
-      symbols.erase(declared);
+    for (const auto &item : read)
+      if (auto declared = symbols.lookup<mlir::func::FuncOp>(item.first);
+          declared && declared.isExternal() && !used.contains(item.first))
+        symbols.erase(declared);
+  }
   if (mlir::failed(mlir::verify(*module)))
     throw std::invalid_argument(
         "load: the module with the definitions it calls does not verify:" +
