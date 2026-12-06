@@ -3521,6 +3521,21 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
             raise InvalidTypeError(
                 f"check()'s limits are a pulse.Controller or None, got {type(limits).__name__}"
             )
+    try:
+        return _checked(lowered, machine, limits)
+    except NotImplementedError as refused:
+        # The walks refuse a program that holds a coupling line; its own
+        # check walks it.
+        from ._coupling_limits import check as coupled
+        from ._coupling_limits import refused as holds
+
+        if not holds(refused):
+            raise
+        return coupled(lowered, limits)
+
+
+def _checked(lowered: ScheduledKernel, machine: Any, limits: Controller | None) -> Sequence[str]:
+    """``check`` of a program its walks walk."""
     limits = limits if limits is not None else machine.controller
     # The drives and readouts at once its control system was given, when
     # checked for that system's controller (or controllers).

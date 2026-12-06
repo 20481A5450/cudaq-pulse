@@ -162,6 +162,19 @@ other change. Run this one on each qudit of the pair:
    qudit 1 excited: 0.991
    compilations: 2
 
+Pick a qudit to follow its levels through ``excite``:
+
+.. choose-figure:: ../../../tutorials/figures/excite_levels.svg
+   :label: Qudit
+   :choices: qudit 0; qudit 1
+   :alt: Populations of qudit 0's three levels through excite. During the 40 ns pi pulse, on a log scale, level 0 falls from 1 to 0.002 and level 1 rises to 0.9979; level 2 peaks at 0.0029 at 24 ns and ends at 0.0001. Through the 300 ns readout level 1 decays from 0.9979 to 0.993, the 0.993 the page prints; dotted, qudit 1's, which ends at 0.991.
+
+   The populations of the qudit's levels during the π pulse, on a log
+   scale, and of level 1 through the readout, from
+   ``pulse.simulate(..., t_end=...)``. The pulse leaves less than 1%
+   outside level 1; the readout's decay takes it down to the number
+   printed above.
+
 What to notice:
 
 - both π pulses land within 1% of the excited state; what's missing is the
