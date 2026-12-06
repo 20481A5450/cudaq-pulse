@@ -726,6 +726,48 @@ def z_pump_storage_sync(s, b, theta: float):
         sync(ds, p)
 
 
+@pulse.kernel
+def pump_sync_z_storage(s, b, theta: float, length: int):
+    # Each round: the pump, a sync, the storage's Z, then the storage plays;
+    # no sync closes the round. The sync puts the Z after the round's pump.
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    for _ in range(3):
+        drive(p, square(40, 1.0), tone=t)
+        sync(ds, p)
+        shift_phase(ds.tone, theta)
+        drive(ds, square(length, 0.05))
+
+
+@pulse.kernel
+def storage_sync_z_pump(s, b, theta: float):
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    for _ in range(3):
+        drive(ds, square(20, 0.05))
+        sync(ds, p)
+        shift_phase(ds.tone, theta)
+        drive(p, square(40, 1.0), tone=t)
+
+
+@pulse.kernel
+def pump_wait_sync_z_storage(s, b, theta: float):
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    for _ in range(3):
+        drive(p, square(40, 1.0), tone=t)
+        wait(p, 10)
+        sync(ds, p)
+        shift_phase(ds.tone, theta)
+        drive(ds, square(20, 0.05))
+
+
 def _records(kernel, schedule, threshold, *args):
     qs = _system()
     lowered = pulse.compile(
@@ -743,6 +785,11 @@ def _records(kernel, schedule, threshold, *args):
         (z_pump_sync, (0.1,)),
         (pump_sync_z, (0.1,)),
         (changes_each_round, (0.3, 1.0e5, 3)),
+        (pump_sync_z_storage, (0.3, 20)),
+        (pump_sync_z_storage, (0.3, 40)),
+        (pump_sync_z_storage, (0.3, 60)),
+        (storage_sync_z_pump, (0.3,)),
+        (pump_wait_sync_z_storage, (0.3,)),
     ],
 )
 def test_a_kept_loop_places_a_followed_change_where_its_rounds_written_out_do(
@@ -773,4 +820,18 @@ def test_a_z_storage_and_pump_round_follows_under_every_schedule(rwa, schedule):
     assert [start for start, _, _ in pumps] == pytest.approx([0.0, 20.0, 40.0])
     assert [_off_lab(start, phase) for start, phase, _ in pumps] == pytest.approx(
         [0.6, 1.2, 1.8], abs=1e-9
+    )
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+@pytest.mark.parametrize("threshold", [0, 1_000_000])
+def test_a_z_after_a_sync_turns_only_the_pumps_after_the_sync(rwa, schedule, threshold):
+    # Round k's Z is placed where its sync meets, at the end of round k's
+    # pump: it turns the later pumps by 2 theta each, never its own.
+    psi0 = np.outer(_fock(2, 0), _fock(2, 0).conj())
+    pulse.simulate(_records(pump_sync_z_storage, schedule, threshold, 0.3, 40), initial_state=psi0)
+    pumps = _pump_phases(rwa)
+    assert [start for start, _, _ in pumps] == pytest.approx([0.0, 20.0, 40.0])
+    assert [_off_lab(start, phase) for start, phase, _ in pumps] == pytest.approx(
+        [0.0, 0.6, 1.2], abs=1e-9
     )

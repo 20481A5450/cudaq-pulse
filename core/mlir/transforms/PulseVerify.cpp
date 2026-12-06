@@ -642,11 +642,25 @@ public:
 private:
 #if PULSE_COUPLED
   /// The value `value` descends from through the ops that give a line or a
-  /// tone back.
-  static mlir::Value rootOf(mlir::Value value) {
-    while (mlir::Value previous = pulse::linearPredecessor(value))
-      value = previous;
-    return value;
+  /// tone back. Each value's is found once: else each pulse on a long line
+  /// would walk it back to its start.
+  mlir::Value rootOf(mlir::Value value) {
+    llvm::SmallVector<mlir::Value, 8> path;
+    mlir::Value root = value;
+    while (true) {
+      if (auto found = roots.find(root); found != roots.end()) {
+        root = found->second;
+        break;
+      }
+      mlir::Value previous = pulse::linearPredecessor(root);
+      if (!previous)
+        break;
+      path.push_back(root);
+      root = previous;
+    }
+    for (mlir::Value step : path)
+      roots.try_emplace(step, root);
+    return root;
   }
 
   /// A drive on a coupling line plays at the line's own tone: a pulse.tone
@@ -919,6 +933,10 @@ private:
 
   llvm::DenseMap<mlir::Value, std::optional<int64_t>> lengths;
   llvm::DenseMap<mlir::Value, mlir::Operation *> sources;
+#if PULSE_COUPLED
+  /// rootOf's found values.
+  llvm::DenseMap<mlir::Value, mlir::Value> roots;
+#endif
 };
 
 /// Every check of pulse-verify on `module`; whether one failed.

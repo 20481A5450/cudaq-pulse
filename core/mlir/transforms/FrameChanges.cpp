@@ -416,12 +416,35 @@ public:
       // (the tone played in the previous iteration): at the start of each
       // iteration, as the iterations written out place it, or once the
       // measurements it depends on are in; not at the next pulse on its
-      // tone, which the pump would not follow from.
+      // tone, which the pump would not follow from. After a sync or wait
+      // on its line, no earlier than its line is free, as the iterations
+      // written out place it.
+      std::optional<Time> reached;
+      mlir::Operation *by = nullptr;
+      if (line) {
+        if ((reached = freeAt(line)))
+          by = sourceOf(line);
+        else if ((reached = syncedAt(line, depth)))
+          by = line.getDefiningOp();
+      }
+      if (reached) {
+        reached->periods.resize(depth, 0);
+        std::optional<Time> next = nextPulse(change->getResult(0), depth);
+        if (next && !notBefore(*next, *reached))
+          reached.reset();
+      }
       mlir::Operation *readout = nullptr;
-      if ((time = measured(change, depth, readout)))
-        source = readout;
-      else
+      if (std::optional<Time> known = measured(change, depth, readout);
+          known && later(*known, reached)) {
+        reached = std::move(known);
+        by = readout;
+      }
+      if (reached) {
+        time = std::move(reached);
+        source = by;
+      } else {
         time = Time{};
+      }
 #endif
     } else if ((time = nextPulse(change->getResult(0), depth))) {
       source = change;
@@ -479,25 +502,100 @@ public:
 
 private:
 #if PULSE_COUPLED
-  /// Where the sync that gives `line` meets: the latest of where its lines
-  /// are free (each one's own sync followed back), none if it gives no line
-  /// or none of its lines has a time.
+  /// Where the sync that gives `line` meets, as a pattern over `depth`
+  /// loops; none if it gives no line or that is not known.
   std::optional<Time> syncedAt(mlir::Value line, size_t depth) {
-    auto sync = line.getDefiningOp<pulse::SyncOp>();
-    if (!sync)
+    if (!line.getDefiningOp<pulse::SyncOp>())
       return std::nullopt;
-    std::optional<Time> latest;
-    for (mlir::Value operand : sync->getOperands()) {
-      std::optional<Time> at = freeAt(operand);
-      if (!at)
-        at = syncedAt(operand, depth);
-      if (!at)
-        continue;
+    bool round = false;
+    std::optional<Time> at = lineFree(line, round);
+    if (at)
       at->periods.resize(depth, 0);
-      if (!latest || later(*at, latest))
+    return at;
+  }
+
+  /// Where `line` is free, also where freeAt does not know: where the sync
+  /// that gives it meets, and for what a kept loop's round is given, where
+  /// the round before left it. None if not known. `round` is set when the
+  /// way back reaches a line being found already: a sync's line carried
+  /// round a loop, free where an earlier round's sync met, so no later
+  /// than the lines it meets in this round.
+  /// Each value's is found once, as freeAt's.
+  std::optional<Time> lineFree(mlir::Value line, bool &round) {
+    if (std::optional<Time> at = freeAt(line))
+      return at;
+    if (auto found = meets.find(line); found != meets.end())
+      return found->second;
+    if (!finding.insert(line).second) {
+      round = true;
+      return std::nullopt;
+    }
+    bool inner = false;
+    std::optional<Time> at;
+    if (auto sync = line.getDefiningOp<pulse::SyncOp>())
+      at = meetOf(sync, inner);
+    else if (roundsOwn(line))
+      at = leftBy(mlir::cast<mlir::BlockArgument>(line), inner);
+    finding.erase(line);
+    if (inner && !finding.empty())
+      round = true;
+    else
+      meets.try_emplace(line, at);
+    return at;
+  }
+
+  /// Where `sync` meets: the latest of where its lines are free, none if
+  /// one of them is not known.
+  std::optional<Time> meetOf(pulse::SyncOp sync, bool &round) {
+    size_t depth = pulse::enclosingLoops(sync).size();
+    std::optional<Time> latest;
+    for (mlir::Value line : sync.getLines()) {
+      bool again = false;
+      std::optional<Time> at = lineFree(line, again);
+      if (again)
+        round = true;
+      if (!at) {
+        if (!again)
+          return std::nullopt;
+        continue;
+      }
+      at->periods.resize(depth, 0);
+      if (later(*at, latest)) {
         latest = std::move(at);
+      } else if (!notBefore(*latest, *at)) {
+        // Neither is the later in every iteration: once both are free.
+        latest->base = std::max(latest->base, at->base);
+        for (size_t l = 0; l < depth; ++l)
+          latest->periods[l] = std::max(latest->periods[l], at->periods[l]);
+      }
     }
     return latest;
+  }
+
+  /// Where the round before left `argument`, a line its loop's rounds
+  /// change: where the line it yields is free, one period earlier. The
+  /// first round is given the line before the loop, free no later than
+  /// that, or none.
+  std::optional<Time> leftBy(mlir::BlockArgument argument, bool &round) {
+    auto loop =
+        mlir::cast<mlir::scf::ForOp>(argument.getOwner()->getParentOp());
+    unsigned index = argument.getArgNumber() - 1;
+    size_t depth = pulse::enclosingLoops(loop).size() + 1;
+    std::optional<Time> end =
+        lineFree(loop.getBody()->getTerminator()->getOperand(index), round);
+    if (!end)
+      return std::nullopt;
+    end->periods.resize(depth, 0);
+    end->base -= end->periods.back();
+    bool again = false;
+    std::optional<Time> before = lineFree(loop.getInitArgs()[index], again);
+    if (!before)
+      return std::nullopt;
+    before->periods.resize(depth, 0);
+    before->periods.back() = end->periods.back();
+    if (!notBefore(*end, *before))
+      return std::nullopt;
+    return end;
   }
 #endif
 
@@ -840,6 +938,11 @@ private:
   const Names &names;
   llvm::DenseMap<mlir::Operation *, std::optional<Time>> firsts;
   llvm::DenseMap<mlir::Value, std::optional<Time>> free;
+#if PULSE_COUPLED
+  /// lineFree's found values, and those it is finding.
+  llvm::DenseMap<mlir::Value, std::optional<Time>> meets;
+  llvm::DenseSet<mlir::Value> finding;
+#endif
 };
 
 /// The tone values a drive or readout plays with, later on some path: the

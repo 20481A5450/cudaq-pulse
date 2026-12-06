@@ -1850,3 +1850,16 @@ def test_phase_changes_beside_a_coupling_line_compile_in_linear_time(pumped):
     # Zs, 64 times the time for 8 times the rounds.
     program = _coupled_rounds(pumped)
     _assert_linear("coupled rounds", {n: program(n) for n in (200, 1600)}, 16)
+
+
+@pytest.mark.scaling
+def test_a_pump_tone_compiles_in_the_time_of_a_baseband_coupling_line():
+    # The checks of a drive at a coupling line's tone find where its line
+    # and tone were acquired: walked back once for each value, 1,600 rounds
+    # compile in about the time of the same rounds at baseband; walked back
+    # from each pulse, in twice it, and in four times the time for twice
+    # the rounds.
+    seconds = cpu_seconds_each(
+        {pumped: _coupled_rounds(pumped)(1600) for pumped in (False, True)}, run_s=0.25
+    )
+    assert seconds[True] < 1.3 * seconds[False], seconds
