@@ -144,17 +144,16 @@ What to notice:
 What to notice: almost everything sits in two corners of the matrix, X1's
 two levels with D2 excited. The off-diagonal pair is X1's superposition.
 
-The step, ``dt_ns=0.02``, resolves the coupling, which turns at the pair's
-2.1 GHz detuning in their rotating frames.
+The step, ``dt_ns=0.02``, resolves the coupling, which turns at 2.29 GHz:
+the pair's detuning plus D2's anharmonicity, as D2 is excited.
 
 .. themed-figure:: ../../../tutorials/figures/pair_ripple.svg
    :alt: X1's excited population over 2 ns inside the CZ slot, from 60 to 62 ns, read at t_end every 0.02 ns, the step the page simulates with. It ripples by about 144 millionths around 0.4975, at 2.29 GHz: the pair's 2.103 GHz detuning plus D2's 184 MHz anharmonicity, as D2 is excited. Each turn spans about 22 of the steps.
    :width: 100%
 
    X1's excited population inside the CZ slot, read at ``t_end`` every
-   step. The coupling makes it ripple, mostly through the exchange of
-   ``|11>`` with ``|02>`` while D2 is excited: at the pair's detuning plus
-   D2's anharmonicity, which the step resolves.
+   step. The coupling makes it ripple at those 2.29 GHz, mostly through
+   the exchange of ``|11>`` with ``|02>``.
 
 The same call on the GPU
 ------------------------

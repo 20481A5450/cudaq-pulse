@@ -139,6 +139,8 @@ def pair_ripple(page) -> None:
     trend = np.polyval(np.polyfit(centred, x, 1), centred)
     assert abs(best - rate_ghz) / rate_ghz < 0.01, (best, rate_ghz)
     assert residual / float(np.sum((x - trend) ** 2)) < 0.05
+    # The page gives the rate the step resolves as this one.
+    assert f"turns at {rate_ghz:.2f} GHz" in " ".join(_page_text().split())
     period_ns = 1 / rate_ghz
     # The first crest of the fit at least 0.3 ns into the window.
     turns = np.arctan2(c[3], c[2]) / (2 * np.pi)
