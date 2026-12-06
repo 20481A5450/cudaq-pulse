@@ -79,32 +79,19 @@ class Returns:
         return [self.kinds[bit] for bit in range(forms.bit_length()) if forms >> bit & 1]
 
 
-def returns_apart(view: bc.DecodedCode, branch: int) -> CompilationError:
+def returns_apart(view: bc.DecodedCode, branch: int, none: bool = False) -> CompilationError:
     """The error for the if at ``view.instrs[branch]``, whose arms end the
-    function and of which one returned a value: why they do not meet at one
-    return statement, where that can be said of what the author wrote."""
+    function and of which one returned a value (``_returned_arms``): a
+    return they can reach inside a for loop or by a ``break``, or (*none*)
+    an arm that returned no value."""
     found = returns_of(getattr(view, "base", view)).forms(branch)
     by_kind = {kind: line for kind, _, line in reversed(found)}
     if _LOOP in by_kind:
         reason = f"the return at line {by_kind[_LOOP]} is inside a for loop"
         fix = "return after the loop"
-    elif _NONE in by_kind:
+    elif none:
         reason = "one path returns a value where another returns none"
         fix = "return a value on every path, or on none"
-    elif _MORE in by_kind:
-        reason = (
-            f"the return at line {by_kind[_MORE]} does more than read names and constants "
-            "and build tuples and lists of them"
-        )
-        fix = "bind the value to a name before the if and return the name"
-    elif _BREAK not in by_kind and len(found) > 1:
-        first, second = sorted(line or 0 for _, _, line in found)[:2]
-        reason = f"the return at line {first} is not the return at line {second}"
-        fix = (
-            "set the value before the if or in its arms and return it once after the if "
-            "(`value = 1`, then `if result: value = 0`, then `return value`), or write the "
-            "same return in each arm"
-        )
     else:
         # An arm leaves a loop with ``break`` for the return after it, of
         # which Python made a copy on that path: nothing the author wrote

@@ -935,14 +935,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
-- **Arms of a measurement-conditioned `if` that return different values are
-  refused with why and the rewrite.** `if result: return 0` then `return 1`
-  is refused, as before; the message now says that which arm runs is known
-  only when the program runs, so the function must return one value
-  whichever arm runs, and gives the rewrite that compiles: set the value
-  before the `if` or in its arms and return it once after the `if`
-  (`value = 1`, then `if result: value = 0`, then `return value`), which a
-  simulation returns for every shot.
+- **Arms of a measurement-conditioned `if` may return values of their
+  own.** `if result: return 0` then `return 1`, an `if`/`else` with a
+  `return` of its own in each arm, nested such `if`s, `return 0 if result
+  else 1`, and helpers written so, were refused (`a function returns one
+  value whichever arm runs`). The function now returns the number the
+  measurement chose, as a name set in each arm is chosen, and the kernel
+  compiles to the program of the one that sets a number in each arm and
+  returns it once after the `if`; a simulation returns it for every shot.
+  Arms that return values an `if` cannot choose between (a tuple, a string,
+  a measurement made in an arm), a value in one arm and none in the other,
+  and a return inside a `for` loop are refused with the reason, and the
+  message says why: which arm runs is known only when the program runs, so
+  the function must return one value whichever arm runs. Kernels without
+  such arms trace as before, and do no more work.
 - **A program's schedule and exports make their events faster.** A
   `ScheduledEvent` sets its fields without looking up `__setattr__` for
   each one, as the generated `__init__` of a frozen dataclass does; each

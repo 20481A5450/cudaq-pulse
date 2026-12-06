@@ -631,7 +631,12 @@ def not_choosable(
     line = prog.location(index)[1]
     measurement = cond.vtype == "measurement"
     on = "a measurement result" if measurement else "a runtime condition"
-    if name:
+    if name == "return":
+        # What the arms returned (_returned_arms.RETURNED).
+        subject = "the value the function returns"
+        where = f"the {'measurement' if measurement else 'runtime'}-conditioned if at line {line}"
+        outside = "return numbers the arms set, after the if"
+    elif name:
         subject = f"{name!r}"
         where = f"the {'measurement' if measurement else 'runtime'}-conditioned if at line {line}"
         outside = "use it inside each arm"

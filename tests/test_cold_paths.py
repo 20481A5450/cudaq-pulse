@@ -558,7 +558,13 @@ _FIRST_COMPILE = {
     # kernel._coupling (16). What traces a coupling line is in
     # kernel._coupling, which also writes what the tracer's tables and its
     # sync say of one when it loads.
-    "cudaq_pulse.kernel._emitter": 31_462,
+    # And 16 nodes (31,462 -> 31,478): an if whose arms end the function
+    # tests the names of its arms for the one an arm that returned a value
+    # sets, and hands that if to kernel._returned_arms (loaded there), in
+    # place of putting the stack back and taking the length of its
+    # instructions (12); an arm that returns a value is handed there, in
+    # place of the refusal, with the tracer and the value (4).
+    "cudaq_pulse.kernel._emitter": 31_478,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

@@ -283,74 +283,135 @@ def test_a_kernel_whose_arms_return_is_traced_once():
 
 
 _ENDS_THE_FUNCTION = "the arms of a measurement-conditioned if end the function, and "
-_DIFFER = (
-    "the return at line 8 is not the return at line 11",
-    "set the value before the if or in its arms",
-)
 _NONE = ("one path returns a value where another returns none", "return a value on every path")
-_MORE = "does more than read names and constants and build tuples and lists of them"
+_NOT_CHOSEN = "the value the function returns would depend on a measurement result"
+_INSIDE = "k() returns a measurement made inside a loop or branch"
+
+
+def _arms(first, second):
+    return (
+        f"    if m:\n        drive(d, square(8, 0.1))\n        {first}\n"
+        f"    else:\n        drive(d, square(8, 0.2))\n        {second}\n"
+    )
 
 
 @pytest.mark.parametrize(
     ("arms", "reason", "fix"),
     [
-        (("return 0", "return 1"), *_DIFFER),
-        (("return 0.0", "return -0.0"), *_DIFFER),
-        (("return 1", "return 1.0"), *_DIFFER),
-        (("return True", "return 1"), *_DIFFER),
-        (("return m, 0.0", "return m, -0.0"), *_DIFFER),
-        (("return m", "return m2"), *_DIFFER),
-        (("return m, 1", "return m, 1, 1"), *_DIFFER),
-        (("return [m]", "return (m,)"), *_DIFFER),
         (("return m", "return"), *_NONE),
         (("return", "return m"), *_NONE),
         (("return m", "pass"), *_NONE),
-        (("return not m", "return not m"), f"the return at line 8 {_MORE}", "bind the value"),
-        (("return m == 1", "return m == 1"), f"the return at line 8 {_MORE}", "bind the value"),
-        (("return (w := m)", "return (w := m)"), f"the return at line 8 {_MORE}", "bind the"),
-        (("return [m][0]", "return [m][0]"), f"the return at line 8 {_MORE}", "bind the value"),
-        (
-            ("return (m if m2 else 0)", "return (m if m2 else 0)"),
-            f"the return at line 8 {_MORE}",
-            "bind the value",
-        ),
+        (("return m, 0.0", "return m, -0.0"), _NOT_CHOSEN, ""),
+        (("return m, 1", "return m, 1, 1"), _NOT_CHOSEN, ""),
+        (("return [m]", "return (m,)"), _NOT_CHOSEN, ""),
+        (("return m == 1", "return m == 1"), _NOT_CHOSEN, ""),
+        (("return (m if m2 else 0)", "return (m if m2 else 0)"), _NOT_CHOSEN, ""),
+        (("return m", "return m2"), _INSIDE, ""),
         (
             ("return readout(r, square(300, 0.05))", "return readout(r, square(300, 0.05))"),
-            f"the return at line 8 {_MORE}",
-            "bind the value to a name before the if and return the name",
+            _INSIDE,
+            "",
         ),
     ],
 )
-def test_arms_that_do_not_end_with_one_plain_return_are_refused_with_the_reason(arms, reason, fix):
-    kernel = _measured(
-        f"    if m:\n        drive(d, square(8, 0.1))\n        {arms[0]}\n"
-        f"    else:\n        drive(d, square(8, 0.2))\n        {arms[1]}\n"
-    )
+def test_arms_that_cannot_return_one_value_are_refused_with_the_reason(arms, reason, fix):
     with pytest.raises(CompilationError) as e:
-        _compile(kernel)
+        _compile(_measured(_arms(*arms)))
     assert reason in str(e.value)
     assert e.value.code == "runtime_value"
+    assert "'return'" not in str(e.value)
     if fix:
         assert str(e.value).startswith(_ENDS_THE_FUNCTION)
+        assert str(e.value).endswith(
+            "which arm runs is known only when the program runs, so the function must "
+            f"return one value whichever arm runs; {e.value.fix}"
+        )
         assert e.value.fix.startswith(fix)
-        assert "cannot return a value" not in str(e.value)
 
 
-def test_arms_that_return_different_values_are_refused_with_why_and_the_rewrite():
+@pytest.mark.parametrize(
+    ("body", "twin"),
+    [
+        # Each arm returns a number of its own: the if chooses it.
+        (
+            "    if m:\n        return 0\n    return 1\n",
+            "    v = 1\n    if m:\n        v = 0\n" + _PAD + "    return v\n",
+        ),
+        (_arms("return 0", "return 1"), _arms("v = 0", "v = 1") + _PAD + "    return v\n"),
+        (_arms("return 1", "return 1.0"), _arms("v = 1", "v = 1.0") + _PAD + "    return v\n"),
+        (_arms("return True", "return 1"), _arms("v = True", "v = 1") + _PAD + "    return v\n"),
+        # Each arm returns the same value, by two statements.
+        (
+            _arms("return (w := m)", "return (w := m)"),
+            _arms("v = (w := m)", "v = (w := m)") + _PAD + "    return v\n",
+        ),
+        (
+            _arms("return [m][0]", "return [m][0]"),
+            _arms("v = [m][0]", "v = [m][0]") + _PAD + "    return v\n",
+        ),
+        (
+            _arms("return not m", "return not m"),
+            _arms("v = not m", "v = not m") + _PAD + "    return v\n",
+        ),
+        # Ops after the if run in the arm that does not return.
+        (
+            "    if m:\n        drive(d, square(8, 0.1))\n        return 0\n"
+            "    drive(d, square(16, 0.2))\n    return 1\n",
+            "    if m:\n        drive(d, square(8, 0.1))\n        v = 0\n"
+            "    else:\n        drive(d, square(16, 0.2))\n        v = 1\n"
+            + _PAD
+            + "    return v\n",
+        ),
+        # Nested ifs, and an if after one arm of another.
+        (
+            "    if m:\n        if m2:\n            return 0\n        return 1\n    return 2\n",
+            "    if m:\n        if m2:\n            v = 0\n        else:\n            v = 1\n"
+            "    else:\n        v = 2\n" + _PAD + "    return v\n",
+        ),
+        (
+            "    if m:\n        return 0\n    if m2:\n        return 1\n    return 2\n",
+            "    if m:\n        v = 0\n    elif m2:\n        v = 1\n    else:\n        v = 2\n"
+            + _PAD
+            + "    return v\n",
+        ),
+        # An inner if whose arms return what the outer else does not.
+        (
+            "    if m:\n        if m2:\n            return 0\n        else:\n            return 0\n"
+            "    else:\n        return 2\n",
+            "    if m:\n        if m2:\n            v = 0\n        else:\n            v = 0\n"
+            "    else:\n        v = 2\n" + _PAD + "    return v\n",
+        ),
+        # A loop in the arm that returns after it.
+        (
+            "    if m:\n        return 0\n    else:\n        for i in range(2):\n"
+            "            drive(d, square(8, 0.1))\n        return 2\n",
+            "    if m:\n        v = 0\n    else:\n        for i in range(2):\n"
+            "            drive(d, square(8, 0.1))\n        v = 2\n" + _PAD + "    return v\n",
+        ),
+        # A conditional expression, whose return Python writes into both arms.
+        ("    return 0 if m else 1\n", "    v = 0 if m else 1\n" + _PAD + "    return v\n"),
+        # A helper's arms: the helper returns the number its if chose.
+        (
+            "    drive(d, square(8, pick(m)))\n    return m2\n",
+            "    a = 0.2\n    if m:\n        a = 0.1\n    drive(d, square(8, a))\n    return m2\n",
+        ),
+    ],
+)
+def test_arms_that_return_values_of_their_own_trace_as_the_kernel_that_returns_once(body, twin):
+    head = "def pick(m):\n    if m:\n        return 0.1\n    return 0.2\n"
+    kernel, padded = _measured(body, head=head), _measured(twin, head=head)
+    assert _compile(kernel).mlir() == _compile(padded).mlir()
+    assert _returned(kernel) == _returned(padded)
+
+
+def test_a_number_each_arm_returns_is_the_number_the_measurement_chose():
     kernel = _measured("    if m:\n        return 0\n    return 1\n")
-    with pytest.raises(CompilationError) as e:
-        _compile(kernel)
-    assert str(e.value) == (
-        "the arms of a measurement-conditioned if end the function, and the return at line 7 "
-        "is not the return at line 8; which arm runs is known only when the program runs, so "
-        "the function must return one value whichever arm runs; set the value before the if "
-        "or in its arms and return it once after the if (`value = 1`, then "
-        "`if result: value = 0`, then `return value`), or write the same return in each arm"
+    assert _returned(kernel) == ("chosen", ("readout", 0), 0, 1)
+    nested = _measured(
+        "    if m:\n        if m2:\n            return 0\n        return 1\n    return 2\n"
     )
-    assert "returnat" not in str(e.value)
-    assert e.value.code == "runtime_value"
-    assert e.value.location.message.endswith("whichever arm runs")
-    assert e.value.location.line == 6
+    assert _returned(nested) == ("chosen", ("readout", 0), ("chosen", ("readout", 1), 0, 1), 2)
+    assert kernel(Q[0]) in (0, 1) and nested(Q[0]) in (0, 1, 2)
 
 
 @pytest.mark.parametrize(
@@ -389,18 +450,6 @@ def test_arms_that_return_different_values_are_refused_with_why_and_the_rewrite(
             "        if m2:\n            break\n        else:\n"
             "            drive(d, square(8, 0.1))\n    return m\n",
             "the return at line 8 is inside a for loop",
-        ),
-        # An inner if whose arms return what the outer else does not.
-        (
-            "    if m:\n        if m2:\n            return m\n        else:\n            return m\n"
-            "    else:\n        return m2\n",
-            "the return at line 8 is not the return at line 12",
-        ),
-        # A loop's exit returns what the arm's own return does not.
-        (
-            "    if m:\n        return m\n    else:\n        for i in range(2):\n"
-            "            drive(d, square(8, 0.1))\n        return m2\n",
-            "the return at line 7 is not the return at line 11",
         ),
     ],
 )
@@ -491,7 +540,6 @@ def test_the_arms_of_an_if_meet_where_their_last_return_statement_starts():
     decoded, (branch,) = _branches(differ)
     assert bc.join_point(decoded, branch) == len(decoded.instrs)
     assert type(bc.join_point(decoded, branch)) is int
-    assert "the return at line" in str(_return_join.returns_apart(decoded, branch))
 
 
 def test_a_function_that_returns_no_value_is_looked_at_once():
