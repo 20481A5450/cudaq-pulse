@@ -30,11 +30,16 @@ def t1_decay(page) -> None:
     slope, intercept = np.polyfit(waits, np.log(excess), 1)
     fitted_us = -1 / slope / 1000
     model = p_th + (p1[0] - p_th) * np.exp(-waits / (d1.t1_us * 1e3))
+    # The landmark: at the fitted T1, the fit's excess is 1/e of its start.
+    at_t1 = p_th + np.exp(intercept + slope * fitted_us * 1e3)
 
     def figure(p):
         fig, ax = plot_axes(p, height_in=2.7)
         ax.axhline(p_th, color=p.muted, lw=0.9, ls=(0, (1, 2)))
         ax.plot(waits / 1e3, model, color=p.muted, lw=1.0)
+        ax.plot([fitted_us, fitted_us], [0, 0.04], color=p.text, lw=1.2)
+        ax.plot(fitted_us, at_t1, "D", color=p.text, ms=4, mec="none")
+        end_label(ax, fitted_us, at_t1, "excess down to 1/e at T1", p.text, dx=7, dy=7)
         ax.plot(waits / 1e3, p1, "o", color=p.drive, ms=3.6, mec="none")
         end_label(
             ax,
@@ -77,7 +82,9 @@ def t1_decay(page) -> None:
         f"Excited-state population of D1 after waits from 0 to {waits[-1] / 1000:g} "
         f"microseconds, falling from {p1[0]:.2f} toward the thermal population of {p_th:.3f}. "
         f"A straight-line fit to the log of the excess gives T1 = {fitted_us:.1f} microseconds; "
-        f"the exponential the model's {d1.t1_us} microseconds predicts runs through the points."
+        f"the exponential the model's {d1.t1_us} microseconds predicts runs through the points. "
+        f"A mark at the fitted T1 shows where the fit's excess has fallen to 1/e of its start, "
+        f"a population of {at_t1:.3f}."
     )
     save_themed(figure, "t1_decay", title="T1 decay of D1", desc=alt)
 

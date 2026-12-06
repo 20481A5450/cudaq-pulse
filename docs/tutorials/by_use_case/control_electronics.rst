@@ -54,6 +54,17 @@ it. Read first: :doc:`../control_electronics`.
 
       See what the compiler does about six controller limits, so a small instruction set is enough (experimental)
 
+   .. grid-item-card:: Checking a Program Against Controller Limits
+      :link: ../../targets/transmons/tutorials/controller_headroom
+      :link-type: doc
+      :link-alt: Checking a Program Against Controller Limits
+
+      State a controller's limits, read how much of each a round uses, and what a kept loop and the structured export save
+
+      .. card-footer::
+
+         Transmons
+
 A card whose last line names one target leads to a tutorial of that
 target. A
 card that names several leads to a tutorial with a tab for each: pick the

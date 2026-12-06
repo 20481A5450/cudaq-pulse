@@ -421,6 +421,14 @@ What to notice:
   due at once, they now go out in batches: the 17 pulses between the two
   halves take three batches instead of one.
 
+.. themed-figure:: ../../../tutorials/figures/qec_round_lanes.svg
+   :alt: Two rasters of one round of qec_round on transmon_surface17, a row per qudit, data qudits then X and Z auxiliaries, with each drive and readout as a bar. With "one controller, 100 ns feedback", the round takes 1324 ns, and 17 drives run at once, one on every qudit, from 472 ns. With "six drive lanes", no more than 6 run at once: the same 17 pulses go out in 3 batches of 6, 6, 5, from 512, 552, 592 ns, and the round takes 1604 ns. Dashed bars are the resets that run only when an auxiliary read 1.
+   :width: 100%
+
+   The round under one controller and under six drive lanes, a row per
+   qudit: drives green, readouts rose. The dotted lines mark the pulses
+   due on every qudit at once, and the batches they take under the limit.
+
 What a longer round costs
 -------------------------
 
@@ -531,6 +539,18 @@ over that round.
    :width: 100%
 
    The table as a chart. Each panel has its own scale.
+
+Pick a setup to see how it splits the chip:
+
+.. choose-figure:: ../../../tutorials/figures/control_partition.svg
+   :label: Control system
+   :choices: one controller, 100 ns feedback; one controller, 400 ns feedback; a controller per feedline; drive and readout modules; six drive lanes
+   :alt: The 17 qudits of transmon_surface17 on their lattice, with the controllers of the setup "one controller, 100 ns feedback": controller 0 drives and reads all 17. Z4 is read and flipped by controller 0, so its flip waits 100 ns of feedback latency. The reset of Z4 takes 380 ns and leaves P(0) = 0.9943; one round takes 1324 ns, with an idle error of 1.23% per data qubit.
+
+   Each setup's controllers over the chip, from their lines: shaded, the
+   qudits a controller drives; dashed, those it reads. Z4, ringed, is the
+   reset's qubit: its flip waits longer when one controller reads it and
+   another flips it.
 
 What to notice:
 

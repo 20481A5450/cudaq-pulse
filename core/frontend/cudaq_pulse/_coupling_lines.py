@@ -59,6 +59,38 @@ def _number(given: Any, what: str, nonzero: bool) -> float:
     return float(given)
 
 
+# The limits a coupling line may state for itself, in place of its
+# controller's (decision 343), in the order its repr and a system file list
+# them: (name, least value). Each is an int, but the sample rate, a number.
+_OWN_LIMITS: tuple[tuple[str, int], ...] = (
+    ("sample_rate_ghz", 0),
+    ("cycles_per_timestep", 1),
+    ("min_idle_cycles", 0),
+    ("min_pulse_cycles", 0),
+    ("max_pulse_cycles", 1),
+    ("waveform_memory_samples", 1),
+)
+_OWN_NAMES = tuple(name for name, _ in _OWN_LIMITS)
+
+
+def _own_limit(given: Any, name: str, least: int, shown: str) -> int | float:
+    """*given*, a limit *name* of the line *shown* states for itself."""
+    if name == "sample_rate_ghz":
+        return _number(
+            given,
+            f"{shown}.sample_rate_ghz is the rate its output plays samples "
+            "at, in GHz, a finite number above 0",
+            False,
+        )
+    if isinstance(given, float) and given.is_integer():
+        given = int(given)
+    if isinstance(given, bool) or not isinstance(given, int) or given < least:
+        raise InvalidValueError(
+            f"{shown}.{name} must be an int of at least {least}, or None; got {given!r}"
+        )
+    return given
+
+
 class CouplingLine:
     """A coupling line of a controller (``Controller.coupling_lines``): an
     output that plays a baseband waveform, with no tone, on a control of
@@ -77,18 +109,36 @@ class CouplingLine:
     device receives: the amplitude at the device, in the unit of the
     tuning or control the line reaches (flux quanta for a ``FluxTuning``), per volt
     at the output, linear through the idle point (amplitude 0).
-    ``max_volts`` is the most the output plays, either way; checking a
-    program against it takes the conversion. ``delay_ns`` is its calibrated
-    delay, as a drive line's. Each is ``None`` (0 for the delay) when not
-    declared. A line is read-only and compares by content.
+    ``max_volts`` is the most the output plays, either way, and
+    ``max_volts_per_ns`` the most its output changes in one ns, measured
+    between the samples it plays, from idle and into idle at a pulse's ends
+    included; a program compiled for the control system is checked against
+    both through the conversion, so a line that states either states
+    ``amplitude_per_volt`` too. ``delay_ns`` is its calibrated delay, as a
+    drive line's. Each is ``None`` (0 for the delay) when not declared.
+
+    A coupling line is held to its controller's timing and counting limits
+    as a drive line is, but never to ``Controller.max_amplitude`` (an
+    amplitude of a drive's envelope), ``Controller.max_slew_per_ns`` or the
+    limits of a tone, and a pulse on it takes none of the drives a control
+    system plays at once. Where its output differs from the controller's
+    drive outputs, the line states its own ``sample_rate_ghz``,
+    ``cycles_per_timestep``, ``min_idle_cycles`` (0 allowed: pulses back to
+    back), ``min_pulse_cycles``, ``max_pulse_cycles`` and
+    ``waveform_memory_samples`` (a memory of its own), in the controller's
+    cycles, each in place of the controller's for that line. A line is
+    read-only and compares by content.
     """
 
-    __slots__ = ("_qudits", "_per_volt", "_max_volts", "_delay_ns")
+    __slots__ = ("_qudits", "_per_volt", "_max_volts", "_delay_ns", "_slew", "_own")
     _role: ClassVar[str] = "coupling"
     _qudits: tuple[int, ...]
     _per_volt: float | None
     _max_volts: float | None
     _delay_ns: float
+    _slew: float | None
+    # The limits it states for itself, by name (_OWN_LIMITS), None where not.
+    _own: tuple[int | float | None, ...]
 
     def __init__(
         self,
@@ -96,7 +146,14 @@ class CouplingLine:
         *,
         amplitude_per_volt: float | None = None,
         max_volts: float | None = None,
+        max_volts_per_ns: float | None = None,
         delay_ns: float = 0.0,
+        sample_rate_ghz: float | None = None,
+        cycles_per_timestep: int | None = None,
+        min_idle_cycles: int | None = None,
+        min_pulse_cycles: int | None = None,
+        max_pulse_cycles: int | None = None,
+        waveform_memory_samples: int | None = None,
     ) -> None:
         if isinstance(qudits, int) and not isinstance(qudits, bool):
             given: list[Any] = [qudits]
@@ -134,15 +191,50 @@ class CouplingLine:
                 f"{shown}.max_volts is the most volts the output plays, a finite number above 0",
                 False,
             )
+        if max_volts_per_ns is not None:
+            max_volts_per_ns = _number(
+                max_volts_per_ns,
+                f"{shown}.max_volts_per_ns is the most the output changes in one ns, in volts, "
+                "a finite number above 0",
+                False,
+            )
+        if per_volt is None:
+            for name, value in (("max_volts", max_volts), ("max_volts_per_ns", max_volts_per_ns)):
+                if value is not None:
+                    raise InvalidValueError(
+                        f"{shown} declares {name} but no amplitude_per_volt, so its pulses "
+                        "cannot be checked against it; give amplitude_per_volt, the amplitude "
+                        "at the device per volt at the output"
+                    )
         if delay_ns.__class__ is not float or not 0.0 <= delay_ns < math.inf:
             from ._system import _delay_ns
 
             delay_ns = _delay_ns(delay_ns, f"{shown}.delay_ns")
+        stated = (
+            sample_rate_ghz,
+            cycles_per_timestep,
+            min_idle_cycles,
+            min_pulse_cycles,
+            max_pulse_cycles,
+            waveform_memory_samples,
+        )
+        own: tuple[int | float | None, ...] = tuple(
+            None if value is None else _own_limit(value, name, least, shown)
+            for (name, least), value in zip(_OWN_LIMITS, stated, strict=True)
+        )
+        least, most = own[3], own[4]
+        if least is not None and most is not None and most < least:
+            raise InvalidValueError(
+                f"{shown}.max_pulse_cycles must be at least its min_pulse_cycles ({least}), "
+                f"got {most!r}"
+            )
         set_ = object.__setattr__
         set_(self, "_qudits", acts_on)
         set_(self, "_per_volt", per_volt)
         set_(self, "_max_volts", max_volts)
         set_(self, "_delay_ns", delay_ns)
+        set_(self, "_slew", max_volts_per_ns)
+        set_(self, "_own", own)
 
     def __setattr__(self, name: str, value: Any) -> NoReturn:
         raise AttributeError(f"cannot assign to field {name!r}: a CouplingLine is read-only")
@@ -168,9 +260,51 @@ class CouplingLine:
         return self._max_volts
 
     @property
+    def max_volts_per_ns(self) -> float | None:
+        """The most the output changes in one ns, in volts, or ``None``
+        when not declared."""
+        return self._slew
+
+    @property
     def delay_ns(self) -> float:
         """Its calibrated delay, in ns."""
         return self._delay_ns
+
+    @property
+    def sample_rate_ghz(self) -> float | None:
+        """The rate its output plays samples at, in place of its
+        controller's (``Controller.sample_rate_ghz``), or ``None``."""
+        return self._own[0]
+
+    @property
+    def cycles_per_timestep(self) -> int | None:
+        """Its timestep, in its controller's cycles, in place of the
+        controller's (``Controller.cycles_per_timestep``), or ``None``."""
+        return self._own[1]  # type: ignore[return-value]
+
+    @property
+    def min_idle_cycles(self) -> int | None:
+        """The least idle time between two of its pulses, in place of the
+        controller's (``Controller.min_idle_cycles``), or ``None``."""
+        return self._own[2]  # type: ignore[return-value]
+
+    @property
+    def min_pulse_cycles(self) -> int | None:
+        """Its shortest pulse, in place of the controller's
+        (``Controller.min_pulse_cycles``), or ``None``."""
+        return self._own[3]  # type: ignore[return-value]
+
+    @property
+    def max_pulse_cycles(self) -> int | None:
+        """Its longest pulse, in place of the controller's
+        (``Controller.max_pulse_cycles``), or ``None``."""
+        return self._own[4]  # type: ignore[return-value]
+
+    @property
+    def waveform_memory_samples(self) -> int | None:
+        """The samples of a waveform memory of its own, in place of the
+        controller's (``Controller.waveform_memory_samples``), or ``None``."""
+        return self._own[5]  # type: ignore[return-value]
 
     def __eq__(self, other: object) -> bool:
         if other.__class__ is not self.__class__:
@@ -182,20 +316,34 @@ class CouplingLine:
         return hash(self._key())
 
     def _key(self) -> tuple[Any, ...]:
-        return (self._qudits, self._per_volt, self._max_volts, self._delay_ns)
+        return (
+            self._qudits,
+            self._per_volt,
+            self._max_volts,
+            self._delay_ns,
+            self._slew,
+            *self._own,
+        )
 
     @staticmethod
     def _shown(qudits: tuple[int, ...]) -> str:
         return f"CouplingLine({qudits[0] if len(qudits) == 1 else qudits!r})"
 
+    def _stated(self) -> list[tuple[str, Any]]:
+        """What it declares beside its qudits, by keyword, in order."""
+        stated: list[tuple[str, Any]] = [
+            ("amplitude_per_volt", self._per_volt),
+            ("max_volts", self._max_volts),
+            ("max_volts_per_ns", self._slew),
+            ("delay_ns", self._delay_ns or None),
+        ]
+        stated.extend(zip(_OWN_NAMES, self._own, strict=True))
+        return [(name, value) for name, value in stated if value is not None]
+
     def __repr__(self) -> str:
         shown = self._shown(self._qudits)[:-1]
-        if self._per_volt is not None:
-            shown += f", amplitude_per_volt={self._per_volt!r}"
-        if self._max_volts is not None:
-            shown += f", max_volts={self._max_volts!r}"
-        if self._delay_ns:
-            shown += f", delay_ns={self._delay_ns!r}"
+        for name, value in self._stated():
+            shown += f", {name}={value!r}"
         return shown + ")"
 
     def __reduce__(self) -> tuple[Any, ...]:
@@ -203,21 +351,28 @@ class CouplingLine:
 
     def _data(self) -> dict[str, Any]:
         """The line as a system file holds it: ``{"qudits": [1, 2]}`` with
-        ``amplitude_per_volt``, ``max_volts`` and ``delay_ns`` where given."""
+        what else it declares, by keyword."""
         data: dict[str, Any] = {"qudits": list(self._qudits)}
-        if self._per_volt is not None:
-            data["amplitude_per_volt"] = self._per_volt
-        if self._max_volts is not None:
-            data["max_volts"] = self._max_volts
-        if self._delay_ns:
-            data["delay_ns"] = self._delay_ns
+        data.update(self._stated())
         return data
 
 
 def _rebuilt(
-    qudits: tuple[int, ...], per_volt: float | None, max_volts: float | None, delay_ns: float
+    qudits: tuple[int, ...],
+    per_volt: float | None,
+    max_volts: float | None,
+    delay_ns: float,
+    slew: float | None = None,
+    *own: Any,
 ) -> CouplingLine:
-    return CouplingLine(qudits, amplitude_per_volt=per_volt, max_volts=max_volts, delay_ns=delay_ns)
+    return CouplingLine(
+        qudits,
+        amplitude_per_volt=per_volt,
+        max_volts=max_volts,
+        max_volts_per_ns=slew,
+        delay_ns=delay_ns,
+        **dict(zip(_OWN_NAMES, own, strict=False)),
+    )
 
 
 # The name of the Controller method that gives a controller its coupling
@@ -409,9 +564,13 @@ class _Reordered(tuple[CouplingLine, ...]):
     given: tuple[int, ...]
 
 
+# What a system file's coupling line may give beside its qudits.
+_KEYWORDS = ("amplitude_per_volt", "max_volts", "max_volts_per_ns", "delay_ns", *_OWN_NAMES)
+
+
 def line_from(reader: _Reader, data: Any, path: str) -> CouplingLine | None:
     """A system file's coupling line at *path*; its problems go to *reader*."""
-    entry = reader.mapping(data, path, ("qudits", "amplitude_per_volt", "max_volts", "delay_ns"))
+    entry = reader.mapping(data, path, ("qudits", *_KEYWORDS))
     if entry is None:
         return None
     qudits = entry.get("qudits")
@@ -425,7 +584,7 @@ def line_from(reader: _Reader, data: Any, path: str) -> CouplingLine | None:
             fix='give the carrier indices, as "qudits": [1, 2]',
         )
         return None
-    options = {k: entry[k] for k in ("amplitude_per_volt", "max_volts", "delay_ns") if k in entry}
+    options = {k: entry[k] for k in _KEYWORDS if k in entry}
     return reader.build(path, CouplingLine, qudits=qudits, **options)
 
 
