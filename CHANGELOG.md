@@ -2000,6 +2000,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kept loop with a measured arm simulates beside a coupling line with
+  float arguments (Fixed #650).** Simulating such a program stopped with
+  "no outcome on pulse.path for this measurement" when the values, put in,
+  folded a loop of one round into its body: under `asap` a kept loop of two
+  rounds runs its first round before the loop. The simulation of the
+  coupling line's pulses read the program with its values put in and
+  scheduled again, while the outcome paths named its measurements as the
+  compiled program numbers them. It now puts the values into the compiled
+  program as it was scheduled, so the kept loop simulates to the same
+  state, measurements and branches as its rounds written out.
+- **A program with a coupling line and float arguments simulates its
+  pulses at the times it was compiled with.** Its simulation scheduled the
+  program again with the values put in, which could move a pulse or a
+  readout after a loop of one round or none, end the simulation earlier,
+  and give other outcome probabilities than the same program with the
+  values written in. It now gives the same state, probabilities,
+  measurement times and end as that program.
+- **`controller.check(lowered, other)` lists a program's violations in the
+  order compiling for `other` lists them.** Checked for another controller
+  with a shared readout line, a program listed the shared line's violation
+  after its other lines' violations (and, holding a coupling line, after the
+  plain lines' and before the coupling lines'); the violations were the
+  same. It now comes first, as compiling for that controller lists it.
 - **A long program that changes a tone no drive plays with compiles in time
   linear in its length.** Scheduling placed each phase or frequency change by
   looking down the rest of the tone's changes for a drive, and back up them
