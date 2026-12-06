@@ -13,6 +13,7 @@ import pytest
 from cudaq_pulse.controller import CouplingLine, DriveLine
 from cudaq_pulse.ops import (
     drive,
+    expectation,
     gaussian,
     get_coupling_line,
     get_drive_line,
@@ -538,3 +539,30 @@ def test_a_kept_loop_of_ten_thousand_rounds_is_checked_in_linear_time():
     lowered = _lower(rounds, _box(line, max_pulses=1000), unroll_threshold=0)
     assert pulse.controller.check(lowered) == []
     assert time.perf_counter() - start < 20.0
+
+
+def test_a_drive_lines_slew_is_checked_beside_a_coupling_line():
+    """The slew check of drive lines reads the phases of their drives; the
+    coupling line beside them is held to its own limit only."""
+    violations = _refused(flux, _box(CouplingLine(0), max_slew_per_ns=0.001))
+    assert violations and all(v.startswith("line 1 (drive of qudit 1)") for v in violations)
+    assert all("Controller.max_slew_per_ns" in v for v in violations), violations
+    _lower(flux, _box(CouplingLine(0), max_slew_per_ns=1.0))
+
+
+def _number(a):
+    return a.conj().T @ a
+
+
+@pulse.kernel
+def measured(a, b):
+    drive(get_coupling_line(a), square(16, 0.1))
+    drive(get_drive_line(b), square(16, 0.1))
+    return expectation(b, _number)
+
+
+def test_an_expectation_beside_a_coupling_line_is_checked_as_without_one():
+    assert _refused(measured, _box(CouplingLine(0), max_pulses=1)) == [
+        "2 drives and readouts, a rolled loop's body counted once; the controller holds at most 1"
+    ]
+    assert pulse.controller.check(_lower(measured, _box(CouplingLine(0)))) == []

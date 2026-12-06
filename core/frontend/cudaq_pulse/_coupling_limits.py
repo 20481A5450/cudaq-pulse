@@ -118,6 +118,17 @@ class _PlainView:
             )
         walked = self._module.coupled_controller_program(parameters, amplitudes, own)
         lines, events = walked[0], walked[1]
+        self._relabel(lines, events)
+        if slots is not None:
+            slots.extend(-1 for _ in lines)
+        if own is None:
+            return lines, events, walked[2]
+        off = [entry for entry in walked[3] if events[entry[0]]["kind"] != _KIND]
+        return lines, events, walked[2], off
+
+    def _relabel(self, lines: Any, events: Any) -> None:
+        """Each coupling line names its controller, and each pulse and wait
+        on one is an event of the kind ``"coupling"``."""
         coupling = set()
         for line in lines:
             if line["role"] == "coupling":
@@ -126,12 +137,6 @@ class _PlainView:
         for event in events:
             if event.get("line") in coupling and event["kind"] in ("drive", "wait"):
                 event["kind"] = _KIND
-        if slots is not None:
-            slots.extend(-1 for _ in lines)
-        if own is None:
-            return lines, events, walked[2]
-        off = [entry for entry in walked[3] if events[entry[0]]["kind"] != _KIND]
-        return lines, events, walked[2], off
 
     def controller_events(
         self,
@@ -141,8 +146,16 @@ class _PlainView:
         repeats: Any = None,
         periods: Any = None,
         segments: Any = None,
+        phases: list[Any] | None = None,
     ) -> tuple[Any, Any]:
-        lines, events, _ = self.controller_program(parameters, amplitudes, slots=slots)
+        if phases is None:
+            lines, events, _ = self.controller_program(parameters, amplitudes, slots=slots)
+            return lines, events
+        # The slew check of drive lines: the walk that gives their phases.
+        lines, events = self._module.coupled_controller_events(parameters, amplitudes, phases)
+        self._relabel(lines, events)
+        if slots is not None:
+            slots.extend(-1 for _ in lines)
         return lines, events
 
     def controller_events_on(

@@ -18,6 +18,11 @@ Simulation API
    :members:
    :undoc-members:
 
+.. autofunction:: cudaq_pulse.simulate_map
+
+.. autoclass:: cudaq_pulse.KernelMap
+   :members: superoperator, error, leakage, pauli_error
+
 .. autoclass:: cudaq_pulse.BranchCoverage
    :members:
    :undoc-members:

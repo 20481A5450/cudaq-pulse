@@ -339,10 +339,15 @@ to idle. A square of amplitude 0.1 played at one sample per ns so steps by
 less. Where a drive starts as another on the same tone ends, at the same
 phase, the step between them is the difference of their samples, so a
 pulse built from a rising edge, a flat top and a falling edge played back
-to back is read as one; where the tone or its phase changes there, the step
-is counted as the sum of the two samples' magnitudes, the most it can be
-(a phase turned by a whole number of turns is no change). Each arm of a
-branch, and each round of a loop, rolled or not, is read with what plays
+to back is read as one. Where the phase changes there, the step is the
+change the line plays, which plays each sample times ``e^(-i phase)``: the
+later drive's first sample turned back by that change of phase, less the
+earlier one's last sample (a turn by 0.5 rad between two squares of 0.1
+steps by ``abs(0.1 * cmath.exp(-0.5j) - 0.1)``, 0.0495; a phase turned by a
+whole number of turns is no change). Where the tone's
+frequency changes, or a phase is known only at run time, the step is
+counted as the sum of the two samples' magnitudes, the most it can be. Each
+arm of a branch, and each round of a loop, rolled or not, is read with what plays
 before and after it; a kept loop is read from five of its rounds whatever
 its count (the first, the second, which stands for every round but the
 first and the last, and the last, with the rounds beside them), unless its

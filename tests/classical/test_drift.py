@@ -698,3 +698,15 @@ def test_a_law_of_ones_own_is_held_as_given():
     drift = Drift({0: {"frequency_hz": law}}, seed=0)
     assert drift.laws[0]["frequency_hz"] is law
     assert drift(_target(), H).true_qudits[0].frequency_hz != 5e9
+
+
+def test_the_numbers_of_different_purposes_come_from_separate_streams():
+    from cudaq_pulse.quantum_systems import drift as module
+
+    key = module._key(0, (0, "frequency_hz"))
+    grid = set(module._generator(key, module._GRID, 0).standard_normal(256))
+    grid |= set(module._generator(key, module._GRID, 1).standard_normal(256))
+    purposes = (module._BRIDGE, module._SWITCHES, module._RATE, module._POSITIONS, module._SPLIT)
+    for purpose in purposes:
+        for first in range(3):
+            assert module._generator(key, purpose, first).standard_normal() not in grid
