@@ -17,6 +17,7 @@ from cudaq_pulse.quantum_systems import (
     OscillatorModel,
     PhysicalQudit,
     ResidualZZ,
+    SimulationModel,
 )
 
 
@@ -70,7 +71,9 @@ def check(mode, aux):
 system = mode_and_ancilla(20)
 names = {q.index: q.label for q in system.physical_qudits.values()}
 program = check.lower(system.qudit("storage"), system.qudit("ancilla"))
-dims = [system.model.levels_of(q) for q in program.qudits]
+model = system.model
+assert isinstance(model, SimulationModel)
+dims = [model.levels_of(q) for q in program.qudits]
 dimension = math.prod(dims)
 
 print([names[q] for q in program.qudits], dims)
