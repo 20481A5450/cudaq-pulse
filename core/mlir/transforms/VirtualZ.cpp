@@ -18,43 +18,18 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
 
-#include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Variant.h"
 
 namespace {
 
-/// Whether the tone `tone` is the drive tone of a qudit that the tone of a
-/// coupling line follows (`pulse.coupling_tone`): a change of it counts for
-/// the pump from where the program places it, so it is not moved or folded.
-LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) bool
-followedSlow(mlir::Value tone) {
-  while (mlir::Value previous = pulse::linearPredecessor(tone))
-    tone = previous;
-  auto line = tone.getDefiningOp<pulse::GetDriveLineOp>();
-  auto module = line ? line->getParentOfType<mlir::ModuleOp>() : nullptr;
-  if (!module || tone != line.getTone())
-    return false;
-  llvm::SmallVector<int64_t, 2> qudits;
-  for (mlir::Value operand : line->getOperands())
-    if (auto alloc = operand.getDefiningOp<pulse::QuditAllocOp>())
-      qudits.push_back(alloc.getQuditAttr().getInt());
-  bool found = false;
-  module.walk([&](pulse::ToneOp pump) {
-    auto said =
-        pump->getAttrOfType<mlir::DenseI64ArrayAttr>(pulse::kCouplingToneAttr);
-    if (said && said.size() == 4)
-      for (unsigned k = 0; k < 2; ++k)
-        if (said[2 * k + 1] != 0 && llvm::is_contained(qudits, said[2 * k]))
-          found = true;
-  });
-  return found;
-}
-
-/// Only a module that holds a coupling line asks further.
+/// Whether `op` changes the drive tone of a qudit that the tone of a coupling
+/// line follows (the decoder marks it, `pulse.followed`): such a change
+/// counts for the pump from where the program places it, so it is not moved
+/// or folded. Only a module that holds a coupling line asks further.
 inline bool followed(pulse::ShiftPhaseOp op) {
   if (!pulse::saysCouplingLines(op.getOperation())) [[likely]]
     return false;
-  return followedSlow(op.getTone());
+  return op->hasAttr(pulse::kFollowedAttr);
 }
 
 struct FoldShiftPhaseIntoDrive

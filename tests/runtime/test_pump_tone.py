@@ -711,3 +711,66 @@ def test_a_pump_tone_changed_before_a_kept_loop_and_in_it_compiles(rwa):
         assert _off_lab(start, phase) == pytest.approx(
             ((0.3 + 0.25 * k) + math.pi) % (2.0 * math.pi) - math.pi, abs=1e-9
         )
+
+
+@pulse.kernel
+def z_pump_storage_sync(s, b, theta: float):
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    p = get_coupling_line(s, b)
+    t = p.tone
+    for _ in range(3):
+        shift_phase(ds.tone, theta)
+        drive(p, square(40, 0.25), tone=t)
+        drive(ds, square(24, 0.05))
+        sync(ds, p)
+
+
+def _records(kernel, schedule, threshold, *args):
+    qs = _system()
+    lowered = pulse.compile(
+        kernel, quantum_system=qs, schedule=schedule, unroll_threshold=threshold
+    ).lower(qs.qudits[0], qs.qudits[1], *args)
+    assert ("scf.for" in lowered.mlir()) == (threshold == 0)
+    return lowered
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+@pytest.mark.parametrize(
+    ("kernel", "args"),
+    [
+        (z_pump_storage_sync, (0.3,)),
+        (z_pump_sync, (0.1,)),
+        (pump_sync_z, (0.1,)),
+        (changes_each_round, (0.3, 1.0e5, 3)),
+    ],
+)
+def test_a_kept_loop_places_a_followed_change_where_its_rounds_written_out_do(
+    rwa, schedule, kernel, args
+):
+    psi0 = np.outer(_fock(2, 0), _fock(2, 0).conj())
+    found = []
+    for threshold in (0, 1_000_000):
+        rwa["calls"].clear()
+        rwa["starts"].clear()
+        pulse.simulate(_records(kernel, schedule, threshold, *args), initial_state=psi0)
+        found.append(
+            [(start, _off_lab(start, phase), hz) for start, phase, hz in _pump_phases(rwa)]
+        )
+    kept, written_out = found
+    assert len(kept) == len(written_out) == 3
+    for (s0, p0, f0), (s1, p1, f1) in zip(kept, written_out, strict=True):
+        assert s0 == pytest.approx(s1)
+        assert p0 == pytest.approx(p1, abs=1e-9)
+        assert f0 == pytest.approx(f1, rel=1e-12)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+def test_a_z_storage_and_pump_round_follows_under_every_schedule(rwa, schedule):
+    psi0 = np.outer(_fock(2, 0), _fock(2, 0).conj())
+    pulse.simulate(_records(z_pump_storage_sync, schedule, 0, 0.3), initial_state=psi0)
+    pumps = _pump_phases(rwa)
+    assert [start for start, _, _ in pumps] == pytest.approx([0.0, 20.0, 40.0])
+    assert [_off_lab(start, phase) for start, phase, _ in pumps] == pytest.approx(
+        [0.6, 1.2, 1.8], abs=1e-9
+    )

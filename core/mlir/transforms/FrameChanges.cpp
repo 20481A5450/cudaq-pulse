@@ -124,31 +124,13 @@ mlir::LogicalResult standInForCalls(mlir::ModuleOp standing);
 namespace {
 
 #if PULSE_COUPLED
-/// Whether `tone` is the drive tone of a qudit that the tone of a coupling
-/// line follows (`pulse.coupling_tone`): its changes count for the pump from
-/// where they are placed, so a change where the tone has no time of its own
-/// is placed where the program reaches it on the tone's line.
-bool followedTone(mlir::Value tone) {
-  while (mlir::Value previous = pulse::linearPredecessor(tone))
-    tone = previous;
-  auto line = tone.getDefiningOp<pulse::GetDriveLineOp>();
-  auto module = line ? line->getParentOfType<mlir::ModuleOp>() : nullptr;
-  if (!module || tone != line.getTone())
-    return false;
-  llvm::SmallVector<int64_t, 2> qudits;
-  for (mlir::Value operand : line->getOperands())
-    if (auto alloc = operand.getDefiningOp<pulse::QuditAllocOp>())
-      qudits.push_back(alloc.getQuditAttr().getInt());
-  bool found = false;
-  module.walk([&](pulse::ToneOp pump) {
-    auto said =
-        pump->getAttrOfType<mlir::DenseI64ArrayAttr>(pulse::kCouplingToneAttr);
-    if (said && said.size() == 4)
-      for (unsigned k = 0; k < 2; ++k)
-        if (said[2 * k + 1] != 0 && llvm::is_contained(qudits, said[2 * k]))
-          found = true;
-  });
-  return found;
+/// Whether `change` changes the drive tone of a qudit that the tone of a
+/// coupling line follows (the decoder marks it, `pulse.followed`): it counts
+/// for the pump from where it is placed, so a change where the tone has no
+/// time of its own is placed where the program reaches it on the tone's
+/// line.
+bool followedChange(mlir::Operation *change) {
+  return change->hasAttr(pulse::kFollowedAttr);
 }
 #endif
 
@@ -409,8 +391,7 @@ public:
 #if PULSE_COUPLED
       // A followed tone's change counts for the pump from where it is
       // placed: after a sync on its line, where the sync meets.
-      if (pulse::kCoupled && line && !reached &&
-          followedTone(change->getOperand(0)))
+      if (pulse::kCoupled && line && !reached && followedChange(change))
         if ((reached = syncedAt(line, depth)))
           by = line.getDefiningOp();
 #endif
@@ -429,6 +410,19 @@ public:
           source = by;
         }
       }
+#if PULSE_COUPLED
+    } else if (pulse::kCoupled && depth && followedChange(change)) {
+      // A followed change in a loop where its tone's time is no one pattern
+      // (the tone played in the previous iteration): at the start of each
+      // iteration, as the iterations written out place it, or once the
+      // measurements it depends on are in; not at the next pulse on its
+      // tone, which the pump would not follow from.
+      mlir::Operation *readout = nullptr;
+      if ((time = measured(change, depth, readout)))
+        source = readout;
+      else
+        time = Time{};
+#endif
     } else if ((time = nextPulse(change->getResult(0), depth))) {
       source = change;
     } else {

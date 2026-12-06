@@ -372,6 +372,7 @@ struct Unsupported : std::runtime_error {
 /// one is made (the packed decoder), so that asking costs nothing per op.
 using pulse::kCouplingLinesAttr;
 using pulse::kCouplingToneAttr;
+using pulse::kFollowedAttr;
 
 /// What a kernel asks that the compiler refuses; CompilationError
 /// (cudaq_pulse) in Python.
@@ -10963,6 +10964,14 @@ public:
                       "kernel";
         return;
       }
+      if (mlir::isa<pulse::ShiftPhaseOp, pulse::ShiftFrequencyOp>(op)) {
+        // Marked for the passes that place it (pulse-fold-phases leaves it,
+        // the tone changes pass places it where its line is): one lookup
+        // each, not a walk of the module.
+        if (follower(op->getOperand(0)) >= 0)
+          op->setAttr(kFollowedAttr, mlir::UnitAttr::get(op->getContext()));
+        return;
+      }
       bool phase = mlir::isa<pulse::SetPhaseOp>(op);
       if (!phase && !mlir::isa<pulse::SetFrequencyOp>(op))
         return;
@@ -10989,13 +10998,29 @@ private:
   llvm::SmallVector<Pump, 2> pumps;
   /// The qudit of the last followed drive tone found (for a message).
   int64_t qudit = -1;
+  /// The root each tone value descends from, as found so far.
+  llvm::DenseMap<mlir::Value, mlir::Value> roots;
 
   /// The first pump that follows the tone `tone` descends from, or -1:
   /// none unless it is the tone of a drive line of a qudit a pump follows.
   int follower(mlir::Value tone) {
+    // The root of each value on the way, remembered: a tone threads through
+    // every change on it, so walking back from each would be quadratic.
+    llvm::SmallVector<mlir::Value, 16> chain;
     mlir::Value root = tone;
-    while (mlir::Value previous = pulse::coupled::linearPredecessor(root))
+    while (true) {
+      if (auto known = roots.find(root); known != roots.end()) {
+        root = known->second;
+        break;
+      }
+      chain.push_back(root);
+      mlir::Value previous = pulse::coupled::linearPredecessor(root);
+      if (!previous)
+        break;
       root = previous;
+    }
+    for (mlir::Value value : chain)
+      roots[value] = root;
     auto line = root.getDefiningOp<pulse::GetDriveLineOp>();
     if (!line || root != line.getTone())
       return -1;
