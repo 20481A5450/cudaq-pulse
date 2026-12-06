@@ -48,12 +48,12 @@ def bent(amplitude):
     return 2.0e6 * amplitude * np.exp(0.5j * np.abs(amplitude))
 
 
-def _system(operator=two_photon, control=pump):
+def _system(operator=two_photon, control=pump, fb=_FB):
     return pulse.quantum_system(
         name="pumped_pair",
         qudits={
             0: PhysicalQudit(0, _FS, 0.0, 0.0, anharmonicity_hz=None),
-            1: PhysicalQudit(1, _FB, 0.0, 0.0, anharmonicity_hz=None),
+            1: PhysicalQudit(1, fb, 0.0, 0.0, anharmonicity_hz=None),
         },
         couplings=[Coupling((0, 1), 0.0, operator=operator, control=control)],
         model=OscillatorModel(levels={0: _DS, 1: _DB}),
@@ -88,6 +88,21 @@ def rounds_of_pumps(s, b, step: float, detuning: float, rounds: int):
     for _ in range(rounds):
         drive(p, square(40, 1.0), tone=p.tone)
         shift_phase(p.tone, step)
+
+
+@pulse.kernel
+def gauged(s, b, theta: float, undone: float):
+    # A virtual Z on the storage before everything, then a displacement, the
+    # pump and a displacement. *undone* takes the pump's following back by
+    # hand.
+    ds = get_drive_line(s)
+    get_drive_line(b)
+    shift_phase(ds.tone, theta)
+    drive(ds, square(6, 1.0))
+    p = get_coupling_line(s, b)
+    shift_phase(p.tone, undone)
+    drive(p, square(400, 1.0), tone=p.tone)
+    drive(ds, square(6, 1.0j))
 
 
 def _ladder(d):
@@ -224,3 +239,41 @@ def test_a_pump_on_the_exchanges_line_swaps_as_the_reference():
     psi[3] = -1j * np.exp(-0.4j) * math.sin(angle)
     assert rho[3, 3].real == pytest.approx(math.sin(angle) ** 2, abs=1e-8)
     assert _close(rho, psi, 1e-8)
+
+
+@pytest.mark.parametrize("detuning_hz", [0.0, 1.3e6])
+def test_a_storage_below_half_the_buffer_turns_the_other_way(detuning_hz):
+    # f_b = 12 GHz: a^2 b^dagger turns at w = +2 GHz, so the kept half is
+    # G e^{-i theta} on it, which turns at -d: the reference's c = G e^{-i
+    # phi} at detuning -d.
+    psi0 = (_fock(2, 0) + _fock(1, 0)) / math.sqrt(2.0)
+    qs = _system(fb=12.0e9)
+    rho, _ = _simulated(pumped, qs, 0.3, detuning_hz, 1.0, 400, psi0=psi0)
+    psi = _reference([(2.0e6 * np.exp(-0.3j), 200.0)], -detuning_hz, psi0)
+    assert rho[_DS, _DS].real > 1e-2
+    assert _close(rho, psi, 1e-8)
+    # The other orientation's phase is not this one's.
+    other = _reference([(2.0e6 * np.exp(0.3j), 200.0)], detuning_hz, psi0)
+    assert not _close(rho, other, 1e-3)
+
+
+@pytest.mark.parametrize("fb", [_FB, 12.0e9])
+def test_a_virtual_z_on_the_storage_is_followed_in_either_orientation(fb):
+    # Every pulse after the storage's Z is the plain program's in the
+    # storage's turned reference when the pump follows it: the state is the
+    # plain one turned by e^{-i x n_s}. The pump follows with 2 x where the
+    # operator turns at w < 0 (f_b = 8 GHz) and -2 x at w > 0 (12 GHz);
+    # taking that back by hand, or the other sign, is a different state.
+    qs, x = _system(fb=fb), 0.7
+    scale = 2.0 if fb == _FB else -2.0
+    psi0 = _fock(0, 0)
+    plain, _ = _simulated(gauged, qs, 0.0, 0.0, psi0=psi0)
+    turned, _ = _simulated(gauged, qs, x, 0.0, psi0=psi0)
+    n_s = np.tile(np.arange(_DS), _DB)
+    turn = np.exp(-1j * x * n_s)
+    expected = turn[:, None] * plain * turn.conj()[None, :]
+    assert abs(plain[_DS, _DS]) > 1e-4
+    assert np.abs(turned - expected).max() < 1e-9
+    for undone in (-scale * x, -2.0 * scale * x):
+        wrong, _ = _simulated(gauged, qs, x, undone, psi0=psi0)
+        assert np.abs(wrong - expected).max() > 1e-3
