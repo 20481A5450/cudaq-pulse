@@ -48,6 +48,7 @@ from tests._work import (
     bytecodes,
     cpu_seconds_each,
     native_seconds_each,
+    native_shares_each,
     python_work,
     seconds_each,
 )
@@ -2061,8 +2062,11 @@ def test_many_short_kept_loops_in_a_row_are_scheduled_in_linear_time():
     # n kept loops of three rounds in a row. Writing the timing of each op,
     # and the forward start of each op the backward pass placed, looked
     # through what was extrapolated of every loop for that of the loops
-    # around the op: the ops times the loops. Sixteen times the loops: about
-    # 16x the schedule's time when linear, 256x when not.
+    # around the op: the ops times the loops. The schedule's time is taken
+    # as a share of the passes' time over the same module, which grows in
+    # proportion to it: a loaded machine, or the colder caches of the larger
+    # program, stretch both alike. Sixty-four times the loops: the share
+    # about the same when linear (0.9 to 1.1 times), 3.5 times when not.
     from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
 
     system = pulse.quantum_system(
@@ -2084,5 +2088,5 @@ def test_many_short_kept_loops_in_a_row_are_scheduled_in_linear_time():
             system.qudits[0], system.qudits[1]
         )
 
-    seconds = native_seconds_each({n: compiling(n) for n in (1600, 25600)}, repeats=3)
-    assert seconds[25600] < seconds[1600] * 32, seconds
+    shares = native_shares_each({n: compiling(n) for n in (400, 25600)}, repeats=3)
+    assert shares[25600] < shares[400] * 2, shares
