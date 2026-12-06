@@ -824,7 +824,11 @@ class _Controlled:
         control, strength = self.control, self.strength_hz
         if control is not None and strength is not None and _finite(strength):
             try:
-                idle = _hz(control(0.0))
+                # A control may give complex Hz (a pump's rate has a phase):
+                # a float where the imaginary part is 0.
+                idle = complex(control(0.0))
+                if idle.imag == 0.0:
+                    idle = idle.real
             except Exception as error:  # noqa: BLE001 - anyone's callable
                 problems.append(
                     Problem(
@@ -873,14 +877,6 @@ class _Controlled:
                         )
                     )
         return problems
-
-
-def _hz(value: Any) -> Any:
-    """What a control gives at one amplitude, as a float, or as a complex
-    number where it has an imaginary part (a pump's control may give one:
-    its rate's phase)."""
-    found = complex(value)
-    return found.real if found.imag == 0.0 else found
 
 
 def _rebuilt_coupling(values: dict[str, Any]) -> Coupling:
@@ -1101,23 +1097,17 @@ def evaluated(given: Any, amplitudes: Any) -> Any:
             if len(pair) == 2 and all(np.shape(v) == at.shape for v in found):
                 return pair
         elif np.shape(found) == at.shape:
-            return _real_where_real(np.asarray(found))
+            found = np.asarray(found)
+            if found.dtype.kind != "c":
+                return np.asarray(found, dtype=float)
+            return found if np.any(found.imag) else np.ascontiguousarray(found.real)
     except (TypeError, ValueError):
         pass
     if at.size and isinstance(given(kind(at.reshape(-1)[0])), tuple):
         first, second = np.vectorize(given, otypes=[float, float])(at)
         return (first, second)
-    return _real_where_real(np.vectorize(given, otypes=[complex])(at))
-
-
-def _real_where_real(found: Any) -> Any:
-    """*found* as floats, or as complex numbers where one has an imaginary
-    part."""
-    import numpy as np
-
-    if found.dtype.kind == "c":
-        return found if np.any(found.imag) else np.ascontiguousarray(found.real, dtype=float)
-    return np.asarray(found, dtype=float)
+    found = np.vectorize(given, otypes=[complex])(at)
+    return found if np.any(found.imag) else np.ascontiguousarray(found.real)
 
 
 # ── What a system file holds of them ───────────────────────────────────────
