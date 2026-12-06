@@ -76,10 +76,21 @@ namespace cudaq_pulse {
 /// - a "drive" node with tone -1 for each pulse on a coupling line with no
 ///   tone (pulse.drive_baseband); a pulse.drive at a tone of a coupling line
 ///   is a drive node like any other, its tone the line's.
+///
+/// A module that takes a move line (its `pulse.moves` attribute) is read by
+/// coupledProgramTree() too, which lists:
+/// - ("move", (), k) in `lines` for each move line, `k` its index among
+///   the move lines of the control system (controller after controller);
+///   its waits and syncs name it as they name any line;
+/// - ("move", op, line, -1, start_cycles, duration_cycles, shifts,
+///   variable, qudits, from_sites, to_sites) for each move: the timed
+///   fields of any timed op, then the tuples of the qudits it carries (-1
+///   for one a call binds), of the sites they leave (-1 where that depends
+///   on the path the program took) and of the sites they reach.
 PyObject *programTree(mlir::ModuleOp module, bool calls);
 
-/// programTree() of a module that holds a coupling line
-/// (ProgramTreeCoupled.cpp).
+/// programTree() of a module that holds a coupling line or takes a move
+/// line (ProgramTreeCoupled.cpp).
 PyObject *coupledProgramTree(mlir::ModuleOp module, bool calls);
 
 } // namespace cudaq_pulse

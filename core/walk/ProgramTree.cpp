@@ -7,9 +7,9 @@
 //
 // Compiled twice (cudaq-pulse/Analysis/Variant.h): as itself, and with
 // PULSE_COUPLED 1 by ProgramTreeCoupled.cpp, the variant that knows the ops
-// of a coupling line. What only that variant has is under `#if
-// PULSE_COUPLED`, so the tree of a module without a coupling line is made
-// by the code that made it before coupling lines were read.
+// of a coupling line and of a move line. What only that variant has is
+// under `#if PULSE_COUPLED`, so the tree of a module with neither is made by
+// the code that made it before coupling lines were read.
 //
 //===----------------------------------------------------------------------===//
 
@@ -140,7 +140,7 @@ Ref opNumberOf(mlir::Operation &op) {
 bool isLine(mlir::Type type) {
 #if PULSE_COUPLED
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                   pulse::CouplingLineType>(type);
+                   pulse::CouplingLineType, pulse::MoveLineType>(type);
 #else
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(type);
 #endif
@@ -171,7 +171,7 @@ public:
       if (!called.contains(&top))
         top.walk([&](mlir::Operation *op) {
 #if PULSE_COUPLED
-          if (mlir::isa<pulse::GetCouplingLineOp>(op))
+          if (mlir::isa<pulse::GetCouplingLineOp, pulse::GetMoveLineOp>(op))
             acquired.push_back(op);
 #endif
           if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
@@ -189,6 +189,13 @@ public:
           append(qudits, number(qudit));
         append(lines,
                tuple(text("coupling"), Ref(PyList_AsTuple(qudits.get()))));
+        continue;
+      }
+      // A move line belongs to no qudit: ("move", (), its index among the
+      // control system's move lines).
+      if (auto move = mlir::dyn_cast<pulse::GetMoveLineOp>(op)) {
+        append(lines, tuple(text("move"), Ref(PyTuple_New(0)),
+                            number(static_cast<int64_t>(move.getLine()))));
         continue;
       }
 #endif
@@ -264,6 +271,11 @@ private:
     if (inside)
       return placeOf(value);
     mlir::Operation *allocation = trace(value);
+#if PULSE_COUPLED
+    // A move line belongs to no qudit: the tracer gives none.
+    if (!allocation)
+      allocation = pulse::moveLineOf(value);
+#endif
     if (!allocation)
       return -1;
     auto found = lineIndex.find(allocation);
@@ -327,6 +339,33 @@ private:
                   std::move(start), number(pulse::scheduledDuration(&op)),
                   std::move(shifts),
                   truth(static_cast<bool>(op.getDiscardableAttr(variable)))));
+        continue;
+      }
+      // A move: the timed fields of any timed op (no tone: -1), then the
+      // qudits it carries (-1 for a run-time one), the sites they leave
+      // (-1 where that depends on the path the program took) and the sites
+      // they reach.
+      if (auto move = mlir::dyn_cast<pulse::MoveOp>(op)) {
+        auto [start, shifts] = timing(op);
+        Ref qudits = list(), from = list(), to = list();
+        for (mlir::Value qudit : move.getQudits()) {
+          auto alloc = qudit.getDefiningOp<pulse::QuditAllocOp>();
+          append(qudits,
+                 number(alloc ? alloc.getQuditAttr().getInt() : int64_t{-1}));
+        }
+        for (int64_t site : move.getFromSites())
+          append(from, number(site));
+        for (int64_t site : move.getToSites())
+          append(to, number(site));
+        append(out,
+               tuple(text("move"), opNumberOf(op),
+                     number(indexOf(op.getOperand(0))), number(int64_t{-1}),
+                     std::move(start), number(pulse::scheduledDuration(&op)),
+                     std::move(shifts),
+                     truth(static_cast<bool>(op.getDiscardableAttr(variable))),
+                     Ref(PyList_AsTuple(qudits.get())),
+                     Ref(PyList_AsTuple(from.get())),
+                     Ref(PyList_AsTuple(to.get()))));
         continue;
       }
 #endif
@@ -417,9 +456,11 @@ PyObject *cudaq_pulse::coupledProgramTree(mlir::ModuleOp module, bool calls) {
 }
 #else
 PyObject *cudaq_pulse::programTree(mlir::ModuleOp module, bool calls) {
-  // A module that holds a coupling line is read by the variant that knows
-  // its ops; the attribute is asked only once a context has registered them.
-  if (pulse::saysCouplingLines(module)) [[unlikely]]
+  // A module that holds a coupling line or takes a move line is read by the
+  // variant that knows their ops; the attributes are asked only once a
+  // context has registered them.
+  if (pulse::saysCouplingLines(module) || pulse::saysMoveLines(module))
+      [[unlikely]]
     return coupledProgramTree(module, calls);
   try {
     return Tree(module, calls).read().release();

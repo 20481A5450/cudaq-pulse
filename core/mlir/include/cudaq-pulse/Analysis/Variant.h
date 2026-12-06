@@ -94,6 +94,16 @@ inline bool saysCouplingLines(mlir::Operation *op) {
   return module && saysCouplingLines(module);
 }
 
+/// Whether the module `module` says that it takes a move line (its unit
+/// attribute pulse.moves). Only a context that registers coupling lines
+/// registers move lines (CouplingLines.h), so until one has, nothing is
+/// asked of the module.
+inline bool saysMoveLines(mlir::ModuleOp module) {
+  if (!__atomic_load_n(&couplingLinesRegistered, __ATOMIC_RELAXED)) [[likely]]
+    return false;
+  return module->hasAttr("pulse.moves");
+}
+
 /// Whether `module` holds a coupling line. The attribute says that one was
 /// made; a walk, made only for a module with the attribute, says whether it
 /// is still there (a line fetched and never used is dropped as unused): an
