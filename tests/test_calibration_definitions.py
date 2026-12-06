@@ -300,7 +300,6 @@ def test_the_block_refuses_by_name(plain, given, path, message):
 # ── Calls of definitions by name ────────────────────────────────────────────
 
 
-@pytest.mark.level0
 def test_a_call_by_name_runs_the_callee_of_its_definition_once():
     resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
     callees = sorted(re.findall(r"func\.func private @(\w+)\.([0-9a-f]{8})\(", resolved))
