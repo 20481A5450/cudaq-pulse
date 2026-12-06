@@ -3007,7 +3007,7 @@ class PulseIREmitter:
                 # An arm returned a value (_returned_arms.RETURNED).
                 from ._returned_arms import returned
 
-                return returned(self, prog, index)
+                return returned(self, prog, index, then_locals, else_locals, value)
             # Continue at the trailing ``return None``.
             return join - 2
         return join

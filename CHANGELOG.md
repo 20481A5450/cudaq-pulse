@@ -944,10 +944,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   compiles to the program of the one that sets a number in each arm and
   returns it once after the `if`; a simulation returns it for every shot.
   Arms that return values an `if` cannot choose between (a tuple, a string,
-  a measurement made in an arm), a value in one arm and none in the other,
-  and a return inside a `for` loop are refused with the reason, and the
-  message says why: which arm runs is known only when the program runs, so
-  the function must return one value whichever arm runs. Kernels without
+  a measurement made in an arm, a different measurement in each arm),
+  a value in one arm and none in the other, and a return inside a `for`
+  loop are refused with the reason, and the message says why: which arm
+  runs is known only when the program runs, so the function must return
+  one value whichever arm runs. The fix for a return in a loop is the loop
+  that keeps the value of the first round whose test holds in a name, in
+  the kernel's own words where its source has them. An error about a
+  number a helper's arms returned names it by the call: `the value pick()
+  returns from the measurement-conditioned if at line 3`. Kernels without
   such arms trace as before, and do no more work.
 - **A program's schedule and exports make their events faster.** A
   `ScheduledEvent` sets its fields without looking up `__setattr__` for

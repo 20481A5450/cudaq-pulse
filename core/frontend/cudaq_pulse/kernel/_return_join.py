@@ -88,7 +88,7 @@ def returns_apart(view: bc.DecodedCode, branch: int, none: bool = False) -> Comp
     by_kind = {kind: line for kind, _, line in reversed(found)}
     if _LOOP in by_kind:
         reason = f"the return at line {by_kind[_LOOP]} is inside a for loop"
-        fix = "return after the loop"
+        fix = _first_found(view, branch, by_kind[_LOOP], by_kind.get(_READ))
     elif none:
         reason = "one path returns a value where another returns none"
         fix = "return a value on every path, or on none"
@@ -97,7 +97,15 @@ def returns_apart(view: bc.DecodedCode, branch: int, none: bool = False) -> Comp
         # which Python made a copy on that path: nothing the author wrote
         # differs.
         return CompilationError(
-            "a measurement-conditioned branch cannot return a value", code="runtime_value"
+            f"an arm of the measurement-conditioned if at line {view.location(branch)[1]} "
+            f"reaches the return at line {by_kind[_BREAK]}, after a for loop, by a `break`; a "
+            "return of a value reached so from such an if is not supported",
+            code="runtime_value",
+            fix="return the value from a return the arms reach without a `break`; for a loop "
+            "left when a measurement holds, keep the value of the first round whose test holds "
+            "in a name, with a flag in place of the `break` (`found = False` before the loop, "
+            "the test as `if ... and not found:`, setting the name and `found = True`), and "
+            "return the name after the loop; the rounds after that one still run",
         )
     return CompilationError(
         f"the arms of a measurement-conditioned if end the function, and {reason}; which arm "
@@ -105,6 +113,45 @@ def returns_apart(view: bc.DecodedCode, branch: int, none: bool = False) -> Comp
         "whichever arm runs",
         code="runtime_value",
         fix=fix,
+    )
+
+
+def _first_found(view: bc.DecodedCode, branch: int, inside: int | None, after: int | None) -> str:
+    """How to write a loop whose if, at ``view.instrs[branch]``, returns
+    at line *inside*, the function returning at line *after* past the
+    loop: a name holds the value of the first round whose test held, and
+    the function returns it after the loop. In the author's words where
+    the source has them on lines of their own."""
+    import linecache
+    import re
+
+    filename = view.location(branch)[0]
+
+    def said(line: int | None, pattern: str) -> str | None:
+        text = linecache.getline(filename, line).strip() if line else ""
+        found = re.fullmatch(pattern, text)
+        return found[1] if found else None
+
+    instrs = getattr(view, "base", view).instrs
+    # The if must be in a loop: an if around the loop tests no round.
+    looped = any(op == bc.FOR_ITER and i < branch < arg[0] for i, (op, arg) in enumerate(instrs))
+    test = said(view.location(branch)[1], r"if (.+):") if looped else None
+    value = said(inside, r"return (.+)")
+    other = said(after, r"return (.+)")
+    if test is None or value is None or other is None:
+        return (
+            "keep the value of the first round whose test holds in a name, with a flag "
+            "(`found = False` before the loop, the test as `if ... and not found:`, "
+            "setting the name and `found = True` in place of the return), and return the "
+            "name after the loop; the rounds after that one still run"
+        )
+    if not re.fullmatch(r"(not )?[\w.]+", test):
+        test = f"({test})"
+    return (
+        f"keep the value of the first round whose test holds in a name, and return it after "
+        f"the loop: `found = False` and `value = {other}` before the loop; "
+        f"`if {test} and not found:` with `value = {value}` and `found = True` in place of "
+        f"`return {value}`; `return value` after the loop. The rounds after that one still run"
     )
 
 

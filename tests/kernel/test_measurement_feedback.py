@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import collections
+import itertools
 import random
 import threading
 
@@ -286,6 +287,10 @@ _ENDS_THE_FUNCTION = "the arms of a measurement-conditioned if end the function,
 _NONE = ("one path returns a value where another returns none", "return a value on every path")
 _NOT_CHOSEN = "the value the function returns would depend on a measurement result"
 _INSIDE = "k() returns a measurement made inside a loop or branch"
+_TWO = (
+    "k() returns the measurement the measurement-conditioned if at line 6 chose: one arm "
+    "returns one measurement and the other another; "
+)
 
 
 def _arms(first, second):
@@ -306,7 +311,7 @@ def _arms(first, second):
         (("return [m]", "return (m,)"), _NOT_CHOSEN, ""),
         (("return m == 1", "return m == 1"), _NOT_CHOSEN, ""),
         (("return (m if m2 else 0)", "return (m if m2 else 0)"), _NOT_CHOSEN, ""),
-        (("return m", "return m2"), _INSIDE, ""),
+        (("return m", "return m2"), _TWO, ""),
         (
             ("return readout(r, square(300, 0.05))", "return readout(r, square(300, 0.05))"),
             _INSIDE,
@@ -414,6 +419,110 @@ def test_a_number_each_arm_returns_is_the_number_the_measurement_chose():
     assert kernel(Q[0]) in (0, 1) and nested(Q[0]) in (0, 1, 2)
 
 
+def test_two_measurements_the_arms_return_are_refused_for_what_they_are():
+    for body in ("    if m:\n        return m\n    return m2\n", _arms("return m", "return m2")):
+        with pytest.raises(CompilationError) as e:
+            _compile(_measured(body))
+        assert str(e.value).startswith(_TWO)
+        assert "inside a loop or branch" not in str(e.value)
+        assert e.value.code == "runtime_value"
+        assert e.value.fix == "return the measurements and choose after the call: `return m, m2`"
+    # What the fix says compiles, and returns both outcomes.
+    assert _returned(_measured("    return m, m2\n")) == ("tuple", ("readout", 0), ("readout", 1))
+
+
+_PICK = "def pick(m):\n    if m:\n        return 1\n    return 2\n"
+_PICK2 = (
+    "def pick2(m, n):\n    if m:\n        if n:\n            return 1\n        return 3\n"
+    "    return 2\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("body", "said", "line", "unroll"),
+    [
+        # A range() bound.
+        ("    for i in range(pick(m)):\n        drive(d, square(8, 0.1))\n", "pick()", 2, None),
+        # What a for loop iterates over.
+        ("    for i in pick(m):\n        pass\n", "pick()", 2, None),
+        # A drive line.
+        ("    drive(pick(m), square(8, 0.1))\n", "pick()", 2, None),
+        ("    drive(pick2(m, m2), square(8, 0.1))\n", "pick2()", 6, None),
+        # An index.
+        ("    xs = [0.1, 0.2, 0.3]\n    drive(d, square(8, xs[pick(m)]))\n", "pick()", 2, None),
+        # Used after the kept loop that chose it.
+        (
+            "    x = 0\n    for i in range(4):\n        mi = readout(r, square(300, 0.05))\n"
+            "        sync(d, r)\n        x = pick(mi)\n    drive(d, square(8, 0.1 * x))\n",
+            "pick()",
+            2,
+            0,
+        ),
+    ],
+)
+def test_a_refusal_names_what_a_helper_returns_by_its_call(body, said, line, unroll):
+    kernel = _measured(body, head=_PICK + _PICK2)
+    options = {} if unroll is None else {"unroll_threshold": unroll}
+    with pytest.raises(CompilationError) as e:
+        _compile(kernel, **options)
+    assert f"the measurement-conditioned if at line {line} chose for what {said} returns" in str(
+        e.value
+    )
+    assert "'return'" not in str(e.value) and "'return'" not in e.value.fix
+
+
+def _first_round(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    for i in range(3):
+        m = readout(r, square(300, 0.05))
+        drive(d, square(8, 0.1))
+        if m:
+            return i
+    return 9
+
+
+def test_a_return_in_a_loop_is_refused_with_a_rewrite_that_returns_the_first_round():
+    import inspect
+    import re
+
+    with pytest.raises(CompilationError) as e:
+        _compile(pulse.kernel(_first_round))
+    fix = e.value.fix
+    assert fix == (
+        "keep the value of the first round whose test holds in a name, and return it after "
+        "the loop: `found = False` and `value = 9` before the loop; `if m and not found:` with "
+        "`value = i` and `found = True` in place of `return i`; `return value` after the loop. "
+        "The rounds after that one still run"
+    )
+    # The kernel the fix gives, word for word from it.
+    first, start, test, set_value, set_found, _, end = re.findall(r"`([^`]+)`", fix)
+    source = (
+        inspect.getsource(_first_round)
+        .replace("    for i", f"    {first}\n    {start}\n    for i")
+        .replace(
+            "        if m:\n            return i\n",
+            f"        {test}\n            {set_value}\n            {set_found}\n",
+        )
+        .replace("    return 9\n", f"    {end}\n")
+    )
+    scope: dict[str, object] = {}
+    exec(compile(source, "<rewrite>", "exec"), scope)
+    rewrite = pulse.kernel(scope["_first_round"])
+    _compile(rewrite)
+
+    def outcome(spec, levels):
+        if type(spec) is tuple and spec[0] == "chosen":
+            return outcome(spec[2] if levels[spec[1][1]] else spec[3], levels)
+        return spec
+
+    # For each outcome of the three readouts, it returns the first round
+    # whose readout reads 1, else 9: what the refused kernel means.
+    for levels in itertools.product((0, 1), repeat=3):
+        want = next((i for i, level in enumerate(levels) if level), 9)
+        assert outcome(_returned(rewrite), levels) == want
+
+
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
@@ -476,16 +585,27 @@ def test_returns_in_loops_and_inner_ifs_are_found(body, reason):
         "    for i in range(3):\n        mi = readout(r, square(300, 0.05))\n        if mi:\n"
         "            drive(d, square(8, 0.1))\n            break\n"
         "        drive(d, square(8, 0.2))\n    return m\n",
+        # A value set in the arm that leaves the loop, returned after it.
+        "    v = 9\n    for i in range(3):\n        if m2:\n            v = i\n"
+        "            break\n    return v\n",
         # A constant after the loop.
         "    for i in range(3):\n        if m2:\n            drive(d, square(8, 0.1))\n"
         "            break\n        else:\n            drive(d, square(8, 0.2))\n"
         "            break\n    return 7\n",
     ],
 )
-def test_a_return_reached_by_a_break_is_refused_without_a_reason_that_is_not_true(body):
+def test_a_return_reached_by_a_break_is_refused_for_that(body):
+    import re
+
     with pytest.raises(CompilationError) as e:
         _compile(_measured(body))
-    assert str(e.value) == "a measurement-conditioned branch cannot return a value"
+    assert re.match(
+        r"an arm of the measurement-conditioned if at line \d+ reaches the return at line "
+        r"\d+, after a for loop, by a `break`; a return of a value reached so from such an if "
+        r"is not supported",
+        str(e.value),
+    )
+    assert e.value.fix.startswith("return the value from a return the arms reach without a")
     assert e.value.code == "runtime_value"
 
 

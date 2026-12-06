@@ -563,8 +563,11 @@ _FIRST_COMPILE = {
     # sets, and hands that if to kernel._returned_arms (loaded there), in
     # place of putting the stack back and taking the length of its
     # instructions (12); an arm that returns a value is handed there, in
-    # place of the refusal, with the tracer and the value (4).
-    "cudaq_pulse.kernel._emitter": 31_478,
+    # place of the refusal, with the tracer and the value (4). And 6
+    # (31,478 -> 31,484): that if hands kernel._returned_arms its arms' names
+    # and its test, so that a kernel whose arms return two of its
+    # measurements is refused for that, with the measurements to return.
+    "cudaq_pulse.kernel._emitter": 31_484,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
