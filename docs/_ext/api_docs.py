@@ -306,8 +306,31 @@ def _page_context(
         context["body"] = name_source_links(drop_empty_field_lists(body))
 
 
+def made_now(app: Sphinx) -> None:
+    """Make every class of the package that becomes a dataclass when first
+    used (``cudaq_pulse._errors._dataclass_when_used``) the dataclass now.
+    Autodoc adds to a class's ``__annotations__`` what it reads in the
+    class's source, the names declared for checkers under ``if
+    TYPE_CHECKING:`` too; a class made after that would take them for
+    fields, and has no signature."""
+    # The modules that define such classes (the package loads its modules
+    # when first asked for a name).
+    import cudaq_pulse._controller_cost
+    import cudaq_pulse._system
+    import cudaq_pulse.quantum_systems.base  # noqa: F401
+    from cudaq_pulse._errors import _WhenUsed
+
+    for module in [m for name, m in sys.modules.items() if name.startswith("cudaq_pulse")]:
+        for value in list(vars(module).values()):
+            if inspect.isclass(value) and any(
+                v.__class__ is _WhenUsed for v in vars(value).values()
+            ):
+                dataclasses.fields(value)
+
+
 def setup(app: Sphinx) -> dict[str, Any]:
     app.setup_extension("sphinx.ext.autodoc")
+    app.connect("builder-inited", made_now)
     # Napoleon reads each docstring at the default priority, 500.
     app.connect("autodoc-process-docstring", _before_napoleon, priority=400)
     app.connect("autodoc-process-docstring", _after_napoleon, priority=600)

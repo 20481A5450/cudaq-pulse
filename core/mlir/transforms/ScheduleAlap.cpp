@@ -63,6 +63,7 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 
 #define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
@@ -89,11 +90,27 @@
 #include <map>
 #include <tuple>
 
+#if PULSE_COUPLED == 0
+namespace pulse {
+namespace coupled {
+/// The schedule of `function` in a module that holds a coupling line: this
+/// file compiled as the variant that knows its ops (Variant.h).
+mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function, bool enabled,
+                                     int64_t maxDrives, int64_t maxReadouts,
+                                     int64_t readoutLatency,
+                                     int64_t switchPenalty, bool isAlap);
+} // namespace coupled
+} // namespace pulse
+#endif
+
 namespace pulse {
 /// Refuses each pulse.call of `function`, which the schedule pass was run
 /// on alone: calls are placed when it runs on the module
 /// (PulseCallCheck.cpp).
 mlir::LogicalResult refuseCalls(mlir::func::FuncOp function);
+/// Refuses each pulse.call of `function` in a module that holds a coupling
+/// line (PulseCallCheck.cpp).
+mlir::LogicalResult refuseCoupledCalls(mlir::func::FuncOp function);
 /// How a pulse.call is placed and kept (ScheduleCalls.cpp): for the rounds
 /// of a schedule each call of a function is wrapped in a schedule block
 /// that states its definition's footprint, and the wrapper is taken away
@@ -125,9 +142,24 @@ static std::optional<int64_t> traceConstantI64(mlir::Value value) {
   return std::nullopt;
 }
 
+#if PULSE_COUPLED
+/// A pulse on a coupling line, in the variant of the passes that knows
+/// coupling lines (Variant.h): it takes its waveform's time on its line,
+/// plays no tone, and takes none of the drives a control system plays at
+/// once.
+static bool isBaseband(mlir::Operation *op) {
+  return pulse::kCoupled && mlir::isa<pulse::DriveBasebandOp>(op);
+}
+
+#endif
 static bool isTimedOp(mlir::Operation *op) {
   return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+#if PULSE_COUPLED
+                   classical::SubmitOp, classical::WaitOp, pulse::MoveOp>(op) ||
+         isBaseband(op);
+#else
                    classical::SubmitOp, classical::WaitOp, pulse::MoveOp>(op);
+#endif
 }
 
 /// The shape a scheduled `pulse.schedule_block` presents to its parent, in
@@ -247,6 +279,11 @@ static int64_t durationOf(mlir::Operation *op) {
     return keptCycles(drive.getPulse()).value_or(0);
   if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op))
     return keptCycles(readout.getPulse()).value_or(0);
+#if PULSE_COUPLED
+  if (pulse::kCoupled)
+    if (auto drive = mlir::dyn_cast<pulse::DriveBasebandOp>(op))
+      return keptCycles(drive.getPulse()).value_or(0);
+#endif
   if (mlir::isa<classical::SubmitOp>(op))
     return classical::intAttr(op, "classical.submit_cycles", 1);
   if (mlir::isa<classical::WaitOp>(op))
@@ -296,6 +333,11 @@ static mlir::FailureOr<int64_t> placedDuration(mlir::Operation *op) {
     return checkPulse(drive.getPulse());
   if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op))
     return checkPulse(readout.getPulse());
+#if PULSE_COUPLED
+  if (pulse::kCoupled)
+    if (auto drive = mlir::dyn_cast<pulse::DriveBasebandOp>(op))
+      return checkPulse(drive.getPulse());
+#endif
   if (auto move = mlir::dyn_cast<pulse::MoveOp>(op)) [[unlikely]] {
     std::optional<int64_t> cycles = pulse::moveCycles(move);
     if (!cycles || *cycles < 1)
@@ -355,12 +397,23 @@ static bool isTimedType(mlir::Type type) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
                    pulse::ToneType, pulse::MeasurementType,
                    pulse::MoveLineType>(type) ||
+#if PULSE_COUPLED
+         pulse::isClassicalType(type) ||
+         (pulse::kCoupled && mlir::isa<pulse::CouplingLineType>(type));
+#else
          pulse::isClassicalType(type);
+#endif
 }
 
 static bool isLineType(mlir::Type type) {
+#if PULSE_COUPLED
+  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::MoveLineType>(type) ||
+         (pulse::kCoupled && mlir::isa<pulse::CouplingLineType>(type));
+#else
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
                    pulse::MoveLineType>(type);
+#endif
 }
 
 /// Visit the timed ops and schedule blocks of `region`, but not the ops in
@@ -709,8 +762,14 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
     return llvm::all_of(line.getUsers(), [](mlir::Operation *user) {
       return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
                        pulse::SyncOp, mlir::scf::YieldOp, mlir::scf::ForOp,
-                       pulse::MoveOp>(user) ||
+                       pulse::MoveOp>(
+#if PULSE_COUPLED
+                 user) ||
+             isBaseband(user) || user->hasAttr(pulse::kCallProxyAttr);
+#else
+                 user) ||
              user->hasAttr(pulse::kCallProxyAttr);
+#endif
     });
   };
   // The wrappers of calls in the body: each is placed whole, so it relates
@@ -2517,8 +2576,14 @@ private:
         std::fill(held.begin(), held.end(), true);
     };
     auto played = [](mlir::Operation *op) {
+#if PULSE_COUPLED
+      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                       pulse::MoveOp>(op) ||
+             isBaseband(op);
+#else
       return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
                        pulse::MoveOp>(op);
+#endif
     };
     int64_t instance = classical::intAttr(submit, classical::kInstanceAttr, -1);
     llvm::SmallVector<mlir::Value> sent = valueMeasurements(submit);
@@ -2648,8 +2713,15 @@ private:
     } else {
       for (mlir::Value operand : op->getOperands())
         if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+#if PULSE_COUPLED
+                      pulse::ToneType, pulse::MoveLineType>(
+                operand.getType()) ||
+            (pulse::kCoupled &&
+             mlir::isa<pulse::CouplingLineType>(operand.getType()))) {
+#else
                       pulse::ToneType, pulse::MoveLineType>(
                 operand.getType())) {
+#endif
           it->second = timelineOfValue(operand);
           break;
         }
@@ -4648,7 +4720,12 @@ private:
       int64_t step = 1;
       if constexpr (Gridded)
         step = grid.of(op->getOperand(0), lines);
+#if PULSE_COUPLED
+      if (resources.enabled && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op) &&
+          !isBaseband(op)) {
+#else
       if (resources.enabled && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)) {
+#endif
         bool isDrive = mlir::isa<pulse::DriveOp>(op);
         auto &lanes = isDrive ? driveLanes[t] : readoutLanes[t];
         ++(isDrive ? driveUses : readoutUses)[t];
@@ -5269,10 +5346,18 @@ private:
       return withGroups(value, kNever);
     // Nothing waits for an unused future or untimed value; a line, tone or
     // link may run until the makespan.
+#if PULSE_COUPLED
+    if (classical &&
+        !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::ToneType, classical::LinkType, pulse::MoveLineType>(
+            type) &&
+        !(pulse::kCoupled && mlir::isa<pulse::CouplingLineType>(type)))
+#else
     if (classical &&
         !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
                    pulse::ToneType, classical::LinkType, pulse::MoveLineType>(
             type))
+#endif
       return kNever;
     if (isolated() && !mlir::isa<classical::LinkType>(type))
       return ends[timelineOfValue(value)];
@@ -5529,7 +5614,12 @@ private:
       int64_t step = 1;
       if constexpr (Gridded)
         step = grid.of(op->getOperand(0), lines);
+#if PULSE_COUPLED
+      if (resources.enabled && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op) &&
+          !isBaseband(op)) {
+#else
       if (resources.enabled && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)) {
+#endif
         auto &lanes = isReadout ? readoutLanes[t] : driveLanes[t];
         ++(isReadout ? readoutUses : driveUses)[t];
         size_t best = 0;
@@ -6953,7 +7043,12 @@ placeableBlocks(mlir::Region &region) {
           blocks.push_back(block);
           return mlir::WalkResult::skip();
         }
+#if PULSE_COUPLED
+        if ((mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) ||
+             (pulse::kCoupled && mlir::isa<pulse::GetCouplingLineOp>(op))) &&
+#else
         if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
+#endif
             mlir::failed(pulse::checkOneAcquisition(op)))
           return mlir::WalkResult::interrupt();
         return mlir::WalkResult::advance();
@@ -7555,12 +7650,24 @@ static mlir::LogicalResult checkBlockBudget(pulse::ScheduleBlockOp block,
 static bool playsElsewhere(mlir::Operation *op,
                            const pulse::ClockAttributes &clocks,
                            int64_t controller, pulse::AllocationTracer &trace) {
+#if PULSE_COUPLED
+  if (controller < 0 || !mlir::isa<pulse::DriveOp, pulse::ReadoutOp,
+                                   pulse::WaitOp, pulse::DriveBasebandOp>(op))
+    return false;
+#else
   if (controller < 0 ||
       !mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op))
     return false;
+#endif
   mlir::Operation *allocation = trace(op->getOperand(0));
   if (!allocation)
     return false;
+#if PULSE_COUPLED
+  if (mlir::isa<pulse::GetCouplingLineOp>(allocation)) {
+    int64_t owner = pulse::couplingFact(allocation, "controller", -1);
+    return owner >= 0 && owner != controller;
+  }
+#endif
   int64_t qudit = pulse::quditOf(allocation);
   const llvm::SmallVector<int64_t> &owners =
       mlir::isa<pulse::GetDriveLineOp>(allocation) ? clocks.driveOwner
@@ -8072,6 +8179,14 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
   // A declaration has no body to schedule.
   if (function.isExternal())
     return mlir::success();
+#if PULSE_COUPLED == 0
+  // A module that holds a coupling line is scheduled by the variant of this
+  // file that knows its ops (Variant.h), which places no pulse.call.
+  if (pulse::saysCouplingLines(function)) [[unlikely]]
+    return pulse::coupled::scheduleFunction(
+        function, resources.enabled, resources.maxDrives, resources.maxReadouts,
+        resources.readoutLatency, resources.switchPenalty, isAlap);
+#endif
   // A pass on one function reads no other function, so it places no
   // pulse.call: the pass on the module does (scheduleModule).
   if (!withCalls && mlir::failed(pulse::refuseCalls(function))) [[unlikely]]
@@ -8084,6 +8199,7 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
   return scheduleFunction(function, resources, isAlap, withCalls);
 }
 
+#if PULSE_COUPLED == 0
 /// A module that holds pulse.call ops. A function some call of the module
 /// runs is a definition: it keeps the schedule it has and is not touched,
 /// and a call of one that has none is refused where it is. Every other
@@ -8417,6 +8533,7 @@ struct PulseUnrollClassicalLoopsPass
   }
 };
 
+#endif // PULSE_COUPLED == 0
 // ── Each controller's longest program ────────────────────────────────────
 
 /// How long the program of each controller of `clocks` lasts, from one walk
@@ -8532,6 +8649,7 @@ checkListedLimits(mlir::func::FuncOp function, mlir::ModuleOp module,
 
 } // namespace
 
+#if PULSE_COUPLED == 0
 namespace pulse {
 std::unique_ptr<mlir::Pass> createPulseUnrollClassicalLoopsPass() {
   return std::make_unique<PulseUnrollClassicalLoopsPass>();
@@ -8586,3 +8704,22 @@ std::unique_ptr<mlir::Pass> createPulseInlineScheduleBlocksPass() {
   return std::make_unique<PulseInlineScheduleBlocksPass>();
 }
 } // namespace pulse
+#else
+namespace pulse {
+inline namespace coupled {
+mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function, bool enabled,
+                                     int64_t maxDrives, int64_t maxReadouts,
+                                     int64_t readoutLatency,
+                                     int64_t switchPenalty, bool isAlap) {
+  // Nor do the passes place a pulse.call beside a coupling line yet.
+  if (mlir::failed(pulse::refuseCoupledCalls(function))) [[unlikely]]
+    return mlir::failure();
+  return schedule(
+      function,
+      Resources{
+          enabled, maxDrives, maxReadouts, readoutLatency, switchPenalty, {}},
+      isAlap);
+}
+} // namespace coupled
+} // namespace pulse
+#endif // PULSE_COUPLED == 0

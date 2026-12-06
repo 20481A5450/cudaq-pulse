@@ -96,8 +96,8 @@ def calibrated_waveform(emitter: PulseIREmitter, pulse: Any) -> IRValue | None:
     cls = pulse.__class__
     if cls is FluxCZ:
         raise CompilationError(
-            "a FluxCZ does not play: flux lines are not modeled yet; wait its duration_ns on "
-            "the coupled qudits' lines instead",
+            "a FluxCZ does not play: the calibrated CZ sends no pulse yet; wait its "
+            "duration_ns on the coupled qudits' lines instead",
             code="calibration",
         )
     if cls is not DragPulse and cls is not ReadoutPulse:

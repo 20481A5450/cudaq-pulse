@@ -39,6 +39,8 @@
 
 #pragma once
 
+#include "cudaq-pulse/Analysis/Variant.h"
+
 #include "cudaq-pulse/Analysis/Controllers.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Dialect/Classical/Schema.h"
@@ -58,6 +60,7 @@
 #include <vector>
 
 namespace classical {
+PULSE_VARIANT_OPEN
 
 struct LinkModel {
   double fixedNs = 0.0;
@@ -192,7 +195,12 @@ inline bool readers(mlir::Value value, const pulse::Controllers &controllers,
       continue;
     }
     if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType, pulse::ToneType,
+#if PULSE_COUPLED
+                  LinkType, pulse::MoveLineType>(next.getType()) ||
+        (pulse::kCoupled && mlir::isa<pulse::CouplingLineType>(next.getType())))
+#else
                   LinkType, pulse::MoveLineType>(next.getType()))
+#endif
       continue;
     mlir::Operation *def = next.getDefiningOp();
     if (!def || mlir::isa<WaitOp, SubmitOp>(def) || def->getNumRegions())
@@ -563,7 +571,12 @@ inline bool takersInRound(mlir::Value value,
       return taker >= 0;
     };
     auto goesOn = [&](mlir::Value result) { frame.results.push_back(result); };
+#if PULSE_COUPLED
+    if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(user) ||
+        (pulse::kCoupled && mlir::isa<pulse::DriveBasebandOp>(user))) {
+#else
     if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(user)) {
+#endif
       if (!pulse(user))
         return unknown();
     } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(user)) {
@@ -574,7 +587,12 @@ inline bool takersInRound(mlir::Value value,
         // A sync in an arm is no use of the value: every line leaves the
         // branch at the later of its arms' ends, whichever arm is taken
         // (a wait whose end only a run tells cannot be in an arm).
+#if PULSE_COUPLED
+        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(inner) ||
+            (pulse::kCoupled && mlir::isa<pulse::DriveBasebandOp>(inner)))
+#else
         if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(inner))
+#endif
           known = pulse(inner);
       });
       if (!known)
@@ -1062,4 +1080,5 @@ inline int64_t intAttr(mlir::Operation *op, mlir::StringAttr name,
   return fallback;
 }
 
+PULSE_VARIANT_CLOSE
 } // namespace classical

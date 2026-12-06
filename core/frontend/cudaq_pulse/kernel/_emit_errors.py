@@ -15,7 +15,6 @@ from ._emitter import (
     _LINE_TYPES,
     _OPERAND_TYPES,
     _QUDIT,
-    _TIMED_LINES,
     _TONE,
     _TYPE_WORDS,
     _WAVEFORM,
@@ -26,7 +25,7 @@ from ._emitter import (
     _unrolled_loops,
     _widest,
 )
-from .ir_builder import OP_TABLE, CompilationError, IRValue, SymbolicValueError
+from .ir_builder import KERNEL_OPS, CompilationError, IRValue, SymbolicValueError
 
 
 def unknown(
@@ -47,7 +46,7 @@ def attribute_error(obj: Any, attr: str) -> CompilationError:
     code = "unknown_attribute"
     if isinstance(obj, types.ModuleType):
         module = obj.__name__
-        if module.split(".")[0] == "cudaq_pulse" and attr in OP_TABLE:
+        if module.split(".")[0] == "cudaq_pulse" and attr in KERNEL_OPS:
             return CompilationError(
                 f"module {module!r} has no attribute {attr!r}: the kernel language is in "
                 "cudaq_pulse.ops",
@@ -110,9 +109,12 @@ def operand_error(fname: str, call_args: list[Any]) -> CompilationError:
         if v.__class__ is not IRValue or v.vtype not in want:
             break
     value = call_args[index]
-    # A wait or a sync takes a move line too, which only a program that
-    # moves qudits has: the message names the lines every program has.
-    wanted = " or ".join(_TYPE_WORDS[t] for t in want if t != "move_line")
+    # Once a kernel of the process has fetched a coupling line or a move
+    # line, a wait takes one too; its message stays the one of the lines
+    # every kernel has.
+    if "coupling_line" in want or "move_line" in want:
+        want = _LINE_TYPES
+    wanted = " or ".join(_TYPE_WORDS[t] for t in want)
     message = f"{fname}(): argument {index + 1} must be a {wanted}, got {_describe(value)}"
     vtype = value.vtype if value.__class__ is IRValue else None
     play = fname in ("drive", "readout")
@@ -130,7 +132,6 @@ def operand_error(fname: str, call_args: list[Any]) -> CompilationError:
         ("drive_line",),
         ("readout_line",),
         _LINE_TYPES,
-        _TIMED_LINES,
     ):
         getter = "get_readout_line" if want == ("readout_line",) else "get_drive_line"
         fix = f"pass a line of the qudit, such as {getter}(q)"

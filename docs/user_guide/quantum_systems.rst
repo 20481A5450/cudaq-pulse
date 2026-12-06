@@ -273,12 +273,11 @@ simulation data: no export carries it. A system file holds a mapping as
 What reads a qudit's T1 as one number reads the stated transitions: the
 readout model's decay window and IQ points take the decay ``(1, 0)``, the
 idle exposure report takes what leaves level 1 and the dephasing of the
-0-1 coherence, and the default reset wait is five times the slowest time in
-which the populations settle (T1 for a ladder). The readout readers take
+0-1 coherence. The readout readers take
 ``(1, 0)`` alone because a 1 that decays to 2 is not read as 0, while the
 exposure report counts every decay out of level 1, since each one loses the
-qubit's state. A drift of T1 (``TelegraphT1``) switches one number and is
-refused on such a qudit.
+qubit's state. A drift law moves one number and is refused on a T1 stated
+per transition.
 
 Qudit handles
 -------------
@@ -334,9 +333,10 @@ pi, pi / 2 and pi / 4, each a ``VirtualZ`` that ``drive`` plays as a phase
 shift of the line's tone, with no pulse (see :ref:`virtual-z`). A ``CZ`` or
 ``READOUT`` the quantum system does not publish
 is a ``NotFoundError`` naming the coupling or qudit, and so is another
-transition's calibration (``transition=(1, 2)``) it does not give. A ``FluxCZ`` does not play:
-flux lines are not modeled yet, so a kernel leaves the qudits idle for its
-``duration_ns``.
+transition's calibration (``transition=(1, 2)``) it does not give. A ``FluxCZ`` sends no pulse yet:
+a kernel leaves the qudits idle for its ``duration_ns``. A kernel that
+fetches the qudit's coupling line (``get_coupling_line``) drives the flux
+pulse itself.
 
 The ``transmon_surface17`` calibration (below) gives each qubit an ``X`` of
 its 1-2 transition, which plays at that transition's tone, for example to
@@ -359,6 +359,144 @@ takes them, so a calibration step can change one and keep the rest:
    x = q.calibrations[pulse.gates.X]                          # a DragPulse, as published
    tuned = q.replace(calibrations={**q.calibrations, pulse.gates.X: x.replace(amplitude=0.13)})
    qs = qs.replace(qudits={**qs.physical_qudits, 4: tuned})
+
+Tuning and coupling controls
+----------------------------
+
+A two-qudit gate made by a baseband control, such as a flux pulse that
+tunes a transmon into resonance with its neighbour, needs to know what the
+control does. A qudit says it with its ``tuning`` and a coupling with its
+``control``: each any callable of the amplitude of a pulse on its coupling
+line, an offset from the idle point.
+
+.. code-block:: python
+
+   import cudaq_pulse as pulse
+   import numpy as np
+   from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+   from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning, Table
+
+   def flux(amplitude):                      # the 0-1 frequency in Hz
+       return 5.0e9 - 2.0e8 * np.asarray(amplitude)
+
+   transmon = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.5)
+   qs = pulse.quantum_system(
+       name="three",
+       qudits={
+           0: PhysicalQudit(0, 5.0e9, 50.0, 30.0, anharmonicity_hz=-2.0e8, tuning=flux),
+           1: PhysicalQudit(1, 4.8e9, 50.0, 30.0, anharmonicity_hz=-2.0e8, tuning=transmon),
+           2: PhysicalQudit(2, 5.2e9, 50.0, 30.0, anharmonicity_hz=-2.0e8),
+       },
+       couplings=[
+           Coupling((0, 1), 5.7e6, charge_coupling_hz=3.1e6),
+           Coupling((1, 2), 4.0e6, control=Table((0.0, 0.2), (4.0e6, 2.4e7))),
+       ],
+   )
+   assert qs.physical_qudits[1].tuning is transmon
+   control = qs.coupling(qs.qudits[1], qs.qudits[2]).control
+   assert control is not None
+   control(0.1)                              # 1.4e7 Hz, linear between
+
+A tuning gives the qudit's 0-1 frequency in Hz, or the frequency and the
+anharmonicity as a pair (a ``FluxTuning`` gives both); a control gives the
+pair's exchange in Hz. A callable that takes an array of amplitudes is
+called with all of a pulse's samples at once; one that takes a single
+number is called at each sample. Only differences from the idle point are
+used, so a control at amplitude 0 gives the coupling's ``strength_hz``:
+the system checks it when it is built, within 1 Hz, and a control that
+does not is a ``QuantumSystemDefinitionError`` at ``couplings[i].control``.
+``charge_coupling_hz`` is the charge coupling g_c of a pair coupled
+through charge, whose exchange is made by tuning its qudits, so both
+qudits need a tuning; a coupling has a control or a charge coupling, not
+both. The ready-made callables are ``FluxTuning`` (a flux-tuned transmon,
+whose amplitude is in flux quanta), ``ExchangeControl`` (an exchange
+tabulated against the amplitude, in its ``unit``) and ``Table`` (any value
+tabulated against the amplitude); each is checked when it is given, and
+``FluxTuning.frequency_at``, ``anharmonicity_at``, ``amplitude_for`` and
+``ExchangeControl.at`` read it point by point.
+
+By position, a qudit's tuning is its fifth argument and a coupling's
+control and charge coupling follow its operator; the arguments taken by
+position before keep their places:
+
+.. code-block:: python
+
+   PhysicalQudit(0, 5.0e9, 50.0, 30.0, flux)                             # tuning=flux
+   Coupling((1, 2), 4.0e6, {}, None, Table((0.0, 0.2), (4.0e6, 2.4e7)))  # control=Table(...)
+
+A qudit or a coupling without them is built, compared, printed, pickled
+and written to a file as before, as is every program on its system.
+``q.replace(tuning=f)`` gives one (``None`` takes it away), and
+``qs.replace(qudits={**qs.physical_qudits, 0: ...})`` changes a system's
+qudit. Two systems are equal when their qudits' tunings and couplings'
+controls are the same objects (a ready-made one, of equal values). A
+system whose qudits give their frequencies as an ``Offset``, or not at all,
+has tunings and controls as any system does and keeps its
+``frequency_frame``: what a tuning or a control does is a difference from
+its idle point. (A system whose qudits give no frequency has no couplings.)
+Such a system has no charge couplings: one is made through its qudits'
+frequencies in Hz, which the system does not state. A system with
+``frames="bare"`` drives each qudit at its bare frequency, tunings or not.
+
+A system file holds ``FluxTuning``, ``ExchangeControl`` and ``Table`` and
+the charge couplings; a function has nothing a file can hold, so
+``qs.as_dict()`` refuses it at its path (``qudits[0].tuning``), and a
+pickle refuses a function that it cannot name (a lambda, a function made in
+another function): give a ``FluxTuning`` or a ``Table``, or write the
+system without the function and give it again after reading.
+
+A calibration gives its qudits their tunings. A quantum system built with a
+calibration (``pulse.quantum_system(..., calibration=...)``,
+``transmon_surface17(calibration=...)``) gives each qudit whose circuit the
+calibration holds the ``FluxTuning`` of that circuit, and each coupling of
+two such qudits that it calibrates the calibration's g_c as
+``charge_coupling_hz``, each naming in ``source`` the calibration entries
+it is read from: a kernel that drives their coupling lines uses the
+calibration's circuits. They are made when first read, and a system built
+again with the same calibration takes what it built before. On
+``transmon_surface17`` with its shipped calibration, building the system,
+its fingerprint, its pickles and its system file are as without them. A
+qudit of the same values at its index has the same tuning, whatever its
+label (a label is a name) and metadata; a qudit changed in any other value
+has none, unless a calibration gives it one. A system at a drift age
+(``drift(qs, age)``) is the exception: its true qudits and couplings keep
+the tunings, controls and g_c of the calibrated ones, the circuit being
+the device's at any age.
+
+What a calibration gives stays with the qudit and the coupling, without
+the calibration: a variant (``qs.replace(layout=...)``, ``clock_ghz=``,
+``control_system=``), a system built from the qudits, and a qudit given
+another label keep the calibration's circuit, and a pickle and a system
+file hold the tuning and the g_c themselves, so they read back equal,
+with the same fingerprint, in a process that does not have the
+calibration. A system file lists them under ``"calibrated"``: per qudit
+``{"qudit": 3, "kind": "flux", "ec_hz": ..., "ej_max_hz": ...,
+"asymmetry": ..., "idle_flux": ..., "source": ...}`` (only ``"qudit"``
+where the calibration holds no circuit for it), per pair ``{"qudits": [10,
+3], "charge_coupling_hz": ...}``, each with ``"calibration_fingerprint"``,
+the ``Calibration.fingerprint`` of a calibration that is not shipped. A
+file that names the system's calibration lists only what the qudits held
+before it was applied (a system built with a calibration from the qudits
+another calibration gave), since the calibration it names gives its own
+again. An entry is read as written: a qudit's circuit fields come with
+their ``"kind"``, and a file without it is refused at the entry. The
+circuits and g_c a system's qudits and couplings read are part of its
+fingerprint, so systems whose qudits read other circuits are unequal,
+however equal their other values are.
+
+.. code-block:: python
+
+   import math
+
+   qs = pulse.quantum_system("transmon_surface17")
+   d4 = qs.physical_qudits[qs.qudit("D4").index].tuning
+   assert isinstance(d4, FluxTuning)         # its calibrated circuit
+   frequency, anharmonicity = d4(0.0)        # 3.878e9 Hz at the idle point
+   assert math.isclose(d4.frequency_at(-0.3), d4.frequency_at(0.3))   # even about the sweet spot
+   at = d4.amplitude_for(5.276e9)            # -0.3015 flux quanta to the CZ's frequency
+
+The outputs that play on these controls are a controller's coupling lines;
+see :ref:`coupling-lines` in the controller backends guide.
 
 The process quantum system
 --------------------------

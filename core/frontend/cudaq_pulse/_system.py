@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from functools import partial
 from itertools import repeat
-from operator import itemgetter
+from operator import attrgetter, itemgetter
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -60,6 +60,7 @@ if TYPE_CHECKING:
     from . import _clocks
     from ._capability import Capability
     from ._controller_cost import FunctionUsage
+    from ._coupling_lines import CouplingLine
     from ._device import QuantumSystem
     from ._move_lines import MoveLine
     from ._op_classes import OpClass
@@ -1090,6 +1091,80 @@ class Controller:
             "processors",
         )
 
+    # Not a field: a controller that has coupling lines is of a class made
+    # from this one, which holds them (see with_coupling_lines), and
+    # Controller(..., coupling_lines=lines) is such a controller: the class's
+    # __new__, written in the native module, takes the keyword, so that a
+    # controller made without it runs the code it ran before. Checkers, and
+    # the signature of __init__ (_keyword_in_signature), see a keyword.
+    # (Not annotated where the class is made: an annotated name would be one
+    # more entry for the dataclass to walk.)
+    if TYPE_CHECKING:
+        coupling_lines: tuple[CouplingLine, ...] = field(default=(), kw_only=True)
+    else:
+        coupling_lines = ()
+        # Named here, so that the class is not changed after it is made.
+        from ._native._cudaq_pulse_native import controller_new as __new__
+
+        @staticmethod
+        def _when_made(cls: type) -> None:
+            """Run once the class is made the dataclass
+            (_errors._dataclass_when_used): its __init__ becomes the native
+            one that takes coupling_lines around the dataclass's own, and
+            its signature (help, editors), and a subclass's, names it."""
+            import inspect
+
+            from ._native._cudaq_pulse_native import take_coupling_lines_init
+
+            made_init = cls.__dict__["__init__"]
+            take_coupling_lines_init(cls)
+            native_init = cls.__dict__["__init__"]
+            keyword = inspect.Parameter(
+                "coupling_lines",
+                inspect.Parameter.KEYWORD_ONLY,
+                default=(),
+                annotation="tuple[CouplingLine, ...]",
+            )
+
+            class _Signature:
+                # The signature of a class's construction: its __init__'s
+                # (the dataclass's for Controller's native one), without
+                # self, with coupling_lines where a dataclass's __init__
+                # does not name it (the class's __new__ takes it).
+                def __get__(self, instance: Any, owner: type) -> Any:
+                    if instance is not None:
+                        raise AttributeError("__signature__")
+                    init = owner.__init__
+                    found = inspect.signature(made_init if init is native_init else init)
+                    parameters = list(found.parameters.values())[1:]
+                    # A dataclass's own __init__ (not one its class body
+                    # wrote): Controller.__new__ takes the keyword for it.
+                    written = getattr(getattr(init, "__code__", None), "co_qualname", "")
+                    if (
+                        init is native_init or written == "__create_fn__.<locals>.__init__"
+                    ) and all(p.name != "coupling_lines" for p in parameters):
+                        parameters.append(keyword)
+                    return found.replace(parameters=parameters)
+
+            cls.__signature__ = _Signature()  # type: ignore[attr-defined]
+
+    def with_coupling_lines(self, lines: Iterable[CouplingLine]) -> Controller:
+        """This controller with the coupling lines *lines*: its outputs that
+        play a baseband waveform on a control of the quantum system, each a
+        ``CouplingLine`` named by the set of qudits it acts on
+        (``CouplingLine(0)``: the line of qudit 0's own tuning;
+        ``CouplingLine((1, 2))``: that of the control of the coupling of
+        qudits 1 and 2). The lines are a set: no two act on the same qudits,
+        and they are kept in the order of their qudits. The controller
+        returned is of a class made from this one's, equal to this one in
+        everything else; ``coupling_lines`` gives its lines, ``()`` on a
+        controller that has none, and its ``as_dict()`` lists them under
+        ``"coupling_lines"`` as a system file holds them."""
+        from ._coupling_lines import with_lines
+
+        made: Controller = with_lines(self, lines)
+        return made
+
     def __post_init__(self) -> None:
         for name in ("persistent_frames", "blocks_on_calls", "space_updates"):
             if not isinstance(getattr(self, name), bool):
@@ -1377,6 +1452,15 @@ class Controller:
     def _runs_loops(self) -> bool:
         """Whether a rolled loop's body counts once against ``max_pulses``."""
         return self.supports is None or "loop" in self.supports
+
+
+if not TYPE_CHECKING:
+    # Controller(..., coupling_lines=...) (see Controller.coupling_lines):
+    # the class its __new__ holds a class to.
+    from ._native._cudaq_pulse_native import take_coupling_lines
+
+    take_coupling_lines(Controller)
+    del take_coupling_lines
 
 
 def _longest_program(value: Any) -> float:
@@ -3057,7 +3141,14 @@ def _wiring_problems(system: ControlSystem, target: _Description) -> list[Proble
                         fix=f"it has qudits {_ranges(sorted(carriers))}",
                     )
                 )
+    if any(map(_COUPLING_LINES, system.controllers)):
+        from ._coupling_lines import wiring_problems as coupling_problems
+
+        problems.extend(coupling_problems(system, target))
     return problems
+
+
+_COUPLING_LINES: Callable[[Any], Any] = attrgetter("coupling_lines")
 
 
 # ── Controller descriptions ──────────────────────────────────────────────────
@@ -3537,6 +3628,13 @@ class _Reader:
         known = tuple(known)
         for key in data:
             if key not in known:
+                if key == "coupling_lines":
+                    # A controller's coupling lines, read after the rest
+                    # (_coupling_lines.declares): noted, not a problem.
+                    from ._coupling_lines import declares
+
+                    self.problems.append(declares(f"{path}.{key}", data[key]))
+                    continue
                 hint = _closest(str(key), known)
                 self.problem(
                     f"{path}.{key}",

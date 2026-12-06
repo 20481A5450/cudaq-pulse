@@ -13,7 +13,7 @@ Demonstrates:
   - Barriers between steps, so a step lasts as long as its gates
   - Compiling it with pulse.compile (default passes, ALAP)
 
-Each CZ is a flux pulse; flux lines are not modeled yet, so its 98 ns slot
+Each CZ is a flux pulse; its calibration sends no pulse yet, so its 98 ns slot
 idles both qubits. Readout, which the quantum system overlaps with the next half
 cycle, is left out.
 """

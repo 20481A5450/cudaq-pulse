@@ -22,6 +22,29 @@ struct ControllerExpressions {
 
   static constexpr double kUnknown = std::numeric_limits<double>::quiet_NaN();
 
+  /// The arithmetic of the phases of `module`'s program (Turns.h), on the
+  /// clock period of its control system; a module without one counts in
+  /// nanoseconds. Both walks of a program make it from the same module.
+  static pulse::TurnGrid turnGridOf(mlir::Operation *module) {
+    auto system =
+        module ? pulse::controlSystemOf(module) : pulse::ControlSystemAttr();
+    if (system)
+      return pulse::TurnGrid(system.getClockPeriodFsNumerator(),
+                             system.getClockPeriodFsDenominator());
+    return pulse::TurnGrid();
+  }
+
+  /// `after`, moved on `times` more times as from `before` to it; an
+  /// unknown phase stays as it is. Both walks move a tone's phase over the
+  /// iterations of a loop with it.
+  static pulse::Turns extend(const pulse::TurnGrid &grid,
+                             const pulse::Turns &before,
+                             const pulse::Turns &after, int64_t times) {
+    if (!after.known() || !before.known())
+      return after;
+    return grid.plus(after, grid.times(grid.minus(after, before), times));
+  }
+
   /// A number computed from constants alone, else NaN.
   static double numberOf(mlir::Value value) {
     if (auto constant = pulse::constantNumber(value))

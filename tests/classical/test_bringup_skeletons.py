@@ -28,7 +28,7 @@ from cudaq_pulse.quantum_systems import (
     transmon_lattice,
     transmon_surface17,
 )
-from cudaq_pulse.quantum_systems.drift import OrnsteinUhlenbeck, ParameterDrift, TelegraphT1
+from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck, Telegraph
 from cudaq_pulse.runtime._calls import IQModel
 
 PI_AMP = math.pi / 20  # square(40, PI_AMP) is a pi pulse (unit drive scale)
@@ -404,19 +404,22 @@ def test_k15_the_closed_loop_runs_ten_thousand_iterations_on_one_compile(target)
 
 
 def test_k16_tracking_a_drifting_quantum_system_against_its_truth(target):
-    drift = ParameterDrift(
-        frequency=OrnsteinUhlenbeck(100e3, correlation_time=5 * pulse.s),
-        t1=TelegraphT1(low_fraction=0.25, dwell_time=2 * pulse.s),
-        amplitude=None,
+    drift = Drift(
+        {
+            0: {
+                "frequency_hz": OrnsteinUhlenbeck(100e3, correlation_time=5 * pulse.s),
+                "t1_us": Telegraph(low_fraction=0.25, dwell_time=2 * pulse.s),
+            }
+        },
+        seed=21,
     )
-    qs = target.replace(parameter_drift={0: drift}, parameter_drift_seed=21)
-    calibrated = qs.physical_qudits[0]
+    calibrated = target.physical_qudits[0]
     shots = np.random.default_rng(21)
     log = EstimateLog()
     alpha, beta = 1.0, 10_000.0
     mean, sigma = 0.0, 1e6
     for i in range(6000):
-        true = qs.true_qudits[0]
+        true = drift(target, i * pulse.ms).true_qudits[0]
         offset_hz = true.frequency_hz - calibrated.frequency_hz
         wait_ns = cal.t1_wait(alpha, beta)
         survived = shots.random() < cal.survival_probability(wait_ns, true.t1_us)
@@ -429,13 +432,11 @@ def test_k16_tracking_a_drifting_quantum_system_against_its_truth(target):
             log.record(i, "offset_hz", mean, uncertainty=sigma, truth=offset_hz)
             alpha, beta = 2.0, 2.0 * beta / alpha
             sigma = max(sigma, 200e3)  # forget, to follow the drift
-        qs.advance(1 * pulse.ms)
     assert len(log.series("t1_us")) == 40
     split = calibrated.t1_us * (1 + 0.25) / 2
     right = sum((e.value > split) == (e.truth > split) for e in log.series("t1_us"))
     assert right >= 30
     assert log.tracking_error("offset_hz") < 50e3
-    assert qs.parameter_drift_time == 6000 * pulse.ms
 
 
 # ── K17: hidden and exposed latency ─────────────────────────────────────────

@@ -28,6 +28,16 @@ _ALLOC_MOVE = 51
 _MOVE = 52
 
 
+def _extend_tracer() -> None:
+    # wait() and sync() take a move line, once a trace has taken one.
+    from . import _emitter
+
+    _emitter.take_timed_line("move_line", "move line")
+
+
+_extend_tracer()
+
+
 class Keywords(dict):  # type: ignore[type-arg]
     """The keyword arguments of a call to ``move`` or ``get_move_line``,
     passed last among its arguments (``_emitter._bind_positional``)."""

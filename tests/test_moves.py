@@ -505,3 +505,37 @@ def test_a_program_that_moves_no_qudit_loads_none_of_it(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().splitlines()[-1] == "[]"
+
+
+# ── Beside a coupling line ────────────────────────────────────────────────
+
+
+@pytest.mark.level0
+def test_a_program_that_moves_qudits_and_holds_a_coupling_line_is_refused():
+    from cudaq_pulse.quantum_systems import Coupling
+    from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
+
+    tuning = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.0)
+    exchange = ExchangeControl(
+        unit="flux_quantum", amplitudes=(-0.4, 0.0, 0.4), exchange_hz=(9.0e6, 4.0e6, 9.0e6)
+    )
+    tuned = pulse.quantum_system(
+        name="tuned_movable",
+        qudits={
+            i: PhysicalQudit(
+                i, 5.0e9 + 1.0e8 * i, 50.0, 30.0, anharmonicity_hz=-3.0e8, tuning=tuning
+            )
+            for i in range(4)
+        },
+        couplings=[Coupling((0, 1), 4.0e6, control=exchange)],
+        clock_ghz=1.0,
+    )
+
+    @pulse.kernel
+    def both(a, b, c, d):
+        drive(get_coupling_line(b), square(40, 0.1))
+        move(get_move_line(), a, to=(16,))
+
+    q = tuned.qudits
+    with pytest.raises(pulse.PulseError, match="coupling line"):
+        pulse.compile(both, quantum_system=tuned, control_system=BOX).lower(q[0], q[1], q[2], q[3])

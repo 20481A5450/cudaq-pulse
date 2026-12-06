@@ -13,12 +13,15 @@
 
 #pragma once
 
+#include "cudaq-pulse/Analysis/Variant.h"
+
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "mlir/IR/BuiltinOps.h"
 
 namespace pulse {
+PULSE_VARIANT_OPEN
 
 /// The delay of each line of a module's control system, as `clocks` reads
 /// it.
@@ -30,12 +33,22 @@ public:
   /// The delay of the line scheduled `op` plays on: 0 for an op no delay
   /// moves.
   int64_t of(mlir::Operation *op) {
+#if PULSE_COUPLED
+    if (!mlir::isa<DriveOp, ReadoutOp, WaitOp, DriveBasebandOp>(op) ||
+        op->hasAttr("classical.variable"))
+      return 0;
+#else
     if (!mlir::isa<DriveOp, ReadoutOp, WaitOp>(op) ||
         op->hasAttr("classical.variable"))
       return 0;
+#endif
     mlir::Operation *allocation = trace(op->getOperand(0));
     if (!allocation)
       return 0;
+#if PULSE_COUPLED
+    if (mlir::isa<GetCouplingLineOp>(allocation))
+      return couplingFact(allocation, "delay_cycles", 0);
+#endif
     int64_t qudit = quditOf(allocation);
     const llvm::SmallVector<int64_t> &shifts =
         mlir::isa<GetDriveLineOp>(allocation) ? drive : readout;
@@ -70,4 +83,5 @@ inline bool applyLineDelays(mlir::Operation *function,
   return moved;
 }
 
+PULSE_VARIANT_CLOSE
 } // namespace pulse

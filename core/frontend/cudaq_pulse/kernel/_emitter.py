@@ -64,6 +64,7 @@ from ._bytecode_normalize import (
 from ._schedule_blocks import block_budget
 from ._unroll import resolve_unroll_threshold
 from .ir_builder import (
+    KERNEL_OPS,
     LINEAR_TYPES,
     MAX_CYCLES,
     OP_TABLE,
@@ -105,9 +106,10 @@ _WAVEFORMS = frozenset(
 )
 _WAVEFORM_ARITHMETIC = frozenset({"wf_add", "wf_sub", "wf_mul", "wf_scale", "wf_neg"})
 _MAKES_WAVEFORM = _WAVEFORMS | _WAVEFORM_ARITHMETIC | {"custom_samples"}
-# The names of the kernel language: OP_TABLE's, and get_move_line and move,
-# which kernel/_moves.py traces.
-_PULSE_OP_NAMES = frozenset((*OP_TABLE, "get_move_line", "move"))
+# The names of the kernel language: KERNEL_OPS's, and get_move_line and
+# move, which kernel/_moves.py traces (cudaq_pulse.ops gives them from
+# ops/_moving.py, loaded at their first use).
+_PULSE_OP_NAMES = frozenset((*KERNEL_OPS, "get_move_line", "move"))
 _OP_NAMES = {name: f"pulse.{name}" for name in OP_TABLE}
 
 # Loops over Python iterables are unrolled; this bounds a runaway iterator.
@@ -255,14 +257,15 @@ def _load_pulse_functions() -> None:
     from .. import ops
 
     loaded = {}
-    # get_move_line and move are known once ops._moving loads.
     for name in OP_TABLE:
         op = getattr(ops, name, None)
         if op is not None:
             loaded[op] = name
-    # Not an op: _emit_pulse_call computes it while tracing.
-    loaded[ops.round_duration] = "round_duration"
     _PLAY_FUNCTIONS.update({op: name for op, name in loaded.items() if name in _PLAYS})
+    # Without a row: _emit_pulse_call computes the one while tracing and
+    # hands the other to kernel/_coupling.py.
+    loaded[ops.round_duration] = "round_duration"
+    loaded[ops.get_coupling_line] = "get_coupling_line"
     # One update, so another thread never sees part of the map.
     _PULSE_FUNCTIONS.update(loaded)
 
@@ -885,8 +888,10 @@ _PLAYS = frozenset({"drive", "readout"})
 _first = operator.itemgetter(0)
 
 _LINE_TYPES = ("drive_line", "readout_line")
-# The lines a wait or a sync takes: a move line too.
-_TIMED_LINES = ("drive_line", "readout_line", "move_line")
+# The kinds of line wait() and sync() take: the two with a tone, and those
+# a module that traces another kind registers when it loads
+# (take_timed_line).
+_TIMED_LINES: tuple[str, ...] = _LINE_TYPES
 _QUDIT = ("qref",)
 _TONE = ("tone",)
 _WAVEFORM = ("waveform",)
@@ -918,11 +923,26 @@ _TYPE_WORDS = {
     "qref": "qudit",
     "drive_line": "drive line",
     "readout_line": "readout line",
-    "move_line": "move line",
     "tone": "tone",
     "waveform": "waveform",
     "measurement": "measurement result",
 }
+
+
+# Make wait() and sync() take lines of *kind* (called "*word*" in messages)
+# as they take the lines with a tone: what kernel/_coupling.py and
+# kernel/_moves.py do when they load. Each table is one assignment, so a
+# tracer in another thread reads a table as it was or as it now is; a kernel
+# without such a line gets the same from either.
+def take_timed_line(kind: str, word: str) -> None:
+    global _TIMED_LINES
+    _TYPE_WORDS[kind] = word
+    if kind in _TIMED_LINES:
+        return
+    timed = (*_TIMED_LINES, kind)
+    _OPERAND_TYPES["wait"] = (timed,)
+    _EMIT_TABLE["wait"] = (*_EMIT_TABLE["wait"][:3], (timed,))
+    _TIMED_LINES = timed
 
 
 # Record where tracing failed: ``pulse_source`` is the innermost
@@ -1969,7 +1989,7 @@ class PulseIREmitter:
                         and len(fn) == 2
                         and fn[0] is _UNRESOLVED
                         and not (fn[1] in _PLAYS and arg > 2)
-                        and fn[1] in OP_TABLE
+                        and fn[1] in KERNEL_OPS
                     ):
                         self._push_pulse_results(fn[1], call_args)
                     else:
@@ -3616,7 +3636,7 @@ class PulseIREmitter:
 
     # The error for calling *name*, which nothing in scope defines.
     def _unknown_name(self, name: str) -> CompilationError:
-        known = [*OP_TABLE, *self.locals, *self._fn_globals, *self._fn_closures, *_BUILTINS]
+        known = [*KERNEL_OPS, *self.locals, *self._fn_globals, *self._fn_closures, *_BUILTINS]
         from ._emit_errors import unknown
 
         return unknown(f"unknown pulse op: {name}", "unknown_name", name, known, call=True)
@@ -3669,7 +3689,7 @@ class PulseIREmitter:
                     from ._emit_errors import play_arity_error
 
                     raise play_arity_error(name, len(call_args))
-                if name in OP_TABLE:
+                if name in KERNEL_OPS:
                     self._push_pulse_results(name, call_args)
                 elif name == "range":
                     self._push_range(call_args)
@@ -4315,6 +4335,10 @@ class PulseIREmitter:
                 from ._durations import traced_round_duration
 
                 return (traced_round_duration(self.b, call_args, None),)
+            if fname == "get_coupling_line":
+                from ._coupling import get_coupling_line
+
+                return get_coupling_line(self, call_args)
             if fname in ("get_move_line", "move"):
                 # kernel/_moves.py traces them.
                 from ._moves import traced
