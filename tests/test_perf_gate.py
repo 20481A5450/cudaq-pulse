@@ -2141,13 +2141,22 @@ def test_the_gate_judges_a_regression_against_the_records_for_its_repetitions():
     assert other.verdict == "slower" and other.keyed is None
 
 
-def test_the_built_base_runs_from_the_trees_own_paths(repo, tmp_path, monkeypatch):
-    # The path strings a case's process starts with move its count (by up
-    # to 0.5% in CI, more than the limit): the base must run from the
-    # tree's paths, not from the folder it was built in.
-    base = repo(**{"CMakeLists.txt": "option(CUDAQ_PULSE_KEEP_SYMBOLS)\n"})
+def _native_base_repo(repo, monkeypatch):
+    """A base with a file the tree removes and a tree that changes native
+    code, each with a built package (build_tree stubbed); returns the
+    base's commit and the tree's package."""
+    base = repo(
+        **{
+            "CMakeLists.txt": "option(CUDAQ_PULSE_KEEP_SYMBOLS)\n",
+            "core__frontend__cudaq_pulse__only_base.py": "y = 1\n",
+        }
+    )
     repo(
-        **{"core__frontend__cudaq_pulse__k.py": "x = 2\n", "core__mlir__lib__Foo.cpp": "int g();\n"}
+        **{
+            "core__frontend__cudaq_pulse__k.py": "x = 2\n",
+            "core__frontend__cudaq_pulse__only_base.py": None,
+            "core__mlir__lib__Foo.cpp": "int g();\n",
+        }
     )
     root = repo.root
 
@@ -2166,6 +2175,26 @@ def test_the_built_base_runs_from_the_trees_own_paths(repo, tmp_path, monkeypatc
     monkeypatch.setattr(gate, "has_symbols", lambda path: True)
     monkeypatch.setattr(gate, "_byte_compile", lambda python, env, path: None)
     monkeypatch.setattr(gate, "case_calls", lambda dumps: {})
+    monkeypatch.setattr(gate, "measure_python_work", lambda python, env: ({"c": {}}, ""))
+    return base, pythonpath
+
+
+def _tree_as_it_was(root, pythonpath, work):
+    assert (pythonpath / "cudaq_pulse" / "_native.so").read_text() == "tree"
+    assert (pythonpath / "cudaq_pulse" / "__pycache__").exists()
+    assert (root / "core" / "frontend" / "cudaq_pulse" / "k.py").read_text() == "x = 2\n"
+    assert not pythonpath.with_name("python" + gate.ASIDE).exists()
+    # Nothing changed and nothing left: the base's own file went with it.
+    assert _git(root, "status", "--porcelain", "--untracked-files=all", "--", "core") == ""
+    assert not (work / "base-tree").exists()
+
+
+def test_the_built_base_runs_from_the_trees_own_paths(repo, tmp_path, monkeypatch):
+    # The path strings a case's process starts with move its count (by up
+    # to 0.5% in CI, more than the limit): the base must run from the
+    # tree's paths, not from the folder it was built in.
+    base, pythonpath = _native_base_repo(repo, monkeypatch)
+    root = repo.root
     seen = {}
 
     def measure(python, env, processes, workdir, dumps):
@@ -2174,13 +2203,13 @@ def test_the_built_base_runs_from_the_trees_own_paths(repo, tmp_path, monkeypatc
             pythonpath=env["PYTHONPATH"],
             link=os.readlink(k),
             source=k.read_text(),
+            only_base=(root / "core" / "frontend" / "cudaq_pulse" / "only_base.py").exists(),
             native=(pythonpath / "cudaq_pulse" / "_native.so").read_text(),
             compiled=(pythonpath / "cudaq_pulse" / "__pycache__").exists(),
         )
         return {"c": gate.Measured([10.0], [12.0])}, [], True
 
     monkeypatch.setattr(gate, "measure_instructions", measure)
-    monkeypatch.setattr(gate, "measure_python_work", lambda python, env: ({"c": {}}, ""))
     work = tmp_path / "work"
     work.mkdir()
     native, why = gate.measure_native_base(
@@ -2193,13 +2222,39 @@ def test_the_built_base_runs_from_the_trees_own_paths(repo, tmp_path, monkeypatc
         "pythonpath": str(pythonpath),
         "link": str(root / "core" / "frontend" / "cudaq_pulse" / "k.py"),
         "source": "x = 1\n",
+        "only_base": True,
         "native": "base",
         "compiled": False,
     }
-    # And the tree as it was.
-    assert (pythonpath / "cudaq_pulse" / "_native.so").read_text() == "tree"
-    assert (pythonpath / "cudaq_pulse" / "__pycache__").exists()
-    assert (root / "core" / "frontend" / "cudaq_pulse" / "k.py").read_text() == "x = 2\n"
-    assert not pythonpath.with_name("python" + gate.ASIDE).exists()
-    assert _git(root, "status", "--porcelain", "--", "core") == ""
-    assert not (work / "base-tree").exists()
+    _tree_as_it_was(root, pythonpath, work)
+
+
+def test_a_base_that_fails_to_measure_leaves_the_tree_as_it_was(repo, tmp_path, monkeypatch):
+    base, pythonpath = _native_base_repo(repo, monkeypatch)
+
+    def measure(python, env, processes, workdir, dumps):
+        raise gate.GateError("Callgrind run failed (run0):\nkilled")
+
+    monkeypatch.setattr(gate, "measure_instructions", measure)
+    work = tmp_path / "work"
+    work.mkdir()
+    native, why = gate.measure_native_base(
+        base, sys.executable, str(pythonpath), work, work / "dumps"
+    )
+    assert native is None
+    assert why == "the base could not be measured: Callgrind run failed (run0):"
+    _tree_as_it_was(repo.root, pythonpath, work)
+
+
+def test_a_package_left_aside_stops_the_gate_before_it_measures(tmp_path):
+    # A run killed while the base stood in the tree's place leaves the
+    # tree's package aside and the base's in its place: the next run must
+    # not measure the base as the tree.
+    import subprocess
+
+    (tmp_path / ("python" + gate.ASIDE)).mkdir()
+    gate_py = str(_ROOT / "tools" / "perf-gate.py")
+    command = [sys.executable, gate_py, "--sizes-only", "--pythonpath", str(tmp_path / "python")]
+    out = subprocess.run(command, capture_output=True, text=True)
+    assert out.returncode == 1
+    assert "set aside by a run stopped while it measured a base" in out.stderr

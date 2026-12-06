@@ -119,6 +119,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1606,7 +1607,7 @@ def stage_package(built: Path, checkout: Path, root: Path, staged: Path) -> None
     checkout's FRONTEND points at the same file under *root*'s (other links
     are kept), every other file is copied, and nothing byte-compiled is
     taken (it names the path it was compiled from)."""
-    frontend = checkout / FRONTEND
+    frontends = {checkout / FRONTEND, checkout.resolve() / FRONTEND}
     staged.mkdir()
     for folder, dirs, files in os.walk(built):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
@@ -1616,8 +1617,10 @@ def stage_package(built: Path, checkout: Path, root: Path, staged: Path) -> None
             to = staged / path.relative_to(built)
             if path.is_symlink():
                 target = Path(os.readlink(path))
-                if target.is_absolute() and target.is_relative_to(frontend):
-                    target = root / FRONTEND / target.relative_to(frontend)
+                for frontend in frontends:
+                    if target.is_absolute() and target.is_relative_to(frontend):
+                        target = root / FRONTEND / target.relative_to(frontend)
+                        break
                 to.symlink_to(target)
             elif path.is_dir():
                 to.mkdir()
@@ -1633,9 +1636,9 @@ def measure_native_base(
     paths: its FRONTEND sources replace the tree's, and its built package
     the tree's at *pythonpath* (stage_package; the tree's waits beside it,
     ASIDE), so that the same path strings, environment and working
-    directory run it. The tree is restored after it (FRONTEND must have no
-    uncommitted change; a file only the base has stays, untracked). Or None
-    and why not."""
+    directory run it. The tree is restored after it, a file only the base
+    has removed (FRONTEND must have no uncommitted or untracked change, so
+    that nothing of the tree's is). Or None and why not."""
     if "CUDAQ_PULSE_KEEP_SYMBOLS" not in (_git("show", f"{commit}:CMakeLists.txt") or ""):
         return None, "the base cannot keep its extension's symbols (it predates the option)"
     if _git("status", "--porcelain", "--", FRONTEND) != "":
@@ -1667,6 +1670,16 @@ def measure_native_base(
                 return None, f"the tree's package cannot make way for the base's: {e}"
             try:
                 stage_package(build / "python", source, ROOT, tree_python)
+                # A link left into the base's folder would run it from there
+                # again: a path that differs from the tree's.
+                folders = (str(source), str(source.resolve()))
+                stray = [
+                    link
+                    for link in tree_python.rglob("*")
+                    if link.is_symlink() and os.readlink(link).startswith(folders)
+                ]
+                if stray:
+                    raise GateError(f"the base's package links into its checkout: {stray[0]}")
                 env = _run_env(pythonpath, str(workdir))
                 _byte_compile(python, env, pythonpath)
                 measured, _, _ = measure_instructions(python, env, 1, workdir, dumps)
@@ -1674,11 +1687,16 @@ def measure_native_base(
             except (GateError, OSError, subprocess.CalledProcessError) as e:
                 return None, f"the base could not be measured: {str(e).splitlines()[0]}"
             finally:
-                if tree_python.exists():
-                    shutil.rmtree(tree_python)
-                aside.rename(tree_python)
+                try:
+                    if tree_python.exists():
+                        shutil.rmtree(tree_python)
+                finally:
+                    aside.rename(tree_python)
         finally:
-            if _git("restore", "--source=HEAD", "--worktree", "--", FRONTEND) is None:
+            if (
+                _git("restore", "--source=HEAD", "--worktree", "--", FRONTEND) is None
+                or _git("clean", "-fdq", "--", FRONTEND) is None
+            ):
                 raise GateError(f"git cannot restore {FRONTEND} after measuring the base")
         if work is None:
             return None, f"on the base, {why}"
@@ -2167,6 +2185,15 @@ def main() -> int:
         parser.error("--strict gates a run on its counts: not with --sizes-only or --update")
 
     pythonpath = str((ROOT / args.pythonpath).resolve())
+    aside = Path(pythonpath + ASIDE)
+    if aside.exists() or aside.is_symlink():
+        sys.exit(
+            f"perf gate: {aside} is the tree's package, set aside by a run stopped while it "
+            f"measured a base: move it back to {pythonpath} (the package there is the base's)"
+        )
+    # A run stopped while the base stands in the tree's place (a cancelled
+    # job, timeout) puts the tree back as it leaves.
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     baseline = json.loads(args.baseline.read_text()) if args.baseline.exists() else {}
     environment = _environment(args.python)
     # Instruction counts that cannot be right fail the gate in every mode.
