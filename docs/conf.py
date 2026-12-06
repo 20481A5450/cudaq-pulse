@@ -30,6 +30,7 @@ extensions = [
     "code_style",
     "themed_figure",
     "pulse_visual",
+    "step_figure",
     "data_figures",
     "a11y",
     "api_docs",

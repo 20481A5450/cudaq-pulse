@@ -1,0 +1,661 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="410.22pt" height="194.78pt" viewBox="0 0 410.22 194.78" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">The estimate, step 1 of 4: before any shot</title>
+ <desc id="desc">Before any shot along the likeliest branch of the three-shot simulation: the prior puts the estimate at 150.0 microseconds, and the first shot waits 50.0. The estimator's distribution over T1 is drawn against T1, with the model qubit's 29.1 microseconds marked, and the shots' waits below it.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 194.78
+L 410.22 194.78
+L 410.22 0
+L 0 0
+L 0 194.78
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 5.58 123.05
+L 407.34 123.05
+L 407.34 11.72
+L 5.58 11.72
+L 5.58 123.05
+z
+" style="fill: none"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <defs>
+       <path id="m5b935c8b90" d="M 0 0
+L 0 3
+" style="stroke: #b8bdc2; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#m5b935c8b90" x="5.58" y="123.05" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="5.58" y="136.01" transform="rotate(-0 5.58 136.01)">0</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_2">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="53.41" y="123.05" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="53.41" y="136.01" transform="rotate(-0 53.41 136.01)">50</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_3">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="101.24" y="123.05" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="101.24" y="136.01" transform="rotate(-0 101.24 136.01)">100</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_4">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="149.06" y="123.05" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="149.06" y="136.01" transform="rotate(-0 149.06 136.01)">150</text>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_5">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="196.89" y="123.05" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_5">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="196.89" y="136.01" transform="rotate(-0 196.89 136.01)">200</text>
+     </g>
+    </g>
+    <g id="xtick_6">
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="244.72" y="123.05" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_6">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="244.72" y="136.01" transform="rotate(-0 244.72 136.01)">250</text>
+     </g>
+    </g>
+    <g id="xtick_7">
+     <g id="line2d_7">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="292.55" y="123.05" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="292.55" y="136.01" transform="rotate(-0 292.55 136.01)">300</text>
+     </g>
+    </g>
+    <g id="xtick_8">
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="340.38" y="123.05" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="340.38" y="136.01" transform="rotate(-0 340.38 136.01)">350</text>
+     </g>
+    </g>
+    <g id="xtick_9">
+     <g id="line2d_9">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="388.21" y="123.05" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="388.21" y="136.01" transform="rotate(-0 388.21 136.01)">400</text>
+     </g>
+    </g>
+    <g id="text_10">
+     <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="206.46" y="148.89" transform="rotate(-0 206.46 148.89)">T1 (µs): the estimator's distribution</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2"/>
+   <g id="FillBetweenPolyCollection_1">
+    <defs>
+     <path id="m893e69028e" d="M 9.41 -71.72
+L 9.41 -71.72
+L 11.32 -71.72
+L 13.23 -71.72
+L 15.14 -71.72
+L 17.06 -71.72
+L 18.97 -71.72
+L 20.88 -71.72
+L 22.80 -71.72
+L 24.71 -71.72
+L 26.62 -71.72
+L 28.54 -71.72
+L 30.45 -71.72
+L 32.36 -71.72
+L 34.28 -71.72
+L 36.19 -71.72
+L 38.10 -71.72
+L 40.02 -71.72
+L 41.93 -71.72
+L 43.84 -71.72
+L 45.76 -71.72
+L 47.67 -71.72
+L 49.58 -71.72
+L 51.49 -71.72
+L 53.41 -71.72
+L 55.32 -71.72
+L 57.23 -71.72
+L 59.15 -71.72
+L 61.06 -71.72
+L 62.97 -71.72
+L 64.89 -71.72
+L 66.80 -71.72
+L 68.71 -71.72
+L 70.63 -71.72
+L 72.54 -71.72
+L 74.45 -71.72
+L 76.37 -71.72
+L 78.28 -71.72
+L 80.19 -71.72
+L 82.10 -71.72
+L 84.02 -71.72
+L 85.93 -71.72
+L 87.84 -71.72
+L 89.76 -71.72
+L 91.67 -71.72
+L 93.58 -71.72
+L 95.50 -71.72
+L 97.41 -71.72
+L 99.32 -71.72
+L 101.24 -71.72
+L 103.15 -71.72
+L 105.06 -71.72
+L 106.98 -71.72
+L 108.89 -71.72
+L 110.80 -71.72
+L 112.72 -71.72
+L 114.63 -71.72
+L 116.54 -71.72
+L 118.45 -71.72
+L 120.37 -71.72
+L 122.28 -71.72
+L 124.19 -71.72
+L 126.11 -71.72
+L 128.02 -71.72
+L 129.93 -71.72
+L 131.85 -71.72
+L 133.76 -71.72
+L 135.67 -71.72
+L 137.59 -71.72
+L 139.50 -71.72
+L 141.41 -71.72
+L 143.33 -71.72
+L 145.24 -71.72
+L 147.15 -71.72
+L 149.06 -71.72
+L 150.98 -71.72
+L 152.89 -71.72
+L 154.80 -71.72
+L 156.72 -71.72
+L 158.63 -71.72
+L 160.54 -71.72
+L 162.46 -71.72
+L 164.37 -71.72
+L 166.28 -71.72
+L 168.20 -71.72
+L 170.11 -71.72
+L 172.02 -71.72
+L 173.94 -71.72
+L 175.85 -71.72
+L 177.76 -71.72
+L 179.68 -71.72
+L 181.59 -71.72
+L 183.50 -71.72
+L 185.41 -71.72
+L 187.33 -71.72
+L 189.24 -71.72
+L 191.15 -71.72
+L 193.07 -71.72
+L 194.98 -71.72
+L 196.89 -71.72
+L 198.81 -71.72
+L 200.72 -71.72
+L 202.63 -71.72
+L 204.55 -71.72
+L 206.46 -71.72
+L 208.37 -71.72
+L 210.29 -71.72
+L 212.20 -71.72
+L 214.11 -71.72
+L 216.02 -71.72
+L 217.94 -71.72
+L 219.85 -71.72
+L 221.76 -71.72
+L 223.68 -71.72
+L 225.59 -71.72
+L 227.50 -71.72
+L 229.42 -71.72
+L 231.33 -71.72
+L 233.24 -71.72
+L 235.16 -71.72
+L 237.07 -71.72
+L 238.98 -71.72
+L 240.90 -71.72
+L 242.81 -71.72
+L 244.72 -71.72
+L 246.64 -71.72
+L 248.55 -71.72
+L 250.46 -71.72
+L 252.37 -71.72
+L 254.29 -71.72
+L 256.20 -71.72
+L 258.11 -71.72
+L 260.03 -71.72
+L 261.94 -71.72
+L 263.85 -71.72
+L 265.77 -71.72
+L 267.68 -71.72
+L 269.59 -71.72
+L 271.51 -71.72
+L 273.42 -71.72
+L 275.33 -71.72
+L 277.25 -71.72
+L 279.16 -71.72
+L 281.07 -71.72
+L 282.98 -71.72
+L 284.90 -71.72
+L 286.81 -71.72
+L 288.72 -71.72
+L 290.64 -71.72
+L 292.55 -71.72
+L 294.46 -71.72
+L 296.38 -71.72
+L 298.29 -71.72
+L 300.20 -71.72
+L 302.12 -71.72
+L 304.03 -71.72
+L 305.94 -71.72
+L 307.86 -71.72
+L 309.77 -71.72
+L 311.68 -71.72
+L 313.60 -71.72
+L 315.51 -71.72
+L 317.42 -71.72
+L 319.33 -71.72
+L 321.25 -71.72
+L 323.16 -71.72
+L 325.07 -71.72
+L 326.99 -71.72
+L 328.90 -71.72
+L 330.81 -71.72
+L 332.73 -71.72
+L 334.64 -71.72
+L 336.55 -71.72
+L 338.47 -71.72
+L 340.38 -71.72
+L 342.29 -71.72
+L 344.21 -71.72
+L 346.12 -71.72
+L 348.03 -71.72
+L 349.94 -71.72
+L 351.86 -71.72
+L 353.77 -71.72
+L 355.68 -71.72
+L 357.60 -71.72
+L 359.51 -71.72
+L 361.42 -71.72
+L 363.34 -71.72
+L 365.25 -71.72
+L 367.16 -71.72
+L 369.08 -71.72
+L 370.99 -71.72
+L 372.90 -71.72
+L 374.82 -71.72
+L 376.73 -71.72
+L 378.64 -71.72
+L 380.56 -71.72
+L 382.47 -71.72
+L 384.38 -71.72
+L 386.29 -71.72
+L 388.21 -71.72
+L 390.12 -71.72
+L 392.03 -71.72
+L 393.95 -71.72
+L 395.86 -71.72
+L 397.77 -71.72
+L 399.69 -71.72
+L 401.60 -71.72
+L 403.51 -71.72
+L 405.43 -71.72
+L 407.34 -71.72
+L 407.34 -76.82
+L 407.34 -76.82
+L 405.43 -76.90
+L 403.51 -76.97
+L 401.60 -77.04
+L 399.69 -77.12
+L 397.77 -77.20
+L 395.86 -77.27
+L 393.95 -77.35
+L 392.03 -77.43
+L 390.12 -77.52
+L 388.21 -77.60
+L 386.29 -77.69
+L 384.38 -77.77
+L 382.47 -77.86
+L 380.56 -77.95
+L 378.64 -78.04
+L 376.73 -78.14
+L 374.82 -78.23
+L 372.90 -78.33
+L 370.99 -78.42
+L 369.08 -78.52
+L 367.16 -78.63
+L 365.25 -78.73
+L 363.34 -78.84
+L 361.42 -78.94
+L 359.51 -79.05
+L 357.60 -79.16
+L 355.68 -79.28
+L 353.77 -79.39
+L 351.86 -79.51
+L 349.94 -79.63
+L 348.03 -79.75
+L 346.12 -79.88
+L 344.21 -80.00
+L 342.29 -80.13
+L 340.38 -80.26
+L 338.47 -80.40
+L 336.55 -80.53
+L 334.64 -80.67
+L 332.73 -80.81
+L 330.81 -80.96
+L 328.90 -81.10
+L 326.99 -81.25
+L 325.07 -81.40
+L 323.16 -81.56
+L 321.25 -81.72
+L 319.33 -81.88
+L 317.42 -82.04
+L 315.51 -82.21
+L 313.60 -82.38
+L 311.68 -82.56
+L 309.77 -82.73
+L 307.86 -82.91
+L 305.94 -83.10
+L 304.03 -83.29
+L 302.12 -83.48
+L 300.20 -83.67
+L 298.29 -83.87
+L 296.38 -84.07
+L 294.46 -84.28
+L 292.55 -84.49
+L 290.64 -84.71
+L 288.72 -84.93
+L 286.81 -85.15
+L 284.90 -85.38
+L 282.98 -85.61
+L 281.07 -85.85
+L 279.16 -86.09
+L 277.25 -86.33
+L 275.33 -86.59
+L 273.42 -86.84
+L 271.51 -87.10
+L 269.59 -87.37
+L 267.68 -87.64
+L 265.77 -87.92
+L 263.85 -88.20
+L 261.94 -88.49
+L 260.03 -88.78
+L 258.11 -89.08
+L 256.20 -89.38
+L 254.29 -89.69
+L 252.37 -90.01
+L 250.46 -90.33
+L 248.55 -90.66
+L 246.64 -91.00
+L 244.72 -91.34
+L 242.81 -91.69
+L 240.90 -92.04
+L 238.98 -92.41
+L 237.07 -92.77
+L 235.16 -93.15
+L 233.24 -93.53
+L 231.33 -93.92
+L 229.42 -94.32
+L 227.50 -94.73
+L 225.59 -95.14
+L 223.68 -95.56
+L 221.76 -95.99
+L 219.85 -96.42
+L 217.94 -96.86
+L 216.02 -97.32
+L 214.11 -97.77
+L 212.20 -98.24
+L 210.29 -98.72
+L 208.37 -99.20
+L 206.46 -99.69
+L 204.55 -100.19
+L 202.63 -100.69
+L 200.72 -101.21
+L 198.81 -101.73
+L 196.89 -102.26
+L 194.98 -102.80
+L 193.07 -103.35
+L 191.15 -103.90
+L 189.24 -104.46
+L 187.33 -105.03
+L 185.41 -105.61
+L 183.50 -106.19
+L 181.59 -106.78
+L 179.68 -107.37
+L 177.76 -107.97
+L 175.85 -108.58
+L 173.94 -109.19
+L 172.02 -109.81
+L 170.11 -110.43
+L 168.20 -111.05
+L 166.28 -111.68
+L 164.37 -112.31
+L 162.46 -112.94
+L 160.54 -113.57
+L 158.63 -114.21
+L 156.72 -114.84
+L 154.80 -115.46
+L 152.89 -116.09
+L 150.98 -116.70
+L 149.06 -117.32
+L 147.15 -117.92
+L 145.24 -118.51
+L 143.33 -119.10
+L 141.41 -119.66
+L 139.50 -120.22
+L 137.59 -120.75
+L 135.67 -121.27
+L 133.76 -121.76
+L 131.85 -122.22
+L 129.93 -122.66
+L 128.02 -123.07
+L 126.11 -123.44
+L 124.19 -123.77
+L 122.28 -124.06
+L 120.37 -124.30
+L 118.45 -124.50
+L 116.54 -124.63
+L 114.63 -124.71
+L 112.72 -124.73
+L 110.80 -124.68
+L 108.89 -124.55
+L 106.98 -124.35
+L 105.06 -124.07
+L 103.15 -123.69
+L 101.24 -123.22
+L 99.32 -122.66
+L 97.41 -121.99
+L 95.50 -121.22
+L 93.58 -120.33
+L 91.67 -119.33
+L 89.76 -118.22
+L 87.84 -116.98
+L 85.93 -115.62
+L 84.02 -114.14
+L 82.10 -112.54
+L 80.19 -110.83
+L 78.28 -109.00
+L 76.37 -107.06
+L 74.45 -105.02
+L 72.54 -102.90
+L 70.63 -100.70
+L 68.71 -98.44
+L 66.80 -96.14
+L 64.89 -93.82
+L 62.97 -91.51
+L 61.06 -89.22
+L 59.15 -86.98
+L 57.23 -84.83
+L 55.32 -82.78
+L 53.41 -80.88
+L 51.49 -79.13
+L 49.58 -77.56
+L 47.67 -76.20
+L 45.76 -75.03
+L 43.84 -74.08
+L 41.93 -73.32
+L 40.02 -72.75
+L 38.10 -72.34
+L 36.19 -72.07
+L 34.28 -71.90
+L 32.36 -71.80
+L 30.45 -71.75
+L 28.54 -71.73
+L 26.62 -71.72
+L 24.71 -71.72
+L 22.80 -71.72
+L 20.88 -71.72
+L 18.97 -71.72
+L 17.06 -71.72
+L 15.14 -71.72
+L 13.23 -71.72
+L 11.32 -71.72
+L 9.41 -71.72
+z
+"/>
+    </defs>
+    <g clip-path="url(#p79d0b60730)">
+     <use xlink:href="#m893e69028e" x="0" y="194.78" style="fill: #5b8c00; fill-opacity: 0.16"/>
+    </g>
+   </g>
+   <g id="line2d_10">
+    <path d="M 9.41 123.05
+L 32.36 122.97
+L 36.19 122.70
+L 38.10 122.43
+L 40.02 122.02
+L 41.93 121.45
+L 43.84 120.69
+L 45.76 119.74
+L 47.67 118.58
+L 49.58 117.21
+L 51.49 115.64
+L 53.41 113.90
+L 57.23 109.94
+L 61.06 105.55
+L 72.54 91.87
+L 76.37 87.71
+L 80.19 83.94
+L 84.02 80.63
+L 87.84 77.79
+L 91.67 75.44
+L 95.50 73.55
+L 99.32 72.11
+L 103.15 71.08
+L 106.98 70.42
+L 110.80 70.09
+L 114.63 70.06
+L 118.45 70.28
+L 122.28 70.71
+L 126.11 71.33
+L 131.85 72.55
+L 137.59 74.02
+L 145.24 76.26
+L 156.72 79.94
+L 179.68 87.40
+L 191.15 90.87
+L 200.72 93.56
+L 210.29 96.06
+L 219.85 98.35
+L 229.42 100.45
+L 240.90 102.73
+L 252.37 104.76
+L 263.85 106.57
+L 277.25 108.44
+L 290.64 110.06
+L 305.94 111.67
+L 321.25 113.05
+L 338.47 114.38
+L 357.60 115.61
+L 378.64 116.73
+L 401.60 117.73
+L 407.34 117.95
+L 407.34 117.95
+" clip-path="url(#p79d0b60730)" style="fill: none; stroke: #5b8c00; stroke-width: 1.6; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_11">
+    <path d="M 149.06 123.05
+L 149.06 20.43
+" clip-path="url(#p79d0b60730)" style="fill: none; stroke: #5b8c00; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_12">
+    <path d="M 33.42 123.05
+L 33.42 6.88
+" clip-path="url(#p79d0b60730)" style="fill: none; stroke-dasharray: 1,2; stroke-dashoffset: 0; stroke: #1a1a1a"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 5.58 123.05
+L 407.34 123.05
+" style="fill: none; stroke: #b8bdc2; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5b8c00" x="152.89" y="22.64" transform="rotate(-0 152.89 22.64)">estimate 150.0 µs</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="37.24" y="8.95" transform="rotate(-0 37.24 8.95)">model's T1 29.1 µs</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_4">
+    <path d="M 10.04 176.69
+L 95.59 176.69
+L 95.59 167.74
+L 10.04 167.74
+L 10.04 176.69
+z
+" clip-path="url(#p418cdfa6f5)" style="fill: none; stroke-dasharray: 1.8,1.35; stroke-dashoffset: 0; stroke: #00796b; stroke-width: 0.9; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="52.81" y="164.70" transform="rotate(-0 52.81 164.70)">next wait 50.0 µs</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p79d0b60730">
+   <rect x="5.58" y="11.72" width="401.76" height="111.33"/>
+  </clipPath>
+  <clipPath id="p418cdfa6f5">
+   <rect x="5.58" y="154.32" width="401.76" height="37.57"/>
+  </clipPath>
+ </defs>
+</svg>
