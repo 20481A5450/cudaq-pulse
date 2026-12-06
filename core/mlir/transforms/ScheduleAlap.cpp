@@ -534,6 +534,43 @@ struct Extrapolation {
   }
 };
 
+/// The places of the extrapolations of each loop in a list of them, in list
+/// order: finding those of one loop in a long list takes no walk over the
+/// others, which would take time in the number of loops for each op (many
+/// short kept loops in a row). A short list is walked.
+class ExtrapolationsByLoop {
+public:
+  ExtrapolationsByLoop() = default;
+  explicit ExtrapolationsByLoop(llvm::ArrayRef<Extrapolation> list) {
+    if (list.size() <= kWalked)
+      return;
+    for (auto [i, e] : llvm::enumerate(list))
+      places[static_cast<mlir::Operation *>(e.loop)].push_back(
+          static_cast<unsigned>(i));
+  }
+
+  /// The places of `loop`'s extrapolations in `list`, the list this was
+  /// made from, in list order.
+  llvm::SmallVector<unsigned, 2> of(mlir::scf::ForOp loop,
+                                    llvm::ArrayRef<Extrapolation> list) const {
+    if (list.size() <= kWalked) {
+      llvm::SmallVector<unsigned, 2> found;
+      for (auto [i, e] : llvm::enumerate(list))
+        if (e.loop == loop)
+          found.push_back(static_cast<unsigned>(i));
+      return found;
+    }
+    auto it = places.find(static_cast<mlir::Operation *>(loop));
+    if (it == places.end())
+      return {};
+    return it->second;
+  }
+
+private:
+  static constexpr size_t kWalked = 16;
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<unsigned, 2>> places;
+};
+
 /// Iterations `lo` < i < `hi` of one run of `loop` (in the iterations
 /// `outer` of the loops around it) that the scheduler did not simulate
 /// although the pass compares a loop's lanes over its first iterations only
@@ -1241,6 +1278,7 @@ public:
           for (const Sample &sample : list)
             forwardStarts[op][sample.iteration] = sample.start;
       forwardExtrapolations = extrapolations;
+      forwardExtrapolationsByLoop = ExtrapolationsByLoop(extrapolations);
     }
     // The backward pass ends no operation after the forward schedule's last
     // operation (lastEnd): the makespan may end later, at a readout line's
@@ -1279,6 +1317,7 @@ public:
       for (const Sample &sample : list)
         forwardStarts[op][sample.iteration] = sample.start;
     forwardExtrapolations = extrapolations;
+    forwardExtrapolationsByLoop = ExtrapolationsByLoop(extrapolations);
     lastEnd = writtenLastEnd() - testShrinkLastEnd();
   }
 
@@ -5691,14 +5730,12 @@ private:
          --level) {
       if (level >= static_cast<int64_t>(loops.size()))
         continue;
-      std::optional<int64_t> period;
-      for (const Extrapolation &e : forwardExtrapolations)
-        if (e.loop == loops[level]) {
-          period = e.periodOf(op).value_or(0);
-          break;
-        }
-      if (!period)
+      auto places =
+          forwardExtrapolationsByLoop.of(loops[level], forwardExtrapolations);
+      if (places.empty())
         continue;
+      int64_t period =
+          forwardExtrapolations[places.front()].periodOf(op).value_or(0);
       key.assign(at.begin(), at.begin() + level + 1);
       auto before = byIteration.lower_bound(key);
       if (before == byIteration.begin())
@@ -5711,7 +5748,7 @@ private:
       llvm::SmallVector<int64_t, 2> moved(at);
       moved[level] = seen[level];
       return forwardStartAt(op, moved, loops) +
-             (at[level] - seen[level]) * *period;
+             (at[level] - seen[level]) * period;
     }
     // Otherwise the latest simulated iteration before this one.
     key.assign(at.begin(), at.end());
@@ -6679,6 +6716,7 @@ private:
   /// The ops the backward pass placed at their forward starts.
   llvm::SmallPtrSet<mlir::Operation *, 8> pinned;
   llvm::SmallVector<Extrapolation> forwardExtrapolations;
+  ExtrapolationsByLoop forwardExtrapolationsByLoop;
   // Lines whose controllers start operations only every few program cycles.
   pulse::LineGrid grid;
   [[no_unique_address]] std::conditional_t<Gridded, pulse::AllocationTracer,
@@ -6900,6 +6938,7 @@ static std::optional<NotAffine>
 writeTiming(mlir::Operation *op, mlir::Operation *root,
             llvm::ArrayRef<Sample> samples,
             llvm::ArrayRef<Extrapolation> extrapolations,
+            const ExtrapolationsByLoop &extrapolationsByLoop,
             llvm::ArrayRef<Cover> covers = {}) {
   auto loops = pulse::enclosingLoops(op, root);
   int64_t duration = durationOf(op);
@@ -6937,9 +6976,11 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
         break;
       }
     }
-    for (const Extrapolation &e : extrapolations)
-      if (e.loop == loop && !found)
-        periods[level] = e.periodOf(op).value_or(0);
+    // The last extrapolation of the loop.
+    if (!found)
+      if (auto places = extrapolationsByLoop.of(loop, extrapolations);
+          !places.empty())
+        periods[level] = extrapolations[places.back()].periodOf(op).value_or(0);
   }
   int64_t base = samples.front().start;
   for (auto [k, period] : llvm::zip(samples.front().iteration, periods))
@@ -7000,17 +7041,22 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
     }
     return NotAffine{loops.back()};
   }
-  for (const Extrapolation &e : extrapolations)
-    for (auto [level, loop] : llvm::enumerate(loops))
-      if (e.loop == loop && periods[level] != e.periodOf(op)) {
-        // A call that waits only for values the loop's rounds do not move
-        // (a tone its function changes, on a line the loop leaves alone)
-        // starts where it did in every round simulated, and so in the
-        // rounds that were not: they move what the simulated ones moved.
-        if (periods[level] == 0 && op->hasAttr(pulse::kCallProxyAttr))
-          continue;
-        return NotAffine{loop};
-      }
+  // The extrapolations of the loops around the op, in list order.
+  llvm::SmallVector<std::pair<unsigned, size_t>, 4> around;
+  for (auto [level, loop] : llvm::enumerate(loops))
+    for (unsigned place : extrapolationsByLoop.of(loop, extrapolations))
+      around.push_back({place, level});
+  llvm::sort(around);
+  for (auto [place, level] : around)
+    if (periods[level] != extrapolations[place].periodOf(op)) {
+      // A call that waits only for values the loop's rounds do not move
+      // (a tone its function changes, on a line the loop leaves alone)
+      // starts where it did in every round simulated, and so in the
+      // rounds that were not: they move what the simulated ones moved.
+      if (periods[level] == 0 && op->hasAttr(pulse::kCallProxyAttr))
+        continue;
+      return NotAffine{loops[level]};
+    }
 
   write(base, periods);
   if (base < 0) [[unlikely]]
@@ -8317,13 +8363,14 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       return true;
     };
     mlir::Operation *beforeZero = nullptr;
+    ExtrapolationsByLoop extrapolationsByLoop(scheduler.extrapolations);
     forEachScheduled(region, [&](mlir::Operation *op) {
       auto it = scheduler.samples.find(op);
       llvm::ArrayRef<Sample> samples;
       if (it != scheduler.samples.end())
         samples = it->second;
       auto problem = writeTiming(op, root, samples, scheduler.extrapolations,
-                                 scheduler.covers);
+                                 extrapolationsByLoop, scheduler.covers);
       if (!problem)
         return;
       if (!problem->loop) [[unlikely]] {
