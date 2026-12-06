@@ -350,6 +350,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (`BUFFER[q]`). A kernel whose qudits are runtime (annotated `Qudit` or
   `Register`) still names qudits by its parameters only. Programs that compiled
   before compile as they did.
+- **Named lines, and lines that state their transition, Rabi rate and
+  calibrations.** `DriveLine(..., name="ef")` and `ReadoutLine(...,
+  name="feed")` name a line, and a kernel takes it by name:
+  `get_drive_line(q, line="ef")`, `get_readout_line(q, line="feed")`, or the
+  whole line without a qudit, `get_drive_line(line="raman")` (of a line with
+  a tone per qudit, a tuple of its qudits' lines), so a kernel with no qudit
+  parameters can drive a broadcast line. Two lines of a role may now reach
+  one qudit (on one controller, with one delay), where `Controller` raised
+  "lists a carrier twice" or "choosing between lines is not supported yet":
+  at most one of them unnamed, the qudit's own, which `get_drive_line(q)`
+  takes; where all are named, `get_drive_line(q)` is a `CompilationError`
+  naming them. Of lines that reach other qudits too, only broadcast lines
+  over the same qudits may share a qudit (a named broadcast line beside a
+  shared line over the same qudits is refused), and an update bus may not
+  list a qudit that two lines of its role reach. A drive line's
+  `transition=(1, 2)` puts its tone at that
+  transition's frequency, `amplitude_scale_rad_per_ns=` is the Rabi rate of
+  that transition, which the simulator uses in place of the qudit's `Drive`
+  (a simulation model with `_drives_one_transition = True` drives that
+  transition alone), and `calibrations={pulse.gates.X90: DragPulse(...)}`
+  are what `line.get_calibration(gate)` gives, also on a broadcast line,
+  where it was refused; the qudit's calibrations are the fallback, and on a
+  broadcast line its qudits' when they all publish the same one. A readout
+  line's `transition=` says which levels its probe distinguishes. Lines with
+  none of these are the objects they were; the controller exports gain no
+  key, and a system file writes what a line states. Example
+  `32_qutrit_second_line.py`.
+
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
