@@ -1,0 +1,410 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Calibrations as Pulse MLIR: a system file's ``"calibrations"`` block, read
+as ``QuantumSystem.mlir_definitions``, and a loaded module's calls of its
+definitions by name, each running the function the native callee step
+(``cudaq-pulse/Transforms/Definitions.h``) makes of it.
+
+A shot whose calls name the file's definitions, takes their numbers as its
+values (``load(values=)``) and branches on the record a readout definition
+returns, loads, schedules and simulates as the same shot with each gate's
+operations written where it is applied, under every policy. A call keeps
+its definition's own timing; the gates here tie their operations with syncs,
+so that written in place they keep it too. Under lane limits a callee runs
+its copy, named after it. The digest of the callee of ``x`` is the one the
+lit test of the step states (``test/Dialect/Pulse/make_callees.mlir``)."""
+
+from __future__ import annotations
+
+import json
+import pickle
+import re
+
+import cudaq_pulse as pulse
+import numpy as np
+import pytest
+from cudaq_pulse import CompilationError, QuantumSystemDefinitionError
+from cudaq_pulse._native import _cudaq_pulse_native as native
+
+POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+_TIMED = "attributes {pulse.schedule_state = #pulse.schedule_state<timed>}"
+_ALIASES = "!d = !pulse.drive_line\n!t = !pulse.tone\n!r = !pulse.readout_line\n"
+
+# A gate: one drive of 40 cycles at the amplitude it takes.
+X = (
+    _ALIASES
+    + """module {
+  func.func @x(%amp: f64, %q: !pulse.qudit) TIMED {
+    %n = arith.constant 40 : i64
+    %zero = arith.constant 0.0 : f64
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t <{duration_cycles = 40 : i64, start_cycles = 0 : i64}>
+        : !d, !pulse.waveform, !t -> !d, !t
+    return
+  }
+}""".replace("TIMED", _TIMED)
+)
+
+# A gate of two qudits: a drive of 96 cycles on each drive line, the two
+# lines synced before and after, so that the drives start and end together
+# also where the gate is written in place.
+CX = (
+    _ALIASES
+    + """module {
+  func.func @cx(%amp: f64, %c: !pulse.qudit, %u: !pulse.qudit) TIMED {
+    %n = arith.constant 96 : i64
+    %zero = arith.constant 0.0 : f64
+    %dc, %tc = pulse.get_drive_line %c : (!pulse.qudit) -> (!d, !t)
+    %du, %tu = pulse.get_drive_line %u : (!pulse.qudit) -> (!d, !t)
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %s:2 = pulse.sync %dc, %du : !d, !d -> !d, !d
+    %dc1, %tc1 = pulse.drive %s#0, %w, %tc <{duration_cycles = 96 : i64, start_cycles = 0 : i64}>
+        : !d, !pulse.waveform, !t -> !d, !t
+    %du1, %tu1 = pulse.drive %s#1, %w, %tu <{duration_cycles = 96 : i64, start_cycles = 0 : i64}>
+        : !d, !pulse.waveform, !t -> !d, !t
+    %e:2 = pulse.sync %dc1, %du1 : !d, !d -> !d, !d
+    return
+  }
+}""".replace("TIMED", _TIMED)
+)
+
+# A readout gate: a readout of 64 cycles on its qudit's readout line, which
+# holds the qudit's drive line until its end, and returns its record. The
+# callee syncs the two lines before the readout too, so that the readout
+# follows the qudit's gates.
+MZ = (
+    _ALIASES
+    + """module {
+  func.func @mz(%amp: f64, %q: !pulse.qudit) -> !pulse.measurement TIMED {
+    %n = arith.constant 64 : i64
+    %zero = arith.constant 0.0 : f64
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)
+    %r, %rt = pulse.get_readout_line %q : (!pulse.qudit) -> (!r, !t)
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %r1, %rt1, %m = pulse.readout %r, %w, %rt, iq
+        <{duration_cycles = 64 : i64, start_cycles = 0 : i64}>
+        : !r, !pulse.waveform, !t -> !r, !t, !pulse.measurement
+    %e:2 = pulse.sync %d, %r1 : !d, !r -> !d, !r
+    return %m : !pulse.measurement
+  }
+}""".replace("TIMED", _TIMED)
+)
+
+DEFINITIONS = {"x": X, "cx": CX, "mz": MZ}
+
+D, T, R, M = "!pulse.drive_line", "!pulse.tone", "!pulse.readout_line", "!pulse.measurement"
+LINES = "!d, !t, !d, !t, !r, !t"
+# The shot's values, the names its module gives its first three arguments.
+NAMES = '["q0.x_amplitude", "q0.cx_amplitude", "q1.readout_amplitude"]'
+VALUES = {"q0.x_amplitude": 0.25, "q0.cx_amplitude": 0.2, "q1.readout_amplitude": 0.1}
+OTHER = {"q0.x_amplitude": 0.31, "q0.cx_amplitude": 0.17, "q1.readout_amplitude": 0.08}
+MZ_CALL = (
+    "%g1, %h1, %g2, %h2, %m = pulse.call @mz(%ro, %e2, %f2, %xr, %yr)\n"
+    "          : (f64, !d, !t, !r, !t) -> (!d, !t, !r, !t, !pulse.measurement)"
+)
+CX_CALL = "%e1, %f1, %e2, %f2 = pulse.call @cx(%b, %e0, %f0, %x1, %y1)"
+_ENTRY = "@shot(%a: f64, %b: f64, %ro: f64, %q0: !pulse.qudit, %q1: !pulse.qudit)"
+
+# Three rounds of x on qudit 0, cx from 0 to 1, and mz on 1, whose record
+# decides an x on qudit 0: calls of the definitions by name, not placed,
+# their numbers the entry's values.
+SHOT = (
+    _ALIASES
+    + f"""module attributes {{pulse.param_names = {NAMES}}} {{
+  func.func {_ENTRY} {{
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c3 = arith.constant 3 : index
+    %d0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> (!d, !t)
+    %d1, %t1 = pulse.get_drive_line %q1 : (!pulse.qudit) -> (!d, !t)
+    %r1, %rt1 = pulse.get_readout_line %q1 : (!pulse.qudit) -> (!r, !t)
+    %o:6 = scf.for %i = %c0 to %c3 step %c1 iter_args(%x0 = %d0, %y0 = %t0, %x1 = %d1,
+        %y1 = %t1, %xr = %r1, %yr = %rt1) -> ({LINES}) {{
+      %e0, %f0 = pulse.call @x(%a, %x0, %y0) : (f64, !d, !t) -> (!d, !t)
+      {CX_CALL}
+          : (f64, !d, !t, !d, !t) -> (!d, !t, !d, !t)
+      {MZ_CALL}
+      %bit = pulse.is_set %m : !pulse.measurement -> i1
+      %k:2 = scf.if %bit -> (!d, !t) {{
+        %z0, %z1 = pulse.call @x(%a, %e1, %f1) : (f64, !d, !t) -> (!d, !t)
+        scf.yield %z0, %z1 : !d, !t
+      }} else {{
+        scf.yield %e1, %f1 : !d, !t
+      }}
+      scf.yield %k#0, %k#1, %g1, %h1, %g2, %h2 : {LINES}
+    }}
+    return
+  }}
+}}"""
+)
+
+# The same shot with each gate's operations written where it is applied.
+IN_PLACE = (
+    _ALIASES
+    + f"""module attributes {{pulse.param_names = {NAMES}}} {{
+  func.func {_ENTRY} {{
+    %zero = arith.constant 0.0 : f64
+    %n40 = arith.constant 40 : i64
+    %n96 = arith.constant 96 : i64
+    %n64 = arith.constant 64 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c3 = arith.constant 3 : index
+    %d0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> (!d, !t)
+    %d1, %t1 = pulse.get_drive_line %q1 : (!pulse.qudit) -> (!d, !t)
+    %r1, %rt1 = pulse.get_readout_line %q1 : (!pulse.qudit) -> (!r, !t)
+    %o:6 = scf.for %i = %c0 to %c3 step %c1 iter_args(%x0 = %d0, %y0 = %t0, %x1 = %d1,
+        %y1 = %t1, %xr = %r1, %yr = %rt1) -> ({LINES}) {{
+      %w40 = pulse.square %n40, %a, %zero : i64, f64, f64 -> !pulse.waveform
+      %e0, %f0 = pulse.drive %x0, %w40, %y0 : !d, !pulse.waveform, !t -> !d, !t
+      %w96 = pulse.square %n96, %b, %zero : i64, f64, f64 -> !pulse.waveform
+      %s:2 = pulse.sync %e0, %x1 : !d, !d -> !d, !d
+      %e1, %f1 = pulse.drive %s#0, %w96, %f0 : !d, !pulse.waveform, !t -> !d, !t
+      %e2, %f2 = pulse.drive %s#1, %w96, %y1 : !d, !pulse.waveform, !t -> !d, !t
+      %v:2 = pulse.sync %e1, %e2 : !d, !d -> !d, !d
+      %w64 = pulse.square %n64, %ro, %zero : i64, f64, f64 -> !pulse.waveform
+      %u:2 = pulse.sync %v#1, %xr : !d, !r -> !d, !r
+      %g, %h2, %m = pulse.readout %u#1, %w64, %yr, iq : !r, !pulse.waveform, !t
+          -> !r, !t, !pulse.measurement
+      %k:2 = pulse.sync %u#0, %g : !d, !r -> !d, !r
+      %bit = pulse.is_set %m : !pulse.measurement -> i1
+      %j:2 = scf.if %bit -> (!d, !t) {{
+        %z0, %z1 = pulse.drive %v#0, %w40, %f1 : !d, !pulse.waveform, !t -> !d, !t
+        scf.yield %z0, %z1 : !d, !t
+      }} else {{
+        scf.yield %v#0, %f1 : !d, !t
+      }}
+      scf.yield %j#0, %j#1, %k#0, %f2, %k#1, %h2 : {LINES}
+    }}
+    return
+  }}
+}}"""
+)
+
+
+def block(definitions=DEFINITIONS) -> dict:
+    return {"format": "cudaq-pulse.calibrations/1", "definitions": dict(definitions)}
+
+
+@pytest.fixture(scope="module")
+def plain():
+    return pulse.quantum_system("transmon_surface17")
+
+
+@pytest.fixture(scope="module")
+def system(plain):
+    return pulse.QuantumSystem.from_dict(plain.as_dict() | {"calibrations": block()})
+
+
+def events(program) -> list[tuple]:
+    return [
+        (e["kind"], e["qudit"], e["start_cycles"], e["duration_cycles"], tuple(e["iteration"]))
+        for e in program.export_to_controller()["events"]
+        if e["kind"] in ("drive", "readout", "wait")
+    ]
+
+
+# ── The block ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.level0
+def test_the_block_is_read_as_the_systems_definitions_and_written_back(system, plain, tmp_path):
+    assert list(system.mlir_definitions) == ["cx", "mz", "x"]
+    assert system.mlir_definitions["x"] == X
+    with pytest.raises(TypeError):
+        system.mlir_definitions["y"] = X  # type: ignore[index]
+    data = system.as_dict()
+    assert data["format"] == "cudaq-pulse.system/2"
+    assert data["calibrations"] == {
+        "format": "cudaq-pulse.calibrations/1",
+        "definitions": {name: text.splitlines() for name, text in sorted(DEFINITIONS.items())},
+    }
+    # Through JSON and a file, the same system.
+    again = pulse.QuantumSystem.from_dict(json.loads(json.dumps(data)))
+    assert again == system and again.mlir_definitions == system.mlir_definitions
+    path = tmp_path / "qpu.json"
+    path.write_text(json.dumps(data, indent=1))
+    assert pulse.QuantumSystem.load(path) == system
+    # Kept by replace and pickling; a system without the block has none.
+    assert system.replace(clock_ghz=2.0).mlir_definitions == system.mlir_definitions
+    assert pickle.loads(pickle.dumps(system)).mlir_definitions == system.mlir_definitions
+    assert pickle.loads(pickle.dumps(system)) == system
+    assert dict(plain.mlir_definitions) == {}
+    assert plain.as_dict()["format"] == "cudaq-pulse.system/1"
+    assert "calibrations" not in plain.as_dict()
+    # A format newer than the block's is refused, as before.
+    with pytest.raises(QuantumSystemDefinitionError, match="newer than this cudaq-pulse reads"):
+        pulse.QuantumSystem.from_dict(data | {"format": "cudaq-pulse.system/3"})
+
+
+def test_systems_with_other_definitions_are_not_equal(system, plain):
+    fewer = pulse.QuantumSystem.from_dict(plain.as_dict() | {"calibrations": block({"x": X})})
+    assert fewer != system and system != plain and fewer != plain
+    # A compiled kernel reads no definition: one fingerprint for all three.
+    assert fewer.fingerprint == system.fingerprint == plain.fingerprint
+    # A definition given as a list of its lines is its text.
+    lines = pulse.QuantumSystem.from_dict(
+        plain.as_dict() | {"calibrations": block({"x": X.splitlines()})}
+    )
+    assert lines == fewer
+
+
+_NOT_SCHEDULED = X.replace(" " + _TIMED, "")
+_TWO = X.replace("module {", "module {\n  func.func private @y() {\n    return\n  }")
+_FLAG = X.replace("%amp: f64, %q", "%amp: f64, %flag: i1, %q")
+_CLOCK = X.replace(
+    "module {",
+    "module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 1000000>} {",
+)
+_DEFINITIONS = "calibrations.definitions"
+
+
+@pytest.mark.parametrize(
+    ("given", "path", "message"),
+    [
+        (["x"], "calibrations", "must be a mapping, got list"),
+        (block() | {"entries": []}, "calibrations.entries", "is not a key of a calibrations block"),
+        ({"definitions": {}}, "calibrations.format", "is missing"),
+        (
+            block() | {"format": "cudaq-pulse.calibrations/2"},
+            "calibrations.format",
+            "is newer than this cudaq-pulse reads",
+        ),
+        (block() | {"format": "gates/1"}, "calibrations.format", "is not a calibrations block"),
+        ({"format": "cudaq-pulse.calibrations/1"}, _DEFINITIONS, "is missing"),
+        (block({"2x": X}), f"{_DEFINITIONS}.2x", "is not a name of a definition"),
+        (block({"x": 3}), f"{_DEFINITIONS}.x", "must be the definition's Pulse MLIR text"),
+        (block({"x": "module {"}), f"{_DEFINITIONS}.x", "is not a module of the Pulse dialect"),
+        (block({"x": _TWO}), f"{_DEFINITIONS}.x", "holds two functions"),
+        (block({"x": _NOT_SCHEDULED}), f"{_DEFINITIONS}.x", "the definition x is not scheduled"),
+        (block({"x": _FLAG}), f"{_DEFINITIONS}.x", "the definition x takes a 'i1'"),
+        (
+            block({"x": _CLOCK}),
+            f"{_DEFINITIONS}.x",
+            "is scheduled on a clock of 1 GHz, and the quantum system's program clock is 2 GHz",
+        ),
+    ],
+)
+def test_the_block_refuses_by_name(plain, given, path, message):
+    with pytest.raises(QuantumSystemDefinitionError) as raised:
+        pulse.QuantumSystem.from_dict(plain.as_dict() | {"calibrations": given})
+    found = [p for p in raised.value.problems if p.path == path]
+    assert found, [str(p) for p in raised.value.problems]
+    assert message in found[0].message
+
+
+# ── Calls of definitions by name ────────────────────────────────────────────
+
+
+@pytest.mark.level0
+def test_a_call_by_name_runs_the_callee_of_its_definition_once():
+    resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
+    callees = sorted(re.findall(r"func\.func private @(\w+)\.([0-9a-f]{8})\(", resolved))
+    assert [name for name, _ in callees] == ["cx", "mz", "x"]
+    # The digest the lit test of the step states for this x: the same in
+    # every process and on every platform.
+    assert callees[2] == ("x", "1d093cdc")
+    # Both calls of x, in the round and in the branch, run it.
+    assert "pulse.call @x(" not in resolved and resolved.count("pulse.call @x.1d093cdc(") == 2
+    # A module that calls no definition is given back as it is: empty.
+    assert native.resolve_definitions(IN_PLACE.encode(), DEFINITIONS) == b""
+
+
+def test_calls_of_one_definition_on_other_qudits_share_its_callee():
+    text = SHOT.replace(
+        CX_CALL,
+        "%p1, %p2 = pulse.call @x(%a, %x1, %y1) : (f64, !d, !t) -> (!d, !t)\n"
+        "      %e1, %f1, %e2, %f2 = pulse.call @cx(%b, %e0, %f0, %p1, %p2)",
+    )
+    resolved = native.resolve_definitions(text.encode(), DEFINITIONS).decode()
+    assert resolved.count("func.func private @x.") == 1
+    assert resolved.count("pulse.call @x.1d093cdc(") == 3
+
+
+def load(system, text: str, **more):
+    return pulse.load(text, entry="shot", qudits=system.qudits[:2], values=VALUES, **more)
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_shot_of_definitions_is_the_shot_with_the_gates_in_place(system, policy):
+    called = load(system, SHOT, schedule=policy)
+    in_place = load(system, IN_PLACE, schedule=policy)
+    assert events(called) == events(in_place)
+    assert called.export_to_controller() == in_place.export_to_controller()
+    assert called.options.schedule == in_place.options.schedule
+    a = pulse.simulate(called, levels=2, seed=7)
+    b = pulse.simulate(in_place, levels=2, seed=7)
+    np.testing.assert_allclose(a.density_matrix, b.density_matrix, atol=1e-12)
+    assert [(x.levels, round(x.probability, 12)) for x in a.branches] == [
+        (x.levels, round(x.probability, 12)) for x in b.branches
+    ]
+
+
+def test_a_shot_of_definitions_takes_its_values_and_is_rebound(system):
+    first = load(system, SHOT, schedule="asap")
+    assert first.generic.parameters == tuple(VALUES)
+    drives = [e for e in first.export_to_controller()["events"] if e["kind"] == "drive"]
+    assert drives[0]["waveform"]["params"]["amplitude"] == pytest.approx(0.25)
+    # Rebound, every start stays and the numbers are a fresh load's.
+    rebound = first.rebind(OTHER)
+    fresh = pulse.load(SHOT, entry="shot", qudits=system.qudits[:2], values=OTHER, schedule="asap")
+    assert list(rebound.schedule) == list(first.schedule)
+    assert rebound.export_to_controller() == fresh.export_to_controller()
+    assert rebound.export_to_controller() != first.export_to_controller()
+
+
+def test_a_readout_of_a_definition_follows_its_qudits_gates_and_hands_out_its_record(system):
+    program = load(system, SHOT, schedule="asap")
+    first = [e for e in events(program) if e[4] in ((), (0,))]
+    cx_on_1 = next(e for e in first if e[:2] == ("drive", 1))
+    readout = next(e for e in first if e[0] == "readout")
+    # The readout of qudit 1 starts where the cx's drive on qudit 1 ends,
+    # not at cycle 0 beside it.
+    assert readout[2] == cx_on_1[2] + cx_on_1[3] == 136
+    # The x its record decides waits for the record: the readout's end,
+    # then the feedback latency, as for a readout written in place.
+    corrections = [
+        e
+        for e in program.export_to_controller()["events"]
+        if e["kind"] == "drive" and e["conditions"]
+    ]
+    assert corrections and corrections[0]["start_cycles"] >= readout[2] + readout[3]
+
+
+def test_a_callee_over_the_lane_limits_runs_its_copy_named_after_it():
+    resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
+    (cx,) = re.findall(r"func\.func private @(cx\.[0-9a-f]{8})\(", resolved)
+    module = native.MLIRPipeline().parse_to_module(resolved)
+    module.schedule("rcp", max_drives=1, max_readouts=1)
+    module.run_passes(["pulse-verify"])
+    # The cx drives both its lines at once; x and mz keep the limits as they are.
+    assert module.scheduled_definitions() == {f"{cx}.limit1.1": (cx, {"lane_limits": (1, 1, 0, 0)})}
+    text = module.print()
+    assert f"pulse.call @{cx}.limit1.1(" in text and f"pulse.call @{cx}(" not in text
+
+
+def test_a_call_that_is_no_definition_or_passes_other_lines_is_refused(system, plain):
+    unknown = (
+        r"shot calls @y, which is neither a function of the module nor a definition of the "
+        r"quantum system \(its definitions: cx, mz, x\)"
+    )
+    with pytest.raises(CompilationError, match=unknown):
+        load(system, SHOT.replace("pulse.call @x(", "pulse.call @y("), schedule="asap")
+    # A readout definition takes its qudit's drive line too.
+    only_readout = SHOT.replace(
+        MZ_CALL,
+        "%g2, %h2, %m = pulse.call @mz(%ro, %xr, %yr)\n"
+        "          : (f64, !r, !t) -> (!r, !t, !pulse.measurement)",
+    ).replace("scf.yield %k#0, %k#1, %g1, %h1,", "scf.yield %k#0, %k#1, %e2, %f2,")
+    expected = re.escape(
+        f"shot calls @mz with (f64, {R}, {T}) and takes ({R}, {T}, {M}) from it; its definition "
+        f"runs as @mz.DIGEST, which takes (f64, {D}, {T}, {R}, {T}) and returns "
+        f"({D}, {T}, {R}, {T}, {M})"
+    ).replace("DIGEST", "[0-9a-f]{8}")
+    with pytest.raises(CompilationError, match=expected):
+        load(system, only_readout, schedule="asap")
+    # A system without definitions resolves no call, as before.
+    with pytest.raises(CompilationError, match="calls 'x', which is not a function of this module"):
+        load(plain, SHOT, schedule="asap")

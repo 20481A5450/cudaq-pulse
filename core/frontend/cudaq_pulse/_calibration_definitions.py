@@ -1,0 +1,204 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""The ``"calibrations"`` block of a system file: each gate's definition as
+Pulse MLIR text, which ``QuantumSystem.mlir_definitions`` reads and
+``pulse.load`` resolves a call to by name::
+
+    "calibrations": {
+        "format": "cudaq-pulse.calibrations/1",
+        "definitions": {"x": ["module {", "  func.func @x(...", "}"], ...}
+    }
+
+A definition is a module of one ``func.func``: a scheduled function of the
+qudits it plays on, and of the ``f64`` and ``i64`` values it reads, the form
+the native callee step takes (``cudaq-pulse/Transforms/Definitions.h``).
+Read only from a file that holds the block: a quantum system without one
+never loads this module."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
+
+from ._device import QuantumSystem
+
+if TYPE_CHECKING:
+    from ._errors import Problem
+
+FORMAT = "cudaq-pulse.calibrations/1"
+# The format of a system file that holds the block; one without it is
+# written as cudaq-pulse.system/1, as before the block.
+SYSTEM_FORMAT = "cudaq-pulse.system/2"
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$.]*")
+
+
+def read(block: Any, clock_ghz: float, problems: list[Problem]) -> dict[str, str] | None:
+    """The definitions of a system file's ``"calibrations"`` *block*, each
+    by name, its text with its lines joined by newlines; or ``None`` with
+    a ``Problem`` for each thing wrong added to *problems*. Each definition
+    is checked as the native callee step takes it (with a drive line and a
+    readout line for each of its qudits), and against the program clock
+    *clock_ghz*, in which its schedule counts."""
+    from ._errors import Problem
+
+    found = len(problems)
+    if not isinstance(block, Mapping):
+        problems.append(
+            Problem(f"must be a mapping, got {type(block).__name__}", path="calibrations")
+        )
+        return None
+    for key in block:
+        if key not in ("format", "definitions"):
+            problems.append(
+                Problem(
+                    "is not a key of a calibrations block",
+                    path=f"calibrations.{key}",
+                    fix="the keys are format, definitions",
+                )
+            )
+    given = block.get("format")
+    if given != FORMAT:
+        kind, _, major = str(given).rpartition("/")
+        if given is None:
+            problems.append(Problem("is missing", path="calibrations.format", fix=FORMAT))
+        elif kind == FORMAT.rpartition("/")[0] and major.isdigit() and int(major) > 1:
+            problems.append(
+                Problem(
+                    f"is newer than this cudaq-pulse reads ({FORMAT})",
+                    path="calibrations.format",
+                    value=given,
+                    fix="upgrade cudaq-pulse to load it",
+                )
+            )
+        else:
+            problems.append(
+                Problem(
+                    "is not a calibrations block format",
+                    path="calibrations.format",
+                    value=given,
+                    fix=f"this cudaq-pulse reads {FORMAT}",
+                )
+            )
+    definitions = block.get("definitions")
+    if not isinstance(definitions, Mapping):
+        problems.append(
+            Problem(
+                "is missing"
+                if definitions is None
+                else f"must be a mapping, got {type(definitions).__name__}",
+                path="calibrations.definitions",
+                fix="map each definition's name to its Pulse MLIR text",
+            )
+        )
+        return None
+    texts: dict[str, str] = {}
+    for name, text in definitions.items():
+        path = f"calibrations.definitions.{name}"
+        if not isinstance(name, str) or _NAME.fullmatch(name) is None:
+            problems.append(
+                Problem(
+                    "is not a name of a definition",
+                    path=path,
+                    value=name,
+                    fix="a letter or _, then letters, digits, _, $ and .",
+                )
+            )
+            continue
+        if isinstance(text, str):
+            lines = text.splitlines()
+        elif isinstance(text, list) and all(isinstance(line, str) for line in text):
+            lines = text
+        else:
+            problems.append(
+                Problem(
+                    "must be the definition's Pulse MLIR text, a string or a list of its "
+                    f"lines, got {type(text).__name__}",
+                    path=path,
+                )
+            )
+            continue
+        texts[name] = "\n".join(lines)
+    if len(problems) > found:
+        return None
+    from ._native import _cudaq_pulse_native as native
+
+    for name, why in native.check_definitions(texts, clock_ghz).items():
+        if why:
+            problems.append(Problem(why, path=f"calibrations.definitions.{name}"))
+    return None if len(problems) > found else texts
+
+
+def attach(system: QuantumSystem, definitions: Mapping[str, str]) -> QuantumSystem:
+    """*system*, just made and not shared yet, as the quantum system of a
+    system file that holds *definitions*: its ``mlir_definitions``, and
+    equal only to a system with the same."""
+    kept = dict(sorted(definitions.items()))
+    # Read first: a variant makes its identity when it is first read.
+    identity = system._identity
+    system.__class__ = _WithDefinitions
+    system.__dict__["_mlir_definitions"] = MappingProxyType(kept)
+    system.__dict__["_identity"] = (identity, tuple(kept.items()))
+    return system
+
+
+def resolve(text: bytes, definitions: Mapping[str, str]) -> bytes:
+    """The module *text* with each call of a definition of *definitions*
+    that it does not hold running that definition's callee, made by the
+    native callee step; *text* itself when it calls none."""
+    from ._errors import CompilationError
+    from ._native import _cudaq_pulse_native as native
+
+    try:
+        resolved: bytes = native.resolve_definitions(text, dict(definitions))
+    except ValueError as error:
+        raise CompilationError(str(error), code="wrong_argument") from None
+    return resolved or text
+
+
+class _WithDefinitions(QuantumSystem):
+    """A quantum system whose system file holds a ``"calibrations"`` block."""
+
+    _mlir_definitions: Mapping[str, str]
+
+    @property
+    def mlir_definitions(self) -> Mapping[str, str]:
+        return self._mlir_definitions
+
+    def as_dict(self) -> dict[str, Any]:
+        data = QuantumSystem.as_dict(self)
+        data["format"] = SYSTEM_FORMAT
+        data["calibrations"] = {
+            "format": FORMAT,
+            "definitions": {
+                name: text.splitlines() for name, text in self._mlir_definitions.items()
+            },
+        }
+        return data
+
+    def replace(self, **changes: Any) -> QuantumSystem:
+        return attach(QuantumSystem.replace(self, **changes), self._mlir_definitions)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # As QuantumSystem's, without its table of the systems unpickled by
+        # their key, which leaves the definitions out.
+        inputs: dict[str, Any] = {
+            "name": self.name,
+            "layout": self.layout,
+            "source": self.source,
+            "calibration": self.calibration,
+            "control_system": self.control_system,
+        }
+        if self.control_system is not None:
+            inputs["clock_ghz"] = self.clock_ghz
+        state = {"_spec": self._spec, "_base_target": self._base_target}
+        return (_rebuilt, (self._description, inputs, state, dict(self._mlir_definitions)))
+
+
+def _rebuilt(
+    target: Any, inputs: dict[str, Any], state: dict[str, Any], definitions: dict[str, str]
+) -> QuantumSystem:
+    made = QuantumSystem(target, **inputs)
+    vars(made).update(state)
+    return attach(made, definitions)

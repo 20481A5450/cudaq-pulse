@@ -71,6 +71,10 @@ nanobind_add_module(
   # The pulse-broadcast-lines pass, which registers itself (transforms/).
   $<TARGET_OBJECTS:CudaqPulseBroadcastLines>
   $<TARGET_OBJECTS:CudaqPulseRunOutLoops>
+  # Last, so that the code before them keeps its place in the module: makeCallee
+  # and pulse-make-callees, which registers itself, and what calls makeCallee.
+  $<TARGET_OBJECTS:CudaqPulseDefinitions>
+  CalibrationDefinitions.cpp
 )
 
 # The bytecode the extension writes states the dialect source.

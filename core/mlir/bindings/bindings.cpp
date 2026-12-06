@@ -96,6 +96,7 @@
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 
 #include "BindingsCoupled.h"
+#include "CalibrationDefinitions.h"
 #include "ContextDialects.h"
 #include "CoupledSites.h"
 #include "DetectorLeases.h"
@@ -11933,6 +11934,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
           Py_XDECREF(simulation);
         }
       });
+
+  cudaq_pulse::registerCalibrationDefinitions(m);
 
   nb::class_<PulseModule>(m, "PulseModule")
       .def("print", &PulseModule::print,

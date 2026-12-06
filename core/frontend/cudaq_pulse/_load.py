@@ -112,6 +112,18 @@ def load(
     ``program.rebind({"amplitude": 0.3})`` gives the program with another
     number, its schedule as it is.
 
+    A ``pulse.call`` of a function the module does not hold (or only
+    declares) runs the definition of that name in the quantum system's
+    ``mlir_definitions``: the function a call runs is made from it, named
+    after it and a digest of what it is (``@x.1d093cdc``), and put in the
+    module once, as the native callee step makes it for every host
+    (``cudaq-pulse/Transforms/Definitions.h``). The call passes the
+    definition's ``f64`` and ``i64`` values, then for each of its qudits the
+    drive line and tone and the readout line and tone it uses; a readout
+    definition takes its qudit's drive line too, and its readout follows what
+    that line played. A call that passes other types, and a call of a name
+    that is neither a function of the module nor a definition, are refused.
+
     The classical functions the function calls are the module's
     ``classical.callable`` declarations: their types, latency, link and
     dispatch key. *classical* gives functions declared here
@@ -234,6 +246,11 @@ def load(
         from ._named_values import given_values
 
         numbers = given_values(values, entry)
+    definitions = target.mlir_definitions
+    if definitions:
+        from ._calibration_definitions import resolve
+
+        text = resolve(text, definitions)
 
     if control_system is None:
         control_system = target.control_system
