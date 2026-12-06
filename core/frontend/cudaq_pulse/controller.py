@@ -727,9 +727,28 @@ def sample_waveform(
     runtime computes, or one whose parameters are not numbers.
     """
     from fractions import Fraction
+    from numbers import Real
 
     import numpy as np
 
+    if isinstance(duration_cycles, bool) or not isinstance(duration_cycles, Real):
+        raise InvalidTypeError(
+            "duration_cycles must be a real number, "
+            f"got {type(duration_cycles).__name__} {duration_cycles!r}"
+        )
+    if isinstance(duration_cycles, int):
+        cycles = duration_cycles
+        if cycles <= 0:
+            raise InvalidValueError(
+                f"duration_cycles must be a positive whole number, got {duration_cycles!r}"
+            )
+    else:
+        duration = float(duration_cycles)
+        if not (0 < duration < math.inf and duration.is_integer()):
+            raise InvalidValueError(
+                f"duration_cycles must be a positive whole number, got {duration_cycles!r}"
+            )
+        cycles = int(duration)
     rate = float(samples_per_cycle)
     if not 0 < rate < math.inf:
         raise InvalidValueError(
@@ -738,9 +757,7 @@ def sample_waveform(
     # The rate as the decimal it is written as, so that rates such as 2.4
     # samples per cycle divide exactly.
     try:
-        return _sample(  # type: ignore[no-any-return]
-            node, duration_cycles, Fraction(repr(rate)), np.empty
-        )
+        return _sample(node, cycles, Fraction(repr(rate)), np.empty)
     except (TypeError, LookupError):
         error = _first_not_a_node(node)
         if error is None:
@@ -3521,6 +3538,21 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
             raise InvalidTypeError(
                 f"check()'s limits are a pulse.Controller or None, got {type(limits).__name__}"
             )
+    try:
+        return _checked(lowered, machine, limits)
+    except NotImplementedError as refused:
+        # The walks refuse a program that holds a coupling line; its own
+        # check walks it.
+        from ._coupling_limits import check as coupled
+        from ._coupling_limits import refused as holds
+
+        if not holds(refused):
+            raise
+        return coupled(lowered, limits)
+
+
+def _checked(lowered: ScheduledKernel, machine: Any, limits: Controller | None) -> Sequence[str]:
+    """``check`` of a program its walks walk."""
     limits = limits if limits is not None else machine.controller
     # The drives and readouts at once its control system was given, when
     # checked for that system's controller (or controllers).

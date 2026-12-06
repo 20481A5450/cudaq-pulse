@@ -81,6 +81,16 @@ the kernel, a number such measurements chose (``ones = (1 if first else 0)
 and dicts of these. Returning a value computed from a ``float`` parameter,
 or a measurement made inside a loop or branch, is an error.
 
+Which arm of an ``if`` on a measurement runs is known only when the program
+runs, so arms that each end the kernel with a ``return`` give one value: the
+number the measurement chose. ``if first: return 0`` followed by
+``return 1`` returns what ``n = 1``, ``if first: n = 0``, ``return n``
+returns, and compiles to the same program. Arms that return values an
+``if`` cannot choose between (a tuple, a string, a measurement made in the
+arm, or a different measurement of the kernel's in each arm: return both,
+``return first, second``, and choose after the call), or a value in one arm
+and nothing in the other, are refused with the reason.
+
 A call is one shot. A simulation with ``shots_count`` runs many, and its
 result holds what the kernel returned for all of them, ``result.returned``,
 shaped as the kernel's ``return`` with a NumPy array of one entry per shot
@@ -516,6 +526,24 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    for amplitude in (0.1, 0.2, 0.3):
        result = pulse.simulate(program, amplitude, t_end=20 * pulse.ns)
 
+``.rebind(values)``
+   The program with new numbers for some of its float values, by name
+   (``generic.parameters``), and the others as they are, sharing its module.
+   Nothing is compiled or scheduled again: every start stays where it is,
+   and the amplitudes, phases and frequencies computed from a value follow
+   it. The program itself does not change. A program ``pulse.load`` read
+   names the values its function takes (:ref:`loaded-values`); a compiled
+   kernel names its float parameters. A name the program does not have is
+   refused, and so is a new number for a value that sets a length: a
+   compiled kernel whose float values set a wait's length is scheduled again
+   by ``generic.bind(values)`` instead.
+
+.. code-block:: python
+
+   call = rabi.lower(q, 0.3, duration, sigma)
+   stronger = call.rebind({"amplitude": 0.35})
+   assert [e.start_cycles for e in stronger.schedule] == [e.start_cycles for e in call.schedule]
+
 ``.rescheduled``
    Whether a call's float values set a wait length, so its times come from
    scheduling the module again with them bound (see :ref:`wait-lengths`),
@@ -607,10 +635,11 @@ backends take.
    program = pulse.load(text, entry="round", qudits=[system.qudits[2], system.qudits[0]])
    program.export_to_controller()
 
-The function named by ``entry`` takes one ``!pulse.qudit`` per qudit it plays
-on, gets its lines from them and is scheduled: every timed operation has its
-``start_cycles`` and ``duration_cycles``, in cycles of the quantum system's
-clock. ``qudits`` gives the qudit of each argument, in order, and the lines
+The function named by ``entry`` takes its values (:ref:`loaded-values`) and
+one ``!pulse.qudit`` per qudit it plays on, gets its lines from the qudits
+and is scheduled: every timed operation has its ``start_cycles`` and
+``duration_cycles``, in cycles of the quantum system's clock. ``qudits``
+gives the qudit of each ``!pulse.qudit`` argument, in order, and the lines
 get that system's frequencies.
 
 ``load`` keeps the schedule as written and does not schedule again. It does
@@ -819,12 +848,99 @@ A call in such a function states no start and is placed by the function it
 runs, on each line: a line that function first uses at its cycle 40 is free
 for the caller until then. The function it runs is scheduled already and
 records its length, takes lines, tones, ``f64`` and ``i64``, returns the
-lines and tones it takes, and holds drives, readouts, waits of a fixed
-length, syncs and changes of a tone's phase or frequency; on a control system of several controllers
+lines and tones it takes and the measurements its readouts make, and holds
+drives, readouts, waits of a fixed length, syncs and changes of a tone's
+phase or frequency; on a control system of several controllers
 a call is refused. The classical functions the entry calls are scheduled as
 a compiled kernel's are, with the latencies, links and controllers of the
 control system. ``schedule=`` is refused for a function that is scheduled
 already.
+
+A readout is a gate like any other: the function a call runs may return
+the measurement its readout makes, and whatever reads it (a branch, a
+classical function's argument, a value a loop carries) waits for it as for
+the readout written in place, its end and then the feedback latency. A
+readout of a qudit takes both lines of the qudit and syncs them before it
+reads out. The sync is the function's own, and it is what orders the
+readout after the qudit's gates: the call waits for the drive line, which
+the gates before it hand on. A function that takes the drive line and does
+nothing with it orders nothing, and its readout starts beside the qudit's
+gates. A second sync after the readout keeps the qudit's next gate until
+the readout ends.
+
+.. code-block:: text
+
+   func.func private @read(%d: !pulse.drive_line, %dt: !pulse.tone,
+                           %r: !pulse.readout_line, %rt: !pulse.tone)
+       -> (!pulse.drive_line, !pulse.tone, !pulse.readout_line, !pulse.tone,
+           !pulse.measurement)
+       attributes {pulse.length_cycles = 100 : i64,
+                   pulse.schedule_state = #pulse.schedule_state<timed>} {
+     ...
+     %s:2 = pulse.sync %d, %r : ...
+     %r1, %rt1, %m = pulse.readout %s#1, %w, %rt, iq
+         <{duration_cycles = 100 : i64, start_cycles = 0 : i64}> : ...
+     return %s#0, %dt, %r1, %rt1, %m : ...
+   }
+
+   // in the entry: the readout follows the gate on the qudit, and the gate
+   // the branch applies starts once the measurement is known
+   %a:2 = pulse.call @x(%d0, %dt0) : ...
+   %b:5 = pulse.call @read(%a#0, %a#1, %r0, %rt0) : ...
+   %bit = pulse.is_set %b#4 : !pulse.measurement -> i1
+   scf.if %bit -> (...) { %c:2 = pulse.call @x(%d1, %dt1) : ... }
+
+A loop whose rounds hold such calls stays rolled, and may carry the
+measurement to the next round or out of the loop.
+
+A call keeps its function's schedule: the function's operations keep their
+places relative to each other wherever the call is placed. Under
+``"alap"`` a readout written in place may float later than its sync, to
+end with the program, while a readout call cannot: when the qudit's drive
+line is needed early, the call starts there and its readout with it (a
+readout call at 74, where the same readout written in place is at 90 and
+its sync at 74). Both schedules keep every gate and branch after the
+measurement at the same cycles.
+
+Under the policies with resource limits (``"rcp"`` and ``"alap_rcp"``) a
+call takes all its lanes at one start, its sync included: it starts where
+every pulse of its function finds a lane free. A readout call therefore
+starts where its readout finds a readout lane, and its sync with it, while
+in the same readout written in place the sync is placed as soon as both
+lines are free and only the readout waits for the lane. So the call can
+start later than in place under ``"rcp"``, and under ``"alap_rcp"`` either
+way. Its readout line is held as in place: the next readout on the line
+starts no earlier than the feedback latency after the call's readout ends.
+Under ``"alap_rcp"`` the program ends with its last readout call's hold, so
+the operations placed against the end (on any qudit) may end up to the
+feedback latency later than with the same readouts written in place. Two
+qudits read out with
+one readout lane, then a 40-cycle gate on the second qudit (``rcp``):
+
+.. list-table::
+   :header-rows: 1
+
+   * - the readouts
+     - first readout
+     - second readout
+     - gate on the second qudit
+   * - as calls
+     - call at 0
+     - call at 64 (its sync at 64)
+     - 64
+   * - written in place
+     - readout at 0
+     - sync at 0, readout at 64
+     - 0
+
+The second readout starts at 64 either way; with the call, the second
+qudit's drive line is held from 64, so the gate after it waits. In three
+rounds of a distance-3 surface code's size (17 qudits, eight readouts a
+round, 4 drive and 2 readout lanes) the same rule starts a drive on one
+ancilla at cycle 292, against 208 with the readouts written in place.
+Under ``"alap_rcp"``, which places from the end, the difference can fall
+the other way (0 against 8 in the same rounds). Whether the call returns
+its measurement changes nothing here: it is placed the same.
 
 Under ``"rcp"`` and ``"alap_rcp"`` the function a call runs may have more
 drives or readouts at once than the control system runs at once. The call
@@ -862,6 +978,73 @@ returns the lines and tones it plays on, is scheduled, records its length
 (``pulse.length_cycles``) and holds no loop; a call that lasts longer than
 its callee holds the callee's lines until its end. A ``func.call`` is
 refused.
+
+.. _loaded-values:
+
+Values of a loaded function
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A function may take its numbers as arguments, so that one function loads
+with any system's numbers. A value argument is an ``f64`` or an ``i64``, and
+the module names each in ``pulse.param_names``, one name per value argument
+in argument order; the qudits are the ``!pulse.qudit`` arguments, wherever
+they stand. ``values=`` gives each value by its name, and the function
+passes it on to the calls that take it:
+
+.. code-block:: text
+
+   module attributes {pulse.param_names = ["q0.pi_amplitude", "q0.drag_beta"]} {
+     func.func private @x(%amp: f64, %beta: f64, %d: !pulse.drive_line, %t: !pulse.tone) -> (...)
+         attributes {pulse.length_cycles = 40 : i64, ...} { ... pulse.drag %n, %amp, %sigma, %beta ... }
+     func.func @shot(%pi0: f64, %beta0: f64, %q0: !pulse.qudit) {
+       %d, %t = pulse.get_drive_line %q0 : ...
+       %d1, %t1 = pulse.call @x(%pi0, %beta0, %d, %t) : (f64, f64, ...) -> (...)
+       ...
+     }
+   }
+
+.. code-block:: python
+
+   program = pulse.load(
+       text,
+       entry="shot",
+       qudits=[system.qudits[0]],
+       schedule="asap",
+       values={"q0.pi_amplitude": 0.25, "q0.drag_beta": 0.5},
+   )
+   print(program.generic.parameters, program.arguments)
+
+   recalibrated = program.rebind({"q0.pi_amplitude": 0.31})
+   assert [e.start_cycles for e in recalibrated.schedule] == [
+       e.start_cycles for e in program.schedule
+   ]
+
+.. code-block:: text
+
+   ('q0.pi_amplitude', 'q0.drag_beta') (0.25, 0.5)
+
+A value not given, a name the function does not take, a float for an
+``i64``, and a number that is not real and finite are refused, naming the
+value and the function; so is a module that does not name each value
+argument once. A value that sets a length, an ``i64`` or an ``f64`` that
+reaches the length of a wait or of a waveform or the bounds of a loop
+(through arithmetic, a loop that carries it, a branch that gives it, or a
+call), is put in when the function loads, before its schedule is read: the
+program's schedule holds every length, and a placed loop may count a
+value. A value that sets a length known only when the program runs (through
+a branch taken at run time or a number a loop changes) is refused, naming
+the value and the function. The other values stay float parameters of the
+program, as a compiled kernel's do: ``program.generic.parameters`` names
+them and ``program.arguments`` holds their numbers.
+
+``program.rebind(values)`` gives the program with new numbers for some of
+them, the others kept. Nothing is loaded, compiled or scheduled again: the
+program shares its module, every start stays where it is, and what is
+computed from a value (an amplitude, a phase, a frequency) follows it in
+the schedule, the export and a simulation. A new number for a value that
+sets a length is refused, naming it: load the function again with it. Its
+number as loaded is taken, so ``program.generic.rebind(values)`` with every
+value gives the program again.
 
 Threads
 -------

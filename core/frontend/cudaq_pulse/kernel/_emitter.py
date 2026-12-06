@@ -3001,9 +3001,15 @@ class PulseIREmitter:
         local_vars.clear()
         local_vars.update(merged)
         if returns:
-            stack[:] = saved_stack
-            # Both arms returned: continue at the trailing ``return None``.
-            return len(prog.instrs) - 2
+            # Both arms returned, and the function returns next: nothing
+            # reads the stack before that. join is the function's exit.
+            if "return" in then_locals or "return" in else_locals:
+                # An arm returned a value (_returned_arms.RETURNED).
+                from ._returned_arms import returned
+
+                return returned(self, prog, index, then_locals, else_locals, value)
+            # Continue at the trailing ``return None``.
+            return join - 2
         return join
 
     # Reject the values *a* and *b* the arms of the if on *cond* at
@@ -3112,10 +3118,11 @@ class PulseIREmitter:
         if returns:
             if outcome is not None:
                 # One arm returned a value where the arms do not meet at one
-                # return statement: _return_join says why.
-                from ._return_join import returns_apart
+                # return statement: kept as the arm's value of a name the
+                # if chooses (_returned_arms), or refused there.
+                from ._returned_arms import arm_returned
 
-                raise returns_apart(view, branch)
+                arm_returned(self, view, branch, outcome)
         elif outcome is not _REGION_DONE:
             # An arm that returns where the arms meet at the return statement
             # they all end with (a join that is no plain int: _return_join)

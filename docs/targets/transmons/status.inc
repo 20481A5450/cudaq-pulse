@@ -32,7 +32,7 @@
      - Modeled on the CPU
      - A kernel drives a baseband pulse on a coupling line, and the CPU
        simulation moves the qudit's frequency or the pair's exchange with
-       it. Such a program compiles without a control system and is not
-       exported yet. The calibrated CZ still holds its duration in a
+       it. Such a program compiles for a control system, which checks its
+       coupling lines' limits, and is not exported yet. The calibrated CZ still holds its duration in a
        schedule and sends no pulse, so a program does not entangle qudits
        through it.

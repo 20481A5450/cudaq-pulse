@@ -123,7 +123,7 @@ extern const char kCallPulsesAttr[];
 mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
           llvm::function_ref<void(pulse::ScheduleBlockOp)> writeShape,
-          llvm::ArrayRef<int64_t> laneLimits);
+          llvm::ArrayRef<int64_t> laneLimits, bool readoutDelays);
 void unwrapCall(pulse::ScheduleBlockOp block);
 llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module);
 /// Whether `module` holds a pulse.call (PulseCallCheck.cpp).
@@ -5007,10 +5007,30 @@ private:
     for (auto [result, offset, source] :
          llvm::zip(block.getOutputs(), shape.out, shape.source))
       readyAt[result] = offset >= 0 ? start + offset : ready(inputs[source]);
+    int64_t end = start + shape.length;
+    // Only a call's wrapper holds a line past its end, under resource limits.
+    if (resources.enabled) [[unlikely]]
+      end = heldTailOf(block, shape, start);
     for (int64_t &at : heldEnds)
-      at = std::max(at, start + shape.length);
-    noteEnd(start + shape.length, t);
+      at = std::max(at, end);
+    noteEnd(end, t);
     return mlir::success();
+  }
+
+  /// Where a call's wrapper started at `start` ends with the lines it holds
+  /// past its end after a readout, as place() holds one; noted as a tail.
+  [[gnu::cold, gnu::noinline]] int64_t heldTailOf(pulse::ScheduleBlockOp block,
+                                                  const BlockShape &shape,
+                                                  int64_t start) {
+    int64_t end = start + shape.length;
+    for (auto [result, offset] : llvm::zip(block.getOutputs(), shape.out))
+      if (offset > shape.length &&
+          !mlir::isa<pulse::MeasurementType>(result.getType())) {
+        tailNoted = true;
+        tailsEnd = std::max(tailsEnd, start + offset);
+        end = std::max(end, start + offset);
+      }
+    return end;
   }
 
   mlir::LogicalResult forwardLoop(mlir::scf::ForOp loop) {
@@ -7217,6 +7237,9 @@ private:
 struct Readiness {
   int64_t latency = 0;
   llvm::ArrayRef<int64_t> delays;
+  /// Under resource limits a readout holds its line for the feedback
+  /// latency after it ends, as place() does in place.
+  bool holdsLines = false;
   /// On several controllers, their latencies: an outcome a branch yields
   /// values under reaches the other controllers later.
   const pulse::Controllers *controllers = nullptr;
@@ -7263,9 +7286,11 @@ static Resources latencyOf(const Resources &resources) {
 
 static Readiness readinessOf(const Resources &resources,
                              const pulse::Controllers &controllers) {
-  return Readiness{readoutLatencyOf(resources, controllers),
-                   resources.readoutDelays,
-                   controllers.enabled() ? &controllers : nullptr};
+  Readiness readiness;
+  readiness.latency = readoutLatencyOf(resources, controllers);
+  readiness.delays = resources.readoutDelays;
+  readiness.controllers = controllers.enabled() ? &controllers : nullptr;
+  return readiness;
 }
 
 /// When each value in a scheduled block becomes available, in local time,
@@ -7410,10 +7435,14 @@ private:
       length = std::max(length, end);
       for (mlir::Value result : op->getResults())
         state[result] = State{end, -1};
-      // Its outcome after the feedback latency and the line's delay.
-      if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op))
+      // Its outcome after the feedback latency and the line's delay; under
+      // resource limits its line after the latency.
+      if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op)) {
         state[readout.getResult()] =
             State{end + readiness.latency + readiness.delayOf(op, trace), -1};
+        if (readiness.holdsLines)
+          state[readout.getUpdatedLine()] = State{end + readiness.latency, -1};
+      }
       if (auto submit = mlir::dyn_cast<classical::SubmitOp>(op))
         state[submit.getFuture()] = State{end + budgetOf(op), -1};
       return;
@@ -7526,6 +7555,10 @@ static void writeShape(pulse::ScheduleBlockOp block, bool classical,
   }
   llvm::SmallVector<int64_t> out, source;
   int64_t length = availability.length;
+  // A line held for the feedback latency after a readout (and what a sync
+  // after it waits for) is free later than the block's operations end; the
+  // block does not last longer for it.
+  int64_t held = readiness.holdsLines ? length : kNever;
   for (mlir::Value value :
        block.getBody().front().getTerminator()->getOperands()) {
     Availability::State s = availability.of(value);
@@ -7534,7 +7567,7 @@ static void writeShape(pulse::ScheduleBlockOp block, bool classical,
     // A measurement handed out is usable later than the block ends; the
     // block does not last longer for it.
     if (!mlir::isa<pulse::MeasurementType>(value.getType()))
-      length = std::max(length, s.source >= 0 ? 0 : s.time);
+      length = std::max(length, s.source >= 0 ? 0 : std::min(s.time, held));
   }
   mlir::MLIRContext *context = block.getContext();
   block->setAttr(
@@ -8254,13 +8287,15 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
     Readiness readiness = readinessOf(resources, controllers);
     const int64_t limits[] = {resources.maxDrives, resources.maxReadouts,
                               resources.switchPenalty};
+    readiness.holdsLines = resources.enabled;
     if (mlir::failed(pulse::wrapCalls(
             function,
             [&](pulse::ScheduleBlockOp block) {
               writeShape(block, data, readiness);
             },
             resources.enabled ? llvm::ArrayRef<int64_t>(limits)
-                              : llvm::ArrayRef<int64_t>())))
+                              : llvm::ArrayRef<int64_t>(),
+            !resources.readoutDelays.empty())))
       return mlir::failure();
   }
   int64_t waited = waitedLatency(
@@ -8836,6 +8871,24 @@ controllerLengths(mlir::func::FuncOp function,
     // The controller of the line's allocation, where the op plays on a line
     // and the control system gives the line one (as playsElsewhere).
     int64_t owner = -1;
+#if PULSE_COUPLED
+    if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                  pulse::DriveBasebandOp>(op))
+      if (mlir::Operation *allocation = trace(op->getOperand(0))) {
+        // A coupling line names its controller on its acquisition.
+        if (mlir::isa<pulse::GetCouplingLineOp>(allocation)) {
+          owner = pulse::couplingFact(allocation, "controller", -1);
+        } else {
+          int64_t qudit = pulse::quditOf(allocation);
+          const llvm::SmallVector<int64_t> &owners =
+              mlir::isa<pulse::GetDriveLineOp>(allocation)
+                  ? clocks.driveOwner
+                  : clocks.readoutOwner;
+          if (qudit >= 0 && qudit < static_cast<int64_t>(owners.size()))
+            owner = owners[qudit];
+        }
+      }
+#else
     if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op))
       if (mlir::Operation *allocation = trace(op->getOperand(0))) {
         int64_t qudit = pulse::quditOf(allocation);
@@ -8845,6 +8898,7 @@ controllerLengths(mlir::func::FuncOp function,
         if (qudit >= 0 && qudit < static_cast<int64_t>(owners.size()))
           owner = owners[qudit];
       }
+#endif
     if (owner < 0) {
       lengths.shared = std::max(lengths.shared, end);
       return;

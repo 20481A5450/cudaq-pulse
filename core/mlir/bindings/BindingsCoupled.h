@@ -99,6 +99,31 @@ PyObject *coupledEventTree(const std::shared_ptr<mlir::MLIRContext> &context,
                            mlir::ModuleOp module, int64_t limit,
                            CoupledFailure &failure);
 
+/// PulseModule::controller_program() of such a module for the check of its
+/// controller's limits (PulseModule::coupled_controller_program), its walk
+/// knowing coupling lines; `runTime` is the module's. A new reference, or
+/// null with `failure` or a Python error set.
+PyObject *coupledControllerProgram(
+    const std::shared_ptr<mlir::MLIRContext> &context, mlir::ModuleOp module,
+    bool runTime, PyObject *parameters, PyObject *amplitudes,
+    const std::optional<std::tuple<int64_t, int64_t, int64_t>> &own,
+    CoupledFailure &failure);
+
+/// PulseModule::controller_events() of such a module (with `own`,
+/// controller_events_on()), its walk knowing coupling lines
+/// (PulseModule::coupled_controller_events): `slots`, `repeats`, `periods`
+/// and `phases` are None or the lists they go to. A new reference, or null
+/// with `failure` or a Python error set.
+PyObject *coupledControllerEvents(
+    const std::shared_ptr<mlir::MLIRContext> &context, mlir::ModuleOp module,
+    bool runTime, PyObject *parameters, PyObject *amplitudes, PyObject *slots,
+    PyObject *repeats, PyObject *periods, PyObject *phases,
+    const std::optional<std::tuple<int64_t, int64_t, int64_t>> &own,
+    CoupledFailure &failure);
+
+/// PulseModule::coupled_executions() of such a module: -1 past INT64_MAX.
+int64_t coupledExecutions(mlir::ModuleOp module);
+
 /// Sets the Python error for what a program asks that is not available yet
 /// (cudaq_pulse.UnsupportedError) and for what the compiler refuses of a
 /// kernel (cudaq_pulse.CompilationError): where the bindings' exception

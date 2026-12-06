@@ -142,6 +142,13 @@ the ancillas as 3 and 4:
    data = system.qudits[0:3]
    ancillas = system.qudits[3:5]
 
+.. themed-figure:: ../../../tutorials/figures/chain_frequencies.svg
+   :alt: The five transmons of the chain, in order along it and by frequency: data 0 (qudit 0) at 5.00 GHz, ancilla 0 (qudit 3) at 5.05 GHz, data 1 (qudit 1) at 5.10 GHz, ancilla 1 (qudit 4) at 5.15 GHz, data 2 (qudit 2) at 5.20 GHz. Neighbours are 50 MHz apart and each pair is coupled at 4 MHz. Each ancilla sits between a data qubit below it in frequency and one above it.
+   :width: 100%
+
+   The chain that ``CHAIN``, ``qudits`` and ``couplings`` describe, each
+   transmon at its frequency. Circles are data qubits, squares ancillas.
+
 Extract the syndrome with pulses
 --------------------------------
 
@@ -185,6 +192,18 @@ the quarter turn.
 
 The simulation further down reads the syndrome these pulses leave for
 every flip.
+
+Pick a flip to follow both ancillas through the extraction:
+
+.. choose-figure:: ../../../tutorials/figures/syndrome_turns.svg
+   :label: Flip
+   :choices: no flip; data 0 flipped; data 1 flipped; data 2 flipped
+   :alt: With no data qubit flipped, the Bloch vectors of both ancillas through the 380 ns extraction, seen along x, with level 0 at the top. Ancilla 0: data 0 turns it a quarter turn to minus y, then data 1 turns it back to level 0, and it ends in level 1 with probability 0.00. Ancilla 1: data 1 turns it a quarter turn to minus y, then data 2 turns it back to level 0, and it ends in level 1 with probability 0.00. The readouts then give syndrome (0, 0) on 0.995 of shots, as the page prints.
+
+   Each ancilla's Bloch vector through ``extract``, from
+   ``pulse.simulate(..., t_end=...)`` of the round: solid in step 0,
+   dashed in step 1. Two equal neighbours turn it out and back to 0; two
+   different ones turn it on to 1.
 
 One round, with a deadline
 --------------------------
@@ -378,6 +397,13 @@ What to notice:
   coupling over the detuning, (4 MHz / 50 MHz)\ :sup:`2` = 0.6%. So an
   ancilla next to a flipped data qubit can read 1 with no extraction pulse
   at all.
+
+.. themed-figure:: ../../../tutorials/figures/syndrome_shares.svg
+   :alt: A grid of the share of shots that read each syndrome, a row per flip and a column per syndrome, from the page's simulated rounds with the 1 microsecond deadline. Each row's largest share is the syndrome of the page's table: no flip, (0, 0) on 0.995 and next (1, 0) on 0.003; data 0 flipped, (1, 0) on 0.980 and next (0, 0) on 0.017; data 1 flipped, (1, 1) on 0.960 and next (0, 1) on 0.020; data 2 flipped, (0, 1) on 0.978 and next (0, 0) on 0.019. The rest of each row is the extraction's own error.
+   :width: 100%
+
+   Every syndrome the readouts give for each flip, from
+   ``result.branches``. The filled, bold entries are the table's syndromes.
 
 ``summary`` averages results, each an equal share of the shots:
 
