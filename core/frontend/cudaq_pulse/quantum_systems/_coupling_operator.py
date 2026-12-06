@@ -110,6 +110,15 @@ class _Operated:
             self, qudits, strength_hz, calibrations, operator, control, charge_coupling_hz
         )
 
+    def __eq__(self, other: object) -> bool:
+        # Of one operator, and equal as the couplings of its class are: a
+        # coupling given a control compares by its control too.
+        if isinstance(other, Coupling) and other.operator is not self.operator:
+            return False
+        return super().__eq__(other)
+
+    __hash__ = Coupling.__hash__
+
     def __copy__(self) -> Self:
         # A coupling is read-only: a copy is itself (a lambda's would not
         # pickle, which copy otherwise goes through).
@@ -120,31 +129,43 @@ class _Operated:
 
     def __repr__(self) -> str:
         name = getattr(self.operator, "__qualname__", None) or repr(self.operator)
-        return (
+        shown = (
             f"{type(self).__name__}(qudits={self.qudits!r}, strength_hz={self.strength_hz!r}, "
-            f"calibrations={_plain_value(self._calibrations)!r}, operator={name})"
+            f"calibrations={_plain_value(self._calibrations)!r}, operator={name}"
         )
+        control = self.control  # type: ignore[attr-defined]
+        return shown + ("" if control is None else f", control={control!r}") + ")"
 
     def _values(self) -> dict[str, Any]:
-        return {
+        values = {
             "qudits": self.qudits,
             "strength_hz": self.strength_hz,
             "calibrations": _Calibrations(dict(self._calibrations)),
             "operator": self.operator,
         }
+        control = self.control  # type: ignore[attr-defined]
+        if control is not None:
+            values["control"] = control
+        return values
 
     def __reduce__(self) -> tuple[Any, ...]:
         _picklable(self.operator, self.qudits)
+        control = self.control  # type: ignore[attr-defined]
+        if control is not None:
+            from .tuning import _picklable as _control_picklable
+
+            a, b = self.qudits
+            _control_picklable(control, f"the control of the coupling of qudits {a} and {b}")
         values = self._values()
         values["calibrations"] = dict(values["calibrations"])
-        return (_rebuilt, (type(self).__mro__[2], values))
+        return (_rebuilt, (_root(type(self)), values))
 
     def replace(self, **changes: Any) -> Coupling:
         """A copy with the fields *changes* names set to their values;
         ``operator=None`` gives one with the model's operator."""
         values = self._values()
         values.update(changes)
-        made: Coupling = type(self).__mro__[2](**values)
+        made: Coupling = _root(type(self))(**values)
         return made
 
     __replace__ = replace
@@ -152,6 +173,17 @@ class _Operated:
     def _refused_in_file(self, described: _Description) -> NoReturn:
         file_problems(described)
         raise AssertionError("no coupling of the system states its own operator")
+
+
+def _root(cls: type) -> type:
+    """The class a coupling of class *cls* was built as: past the classes
+    made for its operator and for its control."""
+    from .tuning import _Controlled
+
+    for made in cls.__mro__:
+        if issubclass(made, Coupling) and not issubclass(made, (_Operated, _Controlled)):
+            return made
+    return Coupling
 
 
 def _rebuilt(cls: type, values: dict[str, Any]) -> Coupling:
@@ -221,16 +253,19 @@ def operator_coupling(
     if qudits.__class__ is not tuple and isinstance(qudits, Sequence):
         qudits = tuple(qudits)
     where = f"the coupling of qudits {qudits}"
+    control: Any = None
     if given is not _Calibrations and given is not None:
         from .tuning import _Both
 
         both = given.__class__ is _Both
         control, charge = (given.control, given.charge) if both else (given, None)
-        if (control is not _Calibrations and control is not None) or charge is not None:
+        if control is _Calibrations:
+            control = None
+        if charge is not None and operator is not None:
             raise InvalidValueError(
-                f"{where} is given an operator and a "
-                f"{'control' if charge is None else 'charge coupling'}; a coupling that states "
-                "its own operator takes neither yet: give it operator= alone"
+                f"{where} is given an operator and a charge coupling; a coupling that states "
+                "its own operator is turned on by its own control (control=), not through its "
+                "qudits' tunings"
             )
     if operator is not None and not callable(operator):
         raise InvalidTypeError(
@@ -239,9 +274,25 @@ def operator_coupling(
         )
     if calibrations.__class__ is not _Calibrations:
         calibrations = _calibrations(calibrations, where, _COUPLING_GATES)
-    base = type(coupling)
+    base: Any = type(coupling)
     if issubclass(base, _Operated):
         base = base.__mro__[2]
+    if control is not None or (given is not _Calibrations and given is not None):
+        # The control, and the class made for it (tuning._controlled_class),
+        # as Coupling(..., control=) builds them; the operator's class is
+        # made from that one, so the coupling is of both.
+        from .tuning import _controlled_coupling
+
+        _controlled_coupling(coupling, qudits, strength_hz, calibrations, given)
+        if operator is None:
+            return
+        calibrations = coupling._calibrations
+        base = type(coupling)
+    elif "_Controlled" in {c.__name__ for c in base.__mro__}:
+        from .tuning import _Controlled
+
+        # A coupling with a control replaced with none: the plain class.
+        base = next(c for c in base.__mro__ if not issubclass(c, _Controlled))
     set_ = object.__setattr__
     set_(coupling, "qudits", qudits)
     set_(coupling, "strength_hz", strength_hz)
@@ -250,7 +301,9 @@ def operator_coupling(
         set_(coupling, "__class__", base)
         return
     content = _Calibrations(dict(calibrations))
-    content._content = (*content._content, ("operator", fingerprint_of(operator)))  # type: ignore[assignment]
+    held = calibrations._content
+    # The control's part of the content stays (and its kind of tuple).
+    content._content = held.__class__((*held, ("operator", fingerprint_of(operator))))
     set_(coupling, "_calibrations", content)
     set_(coupling, "__class__", _operated_class(base, operator))
 

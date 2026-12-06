@@ -3,16 +3,51 @@
 
 // RUN: cudaq-pulse-opt %s --split-input-file --pulse-verify --verify-diagnostics
 
-// What a coupling line refuses: a tone, a complex waveform, a phase change of a tone, a
-// readout, a qudit named twice, and a second acquisition of the line.
+// What a coupling line refuses: a tone other than its own, a complex waveform at
+// baseband, a phase change of a tone, a readout, a qudit named twice, and a second
+// acquisition of the line.
 
 module attributes {pulse.coupling_lines} {
 func.func @tone_on_a_coupling_line(%w : !pulse.waveform) {
   %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
   %c = pulse.get_coupling_line %q : (!pulse.qudit) -> !pulse.coupling_line
+  // expected-warning @+1 {{drive line allocated but never used (qudit 0)}}
   %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
-  // expected-error @+1 {{'pulse.drive' op operand #0 must be Physical drive channel (linear resource), but got '!pulse.coupling_line'}}
+  // expected-error @+1 {{'pulse.drive' op on a coupling line plays at the line's own tone, a pulse.tone marked pulse.coupling_tone for the line's two qudits}}
   %c1, %t1 = pulse.drive %c, %w, %t : !pulse.coupling_line, !pulse.waveform, !pulse.tone -> !pulse.coupling_line, !pulse.tone
+  return
+}
+}
+
+// -----
+
+// The tone of the coupling line of other qudits.
+module attributes {pulse.coupling_lines} {
+func.func @tone_of_another_pair(%w : !pulse.waveform) {
+  %f = arith.constant 2.0e9 : f64
+  %z = arith.constant 0.0 : f64
+  %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+  %q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit
+  %c = pulse.get_coupling_line %q0, %q1 : (!pulse.qudit, !pulse.qudit) -> !pulse.coupling_line
+  %t = pulse.tone %f, %z {pulse.coupling_tone = array<i64: 0, 2, 2, -1>} : f64, f64 -> !pulse.tone
+  // expected-error @+1 {{'pulse.drive' op on a coupling line plays at the line's own tone}}
+  %c1, %t1 = pulse.drive %c, %w, %t : !pulse.coupling_line, !pulse.waveform, !pulse.tone -> !pulse.coupling_line, !pulse.tone
+  return
+}
+}
+
+// -----
+
+module attributes {pulse.coupling_lines} {
+func.func @pumped_drive_line_returned(%w : !pulse.waveform) {
+  %f = arith.constant 2.0e9 : f64
+  %z = arith.constant 0.0 : f64
+  %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+  %q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit
+  %c = pulse.get_coupling_line %q0, %q1 : (!pulse.qudit, !pulse.qudit) -> !pulse.coupling_line
+  %t = pulse.tone %f, %z {pulse.coupling_tone = array<i64: 0, 2, 1, -1>} : f64, f64 -> !pulse.tone
+  // expected-error @+1 {{'pulse.drive' op gives back a line of another type than it plays on}}
+  %d1, %t1 = pulse.drive %c, %w, %t : !pulse.coupling_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
   return
 }
 }

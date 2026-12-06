@@ -90,6 +90,11 @@ struct FuseAdjacentSquareDrives
     auto firstWf = firstDrive.getPulse().getDefiningOp<pulse::SquarePulseOp>();
     if (!firstWf)
       return mlir::failure();
+    // A drive at a coupling line's tone follows the changes of its qudits'
+    // drive tones made between two drives, on other lines: one pulse would
+    // play through them.
+    if (mlir::isa<pulse::CouplingLineType>(firstDrive.getLine().getType()))
+      return mlir::failure();
 
     auto updatedLine = firstDrive.getUpdatedLine();
     if (!updatedLine.hasOneUse())

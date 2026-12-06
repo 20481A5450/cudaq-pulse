@@ -99,8 +99,15 @@ def traced(emitter: Any, call_args: list[Any]) -> Expected:
             f"{type(qudit).__name__}",
             code="wrong_argument",
         )
-    for one in named:
+    for place, one in enumerate(named):
         if one.__class__ is not IRValue or one.vtype != "qref":
+            # A handle read from a global or a closure names that qudit.
+            from ._qudit_handles import qudit_ref
+
+            ref = qudit_ref(emitter, "expectation", one, place + 1)
+            if ref is not None:
+                named = (*named[:place], ref, *named[place + 1 :])
+                continue
             raise CompilationError(
                 f"expectation() takes a qudit, or a tuple of qudits, first; got "
                 f"{type(one).__name__}",

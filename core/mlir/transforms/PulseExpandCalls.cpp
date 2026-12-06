@@ -5,6 +5,7 @@
 // Apart from the schedule passes, whose code it does not share.
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -237,8 +238,22 @@ static mlir::LogicalResult expandAllCalls(mlir::ModuleOp module,
   if (failed)
     return mlir::failure();
   // A function a call ran plays on the lines it is given, so it is no
-  // program of its own: once no call runs it, it is taken out.
-  for (mlir::Operation *function : called)
+  // program of its own: once no call runs it, it is taken out. So are the
+  // copies of definitions the schedule passes made, and the definitions
+  // they were made of, once their copies are gone: a copy names its
+  // definition, so the copies go first.
+  llvm::SetVector<mlir::Operation *> order;
+  llvm::SmallVector<mlir::Operation *> sources;
+  for (auto function : module.getOps<mlir::func::FuncOp>())
+    if (auto from = function->getAttrOfType<mlir::FlatSymbolRefAttr>(
+            pulse::kScheduledFromAttr)) [[unlikely]] {
+      order.insert(function);
+      if (mlir::Operation *source = symbols.lookup(from.getValue()))
+        sources.push_back(source);
+    }
+  order.insert(called.begin(), called.end());
+  order.insert(sources.begin(), sources.end());
+  for (mlir::Operation *function : order)
     if (mlir::SymbolTable::symbolKnownUseEmpty(function, module))
       function->erase();
   return mlir::success();

@@ -53,6 +53,41 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `SimulationResult` docstring and the simulation page now say which
   reference `density_matrix` is in: an idle on a moved qudit shows no phase
   there.
+- **A function a call runs may have more pulses at once than may run at
+  once.** Under `rcp` and `alap_rcp` such a function was refused ("has 9
+  drives at once, and 4 may run at once"). The schedule passes now schedule a
+  copy of it under the limits, and its calls run the copy: a private
+  function directly after it, named after it and the limits
+  (`@layer.limit4.2` for four drives and two readouts at once, a switch
+  penalty a third number, `.lat50` for the feedback latency a function
+  that reads out is scheduled with), stating `pulse.scheduled_from` and
+  `pulse.lane_limits`. Each line keeps its operations in the function's
+  order; only their starts move, a readout holds its line for the latency
+  as in place, and the call lasts the copy's length. All
+  calls of the function share one copy, named and written alike in every
+  process; the function itself is unchanged. `pulse-expand-calls` and
+  `load` write the calls out from the copy. In C++,
+  `pulse::CallOp::getCalledFunction()` and `getDefinition()` give the
+  function a call runs and the function that one was made of. A copy for
+  lines whose controller starts operations less often than every program
+  cycle is not made yet: such a call is refused, naming the controller's
+  step.
+- **A pump at a coupling line's tone.** The coupling line of two qudits
+  whose coupling's operator turns in their references (`operator=`, or the
+  model's exchange) has a tone, `line.tone`, at `|p f_a + q f_b|`;
+  `drive(line, waveform, tone=line.tone)` plays at it (`pulse.drive` on a
+  `!pulse.coupling_line`, at a `pulse.tone` marked `pulse.coupling_tone`),
+  any complex waveform, and `shift_phase` / `shift_frequency` change it. A
+  phase or frequency change of either qudit's drive tone turns the pump,
+  scaled by the level change the operator makes of the qudit (for
+  `a^2 b^dagger`, `2 x` for the storage and `-x` for the buffer), from where
+  the program places the change on the timeline (such a change is not folded
+  into a later pulse); a change placed while a pump pulse plays, and
+  `set_phase` and `set_frequency` on such a drive tone, are refused by name. `drive(line,
+  waveform)` stays at baseband. Such a program compiles; simulating it is
+  not available yet, and export stays refused for coupling lines. A `Table`
+  or `ExchangeControl` given a complex amplitude that is not real gives
+  `t(|A|) e^{i arg A}`; a real one keeps its value.
 - **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
   (`cudaq_pulse.quantum_systems.drift`) holds laws on named parameters and a
   seed, apart from any system; `drift(qs, age)` is `qs` at that age, which
@@ -281,6 +316,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   pulse that drives such a coupling (it is on at `strength_hz` throughout),
   and so no pumped process and no cat-qubit target. Couplings given no
   operator, and every system, program and result without one, are unchanged.
+- **A fill drives other qudits' idle drive lines.** An `IdleReplacement` fill
+  may drive and wait on other qudits' drive lines, each at its own tone, when
+  each of those lines is idle over the whole window: every line it plays on
+  starts and ends the window with the qudit's own. A window is left alone,
+  and its `result` says why, when such a line is busy in it, when the fills
+  of two windows drive one line in one of its idle stretches, or when it is
+  that line's own window. Programs without idle replacement compile as they
+  did.
+- **A kernel names a qudit it was not given.** A qudit handle a kernel reads
+  from a global or a closure (`qs.qudits[2]`) is that qudit, and a dict keyed
+  by qudit handles may be read with one of the kernel's qudits
+  (`BUFFER[q]`). A kernel whose qudits are runtime (annotated `Qudit` or
+  `Register`) still names qudits by its parameters only. Programs that compiled
+  before compile as they did.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
@@ -610,8 +659,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tuning is its fifth argument (`PhysicalQudit(0, 5.0e9, 50.0, 30.0, f)`)
   and a coupling's control and charge coupling follow its operator
   (`Coupling((0, 1), 4.0e6, {}, None, g)`); the arguments taken by position
-  before keep their places. A coupling given `operator=` takes no control or
-  charge coupling yet. A tuning gives the
+  before keep their places. A coupling given `operator=` takes a control
+  too (`Coupling((0, 1), 0.0, operator=f, control=g)`): a pulse on its
+  coupling line adds `2 pi (g(A) - g(0)) (O + O^dagger)` at baseband, each
+  part of `O` turning in the qudits' references as its static term does; it
+  takes no charge coupling. A tuning gives the
   qudit's 0-1 frequency in Hz, or the frequency and the anharmonicity as a pair; a
   control gives the pair's exchange in Hz, and at amplitude 0 the
   coupling's `strength_hz`, which the system checks when it is built
@@ -1175,6 +1227,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   refuse a function that holds a call: "the schedule pass was run on this
   function alone and places no pulse.call (@x); run it on the module, which
   holds the function the call runs".
+- **A measurement leaves a placed `pulse.call`.** A call of a function that
+  returns a `!pulse.measurement` was refused by the schedule passes and by
+  `pulse.load(..., schedule=...)`: "calls @read, which returns a
+  '!pulse.measurement'; the schedule passes place a call whose definition
+  returns the lines and tones it takes, and nothing else". A function a
+  call runs may now return the measurements its readouts make, beside the
+  lines and tones it takes, so a readout is a gate of a calibration
+  database as a drive is. The call is placed and kept, and whatever reads
+  the measurement (a branch, a classical function's argument, a value a
+  loop carries, a branch after the loop on its last round's measurement)
+  waits for it as for the readout written in place: its end, then the
+  feedback latency, and on a readout line with a fine delay that line's
+  delay. A loop whose rounds hold such calls stays rolled. A change of a
+  tone in a branch on the measurement is placed where it is with the
+  readout written in place. A readout of a qudit takes both its lines and
+  syncs them before it reads out: the sync is what orders it after the
+  qudit's gates, and one without it starts beside them. Still refused: a
+  function that takes a measurement, and one that returns a measurement
+  none of its readouts makes ("calls @either, which returns a measurement
+  that none of its readouts makes; a function a call runs returns the
+  measurements its own readouts make"). Under `"rcp"` and `"alap_rcp"`
+  with a feedback latency, a readout call, whether it returns its
+  measurement or not, now holds its readout line for the latency after its
+  readout ends, as the readout written in place does; before, the next
+  readout on the line could start up to the latency earlier than in place
+  (three rounds with a latency of 37 cycles: readouts at 40, 140 and 240,
+  now 40, 177 and 314, as in place). Any other program that does not
+  return a measurement from a call is scheduled as before.
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place
@@ -1872,6 +1952,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   value's answer is now found once; 6,400 rounds compile in 0.5 s, with the
   same MLIR, schedule and exports. Fixed #648.
 
+- **`controller.sample_waveform` validates `duration_cycles`.** A non-real or
+  boolean `duration_cycles` now raises `pulse.InvalidTypeError` naming it, and
+  zero, negative, NaN, infinite or non-whole-sample durations raise
+  `pulse.InvalidValueError` instead of returning an empty or truncated array.
 - **A tone changed before the kept loop that first plays it has the phases
   of the written-out loop.** A frequency or phase change on a tone of its
   own (a transition tone, `d.tones[(1, 2)]`) that had not played yet, whose

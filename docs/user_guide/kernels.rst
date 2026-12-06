@@ -111,6 +111,26 @@ call passes the quantum system's handles (``qs.qudits[i]``, or a register
 ``NoQuantumSystemError``, unless the kernel was compiled for a quantum system with
 ``pulse.compile(k, quantum_system=qs)``.
 
+A kernel may also name a qudit it was not given, by a handle it reads from a
+global or a closure, and may read a dict keyed by handles with one of its own
+qudits. Each is that qudit of the quantum system the kernel compiles for:
+
+.. code-block:: python
+
+   BUFFER = {qs.qudits[0]: qs.qudits[1], qs.qudits[2]: qs.qudits[3]}
+
+   @pulse.kernel
+   def pump(s, duration):
+       drive(get_drive_line(BUFFER[s]), square(duration, 0.2))
+
+Such a handle goes wherever the kernel's own qudits go: ``get_drive_line``,
+``get_readout_line``, ``get_coupling_line`` (as in
+``get_coupling_line(s, BUFFER[s])``) and ``expectation``. This holds for a
+kernel specialized on which qudits it gets. A kernel whose qudits are
+runtime (annotated ``Qudit`` or ``Register``) names qudits by its parameters
+only, and a handle of another quantum system, or a dict without a key for the
+qudit, is a ``CompilationError``.
+
 The kernel language (``get_drive_line``, ``drive``, ``gaussian``, ...) lives
 in ``cudaq_pulse.ops``; inside a kernel its names are used bare, as above.
 

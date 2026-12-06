@@ -1027,6 +1027,31 @@ def test_the_tree_with_its_calls_written_out_is_the_tree_of_sites_of_the_written
     assert compared > 1000
 
 
+@pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
+def test_a_copy_under_the_limits_is_a_definition_and_its_source_no_program(policy):
+    """A readout gate of two qudits under one readout at once: its call
+    runs the copy @measure.limit4.1. The tree's root holds the shot's own
+    call and drives, never @measure's syncs and readouts, though no call
+    names @measure any more; the copy is a definition, and so is @measure,
+    as ``event_tree()`` lists them. Read through its calls, the tree gives
+    the loaded program's schedule."""
+    from tests.test_calls_kept_copies import measure_shot, scheduled
+
+    text = scheduled(measure_shot(), policy, max_drives=4, max_readouts=1)
+    module = native.MLIRPipeline().parse_to_module(text)
+    tree = read(module).tree()
+    lines, nodes, definitions = tree
+    assert [node[0] for node in nodes] == ["call", "drive", "drive"]
+    assert nodes[0][1] == "measure.limit4.1"
+    assert set(definitions) == {"measure", "measure.limit4.1"}
+    assert count(definitions["measure.limit4.1"], ("readout",)) == 2
+    assert as_event_tree(tree) == module.event_tree(-1)
+    system = pulse.quantum_system("transmon_surface17")
+    through = schedule_of(as_event_tree(tree), ScheduledEvent)
+    loaded = pulse.load(text, entry="shot", qudits=system.qudits[:2])
+    assert list(through) == [dataclasses.replace(event, qudit=-1) for event in loaded.schedule]
+
+
 def test_a_definition_names_lines_and_tones_by_their_place_among_its_arguments():
     lines, nodes, definitions = read(kept(_rounds_of_x_and_rz(7))).tree()
     assert lines == [("drive", -1), ("drive", -1)]

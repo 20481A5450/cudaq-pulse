@@ -293,14 +293,20 @@ def DriveOp : PulseOp<"drive", []> {
     phase. Advances line time by pulse duration. Returns the updated drive
     line and tone. The tone's frame is as the frame changes before the drive
     on that tone left it: a change takes effect at the next pulse.
+
+    On a coupling line (`!pulse.coupling_line`, in a module that holds
+    one) the op plays the waveform at the line's own tone: the `pulse.tone`
+    marked `pulse.coupling_tone` for the line's two qudits, at the frequency
+    the coupling's operator turns at (a pump). `pulse-verify` checks that the
+    tone is that one and that the updated line is a coupling line.
   }];
   let arguments = !con((ins
-    DriveLineType:$line,
+    DrivenLineType:$line,
     WaveformType:$pulse,
     ToneType:$tone
   ),
                        PulseTimingArgs);
-  let results = (outs DriveLineType:$updated_line, ToneType:$updated_tone);
+  let results = (outs DrivenLineType:$updated_line, ToneType:$updated_tone);
   let assemblyFormat = [{
     $line `,` $pulse `,` $tone `` custom<Timing>("getOperationName()", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` qualified(type($line))
     `,` qualified(type($pulse)) `,` qualified(type($tone))
@@ -760,15 +766,25 @@ def CallOp : PulseOp<"call", [
     so two calls may overlap in time where their lines do not. The call
     stays a call and lasts the callee's length. The passes place a call of a
     callee that takes lines, tones, `f64` and `i64`, returns the lines and
-    tones it takes, and holds drives, readouts, waits of a fixed length,
-    syncs and changes of a tone's phase or frequency; they refuse any
-    other, and every call on a
+    tones it takes and the measurements its readouts make, and holds drives,
+    readouts, waits of a fixed length, syncs and changes of a tone's phase
+    or frequency; they refuse any other, and every call on a
     control system of several controllers, on lines with a delay, or in a
     program with a longest duration. A function that some call of the
     module runs keeps the schedule it has: the passes do not touch it, and
-    refuse a call of one that has none. Under resource limits a call takes
-    a lane for each of the callee's pulses at one start, and a callee with
-    more pulses at once than may run at once is refused.
+    refuse a call of one that has none. A measurement the call returns is
+    usable where its readout's would be with the callee's operations in
+    place: the readout's end, then the feedback latency. Under resource
+    limits a call takes a lane for each of the callee's pulses at one
+    start. A callee with more pulses at once than may run at once is
+    scheduled again under the limits, as a copy beside it: a private
+    function named after it and the limits (`@x.limit1.2` for one drive and
+    two readouts at once, a switch penalty a third number, `.lat50` for a
+    feedback latency a callee that reads out holds its readout line for),
+    which states
+    `pulse.scheduled_from = @x` and `pulse.lane_limits`. The call then runs
+    the copy and lasts its length; every call of the callee shares one
+    copy, and the callee itself stays as it is written.
 
     ```mlir
     func.func private @x90(%d: !pulse.drive_line, %t: !pulse.tone)
@@ -787,6 +803,16 @@ def CallOp : PulseOp<"call", [
     $callee `(` $args `)` `` custom<Timing>("getOperationName()", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` functional-type($args, results)
   }];
   let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    /// The function this call runs: the function its callee names, a
+    /// definition or a copy the schedule passes made of one. Null where the
+    /// module has none of that name.
+    ::mlir::Operation *getCalledFunction();
+    /// The definition the function this call runs was made of: the function
+    /// a copy names in `pulse.scheduled_from`, or the called function itself
+    /// where it is no copy. Null where the module has neither.
+    ::mlir::Operation *getDefinition();
+  }];
 }
 
 def LeaveIfOp : PulseOp<"leave_if", []> {

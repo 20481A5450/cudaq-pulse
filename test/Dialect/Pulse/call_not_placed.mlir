@@ -60,18 +60,42 @@ func.func @states_its_start(%d0: !d, %t0: !t) -> (!d, !t) {
 !r = !pulse.readout_line
 !t = !pulse.tone
 
-func.func private @measure(%r: !r, %t: !t) -> (!r, !t, !pulse.measurement) attributes {pulse.length_cycles = 64 : i64, pulse.schedule_state = #pulse.schedule_state<timed>} {
+func.func private @link(%r: !r, %t: !t) -> (!r, !t, !classical.link) attributes {pulse.length_cycles = 0 : i64, pulse.schedule_state = #pulse.schedule_state<timed>} {
+  %l = classical.get_link {device = 0 : i64} : !classical.link
+  return %r, %t, %l : !r, !t, !classical.link
+}
+
+func.func @definition_returns_a_value(%r0: !r, %t0: !t) -> (!r, !t) {
+  // expected-error @+1 {{calls @link, which returns a '!classical.link'; the schedule passes place a call whose definition returns the lines and tones it takes and the measurements its readouts make, and nothing else}}
+  %a:3 = pulse.call @link(%r0, %t0) : (!r, !t) -> (!r, !t, !classical.link)
+  return %a#0, %a#1 : !r, !t
+}
+
+// -----
+
+!r = !pulse.readout_line
+!t = !pulse.tone
+!m = !pulse.measurement
+
+// A measurement a definition returns is one its readouts make, not a
+// choice between them.
+func.func private @either(%r: !r, %t: !t, %c: i64) -> (!r, !t, !m) attributes {pulse.length_cycles = 128 : i64, pulse.schedule_state = #pulse.schedule_state<timed>} {
   %n = arith.constant 64 : i64
   %amp = arith.constant 0.1 : f64
   %zero = arith.constant 0.0 : f64
   %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
-  %r1, %t1, %m = pulse.readout %r, %w, %t, iq <{duration_cycles = 64 : i64, start_cycles = 0 : i64}> : !r, !pulse.waveform, !t -> !r, !t, !pulse.measurement
-  return %r1, %t1, %m : !r, !t, !pulse.measurement
+  %r1, %t1, %m1 = pulse.readout %r, %w, %t, iq <{duration_cycles = 64 : i64, start_cycles = 0 : i64}> : !r, !pulse.waveform, !t -> !r, !t, !m
+  %r2, %t2, %m2 = pulse.readout %r1, %w, %t1, iq <{duration_cycles = 64 : i64, start_cycles = 64 : i64}> : !r, !pulse.waveform, !t -> !r, !t, !m
+  %zeroi = arith.constant 0 : i64
+  %first = arith.cmpi eq, %c, %zeroi : i64
+  %m = arith.select %first, %m1, %m2 : !m
+  return %r2, %t2, %m : !r, !t, !m
 }
 
-func.func @definition_returns_a_value(%r0: !r, %t0: !t) -> (!r, !t) {
-  // expected-error @+1 {{calls @measure, which returns a '!pulse.measurement'; the schedule passes place a call whose definition returns the lines and tones it takes, and nothing else}}
-  %a:3 = pulse.call @measure(%r0, %t0) : (!r, !t) -> (!r, !t, !pulse.measurement)
+func.func @definition_returns_a_choice_of_measurements(%r0: !r, %t0: !t) -> (!r, !t) {
+  %c = arith.constant 0 : i64
+  // expected-error @+1 {{calls @either, which returns a measurement that none of its readouts makes; a function a call runs returns the measurements its own readouts make}}
+  %a:3 = pulse.call @either(%r0, %t0, %c) : (!r, !t, i64) -> (!r, !t, !m)
   return %a#0, %a#1 : !r, !t
 }
 

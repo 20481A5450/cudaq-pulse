@@ -159,7 +159,15 @@ The three schedule passes run on a module, whose functions they schedule,
 or, nested under ``func.func`` in a ``--pass-pipeline``, on one function. A
 ``pulse.call`` that states no start is placed by the pass on the module,
 which reads the function the call runs; the pass on one function refuses a
-function that holds a call.
+function that holds a call. A measurement the call returns is usable where
+its readout's would be with the function's operations in place. Under
+resource limits a function with more pulses at once than may run at once is
+scheduled again under them as a private copy beside it
+(``@x.limit<drives>.<readouts>``, with ``.lat<cycles>`` where a readout
+holds its line for a feedback latency, stating ``pulse.scheduled_from`` and
+``pulse.lane_limits``), and its calls run the copy. In C++,
+``pulse::CallOp::getCalledFunction()`` gives the function a call runs and
+``getDefinition()`` the function that one was made of.
 
 pulse-schedule-asap, pulse-schedule-alap
    Place each operation as early, or as late, as its dependencies allow; a
@@ -173,6 +181,12 @@ pulse-schedule-rcp
    ``readout-latency`` cycles after it ends, and a unit stays busy
    ``switch-penalty`` cycles after each operation. ``alap=true`` gives the
    ``alap_rcp`` policy. ``pulse.compile`` takes these from the ``ControlSystem``.
+   A ``pulse.call`` takes all its lanes at one start, its function's syncs
+   included, so a readout call can start at another cycle than the same
+   readout written in place, whose sync is placed before the readout waits
+   for a lane (:doc:`../user_guide/compilation`, the calls of a loaded
+   function). As in place, a call's readout holds its readout line
+   ``readout-latency`` cycles after it ends.
 
 pulse-inline-schedule-blocks
    Inlines every ``pulse.schedule_block``, ignoring its policy
