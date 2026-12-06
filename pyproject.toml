@@ -292,9 +292,22 @@ builtins = [
 ]
 
 [tool.ruff.format]
-# Shown in docs/tutorials/control_electronics.rst, whose code column holds 76
-# characters: formatted with `ruff format --line-length 76`.
-exclude = ["examples/controller_backend/sequencer_backend.py"]
+# Shown in tutorials, so formatted to their code column with
+# `ruff format --line-length <width>`: 72 where a page shows the file inside
+# tabs, 76 elsewhere. Each file's width and pages are above it.
+exclude = [
+    # 76: docs/tutorials/control_electronics.rst
+    "examples/controller_backend/sequencer_backend.py",
+    # 72: docs/tutorials/first_pulse_program.rst (tabs), cat qubits' storage_mode.rst
+    "examples/cat/storage_mode_displacement.py",
+    # 72: docs/tutorials/several_qubits.rst (tabs), cat qubits' storage_mode.rst
+    "examples/cat/dispersive_shift.py",
+    # 76: cat qubits' storage_mode.rst
+    "examples/cat/storage_mode_loss.py",
+    "examples/cat/photon_number_parity.py",
+    # 76: transmons' t_state_injection.rst
+    "examples/28_t_state_injection.py",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B"]

@@ -187,7 +187,9 @@ def detuned(
     if refocus:
         drive(drive_line, flip)
     wait(drive_line, tau_ns / 2 * pulse.ns)
-    drive(drive_line, half_flip.replace(amplitude=last * half_flip.amplitude))
+    drive(
+        drive_line, half_flip.replace(amplitude=last * half_flip.amplitude)
+    )
     sync(drive_line, readout_line)
     return readout(readout_line, measurement)
 
@@ -196,7 +198,9 @@ print("detuning (kHz)  no echo   echo")
 for detuning_hz in (0.0, 100e3, 250e3, 400e3, 1e6):
     excited = []
     for refocus in (0, 1):
-        result = pulse.simulate(detuned, qubit, 2000.0, detuning_hz, refocus, 1)
+        result = pulse.simulate(
+            detuned, qubit, 2000.0, detuning_hz, refocus, 1
+        )
         excited.append(result.level_population(1))
     print(f"{detuning_hz / 1e3:14.0f}  {excited[0]:7.3f}  {excited[1]:.3f}")
 
@@ -215,7 +219,9 @@ def echo_t2_us(**options):
     for tau_ns in waits:
         ends = []
         for last in (-1, 1):
-            result = pulse.simulate(detuned, qubit, tau_ns, 0.0, 1, last, **options)
+            result = pulse.simulate(
+                detuned, qubit, tau_ns, 0.0, 1, last, **options
+            )
             ends.append(result.level_population(1))
         contrast.append(ends[0] - ends[1])
     slope, intercept = np.polyfit(waits, np.log(contrast), 1)
@@ -241,7 +247,9 @@ def x_gate(qubit):
 
 
 x_map = pulse.simulate_map(x_gate, qubit)
-print(f"error {x_map.error(pulse.gates.X):.2e}, leakage {x_map.leakage():.2e}")
+print(
+    f"error {x_map.error(pulse.gates.X):.2e}, leakage {x_map.leakage():.2e}"
+)
 for label, p in x_map.pauli_error(pulse.gates.X).items():
     print(f"{label}: {p:.2e}")
 
@@ -262,9 +270,14 @@ def idle(qubit):
 
 
 plus = np.array([1, 1, 0]) / np.sqrt(2)
-reported = pulse.simulate(idle, qubit, initial_state=plus, quantum_system=moved)
+reported = pulse.simulate(
+    idle, qubit, initial_state=plus, quantum_system=moved
+)
 seen = pulse.simulate_map(idle, qubit, quantum_system=moved)(plus)
-for name, rho in (("as simulate reports it", reported.density_matrix), ("seen from the tone", seen)):
+for name, rho in (
+    ("as simulate reports it", reported.density_matrix),
+    ("seen from the tone", seen),
+):
     print(f"{name}: {round(np.angle(rho[0, 1]), 3) + 0.0:+.3f} rad")
 x_moved = pulse.simulate_map(x_gate, qubit, quantum_system=moved)
 print(f"X at +100 kHz: error {x_moved.error(pulse.gates.X):.2e}")

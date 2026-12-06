@@ -655,7 +655,8 @@ in ``|0>`` or ``|1>`` and see how often the target ends flipped.
            share = target_excited(cnot_check, target, excite, *cnots[name])
            flipped.append(share)
        print(
-           f"{name:6}  {amplitude:9.4f}  {math.degrees(axis_rad) % 360:10.1f}  "
+           f"{name:6}  {amplitude:9.4f}  "
+           f"{math.degrees(axis_rad) % 360:10.1f}  "
            f"{flipped[0]:18.3f}  {flipped[1]:9.3f}"
        )
 
