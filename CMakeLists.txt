@@ -191,6 +191,8 @@ if(CUDAQ_PULSE_BUILD_PYTHON)
   # Resolve the optional GPU runtime plus the Python and nanobind dependencies.
   include(CudaqPulseDependencies)
   add_subdirectory(core/mlir/bindings)
+  # The walk's native module, loaded on first use.
+  add_subdirectory(core/walk)
 
   # Stage the Python package and register the aggregate build/install target.
   include(CudaqPulsePython)
