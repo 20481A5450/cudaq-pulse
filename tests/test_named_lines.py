@@ -1025,3 +1025,50 @@ def test_a_named_line_states_limits_too():
     _lower(qs, on_ge)
     with pytest.raises(ControllerLimitError, match=r"\(DriveLine.max_slew_per_ns\)"):
         _lower(qs, on_ef)
+
+
+@pulse.kernel
+def _echo(qudit, window):
+    line = get_drive_line(qudit)
+    lead = (window - 40) // 2
+    wait(line, lead)
+    drive(line, square(40, 0.1))
+    wait(line, window - 40 - lead)
+
+
+def test_a_qudit_another_of_its_lines_drives_does_not_idle():
+    # Qudit 0's own line waits while its line "ef" drives it: the qudit is
+    # not idle then, and gets no fill; while qudit 1's line drives, it is.
+    @pulse.kernel
+    def own_ef_own(a, b):
+        own = get_drive_line(a)
+        other = get_drive_line(a, line="ef")
+        drive(own, square(40, 0.1))
+        sync(own, other)
+        drive(other, square(400, 0.05))
+        sync(own, other)
+        drive(own, square(40, 0.1))
+
+    @pulse.kernel
+    def own_other_own(a, b):
+        own = get_drive_line(a)
+        other = get_drive_line(b)
+        drive(own, square(40, 0.1))
+        sync(own, other)
+        drive(other, square(400, 0.05))
+        sync(own, other)
+        drive(own, square(40, 0.1))
+
+    rule = pulse.IdleReplacement(_echo, threshold=100 * pulse.ns)
+    qs = _beam(0, 1, 2, EF)
+
+    def on_qudit_0(kernel):
+        low = (
+            pulse.compile(kernel, quantum_system=qs)
+            .replace_idle(rule)
+            .lower(qs.qudits[0], qs.qudits[1])
+        )
+        return [e.duration_cycles for e in low.schedule if e.kind == "drive" and e.qudit == 0]
+
+    assert on_qudit_0(own_ef_own) == [40, 400, 40]
+    assert on_qudit_0(own_other_own) == [40, 40, 40]

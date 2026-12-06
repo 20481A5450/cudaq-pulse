@@ -1268,6 +1268,11 @@ compiled and exported as before. In a system file a line writes what it
 states: ``{"qudit": 0, "name": "ef", "transition": [1, 2],
 "amplitude_scale_rad_per_ns": 0.08}``, with its calibrations as a qudit's.
 
+Idle replacement gives no fill to a qudit that two of the program's drive
+lines reach, such as a qutrit driven on its ``ge`` and ``ef`` lines, or a
+qudit of a broadcast line the program also drives on the qudit's own line:
+its time on one line is not idle while the other drives it.
+
 .. _control-systems-waveform-memory:
 
 Waveform memory

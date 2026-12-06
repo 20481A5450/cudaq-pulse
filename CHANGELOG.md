@@ -382,7 +382,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   drives the one its line states, at the line's Rabi rate with matrix
   element 1. Lines with none of these are the objects they were; the
   controller exports gain no key, and a system file writes what a line
-  states. Example `32_qutrit_second_line.py`.
+  states. Idle replacement gives no fill to a qudit that two of the
+  program's drive lines reach. Example `32_qutrit_second_line.py`.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.

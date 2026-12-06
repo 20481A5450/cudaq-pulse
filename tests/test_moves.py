@@ -461,10 +461,15 @@ def test_the_lines_that_reach_moving_qudits_are_one_set_for_every_check():
         drive_lines = (_Reaching((1,)), DriveLine(0))
         move_lines = ()
 
-    assert _move_lines.reaching(lines, _Machine(Box)) == frozenset({2})
+    class Module:
+        # Each drive and readout line's place on its qudit: one line each.
+        def line_places(self):
+            return [0, 0, 0, 0]
+
+    assert _move_lines.reaching(lines, _Machine(Box), Module()) == frozenset({2})
     Box.drive_lines = (DriveLine(0), DriveLine(1))
-    assert _move_lines.reaching(lines, _Machine(Box)) == frozenset()
-    assert _move_lines.named(lines, _Machine(BOX))[1] == ("move", 0, "mover")
+    assert _move_lines.reaching(lines, _Machine(Box), Module()) == frozenset()
+    assert _move_lines.named(lines, _Machine(BOX), Module())[1] == ("move", 0, "mover")
 
 
 # ── A program without moves ───────────────────────────────────────────────
@@ -1089,4 +1094,125 @@ def test_the_lines_that_reach_moving_qudits_come_from_the_controllers_drive_line
     class Machine:
         controller = Box
 
-    assert _move_lines.reaching(lines, Machine) == frozenset({0})
+    class Module:
+        # Each drive and readout line's place on its qudit: one line each.
+        def line_places(self):
+            return [0, 0, 0]
+
+    assert _move_lines.reaching(lines, Machine, Module()) == frozenset({0})
+
+
+@pytest.mark.level0
+def test_a_named_drive_line_may_say_it_reaches_moving_qudits():
+    import pickle
+
+    line = DriveLine([0, 1], broadcast=True, name="raman", max_slew_per_ns=0.2, reaches_moving=True)
+    assert line.reaches_moving and line.name == "raman" and line.max_slew_per_ns == 0.2
+    assert line != DriveLine([0, 1], broadcast=True, name="raman", max_slew_per_ns=0.2)
+    assert repr(line).endswith(", reaches_moving=True)") and "name='raman'" in repr(line)
+    back = pickle.loads(pickle.dumps(line))
+    assert back == line and back.name == "raman" and back.reaches_moving
+    assert DriveLine(0, name="ef", reaches_moving=False) == DriveLine(0, name="ef")
+
+
+# ── Reaching moving qudits is said by line ────────────────────────────────
+
+
+@pulse.kernel
+def own_line_in_transit(a, b, c, d):
+    mover = get_move_line()
+    own = get_drive_line(a)
+    move(mover, a, b, to=(16, 17))
+    drive(own, square(1000, 0.1))
+
+
+@pulse.kernel
+def named_line_in_transit(a, b, c, d):
+    mover = get_move_line()
+    raman = get_drive_line(a, line="raman")
+    move(mover, a, b, to=(16, 17))
+    drive(raman, square(1000, 0.1))
+
+
+def reaching_box(*lines):
+    return pulse.Controller(
+        clock_ghz=1.0,
+        drive_lines=[*lines, DriveLine(1), DriveLine(2), DriveLine(3)],
+        readout_lines=list(range(4)),
+        move_lines=[LINE],
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_named_line_that_reaches_moving_qudits_says_it_of_itself_alone(policy):
+    # Qudit 0 has its own line and the named line "raman"; only "raman"
+    # reaches it in transit, so a drive on its own line is refused then.
+    box = reaching_box(DriveLine(0), DriveLine(0, name="raman", reaches_moving=True))
+    lowered(named_line_in_transit, box=box, schedule=policy)
+    with pytest.raises(pulse.CompilationError, match="qudits 0, 1 are carried"):
+        lowered(own_line_in_transit, box=box, schedule=policy)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_qudits_own_line_that_reaches_moving_qudits_says_it_of_itself_alone(policy):
+    box = reaching_box(DriveLine(0, reaches_moving=True), DriveLine(0, name="raman"))
+    lowered(own_line_in_transit, box=box, schedule=policy)
+    # The refusal names the line by its name.
+    with pytest.raises(pulse.CompilationError, match="the drive on 'raman' at"):
+        lowered(named_line_in_transit, box=box, schedule=policy)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_broadcast_line_that_reaches_moving_qudits_says_it_of_itself_alone(policy):
+    # The broadcast line "raman" reaches qudits 0 and 1 in transit; their
+    # own lines do not.
+    box = pulse.Controller(
+        clock_ghz=1.0,
+        drive_lines=[DriveLine(i) for i in range(4)]
+        + [
+            DriveLine([0, 1], broadcast=True, frequency_hz=5.0e9, name="raman", reaches_moving=True)
+        ],
+        readout_lines=list(range(4)),
+        move_lines=[LINE],
+    )
+    lowered(named_line_in_transit, box=box, schedule=policy)
+    with pytest.raises(pulse.CompilationError, match="qudits 0, 1 are carried"):
+        lowered(own_line_in_transit, box=box, schedule=policy)
+
+
+@pytest.mark.level0
+def test_the_lines_that_reach_moving_qudits_are_found_by_qudit_and_place():
+    # Two drive lines of qudit 0: the walk lists the named one second, at
+    # place 1 on its qudit; the move line has no place.
+    lines = [("drive", 0), ("move", 0), ("drive", 0), ("drive", 1), ("readout", 0)]
+    box = reaching_box(DriveLine(0), DriveLine(0, name="raman", reaches_moving=True))
+
+    class Machine:
+        controller = box
+
+    class Module:
+        def line_places(self):
+            return [0, 1, 0, 0]
+
+    assert _move_lines.reaching(lines, Machine, Module()) == frozenset({2})
+    named = _move_lines.named(lines, Machine, Module())
+    assert named[1] == ("move", 0, "mover") and named[2] == ("drive", 0, "raman")
+    assert named[0] == ("drive", 0) and named[3] == ("drive", 1)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_carried_qudit_idles_on_the_line_that_reaches_it_alone(policy):
+    # Qudit 0 idles while it is carried only on a line that reaches it then:
+    # its own line is not filled beside a named line that does, and is
+    # where it does itself.
+    q = QS.qudits
+
+    def filled(box):
+        compiled = pulse.compile(
+            carried_while_another_idles, quantum_system=QS, control_system=box, schedule=policy
+        ).replace_idle(pulse.IdleReplacement(echo, threshold=100 * pulse.ns))
+        low = compiled.lower(q[0], q[1], q[2], q[3])
+        return [e for e in low.schedule if e.qudit == 0 and 40 <= e.start_cycles < 40_040]
+
+    assert filled(reaching_box(DriveLine(0), DriveLine(0, name="raman", reaches_moving=True))) == []
+    assert filled(reaching_box(DriveLine(0, reaches_moving=True), DriveLine(0, name="raman")))
