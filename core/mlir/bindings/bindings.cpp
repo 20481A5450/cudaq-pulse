@@ -4834,8 +4834,9 @@ public:
 
   /// The copies of definitions the schedule passes made in the module, by
   /// name: (the definition each was made of, {"lane_limits": (drives,
-  /// readouts, switch penalty, feedback latency)} with what it was scheduled
-  /// under; the latency is 0 for a definition that reads nothing out).
+  /// readouts, switch penalty, feedback latency), "line_grids": (the grid
+  /// of each line argument)} with what it was scheduled under, each where
+  /// it was; the latency is 0 for a definition that reads nothing out).
   nb::dict scheduled_definitions() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     nb::dict made;
@@ -4845,13 +4846,17 @@ public:
       if (!from)
         continue;
       nb::dict key;
-      if (auto limits = function->getAttrOfType<mlir::DenseI64ArrayAttr>(
-              pulse::kLaneLimitsAttr)) {
-        nb::list each;
-        for (int64_t limit : limits.asArrayRef())
-          each.append(limit);
-        key["lane_limits"] = nb::tuple(each);
-      }
+      auto state = [&](llvm::StringRef attr, const char *field) {
+        if (auto numbers =
+                function->getAttrOfType<mlir::DenseI64ArrayAttr>(attr)) {
+          nb::list each;
+          for (int64_t number : numbers.asArrayRef())
+            each.append(number);
+          key[field] = nb::tuple(each);
+        }
+      };
+      state(pulse::kLaneLimitsAttr, "lane_limits");
+      state(pulse::kLineGridsAttr, "line_grids");
       made[nb::str(function.getSymName().str().c_str())] =
           nb::make_tuple(nb::str(from.getValue().str().c_str()), key);
     }
