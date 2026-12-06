@@ -512,6 +512,7 @@ def test_a_program_that_moves_no_qudit_loads_none_of_it(tmp_path):
 
 @pytest.mark.level0
 def test_a_program_that_moves_qudits_and_holds_a_coupling_line_is_refused():
+    from cudaq_pulse.controller import CouplingLine
     from cudaq_pulse.quantum_systems import Coupling
     from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
 
@@ -537,13 +538,15 @@ def test_a_program_that_moves_qudits_and_holds_a_coupling_line_is_refused():
         move(get_move_line(), a, to=(16,))
 
     q = tuned.qudits
-    # A move line is a control system's, and a coupling line is fetched only
-    # without one: compile refuses the coupling line.
+    # A control system plays both lines, but the walk of a module that holds
+    # a coupling line has no move node: compile refuses the program rather
+    # than check it without its moves.
+    box = BOX.with_coupling_lines([CouplingLine(1)])
     with pytest.raises(
-        pulse.PulseError,
-        match="a program with a coupling line compiles and simulates without a control system only",
+        UnsupportedError,
+        match="a program that moves qudits and holds a coupling line is not supported yet",
     ):
-        pulse.compile(both, quantum_system=tuned, control_system=BOX).lower(q[0], q[1], q[2], q[3])
+        pulse.compile(both, quantum_system=tuned, control_system=box).lower(q[0], q[1], q[2], q[3])
 
 
 @pytest.mark.level0
