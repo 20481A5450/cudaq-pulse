@@ -1331,7 +1331,10 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
       made->destroy();
       return {};
     }
-    op.copyProperties(from->getPropertiesStorage());
+    // An op without properties (a waveform, a constant) has no storage to
+    // copy from: copyProperties would read through a null pointer.
+    if (op.getPropertiesStorageSize() != 0)
+      op.copyProperties(from->getPropertiesStorage());
     op.setDiscardableAttrs(from->getDiscardableAttrDictionary());
     if (std::optional<int64_t> start = startCycles(&op))
       end = std::max(end, *start + durationCycles(&op).value_or(0));
