@@ -154,6 +154,62 @@ mlir::Value enteredAs(mlir::OpOperand &use) {
                                loop.getNumControlOperands());
 }
 
+/// The first pulse that plays with `tone`, depth first through its uses in
+/// order: a use `plays(use)` answers, and the value `onward(use)` gives (or
+/// null) is followed. Each value's answer, null when none, is kept in
+/// `known`. A tone changed many times is a chain as long as the program, so
+/// the walk keeps its own stack rather than the thread's.
+template <typename Plays, typename Onward>
+mlir::Operation *
+firstOnward(mlir::Value tone,
+            llvm::DenseMap<mlir::Value, mlir::Operation *> &known, Plays plays,
+            Onward onward) {
+  if (auto found = known.find(tone); found != known.end())
+    return found->second;
+  struct Step {
+    mlir::Value value;
+    mlir::Value::use_iterator next;
+  };
+  llvm::SmallVector<Step, 8> stack{{tone, tone.use_begin()}};
+  // What the value just finished answered, for the one that followed it.
+  mlir::Operation *answer = nullptr;
+  bool answered = false;
+  while (true) {
+    Step &step = stack.back();
+    mlir::Operation *first = nullptr;
+    bool deeper = false;
+    if (!(answered && (first = answer))) {
+      while (step.next != step.value.use_end()) {
+        mlir::OpOperand &use = *step.next++;
+        if (plays(use)) {
+          first = use.getOwner();
+          break;
+        }
+        mlir::Value next = onward(use);
+        if (!next)
+          continue;
+        if (auto found = known.find(next); found != known.end()) {
+          if ((first = found->second))
+            break;
+          continue;
+        }
+        stack.push_back({next, next.use_begin()});
+        deeper = true;
+        break;
+      }
+    }
+    answered = false;
+    if (deeper)
+      continue;
+    known[step.value] = first;
+    stack.pop_back();
+    if (stack.empty())
+      return first;
+    answer = first;
+    answered = true;
+  }
+}
+
 bool isLine(mlir::Value value) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(
       value.getType());
@@ -361,22 +417,16 @@ private:
   /// into the loops it is passed to. Each value's is found once, as the
   /// last pulse before a change.
   mlir::Operation *nextPulse(mlir::Value tone) {
-    if (auto found = pulsesAfter.find(tone); found != pulsesAfter.end())
-      return found->second;
-    mlir::Operation *first = nullptr;
-    for (mlir::OpOperand &use : tone.getUses()) {
-      mlir::Operation *user = use.getOwner();
-      if (isPulse(user) && toneOf(user) == tone) {
-        first = user;
-        break;
-      }
-      mlir::Value next =
-          isFrameChange(user) ? user->getResult(0) : enteredAs(use);
-      if (next && (first = nextPulse(next)))
-        break;
-    }
-    pulsesAfter[tone] = first;
-    return first;
+    return firstOnward(
+        tone, pulsesAfter,
+        [](mlir::OpOperand &use) {
+          mlir::Operation *user = use.getOwner();
+          return isPulse(user) && toneOf(user) == use.get();
+        },
+        [](mlir::OpOperand &use) {
+          mlir::Operation *user = use.getOwner();
+          return isFrameChange(user) ? user->getResult(0) : enteredAs(use);
+        });
   }
 
   /// The pulse each tone value was last played by before it, and the one
@@ -859,24 +909,19 @@ private:
   /// found once: a tone changed many times that no pulse plays with would
   /// else be followed to its end from every change on it.
   mlir::Operation *firstPulse(mlir::Value tone, bool intoLoops) {
-    llvm::DenseMap<mlir::Value, mlir::Operation *> &known = pulses[intoLoops];
-    if (auto found = known.find(tone); found != known.end())
-      return found->second;
-    mlir::Operation *first = nullptr;
-    for (mlir::OpOperand &use : tone.getUses()) {
-      mlir::Operation *user = use.getOwner();
-      if (isPulse(user) && toneOf(user) == tone && pulse::hasStart(user)) {
-        first = user;
-        break;
-      }
-      mlir::Value next = isFrameChange(user) ? user->getResult(0)
-                         : intoLoops         ? enteredAs(use)
-                                             : mlir::Value();
-      if (next && (first = firstPulse(next, intoLoops)))
-        break;
-    }
-    known[tone] = first;
-    return first;
+    return firstOnward(
+        tone, pulses[intoLoops],
+        [](mlir::OpOperand &use) {
+          mlir::Operation *user = use.getOwner();
+          return isPulse(user) && toneOf(user) == use.get() &&
+                 pulse::hasStart(user);
+        },
+        [intoLoops](mlir::OpOperand &use) {
+          mlir::Operation *user = use.getOwner();
+          return isFrameChange(user) ? user->getResult(0)
+                 : intoLoops         ? enteredAs(use)
+                                     : mlir::Value();
+        });
   }
 
   mlir::IntegerType i64;
@@ -1067,40 +1112,43 @@ private:
   /// that does not play the tone or runs a number of times not known.
   static bool tail(mlir::Value tone,
                    llvm::SmallVectorImpl<mlir::Operation *> &out) {
-    if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(tone))
-      return mlir::isa_and_nonnull<mlir::func::FuncOp>(
-          argument.getOwner()->getParentOp());
-    mlir::Operation *def = tone.getDefiningOp();
-    if (isPulse(def) || mlir::isa<pulse::GetDriveLineOp,
-                                  pulse::GetReadoutLineOp, pulse::ToneOp>(def))
-      return true;
-    if (isFrameChange(def)) {
-      // The changes made in a row, back to what they were made on: however
-      // many they are, without a call for each.
-      llvm::SmallVector<mlir::Operation *> row;
-      mlir::Value before = tone;
-      for (mlir::Operation *change = def; change && isFrameChange(change);
-           change = before.getDefiningOp()) {
-        row.push_back(change);
-        before = change->getOperand(0);
+    // The changes back to the latest pulse, latest first: however many
+    // they are and however many loops they pass, without a call for each.
+    llvm::SmallVector<mlir::Operation *> back;
+    for (mlir::Value value = tone;;) {
+      if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value)) {
+        if (!mlir::isa_and_nonnull<mlir::func::FuncOp>(
+                argument.getOwner()->getParentOp()))
+          return false;
+        break;
       }
-      if (!tail(before, out))
+      mlir::Operation *def = value.getDefiningOp();
+      if (isPulse(def) ||
+          mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp,
+                    pulse::ToneOp>(def))
+        break;
+      if (isFrameChange(def)) {
+        back.push_back(def);
+        value = def->getOperand(0);
+        continue;
+      }
+      auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def);
+      if (!loop)
         return false;
-      out.append(row.rbegin(), row.rend());
-      return true;
-    }
-    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
-      unsigned j = mlir::cast<mlir::OpResult>(tone).getResultNumber();
+      unsigned j = mlir::cast<mlir::OpResult>(value).getResultNumber();
       std::optional<int64_t> trips = pulse::constantTripCount(loop);
       if (!trips)
         return false;
-      if (*trips == 0)
-        return tail(loop.getInitArgs()[j], out);
+      if (*trips == 0) {
+        value = loop.getInitArgs()[j];
+        continue;
+      }
       if (passesThrough(loop, j))
         return false;
-      return tail(loop.getBody()->getTerminator()->getOperand(j), out);
+      value = loop.getBody()->getTerminator()->getOperand(j);
     }
-    return false;
+    out.append(back.rbegin(), back.rend());
+    return true;
   }
 
   /// Every change on the paths to `tone` since the pulses before it.
