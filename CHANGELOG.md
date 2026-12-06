@@ -1039,6 +1039,33 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Arms of a measurement-conditioned `if` may return values of their
+  own.** `if result: return 0` then `return 1`, an `if`/`else` with a
+  `return` of its own in each arm, nested such `if`s, `return 0 if result
+  else 1`, and helpers written so, were refused (`a function returns one
+  value whichever arm runs`). The function now returns the number the
+  measurement chose, as a name set in each arm is chosen, and the kernel
+  compiles to the program of the one that sets a number in each arm and
+  returns it once after the `if`; a simulation returns it for every shot.
+  Arms that return values an `if` cannot choose between (a tuple, a string,
+  a measurement made in an arm, a different measurement in each arm),
+  a value in one arm and none in the other, and a return inside a `for`
+  loop are refused with the reason, and the message says why: which arm
+  runs is known only when the program runs, so the function must return
+  one value whichever arm runs. The fix for a return in a loop is the loop
+  that keeps the value of the first round whose test holds in a name, in
+  the kernel's own words where its source has them. An error about a
+  number a helper's arms returned names it by the call: `the value pick()
+  returns from the measurement-conditioned if at line 3`. Kernels without
+  such arms trace as before, and do no more work.
+- **A `SimulationResult` prints on one line.** Its `repr` printed the whole
+  density matrix, every measurement, every branch and the records, 3,244
+  characters over 45 lines for two qudits of three levels. It now prints
+  what the result is, in the style of the other public objects:
+  `<SimulationResult qudits (0, 1), dims (3, 3), 0 measurements, 1 branch,
+  no records, 0.0 to 16.0 ns>`, with `acceptance` added after a
+  `postselect` that dropped branches. The fields and equality are
+  unchanged.
 - **Dividing a time by zero names the expression.** `10 * pulse.ns / 0`
   said `Fraction(1, 0)`, and `//`, `%` and `divmod` by a zero time spoke of
   integers; each now raises `ZeroDivisionError` that names what was
@@ -1806,6 +1833,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A quantum system of one qudit says "1 qudit".** Its `repr`, the `repr`
+  of a quantum system with parameter drift and the doctor's "Process quantum
+  system" line said `1 qudits`; they now say `1 qudit`, as
+  `<QuantumSystem transmon_lattice:1 (1 qudit)>`. Two or more qudits print
+  as before.
 - **A program with a coupling line simulates correctly on free-threaded
   CPython.** Its simulation ran a copy of the simulate function: the same
   code object with other globals. Free-threaded CPython 3.14 caches the

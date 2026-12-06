@@ -369,6 +369,17 @@ def _check(lowered: ScheduledKernel, limits: Controller | None) -> Sequence[str]
         found = _found(lowered, limits, machine._system)[0]
     else:
         found = _found(lowered, limits, None, (limits,))[0]
+    seen = _plain_view(lowered, _owners(lowered))
+    if any(len(line) > 2 for line in limits._all_lines):
+        from ._shared_lines import against
+
+        found = _joined(found, against(seen, limits))
+    if other and limits._analog:
+        # The limits of the other controller's drive lines' analog output,
+        # as the check of a program without a coupling line adds them.
+        from ._line_limits import violations as analog
+
+        found = _joined(found, analog(seen, limits)[0])
     return _joined(found, over)
 
 

@@ -160,6 +160,49 @@ All of this use case: :doc:`../../tutorials/by_use_case/describe_a_qpu`.
 
       Describe qudits, a coupling and calibrated pulses from measured numbers, and save them to a file
 
+Estimate resources
+~~~~~~~~~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/estimate_resources`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: What a Program Takes: Reading a Schedule's Resources
+      :link: ../../tutorials/schedule_resources.html?target=transmons
+      :link-type: url
+      :link-alt: What a Program Takes: Reading a Schedule's Resources
+
+      Read a parity round's length, its pulses, each line's busy and idle time and the drives at once, before it runs
+
+   .. grid-item-card:: Checking a Program Against Controller Limits
+      :link: tutorials/controller_headroom
+      :link-type: doc
+      :link-alt: Checking a Program Against Controller Limits
+
+      State a controller's limits, read how much of each a round uses, and what a kept loop and the structured export save
+
+   .. grid-item-card:: Budgeting a Round's Errors from Coherence and Readout
+      :link: ../../tutorials/error_budget.html?target=transmons
+      :link-type: url
+      :link-alt: Budgeting a Round's Errors from Coherence and Readout
+
+      Add each qubit's idle decay and dephasing, readout error and a bound for pulse time into a budget a round, and check it against a simulation
+
+   .. grid-item-card:: Breaking a Feedback Round into Its Stages
+      :link: tutorials/round_budget
+      :link-type: doc
+      :link-alt: Breaking a Feedback Round into Its Stages
+
+      Split a round with a decoder call into its stages, and see what feedback latency and a timeout add
+
+   .. grid-item-card:: Sizing a Simulation Before It Runs
+      :link: ../../tutorials/simulation_size.html?target=transmons
+      :link-type: url
+      :link-alt: Sizing a Simulation Before It Runs
+
+      Work out the dimension, memory, steps and branches of a round's simulation before it runs, and time a few small ones
+
 Simulation
 ~~~~~~~~~~
 

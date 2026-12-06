@@ -1,0 +1,738 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="540.81pt" height="210.88pt" viewBox="0 0 540.81 210.88" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">CNOT, step 5 of 6: after the control's second pi pulse</title>
+ <desc id="desc">After the control's second pi pulse of the CNOT from the middle qubit to the first. The target's Bloch vector projected on the y-z plane, seen along x, the axis of its quarter turn, with level 0 at the top and its path so far: with the control prepared in 0 (now in 0), the target is at y 0.90, z 0.00; with the control prepared in 1 (now in 1), the target is at y -0.88, z 0.00.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 210.88
+L 540.81 210.88
+L 540.81 0
+L 0 0
+L 0 210.88
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="line2d_1">
+    <path d="M 199.70 81.77
+L 199.63 78.86
+L 199.40 75.96
+L 199.02 73.08
+L 198.49 70.22
+L 197.81 67.39
+L 196.98 64.60
+L 196.01 61.86
+L 194.90 59.17
+L 193.65 56.55
+L 192.26 53.99
+L 190.74 51.51
+L 189.09 49.11
+L 187.32 46.81
+L 185.43 44.59
+L 183.43 42.48
+L 181.32 40.48
+L 179.11 38.59
+L 176.80 36.82
+L 174.40 35.17
+L 171.92 33.65
+L 169.37 32.27
+L 166.74 31.01
+L 164.05 29.90
+L 161.31 28.93
+L 158.52 28.10
+L 155.70 27.42
+L 152.83 26.89
+L 149.95 26.51
+L 147.05 26.29
+L 144.14 26.21
+L 141.24 26.29
+L 138.34 26.51
+L 135.45 26.89
+L 132.59 27.42
+L 129.76 28.10
+L 126.97 28.93
+L 124.23 29.90
+L 121.55 31.01
+L 118.92 32.27
+L 116.36 33.65
+L 113.88 35.17
+L 111.49 36.82
+L 109.18 38.59
+L 106.97 40.48
+L 104.86 42.48
+L 102.85 44.59
+L 100.97 46.81
+L 99.19 49.11
+L 97.55 51.51
+L 96.03 53.99
+L 94.64 56.55
+L 93.39 59.17
+L 92.27 61.86
+L 91.30 64.60
+L 90.48 67.39
+L 89.80 70.22
+L 89.27 73.08
+L 88.89 75.96
+L 88.66 78.86
+L 88.58 81.77
+L 88.66 84.68
+L 88.89 87.58
+L 89.27 90.46
+L 89.80 93.32
+L 90.48 96.15
+L 91.30 98.94
+L 92.27 101.68
+L 93.39 104.37
+L 94.64 106.99
+L 96.03 109.55
+L 97.55 112.03
+L 99.19 114.43
+L 100.97 116.74
+L 102.85 118.95
+L 104.86 121.06
+L 106.97 123.06
+L 109.18 124.95
+L 111.49 126.72
+L 113.88 128.37
+L 116.36 129.89
+L 118.92 131.27
+L 121.55 132.53
+L 124.23 133.64
+L 126.97 134.61
+L 129.76 135.44
+L 132.59 136.12
+L 135.45 136.65
+L 138.34 137.03
+L 141.24 137.25
+L 144.14 137.33
+L 147.05 137.25
+L 149.95 137.03
+L 152.83 136.65
+L 155.70 136.12
+L 158.52 135.44
+L 161.31 134.61
+L 164.05 133.64
+L 166.74 132.53
+L 169.37 131.27
+L 171.92 129.89
+L 174.40 128.37
+L 176.80 126.72
+L 179.11 124.95
+L 181.32 123.06
+L 183.43 121.06
+L 185.43 118.95
+L 187.32 116.74
+L 189.09 114.43
+L 190.74 112.03
+L 192.26 109.55
+L 193.65 106.99
+L 194.90 104.37
+L 196.01 101.68
+L 196.98 98.94
+L 197.81 96.15
+L 198.49 93.32
+L 199.02 90.46
+L 199.40 87.58
+L 199.63 84.68
+L 199.70 81.77
+" clip-path="url(#pa3f932193a)" style="fill: none; stroke: #b8bdc2; stroke-width: 0.9; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 88.58 81.77
+L 199.70 81.77
+" clip-path="url(#pa3f932193a)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_3">
+    <path d="M 144.14 137.33
+L 144.14 26.21
+" clip-path="url(#pa3f932193a)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_4">
+    <path d="M 144.14 26.21
+L 144.14 26.21
+L 144.15 26.21
+L 144.19 26.21
+L 144.32 26.21
+L 144.70 26.21
+L 145.50 26.23
+L 146.84 26.28
+L 148.54 26.39
+L 150.27 26.56
+L 152.00 26.78
+L 153.71 27.05
+L 155.42 27.38
+L 157.10 27.76
+L 158.79 28.20
+L 160.44 28.68
+L 162.10 29.23
+L 163.70 29.82
+L 165.33 30.47
+L 166.89 31.15
+L 168.46 31.91
+L 169.97 32.69
+L 171.49 33.54
+L 172.94 34.42
+L 174.41 35.37
+L 175.79 36.33
+L 177.19 37.37
+L 178.51 38.43
+L 179.83 39.55
+L 181.06 40.67
+L 182.04 41.60
+L 182.58 42.15
+L 182.84 42.42
+L 182.88 42.51
+L 182.89 42.54
+L 182.84 42.54
+L 182.83 42.55
+L 182.96 42.70
+L 182.08 41.92
+L 183.97 43.78
+L 180.99 41.00
+L 183.90 43.97
+L 181.89 42.01
+L 182.73 42.91
+L 182.47 42.70
+L 182.45 42.70
+L 182.38 42.70
+L 182.38 42.73
+L 182.39 42.82
+L 182.60 43.09
+L 183.04 43.67
+L 183.88 44.64
+L 184.87 45.93
+L 185.92 47.27
+L 186.85 48.65
+L 187.81 50.05
+L 188.65 51.50
+L 189.51 52.96
+L 190.25 54.47
+L 191.01 55.98
+L 191.66 57.54
+L 192.32 59.10
+L 192.87 60.71
+L 193.42 62.31
+L 193.87 63.96
+L 194.32 65.60
+L 194.67 67.28
+L 195.00 68.95
+L 195.25 70.65
+L 195.48 72.35
+L 195.63 74.07
+L 195.74 75.79
+L 195.80 77.52
+L 195.79 79.22
+L 195.74 80.55
+L 195.64 81.37
+L 195.54 81.73
+L 195.42 81.87
+L 195.33 81.90
+L 195.20 81.91
+L 195.11 81.90
+L 194.98 81.75
+L 194.87 82.67
+L 194.76 80.36
+L 194.62 83.96
+L 194.52 80.02
+L 194.39 82.70
+L 194.28 81.44
+L 194.15 81.75
+" clip-path="url(#pa3f932193a)" style="fill: none; stroke: #5b8c00; stroke-width: 1.6; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_5">
+    <defs>
+     <path id="mbefcc7cfda" d="M 0 1.75
+C 0.46 1.75 0.90 1.56 1.23 1.23
+C 1.56 0.90 1.75 0.46 1.75 0
+C 1.75 -0.46 1.56 -0.90 1.23 -1.23
+C 0.90 -1.56 0.46 -1.75 0 -1.75
+C -0.46 -1.75 -0.90 -1.56 -1.23 -1.23
+C -1.56 -0.90 -1.75 -0.46 -1.75 0
+C -1.75 0.46 -1.56 0.90 -1.23 1.23
+C -0.90 1.56 -0.46 1.75 0 1.75
+z
+" style="stroke: #000000; stroke-opacity: 0"/>
+    </defs>
+    <g clip-path="url(#pa3f932193a)">
+     <use xlink:href="#mbefcc7cfda" x="144.14" y="26.21" style="fill: #1a1a1a; stroke: #000000; stroke-opacity: 0"/>
+    </g>
+   </g>
+   <g id="text_1">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="144.14" y="20.83" transform="rotate(-0 144.14 20.83)">0</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="144.14" y="147.12" transform="rotate(-0 144.14 147.12)">1</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="202.48" y="77.63" transform="rotate(-0 202.48 77.63)">+y</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="85.81" y="77.63" transform="rotate(-0 85.81 77.63)">−y</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="55.25" y="9.71" transform="rotate(-0 55.25 9.71)">control prepared in 0</text>
+   </g>
+   <g id="patch_2">
+    <path d="M 146.14 81.77
+Q 169.15 81.76 190.69 81.75
+" style="fill: none; stroke: #1a1a1a; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 187.09 79.95
+L 190.69 81.75
+L 187.10 83.55
+z
+" style="fill: #1a1a1a; stroke: #1a1a1a; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #1a1a1a" x="144.14" y="160.08" transform="rotate(-0 144.14 160.08)">control now in 0</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_3">
+    <path d="M 33.37 187.70
+L 113.26 187.70
+L 113.26 179.58
+L 33.37 179.58
+z
+" clip-path="url(#p25b461fde4)" style="fill: #5b8c00; opacity: 0.45"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 113.26 187.70
+L 131.01 187.70
+L 131.01 179.58
+L 113.26 179.58
+z
+" clip-path="url(#p25b461fde4)" style="fill: #5b8c00"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 131.01 187.70
+L 210.89 187.70
+L 210.89 179.58
+L 131.01 179.58
+z
+" clip-path="url(#p25b461fde4)" style="fill: #5b8c00; opacity: 0.45"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 210.89 187.70
+L 228.64 187.70
+L 228.64 179.58
+L 210.89 179.58
+z
+" clip-path="url(#p25b461fde4)" style="fill: #5b8c00"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 228.64 202.78
+L 246.39 202.78
+L 246.39 194.66
+L 228.64 194.66
+z
+" clip-path="url(#p25b461fde4)" style="fill: #5b8c00"/>
+   </g>
+   <g id="line2d_6">
+    <path d="M 33.37 183.64
+L 264.14 183.64
+" clip-path="url(#p25b461fde4)" style="fill: none; stroke: #b8bdc2; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_7">
+    <path d="M 33.37 198.72
+L 264.14 198.72
+" clip-path="url(#p25b461fde4)" style="fill: none; stroke: #b8bdc2; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_8">
+    <path d="M 228.64 204.52
+L 228.64 178.42
+" clip-path="url(#p25b461fde4)" style="fill: none; stroke: #1a1a1a; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="30.61" y="185.72" transform="rotate(-0 30.61 185.72)">control</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="30.61" y="200.80" transform="rotate(-0 30.61 200.80)">target</text>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="73.32" y="176.50" transform="rotate(-0 73.32 176.50)">CR</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="122.13" y="176.50" transform="rotate(-0 122.13 176.50)">π</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="170.95" y="176.50" transform="rotate(-0 170.95 176.50)">−CR</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="219.76" y="176.50" transform="rotate(-0 219.76 176.50)">π</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="237.52" y="191.58" transform="rotate(-0 237.52 191.58)">X90</text>
+   </g>
+  </g>
+  <g id="axes_3">
+   <g id="line2d_9">
+    <path d="M 468.87 81.77
+L 468.80 78.86
+L 468.57 75.96
+L 468.19 73.08
+L 467.66 70.22
+L 466.98 67.39
+L 466.15 64.60
+L 465.18 61.86
+L 464.07 59.17
+L 462.82 56.55
+L 461.43 53.99
+L 459.91 51.51
+L 458.26 49.11
+L 456.49 46.81
+L 454.60 44.59
+L 452.60 42.48
+L 450.49 40.48
+L 448.28 38.59
+L 445.97 36.82
+L 443.57 35.17
+L 441.09 33.65
+L 438.54 32.27
+L 435.91 31.01
+L 433.22 29.90
+L 430.48 28.93
+L 427.69 28.10
+L 424.86 27.42
+L 422.00 26.89
+L 419.12 26.51
+L 416.22 26.29
+L 413.31 26.21
+L 410.40 26.29
+L 407.51 26.51
+L 404.62 26.89
+L 401.76 27.42
+L 398.93 28.10
+L 396.14 28.93
+L 393.40 29.90
+L 390.71 31.01
+L 388.09 32.27
+L 385.53 33.65
+L 383.05 35.17
+L 380.66 36.82
+L 378.35 38.59
+L 376.14 40.48
+L 374.03 42.48
+L 372.02 44.59
+L 370.13 46.81
+L 368.36 49.11
+L 366.72 51.51
+L 365.20 53.99
+L 363.81 56.55
+L 362.56 59.17
+L 361.44 61.86
+L 360.47 64.60
+L 359.65 67.39
+L 358.97 70.22
+L 358.44 73.08
+L 358.06 75.96
+L 357.83 78.86
+L 357.75 81.77
+L 357.83 84.68
+L 358.06 87.58
+L 358.44 90.46
+L 358.97 93.32
+L 359.65 96.15
+L 360.47 98.94
+L 361.44 101.68
+L 362.56 104.37
+L 363.81 106.99
+L 365.20 109.55
+L 366.72 112.03
+L 368.36 114.43
+L 370.13 116.74
+L 372.02 118.95
+L 374.03 121.06
+L 376.14 123.06
+L 378.35 124.95
+L 380.66 126.72
+L 383.05 128.37
+L 385.53 129.89
+L 388.09 131.27
+L 390.71 132.53
+L 393.40 133.64
+L 396.14 134.61
+L 398.93 135.44
+L 401.76 136.12
+L 404.62 136.65
+L 407.51 137.03
+L 410.40 137.25
+L 413.31 137.33
+L 416.22 137.25
+L 419.12 137.03
+L 422.00 136.65
+L 424.86 136.12
+L 427.69 135.44
+L 430.48 134.61
+L 433.22 133.64
+L 435.91 132.53
+L 438.54 131.27
+L 441.09 129.89
+L 443.57 128.37
+L 445.97 126.72
+L 448.28 124.95
+L 450.49 123.06
+L 452.60 121.06
+L 454.60 118.95
+L 456.49 116.74
+L 458.26 114.43
+L 459.91 112.03
+L 461.43 109.55
+L 462.82 106.99
+L 464.07 104.37
+L 465.18 101.68
+L 466.15 98.94
+L 466.98 96.15
+L 467.66 93.32
+L 468.19 90.46
+L 468.57 87.58
+L 468.80 84.68
+L 468.87 81.77
+" clip-path="url(#p903ca15a42)" style="fill: none; stroke: #b8bdc2; stroke-width: 0.9; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_10">
+    <path d="M 357.75 81.77
+L 468.87 81.77
+" clip-path="url(#p903ca15a42)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_11">
+    <path d="M 413.31 137.33
+L 413.31 26.21
+" clip-path="url(#p903ca15a42)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_12">
+    <path d="M 413.31 26.39
+L 413.32 26.39
+L 413.30 26.39
+L 413.28 26.39
+L 413.13 26.39
+L 412.78 26.39
+L 411.97 26.40
+L 410.66 26.44
+L 408.95 26.55
+L 407.24 26.72
+L 405.51 26.94
+L 403.82 27.22
+L 402.11 27.54
+L 400.45 27.93
+L 398.76 28.36
+L 397.14 28.85
+L 395.48 29.39
+L 393.90 29.98
+L 392.29 30.62
+L 390.75 31.32
+L 389.18 32.06
+L 387.69 32.86
+L 386.19 33.69
+L 384.76 34.59
+L 383.31 35.51
+L 381.94 36.50
+L 380.57 37.52
+L 379.26 38.59
+L 377.97 39.70
+L 376.75 40.84
+L 375.79 41.75
+L 375.26 42.32
+L 375.01 42.59
+L 374.96 42.68
+L 374.97 42.70
+L 375.02 42.71
+L 375.05 42.71
+L 374.92 42.86
+L 375.81 42.09
+L 373.93 43.87
+L 376.91 40.99
+L 374.03 43.86
+L 376.03 41.82
+L 375.21 42.74
+L 375.47 42.50
+L 375.50 42.52
+L 375.57 42.50
+L 375.59 42.55
+L 375.58 42.62
+L 375.39 42.91
+L 374.96 43.47
+L 374.17 44.48
+L 373.19 45.74
+L 372.17 47.11
+L 371.26 48.45
+L 370.33 49.89
+L 369.51 51.30
+L 368.67 52.80
+L 367.95 54.26
+L 367.21 55.82
+L 366.59 57.34
+L 365.95 58.94
+L 365.42 60.51
+L 364.88 62.15
+L 364.46 63.77
+L 364.02 65.43
+L 363.70 67.09
+L 363.37 68.78
+L 363.14 70.48
+L 362.93 72.18
+L 362.80 73.90
+L 362.69 75.61
+L 362.66 77.36
+L 362.67 79.04
+L 362.74 80.40
+L 362.84 81.17
+L 362.95 81.57
+L 363.07 81.67
+L 363.19 81.74
+L 363.31 81.71
+L 363.43 81.74
+L 363.56 81.56
+L 363.69 82.50
+L 363.80 80.27
+L 363.95 83.92
+L 364.06 80.16
+L 364.20 82.85
+L 364.33 81.62
+L 364.46 81.92
+" clip-path="url(#p903ca15a42)" style="fill: none; stroke: #5b8c00; stroke-width: 1.6; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_13">
+    <g clip-path="url(#p903ca15a42)">
+     <use xlink:href="#mbefcc7cfda" x="413.31" y="26.39" style="fill: #1a1a1a; stroke: #000000; stroke-opacity: 0"/>
+    </g>
+   </g>
+   <g id="text_14">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="413.31" y="20.83" transform="rotate(-0 413.31 20.83)">0</text>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="413.31" y="147.12" transform="rotate(-0 413.31 147.12)">1</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="471.65" y="77.63" transform="rotate(-0 471.65 77.63)">+y</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="354.97" y="77.63" transform="rotate(-0 354.97 77.63)">−y</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="324.42" y="9.71" transform="rotate(-0 324.42 9.71)">control prepared in 1</text>
+   </g>
+   <g id="patch_8">
+    <path d="M 411.31 81.78
+Q 388.89 81.84 367.91 81.91
+" style="fill: none; stroke: #1a1a1a; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 371.52 83.70
+L 367.91 81.91
+L 371.51 80.10
+z
+" style="fill: #1a1a1a; stroke: #1a1a1a; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="text_19">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #1a1a1a" x="413.31" y="160.08" transform="rotate(-0 413.31 160.08)">control now in 1</text>
+   </g>
+  </g>
+  <g id="axes_4">
+   <g id="patch_9">
+    <path d="M 302.54 187.70
+L 320.29 187.70
+L 320.29 179.58
+L 302.54 179.58
+z
+" clip-path="url(#p5f0fcbfcee)" style="fill: #5b8c00"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 320.29 187.70
+L 400.18 187.70
+L 400.18 179.58
+L 320.29 179.58
+z
+" clip-path="url(#p5f0fcbfcee)" style="fill: #5b8c00; opacity: 0.45"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 400.18 187.70
+L 417.93 187.70
+L 417.93 179.58
+L 400.18 179.58
+z
+" clip-path="url(#p5f0fcbfcee)" style="fill: #5b8c00"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 417.93 187.70
+L 497.81 187.70
+L 497.81 179.58
+L 417.93 179.58
+z
+" clip-path="url(#p5f0fcbfcee)" style="fill: #5b8c00; opacity: 0.45"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 497.81 187.70
+L 515.56 187.70
+L 515.56 179.58
+L 497.81 179.58
+z
+" clip-path="url(#p5f0fcbfcee)" style="fill: #5b8c00"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 515.56 202.78
+L 533.31 202.78
+L 533.31 194.66
+L 515.56 194.66
+z
+" clip-path="url(#p5f0fcbfcee)" style="fill: #5b8c00"/>
+   </g>
+   <g id="line2d_14">
+    <path d="M 302.54 183.64
+L 533.31 183.64
+" clip-path="url(#p5f0fcbfcee)" style="fill: none; stroke: #b8bdc2; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_15">
+    <path d="M 302.54 198.72
+L 533.31 198.72
+" clip-path="url(#p5f0fcbfcee)" style="fill: none; stroke: #b8bdc2; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_16">
+    <path d="M 515.56 204.52
+L 515.56 178.42
+" clip-path="url(#p5f0fcbfcee)" style="fill: none; stroke: #1a1a1a; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="text_20">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="299.77" y="185.72" transform="rotate(-0 299.77 185.72)">control</text>
+   </g>
+   <g id="text_21">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="299.77" y="200.80" transform="rotate(-0 299.77 200.80)">target</text>
+   </g>
+   <g id="text_22">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="311.42" y="176.50" transform="rotate(-0 311.42 176.50)">X</text>
+   </g>
+   <g id="text_23">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="360.24" y="176.50" transform="rotate(-0 360.24 176.50)">CR</text>
+   </g>
+   <g id="text_24">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="409.05" y="176.50" transform="rotate(-0 409.05 176.50)">π</text>
+   </g>
+   <g id="text_25">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="457.87" y="176.50" transform="rotate(-0 457.87 176.50)">−CR</text>
+   </g>
+   <g id="text_26">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="506.69" y="176.50" transform="rotate(-0 506.69 176.50)">π</text>
+   </g>
+   <g id="text_27">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="524.44" y="191.58" transform="rotate(-0 524.44 191.58)">X90</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pa3f932193a">
+   <rect x="55.25" y="2.88" width="177.79" height="157.79"/>
+  </clipPath>
+  <clipPath id="p25b461fde4">
+   <rect x="19.53" y="168.56" width="249.23" height="39.44"/>
+  </clipPath>
+  <clipPath id="p903ca15a42">
+   <rect x="324.42" y="2.88" width="177.79" height="157.79"/>
+  </clipPath>
+  <clipPath id="p5f0fcbfcee">
+   <rect x="288.70" y="168.56" width="249.23" height="39.44"/>
+  </clipPath>
+ </defs>
+</svg>
