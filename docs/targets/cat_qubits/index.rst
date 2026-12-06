@@ -7,10 +7,10 @@ Cat Qubits
 
 A qubit stored in two coherent states of a microwave resonator, held in
 place by an engineered loss of photon pairs and read through a transmon
-ancilla. The target is in development: a program on its storage, buffer
-and ancilla compiles for a control system and is checked against its
-controllers' limits today, its storage mode and ancilla simulate, and the
-table on :doc:`target` says what is planned.
+ancilla. The target is in development: a program on its storage, buffer,
+pump and ancilla compiles for a control system, is checked against its
+controllers' limits and simulates today, and the table on :doc:`target`
+says what is planned.
 
 .. list-table:: The pages of this target
    :header-rows: 1

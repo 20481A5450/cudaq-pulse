@@ -50,10 +50,13 @@
        public entry point yet.
    * - The pump as a coupling line with a tone of its own, whose phase turns
        the cat
-     - Planned
-     - Coupling lines are built (``get_coupling_line``, a baseband control
-       of a coupling or a tuning); a coupling given an operator takes no
-       control yet, and the line's tone is planned.
+     - Built
+     - ``Coupling((s, b), 0.0, operator=..., control=...)`` and
+       ``get_coupling_line(s, b)``; ``drive(p, w, tone=p.tone)`` drives it
+       at the frequency the operator turns at, and a phase or frequency
+       change of the storage's or the buffer's tone is followed on it. It
+       compiles, is scheduled and is checked against its controller's
+       limits, and ``pulse.simulate`` takes it in the rotating-wave form.
    * - A density matrix where it fits, trajectories beyond, each result with
        its statistical error
      - Planned

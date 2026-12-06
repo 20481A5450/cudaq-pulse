@@ -120,7 +120,7 @@ cat qubits and neutral atoms are in development.
       :link-type: doc
       :link-alt: Cat Qubits
 
-      A qubit in two coherent states of a resonator. A program on its storage, buffer and ancilla compiles for a control system today; the pump's line is planned.
+      A qubit in two coherent states of a resonator. A program on its storage, buffer, pump and ancilla compiles for a control system and simulates today.
 
    .. grid-item-card:: Neutral Atoms
       :link: targets/neutral_atoms/index
