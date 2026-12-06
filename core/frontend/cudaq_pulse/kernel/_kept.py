@@ -24,7 +24,6 @@ from ._emitter import (
     _in_arm,
     _made_in_if,
     _NotMeasurement,
-    _watch_choices,
 )
 from .ir_builder import (
     AnswerValue,
@@ -43,6 +42,7 @@ from ._conditions import (
     _bit_select,
     _held,
     _truth_arm,
+    _watch_choices,
     bit_select,
     chosen_condition,
     is_condition,

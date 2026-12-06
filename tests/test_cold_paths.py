@@ -575,12 +575,7 @@ _FIRST_COMPILE = {
     # (loaded there) where a name is neither in the table nor range, and
     # their keywords handed over as one argument. None of it runs in a
     # program that takes neither a coupling line nor a move line.
-    # And 3 nodes (31,647 -> 31,650): the arms of an if that leave equal
-    # numbers on a name, and the values of a number results chose, are one
-    # value only where they are one number: ir_builder.same_number in place
-    # of ==, at the name's merge and in _choose (its import, 1 node), so
-    # that 0.0 and -0.0 are two.
-    "cudaq_pulse.kernel._emitter": 31_650,
+    "cudaq_pulse.kernel._emitter": 31_647,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

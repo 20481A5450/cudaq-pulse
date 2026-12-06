@@ -830,34 +830,6 @@ def _choice_condition(choice: _Choice, emitter: PulseIREmitter) -> Any:
     return _choice_condition(choice, emitter)
 
 
-# Make *builder* raise ``_ChosenOperandError`` for an op given a choice,
-# before the op has any effect. Until a trace makes its first choice the
-# builder is left as it is, so other programs pay nothing for this.
-def _watch_choices(builder: Any) -> None:
-    if getattr(builder, "_unwatched_emit", None) is not None:
-        return
-    emit = builder.emit
-
-    def watched(
-        kind: str,
-        operands: tuple[Any, ...] = (),
-        result_types: tuple[str, ...] = (),
-        attrs: dict[str, Any] | None = None,
-    ) -> tuple[IRValue, ...]:
-        for v in operands:
-            if v.__class__ is _Choice:
-                raise _ChosenOperandError
-        if attrs:
-            for v in attrs.values():
-                if v.__class__ is not float and v.__class__ is not int:
-                    if _find_choice(v) is not None:
-                        raise _ChosenOperandError
-        return emit(kind, operands, result_types, attrs)  # type: ignore[no-any-return]
-
-    builder._unwatched_emit = emit
-    builder.emit = watched
-
-
 class _RegionDone:
     """Returned by ``_loop`` when an if-arm reaches its join point."""
 

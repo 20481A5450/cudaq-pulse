@@ -479,6 +479,103 @@ def test_complex_numbers_whose_parts_are_zeros_of_two_signs_are_refused_as_two()
     # One complex number in both arms is still one value.
     one = _measured(_arms("return complex(1.0, -0.0)", "return complex(1.0, -0.0)"))
     assert _signed(_returned(one)) == _signed(complex(1.0, -0.0))
+    # Zeros of two signs in the real part are two as well.
+    with pytest.raises(CompilationError) as e:
+        _compile(_measured(_arms("return complex(0.0, 0.0)", "return complex(-0.0, 0.0)")))
+    assert "leave complex 0j and complex (-0+0j) on it" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    ("body", "spec"),
+    [
+        # An elif chain.
+        (
+            "    if m:\n        v = 0.0\n    elif m2:\n        v = -0.0\n    else:\n"
+            "        v = 0.0\n    return v\n",
+            ("chosen", _R0, 0.0, ("chosen", _R1, -0.0, 0.0)),
+        ),
+        # Negation and min of a zero the measurement chose.
+        ("    x = 0.0 if m else -0.0\n    return -x\n", ("chosen", _R0, -0.0, 0.0)),
+        ("    x = 0.0 if m else -0.0\n    return min(x, 0.0)\n", ("chosen", _R0, 0.0, -0.0)),
+        # abs gives one zero whatever the measurement chose.
+        ("    x = 0.0 if m else -0.0\n    return abs(x)\n", 0.0),
+    ],
+)
+def test_zeros_of_two_signs_through_elif_and_arithmetic(body, spec):
+    assert _signed(_returned(_measured(body))) == _signed(spec)
+
+
+def test_numpy_float64_zeros_of_two_signs_in_the_arms_are_two_values():
+    import numpy as np
+
+    for body in (
+        _arms("return np.float64(0.0)", "return np.float64(-0.0)"),
+        _arms("v = np.float64(0.0)", "v = np.float64(-0.0)") + "    return v\n",
+    ):
+        chosen, readout, then, other = _returned(_measured(body, head="import numpy as np\n"))
+        assert (chosen, readout) == ("chosen", _R0)
+        assert type(then) is np.float64 and type(other) is np.float64
+        assert (then.hex(), other.hex()) == ((0.0).hex(), (-0.0).hex())
+
+
+# A kernel whose op reads a zero the measurement chose, with 0.0 and -0.0
+# in the arms (*zero* is "-0.0") or 0.0 in both (*zero* is "0.0").
+_OP_READS_A_CHOSEN_ZERO = {
+    "drive": "    drive(d, square(16, 0.2))\n    m = readout(r, square(300, 0.05))\n"
+    "    if m:\n        v = 0.0\n    else:\n        v = {zero}\n"
+    "    drive(d, square(8, v))\n    drive(d, square(8, 0.1))\n",
+    "arithmetic, an amplitude and a phase": "    m = readout(r, square(300, 0.05))\n"
+    "    x = 1.0 if m else {one}\n    drive(d, gaussian(16, 0.1 + x * 0.0, 4.0))\n"
+    "    shift_phase(d.tone, x * 0.0)\n",
+    "in a loop, and after it": "    v = 1.0\n    for i in range(4):\n"
+    "        m = readout(r, square(64, 0.05))\n        if m:\n            v = 0.0\n"
+    "        else:\n            v = {zero}\n        drive(d, square(8, v))\n"
+    "    drive(d, square(8, v))\n",
+    "after a loop that follows the if": "    m = readout(r, square(300, 0.05))\n"
+    "    if m:\n        v = 0.0\n    else:\n        v = {zero}\n    for i in range(3):\n"
+    "        drive(d, square(8, v))\n        v = 0.0 * v\n    drive(d, square(8, v))\n",
+}
+
+
+def _op_kernel(body, zero):
+    source = "def k(q):\n    d = get_drive_line(q)\n    r = get_readout_line(q)\n" + body.format(
+        zero=zero, one="1.0" if zero == "0.0" else "-1.0"
+    )
+    scope = dict(vars(pulse.ops))
+    exec(compile(source, "<k>", "exec"), scope)
+    return pulse.kernel(scope["k"])
+
+
+@pytest.mark.parametrize("name", sorted(_OP_READS_A_CHOSEN_ZERO))
+def test_an_op_reads_zeros_of_two_signs_as_one_zero(name):
+    # The pulse is the same with either zero: no branch, no select, the
+    # program and its schedule as where the arms leave one zero.
+    body = _OP_READS_A_CHOSEN_ZERO[name]
+    signed = _compile(_op_kernel(body, "-0.0"))
+    one = _compile(_op_kernel(body, "0.0"))
+    assert "scf.if" not in signed.mlir() and "select" not in signed.mlir()
+    assert signed.mlir() == one.mlir()
+    assert signed.schedule == one.schedule
+    assert signed.export_to_controller(sample_rate_ghz=2.0) == one.export_to_controller(
+        sample_rate_ghz=2.0
+    )
+    assert signed.export_to_controller(version=2) == one.export_to_controller(version=2)
+
+
+def test_an_op_reads_one_zero_while_the_call_returns_the_chosen_sign():
+    body = _OP_READS_A_CHOSEN_ZERO["drive"].format(zero="-0.0") + "    return v\n"
+    scope = dict(vars(pulse.ops))
+    exec(
+        compile(
+            "def k(q):\n    d = get_drive_line(q)\n    r = get_readout_line(q)\n" + body,
+            "<k>",
+            "exec",
+        ),
+        scope,
+    )
+    kernel = pulse.kernel(scope["k"])
+    assert "scf.if" not in _compile(kernel).mlir()
+    assert _signed(_returned(kernel)) == _signed(("chosen", _R0, 0.0, -0.0))
 
 
 def test_two_measurements_the_arms_return_are_refused_for_what_they_are():

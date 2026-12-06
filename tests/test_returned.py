@@ -251,6 +251,20 @@ _SIGNED = {
         "if c:\n        if a and b:\n            v = 0.0\n        else:\n            v = -0.0\n"
         "    else:\n        v = 1.0\n    return v"
     ),
+    "an elif chain": (
+        "if a:\n        v = 0.0\n    elif b:\n        v = -0.0\n    else:\n        v = 0.0\n"
+        "    return v"
+    ),
+    "-x": "x = 0.0 if a else -0.0\n    return -x",
+    "min": "x = 0.0 if a else -0.0\n    return min(x, 0.0)",
+    "a loop after the if, an op reading the name": (
+        "v = 0.0\n    if a:\n        v = -0.0\n    for i in range(3):\n"
+        "        drive(d, square(16, v))\n        v = -v\n    return v"
+    ),
+    "the if in a loop, an op reading the name": (
+        "v = 1.0\n    for i in range(3):\n        if a:\n            v = -0.0\n"
+        "        else:\n            v = 0.0\n        drive(d, square(16, v))\n    return v"
+    ),
 }
 
 
@@ -335,6 +349,29 @@ def test_a_number_handed_to_a_classical_function_is_also_returned():
         assert [call.inputs for call in branch.calls] == [(sum(branch.levels),)]
 
 
+def test_a_classical_function_given_a_chosen_zero_gets_its_sign():
+    @pulse.classical(max_latency_ns=200, link="controller")
+    def signed(x: float) -> bool:
+        return math.copysign(1.0, x) > 0
+
+    def zeros(qudit):
+        d, r = get_drive_line(qudit), get_readout_line(qudit)
+        drive(d, square(16, 0.2))
+        sync(d, r)
+        a = readout(r, square(64, 0.05))
+        x = 0.0 if a else -0.0
+        drive(d, square(16, x))
+        signed.submit(x)
+        return x
+
+    program = pulse.compile(pulse.kernel(zeros), control_system=CS).lower(Q0)
+    result = pulse.simulate(program, levels=2, shots_count=SHOTS, seed=7)
+    for branch in result.branches:
+        (call,) = branch.calls
+        sign = 1.0 if branch.levels[0] else -1.0
+        assert [math.copysign(1.0, v) for v in call.inputs] == [sign]
+
+
 @pytest.mark.level0
 def test_nothing_is_returned_without_a_return_or_without_shots():
     kernel = pulse.kernel(_kernel("pass"))
@@ -350,6 +387,23 @@ def test_nothing_is_returned_without_a_return_or_without_shots():
     result = pulse.simulate(measured, levels=2, shots_count=10, seed=1)
     before = set(vars(result))
     assert result.returned.shape == (10,) and set(vars(result)) == before
+
+
+def test_zeros_of_two_signs_chosen_in_a_kept_loop_are_refused_by_name_when_returned():
+    # The host cannot read which zero a measurement inside the loop chose,
+    # as for any two numbers; an op reading it in the loop plays one zero.
+    body = (
+        "v = 1.0\n    for i in range(4):\n        m = readout(r, square(64, 0.05))\n"
+        "        if m:\n            v = 0.0\n        else:\n            v = -0.0\n"
+        "        drive(d, square(16, v))\n    return v"
+    )
+    with pytest.raises(
+        pulse.CompilationError,
+        match="returns a value chosen by a measurement made inside a loop or branch",
+    ):
+        pulse.kernel(_kernel(body))(Q0)
+    played = body.replace("\n    return v", "")
+    assert "scf.if" not in pulse.compile(pulse.kernel(_kernel(played))).lower(Q0).mlir()
 
 
 def test_what_stays_refused_is_refused_by_name():
