@@ -1075,6 +1075,12 @@ def gaps(
                         line.inner.append((event, _Timed(meet, event), _Timed(meet, event), "sync"))
             continue
         if event.kind == "move":
+            # A move holds its move line, as any timed op holds its own: a
+            # sync with that line meets where the move ends.
+            if event.line >= 0:
+                known = free.get(event.line)
+                if known is None or event.end >= known.at:
+                    free[event.line] = _Timed(event.end, event)
             # Laid over the gaps by time at the end, as the qudit's own
             # readouts are: a move need not run in the gap open as written.
             if not any(copy for _, copy, _ in event.path):
@@ -1231,7 +1237,7 @@ def _sync_shifts(
         event: _Event = item
         if event.kind != "sync":
             note(event)
-            if event.line >= 0 and event.kind in ("drive", "readout", "wait"):
+            if event.line >= 0 and event.kind in ("drive", "readout", "wait", "move"):
                 last = free.get(event.line)
                 if last is None or event.end >= last.at:
                     free[event.line] = _Timed(event.end, event)

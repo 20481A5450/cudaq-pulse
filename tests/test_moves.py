@@ -544,7 +544,8 @@ def test_a_program_that_moves_qudits_and_holds_a_coupling_line_is_refused():
     box = BOX.with_coupling_lines([CouplingLine(1)])
     with pytest.raises(
         UnsupportedError,
-        match="a program that moves qudits and holds a coupling line is not supported yet",
+        match=r"a program that moves qudit 0 on move line 'mover' and holds the coupling "
+        r"line of qudits \[1\] is not supported yet",
     ):
         pulse.compile(both, quantum_system=tuned, control_system=box).lower(q[0], q[1], q[2], q[3])
 
@@ -581,3 +582,347 @@ def test_the_site_tree_of_a_module_that_moves_qudits_and_holds_a_coupling_line_i
         match="a program that moves qudits and holds a coupling line is not supported yet",
     ):
         module.site_tree()
+
+
+# ── A wait whose length is a float argument ───────────────────────────────
+
+
+@pulse.kernel
+def drive_held_by_an_argument(a, b, c, d, tau: float):
+    mover = get_move_line()
+    raman = get_drive_line(a)
+    drive(raman, square(200, 0.1))
+    wait(raman, tau)
+    drive(raman, square(200, 0.1))
+    wait(mover, 1000)
+    move(mover, a, to=(16,))
+
+
+@pulse.kernel
+def drive_held_5000(a, b, c, d):
+    mover = get_move_line()
+    raman = get_drive_line(a)
+    drive(raman, square(200, 0.1))
+    wait(raman, 5000)
+    drive(raman, square(200, 0.1))
+    wait(mover, 1000)
+    move(mover, a, to=(16,))
+
+
+def outcome(make):
+    """The schedule *make* gives, or the message of the CompilationError."""
+    try:
+        low = make()
+    except pulse.CompilationError as error:
+        return str(error)
+    return [(e.kind, e.start_cycles, e.duration_cycles) for e in low.schedule]
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [pytest.param("asap", marks=pytest.mark.level0), "alap", "rcp", "alap_rcp"],
+)
+def test_each_calls_schedule_is_checked_where_a_float_argument_sets_a_wait(policy):
+    # Qudit 0 is carried 1 us..41 us; with tau = 5000 ns its second drive is at
+    # 5.2 us under asap. The check of the module traced with tau unknown saw a
+    # wait of 0: the call's schedule is checked again, as the same program
+    # with 5000 written in is. Under alap the drives end with the move with
+    # any tau, which compile refuses.
+    q = QS.qudits
+
+    def given(tau):
+        def make():
+            compiled = pulse.compile(
+                drive_held_by_an_argument, quantum_system=QS, control_system=BOX, schedule=policy
+            )
+            return compiled.lower(q[0], q[1], q[2], q[3], tau)
+
+        return make
+
+    written = outcome(lambda: lowered(drive_held_5000, schedule=policy))
+    assert "reaches qudit 0 meanwhile" in written
+    assert "reaches qudit 0 meanwhile" in outcome(given(5000.0))
+    if policy in ("asap", "rcp"):
+        assert outcome(given(5000.0)) == written
+        # Lengths with which nothing reaches the qudit in transit compile.
+        assert outcome(given(0.0))[0] == ("drive", 0, 200)
+        assert outcome(given(100_000.0))[-1] == ("drive", 100_200, 200)
+        # So does every call of one compiled program, and its pickle.
+        import pickle
+
+        compiled = pulse.compile(
+            drive_held_by_an_argument, quantum_system=QS, control_system=BOX, schedule=policy
+        )
+        generic = pickle.loads(pickle.dumps(compiled.lower(q[0], q[1], q[2], q[3], 0.0)._generic))
+        for program in (compiled.lower(q[0], q[1], q[2], q[3], 0.0)._generic, generic):
+            program.bind([100_000.0])
+            with pytest.raises(pulse.CompilationError, match="reaches qudit 0 meanwhile"):
+                program.bind([5000.0])
+
+
+# ── The walk a backend reads ──────────────────────────────────────────────
+
+
+class Carrier:
+    """A backend that carries qudits between sites (``move_lines = True``)."""
+
+    name = "carrier"
+
+    def __init__(self, move_lines=True):
+        if move_lines is not None:
+            self.move_lines = move_lines
+
+
+def walked(nodes):
+    """The nodes of a walk's tree, loops and arms walked."""
+    for node in nodes:
+        if node[0] == "for":
+            yield node
+            yield from walked(node[2])
+        elif node[0] == "if":
+            yield from walked(node[1])
+            yield from walked(node[2])
+        else:
+            yield node
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [pytest.param("asap", marks=pytest.mark.level0), "alap", "rcp", "alap_rcp"],
+)
+def test_a_backend_that_plays_move_lines_reads_the_moves_through_the_walk(policy):
+    from cudaq_pulse import backends
+
+    low = lowered(waits_and_syncs, schedule=policy)
+    lines, nodes, _ = backends._program_tree(Carrier(), low)
+    assert lines == [("move", (), "mover"), ("drive", 1)]
+    found = list(walked(nodes))
+    site_lines, site_tree = low._module.site_tree()
+    (expected,) = moves_of(site_tree)
+    (move_node,) = [node for node in found if node[0] == "move"]
+    # The timed fields of any node, then the qudits, the sites they leave and
+    # the sites they reach.
+    assert move_node[0] == "move" and move_node[2] == 0 and move_node[3] == -1
+    assert move_node[4:6] == tuple(expected[4:6]) == (expected[4], 40_000)
+    assert move_node[8:] == ((0,), (0,), (16,))
+    # The wait and the sync name the move line, as they name any line.
+    (wait,) = [node for node in found if node[0] == "wait"]
+    assert (wait[2], wait[4], wait[5]) == (0, expected[4] - 500, 500)
+    (joined,) = [node for node in found if node[0] == "sync"]
+    assert sorted(joined[2]) == [0, 1]
+
+
+@pytest.mark.level0
+def test_the_walk_gives_a_kept_loops_moves_their_shift_per_round():
+    from cudaq_pulse import backends
+
+    low = lowered(kept_cycle)
+    lines, nodes, _ = backends._program_tree(Carrier(), low)
+    loops = [node for node in nodes if node[0] == "for"]
+    assert [loop[1] for loop in loops] == [1000]
+    out, back = [node for node in walked(nodes) if node[0] == "move"]
+    assert (out[4], back[4]) == (0, 40_200)
+    assert out[6] == back[6] == [80_200]
+    assert (out[8], out[9], out[10]) == ((0, 1), (0, 1), (16, 17))
+    assert (back[8], back[9], back[10]) == ((0, 1), (16, 17), (0, 1))
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("says", [None, False, 1, "yes"])
+def test_a_backend_that_does_not_play_move_lines_is_refused_by_name(says):
+    import pickle
+
+    from cudaq_pulse import backends
+
+    low = lowered(waits_and_syncs)
+    for program in (low, pickle.loads(pickle.dumps(low))):
+        with pytest.raises(
+            backends.IncompatibleBackendError,
+            match=r"backend 'carrier' does not play move lines, and this program moves qudits "
+            r"on move line 'mover' \(line 0\)",
+        ):
+            backends._program_tree(Carrier(move_lines=says), program)
+
+
+@pulse.kernel
+def drive_only(a, b, c, d):
+    drive(get_drive_line(a), square(40, 0.1))
+
+
+@pytest.mark.level0
+def test_a_program_that_moves_no_qudit_is_walked_as_before():
+    from cudaq_pulse import backends
+
+    tree = backends._program_tree(Carrier(move_lines=None), lowered(drive_only))
+    assert tree[0] == [("drive", 0)]
+
+
+# ── Beside a classical call, a select and a kernel with its own schedule ──
+
+
+@pulse.classical(max_latency_ns=200)
+def decided(bits: pulse.Length[pulse.Bits, 1]) -> float:
+    return 0.1 + 0.1 * bits[0]
+
+
+@pulse.kernel
+def moved_beside_a_call(a, b, c, d):
+    mover = get_move_line()
+    m = readout(get_readout_line(c), square(100, 0.2))
+    amplitude = decided.submit([m]).result()
+    drive(get_drive_line(b), gaussian(40, amplitude, 10.0))
+    move(mover, a, to=(16,))
+
+
+@pulse.kernel
+def moved_beside_a_select(a, b, c, d):
+    mover = get_move_line()
+    if readout(get_readout_line(c), square(100, 0.05)):
+        amplitude = 0.1
+    else:
+        amplitude = 0.2
+    drive(get_drive_line(b), square(40, amplitude))
+    move(mover, a, to=(16,))
+
+
+@pulse.kernel(schedule="alap")
+def scheduled_alone(a):
+    drive(get_drive_line(a), square(40, 0.1))
+
+
+@pulse.kernel
+def moved_beside_a_scheduled_kernel(a, b, c, d):
+    mover = get_move_line()
+    drive(get_drive_line(b), gaussian(40, 0.2, 10.0))
+    scheduled_alone(b)
+    move(mover, a, to=(16,))
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize(
+    "kernel", ["moved_beside_a_call", "moved_beside_a_select", "moved_beside_a_scheduled_kernel"]
+)
+def test_a_program_that_moves_qudits_is_not_refused_what_only_a_coupling_line_is(kernel):
+    # The refusals of a program that holds a coupling line do not concern one
+    # that only moves qudits. In a process of its own: one that has compiled
+    # a coupling line decodes every program as one that may hold one.
+    root = str(Path(pulse.__file__).parent.parent)
+    tests = str(Path(__file__).resolve().parent.parent)
+    script = textwrap.dedent(
+        f"""\
+        from tests import test_moves as t
+
+        t._sites.system_sites = lambda system: (t.POSITIONS, t.START)
+        low = t.lowered(t.{kernel})
+        (node,) = t.moves_of(low._module.site_tree()[1])
+        print(node[5], low.duration)
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env={"PYTHONPATH": f"{root}:{tests}", "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.split()[0] == "40000"
+
+
+# ── Idle replacement beside a move ────────────────────────────────────────
+
+
+@pulse.kernel
+def echo(qudit, window):
+    line = get_drive_line(qudit)
+    lead = (window - 40) // 2
+    wait(line, lead)
+    drive(line, square(40, 0.1))
+    wait(line, window - 40 - lead)
+
+
+@pulse.kernel
+def carried_while_another_idles(a, b, c, d):
+    mover = get_move_line()
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    drive(da, square(40, 0.1))
+    drive(db, square(40, 0.1))
+    sync(da, db, mover)
+    move(mover, a, to=(16,))
+    sync(mover, da, db)
+    drive(da, square(40, 0.1))
+    drive(db, square(40, 0.1))
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [pytest.param("asap", marks=pytest.mark.level0), "alap", "rcp", "alap_rcp"],
+)
+def test_a_qudit_that_idles_while_another_is_carried_is_filled(policy):
+    # A move holds only its move line and the qudits it carries: qudit 1
+    # idles 40..40040 while qudit 0 is carried, and its fill runs there; the
+    # kernel's ops stay where they were, and qudit 0 gets no fill.
+    q = QS.qudits
+    compiled = pulse.compile(
+        carried_while_another_idles, quantum_system=QS, control_system=BOX, schedule=policy
+    ).replace_idle(pulse.IdleReplacement(echo, threshold=100 * pulse.ns))
+    low = compiled.lower(q[0], q[1], q[2], q[3])
+    events = [(e.kind, e.qudit, e.start_cycles, e.duration_cycles) for e in low.schedule]
+    on = {qudit: [e[1:] for e in events if e[1] == qudit] for qudit in (0, 1)}
+    assert on[0] == [(0, 0, 40), (0, 40_040, 40)]
+    assert (1, 0, 40) in on[1] and (1, 40_040, 40) in on[1]
+    fill = [e for e in events if e[1] == 1 and 40 <= e[2] < 40_040]
+    assert sum(e[3] for e in fill) == 40_000
+    assert ("drive", 1, 20_020, 40) in events
+
+
+# ── The refusals name the qudits and the line ─────────────────────────────
+
+
+@pulse.kernel
+def carried_to_a_measured_site(a, b, c, d):
+    mover = get_move_line()
+    m = readout(get_readout_line(b), square(100, 0.2))
+    move(mover, a, to=(m,))
+
+
+@pulse.kernel
+def carried_too_fast(a, b, c, d):
+    move(get_move_line(), a, b, to=(16, 17), duration=39_999 * pulse.ns)
+
+
+@pytest.mark.level0
+def test_the_refusals_of_a_move_name_its_qudits_and_its_line():
+    with pytest.raises(
+        pulse.CompilationError,
+        match=r"move\(\) of qudit 0 on move line 'mover': to= holds .*a destination site must be",
+    ):
+        lowered(carried_to_a_measured_site)
+    with pytest.raises(
+        ControllerLimitError,
+        match=r"a move of qudits 0, 1 on mover lasts 39999 ns and the line needs at least",
+    ):
+        lowered(carried_too_fast)
+
+
+# ── simulate ──────────────────────────────────────────────────────────────
+
+
+@pulse.kernel
+def ends_with_a_move(a, b, c, d):
+    mover = get_move_line()
+    raman = get_drive_line(a)
+    drive(raman, square(200, 0.1))
+    sync(raman, mover)
+    move(mover, a, to=(16,))
+
+
+@pytest.mark.level0
+def test_simulate_runs_to_the_end_of_the_last_move():
+    low = lowered(ends_with_a_move)
+    assert low.duration == 40_200 * pulse.ns
+    result = pulse.simulate(low)
+    # A move is ideal: the qudit's state does not change, and time passes
+    # until the move ends.
+    assert "to 40200.0 ns" in repr(result)

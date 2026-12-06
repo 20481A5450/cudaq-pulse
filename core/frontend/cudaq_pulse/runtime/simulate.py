@@ -1307,6 +1307,12 @@ def _simulate_compiled(
             end = Schedule(events[0], ScheduledEvent).latest_end(timed_only=True)
             assert end is not None
             latest = end
+        if module.moves:
+            # The moves and the waits on move lines, which no event lists: a
+            # program that ends with a move ends when that move does.
+            from .._move_lines import latest_end
+
+            latest = max(latest, latest_end(module))
         t_end = latest / clock_ghz
     if t_end < t_start:
         raise InvalidValueError(f"t_end ({t_end}) must not precede t_start ({t_start})")

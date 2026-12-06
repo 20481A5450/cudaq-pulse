@@ -53,7 +53,19 @@ def move(
     After scheduling, the compiler checks that nothing reaches a qudit while
     it is carried (``sync`` the line that reaches it after the move line),
     that a site holds one qudit at a time, and that the moves of one qudit
-    run in the order they are written.
+    run in the order they are written. A wait whose length a float argument
+    gives is checked so for each call's values, when the call schedules the
+    program again.
+
+    A backend reads the moves through the walk of the scheduled program, which
+    lists each move line and each move (its qudits, the sites they leave and
+    reach, its start and length) for a backend that says it plays move lines
+    (``move_lines = True``); the walk refuses the program to any other backend,
+    and the exports (``export_to_controller``, ``export_to_emulator``) refuse
+    it. ``cudaq_pulse.simulate`` treats a move as ideal: the carried qudits'
+    states do not change while they move, and time passes; a program that
+    ends with a move is simulated to that move's end. A program that moves
+    qudits may not also hold a coupling line yet.
 
     Args:
         line: A move line from ``get_move_line()``.

@@ -1909,7 +1909,7 @@ def build(
                 # at a time, and one qudit's moves run as written.
                 from ._move_lines import confirm
 
-                confirm(module, machine, target.clock_ghz)
+                confirm(module, machine, target.clock_ghz, vars(builder)["moves"])
     metrics.schedule_ms = (time.perf_counter() - t0) * 1000
     metrics.total_ms = metrics.trace_ms + metrics.ffi_ms + metrics.passes_ms + metrics.schedule_ms
 
@@ -1953,6 +1953,12 @@ def build(
             scheduled=scheduled,
             waits=waits,
         )
+    if waits is not None and scheduled and not plain and vars(builder).get("moves"):
+        # Each call's values schedule the program again: each schedule is
+        # checked for where the qudits are over time, as the one above.
+        from ._move_lines import checked_waits
+
+        lowered.waits = checked_waits(waits, lowered, vars(builder)["moves"])
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)

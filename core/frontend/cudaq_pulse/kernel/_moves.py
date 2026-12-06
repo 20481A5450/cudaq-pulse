@@ -115,8 +115,9 @@ def _get_move_line(emitter: Any, args: list[Any], keywords: dict[str, Any]) -> t
     emitter._acquired[0] += 1
     builder = emitter.b
     # Read by compile(): the scheduled program is checked for where its
-    # qudits are over time.
-    vars(builder)["moves"] = True
+    # qudits are over time. By move line (its index), the qudits moves on it
+    # carry, for the messages that name them.
+    vars(builder).setdefault("moves", {}).setdefault(index, set())
     if hasattr(builder, "_put"):
         vid = builder._next_id
         builder._next_id = vid + 1
@@ -213,7 +214,8 @@ def _move(emitter: Any, args: list[Any], keywords: dict[str, Any]) -> None:
             qudits.append(value)
     given = _ns(keywords.get("duration"), clock_ghz)
     indices, from_sites, ns = _sites.moved(emitter, line, qudits, keywords["to"], given)
-    targets = _sites._sites_known(keywords["to"], len(indices))
+    targets = _sites._sites_known(keywords["to"], indices, line)
+    vars(builder).setdefault("moves", {}).setdefault(index, set()).update(indices)
     cycles = max(1, math.ceil(ns * clock_ghz - 1e-9))
     count = len(indices)
     if hasattr(builder, "_put"):

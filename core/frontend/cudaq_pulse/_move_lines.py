@@ -13,6 +13,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from ._errors import InvalidTypeError, InvalidValueError
+from ._waits import _GridWaitLengths, _WaitLengths
 
 __all__ = ["MoveLine"]
 
@@ -194,22 +195,61 @@ def named(lines: Sequence[Sequence[Any]], machine: Any) -> list[tuple[Any, ...]]
     return out
 
 
-def confirm(module: Any, machine: Any, clock_ghz: float) -> None:
+def carried(moves: Mapping[int, Iterable[int]] | None, machine: Any) -> str:
+    """What a program moves, for the messages: "qudits 0, 1 on move line
+    'mover'", from *moves* (by move line index, the qudits moves on it
+    carry, as the trace records them)."""
+    if not moves:
+        return "qudits"
+    found = lines_of(machine)
+    parts = []
+    for index, qudits in sorted(moves.items()):
+        name = found[index].name if 0 <= index < len(found) else None
+        line = f"move line {name!r}" if name else f"move line {index}"
+        held = sorted(qudits)
+        if not held:
+            parts.append(f"no qudit on {line}")
+            continue
+        noun = "qudit" if len(held) == 1 else "qudits"
+        parts.append(f"{noun} {', '.join(map(str, held))} on {line}")
+    return "; ".join(parts)
+
+
+def confirm(
+    module: Any,
+    machine: Any,
+    clock_ghz: float,
+    moves: Mapping[int, Iterable[int]] | None = None,
+) -> None:
     """Check scheduled *module*, which takes a move line, against where its
-    qudits are over time (``_sites_time.confirm``)."""
+    qudits are over time (``_sites_time.confirm``). *moves* is what the
+    trace records of its moves (``carried``), for the refusals."""
+    from ._errors import UnsupportedError
     from ._sites_time import confirm as confirmed
 
     try:
         lines, tree = module.site_tree()
+    except UnsupportedError as error:
+        if "holds a coupling line" not in str(error):
+            raise
+        coupling = [
+            tuple(row[1]) if isinstance(row[1], (tuple, list)) else (row[1],)
+            for row in module.lines()
+            if row[0] == "coupling"
+        ]
+        held = ", ".join(f"the coupling line of qudits {list(q)}" for q in coupling)
+        raise UnsupportedError(
+            f"a program that moves {carried(moves, machine)} and holds "
+            f"{held or 'a coupling line'} is not supported yet: the check of where its "
+            "qudits are over time does not read a program with a coupling line"
+        ) from None
     except RuntimeError as error:
         if "pulse.call" not in str(error):
             raise
-        from ._errors import UnsupportedError
-
         raise UnsupportedError(
-            "a program that moves qudits and keeps a called kernel as one call (pulse.call) "
-            "is not supported yet: where its qudits are over time is checked on a program "
-            "whose calls are written out"
+            f"a program that moves {carried(moves, machine)} and keeps a called kernel as "
+            "one call (pulse.call) is not supported yet: where its qudits are over time is "
+            "checked on a program whose calls are written out"
         ) from None
     confirmed(
         named(lines, machine),
@@ -248,3 +288,78 @@ def latest_end(module: Any) -> int:
 
     walk(tree, ())
     return end
+
+
+# ── The check of each call's schedule ───────────────────────────────────────
+#
+# A wait whose length a float argument gives is scheduled again for each
+# call's values (``ScheduledKernel.bind``), and compile() checked only the
+# module traced with that length unknown. A program that moves qudits and
+# has such a wait keeps its wait lengths' checks in a class of its own,
+# whose check also checks the schedule of the call's values against where
+# the qudits are over time; every other program keeps the class it had.
+
+
+def _confirm_values(lengths: Any, values: Sequence[float]) -> None:
+    """``confirm`` of the module scheduled for a call's *values*, once for
+    the last values checked."""
+    key = tuple(values)
+    if key == lengths._last:
+        return
+    from ._programs import _schedule_args
+
+    lowered, moves = lengths._moved
+    arguments = [float(v) for v in key]
+    args = _schedule_args(lowered.options, getattr(lowered, "clocks", None))
+    with lowered._lock:
+        module = lowered._module.specialize(arguments, [], *args)
+    confirm(module, lowered.options.machine, lowered.quantum_system.clock_ghz, moves)
+    lengths._last = key
+
+
+class _MovedWaitLengths(_WaitLengths):
+    """``_WaitLengths`` of a program that moves qudits."""
+
+    __slots__ = ("_last", "_moved")
+    # The program and its moves (``checked_waits``); the values last checked.
+    _moved: tuple[Any, Mapping[int, Iterable[int]] | None]
+    _last: tuple[float, ...] | None
+
+    def check(self, values: Sequence[float]) -> None:
+        super().check(values)
+        _confirm_values(self, values)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (*super().__reduce__(), (None, {"_moved": self._moved, "_last": None}))
+
+
+class _MovedGridWaitLengths(_GridWaitLengths):
+    """``_GridWaitLengths`` of a program that moves qudits."""
+
+    __slots__ = ("_last", "_moved")
+    # The program and its moves (``checked_waits``); the values last checked.
+    _moved: tuple[Any, Mapping[int, Iterable[int]] | None]
+    _last: tuple[float, ...] | None
+
+    def check(self, values: Sequence[float]) -> None:
+        super().check(values)
+        _confirm_values(self, values)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (*super().__reduce__(), (None, {"_moved": self._moved, "_last": None}))
+
+
+def checked_waits(waits: Any, lowered: Any, moves: Mapping[int, Iterable[int]] | None) -> Any:
+    """*waits* (the wait lengths of *lowered*, a program that moves qudits)
+    with a check that also confirms the schedule of each call's values."""
+    grid = isinstance(waits, _GridWaitLengths)
+    cls: type[_WaitLengths] = _MovedGridWaitLengths if grid else _MovedWaitLengths
+    made: Any = cls.__new__(cls)
+    made.waits = waits.waits
+    made.length = waits.length
+    made.ok = waits.ok
+    if grid:
+        made.grids = waits.grids
+    made._moved = (lowered, moves)
+    made._last = None
+    return made
