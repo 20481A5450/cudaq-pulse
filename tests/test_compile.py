@@ -224,6 +224,32 @@ def test_compile_bad_schedule_raises():
         pulse.compile(_bell, schedule="bogus").lower(Q[0], Q[1])
 
 
+@pytest.mark.parametrize("control_system", [None, pulse.ControlSystem()], ids=["alone", "with"])
+@pytest.mark.parametrize(
+    ("system", "got"),
+    [
+        ("transmon_lattice:2", "str"),
+        (pulse.quantum_system("transmon_lattice:2").qudits[0], "Qudit"),
+    ],
+    ids=["name", "qudit"],
+)
+def test_compile_refuses_a_quantum_system_that_is_not_one(system, got, control_system):
+    with pytest.raises(pulse.InvalidTypeError) as raised:
+        pulse.compile(_bell, quantum_system=system, control_system=control_system)
+    message = str(raised.value)
+    assert f"quantum_system must be a cudaq_pulse QuantumSystem, got {got}" in message
+    if got == "str":
+        assert "pulse.quantum_system('transmon_lattice:2')" in message
+
+
+@pytest.mark.parametrize("control_system", [None, pulse.ControlSystem()], ids=["alone", "with"])
+def test_compile_pins_a_quantum_system(control_system):
+    system = pulse.quantum_system("transmon_lattice:2")
+    ck = pulse.compile(_bell, quantum_system=system, control_system=control_system)
+    assert ck.quantum_system is system
+    assert isinstance(ck.lower(*system.qudits), pulse.ScheduledKernel)
+
+
 def test_lower_binds_arguments_like_python():
     with pytest.raises(TypeError, match=r"_bell\(\) missing 2 required positional arguments"):
         _bell.lower()
@@ -796,3 +822,11 @@ def test_values_bound_inside_an_arm_or_a_loop_fold_as_literals_do(where, passes)
     literal = pulse.compile(kernel("", "0.25", "0.4"), **options).lower(Q[0])
     assert call.export_to_controller()["events"] == literal.export_to_controller()["events"]
     assert call.schedule == literal.schedule
+
+
+@pytest.mark.parametrize("schedule", [["asap"], 3, b"asap"], ids=["list", "int", "bytes"])
+def test_compile_schedule_that_is_not_a_str_is_a_type_error(schedule):
+    with pytest.raises(
+        pulse.InvalidTypeError, match=r"compile\(schedule=\) takes a policy name as a str"
+    ):
+        pulse.compile(_bell, schedule=schedule).lower(Q[0], Q[1])

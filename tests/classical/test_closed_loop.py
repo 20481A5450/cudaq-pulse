@@ -14,7 +14,7 @@ import pytest
 from cudaq_pulse.classical import calibration as cal
 from cudaq_pulse.classical.loop import EstimateLog, ParameterStore
 from cudaq_pulse.quantum_systems import PhysicalQudit
-from cudaq_pulse.quantum_systems.drift import ParameterDrift, TelegraphT1
+from cudaq_pulse.quantum_systems.drift import Drift, Telegraph
 
 from tests import _tools
 
@@ -216,15 +216,13 @@ def test_tracking_a_switching_t1_against_its_truth():
     # shot per iteration, the wait from the posterior, the posterior reset
     # to a weak prior every 200 shots so it follows a switching T1.
     # T1 switches between 30 us and 5 us, staying about 2 s in each.
-    t1 = TelegraphT1(low_fraction=1 / 6, dwell_time=2 * pulse.s)
-    qs = _target(t1_us=30.0).replace(
-        parameter_drift=ParameterDrift(frequency=None, t1=t1, amplitude=None),
-        parameter_drift_seed=7,
-    )
+    drift = Drift({0: {"t1_us": Telegraph(low_fraction=1 / 6, dwell_time=2 * pulse.s)}}, seed=7)
+    calm = _target(t1_us=30.0)
     shots = np.random.default_rng(7)
     store = ParameterStore(alpha=1.0, beta=10_000.0)
     log = EstimateLog()
     for i in range(10_000):
+        qs = drift(calm, i * pulse.ms)
         alpha, beta = store.values("alpha", "beta")
         wait_ns = cal.t1_wait(alpha, beta)
         survived = shots.random() < cal.survival_probability(wait_ns, qs.true_qudits[0].t1_us)
@@ -233,7 +231,6 @@ def test_tracking_a_switching_t1_against_its_truth():
             log.record(i, "t1_us", beta / alpha / 1e3, truth=qs.true_qudits[0].t1_us)
             alpha, beta = 2.0, 2.0 * beta / alpha
         store.update({"alpha": alpha, "beta": beta}, iteration=i)
-        qs.advance(1 * pulse.ms)
     estimates = log.series("t1_us")
     assert len(estimates) == 50
     # Classify each block as the short or the long T1; mostly right, except

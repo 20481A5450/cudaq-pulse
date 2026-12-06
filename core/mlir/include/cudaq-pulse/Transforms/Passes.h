@@ -75,6 +75,13 @@ std::unique_ptr<mlir::Pass> createPulseScheduleRcpPass(int64_t maxDrives,
 /// pulse-schedule-rcp with the machine model as pass options, for
 /// cudaq-pulse-opt; the extension creates the pass above.
 std::unique_ptr<mlir::Pass> createPulseScheduleRcpOptionsPass();
+/// The schedule pass of a policy on a module that holds pulse.call ops: its
+/// calls are placed by the functions they run and kept. `limits`: with
+/// resource limits (rcp, alap_rcp).
+std::unique_ptr<mlir::Pass>
+createPulseScheduleModulePass(bool limits, int64_t maxDrives,
+                              int64_t maxReadouts, int64_t readoutLatency,
+                              int64_t switchPenalty, bool isAlap);
 std::unique_ptr<mlir::Pass> createPulseInlineScheduleBlocksPass();
 std::unique_ptr<mlir::Pass> createPulseExpandCallsPass();
 /// Write out every placed pulse.call of `module`, callees first: a copy of

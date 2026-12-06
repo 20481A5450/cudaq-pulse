@@ -155,6 +155,13 @@ line by its delay and marks the function ``pulse.schedule_state``:
 blocking call holds back only the lines of its timeline, which it opens a new
 segment for; see :doc:`../user_guide/classical_calls`.
 
+The three schedule passes run on a module, whose functions they schedule,
+or, nested under ``func.func`` in a ``--pass-pipeline``, on one function. A
+``pulse.call`` that states no start is placed by the pass on the module,
+which reads the function the call runs; the pass on one function refuses a
+function that holds a call. A measurement the call returns is usable where
+its readout's would be with the function's operations in place.
+
 pulse-schedule-asap, pulse-schedule-alap
    Place each operation as early, or as late, as its dependencies allow; a
    readout's outcome is usable ``readout-latency`` cycles after it ends
@@ -167,6 +174,12 @@ pulse-schedule-rcp
    ``readout-latency`` cycles after it ends, and a unit stays busy
    ``switch-penalty`` cycles after each operation. ``alap=true`` gives the
    ``alap_rcp`` policy. ``pulse.compile`` takes these from the ``ControlSystem``.
+   A ``pulse.call`` takes all its lanes at one start, its function's syncs
+   included, so a readout call can start at another cycle than the same
+   readout written in place, whose sync is placed before the readout waits
+   for a lane (:doc:`../user_guide/compilation`, the calls of a loaded
+   function). As in place, a call's readout holds its readout line
+   ``readout-latency`` cycles after it ends.
 
 pulse-inline-schedule-blocks
    Inlines every ``pulse.schedule_block``, ignoring its policy

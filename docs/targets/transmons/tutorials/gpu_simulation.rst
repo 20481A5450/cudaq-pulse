@@ -77,7 +77,7 @@ duration sets the slot a CZ gate takes:
    cz_slot = cz.duration_ns * pulse.ns
 
 The kernel gives X1 a π/2 pulse and D2 a π pulse, then idles both for the
-CZ's slot. Flux pulses aren't simulated yet, so the slot is a wait:
+CZ's slot. The calibrated CZ sends no pulse yet, so the slot is a wait:
 
 .. code-block:: python
 
@@ -121,6 +121,13 @@ Simulate it on the CPU, with a step fine enough for the pair's detuning:
    X1 excited: 0.4944
    D2 excited: 0.9890
 
+.. themed-figure:: ../../../tutorials/figures/pair_populations.svg
+   :alt: The excited-state populations of X1 and D2 through evolve_pair, simulated on the CPU with dt_ns = 0.02 and read at t_end every 2 ns. During the pulses X1 rises to 0.4983 and D2 to 0.9919. In the CZ's 98 ns slot nothing is driven and both fall a little, to the 0.4944 and 0.9890 the page prints.
+   :width: 100%
+
+   The excited populations of X1 and D2 through ``evolve_pair``, from
+   ``pulse.simulate(..., t_end=...)`` with the same step.
+
 What to notice:
 
 - the simulation holds only X1 and D2, each with three levels, so the
@@ -137,8 +144,16 @@ What to notice:
 What to notice: almost everything sits in two corners of the matrix, X1's
 two levels with D2 excited. The off-diagonal pair is X1's superposition.
 
-The step, ``dt_ns=0.02``, resolves the coupling, which turns at the pair's
-2.1 GHz detuning in their rotating frames.
+The step, ``dt_ns=0.02``, resolves the coupling, which turns at 2.29 GHz:
+the pair's detuning plus D2's anharmonicity, as D2 is excited.
+
+.. themed-figure:: ../../../tutorials/figures/pair_ripple.svg
+   :alt: X1's excited population over 2 ns inside the CZ slot, from 60 to 62 ns, read at t_end every 0.02 ns, the step the page simulates with. It ripples by about 144 millionths around 0.4975, at 2.29 GHz: the pair's 2.103 GHz detuning plus D2's 184 MHz anharmonicity, as D2 is excited. Each turn spans about 22 of the steps.
+   :width: 100%
+
+   X1's excited population inside the CZ slot, read at ``t_end`` every
+   step. The coupling makes it ripple at those 2.29 GHz, mostly through
+   the exchange of ``|11>`` with ``|02>``.
 
 The same call on the GPU
 ------------------------

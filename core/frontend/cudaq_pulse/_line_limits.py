@@ -24,9 +24,11 @@ last sample of a drive that ends where it starts, and into what it plays
 just after. A square pulse of amplitude A, sampled at R GHz, so changes by
 A x R per ns at each edge. Where two drives that touch play one tone at one
 phase, the step between them is the difference of their samples; where the
-tone or its phase changes, the step is taken as the sum of their
-magnitudes, the most it can be (a phase turned by a whole number of turns
-is no change). A line that several qudits share plays the sum of their
+phase changes, it is the difference of the later drive's first sample,
+turned by that change, and the earlier one's last (a phase turned by a
+whole number of turns is no change); where the tone's frequency changes, or
+a phase is known only at run time, it is taken as the sum of their
+magnitudes, the most it can be. A line that several qudits share plays the sum of their
 tones: where drives of two or more of them step at one instant, the step of
 the output is taken as the sum of the sizes of their steps, exact when their
 tones are in phase and the most it can be when not. An envelope whose values
@@ -39,6 +41,7 @@ beside them.
 
 from __future__ import annotations
 
+import gc
 import math
 from collections.abc import Mapping, Sequence
 from fractions import Fraction
@@ -52,6 +55,48 @@ if TYPE_CHECKING:
 
 # A change this much past a limit is past it; less is rounding.
 _ROUNDING = 1e-9
+
+# 2 pi * 2**189, rounded down (Turns.h): radians of a phase counted in
+# turns, in integers.
+_TWO_PI = 0xC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74
+_TWO_PI_BITS = 189
+
+
+class _Phases:
+    """The phases a check walk counts (``controller_events(phases=)``): by
+    event, the phase of the carrier each drive plays at its start and where
+    it ends (its tone's phase plus the turns of the frequency that phase is
+    counted from since the start of the shot), in radians (NaN where
+    unknown); and, for the drives of the loops the walk summarizes (and of
+    the copy before each), those phases exactly, in whole parts of a turn
+    (``whole``). The walk counts a phase as time / (b * 2**64) + value /
+    2**128 turns (Turns.h): over b * 2**128 both are whole."""
+
+    __slots__ = ("whole", "starts", "ends", "exact")
+
+    def __init__(self, phases: list[Any]) -> None:
+        b: int = phases[0]
+        self.whole = whole = b << 128
+        self.starts = memoryview(phases[1]).cast("d")
+        self.ends = memoryview(phases[2]).cast("d")
+
+        def turns(time_high: int, time_low: int, value_high: int, value_low: int) -> int:
+            time = time_high << 64 | time_low
+            value = value_high << 64 | value_low
+            return ((time << 64) + value * b) % whole
+
+        self.exact: dict[int, tuple[int, int]] = {
+            index: (turns(*e[:4]), turns(*e[4:])) for index, e in phases[3].items()
+        }
+
+
+def _radians(turns: int, whole: int) -> float:
+    """*turns* of a turn of *whole* in radians, in [-pi, pi], rounded once."""
+    turns %= whole
+    if 2 * turns > whole:
+        turns -= whole
+    return (turns * _TWO_PI) / (whole << _TWO_PI_BITS)
+
 
 # By line class, the class of its lines that state a limit.
 _CLASSES: dict[type, type] = {}
@@ -291,22 +336,47 @@ class _Played:
     outermost first, (loop, round, role, rounds, period), the role one of
     ``all``, ``first``, ``mid``, ``aux``, ``last``)."""
 
-    __slots__ = ("event", "start", "end", "ctx", "phase", "texts", "offsets")
+    __slots__ = (
+        "event",
+        "start",
+        "end",
+        "ctx",
+        "phase",
+        "ending",
+        "texts",
+        "offsets",
+    )
 
     def __init__(
-        self, event: Mapping[str, Any], shift: int, ctx: tuple[Any, ...], turned: float = 0.0
+        self,
+        event: Mapping[str, Any],
+        shift: int,
+        ctx: tuple[Any, ...],
+        phase: float,
+        ending: float,
     ) -> None:
         self.event = event
         self.start: int = event["start_cycles"] + shift
         self.end: int = event["end_cycles"] + shift
         self.ctx = ctx
-        # Its tone's phase, the walk's turned by *turned* in later rounds.
-        phase = event["phase_rad"]
-        self.phase: float | None = None if phase is None else phase + turned
+        # The phase of the carrier it plays at its start and where it ends,
+        # in radians, each rounded once from the walk's exact count (NaN
+        # where the walk counts none: a phase known only at run time).
+        self.phase = phase
+        self.ending = ending
         # Its violations of the slew limit and of the offset limit, each a
         # tuple of text and times (ints), in order.
         self.texts: list[tuple[str | int, ...]] = []
         self.offsets: list[tuple[str | int, ...]] = []
+
+
+def _every_drive(events: Sequence[Mapping[str, Any]], phases: _Phases) -> list[_Played]:
+    """The drives of *events*, a walk of every round, with the phases the
+    walk counted (*phases*)."""
+    starts, ends = phases.starts, phases.ends
+    return [
+        _Played(e, 0, (), starts[n], ends[n]) for n, e in enumerate(events) if e["kind"] == "drive"
+    ]
 
 
 def _rounds(copies: int) -> list[tuple[int, str]]:
@@ -321,30 +391,45 @@ def _materialized(
     shift: int,
     ctx: tuple[Any, ...],
     out: list[_Played],
+    phases: _Phases,
     loops: tuple[tuple[int, int], ...] = (),
 ) -> bool:
     """The drives of *nodes* (``_loops._tree``), each loop read from the
-    rounds ``_rounds`` names, in program order, onto *out*; *loops*: (the
-    events of one round, the round) of each loop around them. A drive's
-    phase turns by as much each round as from the round the walk lists
-    before the loop's first copy to that copy. ``False`` where that does
-    not hold: a tone whose frequency changes from round to round, or a
-    phase known in one round and not the other."""
+    rounds ``_rounds`` names, in program order, onto *out*; *phases*: the
+    walk's phases (``_Phases``); *loops*: (the events of one round,
+    the round) of each loop around them. A drive's phase turns by as much
+    each round as from the round the walk lists before the loop's first
+    copy to that copy, counted in the walk's exact turns: a later round's
+    phase is exact at any count, and unknown where the walk has no exact
+    phase for it. ``False`` where that does not hold: a tone whose
+    frequency changes from round to round, or a phase known in one round and
+    not the other."""
+    exact, whole = phases.exact, phases.whole
     for node in nodes:
         if type(node) is int:
             event = events[node]
             if event["kind"] != "drive" or event["end_cycles"] is None:
                 continue
-            turned = 0.0
+            phase, ending = phases.starts[node], phases.ends[node]
+            now = exact.get(node)
+            turns = None if now is None else [now[0], now[1]]
             for size, j in loops:
                 before = events[node - size]
                 if before["frequency_hz"] != event["frequency_hz"]:
                     return False
                 if (before["phase_rad"] is None) != (event["phase_rad"] is None):
                     return False
-                if j and event["phase_rad"] is not None:
-                    turned += j * (event["phase_rad"] - before["phase_rad"])
-            out.append(_Played(event, shift, ctx, turned))
+                if j:
+                    was = exact.get(node - size)
+                    if turns is None or now is None or was is None:
+                        turns = None
+                        phase = ending = math.nan
+                    else:
+                        turns[0] += j * (now[0] - was[0])
+                        turns[1] += j * (now[1] - was[1])
+                        phase = _radians(turns[0], whole)
+                        ending = _radians(turns[1], whole)
+            out.append(_Played(event, shift, ctx, phase, ending))
             continue
         size = node.end - node.begin
         if node.begin < size:
@@ -352,7 +437,13 @@ def _materialized(
         for j, role in _rounds(node.copies):
             inner = (*ctx, (id(node), j, role, node.copies, node.period))
             if not _materialized(
-                node.body, events, shift + j * node.period, inner, out, (*loops, (size, j))
+                node.body,
+                events,
+                shift + j * node.period,
+                inner,
+                out,
+                phases,
+                (*loops, (size, j)),
             ):
                 return False
     return True
@@ -386,16 +477,14 @@ _TONE_CHANGES = (
     "pulse.set_phase",
     "pulse.shift_frequency",
     "pulse.set_frequency",
-    # A phase turn right before a drive, folded into the drive.
-    "frame_phase_offset",
 )
 
 
 def _tones_change_in_loops(lowered: ScheduledKernel) -> bool:
     """Whether a kept loop of *lowered*'s module changes a tone's phase or
-    frequency, by an op or by a turn folded into a drive: the walk that
-    lists a loop's rounds once gives the drives after such a loop the
-    phases of its third round."""
+    frequency by an op. A turn right before a drive is folded into the
+    drive (its ``frame_phase_offset`` attribute), not an op: such a loop is
+    read from five rounds."""
     regions: list[bool] = []
     for line in lowered.mlir().splitlines():
         text = line.strip()
@@ -412,27 +501,31 @@ def _tones_change_in_loops(lowered: ScheduledKernel) -> bool:
     return False
 
 
+def _window(
+    node: Any, events: Sequence[Mapping[str, Any]], lines: set[int]
+) -> tuple[int, int] | None:
+    """The cycles *node* (``_loops._tree``) plays drives of *lines* in, all
+    its rounds: (first, last); None if it plays none."""
+    if type(node) is int:
+        event = events[node]
+        if event["kind"] != "drive" or event["end_cycles"] is None:
+            return None
+        if event["line"] not in lines:
+            return None
+        return event["start_cycles"], event["end_cycles"]
+    found = [w for w in (_window(n, events, lines) for n in node.body) if w is not None]
+    if not found:
+        return None
+    return min(w[0] for w in found), max(w[1] for w in found) + (node.copies - 1) * node.period
+
+
 def _alone_in_time(nodes: list[Any], events: Sequence[Mapping[str, Any]], lines: set[int]) -> bool:
     """Whether each loop of *nodes* plays the drives of *lines* (one output)
     alone while it runs: no drive of them outside it overlaps its rounds, so
     the steps of the output in a round are those of that round alone."""
     items: list[tuple[int, int, bool]] = []
-
-    def window(node: Any) -> tuple[int, int] | None:
-        if type(node) is int:
-            event = events[node]
-            if event["kind"] != "drive" or event["end_cycles"] is None:
-                return None
-            if event["line"] not in lines:
-                return None
-            return event["start_cycles"], event["end_cycles"]
-        found = [w for w in map(window, node.body) if w is not None]
-        if not found:
-            return None
-        return min(w[0] for w in found), max(w[1] for w in found) + (node.copies - 1) * node.period
-
     for node in nodes:
-        found = window(node)
+        found = _window(node, events, lines)
         if found is not None:
             items.append((found[0], found[1], type(node) is not int))
     items.sort()
@@ -452,7 +545,24 @@ def violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple
     whether that is exact: ``False`` when a value some limit needs is a
     float parameter, to be checked with each call's values. A kept loop is
     read from five of its rounds (``_rounds``), whatever its count: past a
-    list, the violations are a sequence that builds each when read."""
+    list, the violations are a sequence that builds each when read.
+
+    The cyclic collector waits while it runs, as while the walk builds its
+    events: what it builds is garbage only when it returns, and a
+    collection meanwhile would only walk it. The collector is one switch for
+    the process: a check that ends turns it back on, also while a check in
+    another thread is still running."""
+    collecting = gc.isenabled()
+    try:
+        gc.disable()
+        return _violations(lowered, controller)
+    finally:
+        if collecting:
+            gc.enable()
+
+
+def _violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple[Any, bool]:
+    """``violations``, the cyclic collector aside."""
     machine = lowered.options.machine
     if controller is not None:
         controllers: Sequence[Controller] = (controller,)
@@ -469,13 +579,16 @@ def violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple
     if lowered._role is not None and lowered._unbound():
         # Which line a runtime qudit plays on is known per call.
         return [], False
-    from .controller import _walk
+    from .controller import _check_walk, _walk
 
     values = not lowered.parameters
     played: list[_Played] = []
     if _SUMMARIZE:
         repeats: list[Any] = []
-        lines, events, *_ = _walk(lowered, values, None, True, summary=(repeats, None))
+        phases: list[Any] = []
+        lines, events, *_ = _walk(
+            lowered, values, None, True, summary=(repeats, None), phases=phases
+        )
         if repeats:
             from ._loops import _tree
 
@@ -484,15 +597,17 @@ def violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple
                 not _tones_change_in_loops(lowered)
                 and _summable(tree, events, None)
                 and _apart_outputs(tree, events, lines, by_qudit, every)
-                and _materialized(tree, events, 0, (), played)
+                and _materialized(tree, events, 0, (), played, _Phases(phases))
             ):
-                lines, events, *_ = _walk(lowered, values, None, True)
+                phases = []
+                lines, events = _check_walk(lowered, phases)
                 played = []
         if not played:
-            played = [_Played(e, 0, ()) for e in events if e["kind"] == "drive"]
+            played = _every_drive(events, _Phases(phases))
     else:
-        lines, events, *_ = _walk(lowered, values, None, True)
-        played = [_Played(e, 0, ()) for e in events if e["kind"] == "drive"]
+        phases = []
+        lines, events = _check_walk(lowered, phases)
+        played = _every_drive(events, _Phases(phases))
     on_line: dict[int, list[_Played]] = {}
     for p in played:
         if p.event["end_cycles"] is not None:
@@ -511,8 +626,7 @@ def violations(lowered: ScheduledKernel, controller: Controller | None) -> tuple
         if limits.slew is not None:
             outputs.setdefault(number if limits is every else id(limits), []).append(number)
             spc = Fraction(repr(limits.rate_ghz)) / Fraction(repr(program_ghz))
-            native = _native(lowered, line["qudit"])
-            known = _slews(named, mine, limits, spc, samples, values, native, program_ghz, None)
+            known = _slews(named, mine, limits, spc, samples, values, None)
             exact = exact and known
         if limits.offset is not None:
             reference = _reference(lowered, limits, line["qudit"])
@@ -589,16 +703,6 @@ def _apart_outputs(
     return all(_alone_in_time(tree, events, group) for group in shared.values() if len(group) > 1)
 
 
-def _native(lowered: ScheduledKernel, qudit: int) -> float | None:
-    """The frequency the phases of *qudit*'s drives are given against (as an
-    export's ``native_frequency_hz``)."""
-    try:
-        _, drive, _ = lowered.quantum_system._frequency_tables(qudit + 1)
-        return float(drive[qudit])
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        return None
-
-
 def _reference(lowered: ScheduledKernel, limits: _Stated, qudit: int) -> float:
     """The frequency of the drive line of *qudit*: the one a broadcast line
     states, else the frequency its qudit's 0-1 drive tone starts every shot
@@ -666,8 +770,6 @@ def _slews(
     spc: Fraction,
     samples: dict[Any, Any],
     values: bool,
-    native: float | None,
-    program_ghz: float,
     steps: list[tuple[int, float, tuple[Any, ...], _Played, str]] | None,
 ) -> bool:
     """The drives of *played*, one walk line's, whose envelope changes
@@ -735,7 +837,7 @@ def _slews(
             theirs = of[id(previous)]
             if theirs is None:
                 continue
-            step = _join(previous, theirs[2], p, first, native, program_ghz)
+            step = _join(previous, theirs[2], p, first)
             if _over(step * per_sample, most):
                 say(p, step, "from the drive at ", previous.start, " it follows")
             if steps is not None:
@@ -786,8 +888,7 @@ def _together(
         mine: list[Any] = []
         # The violations of each drive alone were noted by the first pass.
         noted = {id(p): len(p.texts) for p in on_line[number]}
-        native = _native(lowered, line["qudit"])
-        _slews("", on_line[number], limits, spc, samples, True, native, program_ghz, mine)
+        _slews("", on_line[number], limits, spc, samples, True, mine)
         for p in on_line[number]:
             del p.texts[noted[id(p)] :]
         for instant, size, between, p, where in mine:
@@ -839,57 +940,55 @@ def _most(by_line: Mapping[int, list[Any]]) -> tuple[float, dict[int, Any]] | No
     if count > _CHOICES:
         chosen = {n: max(by_line[n], key=lambda s: s[0]) for n in numbers}
         return sum(s[0] for s in chosen.values()), chosen
-    best: tuple[float, dict[int, Any]] | None = None
-
-    def apart(a: Any, b: Any) -> bool:
-        return any(_exclusive(x, y) for x in a[1] for y in b[1])
-
-    def pick(k: int, chosen: dict[int, Any], total: float) -> None:
-        nonlocal best
-        if k == len(numbers):
-            if len(chosen) > 1 and (best is None or total > best[0]):
-                best = (total, dict(chosen))
-            return
-        n = numbers[k]
-        pick(k + 1, chosen, total)
-        for step in by_line[n]:
-            if all(not apart(step, other) for other in chosen.values()):
-                chosen[n] = step
-                pick(k + 1, chosen, total + step[0])
-                del chosen[n]
-
-    pick(0, {}, 0.0)
-    return best
+    best: list[tuple[float, dict[int, Any]] | None] = [None]
+    _pick(numbers, by_line, 0, {}, 0.0, best)
+    return best[0]
 
 
-def _join(
-    previous: _Played,
-    last: complex,
-    p: _Played,
-    first: complex,
-    native: float | None,
-    program_ghz: float,
-) -> float:
+def _apart(a: Any, b: Any) -> bool:
+    return any(_exclusive(x, y) for x in a[1] for y in b[1])
+
+
+def _pick(
+    numbers: list[int],
+    by_line: Mapping[int, list[Any]],
+    k: int,
+    chosen: dict[int, Any],
+    total: float,
+    best: list[tuple[float, dict[int, Any]] | None],
+) -> None:
+    """``_most``'s choice from walk line ``numbers[k]`` on, with *chosen*
+    so far (their sum *total*), the best into ``best[0]``. A function of the
+    module, not a closure that calls itself: such a closure is a cycle
+    that only the cyclic collector frees, one per call of ``_most``."""
+    if k == len(numbers):
+        found = best[0]
+        if len(chosen) > 1 and (found is None or total > found[0]):
+            best[0] = (total, dict(chosen))
+        return
+    n = numbers[k]
+    _pick(numbers, by_line, k + 1, chosen, total, best)
+    for step in by_line[n]:
+        if all(not _apart(step, other) for other in chosen.values()):
+            chosen[n] = step
+            _pick(numbers, by_line, k + 1, chosen, total + step[0], best)
+            del chosen[n]
+
+
+def _join(previous: _Played, last: complex, p: _Played, first: complex) -> float:
     """The step from *previous*'s last sample to *p*'s first, which starts
-    where it ends: their difference on one tone whose phase does not change
-    between them (a turn by a whole number of turns included), else the most
-    it can be."""
-    a, b = previous.event, p.event
-    frequency = b["frequency_hz"]
-    if (
-        frequency is not None
-        and a["frequency_hz"] == frequency
-        and previous.phase is not None
-        and p.phase is not None
-    ):
-        turn = p.phase - previous.phase
-        if native is not None and frequency != native:
-            # The phases are given against the line's frequency: the tone
-            # turns by its offset from it while the earlier drive plays.
-            ns = (p.start - previous.start) / program_ghz
-            turn -= 2 * math.pi * (frequency - native) * ns * 1e-9
-        if abs(math.remainder(turn, 2 * math.pi)) <= 1e-9:
+    where it ends: at one frequency, the change the line plays, which plays
+    a sample times e^(-i phase), *first* turned back by the change of the
+    carrier's phase from where *previous* ends (counted exactly by the walk,
+    rounded once; two tones at one frequency compare as their carriers do).
+    Else, on another frequency or at a phase known only at run time, the
+    most it can be."""
+    frequency = p.event["frequency_hz"]
+    turn = p.phase - previous.ending
+    if frequency is not None and previous.event["frequency_hz"] == frequency and turn == turn:
+        if turn == 0.0:
             return abs(first - last)
+        return abs(first * complex(math.cos(turn), -math.sin(turn)) - last)
     return abs(first) + abs(last)
 
 

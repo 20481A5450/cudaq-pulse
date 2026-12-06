@@ -33,6 +33,21 @@ class _NoTrace:
         pass
 
 
+def _refuse_coupling_line(error: Exception) -> None:
+    """Where the loader fails on a coupling line's op, say that load() does
+    not take one yet: the loader builds its module without the mark of a
+    module that holds a coupling line, so the op's own check would tell
+    the reader to give the module a mark it may already have. Reached
+    only from a failed load."""
+    text = str(error)
+    if "'pulse.get_coupling_line' op" in text or "'pulse.drive_baseband' op" in text:
+        from ._errors import UnsupportedError
+
+        raise UnsupportedError(
+            "load does not load a function that holds a coupling line yet"
+        ) from None
+
+
 def load(
     module: str | bytes,
     /,
@@ -42,14 +57,17 @@ def load(
     control_system: ControlSystem | Controller | None = None,
     classical: Sequence[Any] = (),
     links: Mapping[int | str, str] | None = None,
+    schedule: str | None = None,
+    values: Mapping[str, float] | None = None,
 ) -> ScheduledKernel:
     """The compiled program of *entry*, a scheduled function of *module*.
 
     *module* is the assembly or the bytecode of an MLIR module of the Pulse
     dialect, written by any compiler. *entry* names a function in it that
-    takes one ``!pulse.qudit`` per qudit it plays on and nothing else, gets
-    its lines from them (``pulse.get_drive_line``, ``pulse.get_readout_line``)
-    and is scheduled: every timed operation has its ``start_cycles`` and
+    takes its values and one ``!pulse.qudit`` per qudit it plays on, gets
+    its lines from the qudits (``pulse.get_drive_line``,
+    ``pulse.get_readout_line``) and is scheduled: every timed operation has
+    its ``start_cycles`` and
     ``duration_cycles``, in cycles of the quantum system's clock, and the
     function is marked ``pulse.schedule_state = #pulse.schedule_state<timed>``.
     A call in it states its start (``pulse.start_cycles``) and is written in
@@ -72,10 +90,27 @@ def load(
     Assembly states no source, and bytecode that states none is read as it
     is given.
 
-    *qudits* gives, for each argument in order, the qudit of the quantum
-    system it plays on; their quantum system is the program's. The lines get
-    that system's frequencies. *control_system* is as for ``compile``; without
-    it, the quantum system's own control system is used.
+    *qudits* gives, for each ``!pulse.qudit`` argument in order, the qudit
+    of the quantum system it plays on; their quantum system is the
+    program's. The lines get that system's frequencies. *control_system* is
+    as for ``compile``; without it, the quantum system's own control system
+    is used.
+
+    A value argument is an ``f64`` or an ``i64`` that the module names in
+    its ``pulse.param_names``, a list of one name per value argument in
+    argument order, so that one function loads with any numbers. *values*
+    gives each by its name (``values={"amplitude": 0.25}``): a value not
+    given, a name the function does not take, a float for an ``i64``, or a
+    number that is not real and finite is refused. The function passes its
+    values on to the calls that take them. A value that sets a length (an
+    ``i64``, or an ``f64`` that reaches the length of a wait or of a
+    waveform, or a loop's bounds) is put in when the function is loaded, as
+    a constant of the program. Every other value stays a float parameter of
+    the program, as a compiled kernel's float parameters do:
+    ``program.generic.parameters`` names them, ``program.arguments`` holds
+    their numbers, and
+    ``program.rebind({"amplitude": 0.3})`` gives the program with another
+    number, its schedule as it is.
 
     The classical functions the function calls are the module's
     ``classical.callable`` declarations: their types, latency, link and
@@ -93,8 +128,30 @@ def load(
     answer before the latency and the link allow, or gives a submission
     less time than the link takes, is refused.
 
-    The schedule is kept as written: ``load`` does not schedule again. The
-    function is verified on its qudits and control system as every scheduled
+    The schedule is kept as written: ``load`` does not schedule again. A
+    function that is not scheduled is refused, unless *schedule* names the
+    policy to schedule it with: ``"asap"``, ``"alap"``, ``"rcp"`` or
+    ``"alap_rcp"``, as for ``compile`` (the two with resource limits take
+    them from the control system). As for ``compile``, a function that
+    ``"asap"`` or ``"alap"`` places past a limit of the control system on
+    how many drives or readouts play at once is scheduled with ``"rcp"`` or
+    ``"alap_rcp"`` instead, and the program's ``options.schedule`` names the
+    policy used. The entry is then scheduled where a
+    compiled program is: on its qudits, with the control system's clocks on
+    it. Only the entry is scheduled: a function it calls is kept as it is.
+    A call in the entry that states no start is placed by the function it
+    runs, which is scheduled already and records its length
+    (``pulse.length_cycles``), takes lines, tones, ``f64`` and ``i64``,
+    returns the lines and tones it takes and the measurements its readouts
+    make (whatever reads one waits for it as for the readout written in
+    place), and holds drives, readouts, waits
+    of a fixed length, syncs and changes of a tone's phase or frequency; a call of any other
+    function, one that is not scheduled among them, is refused, as is every
+    call on a control system of several controllers. The classical functions
+    the entry calls are scheduled as a compiled kernel's are: with the
+    latencies, links and controllers of the control system. *schedule* with
+    a function that is scheduled already is refused. The function is
+    verified on its qudits and control system as every scheduled
     program is, and checked against what the controllers can play; either
     raises ``CompilationError``. A control system with line delays, or a
     controller with ``max_instructions`` or ``max_program_duration``, is
@@ -136,6 +193,7 @@ def load(
         CompileOptions,
         _check_controller,
         _ClassicalFunctions,
+        _limits_policy,
         _lowered,
     )
 
@@ -168,15 +226,26 @@ def load(
     carriers = tuple(qudit.index for qudit in placed)
     if len(set(carriers)) != len(carriers):
         raise InvalidValueError("load(qudits=) names a qudit twice")
+    numbers: dict[str, int | float] = {}
+    if values is not None:
+        from ._named_values import given_values
+
+        numbers = given_values(values, entry)
 
     if control_system is None:
         control_system = target.control_system
-    options = CompileOptions.make(control_system=control_system)
+    if schedule is None:
+        options = CompileOptions.make(control_system=control_system)
+    else:
+        options = CompileOptions.make(schedule=schedule, control_system=control_system)
     machine = options.machine
     if machine._line_delays:
         raise UnsupportedError(
             "load() keeps the function's schedule, and this control system has line "
             "delays, which move it; load on a control system without line delays"
+            if schedule is None
+            else "load() does not schedule a function on a control system with line "
+            "delays yet; load on a control system without line delays"
         )
     controllers = (
         (machine.controller,)
@@ -193,6 +262,7 @@ def load(
     try:
         declared = cast("list[Any]", builder.load_callables(text))
     except (RuntimeError, ValueError) as error:
+        _refuse_coupling_line(error)
         # A module that does not parse: the parser's reasons say where.
         raise CompilationError(str(error), code="wrong_argument") from None
     given = _given_functions(classical, declared)
@@ -212,10 +282,13 @@ def load(
     # latency. Their links and dispatch keys are the control system's.
     stated = [_stated_function(*row, given=given.get(row[0])) for row in declared]
     routes = _target_keys(stated, machine)
+    named: Any = entry if schedule is None else (entry, options.schedule)
+    if numbers:
+        named = (entry, "" if schedule is None else options.schedule, numbers)
     try:
         generic: Any = builder.load_function(
             text,
-            entry,
+            named,
             target.clock_ghz,
             len(placed),
             {
@@ -228,6 +301,7 @@ def load(
         _, frequencies, readouts = target._frequency_tables(max(carriers) + 1)
         bound = generic.place_carriers(carriers, frequencies, readouts)
     except (RuntimeError, ValueError) as error:
+        _refuse_coupling_line(error)
         from ._errors import InvalidValueError
 
         if error.__class__ is InvalidValueError:
@@ -248,6 +322,18 @@ def load(
         )
     clocks = machine._clocked_builder(_NoTrace(), target)
     fine_delays = machine._clocked_module(bound, target, clocks, None)
+    if schedule is not None:
+        # Scheduled where a compiled program is: bound, with the control
+        # system's links and clocks on it; the calls the passes placed are
+        # then written out, as the loader writes those that came placed.
+        from ._programs import _schedule_args
+
+        try:
+            bound.schedule(*_schedule_args(options, clocks))
+        except (RuntimeError, ValueError) as error:
+            if isinstance(error, CompilationError):
+                raise
+            raise CompilationError(str(error), code="other") from None
     # The schedule as written is verified on the bound module, as a compiled
     # one is. A module that calls classical functions is also checked against
     # their latencies and its links: an answer is taken no earlier than it
@@ -269,13 +355,15 @@ def load(
     # module: the export gives each as a frame update.
     bound.mark_frame_updates()
     metrics = CompileMetrics(quantum_system=target.name)
+    # The values that set no length stay the function's float arguments.
+    kept: tuple[str, ...] = tuple(bound.param_names()) if numbers else ()
     program = _lowered(
         bound,
         clocks,
         fine_delays,
         quantum_system=target,
         metrics=metrics,
-        parameters=(),
+        parameters=kept,
         qudits=tuple(sorted(carriers)),
         options=options,
     )
@@ -283,7 +371,34 @@ def load(
         called = _ClassicalFunctions(stated)
         called.routes = routes
         program.classical = called
-    program = _check_controller(program)
+    if schedule is None:
+        program = _check_controller(program)
+    else:
+        try:
+            program = _check_controller(program)
+        except CompilationError as error:
+            # Placed past a concurrency limit by asap or alap: loaded again
+            # under the policy that keeps to the limits, as compile does.
+            placed_by = _limits_policy(error, options)
+            try:
+                return load(
+                    module,
+                    entry=entry,
+                    qudits=placed,
+                    control_system=control_system,
+                    classical=classical,
+                    links=links,
+                    schedule=placed_by,
+                    values=values,
+                )
+            except Exception:
+                # Placed by the limits, the program fails otherwise: the
+                # limit it is over is the error to give.
+                raise error from None
+    if numbers:
+        from ._named_values import loaded
+
+        program = loaded(program, numbers, kept)
     # The schedule's length, counted in the module: no event is made for it.
     # A schedule of up to _LISTED_EVENTS events is a list of them, and the
     # count refuses the readout that list would.

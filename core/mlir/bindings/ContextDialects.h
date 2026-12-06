@@ -20,6 +20,10 @@
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/OwningOpRef.h"
 
+#include <bit>
+#include <stdexcept>
+#include <string_view>
+
 namespace mlir {
 class PassManager;
 } // namespace mlir
@@ -41,14 +45,55 @@ namespace cudaq_pulse {
 /// in it, rather than loading that dialect under the threads using it.
 mlir::DialectRegistry sharedContextDialects();
 
+/// sharedContextDialects() and the simulation dialect, which only the
+/// program of a kernel that takes an expectation holds
+/// (Dialect/Simulation/Simulation.h): the dialects of the shared contexts of
+/// such programs. A shared context of any other program never loads it.
+mlir::DialectRegistry simulationContextDialects();
+
+/// Thrown where parsing text or bytecode that names the simulation dialect
+/// fails in a context without it: a caller that can parses it again in a
+/// context with the dialect; to any other caller it is the refusal of a
+/// program that takes an expectation.
+struct NeedsSimulationDialect : std::runtime_error {
+  NeedsSimulationDialect();
+};
+
+/// Throws NeedsSimulationDialect if `text`, which did not parse in
+/// `context`, names the simulation dialect and `context` has not loaded it.
+void requireSimulationDialect(llvm::StringRef text, mlir::MLIRContext *context);
+
 /// The producer string of the bytecode this extension writes, a pickled
-/// module's and a copy's: it states the source of the Pulse and Classical
-/// dialects the bytecode is written with (cmake/write_dialect_source.cmake),
-/// which load() holds a bytecode module to. Bytecode holds an operation's
-/// properties by position, in the shape of the writer's dialects.
+/// module's and a copy's: it states the source of the Pulse, Classical and
+/// Simulation dialects the bytecode is written with
+/// (cmake/write_dialect_source.cmake), which load() holds a bytecode module
+/// to. Bytecode holds an operation's properties by position, in the shape of
+/// the writer's dialects.
 inline constexpr char kBytecodeProducer[] = "cudaq-pulse cudaq-pulse-dialects="
 #include "cudaq-pulse/Dialect/DialectSource.inc"
     ;
+
+/// The tool a pickled module that holds a coupling line names in its
+/// producer string, in place of "cudaq-pulse": load() reads such a module
+/// into a context that registers their ops (pulse/CouplingLines.h).
+inline constexpr char kCoupledProducerTool[] = "cudaq-pulse-coupling-lines ";
+inline constexpr char kCoupledBytecodeProducer[] =
+    "cudaq-pulse-coupling-lines cudaq-pulse-dialects="
+#include "cudaq-pulse/Dialect/DialectSource.inc"
+    ;
+
+/// Whether `bytes` is bytecode whose producer string names
+/// kCoupledProducerTool: MLIR bytecode starts with four magic bytes, the
+/// format's version as a variable-length integer (the low bits of its first
+/// byte say how many bytes follow) and the producer string.
+inline bool writtenWithCouplingLines(std::string_view bytes) {
+  if (bytes.size() < 5 || bytes.substr(0, 4) != "ML\xefR")
+    return false;
+  unsigned char first = static_cast<unsigned char>(bytes[4]);
+  size_t start = 4 + (first == 0 ? 9 : std::countr_zero(first) + 1);
+  return bytes.size() > start &&
+         bytes.substr(start).starts_with(kCoupledProducerTool);
+}
 
 /// `module` copied, through bytecode as a pickled module is, into a context
 /// with every dialect of `registry()` loaded that the calling thread keeps

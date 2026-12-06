@@ -5,7 +5,7 @@
 Everything by Use Case
 ======================
 
-This is the complete list for each of the six use cases on
+This is the complete list for each of the seven use cases on
 :doc:`the landing page <index>`: tutorials, guide pages, reference pages
 and examples, in reading order.
 
@@ -109,8 +109,32 @@ Read first: :doc:`targets/transmons/tutorials/own_quantum_system`.
 - Examples: :example:`22_runtime_qudits.py`,
   :example:`23_define_a_qpu.py`.
 
-Simulation
-----------
+Estimate resources
+------------------
+
+You size a program before it runs: its length and its pulses, what it
+takes of each line and of your control electronics, what its idle time
+costs your qubits, and how large its simulation is.
+
+Read first: :doc:`tutorials/schedule_resources`.
+
+- Tutorials: :doc:`targets/transmons/tutorials/controller_headroom` (how
+  much of each controller limit a program uses),
+  :doc:`tutorials/error_budget` (each qubit's error a round from coherence,
+  readout and a bound for pulse time),
+  :doc:`targets/transmons/tutorials/round_budget` (a feedback round split
+  into its stages), :doc:`tutorials/simulation_size` (a simulation's size,
+  steps, branches and time, before it runs).
+- Guide: "Summarize a schedule" in :doc:`user_guide/scheduling` (every key
+  of a summary), "Inspecting a compilation" in :doc:`user_guide/compilation`
+  (``metrics`` and ``exposure``), :doc:`performance` (what compiling,
+  checking and exporting cost).
+- Reference: :doc:`api/compile`, :doc:`api/controller`.
+- Examples: :example:`30_control_systems_compared.py`,
+  :example:`transmon/transmon_surface17_surface_code_cycle.py`.
+
+Simulate a device
+-----------------
 
 You want to run a compiled program without control electronics: on a CPU,
 on an NVIDIA GPU, or in virtual time against its classical services.

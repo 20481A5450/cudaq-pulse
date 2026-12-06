@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from ._exposure import QuditExposure as QuditExposure
     from ._idle_windows import IdleWindow as IdleWindow
     from ._idle_windows import IdleWindows as IdleWindows
+    from ._lines import Line as Line
     from ._programs import _Role
     from ._system import Controller, ControlSystem
     from ._timing import ReservedAnswer as ReservedAnswer
@@ -91,6 +92,13 @@ class _Module(ModuleType):
         from ._idle_windows import IdleWindows
 
         return IdleWindows
+
+    # Line, likewise, with the first table of lines.
+    @property
+    def Line(self) -> type[Line]:  # noqa: N802
+        from ._lines import Line
+
+        return Line
 
     # The types of ScheduledKernel.exposure, loaded with the first one read.
     @property
@@ -494,6 +502,7 @@ class _MachineModel:
 
 _DEFAULT_MACHINE = _MachineModel()
 _UNLISTED_LINK: list[classical.Link] = []
+_set_field = object.__setattr__
 
 
 # ``Link()``, the link of a program's link its machine does not list
@@ -508,7 +517,9 @@ def _unlisted_link() -> classical.Link:
 class ScheduledEvent:
     """One timed operation of a compiled kernel.
 
-    ``line`` numbers the kernel's drive and readout lines in allocation order.
+    ``line`` numbers the kernel's drive, readout and coupling lines in
+    allocation order. An event on a coupling line is a ``"drive"`` or a
+    ``"wait"`` whose ``qudit`` is the lowest of the qudits the line acts on.
     ``start_cycles`` and ``duration_cycles`` are ``None`` until the kernel is
     scheduled (a kernel with float parameters is scheduled when it is called
     with their values). ``start`` and ``end`` are the scheduled times in
@@ -524,6 +535,23 @@ class ScheduledEvent:
     qudit: int
     start_cycles: int | None
     duration_cycles: int | None
+
+    # The dataclass's own __init__, but with object.__setattr__ held in a
+    # global: a schedule makes an event per op, and the generated one looks
+    # __setattr__ up on object for each field.
+    def __init__(
+        self,
+        kind: str,
+        line: int,
+        qudit: int,
+        start_cycles: int | None,
+        duration_cycles: int | None,
+    ) -> None:
+        _set_field(self, "kind", kind)
+        _set_field(self, "line", line)
+        _set_field(self, "qudit", qudit)
+        _set_field(self, "start_cycles", start_cycles)
+        _set_field(self, "duration_cycles", duration_cycles)
 
     @property
     def start(self) -> int:
@@ -633,6 +661,12 @@ class CompileOptions:
         unroll_threshold: int | None = None,
         unit_warnings: bool = False,
     ) -> CompileOptions:
+        if not isinstance(schedule, str):
+            raise InvalidTypeError(
+                "compile(schedule=) takes a policy name as a str, one of "
+                f"{', '.join(sorted(_VALID_SCHEDULES))}; got {type(schedule).__name__} "
+                f"{schedule!r}"
+            )
         if schedule not in _VALID_SCHEDULES:
             close = _closest(str(schedule).lower(), _VALID_SCHEDULES)
             hint = f" Did you mean {close!r}?" if close else ""
@@ -892,8 +926,8 @@ class ScheduledKernel:
         order; a mapping, a str or a bytes is an ``InvalidTypeError``.
         Too few or too many values are an ``InvalidTypeError`` naming
         the parameters, and a wait length computed from the values that is not
-        a non-negative number of cycles within the wait's bounds a
-        ``ValueError``. A value that is not a real number (a bool, a numpy
+        a non-negative number of cycles within the wait's bounds an
+        ``InvalidValueError``. A value that is not a real number (a bool, a numpy
         bool or a str) is an ``InvalidTypeError``, and a NaN an
         ``InvalidValueError``, each raised here and naming the parameter, on
         the first bind of a module and on every later one; an infinity is an
@@ -1169,12 +1203,43 @@ class ScheduledKernel:
 
         return Schedule(events[0], ScheduledEvent)
 
+    @property
+    def lines(self) -> tuple[Line, ...]:
+        """The drive, readout and coupling lines of the program, in
+        allocation order: ``lines[event.line]`` is the line of a drive,
+        readout or wait of ``schedule`` (the ``line`` of a classical call's
+        ``"submit"`` or ``"answer"`` is its link id, not a line of the
+        table). Each ``Line`` has its ``role`` and ``qudits``, the
+        controller that plays it with the qudits that output reaches and its
+        delay, and, for a coupling line, the component it reaches in the
+        quantum system with what the control system declares of the line.
+
+        The table is made when it is asked for, from the program and from
+        what its quantum system and control system say then; a program whose
+        lines are never asked for does nothing for it.
+        """
+        from ._lines import table
+
+        # The module schedule reads, which numbers the lines of its events.
+        module = self._concrete() if self.rescheduled or self.carriers else self._module
+        with self._lock:
+            rows = module.lines()
+        return table(rows, self.quantum_system, self.options.machine)
+
     def segments(self) -> list[Segment]:
         """The segments of the program, separated by variable and blocking waits.
 
         A program without such waits has one segment.
         """
-        return self._segments()[0]
+        try:
+            return self._segments()[0]
+        except Exception as refused:
+            # The exports read the segments first, and there a program that
+            # holds a coupling line is refused them (an UnsupportedError).
+            # Such a program has no classical call, so it is one segment.
+            if not str(refused).startswith("this program holds a coupling line"):
+                raise
+            return [Segment(0, "start", -1, 0, 0, 0)]
 
     # The segments, and the segment each one follows (``None`` for the
     # first): the one its barrier ends, on the lines the barrier holds
@@ -1244,8 +1309,12 @@ class ScheduledKernel:
         one round in which the qudit is driven, read out and idle, the number of rounds, and
         what the idle time costs at the qudit's T1 and T2 star (see
         ``QuditExposure``); ``print`` it for a table. Loops stay rolled, so
-        it costs the same for 2 rounds as for a million. ``UnsupportedError``
-        for a program whose schedule depends on its arguments' values."""
+        it costs the same for 2 rounds as for a million. A call whose float
+        values set a wait length is read in its own schedule, as its
+        ``duration`` is; a module without those values has its waits at
+        their lowest lengths, and none of its rows is exact.
+        ``UnsupportedError`` for a module that is not scheduled without its
+        float values."""
         from ._exposure import report
 
         return report(self)
@@ -1294,7 +1363,10 @@ class ScheduledKernel:
         each controller in turn walks and checks the whole program once:
         the program keeps that until every controller's part is exported.
         ``version=2`` gives the structured format, which keeps loops
-        rolled."""
+        rolled.
+        *sample_rate_ghz* is a positive, finite number of GHz:
+        a value of another type, or a bool, raises ``InvalidTypeError``,
+        and any other number ``InvalidValueError``."""
         from .controller import export
 
         return export(self, sample_rate_ghz, controller, version)
@@ -1307,6 +1379,28 @@ class ScheduledKernel:
         from .viz.timeline import plot_schedule
 
         return plot_schedule(self, figsize=figsize, title=title)
+
+    def rebind(self, values: Mapping[str, float]) -> ScheduledKernel:
+        """This program with new numbers for some of its float values, by
+        name (``generic.parameters``), and the others as they are, sharing
+        its module: nothing is compiled or scheduled again, every start stays
+        where it is, and the amplitudes, phases and frequencies computed from
+        a value follow it. The program itself is unchanged.
+
+        A program from ``load`` names the values its function takes
+        (``pulse.param_names``); a compiled kernel names its float
+        parameters. A module without values (``generic``) takes all of them.
+        A name the program does not have is an ``InvalidValueError``, and so
+        is a new number for a value that sets a length (a wait's or a
+        waveform's): a loaded program's lengths were put in when it was
+        loaded, and a compiled kernel whose float values set a wait's length
+        is scheduled again by ``generic.bind(values)``. A number that is not
+        real is an ``InvalidTypeError``, and a NaN or an infinity an
+        ``InvalidValueError``. A program with list or qudit parameters is an
+        ``UnsupportedError``."""
+        from ._named_values import rebind
+
+        return rebind(self, values)
 
     # Read-only: a copy is the module itself.
     def __copy__(self) -> ScheduledKernel:
@@ -1857,6 +1951,28 @@ def build(
             return _placed_by_limits(
                 error, fn, trace_args, parameters, target, options, slots, role, max_duration_cycles
             )
+        except NotImplementedError as refused:
+            # The walks of the check refuse a program that holds a coupling
+            # line (an UnsupportedError); its own check walks it.
+            from ._coupling_limits import checked
+            from ._coupling_limits import refused as coupled
+
+            if not coupled(refused):
+                raise
+            try:
+                lowered = checked(lowered)
+            except CompilationError as error:
+                return _placed_by_limits(
+                    error,
+                    fn,
+                    trace_args,
+                    parameters,
+                    target,
+                    options,
+                    slots,
+                    role,
+                    max_duration_cycles,
+                )
         if scheduled and module is not unspaced and fine_delays is not None and role is None:
             # Kept for a compile with only other line delays.
             lowered._unspaced = unspaced
@@ -1868,23 +1984,13 @@ def build(
 _PLACED_BY_LIMITS = {"asap": "rcp", "alap": "alap_rcp"}
 
 
-# A program asap or alap places past a limit of its control system, which
-# declares how many drives or readouts play at once, built again as rcp or
-# alap_rcp places it, when that keeps to every limit; else *error*, the limits
-# the program is over. Only a program the controller check refuses comes here;
-# one compiled with ``keeps_schedule`` options (idle replacement's fills) keeps
-# its schedule and its error.
-def _placed_by_limits(
-    error: CompilationError,
-    fn: Any,
-    trace_args: Sequence[Any],
-    parameters: tuple[str, ...],
-    target: QuantumSystem,
-    options: CompileOptions,
-    slots: int,
-    role: _Role | None,
-    max_duration_cycles: int | None,
-) -> tuple[ScheduledKernel, Any]:
+# The policy that places by the limits a program *options* place past one:
+# rcp for asap and alap for alap_rcp, when *error* is the controller check's
+# and the control system declares how many drives or readouts play at once.
+# Else *error* is raised, the limits the program is over. Options with
+# ``keeps_schedule`` (idle replacement's fills) keep their schedule and their
+# error. ``compile`` and ``load`` both place a program by this rule.
+def _limits_policy(error: CompilationError, options: CompileOptions) -> str:
     from .controller import ControllerLimitError
 
     machine = options.machine
@@ -1896,6 +2002,25 @@ def _placed_by_limits(
         or (machine.max_concurrent_drives is None and machine.max_concurrent_readouts is None)
     ):
         raise error
+    return placed
+
+
+# A program asap or alap places past a limit of its control system, built
+# again as the policy ``_limits_policy`` names places it, when that keeps to
+# every limit; else *error*, the limits the program is over. Only a program
+# the controller check refuses comes here.
+def _placed_by_limits(
+    error: CompilationError,
+    fn: Any,
+    trace_args: Sequence[Any],
+    parameters: tuple[str, ...],
+    target: QuantumSystem,
+    options: CompileOptions,
+    slots: int,
+    role: _Role | None,
+    max_duration_cycles: int | None,
+) -> tuple[ScheduledKernel, Any]:
+    placed = _limits_policy(error, options)
     try:
         return build(
             fn,
@@ -2225,7 +2350,17 @@ def _spaced(
         return module
     from ._bus_spacing import spaced
 
-    return spaced(module, spacing, target, args, waits)
+    try:
+        return spaced(module, spacing, target, args, waits)
+    except NotImplementedError as refused:
+        from ._coupling_limits import BUSES
+        from ._coupling_limits import refused as coupled
+        from ._errors import UnsupportedError
+
+        if not coupled(refused):
+            raise
+        # Spacing walks the program; one that holds a coupling line is refused by name.
+        raise UnsupportedError(BUSES) from None
 
 
 # The drives and readouts *lowered* plays at once past the limits its
@@ -2345,16 +2480,25 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
     result.classical = lowered.classical
     result.runtime_selects = lowered.runtime_selects
     result._reused_trace = True
-    if options.schedule not in _PLACED_BY_LIMITS:
-        checked = _check_controller(result)
-    else:
-        from .controller import ControllerLimitError
-
-        try:
+    try:
+        if options.schedule not in _PLACED_BY_LIMITS:
             checked = _check_controller(result)
-        except ControllerLimitError:
-            # Placed past a limit: a full compile places it by the limits.
+        else:
+            from .controller import ControllerLimitError
+
+            try:
+                checked = _check_controller(result)
+            except ControllerLimitError:
+                # Placed past a limit: a full compile places it by the limits.
+                return None
+    except NotImplementedError as refused:
+        # A program that holds a coupling line: its delays are its own
+        # acquisitions', so a full compile schedules it again.
+        from ._coupling_limits import refused as coupled
+
+        if coupled(refused):
             return None
+        raise
     if module is not unspaced:
         checked._unspaced = unspaced
     return checked
@@ -2541,10 +2685,13 @@ def compile[**P](
         another raises ``QuantumSystemMismatchError``, and a call without handles
         runs on it. A pinned kernel without static parameters is built now.
     """
-    from .kernel._kernel import CompiledKernel, Kernel
+    from .kernel._kernel import CompiledKernel, Kernel, _check_quantum_system
 
     if not isinstance(kernel, Kernel):
-        raise TypeError(f"compile() expects a @cudaq_pulse.kernel, got {type(kernel).__name__}")
+        raise InvalidTypeError(
+            f"compile() expects a @cudaq_pulse.kernel, got {type(kernel).__name__}"
+        )
+    _check_quantum_system(quantum_system)
     if control_system is None and quantum_system is not None:
         control_system = quantum_system.control_system
     options = CompileOptions.make(

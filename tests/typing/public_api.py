@@ -18,11 +18,12 @@ import numpy as np
 import numpy.typing as npt
 from cudaq_pulse import Controller
 from cudaq_pulse.classical import Bits, ClassicalFunction, Pending
-from cudaq_pulse.compiler import CompileMetrics, ScheduledEvent
+from cudaq_pulse.compiler import CompileMetrics, Line, ScheduledEvent
 from cudaq_pulse.controller import (
     ControllerLimitError,
     ControllerModule,
     ControllerNames,
+    CouplingLine,
     DriveLine,
     ExpressionTerm,
     WaveformMemoryScope,
@@ -43,6 +44,7 @@ from cudaq_pulse.quantum_systems import (
     VirtualZ,
 )
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
+from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
 from cudaq_pulse.summary import summary
 
 wave = pulse.ops.gaussian(40, 0.1, 10.0)
@@ -103,6 +105,11 @@ assert_type(lowered.mlir(), str)
 assert_type(lowered.mlir("llvm"), str)
 assert_type(lowered.metrics, CompileMetrics)
 assert_type(lowered.schedule, Sequence[ScheduledEvent])
+assert_type(lowered.lines, tuple[Line, ...])
+assert_type(lowered.lines[0].qudits, tuple[int, ...])
+assert_type(lowered.lines[0].controller, int | None)
+assert_type(lowered.lines[0].output_qudits, tuple[int, ...] | None)
+lowered.lines[0].role = "readout"  # type: ignore[misc]
 assert_type(lowered.arguments, tuple[float, ...])
 assert_type(summary(lowered), dict[str, Any])
 summary(lowered, 1)  # type: ignore[call-overload]
@@ -125,6 +132,9 @@ assert_type(pulse.simulate(lowered, shots_count=10), pulse.SimulationResult)
 assert_type(lowered.generic, pulse.ScheduledKernel)
 assert_type(pulse.simulate(lowered.generic, 0.7), pulse.SimulationResult)
 assert_type(lowered.generic.bind([0.7]), pulse.ScheduledKernel)
+# A program's values are rebound by name, the schedule kept.
+assert_type(lowered.rebind({"amp": 0.7}), pulse.ScheduledKernel)
+lowered.rebind([0.7])  # type: ignore[arg-type]
 # Whether a call's values or new line delays scheduled the program again, read-only.
 assert_type(lowered.rescheduled, bool)
 lowered.rescheduled = False  # type: ignore[misc]
@@ -139,6 +149,11 @@ kept = simulated.postselect(lambda branch: branch.levels[0] == 0)
 assert_type(kept, pulse.SimulationResult)
 assert_type(kept.acceptance, float)
 simulated.postselect(lambda branch: branch.answers("decode")[-1])
+# What the kernel returned, for all shots: read-only, shaped as the return.
+assert_type(simulated.returned, Any)
+simulated.returned = None  # type: ignore[misc]
+# A name a result does not hold is an error, also beside the name it reads lazily.
+_ = simulated.rounds  # type: ignore[attr-defined]
 
 
 def two_arguments(branch: object, extra: int) -> bool:
@@ -245,6 +260,23 @@ assert_type(feedline.qudits, tuple[int, ...])
 assert_type(feedline.max_concurrent_tones, int)
 assert_type(pulse.controller.DriveLine(range(4)).qudits, tuple[int, ...])
 pulse.controller.ReadoutLine([0, 1], 12.0, 2)  # type: ignore[call-arg]
+tuned = pulse.Controller().with_coupling_lines(
+    [
+        pulse.controller.CouplingLine(0, amplitude_per_volt=0.52),
+        pulse.controller.CouplingLine((1, 2), delay_ns=2.0),
+        pulse.controller.CouplingLine([3, 4, 5], max_volts=1.0),
+    ]
+)
+assert_type(tuned, pulse.Controller)
+assert_type(tuned.coupling_lines, tuple[CouplingLine, ...])
+assert_type(
+    pulse.Controller(clock_ghz=1.0, coupling_lines=(pulse.controller.CouplingLine(0),)),
+    pulse.Controller,
+)
+assert_type(pulse.controller.CouplingLine(0).qudits, tuple[int, ...])
+assert_type(pulse.controller.CouplingLine(0).amplitude_per_volt, float | None)
+assert_type(pulse.controller.CouplingLine(0).max_volts, float | None)
+pulse.controller.CouplingLine(0, 0.52)  # type: ignore[call-arg]
 pulse.ControlSystem(line_delays_ns={("drive", 0): 1.5})  # type: ignore[call-arg]
 pulse.Link(fixed_ns=100 * pulse.ns, feedback_ns=20.0, per_controller=True)
 assert_type(box.supports_capability(pulse.Capability.BRANCH), bool)
@@ -361,3 +393,28 @@ assert_type(CZ_LAYERS, tuple[tuple[tuple[int, int], ...], ...])
 assert_type(pair.coupling_map, list[tuple[int, ...]])
 assert_type(pair.coupling(pair.qudits[0], pair.qudits[1]), Coupling)
 pulse.quantum_system(name="pair", architecture="transmon")  # type: ignore[call-arg]
+flux = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.5)
+exchange = ExchangeControl(unit="volt", amplitudes=(0.0, 1.0), exchange_hz=(1e6, 2e6))
+
+
+def linear(amplitude: float) -> float:
+    return 5.0e9 - 2.0e8 * amplitude
+
+
+tuned_qudit = PhysicalQudit(0, 5.0e9, 50.0, 30.0, tuning=flux)
+assert_type(tuned_qudit, PhysicalQudit)
+assert_type(tuned_qudit.tuning, Callable[[Any], Any] | None)
+assert_type(PhysicalQudit(1, 5.0e9, 50.0, 30.0, tuning=linear).replace(tuning=None), PhysicalQudit)
+controlled = Coupling((0, 1), 1e6, control=exchange)
+assert_type(controlled.control, Callable[[Any], Any] | None)
+assert_type(Coupling((0, 1), 1e6, charge_coupling_hz=3e6).charge_coupling_hz, float | None)
+assert_type(PhysicalQudit(0, 5.0e9, 50.0, 30.0, linear), PhysicalQudit)
+assert_type(Coupling((0, 1), 1e6, {}, None, exchange), Coupling)
+assert_type(Coupling([0, 1], 1e6, {}, None, None, 3e6), Coupling)
+PhysicalQudit(0, 5.0e9, 50.0, 30.0, None, -2e8)  # type: ignore[call-arg]
+assert_type(flux(0.1), tuple[Any, Any])
+assert_type(exchange.at(0.1), CouplingPoint)
+assert_type(Table((0.0, 1.0), (1e6, 2e6))(0.5), Any)
+assert_type(flux.frequency_at(0.1), Any)
+PhysicalQudit(0, 5.0e9, 50.0, 30.0, tuning=3)  # type: ignore[arg-type]
+pulse.quantum_system("transmon_lattice:3", tunings={0: flux})  # type: ignore[call-arg]

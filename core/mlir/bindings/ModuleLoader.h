@@ -50,11 +50,26 @@ PyObject *submissions(mlir::MLIRContext *ctx, PyObject *module);
 /// `latencies`, `keys` and `devices` are dicts that replace what the module
 /// states for its classical functions: (min, nominal, max) latency in ns
 /// and dispatch key by function name, and link id by the module's link id.
+/// `entry` is the function's name, or a tuple (name, policy) for a function
+/// that is not scheduled: it is returned as it is for its caller to schedule
+/// by that policy, with the functions its calls run kept beside it and, when
+/// it holds calls, marked for writeCalls. A function with value arguments
+/// (f64, i64, named in the module's pulse.param_names) is given as (name,
+/// policy or "", values), values a dict of an int or a float by name: those
+/// that set a length are put in as constants, and the others stay f64
+/// arguments of `main`, which its module names in pulse.param_names.
 mlir::OwningOpRef<mlir::ModuleOp> function(mlir::MLIRContext *ctx,
                                            PyObject *module, PyObject *entry,
                                            double clockGHz, int64_t qudits,
                                            PyObject *latencies, PyObject *keys,
                                            PyObject *devices);
+
+/// For a `module` whose main function() gave to be scheduled with the
+/// functions its calls run beside it, once it is scheduled: writes every
+/// call of main out, as function() does for a function that came
+/// scheduled, and takes the called functions away. Whether the module was
+/// such a module; any other is left as it is.
+bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module);
 
 } // namespace cudaq_pulse::loader
 

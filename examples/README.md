@@ -52,6 +52,7 @@ it.
 | [`23_define_a_qpu.py`](23_define_a_qpu.py) | Define a QPU: two controllers from a description, a feedback link between them, compile checks and a system file | CPU |
 | [`30_control_systems_compared.py`](30_control_systems_compared.py) | One QPU under five control systems defined in the file: the length of an active reset and of a surface-code round, the reset's ground-state population and a data qubit's idle error | CPU, simulates |
 | [`29_waveform_envelopes.py`](29_waveform_envelopes.py) | The samples each built-in envelope plays, from `sample_waveform`, printed and plotted | CPU |
+| [`neutral_atom/drive_line_slew.py`](neutral_atom/drive_line_slew.py) | A drive line that limits how fast its output may change: a square pulse refused at compile time, a Gaussian of the same area kept | CPU |
 | [`transmon/transmon_surface17_multiplexed_readout.py`](transmon/transmon_surface17_multiplexed_readout.py) | One readout feedline shared by four qudits: the tones it plays at once, and its tone slots in the controller export | CPU |
 
 ## Calibrate a device
@@ -110,6 +111,9 @@ say "simulates".
 | [`cat/storage_mode_loss.py`](cat/storage_mode_loss.py) | Single-photon loss keeps a coherent state pure and coherent | CPU, simulates |
 | [`cat/dispersive_shift.py`](cat/dispersive_shift.py) | The dispersive shift of a mode by a transmon, against an exact diagonalization | CPU, simulates |
 | [`cat/photon_number_parity.py`](cat/photon_number_parity.py) | The photon-number parity of even and odd cats read through an ancilla, and `X` as a phase change of the storage tone | CPU, simulates |
+| [`neutral_atom/transition_carriers.py`](neutral_atom/transition_carriers.py) | An atom of three levels, each transition driven on a carrier of its own, against the two-level closed form | CPU, simulates |
+| [`neutral_atom/decay_per_transition.py`](neutral_atom/decay_per_transition.py) | An atom's decay and dephasing stated per transition (`t1_us` and `t2_star_us` mappings), against closed forms | CPU, simulates |
+| [`neutral_atom/rydberg_blockade.py`](neutral_atom/rydberg_blockade.py) | Two atoms driven at once, with and without `ResidualZZ(..., levels=(2, 2))`: the blockade | CPU, simulates |
 
 ## Extend the compiler
 

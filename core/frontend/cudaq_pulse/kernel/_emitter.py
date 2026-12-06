@@ -64,6 +64,7 @@ from ._bytecode_normalize import (
 from ._schedule_blocks import block_budget
 from ._unroll import resolve_unroll_threshold
 from .ir_builder import (
+    KERNEL_OPS,
     LINEAR_TYPES,
     MAX_CYCLES,
     OP_TABLE,
@@ -105,7 +106,7 @@ _WAVEFORMS = frozenset(
 )
 _WAVEFORM_ARITHMETIC = frozenset({"wf_add", "wf_sub", "wf_mul", "wf_scale", "wf_neg"})
 _MAKES_WAVEFORM = _WAVEFORMS | _WAVEFORM_ARITHMETIC | {"custom_samples"}
-_PULSE_OP_NAMES = frozenset(OP_TABLE.keys())
+_PULSE_OP_NAMES = frozenset(KERNEL_OPS.keys())
 _OP_NAMES = {name: f"pulse.{name}" for name in OP_TABLE}
 
 # Loops over Python iterables are unrolled; this bounds a runaway iterator.
@@ -253,13 +254,15 @@ def _load_pulse_functions() -> None:
     from .. import ops
 
     loaded = {}
-    for name in _PULSE_OP_NAMES:
+    for name in OP_TABLE:
         op = getattr(ops, name, None)
         if op is not None:
             loaded[op] = name
-    # Not an op: _emit_pulse_call computes it while tracing.
-    loaded[ops.round_duration] = "round_duration"
     _PLAY_FUNCTIONS.update({op: name for op, name in loaded.items() if name in _PLAYS})
+    # Without a row: _emit_pulse_call computes the one while tracing and
+    # hands the other to kernel/_coupling.py.
+    loaded[ops.round_duration] = "round_duration"
+    loaded[ops.get_coupling_line] = "get_coupling_line"
     # One update, so another thread never sees part of the map.
     _PULSE_FUNCTIONS.update(loaded)
 
@@ -1963,7 +1966,7 @@ class PulseIREmitter:
                         and len(fn) == 2
                         and fn[0] is _UNRESOLVED
                         and not (fn[1] in _PLAYS and arg > 2)
-                        and fn[1] in OP_TABLE
+                        and fn[1] in KERNEL_OPS
                     ):
                         self._push_pulse_results(fn[1], call_args)
                     else:
@@ -2998,9 +3001,15 @@ class PulseIREmitter:
         local_vars.clear()
         local_vars.update(merged)
         if returns:
-            stack[:] = saved_stack
-            # Both arms returned: continue at the trailing ``return None``.
-            return len(prog.instrs) - 2
+            # Both arms returned, and the function returns next: nothing
+            # reads the stack before that. join is the function's exit.
+            if "return" in then_locals or "return" in else_locals:
+                # An arm returned a value (_returned_arms.RETURNED).
+                from ._returned_arms import returned
+
+                return returned(self, prog, index, then_locals, else_locals, value)
+            # Continue at the trailing ``return None``.
+            return join - 2
         return join
 
     # Reject the values *a* and *b* the arms of the if on *cond* at
@@ -3109,10 +3118,11 @@ class PulseIREmitter:
         if returns:
             if outcome is not None:
                 # One arm returned a value where the arms do not meet at one
-                # return statement: _return_join says why.
-                from ._return_join import returns_apart
+                # return statement: kept as the arm's value of a name the
+                # if chooses (_returned_arms), or refused there.
+                from ._returned_arms import arm_returned
 
-                raise returns_apart(view, branch)
+                arm_returned(self, view, branch, outcome)
         elif outcome is not _REGION_DONE:
             # An arm that returns where the arms meet at the return statement
             # they all end with (a join that is no plain int: _return_join)
@@ -3610,7 +3620,7 @@ class PulseIREmitter:
 
     # The error for calling *name*, which nothing in scope defines.
     def _unknown_name(self, name: str) -> CompilationError:
-        known = [*OP_TABLE, *self.locals, *self._fn_globals, *self._fn_closures, *_BUILTINS]
+        known = [*KERNEL_OPS, *self.locals, *self._fn_globals, *self._fn_closures, *_BUILTINS]
         from ._emit_errors import unknown
 
         return unknown(f"unknown pulse op: {name}", "unknown_name", name, known, call=True)
@@ -3663,7 +3673,7 @@ class PulseIREmitter:
                     from ._emit_errors import play_arity_error
 
                     raise play_arity_error(name, len(call_args))
-                if name in OP_TABLE:
+                if name in KERNEL_OPS:
                     self._push_pulse_results(name, call_args)
                 elif name == "range":
                     self._push_range(call_args)
@@ -4307,6 +4317,10 @@ class PulseIREmitter:
                 from ._durations import traced_round_duration
 
                 return (traced_round_duration(self.b, call_args, None),)
+            if fname == "get_coupling_line":
+                from ._coupling import get_coupling_line
+
+                return get_coupling_line(self, call_args)
             raise CompilationError(f"unknown pulse op: {fname}", code="unknown_name")
 
         value_count, attr_names, rtypes, operand_types = entry

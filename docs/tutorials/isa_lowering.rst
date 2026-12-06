@@ -321,7 +321,10 @@ The export is the same program as versioned data. It is the one to read:
    drive   at   0: 5.000 GHz, 0.000000 rad
    drive   at 140: 5.002 GHz, 2.827433 rad
    readout at 180: 5.000 GHz, 0.000000 rad
-   drive   at 460: 5.000 GHz, 3.330088 rad
+   drive   at 460: 5.000 GHz, -2.953097 rad
+
+A phase is listed in (-π, π]: the last drive's 3.330088 rad is listed as
+-2.953097 rad, one turn less.
 
 Each pulse carries its absolute frame. So the sequencer never has to
 add up phase itself.
@@ -524,6 +527,17 @@ Last, ``lower`` issues the units in time order:
    :class: fragment
    :pyobject: lower
 
+Step through ``lower(program)`` one unit at a time:
+
+.. step-figure:: figures/lowering_units.svg
+   :steps: 4
+   :alt: Unit 4 of 4 of lower(program). On top, the schedule on channels ch0 and ch1.0, with the sequencer at cycle 460; below, the export's events and the listing so far. This unit is branch 0, event 6: the drive at cycle 460 that is sent only when m4 is set. It adds 7 instructions: wait 70; branch !m4 end0; set_freq ch0 5000000000; shift_phase ch0 0.502655; a pulse of w0 on ch0 at gain 0.5; shift_phase ch0 -0.502655; the label end0. The listing is complete, 16 instructions under its 4 lines of channels and waveforms. Events 1, 3, 5 and 7, a wait, two syncs and a tone update in the arm where m4 is not set, are folded: they issue nothing.
+
+   Each unit of the Ramsey program through the pass, with the toy
+   module's own ``units``, ``EMIT`` and ``branch``. The bold lines are
+   what the unit adds, and only a ``wait`` moves the cycle the sequencer
+   has reached.
+
 The program after lowering
 --------------------------
 
@@ -594,6 +608,15 @@ What to notice:
   feedback latency.
 - The π pulse shifts its phase by 2π × 2 MHz × 40 ns = 0.502655 rad,
   then shifts it back before the arm ends.
+
+.. themed-figure:: figures/tone_changes.svg
+   :alt: Diagram of the drive's tone on ch0 at each drive of the export, and the instructions the listing writes between them. Event 0, the drive at cycle 0: 5.000 GHz, 0.000000 rad; then set_freq ch0 5002000000 and shift_phase ch0 2.827433, 2π × 2 MHz × 100 ns + π/2. Event 2, the drive at cycle 140: 5.002 GHz, 2.827433 rad; then set_freq ch0 5000000000 and shift_phase ch0 0.502655, 2π × 2 MHz × 40 ns. Event 6, the drive at cycle 460, only if m4 is set: 5.000 GHz, -2.953097 rad; then shift_phase ch0 -0.502655, back to the phase before the branch. After end0 the phase is 2.827433 rad, and the next pulse sets the frequency.
+   :width: 100%
+
+   The drive's tone at each drive of ``program["events"]``, and the
+   instructions on ``ch0`` that take its oscillator from one to the next:
+   each ``shift_phase`` is the difference of two of the export's phases,
+   up to a whole turn.
 
 Test your backend
 -----------------

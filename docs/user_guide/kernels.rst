@@ -293,6 +293,65 @@ program then always lasts as long (the qubits idle for the rest of the
 budget), what follows the loop starts at one time, and a readout of a round
 that did not run has no outcome: its level is -1 in the simulation's
 records, as for a readout in an arm of an ``if`` the program did not take.
+-1 is the value ``records`` holds wherever a shot took no measurement, and no
+level is ever -1.
+
+**Records of shots that stop early.** ``records`` keeps one column per
+readout the program can take, so a shot that left the loop early holds -1 in
+the columns of the rounds it did not run:
+
+.. code-block:: python
+   :class: fragment
+
+   @pulse.kernel(loop_exit="run_out")
+   def until_zero(qubit, tries: int):
+       d, r = get_drive_line(qubit), get_readout_line(qubit)
+       half = d.get_calibration(pulse.gates.X90)
+       ro = r.get_calibration(pulse.gates.READOUT)
+       for _ in range(tries):
+           drive(d, half)
+           sync(d, r)
+           m = readout(r, ro)
+           sync(d, r)
+           if not m:
+               break
+
+   program = pulse.compile(until_zero, control_system=control_system).lower(qubit, 6)
+   result = pulse.simulate(program, levels=2, shots_count=2000, seed=7)
+   records = result.records
+   print(records[:3])
+
+.. code-block:: text
+
+   [[ 0 -1 -1 -1 -1 -1]
+    [ 1  1  1  0 -1 -1]
+    [ 1  0 -1 -1 -1 -1]]
+
+The -1 entries are padding, not levels, and plain NumPy reads around them:
+``records != -1`` is where a level is held, ``np.ma.masked_equal(records,
+-1)`` is the records as a masked array, whose mean is over the shots that
+took the measurement, and ``row[row != -1]`` is one shot's levels alone:
+
+.. code-block:: python
+   :class: fragment
+
+   print((records != -1).sum(axis=0))
+   print(records.mean(axis=0).round(3))
+   print(np.ma.masked_equal(records, -1).mean(axis=0).round(3))
+   for row in records[:3]:
+       print(row[row != -1], end=" ")
+
+.. code-block:: text
+
+   [2000  987  476  227  100   55]
+   [ 0.494 -0.268 -0.648 -0.836 -0.922 -0.96 ]
+   [0.494 0.482 0.477 0.441 0.55 0.455]
+   [0] [1 1 1 0] [1 0]
+
+The second line is the mean with the padding counted as a level, which is
+not a population. An entry is -1 for either reason, a round that did not
+run or an arm of an ``if`` that was not taken, and the records alone do not
+say which.
 
 Not supported, each with an error that names it: an arm that does more than
 ``break``; a ``return`` that skips code after the loop (one that nothing

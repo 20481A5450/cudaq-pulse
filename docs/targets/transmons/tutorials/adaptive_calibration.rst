@@ -238,6 +238,17 @@ Along this branch, each readout found the qubit decayed. The estimate falls
 from the first guess of 150 µs toward the model qubit's 29 µs, and the next
 wait shortens with it.
 
+Step through the three shots of that branch:
+
+.. step-figure:: ../../../tutorials/figures/adaptive_steps.svg
+   :steps: 4
+   :alt: After shot 3 along the likeliest branch of the three-shot simulation: shot 3 waited 56.6 microseconds and read 0, so the distribution moves toward shorter T1: the estimate falls from 111.0 to 98.1 microseconds and the next wait is 50.1. The estimator's distribution over T1 is drawn against T1, with the model qubit's 29.1 microseconds marked, and the shots' waits below it.
+
+   The estimator's distribution over T1 along the likeliest branch, from
+   the answers ``likeliest.answers("update_t1")`` holds, with each shot's
+   wait below and the next one outlined. Each readout of 0 moves it toward
+   a shorter T1, and the next wait shortens with it.
+
 .. themed-figure:: ../../../tutorials/figures/adaptive_branches.svg
    :alt: The T1 estimate after each of three shots, along each of the 8 branches of the simulation, from the first guess of 150 microseconds. After three shots the branches end between 98 and 207 microseconds. The likeliest branch, with probability 0.60, ends at 98.1.
    :width: 100%
@@ -257,6 +268,15 @@ On a model qubit with a T1 of 160 µs and the paper's readout errors, 400
 simulated runs of 50 shots give a median of 155 µs. Berritta et al. report
 159 µs on their processor.
 
+.. themed-figure:: ../../../tutorials/figures/adaptive_runs.svg
+   :alt: The T1 estimate after each of the 50 shots of the 400 simulated runs behind the histogram, on the model qubit with a T1 of 160 microseconds, from the prior's 150. After 10 shots their middle 68% spans 116 to 203 microseconds; after 50 it has narrowed to 123 to 195, around a median of 155. One run, dashed, ends at 113.
+   :width: 100%
+
+   The estimate after each shot of the same 400 runs, simulated as
+   ``benchmarks/classical/adaptive_t1_estimates.py`` runs them: their
+   median and middle 68%, and one run. After the last shot they are the
+   histogram below.
+
 .. themed-figure:: ../../../tutorials/figures/adaptive_t1_estimates.svg
    :alt: Histogram of the final T1 estimates of 400 simulated runs of 50 adaptive shots each, on a model qubit with a T1 of 160 microseconds. Their median is 155 microseconds and the middle 68% lie between 123 and 195. Above them, the published estimate of 159 microseconds with its 68% interval of 131 to 202.
    :width: 100%
@@ -266,6 +286,83 @@ simulated runs of 50 shots give a median of 155 µs. Berritta et al. report
 
 What to notice: the runs scatter, but their median lands within a few
 microseconds of both.
+
+A drifting qubit
+----------------
+
+The tracker exists because T1 moves. In simulation, a ``Drift`` says how:
+laws on named parameters of the quantum system and a seed. Called with the
+system and an age, it gives the system at that age. Here qubit 0's T1
+drops to a quarter and back, staying about ten minutes in each, and its
+frequency wanders by about 20 kHz over an hour:
+
+.. code-block:: python
+
+   from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck, Telegraph
+
+   hour = 3600 * pulse.s
+   drift = Drift(
+       {
+           0: {
+               "t1_us": Telegraph(low_fraction=0.25, dwell_time=600 * pulse.s),
+               "frequency_hz": OrnsteinUhlenbeck(20e3, correlation_time=hour),
+           }
+       },
+       seed=11,
+   )
+   calibrated = system.physical_qudits[0]
+   for hours in (0, 1, 2, 1):
+       true = drift(system, hours * hour).true_qudits[0]
+       offset_khz = (true.frequency_hz - calibrated.frequency_hz) / 1e3
+       print(f"{hours} h: T1 {true.t1_us:5.1f} µs, frequency {offset_khz:+5.1f} kHz")
+
+.. code-block:: text
+   :class: output
+
+   0 h: T1  29.1 µs, frequency  +0.0 kHz
+   1 h: T1   7.3 µs, frequency -15.0 kHz
+   2 h: T1   7.3 µs, frequency  -9.4 kHz
+   1 h: T1   7.3 µs, frequency -15.0 kHz
+
+What to notice: asked for 1 h again after 2 h, the drift gives the same
+values. Each parameter has one history, fixed by the seed and read at any
+age in any order. There is no clock: the age is a number you keep.
+
+The system at an age compiles as the calibrated one, and ``simulate`` plays
+its true values. A program compiled once is played at each age:
+
+.. code-block:: python
+
+   aged = drift(system, 1 * hour)
+   print("compiles as the calibrated system:", aged.fingerprint == system.fingerprint)
+
+
+   @pulse.kernel
+   def t1_point(qubit, wait_ns: float):
+       drive_line = get_drive_line(qubit)
+       drive(drive_line, drive_line.get_calibration(pulse.gates.X))
+       wait(drive_line, wait_ns * pulse.ns)
+
+
+   program = t1_point.lower(qubit, 20_000.0)
+   for hours in (0, 1):
+       at_age = drift(system, hours * hour)
+       p1 = pulse.simulate(program, levels=2, quantum_system=at_age).level_population(1)
+       print(f"P(1) after 20 µs at {hours} h: {p1:.3f}")
+
+.. code-block:: text
+   :class: output
+
+   compiles as the calibrated system: True
+   P(1) after 20 µs at 0 h: 0.501
+   P(1) after 20 µs at 1 h: 0.082
+
+What to notice: the same program, compiled for the calibrated T1, finds
+the qubit decayed far more at 1 h, where its T1 is a quarter. Laws can name
+any number the system states: a qudit's fields, its ``"drive"`` and
+``"readout"`` fields in a dict of their own, and a coupling's
+``"strength_hz"`` keyed by its pair of qudits
+(:doc:`../../../user_guide/classical_calls` lists the laws).
 
 Where to go next
 ----------------

@@ -50,20 +50,12 @@ All of this use case: :doc:`../../tutorials/by_use_case/start`.
 
       Install, write one kernel, drive a storage mode into a coherent state, count its photons and read the schedule
 
-      .. card-footer::
-
-         :bdg-primary:`Read first` First steps · A CPU
-
    .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
       :link: ../../tutorials/several_qubits.html?target=cat-qubits
       :link-type: url
       :link-alt: Several Qubits: Registers, Sync and Scheduling
 
       Drive a register of storage modes, line pulses up with sync, compare two schedules, see an ancilla's dispersive shift
-
-      .. card-footer::
-
-         Core · A CPU
 
 Run feedback and error correction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -80,9 +72,34 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       Read a storage mode's parity through its ancilla, and reset the ancilla only if it read 1
 
-      .. card-footer::
+Estimate resources
+~~~~~~~~~~~~~~~~~~
 
-         :bdg-primary:`Read first` First steps · A CPU
+All of this use case: :doc:`../../tutorials/by_use_case/estimate_resources`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: What a Program Takes: Reading a Schedule's Resources
+      :link: ../../tutorials/schedule_resources.html?target=cat-qubits
+      :link-type: url
+      :link-alt: What a Program Takes: Reading a Schedule's Resources
+
+      Read a storage mode's parity round: its length, its pulses, each line's busy and idle time and the drives at once
+
+   .. grid-item-card:: Budgeting a Round's Errors from Coherence and Readout
+      :link: ../../tutorials/error_budget.html?target=cat-qubits
+      :link-type: url
+      :link-alt: Budgeting a Round's Errors from Coherence and Readout
+
+      Budget a parity round's errors on a storage mode and its ancilla, and check the storage's photon loss against a simulation
+
+   .. grid-item-card:: Sizing a Simulation Before It Runs
+      :link: ../../tutorials/simulation_size.html?target=cat-qubits
+      :link-type: url
+      :link-alt: Sizing a Simulation Before It Runs
+
+      Work out the size of a storage mode's simulation against its cut-off, and time a few
 
 Simulation
 ~~~~~~~~~~
@@ -98,10 +115,6 @@ All of this use case: :doc:`../../tutorials/by_use_case/simulate`.
       :link-alt: A Storage Mode and Its Ancilla
 
       Drive and count a storage mode, lose its photons, measure an ancilla's dispersive shift and read a cat's parity (the cat-qubit target, in development)
-
-      .. card-footer::
-
-         Core · A CPU
 
 Examples
 --------
@@ -124,4 +137,3 @@ run today and each checking its results against closed forms or numpy:
 
    target
    cat_chain
-   tutorials/storage_mode

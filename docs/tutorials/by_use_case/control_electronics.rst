@@ -18,10 +18,6 @@ it. Read first: :doc:`../control_electronics`.
 
       Describe a control system, compile for it and lower a program to per-channel sequencer instructions
 
-      .. card-footer::
-
-         :bdg-primary:`Read first` Core · A CPU; a control system you describe on the page
-
    .. grid-item-card:: One QPU, Several Control Systems
       :link: ../../targets/transmons/tutorials/control_systems
       :link-type: doc
@@ -31,7 +27,7 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU; control systems described on the page · Transmons
+         Transmons
 
    .. grid-item-card:: From Kernel to Controller
       :link: ../../targets/transmons/tutorials/kernel_to_controller
@@ -42,7 +38,7 @@ it. Read first: :doc:`../control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU · Transmons
+         Transmons
 
    .. grid-item-card:: Lowering to Your Controller's Instruction Set
       :link: ../isa_lowering
@@ -51,10 +47,6 @@ it. Read first: :doc:`../control_electronics`.
 
       Lower a program to a toy controller's instruction set, one kind of event at a time (experimental)
 
-      .. card-footer::
-
-         Advanced · A CPU; the toy instruction set of its example
-
    .. grid-item-card:: Getting More out of Your Controller's Instruction Set
       :link: ../isa_limits
       :link-type: doc
@@ -62,12 +54,19 @@ it. Read first: :doc:`../control_electronics`.
 
       See what the compiler does about six controller limits, so a small instruction set is enough (experimental)
 
+   .. grid-item-card:: Checking a Program Against Controller Limits
+      :link: ../../targets/transmons/tutorials/controller_headroom
+      :link-type: doc
+      :link-alt: Checking a Program Against Controller Limits
+
+      State a controller's limits, read how much of each a round uses, and what a kept loop and the structured export save
+
       .. card-footer::
 
-         Advanced · A CPU; "Lowering to Your Controller's Instruction Set" first
+         Transmons
 
 A card whose last line names one target leads to a tutorial of that
-target, kept with the target's pages under :doc:`../../targets/index`. A
+target. A
 card that names several leads to a tutorial with a tab for each: pick the
 target at its top.
 All the groups are on :doc:`../index`.
@@ -76,5 +75,7 @@ All the groups are on :doc:`../index`.
    :hidden:
 
    ../control_electronics
+   ../../targets/transmons/tutorials/control_systems
+   ../../targets/transmons/tutorials/kernel_to_controller
    ../isa_lowering
    ../isa_limits

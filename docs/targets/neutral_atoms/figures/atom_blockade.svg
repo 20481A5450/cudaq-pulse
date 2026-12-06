@@ -1,0 +1,115 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="524.16pt" height="221.76pt" viewBox="0 0 524.16 221.76" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">The pair states of two atoms under a blockade</title>
+ <desc id="desc">Pair states of two atoms both driven on their 1-2 tones, from bottom to top: |1, 1&gt;, then the state with one atom in level 2, joined to it by a solid arrow labelled sqrt(2) times each atom's drive. Above it a dashed line marks where |2, 2&gt; would sit without the term, and a dashed arrow to it is labelled off resonance: not reached. The level |2, 2&gt; is drawn higher, moved up by the blockade, ResidualZZ((a, b), rate_hz=V, levels=(2, 2)).</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 221.76
+L 524.16 221.76
+L 524.16 0
+L 0 0
+L 0 221.76
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="line2d_1">
+    <path d="M 118.08 190.08
+L 204.48 190.08
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #3d6fa3; stroke-width: 2.2"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 118.08 125.28
+L 204.48 125.28
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #5b8c00; stroke-width: 2.2"/>
+   </g>
+   <g id="line2d_3">
+    <path d="M 118.08 60.48
+L 204.48 60.48
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke-dasharray: 4.8,3; stroke-dashoffset: 0; stroke: #b8bdc2; stroke-width: 1.2"/>
+   </g>
+   <g id="line2d_4">
+    <path d="M 118.08 20.88
+L 204.48 20.88
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #c2185b; stroke-width: 2.2"/>
+   </g>
+   <g id="text_1">
+    <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="110.88" y="192.43" transform="rotate(-0 110.88 192.43)">|1, 1&gt;</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="110.88" y="127.61" transform="rotate(-0 110.88 127.61)">one atom in 2</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="110.88" y="62.57" transform="rotate(-0 110.88 62.57)">|2, 2&gt; without the term</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="110.88" y="23.23" transform="rotate(-0 110.88 23.23)">|2, 2&gt;</text>
+   </g>
+   <g id="patch_2">
+    <path d="M 161.28 188.62
+Q 161.28 157.68 161.28 126.73
+" style="fill: none; stroke: #5b8c00; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 163.08 185.02
+L 161.28 188.62
+L 159.48 185.02
+z
+" style="fill: #5b8c00; stroke: #5b8c00; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 159.48 130.33
+L 161.28 126.73
+L 163.08 130.33
+z
+" style="fill: #5b8c00; stroke: #5b8c00; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5b8c00" x="168.48" y="159.88" transform="rotate(-0 168.48 159.88)">sqrt(2) times each atom's drive</text>
+   </g>
+   <g id="patch_3">
+    <path d="M 161.28 123.82
+Q 161.28 92.88 161.28 61.93
+" style="fill: none; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #b8bdc2; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 163.08 120.22
+L 161.28 123.82
+L 159.48 120.22
+z
+" style="fill: #b8bdc2; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #b8bdc2; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 159.48 65.53
+L 161.28 61.93
+L 163.08 65.53
+z
+" style="fill: #b8bdc2; stroke-dasharray: 5.2,3.25; stroke-dashoffset: 0; stroke: #b8bdc2; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="168.48" y="95.86" transform="rotate(-0 168.48 95.86)">off resonance: not reached</text>
+   </g>
+   <g id="patch_4">
+    <path d="M 226.08 59.25
+Q 226.08 40.68 226.08 22.10
+" style="fill: none; stroke: #c2185b; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 227.88 55.65
+L 226.08 59.25
+L 224.28 55.65
+z
+" style="fill: #c2185b; stroke: #c2185b; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 224.28 25.70
+L 226.08 22.10
+L 227.88 25.70
+z
+" style="fill: #c2185b; stroke: #c2185b; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #c2185b" x="233.28" y="42.77" transform="rotate(-0 233.28 42.77)">the blockade: ResidualZZ((a, b), rate_hz=V, levels=(2, 2))</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p0eb2b633b2">
+   <rect x="2.88" y="2.88" width="518.4" height="216"/>
+  </clipPath>
+ </defs>
+</svg>

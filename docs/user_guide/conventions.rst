@@ -326,7 +326,13 @@ tone's ``frequency_hz``, its frame phase ``phase_rad`` and the waveform's
 starts, in the frame that turns at the line's own frequency
 (``native_frequency_hz``) from the start of the shot: the ``shift_phase``
 and ``set_phase`` before it, plus the phase the tone gained while its
-frequency differed from the line's, as in the excursion above. The complex
+frequency differed from the line's, as in the excursion above. A tone of
+another transition, such as ``d.tones[(1, 2)]``, counts its phase from its
+own frequency instead: it gains no phase from the difference between its
+frequency and the line's, so two drives on it with no ``shift_phase`` or
+``set_phase`` between them both export ``phase_rad`` 0.0, where the line's
+own tone moved to the same frequency by ``shift_frequency`` exports a phase
+that grows between them. The complex
 samples it plays in the tone's frame are ``amplitude * envelope(t) *
 exp(-i phase_rad)``: a backend that renders samples multiplies by
 ``exp(-1j * phase_rad)``, not ``exp(+1j * phase_rad)``.

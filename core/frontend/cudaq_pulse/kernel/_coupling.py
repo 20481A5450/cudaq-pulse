@@ -1,0 +1,857 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Coupling lines while a kernel is traced: ``get_coupling_line(*qudits)``
+and ``drive`` on the line it gives.
+
+A coupling line reaches a control of the quantum system, one qudit's own
+tuning or the control of several qudits, and plays a real waveform at
+baseband: it has no tone. The tracer hands ``get_coupling_line`` over from
+where it already handles a call it has no emitter for; from the first
+coupling line on, the tracers of the trace are of a class that sends a
+``drive`` on a coupling line here (``_DrivesCouplingLines``). A kernel
+without coupling lines runs nothing of this, and the module loads with the
+first kernel that fetches one."""
+
+from __future__ import annotations
+
+import math
+import struct
+import sys
+import types
+from collections.abc import Iterator, Mapping
+from typing import TYPE_CHECKING, Any
+
+from .._errors import CompilationError, NotFoundError, UnsupportedError
+from .ir_builder import IRValue
+from .packed_ir_builder import (
+    _MAX_PAYLOAD,
+    _UNSCHEDULED,
+    _WF_ADD,
+    _WF_COSINE,
+    _WF_CUSTOM_SAMPLES,
+    _WF_DRAG,
+    _WF_GAUSS_SQUARE,
+    _WF_GAUSSIAN,
+    _WF_MUL,
+    _WF_NEG,
+    _WF_SCALE,
+    _WF_SQUARE,
+    _WF_SUB,
+    _WF_TANH_RAMP,
+    PackedIRBuilder,
+    _header,
+)
+
+if TYPE_CHECKING:
+    from ._emitter import PulseIREmitter
+
+# The records this module writes: a coupling line (count, result, qudits...)
+# and a drive on one, which has no tone (line, waveform, result, start,
+# duration).
+# OpCodes
+_ALLOC_COUPLING = 44
+_DRIVE_COUPLING = 45
+# The tone of a coupling line (result, frequency, phase, a, scale a, b,
+# scale b), and its key among the trace's held lines and tones.
+_COUPLING_TONE = 50
+# A drive on a coupling line at its tone (line, waveform, tone, result
+# line, result tone, start, duration).
+_DRIVE_COUPLING_TONED = 51
+_TONE = "tone"
+# The key of a coupling line's tone among the trace's held tones, after the
+# line's: a pair, as a drive line's transition tone's (lower, upper) is.
+_PUMP = ("pump", "tone")
+
+_FETCH = "get_coupling_line"
+_F64, _I64 = struct.Struct("=d"), struct.Struct("=q")
+_LINE = "coupling_line"
+
+
+# What the tracer's tables say of a coupling line, written when this module
+# loads: its word in messages, wait() taking one as it takes the lines with
+# a tone, and its code in a sync's record (the decoder's second compilation
+# reads it, bindings.cpp). Each is one assignment, so a tracer in another
+# thread reads a table as it was or as it now is; they need not change
+# together, since a kernel without a coupling line gets the same from either.
+def _extend_tracer() -> None:
+    from . import _emitter, packed_ir_builder
+
+    timed = (*_emitter._LINE_TYPES, _LINE)
+    packed_ir_builder._LINE_TYPE_CODES[_LINE] = 2
+    _emitter._TYPE_WORDS[_LINE] = "coupling line"
+    _emitter._OPERAND_TYPES["wait"] = (timed,)
+    _emitter._EMIT_TABLE["wait"] = (*_emitter._EMIT_TABLE["wait"][:3], (timed,))
+    # sync() takes one too: the tracer's own function, reading the three
+    # line types where it reads the two with a tone.
+    plain = _emitter._sync_lines
+    _emitter._sync_lines = types.FunctionType(
+        plain.__code__,
+        {**plain.__globals__, "_LINE_TYPES": timed},
+        plain.__name__,
+        plain.__defaults__,
+        plain.__closure__,
+    )
+
+
+_extend_tracer()
+
+
+def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[Any, ...]:
+    """``get_coupling_line(*qudits)``: the line of the control of *qudits*,
+    fetched once for the whole program, as the other lines are."""
+    if not call_args:
+        raise CompilationError(
+            "get_coupling_line() takes the qudits the line reaches (one qudit: its own "
+            "tuning; two: the control of their coupling), got none",
+            code="wrong_argument",
+        )
+    for place, qudit in enumerate(call_args):
+        if qudit.__class__ is not IRValue or qudit.vtype != "qref":
+            from ._emitter import _describe
+
+            raise CompilationError(
+                f"get_coupling_line(): argument {place + 1} must be a qudit, got "
+                f"{_describe(qudit)}",
+                code="wrong_argument",
+                fix="pass the qudits themselves, as get_coupling_line(a) or "
+                "get_coupling_line(a, d)",
+            )
+    b = emitter.b
+    indices: dict[int, int] = getattr(b, "_qref_to_qudit", {})
+    # The line is named by the set of its qudits: in the system's order where
+    # they are known, so that any order of the call fetches one line.
+    qudits = sorted(call_args, key=lambda q: (indices.get(q.vid, q.vid), q.vid))
+    named = [indices.get(q.vid, ("value", q.vid)) for q in qudits]
+    if len(set(named)) != len(named) or len({q.vid for q in qudits}) != len(qudits):
+        raise CompilationError(
+            "get_coupling_line() got the same qudit twice; a coupling line reaches each of "
+            "its qudits once",
+            code="wrong_argument",
+        )
+    _refuse_in_a_fill(emitter)
+    lines = emitter._lines
+    key = ("_".join(str(q.vid) for q in qudits), _FETCH)
+    held = lines.held.get(key)
+    _watch_drives(emitter)
+    if held is not None:
+        lines.share(held)
+        return (held.cells[0].value,)
+    reached = [indices.get(q.vid) for q in qudits]
+    _require_declared(b, reached)
+    owner, delay, grid = _scheduled_on(b, reached)
+    # Counted as an acquisition and not listed among those a rolled loop
+    # lifts out: a loop whose body first fetches a coupling line is unrolled.
+    emitter._acquired[0] += 1
+    results: tuple[IRValue, ...]
+    if isinstance(b, PackedIRBuilder):
+        results = (_packed_line(b, qudits, indices, owner, delay, grid),)
+    else:
+        said: dict[str, Any] = {}
+        if owner >= 0:
+            said["controller"] = owner
+        if delay:
+            said["delay_cycles"] = delay
+        if grid:
+            said["grid_cycles"] = grid
+        results = b.emit("pulse.get_coupling_line", tuple(qudits), (_LINE,), said)
+    lines.add(key, results)
+    return results
+
+
+def _refuse_in_a_fill(emitter: Any) -> None:
+    """Refuses a coupling line fetched by the fill of an idle replacement:
+    a fill plays on its qudit's drive line only. The kernel's own coupling
+    lines are time on the qudits they reach, which idle replacement reads
+    from the module. A trace that fills nothing has no record to ask."""
+    sites = getattr(emitter.b, "_sites", None)
+    if sites is not None and sites.filling is not None:
+        raise sites.filling.refuse("fetches a coupling line")
+
+
+class _DrivesCouplingLines:
+    """A tracer that has fetched a coupling line: its pulse calls come here
+    first. A ``drive`` or ``readout`` whose line is a coupling line is this
+    module's (it takes no tone, and no calibrated pulse yet); every other
+    call goes on to the tracer."""
+
+    __slots__ = ()
+
+    def _emit_pulse_call(self, fname: str, call_args: list[Any]) -> Any:
+        if (fname == "drive" or fname == "readout") and call_args:
+            line = call_args[0]
+            if line.__class__ is IRValue and line.vtype == _LINE:
+                return drive(self, fname, call_args)  # type: ignore[arg-type]
+        return super()._emit_pulse_call(fname, call_args)  # type: ignore[misc]
+
+    def _value_attribute(self, value: IRValue, name: str) -> Any:
+        if value.vtype == _LINE:
+            if name == "tone":
+                return line_tone(self, value)
+            if name == "tones":
+                return _LineTones(self, value)
+            raise attribute_error(name)
+        return super()._value_attribute(value, name)  # type: ignore[misc]
+
+
+class _LineTones(Mapping[tuple[int, int], IRValue]):
+    """``line.tones`` of a coupling line: its one tone, by the level change
+    of each qudit (in the order the coupling names them) of the part of its
+    operator the tone is at."""
+
+    __slots__ = ("_emitter", "_line", "_key")
+
+    def __init__(self, emitter: Any, line: IRValue) -> None:
+        self._emitter = emitter
+        self._line = line
+        self._key = _pump(emitter, line).key
+
+    def __getitem__(self, change: tuple[int, int]) -> IRValue:
+        if change != self._key:
+            raise NotFoundError(
+                f"the coupling line's operator turns at one frequency, by the level changes "
+                f"{self._key!r}: line.tones has that key only, line.tone; got {change!r}"
+            )
+        return line_tone(self._emitter, self._line)
+
+    def __iter__(self) -> Iterator[tuple[int, int]]:
+        return iter((self._key,))
+
+    def __len__(self) -> int:
+        return 1
+
+    def __repr__(self) -> str:
+        return f"<tones of level changes {self._key!r}>"
+
+
+class _Pump:
+    """What the tone of a coupling line of two qudits is: its frequency in
+    Hz, the qudits (*a*, *b*, the coupling's order), the scale each qudit's
+    drive tone's phase changes turn it by, and the level
+    change of the operator's part it is at (``line.tones``' key)."""
+
+    __slots__ = ("frequency_hz", "qudits", "scales", "key")
+
+    def __init__(
+        self,
+        frequency_hz: float,
+        qudits: tuple[int, int],
+        scales: tuple[int, int],
+        key: tuple[int, int],
+    ) -> None:
+        self.frequency_hz = frequency_hz
+        self.qudits = qudits
+        self.scales = scales
+        self.key = key
+
+
+def _line_qudits(emitter: Any, line: IRValue) -> tuple[Any, list[int | None]]:
+    """The held channel of the coupling line *line* and the system's
+    indices of its qudits."""
+    chan = line.chan
+    if chan is None:
+        raise CompilationError(
+            "line.tone of a coupling line needs the line as get_coupling_line() gave it",
+            code="wrong_argument",
+        )
+    held = chan.held
+    indices: dict[int, int] = getattr(emitter.b, "_qref_to_qudit", {})
+    reached = [indices.get(int(v)) for v in str(held.key[0]).split("_")]
+    return held, reached
+
+
+def _pump(emitter: Any, line: IRValue) -> _Pump:
+    """The tone of the coupling line *line*, as its quantum system gives
+    it: a line of two qudits whose coupling's operator (``operator=``, or
+    the model's exchange) turns in the qudits' references at one frequency
+    has a tone there (decision 1776); any other line is refused by name."""
+    _, reached = _line_qudits(emitter, line)
+    if len(reached) != 2:
+        raise CompilationError(
+            "a coupling line of one qudit (its tuning) has no tone: it plays a baseband "
+            "waveform, drive(line, waveform)",
+            code="unknown_attribute",
+        )
+    if any(q is None or q < 0 for q in reached):
+        raise CompilationError(
+            "line.tone of the coupling line of a qudit that a call binds (a parameter "
+            "annotated Qudit) is not available yet; pass the qudit as a static argument",
+            code="unknown_attribute",
+        )
+    target = getattr(getattr(emitter.b, "line_tones", None), "__self__", None)
+    if target is None:
+        raise CompilationError(
+            "line.tone of a coupling line needs the quantum system: compile the kernel for one",
+            code="unknown_attribute",
+        )
+    from ..quantum_systems.base import _coupling_operator
+
+    described = target._description
+    a, b = described.coupling(*reached).qudits
+    coupling = described.coupling(a, b)
+    where = f"the coupling of qudits {a} and {b}"
+    model = described.model
+    if coupling.operator is not None:
+        from ..runtime._operator_terms import groups
+
+        changes = list(groups(coupling, int(model.levels_of(a)), int(model.levels_of(b))))
+    elif _coupling_operator(model) == "exchange":
+        # g (a b^dagger + h.c.): one part, at f_b - f_a.
+        changes = [(-1, 1)]
+    else:
+        changes = []
+    frequencies = {q: emitter.b.line_tones(q, False) for q in (a, b)}
+    fa, fb = (tones[default] for default, tones in (frequencies[a], frequencies[b]))
+    offsets = getattr(described, "_frame", None) == "shared_reference"
+    turning: dict[float, list[tuple[int, int]]] = {}
+    for p, q in changes:
+        if offsets and p + q:
+            raise CompilationError(
+                f"line.tone: a part of the operator of {where} changes the levels by "
+                f"({p}, {q}), so it turns at {p} f_{a} + {q} f_{b}, which takes the frequencies "
+                "in Hz the system gives as offsets",
+                code="unknown_attribute",
+                fix="give the qudits their frequencies in Hz",
+            )
+        w = p * fa + q * fb
+        if w != 0.0:
+            turning.setdefault(abs(w), []).append((p, q) if w > 0 else (-p, -q))
+    if not turning:
+        raise CompilationError(
+            f"the operator of {where} does not turn in its qudits' references, so its coupling "
+            "line has no tone; it plays at baseband: drive(line, waveform)",
+            code="unknown_attribute",
+        )
+    if len(turning) > 1:
+        shown = " and ".join(f"{f / 1e9:g} GHz" for f in sorted(turning))
+        raise CompilationError(
+            f"the operator of {where} turns at {shown}; a coupling line's tone is at one frequency",
+            code="unknown_attribute",
+            fix="give the coupling an operator whose parts turn at one frequency",
+        )
+    ((frequency, oriented),) = turning.items()
+    if len(set(oriented)) > 1:
+        raise CompilationError(
+            f"the operator of {where} turns at {frequency / 1e9:g} GHz through the level "
+            f"changes {sorted(set(oriented))}, which a phase change of its qudits turns "
+            "differently; a coupling line's tone follows one",
+            code="unknown_attribute",
+        )
+    # The part turning at -|w| as the operator writes it, else at +|w|:
+    # line.tones' key.
+    key = next((c for c in changes if c[0] * fa + c[1] * fb == -frequency), None)
+    if key is None:
+        key = next(c for c in changes if c[0] * fa + c[1] * fb == frequency)
+    # A virtual Z x on qudit a's drive tone turns the pump by p x, oriented
+    # as the part that turns at +|w| (exec/CAT-step5.INTERFACE.md).
+    sa, sb = oriented[0]
+    return _Pump(float(frequency), (a, b), (sa, sb), key)
+
+
+def line_tone(emitter: Any, line: IRValue) -> IRValue:
+    """``line.tone`` of a coupling line: the line's tone, made once for the
+    whole program, as a drive line's is."""
+    held, _ = _line_qudits(emitter, line)
+    lines = emitter._lines
+    key = (*held.key, _PUMP)
+    tone = lines.held.get(key)
+    if tone is not None:
+        lines.share(tone)
+        return tone.cells[0].value  # type: ignore[no-any-return]
+    pump = _pump(emitter, line)
+    b = emitter.b
+    (a, sa), (c, sc) = zip(pump.qudits, pump.scales, strict=True)
+    if isinstance(b, PackedIRBuilder):
+        from .packed_ir_builder import _f2i
+
+        vid = b._next_id
+        b._next_id = vid + 1
+        b._op_count += 1
+        b._put((_header(_COUPLING_TONE, 7), vid, _f2i(pump.frequency_hz), _f2i(0.0), a, sa, c, sc))
+        value = IRValue(vid, _TONE)
+    else:
+        (value,) = b.emit(
+            "pulse.tone",
+            (),
+            (_TONE,),
+            {
+                "frequency_hz": pump.frequency_hz,
+                "phase_rad": 0.0,
+                "transition": (),
+                "coupling_tone": (a, sa, c, sc),
+            },
+        )
+    # Made once for the whole program, like a line: a rolled loop body that
+    # makes one is unrolled.
+    emitter._acquired[0] += 1
+    lines.add(key, (value,))
+    return value
+
+
+# The class of a tracer that has fetched a coupling line, by the class it had.
+_WATCHING: dict[type, type] = {}
+
+
+def _watch_drives(emitter: Any) -> None:
+    """From the first coupling line of a trace on, the tracer is of a class
+    that looks at its pulse calls first (``_DrivesCouplingLines``), and so
+    are the tracers of the kernels and helpers it is called from, which
+    the line may go back to: they are the tracers of this trace on the call
+    stack, since a helper is traced inside its caller. A tracer made later
+    takes its maker's class. A trace without coupling lines keeps the
+    tracer's class."""
+    if isinstance(emitter, _DrivesCouplingLines):
+        return
+    _watch(emitter)
+    from ._emitter import PulseIREmitter as Tracer
+
+    builder = emitter.b
+    caller: Any = sys._getframe(1)
+    while caller is not None:
+        owner = caller.f_locals.get("self")
+        # Only a tracer of this trace: nothing else on the stack is read.
+        if (
+            isinstance(owner, Tracer)
+            and getattr(owner, "b", None) is builder
+            and not isinstance(owner, _DrivesCouplingLines)
+        ):
+            _watch(owner)
+        caller = caller.f_back
+
+
+def _watch(emitter: Any) -> None:
+    cls = emitter.__class__
+    watching = _WATCHING.get(cls)
+    if watching is None:
+        watching = _WATCHING[cls] = type(
+            f"Coupled{cls.__name__}", (_DrivesCouplingLines, cls), {"__slots__": ()}
+        )
+    emitter.__class__ = watching
+
+
+def _scheduled_on(b: Any, reached: list[int | None]) -> tuple[int, int, int]:
+    """What the control system says of the coupling line of *reached* (the
+    qudits' indices) to the scheduler: the index of the controller that
+    drives it among several (-1 with one controller, or where no control
+    system is given), its delay in program cycles, whole timesteps of the
+    line as a drive line's are (``_clocks.line_delays``), and, for a line
+    that states its own timestep or sample rate, its timestep in program
+    cycles (0: its controller's)."""
+    machine: Any = getattr(b, "machine", None)
+    system = getattr(machine, "_system", None)
+    # One controller of a system is compiled for as the only one, as the
+    # program's clock plan is made (compiler._clocked_builder).
+    if getattr(machine, "controller", None) is not None:
+        controllers = (machine.controller,)
+    elif system is not None:
+        controllers = system.controllers
+    else:
+        return (-1, 0, 0)
+    several = len(controllers) > 1
+    if any(q is None or q < 0 for q in reached):
+        # A qudit a call binds: which line it is, is known when it is bound.
+        if several or any(
+            line.delay_ns or own_grid(line) for c in controllers for line in c.coupling_lines
+        ):
+            raise UnsupportedError(
+                "the coupling line of a qudit that a call binds (a parameter annotated Qudit) "
+                "is not scheduled on a control system of several controllers, or one whose "
+                "coupling lines have a delay or a timestep of their own, yet; pass the qudit "
+                "as a static argument"
+            )
+        return (-1, 0, 0)
+    acts_on = tuple(sorted(q for q in reached if q is not None))
+    for index, controller in enumerate(controllers):
+        for line in controller.coupling_lines:
+            if line.qudits == acts_on:
+                clock = _clock_of(b, index)
+                grid = (
+                    line_grid(line, controller, clock, float(b.clock_ghz)) if own_grid(line) else 0
+                )
+                delay = _delay_cycles(b, line, controller, clock, grid) if line.delay_ns else 0
+                return (index if several else -1, delay, grid)
+    return (-1, 0, 0)
+
+
+def own_grid(line: Any) -> bool:
+    """Whether coupling line *line* states a timestep or a sample rate of its own."""
+    return line.cycles_per_timestep is not None or line.sample_rate_ghz is not None
+
+
+def line_grid(line: Any, controller: Any, clock: Any, program_ghz: float) -> int:
+    """The timestep of coupling line *line* of *controller* in program
+    cycles: whole steps of its ``cycles_per_timestep`` (else the
+    controller's) of the controller's clock (*clock*, its ``ControllerClock``,
+    or ``None`` on the program clock) and whole samples of its sample rate
+    (else the controller's), as a controller's grid is made
+    (``_clocks._plan``)."""
+    from fractions import Fraction
+
+    from .. import _clocks
+
+    steps = line.cycles_per_timestep or controller.cycles_per_timestep
+    rate = line.sample_rate_ghz if line.sample_rate_ghz is not None else controller.sample_rate_ghz
+    ratio = Fraction(1) if clock is None else clock.ratio
+    grid = _clocks.timestep(ratio, steps)
+    if rate is not None:
+        grid = math.lcm(grid, _clocks._sample_step(rate, program_ghz))
+    return grid
+
+
+def _clock_of(b: Any, index: int) -> Any:
+    """The ``ControllerClock`` of the *index*-th controller of the program
+    *b* traces, or ``None`` where the program has no clock plan."""
+    plan = getattr(getattr(b, "line_grid", None), "__self__", None)
+    if plan is None:
+        return None
+    clocks = plan.controllers
+    return clocks[index if index < len(clocks) else 0]
+
+
+def _delay_cycles(b: Any, line: Any, controller: Any, clock: Any, own: int) -> int:
+    """The delay of *line*, a coupling line of *controller* (whose clock is
+    *clock*), in program cycles: whole timesteps of the line (*own*, its
+    timestep of its own, else the controller's)."""
+    from .._errors import InvalidValueError
+
+    program_ghz = float(b.clock_ghz)
+    grid = own or (1 if clock is None else clock.grid)
+    own_ghz = program_ghz if clock is None else clock.clock_ghz
+    ns = line.delay_ns
+    step_ns = grid / program_ghz
+    steps = ns / step_ns
+    fine_max = controller.max_fine_delay_ns
+    whole = math.floor(steps + 1e-9) if fine_max > 0 else round(steps)
+    rest = ns - whole * step_ns
+    if abs(rest) < 1e-9:
+        rest = 0.0
+    if fine_max > 0 and rest > fine_max + 1e-9:
+        raise InvalidValueError(
+            f"{line!r} is delayed {ns:g} ns (its delay_ns), {rest:g} ns past a whole number "
+            f"of its {step_ns:g} ns timesteps, and the controller adds at most {fine_max:g} ns "
+            f"of fine delay; raise its max_fine_delay_ns to {rest:g}, or calibrate the delay "
+            f"to {whole * step_ns:g} or {(whole + 1) * step_ns:g} ns"
+        )
+    if fine_max == 0 and abs(rest) * own_ghz > controller.alignment_tolerance_cycles + 1e-9:
+        low = math.floor(steps + 1e-9) * step_ns
+        raise InvalidValueError(
+            f"{line!r} is delayed {ns:g} ns (its delay_ns), {abs(rest):g} ns "
+            f"({abs(rest) * own_ghz:g} of its controller's cycles) from a whole number of its "
+            f"{step_ns:g} ns timesteps, and the controller has no fine delay; give it "
+            f"max_fine_delay_ns, raise its alignment_tolerance_cycles to "
+            f"{abs(rest) * own_ghz:g}, or calibrate the delay to {low:g} or "
+            f"{low + step_ns:g} ns"
+        )
+    if abs(whole * grid) > 2**60:
+        raise InvalidValueError(
+            f"{line!r} is delayed {ns:g} ns (its delay_ns), more than a program lasts: at "
+            f"most 2**60 cycles, {2**60 / program_ghz:.3g} ns"
+        )
+    return int(whole * grid)
+
+
+def _require_declared(b: Any, reached: list[int | None]) -> None:
+    """Refuses a line the quantum system declares no control for, or that no
+    coupling line of the control system reaches: *reached* are the qudits'
+    indices in the system (None, or negative, for a qudit a call binds at
+    run time: its line is checked when it is bound, by the control system's
+    check of each call, so it is refused without a control system)."""
+    target = getattr(getattr(b, "line_tones", None), "__self__", None)
+    if target is None:
+        return
+    # The control system the kernel is compiled for, else the quantum system's.
+    machine: Any = getattr(b, "machine", None)
+    system = getattr(machine, "_system", None)
+    if system is not None:
+        controllers: Any = system.controllers
+    elif getattr(machine, "controller", None) is not None:
+        controllers = (machine.controller,)
+    else:
+        system = target.control_system
+        controllers = None if system is None else system.controllers
+    if any(q is None or q < 0 for q in reached):
+        if controllers is None:
+            raise CompilationError(
+                "get_coupling_line(): the line of a qudit that a call binds (a parameter "
+                "annotated Qudit) is checked when the qudit is bound, which a kernel with no "
+                "control system does not do",
+                code="control_system",
+                fix="compile the kernel for a control system, or pass the qudit as a static "
+                "argument (leave its parameter unannotated)",
+            )
+        return
+    from .._coupling_lines import _and, reach_problem
+
+    acts_on = tuple(sorted(q for q in reached if q is not None))
+    if controllers is not None:
+        declared = [line for controller in controllers for line in controller.coupling_lines]
+        if not any(line.qudits == acts_on for line in declared):
+            near = [repr(line) for line in declared if not set(acts_on).isdisjoint(line.qudits)]
+            many = len(acts_on) > 1
+            if near:
+                fix = f"the coupling lines that reach {'them' if many else 'it'} are " + ", ".join(
+                    near
+                )
+            elif declared:
+                fix = "the control system's coupling lines are " + ", ".join(map(repr, declared))
+            else:
+                fix = (
+                    "the control system has no coupling line: give the controller that plays "
+                    f"it one, as controller.with_coupling_lines([CouplingLine("
+                    f"{acts_on[0] if len(acts_on) == 1 else acts_on!r})]), or compile the "
+                    "kernel for the quantum system with no control system "
+                    "(quantum_system.replace(control_system=None))"
+                )
+            raise CompilationError(
+                f"get_coupling_line(): no coupling line of the control system acts on exactly "
+                f"qudit{'s' if many else ''} {_and(acts_on)}",
+                code="wrong_argument",
+                fix=fix,
+            )
+    problem = reach_problem(acts_on, target._description, system)
+    if problem is not None:
+        raise CompilationError(
+            f"get_coupling_line(): {problem[0]}", code="wrong_argument", fix=problem[1]
+        )
+
+
+def _packed_line(
+    b: Any,
+    qudits: list[IRValue],
+    indices: dict[int, int],
+    owner: int = -1,
+    delay: int = 0,
+    grid: int = 0,
+) -> IRValue:
+    """The packed record of a coupling line: its result takes one value id
+    and each further qudit one more, unused, so that the builder's table
+    of the qudits that lines are on lists every qudit of the line and
+    forgets them with the line when a traced loop body is undone. With what
+    the control system says of the line (*owner*, the controller that drives
+    it among several; *delay*, in program cycles; *grid*, its own timestep
+    in program cycles), the record ends in the two, or the three with a
+    timestep; without, it is the record it was."""
+    count = len(qudits)
+    facts: tuple[int, ...] = ()
+    if grid:
+        facts = (owner, delay, grid)
+    elif owner >= 0 or delay != 0:
+        facts = (owner, delay)
+    if count + len(facts) + 2 >= _MAX_PAYLOAD:
+        raise CompilationError(
+            f"get_coupling_line() of {count} qudits: a coupling line reaches at most "
+            f"{_MAX_PAYLOAD - len(facts) - 3}",
+            code="limit_exceeded",
+        )
+    vid = b._next_id
+    b._next_id = vid + count
+    b._op_count += 1
+    reached = [indices.get(q.vid, 0) for q in qudits]
+    for place, qudit in enumerate(reached):
+        b._line_qudit[vid + place] = qudit
+    b._put((_header(_ALLOC_COUPLING, count + 2 + len(facts)), count, vid, *reached, *facts))
+    return IRValue(vid, _LINE)
+
+
+def drive(emitter: PulseIREmitter, fname: str, call_args: list[Any]) -> tuple[Any, ...]:
+    """``drive(line, waveform)`` on a coupling line: the waveform itself, at
+    baseband, with no tone."""
+    line = call_args[0]
+    if len(call_args) < 2:
+        from ._emit_errors import play_arity_error
+
+        raise play_arity_error(fname, len(call_args))
+    if fname != "drive":
+        raise CompilationError(
+            f"{fname}() takes a readout line, got a coupling line; a coupling line plays "
+            "with drive(line, waveform)",
+            code="wrong_argument",
+        )
+    tone = call_args[2] if len(call_args) > 2 else None
+    if tone is not None:
+        own = None
+        if line.__class__ is IRValue and line.chan is not None:
+            own = emitter._lines.held.get((*line.chan.held.key, _PUMP))
+        if (
+            tone.__class__ is not IRValue
+            or tone.vtype != _TONE
+            or own is None
+            or tone.chan is None
+            or tone.chan.held is not own
+        ):
+            raise CompilationError(
+                "drive() on a coupling line plays at baseband, or at the line's own tone: "
+                "a coupling line takes no other tone",
+                code="wrong_argument",
+                fix="call it as drive(line, waveform), or drive(line, waveform, tone=line.tone)",
+            )
+    waveform = call_args[1]
+    if waveform.__class__ is not IRValue or waveform.vtype != "waveform":
+        from ..quantum_systems.base import _Component
+        from ._emitter import _describe
+
+        if isinstance(waveform, _Component):
+            raise calibrated_error(waveform, fname)
+        raise CompilationError(
+            f"drive(): argument 2 must be a waveform, got {_describe(waveform)}",
+            code="wrong_argument",
+            fix="pass a real waveform such as square(duration, amplitude)",
+        )
+    chan = line.chan
+    if chan is not None and chan.value is not line:
+        line = chan.value
+    b = emitter.b
+    if tone is not None:
+        return _toned(emitter, fname, line, waveform, tone)
+    if isinstance(b, PackedIRBuilder):
+        complex_by = _complex_by(b, waveform.vid)
+        if complex_by:
+            raise CompilationError(
+                "drive() on a coupling line plays a real waveform; this one is made from "
+                f"{complex_by}",
+                code="invalid_waveform",
+                fix="a coupling line plays at baseband: give it a real amplitude, and a "
+                "drag() only with beta 0",
+            )
+    results: tuple[IRValue, ...]
+    if isinstance(b, PackedIRBuilder):
+        vid = b._next_id
+        b._next_id = vid + 1
+        b._op_count += 1
+        # start_cycles and duration_cycles are set by the scheduler.
+        b._put(
+            (_header(_DRIVE_COUPLING, 5), line.vid, waveform.vid, vid, _UNSCHEDULED, _UNSCHEDULED)
+        )
+        results = (IRValue(vid, _LINE),)
+    else:
+        results = b.emit("pulse.drive_baseband", (line, waveform), (_LINE,), {})
+    # Through the channels, which note the move for an open if.
+    emitter._lines.rebind_linear(emitter, fname, [line, waveform], results)
+    return results
+
+
+def _toned(
+    emitter: Any, fname: str, line: IRValue, waveform: IRValue, tone: IRValue
+) -> tuple[Any, ...]:
+    """``drive(line, waveform, tone=line.tone)``: the regular ``pulse.drive``
+    on the coupling line, at its tone (decision 308): the waveform may be
+    complex, as at any tone."""
+    b = emitter.b
+    current = tone.chan.value if tone.chan is not None else tone
+    results: tuple[IRValue, ...]
+    if isinstance(b, PackedIRBuilder):
+        vid = b._next_id
+        b._next_id = vid + 2
+        b._op_count += 1
+        b._put(
+            (
+                _header(_DRIVE_COUPLING_TONED, 7),
+                line.vid,
+                waveform.vid,
+                current.vid,
+                vid,
+                vid + 1,
+                _UNSCHEDULED,
+                _UNSCHEDULED,
+            )
+        )
+        results = (IRValue(vid, _LINE), IRValue(vid + 1, _TONE))
+    else:
+        results = b.emit("pulse.drive", (line, waveform, current), (_LINE, _TONE), {})
+    emitter._lines.rebind_linear(emitter, fname, [line, waveform, current], results)
+    return results
+
+
+def calibrated_error(pulse: Any, fname: str = "drive") -> CompilationError:
+    """The error for a calibrated pulse driven on a coupling line."""
+    return CompilationError(
+        f"{fname}(): {pulse!r} is a calibrated pulse; the calibrated gates of a coupling line "
+        "are not available yet",
+        code="calibration",
+        fix="drive the coupling line with a waveform, such as square(duration, amplitude)",
+    )
+
+
+# The waveform records pulse-verify knows to be real, and those made from
+# other waveforms.
+_REAL_SHAPES = frozenset(
+    {_WF_GAUSSIAN, _WF_COSINE, _WF_TANH_RAMP, _WF_GAUSS_SQUARE, _WF_CUSTOM_SAMPLES}
+)
+_COMBINED = frozenset({_WF_ADD, _WF_SUB, _WF_MUL})
+
+
+def _complex_by(b: Any, vid: int) -> str | None:
+    """What the waveform *vid* of the packed program is made from that has
+    an imaginary part, where the program says: a square with an imaginary
+    amplitude, a DRAG pulse with a beta other than 0, or a sum, difference,
+    product, multiple or negation of one. None for a real waveform and for
+    one the program does not decide (a beta that is a kernel argument, a
+    waveform chosen at run time), which pulse-verify decides. The records
+    are read once: each call reads those written since the last."""
+    scan = b.__dict__.get("_coupling_waveforms")
+    if scan is None:
+        scan = b._coupling_waveforms = [0, {}]
+        undo = b.rollback
+
+        def rollback(checkpoint: tuple[Any, ...]) -> None:
+            # A traced body that is undone gives its records and value ids
+            # back: read from the start again.
+            scan[0] = 0
+            scan[1].clear()
+            undo(checkpoint)
+
+        b.rollback = rollback
+    found: dict[int, str | None] = scan[1]
+    buf, cur, end = b._buf, scan[0], b._cur
+    while cur < end:
+        word = buf[cur]
+        opcode, length, mask = word & 0xFF, (word >> 8) & 0xFF, word >> 16
+        start = cur + 1
+        if length == _MAX_PAYLOAD:
+            length, start = buf[cur + 1], cur + 2
+        if opcode == _WF_SQUARE:
+            imaginary = _F64.unpack(_I64.pack(buf[start + 3]))[0]
+            literal = not mask & (1 << 3)
+            found[buf[start]] = (
+                f"square() with the amplitude's imaginary part {imaginary!r}"
+                if literal and imaginary != 0.0
+                else None
+            )
+        elif opcode == _WF_DRAG:
+            beta = _F64.unpack(_I64.pack(buf[start + 4]))[0]
+            if mask & (1 << 4):
+                found.pop(buf[start], None)
+            else:
+                found[buf[start]] = f"drag() with beta {beta!r}" if beta != 0.0 else None
+        elif opcode in _REAL_SHAPES:
+            found[buf[start]] = None
+        elif opcode in _COMBINED or opcode == _WF_NEG or opcode == _WF_SCALE:
+            operands = buf[start + 1 : start + (2 if opcode == _WF_SCALE else length)]
+            reasons = [found.get(v, "") for v in operands]
+            by = next((r for r in reasons if r), None)
+            if by:
+                found[buf[start]] = by
+            elif all(r is None for r in reasons):
+                found[buf[start]] = None
+            else:
+                found.pop(buf[start], None)
+        cur = start + length
+    scan[0] = end
+    return found.get(vid)
+
+
+def attribute_error(name: str) -> CompilationError:
+    """The error for ``line.name`` on a coupling line."""
+    if name == "get_calibration":
+        return CompilationError(
+            "the calibrated gates of a coupling line are not available yet",
+            code="calibration",
+            fix="drive the coupling line with a waveform, such as square(duration, amplitude)",
+        )
+    return CompilationError(
+        f"a coupling line has no attribute {name!r}",
+        code="unknown_attribute",
+        fix="a coupling line plays a baseband waveform: it has no tone, so no phase or "
+        "frequency to change"
+        if name in ("tone", "tones")
+        else "a coupling line is driven with drive(line, waveform)",
+    )

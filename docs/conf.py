@@ -5,6 +5,9 @@
 import sys
 from pathlib import Path
 
+# SimulationResult is given what it reads from its records (returned) when
+# this module loads; autodoc lists it then.
+import cudaq_pulse.runtime._returned  # noqa: F401
 import sphinx
 from cudaq_pulse._build_config import PACKAGE_VERSION
 from sphinx.errors import ConfigError
@@ -27,6 +30,7 @@ extensions = [
     "code_style",
     "themed_figure",
     "pulse_visual",
+    "step_figure",
     "data_figures",
     "a11y",
     "api_docs",
@@ -89,5 +93,11 @@ def _waveform_explorer(app, pagename, templatename, context, doctree):
         app.add_js_file("waveform-explorer.js", defer="defer")
 
 
+def _landing(app, pagename, templatename, context, doctree):
+    if pagename == "index":
+        app.add_css_file("landing.css")
+
+
 def setup(app):
     app.connect("html-page-context", _waveform_explorer)
+    app.connect("html-page-context", _landing)

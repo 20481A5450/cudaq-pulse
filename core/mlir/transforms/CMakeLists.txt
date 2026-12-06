@@ -21,25 +21,31 @@ llvm_update_compile_flags(CudaqPulseRunOutLoops)
 add_mlir_dialect_library(CudaqPulsePulseTransforms
   PulseVerify.cpp
   PulseCallCheck.cpp
+  PulseVerifyCoupled.cpp
   PulseProgramLimits.cpp
   Canonicalize.cpp
   VirtualZ.cpp
   Fusion.cpp
   Rewrite.cpp
   ScheduleAlap.cpp
+  ScheduleCalls.cpp
   TimelineRounds.cpp
   PulseExpandCalls.cpp
+  ScheduleAlapCoupled.cpp
   ClassicalCheck.cpp
   FrameChanges.cpp
+  ToneChangesCoupled.cpp
   LowerSelects.cpp
 
   DEPENDS
   CudaqPulsePulseIncGen
   CudaqPulseClassicalIncGen
+  CudaqPulseSimulationIncGen
 
   LINK_LIBS PUBLIC
   CudaqPulsePulse
   CudaqPulseClassical
+  CudaqPulseSimulation
   MLIRIR
   MLIRPass
   MLIRSupport

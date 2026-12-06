@@ -8,13 +8,16 @@ one page per shipped system; ``status.inc``, the one table of what runs
 today, which the target page and the status page include;
 ``figures/target.py``, which draws the target page's figures; and
 ``tutorials/``, the tutorials that are about the target's device alone. Its
-index's table of contents holds the target page, the system pages and those
-tutorials, and nothing else; each tutorial is also linked from its use
-case's page under ``docs/tutorials/by_use_case/``; the index links every
+index's table of contents holds the target page and the system pages, and
+nothing else; the index links each tutorial, and the table of contents of
+its use case's page under ``docs/tutorials/by_use_case/`` lists it, so it
+sits in the navigation under Tutorials; the index links every
 example of the folders of ``examples/`` it names; and a test of ``tests/``
 runs the target page's code. A new target is a new folder of the same form,
 a line in the table of contents of ``docs/targets/index.rst`` and a card
-there under the target's title.
+there under the target's title. A target in development that has no shipped
+system yet says so on its index and has no system page, and one with no
+use-case tutorial yet is named in ``_NO_TUTORIAL_YET``.
 
 A use-case tutorial of ``docs/tutorials/`` shows a step's code for each
 target that runs it, in a tab of a ``tab-set`` with ``:sync-group: target``.
@@ -29,7 +32,9 @@ has a tab on at least one use-case tutorial, and its index links each page
 it has a tab on with ``?target=<id>``, which opens the page on that tab.
 
 No page of the docs is listed in two tables of contents, so each has one
-place in the navigation.
+place in the navigation. The targets' index is listed in the table of
+contents of ``docs/simulation/index.rst``, and Simulation in Learn's, so the
+targets sit in the navigation under Learn > Simulation.
 """
 
 from __future__ import annotations
@@ -45,6 +50,9 @@ _ROOT = Path(__file__).resolve().parents[1]
 _DOCS = _ROOT / "docs"
 _TARGETS = _DOCS / "targets"
 _FOLDERS = sorted(p.parent for p in _TARGETS.glob("*/index.rst"))
+# Targets in development with no tab on a use-case tutorial yet.
+_NO_TUTORIAL_YET = {"neutral_atoms"}
+_NO_SYSTEM = "It has no shipped system yet."
 
 pytestmark = pytest.mark.skipif(not _TARGETS.is_dir(), reason="needs the source tree's docs/")
 
@@ -151,26 +159,39 @@ def test_a_target_has_every_part(folder):
     for part in ("index.rst", "target.rst", "status.inc", "figures/target.py"):
         assert (folder / part).is_file(), f"{folder.name} has no {part}"
     systems = [p for p in folder.glob("*.rst") if p.name not in ("index.rst", "target.rst")]
-    assert systems, f"{folder.name} has no page for a shipped system"
+    without = _NO_SYSTEM in " ".join((folder / "index.rst").read_text().split())
+    assert bool(systems) != without, (
+        f"{folder.name} has no page for a shipped system"
+        if not systems
+        else f"{folder.name}/index.rst says it has no shipped system, but has a page for one"
+    )
 
 
 @pytest.mark.parametrize("folder", _FOLDERS, ids=lambda p: p.name)
-def test_the_index_lists_the_target_its_systems_and_its_tutorials_and_nothing_else(folder):
+def test_the_index_lists_the_target_and_its_systems_and_nothing_else(folder):
     pages = {_docname(p) for p in folder.glob("*.rst") if p.name != "index.rst"}
-    tutorials = {_docname(p) for p in (folder / "tutorials").glob("*.rst")}
     listed = _toctree(folder / "index.rst")
     assert listed[0] == _docname(folder / "target.rst"), "the target page comes first"
-    assert sorted(listed) == sorted(pages | tutorials)
+    assert sorted(listed) == sorted(pages)
 
 
 @pytest.mark.parametrize("folder", _FOLDERS, ids=lambda p: p.name)
 def test_each_tutorial_of_a_target_is_found_by_its_use_case(folder):
-    use_cases = set()
-    for page in (_DOCS / "tutorials" / "by_use_case").glob("*.rst"):
-        use_cases |= _links(page)
+    index = _links(folder / "index.rst")
     for tutorial in sorted((folder / "tutorials").glob("*.rst")):
-        assert _docname(tutorial) in use_cases, f"{tutorial.name} is under no use case"
-        assert _docname(tutorial) in _links(_DOCS / "tutorials" / "index.rst"), tutorial.name
+        name = _docname(tutorial)
+        use_cases = [
+            page.name
+            for page in (_DOCS / "tutorials" / "by_use_case").glob("*.rst")
+            if name in _links(page)
+        ]
+        assert use_cases, f"{tutorial.name} is under no use case"
+        listed = [p for p in use_cases if name in _toctree(_DOCS / "tutorials" / "by_use_case" / p)]
+        assert listed, (
+            f"{tutorial.name}: no use case of {use_cases} lists it in its table of contents"
+        )
+        assert name in _links(_DOCS / "tutorials" / "index.rst"), tutorial.name
+        assert name in index, f"{folder.name}/index.rst does not link {tutorial.name}"
 
 
 @pytest.mark.parametrize("folder", _FOLDERS, ids=lambda p: p.name)
@@ -199,6 +220,12 @@ def test_no_page_is_in_two_tables_of_contents():
     assert twice == []
 
 
+def test_the_targets_are_listed_under_simulation_and_simulation_in_learn():
+    assert "targets/index" in _toctree(_DOCS / "simulation" / "index.rst")
+    assert "simulation/index" in _toctree(_DOCS / "index.rst")
+    assert "targets/index" not in _toctree(_DOCS / "index.rst")
+
+
 @pytest.mark.parametrize("folder", _FOLDERS, ids=lambda p: p.name)
 def test_a_test_runs_the_target_page(folder):
     # A page test names the target's folder and runs its pages' code blocks.
@@ -217,6 +244,9 @@ def test_a_test_runs_the_target_page(folder):
 def test_a_target_has_a_tab_on_a_use_case_tutorial(folder):
     tests = _tutorial_test()
     pages = [page.name for page in _tabbed_pages() if _target_id(folder) in tests.targets(page)]
+    if folder.name in _NO_TUTORIAL_YET:
+        assert not pages, f"{folder.name} has a tab now: take it out of _NO_TUTORIAL_YET"
+        return
     assert pages, f"no tutorial of docs/tutorials/ has a tab for {folder.name}"
 
 

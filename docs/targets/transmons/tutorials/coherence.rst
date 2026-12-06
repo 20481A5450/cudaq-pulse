@@ -180,11 +180,19 @@ With two levels the readout is still there, and the fit returns the
 model's T1.
 
 .. themed-figure:: ../../../tutorials/figures/t1_decay.svg
-   :alt: Excited-state population of D1 after waits from 0 to 60 microseconds, falling from 0.97 toward the thermal population of 0.021. A straight-line fit to the log of the excess gives T1 = 29.3 microseconds; the exponential the model's 29.1 microseconds predicts runs through the points.
+   :alt: Excited-state population of D1 after waits from 0 to 60 microseconds, falling from 0.97 toward the thermal population of 0.021. A straight-line fit to the log of the excess gives T1 = 29.3 microseconds; the exponential the model's 29.1 microseconds predicts runs through the points. A mark at the fitted T1 shows where the fit's excess has fallen to 1/e of its start, a population of 0.365.
    :width: 100%
 
    Excited-state population after each wait, with the exponential the
    model's T1 predicts and the T1 the log fit gives.
+
+.. themed-figure:: ../../../tutorials/figures/t1_levels.svg
+   :alt: Populations of D1's three levels after the T1 sweep's waits from 0 to 60 microseconds, on a log scale. Level 1 falls from 0.97 to 0.143 and level 0 rises from 0.031 to 0.852. Level 2 rises from 0.0010 to 0.011 at 20 microseconds and comes back down to 0.005; the point marks the 0.011 the page prints after 20 microseconds.
+   :width: 100%
+
+   All three levels of the same sweep. Level 2 fills to its peak at 20 µs
+   and empties again; the part that comes back is why level 1 alone
+   doesn't follow one exponential.
 
 Ramsey fringes
 --------------
@@ -388,8 +396,28 @@ with it:
               400    0.681  0.048
              1000    0.919  0.048
 
+.. themed-figure:: ../../../tutorials/figures/echo_detunings.svg
+   :alt: Excited-state population after the detuned kernel with a 2 microsecond wait, at detunings from 0 to 1000 kHz. Without the pi pulse it swings between 0.05 and 0.94, with minima at 240 and 730 kHz. With it, it stays between 0.048 and 0.052. Points mark the page's five detunings, 0, 100, 250, 400 and 1000 kHz.
+   :width: 100%
+
+   The table's two columns at every detuning up to 1 MHz, with the
+   table's five rows marked.
+
 What to notice: without the π pulse the result swings from one end to the
 other with the detuning. With it, every detuning gives the same result.
+
+Inside the wait, each detuning turns the qubit at its own rate. Step
+through the 2 µs:
+
+.. step-figure:: ../../../tutorials/figures/echo_refocus.svg
+   :steps: 10
+   :alt: The end of the 2000 ns wait, before the last pi/2 pulse. Bloch vectors of D1 seen from above the pole, against the drive's tone, for detunings of 0, 100, 250, 400 and 1000 kHz, each 0.90 long. Without the pi pulse they point at -90, -17, 92, -159, -81 degrees from x; with it, at 90, 89, 88, 87, 81 degrees.
+
+   The Bloch vector of each row of the table, seen from above the pole and
+   turning with the drive's tone, from ``pulse.simulate(..., t_end=...)``.
+   All five start along the dotted line. Without the π pulse they fan out;
+   the π pulse mirrors the fan, and in the second half it closes again.
+   1 MHz turns twice in the wait, so it ends near 0 kHz either way.
 
 That is what an echo refocuses on hardware: a qubit frequency that differs
 from shot to shot but holds still during one shot.
@@ -436,6 +464,13 @@ in common, such as the decay during the readout:
    dephasing='t2_echo':   44.6 µs
    the same, two levels:  46.2 µs
 
+.. themed-figure:: ../../../tutorials/figures/echo_contrast.svg
+   :alt: The echo's contrast, ending with -pi/2 minus ending with +pi/2, after waits from 0 to 60 microseconds, on a log scale, with the straight-line fit of each setting. It falls from about 0.94 to between 0.16 and 0.26. The fits give T2: default dephasing, 34.0 microseconds; dephasing='t2_echo', 44.6 microseconds; the same, two levels, 46.2 microseconds.
+   :width: 100%
+
+   The contrast behind each of the three fits, on a log scale, where each
+   decay is a straight line.
+
 What to notice:
 
 - with the default, the echo decays at the Ramsey T2*, 35 µs in the model;
@@ -444,6 +479,76 @@ What to notice:
 - with three levels both fits read about 3% short, as the T1 fit read
   long: the warm environment also moves population from level 1 to
   level 2, which takes coherence with it.
+
+The error of a gate
+-------------------
+
+Decay and a detuning also cost every gate. ``pulse.simulate_map`` simulates
+a kernel from a basis of states and returns its map: what one run does to
+any state. The map's figures read the qubit's levels 0 and 1, here for the
+calibrated π pulse against an ideal X:
+
+.. code-block:: python
+
+   @pulse.kernel
+   def x_gate(qubit):
+       drive_line = get_drive_line(qubit)
+       drive(drive_line, drive_line.get_calibration(pulse.gates.X))
+
+
+   x_map = pulse.simulate_map(x_gate, qubit)
+   print(f"error {x_map.error(pulse.gates.X):.2e}, leakage {x_map.leakage():.2e}")
+   for label, p in x_map.pauli_error(pulse.gates.X).items():
+       print(f"{label}: {p:.2e}")
+
+.. code-block:: text
+   :class: output
+
+   error 7.57e-04, leakage 1.45e-04
+   X: 3.45e-04
+   Y: 3.05e-04
+   Z: 2.68e-04
+
+What to notice: ``error`` is one minus the average gate fidelity, with the
+population that leaves for level 2 counted; ``pauli_error`` splits the rest
+into the Pauli errors that follow the gate, in the order ``cudaq.Pauli1``
+takes them.
+
+``simulate`` reports a state in the qubit's own reference, which turns at
+the qubit's frequency in the simulated system. A map is seen from the
+program's tones instead. On a qubit 100 kHz above its calibrated frequency,
+a 1 µs wait shows no phase as ``simulate`` reports it, while the drive's
+tone has fallen 0.628 rad behind:
+
+.. code-block:: python
+
+   moved_d1 = d1.replace(frequency_hz=d1.frequency_hz + 100e3)
+   moved = system.replace(qudits={**system.physical_qudits, 0: moved_d1})
+
+
+   @pulse.kernel
+   def idle(qubit):
+       wait(get_drive_line(qubit), 1 * pulse.us)
+
+
+   plus = np.array([1, 1, 0]) / np.sqrt(2)
+   reported = pulse.simulate(idle, qubit, initial_state=plus, quantum_system=moved)
+   seen = pulse.simulate_map(idle, qubit, quantum_system=moved)(plus)
+   for name, rho in (("as simulate reports it", reported.density_matrix), ("seen from the tone", seen)):
+       print(f"{name}: {round(np.angle(rho[0, 1]), 3) + 0.0:+.3f} rad")
+   x_moved = pulse.simulate_map(x_gate, qubit, quantum_system=moved)
+   print(f"X at +100 kHz: error {x_moved.error(pulse.gates.X):.2e}")
+
+.. code-block:: text
+   :class: output
+
+   as simulate reports it: +0.000 rad
+   seen from the tone: +0.628 rad
+   X at +100 kHz: error 7.79e-04
+
+What to notice: the next pulse on the tone sees the phase the map shows, so
+the maps of kernels run one after the other compose (``second @ first``)
+to the map of the whole program.
 
 Where to go next
 ----------------

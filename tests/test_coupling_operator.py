@@ -142,6 +142,107 @@ def test_replace_keeps_or_changes_the_operator():
     assert type(plain) is Coupling and plain == Coupling((0, 1), 2.0e6)
 
 
+def exchange_hz(amplitude):
+    return 2.0e6 + 1.0e6 * amplitude
+
+
+def test_the_operator_comes_fourth_by_position_before_the_control():
+    assert Coupling((0, 1), 2.0e6, {}, two_photon).operator is two_photon
+    controlled = Coupling([0, 1], 2.0e6, {}, None, exchange_hz)
+    assert controlled.operator is None and controlled.control is exchange_hz
+    assert controlled == Coupling((0, 1), 2.0e6, control=exchange_hz)
+    charged = Coupling((0, 1), 2.0e6, {}, None, None, 3.0e6)
+    assert charged.operator is None and charged.charge_coupling_hz == 3.0e6
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [{"charge_coupling_hz": 3.0e6}, {"control": exchange_hz, "charge_coupling_hz": 3.0e6}],
+)
+def test_an_operator_with_a_charge_coupling_is_refused(keywords):
+    message = r"qudits \(0, 1\) is given an operator and a charge coupling; .* own control"
+    with pytest.raises(InvalidValueError, match=message):
+        Coupling([0, 1], 2.0e6, operator=two_photon, **keywords)
+    with pytest.raises(InvalidValueError, match=message):
+        Coupling((0, 1), 2.0e6, operator=two_photon).replace(**keywords)
+    if len(keywords) == 1:
+        with pytest.raises(InvalidValueError, match=message):
+            Coupling((0, 1), 2.0e6, **keywords).replace(operator=two_photon)
+
+
+def test_an_operator_and_a_control_make_one_coupling_of_both():
+    both = Coupling([0, 1], 2.0e6, operator=two_photon, control=exchange_hz)
+    assert both.operator is two_photon and both.control is exchange_hz
+    assert both.qudits == (0, 1) and both.charge_coupling_hz is None
+    assert type(both).__name__ == "Coupling" and isinstance(both, Coupling)
+    assert repr(both) == (
+        "Coupling(qudits=(0, 1), strength_hz=2000000.0, calibrations={}, "
+        f"operator=two_photon, control={exchange_hz!r})"
+    )
+    again = Coupling((0, 1), 2.0e6, {}, two_photon, exchange_hz)
+    assert again == both and hash(again) == hash(both)
+    # Not equal to a coupling of the operator alone or of the control alone,
+    # either way round, nor to one of another operator.
+    for other in (
+        Coupling((0, 1), 2.0e6, operator=two_photon),
+        Coupling((0, 1), 2.0e6, control=exchange_hz),
+        Coupling((0, 1), 2.0e6, operator=hopping, control=exchange_hz),
+    ):
+        assert both != other and other != both
+    assert both.replace(control=None) == Coupling((0, 1), 2.0e6, operator=two_photon)
+    assert both.replace(operator=None) == Coupling((0, 1), 2.0e6, control=exchange_hz)
+    assert both.replace(operator=hopping).operator is hopping
+    assert both.replace(operator=hopping).control is exchange_hz
+    assert Coupling((0, 1), 2.0e6, operator=two_photon).replace(control=exchange_hz) == both
+    assert Coupling((0, 1), 2.0e6, control=exchange_hz).replace(operator=two_photon) == both
+    assert copy.copy(both) is both and copy.deepcopy(both) is both
+    back = pickle.loads(pickle.dumps(both))
+    assert back == both and back.operator is two_photon and back.control is exchange_hz
+    with pytest.raises(pickle.PicklingError, match=r"control of the coupling of qudits 0 and 1"):
+        pickle.dumps(Coupling((0, 1), 2.0e6, operator=two_photon, control=lambda a: 2.0e6))
+    made = type(both)
+    assert made((0, 1), 2.0e6, operator=two_photon) == Coupling((0, 1), 2.0e6, operator=two_photon)
+
+
+def test_a_coupling_of_both_has_a_fingerprint_of_both():
+    def built(coupling):
+        return pulse.quantum_system(
+            name="pair",
+            qudits={
+                0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=None),
+                1: PhysicalQudit(1, 8.0e9, 0.0, 0.0, anharmonicity_hz=None),
+            },
+            couplings=[coupling],
+            model=OscillatorModel(),
+        )
+
+    both = built(Coupling((0, 1), 2.0e6, operator=two_photon, control=exchange_hz))
+    alone = built(Coupling((0, 1), 2.0e6, operator=two_photon))
+    controlled = built(Coupling((0, 1), 2.0e6, control=exchange_hz))
+    assert len({both.fingerprint, alone.fingerprint, controlled.fingerprint}) == 3
+    assert both.couplings[0].control is exchange_hz
+    with pytest.raises(QuantumSystemDefinitionError, match=r"couplings\[0\].control"):
+        built(Coupling((0, 1), 1.0e6, operator=two_photon, control=exchange_hz))
+
+
+def test_a_control_or_charge_coupling_given_none_takes_an_operator():
+    for keywords in ({"control": exchange_hz}, {"charge_coupling_hz": 3.0e6}):
+        made = Coupling((0, 1), 2.0e6, **keywords).replace(
+            operator=two_photon, control=None, charge_coupling_hz=None
+        )
+        assert made == Coupling((0, 1), 2.0e6, operator=two_photon)
+        assert (made.control, made.charge_coupling_hz) == (None, None)
+    operated = Coupling([0, 1], 2.0e6, {}, two_photon, None, None)
+    assert operated.qudits == (0, 1) and operated.operator is two_photon
+    controlled = Coupling((0, 1), 2.0e6, operator=two_photon).replace(
+        operator=None, control=exchange_hz
+    )
+    assert controlled == Coupling((0, 1), 2.0e6, control=exchange_hz)
+    assert controlled.operator is None
+    made = type(Coupling((0, 1), 2.0e6, operator=two_photon))
+    assert made((0, 1), 2.0e6, control=exchange_hz) == controlled
+
+
 @pytest.mark.parametrize("given", [3, "a @ b"])
 def test_an_operator_that_is_not_callable_is_refused(given):
     with pytest.raises(InvalidTypeError, match=r"callable of the two qudits' lowering operators"):
@@ -369,6 +470,47 @@ def test_a_step_taken_from_an_operator_is_not_kept():
     pulse.simulate(lowered)
     ids = {id(lowered.quantum_system._description), id(qs._description)}
     assert not [key for key in _STEPS if ids & set(key[:2])]
+
+
+def test_a_simulated_system_takes_the_step_of_its_own_operator():
+    """With quantum_system=, the default step comes from the couplings of
+    the simulated system, whose terms the simulation holds: its operator is
+    called once, and the step is that of a program compiled for it."""
+    from cudaq_pulse.runtime.simulate import _STEPS, _default_step
+
+    calls = []
+
+    def compiled_operator(a, b):
+        calls.append("compiled")
+        return a @ a @ b.conj().T
+
+    def simulated_operator(a, b):
+        calls.append("simulated")
+        return a @ a @ b.conj().T
+
+    # a^2 b^dagger turns at 2 f_a - f_b: not at all with the buffer at 8 GHz, at 3 GHz at 5 GHz.
+    compiled = _system(compiled_operator, f_buffer=8.0e9)
+    simulated = _system(simulated_operator, f_buffer=5.0e9)
+    levels = {0: 4, 1: 3}
+    psi0 = np.zeros(12, dtype=complex)
+    psi0[2] = 1.0
+    program = _lowered(compiled, idle_pair, 0, 1)
+    del calls[:]
+    rho = pulse.simulate(
+        program, levels=levels, initial_state=psi0, quantum_system=simulated
+    ).density_matrix
+    assert calls == ["simulated"]
+    ids = {id(compiled._description), id(simulated._description)}
+    assert not [key for key in _STEPS if ids & set(key[:2])]
+    fresh = pulse.simulate(
+        _lowered(simulated, idle_pair, 0, 1), levels=levels, initial_state=psi0
+    ).density_matrix
+    np.testing.assert_allclose(rho, fresh, rtol=0, atol=1e-12)
+    # The step of a program compiled for the simulated system: 20 per period
+    # of 3 GHz, not the 0.05 ns of the compiled system's still operator.
+    assert _default_step(program, simulated._description, levels) == _default_step(
+        _lowered(simulated, idle_pair, 0, 1), simulated._description, levels
+    )
 
 
 def test_a_copy_of_a_coupling_with_an_operator_is_itself():

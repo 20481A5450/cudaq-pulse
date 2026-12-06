@@ -119,6 +119,14 @@ several controllers and their clocks) are in
 :doc:`../user_guide/control_systems`, and
 :doc:`../targets/transmons/tutorials/control_systems` compares five control systems under one chip.
 
+.. themed-figure:: figures/controller_box.svg
+   :alt: Diagram of the controller box and the one-qubit system it belongs to. The box has a 1 GHz clock, so a cycle is 1 ns. Its sequencer starts an instruction every 4 cycles and sends no pulse shorter than 16 cycles; its waveform memory holds 16384 samples per line; its converters take samples at 1 GHz, at amplitudes up to 1, with up to 4 tone frequencies per line. Line 0, a drive line, runs from the converters to qudit 0 at 5 GHz, and line 1, its readout line, comes back. An outcome reaches the sequencer 200 cycles after its readout ends.
+   :width: 100%
+
+   ``box`` and the qubit it drives, drawn from the fields of the
+   controller and of ``system``. The rose arrow is the feedback latency:
+   how long an outcome takes to reach the sequencer.
+
 Compile a kernel for it
 -----------------------
 
@@ -174,6 +182,15 @@ system included, and schedules it. Nothing runs:
    drive       0      0     40
    readout     1     40    240
    drive       0    440    480
+
+.. themed-figure:: figures/active_reset_schedule.svg
+   :alt: Timeline of the scheduled active_reset on qudit 0's drive and readout lines, with a lane for the outcome, in ns of the 1 GHz clock. The flip runs from 0 to 40 ns and the readout from 40 to 240 ns. The outcome is ready 200 ns after the readout ends, the box's feedback latency, and the flip that is sent only if the qubit read 1 runs from 440 to 480 ns. A dotted outline at 240 ns marks where that flip starts when the system has no control system. Every time is a whole number of 4-cycle timesteps.
+   :width: 100%
+
+   The same schedule, drawn from ``scheduled.export_to_controller()``.
+   The bar on the outcome lane is the box's feedback latency; the dotted
+   outline is where the conditional flip would start with no control
+   system.
 
 What to notice:
 
@@ -235,6 +252,14 @@ on the slower box?":
    - line 0 (drive of qudit 0): the drive at 0 lasts 40 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)
    - line 0 (drive of qudit 0): the drive at 440 lasts 40 cycles; the controller plays none shorter than 64 (Controller.min_pulse_cycles)
    - line 0: the drive at 440 depends on the readout ending at 240; the controller needs 400 cycles of feedback latency (start at 640 or later; schedule with rcp and readout_latency_cycles >= feedback_latency_cycles)
+
+.. themed-figure:: figures/controller_refusals.svg
+   :alt: Two panels of the programs the compiler and the check refuse. Pulse lengths on the box's grid of 4-cycle timesteps: the page's flip lasts 40 cycles and fits; a flip_duration of 42 cycles ends between grid lines and is refused, as 40 or 44 would fit; on slower, the 40-cycle flip is shorter than the 64 cycles it needs. The outcome and the flip that tests it: the readout ends at cycle 240 and the conditional flip starts at 440, 200 cycles later, as the box needs; slower needs 400, so the flip would have to start at 640 or later.
+   :width: 100%
+
+   Both refusals in cycles. On the left, pulse lengths against the box's
+   timestep and ``slower``'s shortest pulse; on the right, the gap each
+   controller needs between the readout and the flip that tests it.
 
 What to notice: two limits fail, the pulse length twice and the feedback
 latency once, and each message names the line, the cycle, the limit and
@@ -346,6 +371,17 @@ Lower the reset on the box's 4-cycle timestep:
        idle 10
        set_freq 5000000000
        acquire w1 gain=0.05 phase=0 for 50 into m2
+
+Step through the listing to see where each instruction acts:
+
+.. step-figure:: figures/reset_listing.svg
+   :steps: 7
+   :alt: The reset's listing placed on its channels drive0 and readout0, in timesteps of 4 cycles, through instruction 7 of 7. drive0 reaches 'if m2: drive w0 gain=0.5 phase=0 for 10' at timestep 110: it starts waveform w0, 40 samples, and lasts 10 timesteps, to timestep 120, but only when m2 is set: m2 was written at timestep 60, 200 cycles earlier, the box's feedback latency. With every instruction placed: drive0 drive w0 gain=0.5 phase=0 from timestep 0 to 10; readout0 acquire w1 gain=0.05 phase=0 from timestep 10 to 60; drive0 if m2: drive w0 gain=0.5 phase=0 from timestep 110 to 120. In cycles these are the schedule's 0 to 40, 40 to 240, 440 to 480.
+
+   ``listing`` on its channels, each instruction where its channel
+   reaches it, as ``read_back`` reads them. Each pulse has the envelope
+   of its table entry at its gain; a diamond is a ``set_freq``, and the
+   dashed pulse runs only when ``m2`` is set.
 
 What to notice:
 
@@ -481,6 +517,18 @@ it is a new *segment*, which starts at cycle 592 in that schedule and up to
        send pick_wait__1(m0) for 4
        idle 108
        recv r2
+
+Pick an outcome to see where the wait ends:
+
+.. choose-figure:: figures/runtime_wait.svg
+   :label: Outcome
+   :choices: m0 = 0; m0 = 1
+   :alt: Timeline of wait_listing in clock cycles when the readout's outcome m0 is 0. readout0 acquires w0 from 0 to 200 into m0. The link idles until cycle 400, 200 cycles after the readout, sends pick_wait__1(m0) for 4 cycles and takes the answer into r2 at cycle 512: r2 = 80. drive0 idles to cycle 512, then waits r2/4, 20 timesteps or 80 cycles, within its bounds of 80 to 400; the drive after it starts at cycle 592, where segment 1 starts: 592 in the schedule and 0 cycles later in this run.
+
+   ``wait_listing`` in clock cycles, with ``r2`` set to what
+   ``pick_wait`` returns for the outcome. The shaded stretch is where the
+   wait may end, within its bounds, and the drive after it starts with
+   segment 1.
 
 What to notice:
 

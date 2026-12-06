@@ -548,6 +548,62 @@ def test_a_further_name_of_a_list_of_lines_costs_an_if_what_one_of_a_list_of_num
         assert added["lines"][count] <= added["numbers"][count] * 1.5, (count, added)
 
 
+def _called_long_line(n: int) -> str:
+    """Pulse MLIR of a function of *n* 8-cycle drives on one line, scheduled
+    one after the other, and a kernel that calls it once."""
+    types = "!pulse.drive_line, !pulse.tone"
+    lines = [
+        "module {",
+        f"  func.func private @long(%d0: !pulse.drive_line, %t0: !pulse.tone) -> ({types})"
+        f" attributes {{pulse.length_cycles = {8 * n} : i64,"
+        " pulse.schedule_state = #pulse.schedule_state<timed>} {",
+        "    %c8 = arith.constant 8 : i64",
+        "    %amp = arith.constant 0.1 : f64",
+        "    %zero = arith.constant 0.0 : f64",
+        "    %w = pulse.square %c8, %amp, %zero : i64, f64, f64 -> !pulse.waveform",
+    ]
+    lines += [
+        f"    %d{i}, %t{i} = pulse.drive %d{i - 1}, %w, %t{i - 1} <{{duration_cycles = 8 : i64,"
+        f" start_cycles = {8 * (i - 1)} : i64}}> : !pulse.drive_line, !pulse.waveform,"
+        f" !pulse.tone -> {types}"
+        for i in range(1, n + 1)
+    ]
+    lines += [
+        f"    return %d{n}, %t{n} : {types}",
+        "  }",
+        "  func.func @kernel(%q: !pulse.qudit) {",
+        f"    %a, %at = pulse.get_drive_line %q : (!pulse.qudit) -> ({types})",
+        f"    %x:2 = pulse.call @long(%a, %at) : ({types}) -> ({types})",
+        "    return",
+        "  }",
+        "}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+@pytest.mark.scaling
+def test_the_events_of_a_called_function_with_a_long_line_are_listed_in_linear_time():
+    # The tree of a module with calls numbers the line of each operation of
+    # a called function by the argument its line comes from. Following the
+    # line back to the argument for every operation is the square of the
+    # operations on the line: 10,000 times the time for 100 times the
+    # operations.
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    def module(n: int):
+        scheduled = native.MLIRPipeline().parse_to_module(_called_long_line(n))
+        scheduled.schedule("asap")
+        nodes, definitions, qudits = scheduled.event_tree(0)
+        assert len(nodes) == 1 and nodes[0][0] == "call" and len(qudits) == 1
+        assert len(definitions["long"]) == n
+        assert {node[1] for node in definitions["long"]} == {0}
+        return scheduled
+
+    runs = {n: lambda m=module(n): m.event_tree(0) for n in (1000, 100_000)}  # noqa: B008
+    _assert_linear("event_tree", runs, 100 * TOLERANCE)
+
+
 @pytest.mark.scaling
 def test_the_events_of_a_long_line_are_listed_in_linear_time():
     def program(n: int):
@@ -1722,3 +1778,88 @@ def test_an_adaptive_loop_of_fifty_rounds_simulates_one_path_per_shot():
     )
     # Following all 2^50 paths is out of reach; one path takes about 0.1 s.
     assert seconds < 2.0, seconds
+
+
+def _coupled_rounds(pumped: bool):
+    """Rounds of drives, a sync and two Zs beside a coupling line, unrolled:
+    at baseband, or with the line played at its tone, which follows the Zs."""
+    from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
+    from cudaq_pulse.quantum_systems.tuning import Table
+
+    if pumped:
+        qs = pulse.quantum_system(
+            name="pumped_pair",
+            qudits={
+                0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=None),
+                1: PhysicalQudit(1, 8.0e9, 0.0, 0.0, anharmonicity_hz=None),
+            },
+            couplings=[Coupling((0, 1), 0.0, operator=_two_photon, control=_linear_pump)],
+            model=OscillatorModel(levels={0: 4, 1: 3}),
+        )
+    else:
+        qs = pulse.quantum_system(
+            name="tuned_pair",
+            qudits={
+                0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=-2.0e8),
+                1: PhysicalQudit(1, 5.3e9, 0.0, 0.0, anharmonicity_hz=-2.0e8),
+            },
+            couplings=[Coupling((0, 1), 3.0e6, control=Table((-1.0, 0.0, 1.0), (2e6, 3e6, 4e6)))],
+        )
+
+    @pulse.kernel
+    def rounds(a, b, n: int, toned: int):
+        d0 = get_drive_line(a)
+        d1 = get_drive_line(b)
+        c = get_coupling_line(a, b)
+        for i in range(n):
+            drive(d0, square(16, 0.01 * (i * i % 7)))
+            sync(d0, d1, c)
+            shift_phase(d0.tone, 0.1)
+            shift_phase(d1.tone, 0.2)
+            if toned:
+                drive(c, square(16, 0.1), tone=c.tone)
+            else:
+                drive(c, square(16, 0.1))
+            drive(d1, square(16, 0.1))
+
+    def program(n: int) -> Callable[[], object]:
+        # Compiled anew at each run: a lowered program is kept for its
+        # arguments.
+        return lambda: (
+            pulse.compile(rounds, quantum_system=qs, unroll_threshold=1_000_000)
+            .lower(qs.qudits[0], qs.qudits[1], n, int(pumped))
+            .mlir()
+        )
+
+    return program
+
+
+def _two_photon(a, b):
+    return a @ a @ b.conj().T
+
+
+def _linear_pump(amplitude):
+    return 2.0e6 * amplitude
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("pumped", [False, True])
+def test_phase_changes_beside_a_coupling_line_compile_in_linear_time(pumped):
+    # Each Z beside a coupling line asks whether a coupling line's tone
+    # follows its tone: a walk of the module for each is the square of the
+    # Zs, 64 times the time for 8 times the rounds.
+    program = _coupled_rounds(pumped)
+    _assert_linear("coupled rounds", {n: program(n) for n in (200, 1600)}, 16)
+
+
+@pytest.mark.scaling
+def test_a_pump_tone_compiles_in_the_time_of_a_baseband_coupling_line():
+    # The checks of a drive at a coupling line's tone find where its line
+    # and tone were acquired: walked back once for each value, 1,600 rounds
+    # compile in about the time of the same rounds at baseband; walked back
+    # from each pulse, in twice it, and in four times the time for twice
+    # the rounds.
+    seconds = cpu_seconds_each(
+        {pumped: _coupled_rounds(pumped)(1600) for pumped in (False, True)}, run_s=0.25
+    )
+    assert seconds[True] < 1.3 * seconds[False], seconds

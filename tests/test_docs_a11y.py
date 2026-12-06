@@ -43,7 +43,8 @@ sys.path.remove(str(_EXT))
 _LONG = a11y.SHORT_ALT + 20
 _ALT = "A schedule on two lines. " + "The drive line plays and the readout line waits. " * 3
 _DIRECTIVE = re.compile(
-    r"^\.\. (image|figure|themed-figure|toy-flow|pulse-visual):: (\S+)\n((?:[ \t]+:[\w-]+:.*\n)+)",
+    r"^\.\. (image|figure|themed-figure|toy-flow|pulse-visual|step-figure|choose-figure):: (\S+)\n"
+    r"((?:[ \t]+:[\w-]+:.*\n)+)",
     re.M,
 )
 _THEMES = ("light", "dark")
@@ -52,8 +53,8 @@ _THEMES = ("light", "dark")
 def _figures() -> list[tuple[str, str, str, str]]:
     """(page, directive, image file, alt text) of each image of the docs that
     has an alt text, the file named from the docs folder as Sphinx names it.
-    A ``toy-flow`` shows its ``:fallback:`` and a ``pulse-visual`` the still
-    of its scene."""
+    A ``toy-flow`` shows its ``:fallback:``, a ``pulse-visual`` the still
+    of its scene and a ``step-figure`` or a ``choose-figure`` its key still."""
     found = []
     for page in sorted(_DOCS.rglob("*.rst")):
         for kind, target, options in _DIRECTIVE.findall(page.read_text()):
@@ -62,6 +63,14 @@ def _figures() -> list[tuple[str, str, str, str]]:
                 target = option.get("fallback", "")
             elif kind == "pulse-visual":
                 target = str(PurePosixPath(target).with_name(option["scene"] + ".svg"))
+            elif kind == "step-figure":
+                series = PurePosixPath(target)
+                key = int(option.get("key", option["steps"]))
+                target = str(series.with_name(f"{series.stem}-step{key:02d}{series.suffix}"))
+            elif kind == "choose-figure":
+                series = PurePosixPath(target)
+                key = int(option.get("key", 1))
+                target = str(series.with_name(f"{series.stem}-choice{key:02d}{series.suffix}"))
             if target and option.get("alt"):
                 file = (page.parent / target).relative_to(_DOCS).as_posix()
                 found.append((page.name, kind, file, option["alt"]))
@@ -291,6 +300,21 @@ def test_a_figure_without_a_caption_closes_none():
     bare = parsed.find("img", src="c.svg")
     assert bare.find_next_sibling("details")["id"] == bare["aria-details"]
     assert not bare.has_attr("class")
+
+
+def test_twins_outside_a_figure_share_one_description_after_the_last():
+    # The landing page's banner: a wide and a narrow drawing, one shown per screen width.
+    wide = nodes.image(uri="wide.svg", alt=_ALT, classes=["wide"])
+    narrow = nodes.image(uri="narrow.svg", alt=_ALT, classes=["narrow"])
+    document = _page(wide, narrow, nodes.paragraph("", "Text."))
+    a11y._describe(document, _DOCS)
+    parsed = _parsed(a11y._repair_body(_written(document)))
+    images = parsed.find_all("img")
+    descriptions = parsed.find_all("details", class_="figure-description")
+    assert len(descriptions) == 1
+    assert [image["aria-details"] for image in images] == [descriptions[0]["id"]] * 2
+    assert images[1].find_next_sibling() is descriptions[0]
+    assert images[0]["alt"] == images[1]["alt"] != _ALT
 
 
 def test_a_numbered_figure_takes_an_anchor_from_its_image_and_keeps_its_number():

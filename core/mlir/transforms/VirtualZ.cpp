@@ -13,11 +13,24 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 
 #define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
 
+#include "cudaq-pulse/Analysis/Variant.h"
+
 namespace {
+
+/// Whether `op` changes the drive tone of a qudit that the tone of a coupling
+/// line follows (the decoder marks it, `pulse.followed`): such a change
+/// counts for the pump from where the program places it, so it is not moved
+/// or folded. Only a module that holds a coupling line asks further.
+inline bool followed(pulse::ShiftPhaseOp op) {
+  if (!pulse::saysCouplingLines(op.getOperation())) [[likely]]
+    return false;
+  return op->hasAttr(pulse::kFollowedAttr);
+}
 
 struct FoldShiftPhaseIntoDrive
     : public mlir::OpRewritePattern<pulse::ShiftPhaseOp> {
@@ -42,6 +55,8 @@ struct FoldShiftPhaseIntoDrive
 
     auto phaseVal = op.getPhaseRad();
     if (auto cst = phaseVal.getDefiningOp<mlir::arith::ConstantFloatOp>()) {
+      if (followed(op)) [[unlikely]]
+        return mlir::failure();
       double delta = cst.value().convertToDouble();
       driveOp->setAttr("frame_phase_offset",
                        rewriter.getF64FloatAttr(existing + delta));
@@ -83,6 +98,8 @@ struct SinkShiftPhaseThroughIf
     if (!branch || branch.getElseRegion().empty() ||
         std::distance(tone.use_begin(), tone.use_end()) != 2)
       return mlir::failure();
+    if (followed(op)) [[unlikely]]
+      return mlir::failure();
 
     mlir::Value result = branch.getResult(*index);
     rewriter.modifyOpInPlace(branch.thenYield(), [&] {
@@ -115,7 +132,7 @@ struct SinkShiftPhaseIntoBlock
       return mlir::failure();
     mlir::OpOperand &use = *tone.use_begin();
     auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(use.getOwner());
-    if (!block)
+    if (!block || followed(op))
       return mlir::failure();
     unsigned index = use.getOperandNumber();
     mlir::BlockArgument arg = block.getBody().getArgument(index);
@@ -150,7 +167,7 @@ struct HoistShiftPhaseOutOfBlock
               : pulse::ScheduleBlockOp();
     auto constant =
         op.getPhaseRad().getDefiningOp<mlir::arith::ConstantFloatOp>();
-    if (!block || !constant)
+    if (!block || !constant || followed(op))
       return mlir::failure();
     unsigned index = use.getOperandNumber();
     rewriter.modifyOpInPlace(yield,

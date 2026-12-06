@@ -11,8 +11,7 @@ Each page's code is also one Python script you can download from the page.
 
 New here? Start with :doc:`../getting_started`, then
 :doc:`first_pulse_program`. After that, go
-to the group that matches what you are doing. Inside a group the tutorials are in reading order, and each
-card's last line gives the tutorial's level and what it needs.
+to the group that matches what you are doing. Inside a group the tutorials are in reading order.
 
 The group "Start" comes before the use cases of
 :doc:`the landing page <../index>` and is not one of them. "Extend the
@@ -24,9 +23,7 @@ themselves.
 
 A tutorial with a tab for each type of QPU shows each step's code for
 every target that runs it; pick the QPU at the top of the page, and the
-other tutorials keep the choice. Its card here names each target. A
-tutorial that runs on one target lives with that target's pages under
-:doc:`../targets/index`, and its card here names the target. Most run on
+other tutorials keep the choice. Its card here names each target. Most run on
 the transmon target's built-in ``transmon_surface17`` quantum system:
 :doc:`../targets/transmons/target` describes the target, and
 :doc:`../targets/transmons/transmon_surface17` shows the system's layout,
@@ -51,7 +48,7 @@ For everyone, after :doc:`../getting_started`. Read first:
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
    .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
       :link: several_qubits
@@ -62,7 +59,7 @@ For everyone, after :doc:`../getting_started`. Read first:
 
       .. card-footer::
 
-         Core · A CPU · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
 This group has a page of its own: :doc:`by_use_case/start`.
 
@@ -82,10 +79,6 @@ it. Read first: :doc:`control_electronics`.
 
       Describe a control system, compile for it and lower a program to per-channel sequencer instructions
 
-      .. card-footer::
-
-         :bdg-primary:`Read first` Core · A CPU; a control system you describe on the page
-
    .. grid-item-card:: One QPU, Several Control Systems
       :link: ../targets/transmons/tutorials/control_systems
       :link-type: doc
@@ -95,7 +88,7 @@ it. Read first: :doc:`control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU; control systems described on the page · Transmons
+         Transmons
 
    .. grid-item-card:: From Kernel to Controller
       :link: ../targets/transmons/tutorials/kernel_to_controller
@@ -106,7 +99,7 @@ it. Read first: :doc:`control_electronics`.
 
       .. card-footer::
 
-         Core · A CPU · Transmons
+         Transmons
 
    .. grid-item-card:: Lowering to Your Controller's Instruction Set
       :link: isa_lowering
@@ -115,10 +108,6 @@ it. Read first: :doc:`control_electronics`.
 
       Lower a program to a toy controller's instruction set, one kind of event at a time (experimental)
 
-      .. card-footer::
-
-         Advanced · A CPU; the toy instruction set of its example
-
    .. grid-item-card:: Getting More out of Your Controller's Instruction Set
       :link: isa_limits
       :link-type: doc
@@ -126,9 +115,16 @@ it. Read first: :doc:`control_electronics`.
 
       See what the compiler does about six controller limits, so a small instruction set is enough (experimental)
 
+   .. grid-item-card:: Checking a Program Against Controller Limits
+      :link: ../targets/transmons/tutorials/controller_headroom
+      :link-type: doc
+      :link-alt: Checking a Program Against Controller Limits
+
+      State a controller's limits, read how much of each a round uses, and what a kept loop and the structured export save
+
       .. card-footer::
 
-         Advanced · A CPU; "Lowering to Your Controller's Instruction Set" first
+         Transmons
 
 This group has a page of its own: :doc:`by_use_case/control_electronics`.
 
@@ -157,7 +153,7 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU · Transmons
+         Transmons
 
    .. grid-item-card:: Idle Replacement: Echoing a Readout's Crosstalk
       :link: ../targets/transmons/tutorials/idle_replacement
@@ -168,7 +164,7 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         Core · A CPU · Transmons
+         Transmons
 
    .. grid-item-card:: Adaptive Calibration in One Program
       :link: ../targets/transmons/tutorials/adaptive_calibration
@@ -179,7 +175,7 @@ protects a qubit while a neighbour is read out.
 
       .. card-footer::
 
-         Advanced · A CPU; "Calling Classical Code During Quantum Runtime" first · Transmons
+         Transmons
 
 This group has a page of its own: :doc:`by_use_case/calibration`.
 
@@ -201,7 +197,7 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
    .. grid-item-card:: Calling Classical Code During Quantum Runtime
       :link: ../targets/transmons/tutorials/classical_calls
@@ -212,7 +208,7 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         Core · A CPU · Transmons
+         Transmons
 
    .. grid-item-card:: Real-Time Decoding with a Deadline
       :link: ../targets/transmons/tutorials/realtime_decoding
@@ -223,7 +219,7 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         Advanced · A CPU; its last section an NVIDIA GPU and CUDA-Q QEC · Transmons
+         Transmons
 
    .. grid-item-card:: T-State Injection and a Heralded Repeat-Until-Success Loop
       :link: ../targets/transmons/tutorials/t_state_injection
@@ -234,7 +230,18 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
       .. card-footer::
 
-         Advanced · A CPU; "Measure and React" and "Calling Classical Code During Quantum Runtime" first · Transmons
+         Transmons
+
+   .. grid-item-card:: Breaking a Feedback Round into Its Stages
+      :link: ../targets/transmons/tutorials/round_budget
+      :link-type: doc
+      :link-alt: Breaking a Feedback Round into Its Stages
+
+      Split a round with a decoder call into its stages, and see what feedback latency and a timeout add
+
+      .. card-footer::
+
+         Transmons
 
 This group has a page of its own: :doc:`by_use_case/feedback_and_error_correction`.
 
@@ -257,12 +264,86 @@ For people with a device of their own. Read first:
 
       .. card-footer::
 
-         :bdg-primary:`Read first` Core · A CPU · Transmons
+         Transmons
 
 This group has a page of its own: :doc:`by_use_case/describe_a_qpu`.
 
-Simulation
-----------
+Estimate resources
+------------------
+
+For people who size a program before it runs: what it takes of their
+control electronics, of their qubits' coherence, or of a simulator. Read
+first: :doc:`schedule_resources`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: What a Program Takes: Reading a Schedule's Resources
+      :link: schedule_resources
+      :link-type: doc
+      :link-alt: What a Program Takes: Reading a Schedule's Resources
+
+      Read a program's length, its pulses, each line's busy and idle time and the drives at once, before it runs
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
+
+   .. grid-item-card:: Checking a Program Against Controller Limits
+      :link: ../targets/transmons/tutorials/controller_headroom
+      :link-type: doc
+      :link-alt: Checking a Program Against Controller Limits
+
+      State a controller's limits, read how much of each a round uses, and what a kept loop and the structured export save
+
+      .. card-footer::
+
+         Transmons
+
+   .. grid-item-card:: Budgeting a Round's Errors from Coherence and Readout
+      :link: error_budget
+      :link-type: doc
+      :link-alt: Budgeting a Round's Errors from Coherence and Readout
+
+      Add each qubit's idle decay and dephasing, readout error and a bound for pulse time into a budget a round, and check it against a simulation
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
+
+   .. grid-item-card:: Breaking a Feedback Round into Its Stages
+      :link: ../targets/transmons/tutorials/round_budget
+      :link-type: doc
+      :link-alt: Breaking a Feedback Round into Its Stages
+
+      Split a round with a decoder call into its stages, and see what feedback latency and a timeout add
+
+      .. card-footer::
+
+         Transmons
+
+   .. grid-item-card:: Sizing a Simulation Before It Runs
+      :link: simulation_size
+      :link-type: doc
+      :link-alt: Sizing a Simulation Before It Runs
+
+      Work out a simulation's dimension, memory, steps and branches before it runs, and time a few small ones
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
+
+   .. grid-item-card:: Performance and Cost
+      :link: ../performance
+      :link-type: doc
+      :link-alt: Performance and Cost
+
+      What a compile costs and what it grows with, what a second call costs, and what checking and exporting a program cost, with the commands that measure them
+
+This group has a page of its own: :doc:`by_use_case/estimate_resources`.
+
+Simulate a device
+-----------------
 
 For people who run programs without control electronics; see also
 :doc:`../simulation/index`. Read first: :doc:`first_pulse_program`.
@@ -279,7 +360,7 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU; listed under Start · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
    .. grid-item-card:: Simulating on a GPU
       :link: ../targets/transmons/tutorials/gpu_simulation
@@ -290,7 +371,7 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         Core · Linux and an NVIDIA GPU; its CPU parts run anywhere · Transmons
+         Transmons
 
    .. grid-item-card:: A Storage Mode and Its Ancilla
       :link: ../targets/cat_qubits/tutorials/storage_mode
@@ -301,7 +382,18 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         Core · A CPU · Cat Qubits
+         Cat Qubits
+
+   .. grid-item-card:: Sizing a Simulation Before It Runs
+      :link: simulation_size
+      :link-type: doc
+      :link-alt: Sizing a Simulation Before It Runs
+
+      Work out a simulation's dimension, memory, steps and branches before it runs, and time a few small ones
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
 
 This group has a page of its own: :doc:`by_use_case/simulate`.
 
@@ -313,4 +405,5 @@ This group has a page of its own: :doc:`by_use_case/simulate`.
    by_use_case/calibration
    by_use_case/feedback_and_error_correction
    by_use_case/describe_a_qpu
+   by_use_case/estimate_resources
    by_use_case/simulate
