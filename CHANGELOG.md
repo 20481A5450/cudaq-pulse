@@ -1833,6 +1833,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A tone changed before the kept loop that first plays it has the phases
+  of the written-out loop.** A frequency or phase change on a tone of its
+  own (a transition tone, `d.tones[(1, 2)]`) that had not played yet, whose
+  first drive is in a loop the program keeps, was placed at cycle 0 instead
+  of where the line reaches it: after `wait(d, 1001)` and
+  `set_frequency(t, 5.3e9)` on a 4.7 GHz 1-2 tone, the kept loop's drives
+  counted the 0.6 GHz detuning from cycle 0, 2.51 rad from those of the same
+  loop written out. The change is now placed on the line the loop plays the
+  tone on, after the waits before it there and no later than that drive; a
+  change after a kept loop is made on the line the tone last played on
+  inside it, or before it when the loop only changes the tone. The tone
+  counts its phase from its own frequency until it is retuned, so both forms
+  export the same phases and simulate to the same state.
 - **A quantum system of one qudit says "1 qudit".** Its `repr`, the `repr`
   of a quantum system with parameter drift and the doctor's "Process quantum
   system" line said `1 qudits`; they now say `1 qudit`, as
