@@ -106,6 +106,11 @@ namespace pulse {
 /// local start, cycles) each, in the definition's order.
 extern const char kCallProxyAttr[] = "pulse.call_proxy";
 extern const char kCallPulsesAttr[] = "pulse.call_pulses";
+/// On a call's wrapper: for each result, the wrapper input that is the
+/// readout line whose readout makes it (a measurement the function returns),
+/// else -1. The controller of that line reads the outcome, as a readout
+/// written in place does.
+extern const char kCallReadersAttr[] = "pulse.call_readers";
 
 /// On a wrapper that lasts past its call's definition (syncsOnGrids): the
 /// length of the definition, which the call states once it is placed.
@@ -576,6 +581,31 @@ copyUnderLimits(CallOp call, mlir::func::FuncOp callee,
 
 } // namespace
 
+/// For each result of `runner`, the place among the line and tone
+/// arguments of the readout line whose readout makes it, else -1.
+static mlir::DenseI64ArrayAttr readersOf(mlir::func::FuncOp runner) {
+  llvm::SmallVector<int64_t> places(runner.getNumArguments(), -1);
+  int64_t place = 0;
+  for (auto [index, type] : llvm::enumerate(runner.getArgumentTypes()))
+    if (isLineOrTone(type))
+      places[index] = place++;
+  llvm::SmallVector<int64_t> readers;
+  for (mlir::Value value :
+       runner.getBody().front().getTerminator()->getOperands()) {
+    int64_t reader = -1;
+    if (auto readout = value.getDefiningOp<ReadoutOp>()) {
+      mlir::Value line = readout.getLine();
+      while (mlir::Value before = linearPredecessor(line))
+        line = before;
+      auto argument = mlir::dyn_cast<mlir::BlockArgument>(line);
+      if (argument && argument.getOwner() == &runner.getBody().front())
+        reader = places[argument.getArgNumber()];
+    }
+    readers.push_back(reader);
+  }
+  return mlir::DenseI64ArrayAttr::get(runner.getContext(), readers);
+}
+
 /// Wraps every pulse.call of `function` in a pulse.schedule_block that
 /// states its definition's footprint (measured once per definition with
 /// `writeShape`, the schedule passes' own) and holds the call alone. Under
@@ -583,9 +613,11 @@ copyUnderLimits(CallOp call, mlir::func::FuncOp callee,
 /// whose definition has more pulses at once than may run at once is made
 /// to run the definition's copy under the limits (copyUnderLimits). With
 /// `readoutDelays` (a readout line's record is ready later than its readout
-/// ends, by qudit), the footprint of a function that returns a measurement
-/// is measured at each call, on the call's own lines, on the function the
-/// call runs. Fails, with an error, at a call the passes do not place.
+/// ends, by qudit or by the controller that reads it), the footprint of a
+/// function that returns a measurement is measured at each call, on the
+/// call's own lines, on the function the call runs, and the wrapper states
+/// which of its inputs reads each measurement (kCallReadersAttr). Fails,
+/// with an error, at a call the passes do not place.
 mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
           llvm::function_ref<void(ScheduleBlockOp)> writeShape,
@@ -666,6 +698,8 @@ wrapCalls(mlir::func::FuncOp function,
     block->setAttr("out_source", footprint.source);
     block->setAttr(kCallPulsesAttr, footprint.pulses);
     block->setAttr(kCallProxyAttr, unit);
+    if (readoutDelays && returnsRecord(runner)) [[unlikely]]
+      block->setAttr(kCallReadersAttr, readersOf(runner));
   }
   return mlir::success();
 }

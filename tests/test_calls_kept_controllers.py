@@ -12,7 +12,7 @@ gates' own schedules are written for a line that starts operations on every
 cycle, so they fit some lines and not others. The program is scheduled with
 its gates as calls and with their operations in place, under each policy,
 and the drives, readouts and waits of the two (by line, at every round of
-every loop) and the places of their frame changes are compared, where every
+every loop) and the places of their tone changes are compared, where every
 gate's own timing is forced (``Program.rigid``). In every program each
 operation starts on its line's grid.
 """
@@ -40,12 +40,12 @@ MACHINES = machines(len(PROGRAMS))
 POLICIES = ("asap", "alap", "rcp", "alap_rcp")
 LIMITS = {"max_drives": 2, "max_readouts": 1}
 
-# As in test_calls_kept: a frame change that follows a loop kept rolled, on
-# a tone whose line the loop does not drive, is placed too early in the
-# written-out form. These programs' drives, readouts and waits are compared,
-# and their frame changes must differ: when the written-out form is placed
+# As in test_calls_kept: a phase change of a tone that follows a loop kept
+# rolled, on a tone whose line the loop does not drive, is placed too early
+# in the written-out form. These programs' drives, readouts and waits are compared,
+# and their tone changes must differ: when the written-out form is placed
 # right, this list goes.
-ROLLED_FRAME_CHANGE = {25, 53}
+ROLLED_TONE_CHANGE = {25, 53}
 
 _BUILD_DRIVER = Path(cudaq_pulse.__file__).parent.parent.parent / "bin" / "cudaq-pulse-opt"
 
@@ -65,9 +65,9 @@ def written_out(module):
     return written
 
 
-def frame_changes(text: str) -> list[int]:
-    """The start of each frame change of the kernel of *text*, a module
-    without calls, at every round of the loops around it."""
+def tone_changes(text: str) -> list[int]:
+    """The start of each phase change of a tone in the kernel of *text*, a
+    module without calls, at every round of the loops around it."""
     constants: dict[str, int] = {}
     trips: list[int] = []
     starts: list[int] = []
@@ -95,8 +95,8 @@ def frame_changes(text: str) -> list[int]:
 def seen(module) -> tuple[list, list[int]]:
     """What is compared of a scheduled module without calls: its drives,
     readouts and waits (kind, line, qudit, start, cycles) and the starts of
-    its frame changes."""
-    return sorted(module.events()), frame_changes(module.print())
+    its tone changes."""
+    return sorted(module.events()), tone_changes(module.print())
 
 
 def one_grid_per_gate(program: Program, machine: Machine) -> bool:
@@ -146,7 +146,7 @@ def compare(index: int, policy: str) -> str:
         return "same order" if events != in_place else "equal"
     assert events == in_place, (index, policy)
     assert len(changes) == len(changes_in_place), (index, policy)
-    if index in ROLLED_FRAME_CHANGE or policy != "asap":
+    if index in ROLLED_TONE_CHANGE or policy != "asap":
         return "equal"
     # A change of a tone after a call waits for the call's lines to meet on
     # their common grid; written in place it is placed where the tone's
@@ -374,4 +374,4 @@ def test_a_kept_loop_of_calls_on_several_grids_stays_rolled(policy):
     # The call node keeps its shape; each line's controller is read beside
     # it.
     assert all(len(node) == 5 for node in calls)
-    assert module.line_controllers() == [machine.owners[q] for q in qudits] == [0, 1, 2]
+    assert native.line_controllers(module) == [machine.owners[q] for q in qudits] == [0, 1, 2]

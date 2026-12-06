@@ -120,6 +120,7 @@ mlir::LogicalResult refuseCoupledCalls(mlir::func::FuncOp function);
 /// a module.
 extern const char kCallProxyAttr[];
 extern const char kCallPulsesAttr[];
+extern const char kCallReadersAttr[];
 mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
           llvm::function_ref<void(pulse::ScheduleBlockOp)> writeShape,
@@ -1978,7 +1979,20 @@ private:
   int64_t readerOf(mlir::Value measurement) {
     if (auto readout = measurement.getDefiningOp<pulse::ReadoutOp>())
       return controllerOf(readout);
-    if (!several() || blocksPresent())
+    if (!several())
+      return kAnyOwner;
+    // A measurement a call returns: the controller of the readout line the
+    // call's readout is on (kCallReadersAttr).
+    if (auto result = mlir::dyn_cast<mlir::OpResult>(measurement))
+      if (auto block =
+              mlir::dyn_cast<pulse::ScheduleBlockOp>(result.getOwner()))
+        if (auto readers = block->getAttrOfType<mlir::DenseI64ArrayAttr>(
+                pulse::kCallReadersAttr)) [[unlikely]] {
+          int64_t input = readers.asArrayRef()[result.getResultNumber()];
+          return input >= 0 ? controllerOfLine(block.getInputs()[input])
+                            : kAnyOwner;
+        }
+    if (blocksPresent())
       return kAnyOwner;
     auto [it, inserted] = carriedReaders.try_emplace(measurement, kAnyOwner);
     if (!inserted)
@@ -7363,6 +7377,19 @@ struct Readiness {
   /// On several controllers, their latencies: an outcome a branch yields
   /// values under reaches the other controllers later.
   const pulse::Controllers *controllers = nullptr;
+  /// On several controllers, a readout's outcome (and, under resource
+  /// limits, its line) is ready after the feedback latency of the
+  /// controller that reads it, not the longest of any: a call's
+  /// footprint, measured on the call's own lines.
+  bool perReader = false;
+
+  /// After `readout` ends, when its outcome is usable on its reader.
+  int64_t latencyOf(pulse::ReadoutOp readout,
+                    pulse::AllocationTracer &trace) const {
+    if (!perReader || !controllers) [[likely]]
+      return latency;
+    return controllers->own(controllers->of(readout->getOperand(0), trace));
+  }
 
   /// How much later than on its reader the outcome of `measurement` is
   /// usable on every controller, as the flat schedule's branches on it
@@ -7558,10 +7585,11 @@ private:
       // Its outcome after the feedback latency and the line's delay; under
       // resource limits its line after the latency.
       if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op)) {
+        int64_t latency = readiness.latencyOf(readout, trace);
         state[readout.getResult()] =
-            State{end + readiness.latency + readiness.delayOf(op, trace), -1};
+            State{end + latency + readiness.delayOf(op, trace), -1};
         if (readiness.holdsLines)
-          state[readout.getUpdatedLine()] = State{end + readiness.latency, -1};
+          state[readout.getUpdatedLine()] = State{end + latency, -1};
       }
       if (auto submit = mlir::dyn_cast<classical::SubmitOp>(op))
         state[submit.getFuture()] = State{end + budgetOf(op), -1};
@@ -8412,6 +8440,7 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
              << refused << " yet";
     Readiness readiness = readinessOf(resources, controllers);
     readiness.holdsLines = resources.enabled;
+    readiness.perReader = controllers.enabled();
     // A copy under the limits holds a readout's line for the latency, as
     // the operations in place do.
     const int64_t limits[] = {resources.maxDrives, resources.maxReadouts,
@@ -8427,7 +8456,7 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
             },
             resources.enabled ? llvm::ArrayRef<int64_t>(limits)
                               : llvm::ArrayRef<int64_t>(),
-            !resources.readoutDelays.empty())))
+            !resources.readoutDelays.empty() || controllers.enabled())))
       return mlir::failure();
     if (controllers.enabled())
       pulse::syncsOnGrids(function);

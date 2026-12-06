@@ -281,11 +281,11 @@ def test_a_call_in_a_branch_waits_for_the_outcome_to_reach_its_controller(machin
     assert events(kept) == events(in_place)
     assert on_grids(kept, machine)
     read = next(e for e in kept.schedule if e.kind == "readout")
-    played = next(e for e in kept.schedule if e.kind == "drive")
+    driven = next(e for e in kept.schedule if e.kind == "drive")
     # On the reader alone the outcome is usable 4 or 6 of its own cycles
     # after the readout ends (48 or 30 program cycles); another controller
     # learns of it later still.
-    assert played.start_cycles > read.end + {three_controllers: 48, two_controllers: 30}[machine]
+    assert driven.start_cycles > read.end + {three_controllers: 48, two_controllers: 30}[machine]
     assert list(controller.check(kept)) == []
 
 
@@ -299,8 +299,8 @@ def test_a_readout_gate_on_one_controller_feeds_a_call_on_another(policy):
     assert events(kept) == events(load(branch(calls=False, apart=2), machine, policy))
     assert on_grids(kept, machine)
     read = next(e for e in kept.schedule if e.kind == "readout")
-    played = next(e for e in kept.schedule if e.kind == "drive")
-    assert played.start_cycles > read.end + 48
+    driven = next(e for e in kept.schedule if e.kind == "drive")
+    assert driven.start_cycles > read.end + 48
 
 
 def _as_written(program, machine):
@@ -335,3 +335,36 @@ def test_a_kept_program_simulates_as_its_calls_written_out(machine, policy):
     if policy == "asap":
         in_place = load(shot(calls=False), machine, policy)
         assert np.abs(rho - pulse.simulate(in_place, levels=2).density_matrix).max() <= 1e-12
+
+
+def slow_other_controller() -> pulse.ControlSystem:
+    """Qudits 0 and 1 on a 2.0 GHz controller that learns an outcome 2 of
+    its cycles after a readout, qudits 2 and 3 on a 2.4 GHz one that takes
+    20: the reader is not the slowest controller."""
+    return pulse.ControlSystem(
+        controllers=[
+            _controller([0, 1], clock_ghz=2.0, feedback_latency_cycles=2, peer_latency_cycles=4),
+            _controller([2, 3], clock_ghz=2.4, feedback_latency_cycles=20, peer_latency_cycles=4),
+        ],
+        reference_clock_ghz=0.2,
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("apart", (1, 2), ids=("same_controller", "other_controller"))
+def test_a_readout_gate_waits_for_its_own_controller_not_the_slowest(apart, policy):
+    """A readout gate on the faster controller, and a gate where its outcome
+    is set, on that controller or the other: the outcome is usable after the
+    reader's feedback latency, and on the other controller after the
+    reader's peer latency too, as for the readout written in place; not
+    after the slowest controller's latency."""
+    machine = slow_other_controller
+    kept = load(branch(calls=True, apart=apart, read_call=True), machine, policy)
+    in_place = load(branch(calls=False, apart=apart), machine, policy)
+    assert events(kept) == events(in_place)
+    read = next(e for e in kept.schedule if e.kind == "readout")
+    driven = next(e for e in kept.schedule if e.kind == "drive")
+    # 2 cycles of the reader (12 program cycles); on the other controller
+    # its 4 cycles of peer latency too (24), on that controller's grid of 5.
+    assert driven.start_cycles == {1: read.end + 12, 2: 160}[apart]
+    assert list(controller.check(kept)) == []

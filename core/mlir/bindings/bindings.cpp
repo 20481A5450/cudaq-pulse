@@ -12010,9 +12010,6 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("scheduled_definitions", &PulseModule::scheduled_definitions,
            "By name, the copies of definitions the schedule passes made: "
            "(the definition each was made of, what it was scheduled under)")
-      .def("line_controllers", &PulseModule::line_controllers,
-           "By line number of event_tree() with pulse.call ops, the "
-           "controller that declares the line, or None")
       .def("call_events", &PulseModule::call_events, nb::arg("listed"),
            nb::arg("per_call"),
            "event_tree() for the exposure of the module's classical calls: "
@@ -12329,6 +12326,16 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("module"), nb::arg("entry"), nb::arg("clock_ghz"),
            nb::arg("qudits"), nb::arg("latencies"), nb::arg("keys"),
            nb::arg("devices"));
+
+  // A function of the extension, not a method of PulseModule: one more
+  // attribute on that class moves CPython's type method cache for every
+  // attribute read of a module (export_to_emulator +0.4%).
+  m.def(
+      "line_controllers",
+      [](PulseModule &module) { return module.line_controllers(); },
+      nb::arg("module"),
+      "By line number of module.event_tree() with pulse.call ops, the "
+      "controller that declares the line, or None");
 
   m.def(
       "build_stamp", [] { return std::string(cudaqPulseBuildStamp); },
