@@ -415,6 +415,38 @@ def test_a_block_on_two_controllers_waits_for_the_outcome_to_reach_the_other(sha
     assert pulse.controller.check(lowered) == []
 
 
+@pytest.mark.level0
+@pytest.mark.parametrize("callee", ["asap", "alap"])
+def test_a_block_on_two_controllers_knows_both_and_holds_no_line(callee):
+    # A block's readout on controllers[0] ends at 400. The phase a branch on
+    # it changes is played on controllers[1], which the outcome reaches 1100
+    # later: the drive after the block starts at 1500. Under the default
+    # schedule the readout line is not held for the latency, so the next
+    # readout on it starts at 400. A block that lost its controllers and held
+    # its lines started both at 500.
+    @pulse.kernel(schedule=callee)
+    def read(r):
+        readout(r, square(400, 0.05))
+
+    @pulse.kernel
+    def read_twice(qs):
+        r = get_readout_line(qs[0])
+        read(r)
+        readout(r, square(400, 0.05))
+
+    qpu = _two()
+    for kernel, kind, start in (
+        (_blocks_on_two(callee)[2], "drive", 1500),
+        (read_twice, "readout", 400),
+    ):
+        lowered = pulse.compile(kernel, quantum_system=qpu).lower(qpu.qudits[0:2])
+        flat = pulse.compile(kernel, quantum_system=qpu, flatten_schedules=True).lower(
+            qpu.qudits[0:2]
+        )
+        assert _starts(lowered, kind)[-1] == _starts(flat, kind)[-1] == start
+        assert pulse.controller.check(lowered) == []
+
+
 def _carried_across(callee, depth):
     """A loop that branches, on qudit 1's tone, on the readout of qudit 0
     made `depth` trips before."""
