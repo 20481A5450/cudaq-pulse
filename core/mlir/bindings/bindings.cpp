@@ -4238,7 +4238,8 @@ public:
         policy == "alap" || policy == "alap_rcp"));
     if (classical::declaresClassicalCalls(*module_))
       pm.addPass(pulse::createPulseClassicalCheckPass(readoutLatency));
-    addAfterSchedulePasses(pm, pulse::hasFrameChangeWork(*module_));
+    addAfterSchedulePasses(pm, pulse::hasFrameChangeWork(*module_),
+                           readoutLatency);
     runPipelineVerifyingOnce(pm, *module_, "pulse scheduling failed", true);
   }
 
@@ -7769,7 +7770,7 @@ private:
       throw std::invalid_argument("unknown schedule policy: " + policy);
     if (checkCalls)
       pm.addPass(pulse::createPulseClassicalCheckPass(readoutLatency));
-    addAfterSchedulePasses(pm, frameChanges);
+    addAfterSchedulePasses(pm, frameChanges, readoutLatency);
   }
 
   /// Passes that run on every module once it is scheduled and checked, by
@@ -7777,9 +7778,12 @@ private:
   /// pass that needs the times of the ops, or that must see each binding,
   /// goes here. A pass that would leave the module as it is is not added:
   /// a pass manager's run of one costs more than the walk that finds out.
-  static void addAfterSchedulePasses(mlir::PassManager &pm, bool frameChanges) {
+  /// `readoutLatency`: the schedule's, which a change in a branch on a
+  /// readout waits as an op in the branch does.
+  static void addAfterSchedulePasses(mlir::PassManager &pm, bool frameChanges,
+                                     int64_t readoutLatency) {
     if (frameChanges)
-      pm.addPass(pulse::createPulseFrameChangesPass());
+      pm.addPass(pulse::createPulseFrameChangesPass(readoutLatency));
   }
 
   using ToneSeeds = llvm::DenseMap<mlir::Operation *, std::array<double, 4>>;
