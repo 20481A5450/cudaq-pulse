@@ -1039,6 +1039,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A `transmon_lattice` name with a qudit count that is not a whole number
+  says what it got.** `pulse.quantum_system("transmon_lattice:-1")`, `:4.0`
+  or `:four` said the system needs a qudit count; it now says
+  `quantum system 'transmon_lattice' takes a qudit count of 1 or more, got
+  '-1'; e.g. transmon_lattice:4 or transmon_lattice:4:ring`. A name without
+  a count keeps its message, and so do `--quantum-system` and
+  `CUDAQ_PULSE_QUANTUM_SYSTEM`, which read the same names.
 - **Arms of a measurement-conditioned `if` may return values of their
   own.** `if result: return 0` then `return 1`, an `if`/`else` with a
   `return` of its own in each arm, nested such `if`s, `return 0 if result
