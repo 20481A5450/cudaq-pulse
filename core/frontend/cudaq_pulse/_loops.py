@@ -352,6 +352,19 @@ class Schedule(Sequence[Any]):
         return f"<{self._root.size} scheduled events>"
 
 
+def schedule_of(tree: Sequence[Any], event: Callable[..., Any]) -> Schedule:
+    """The schedule ``PulseModule.event_tree()`` gave as a tree: its nodes
+    alone, or its nodes with the functions its calls run and the qudit of
+    each line."""
+    if len(tree) == 1:
+        return Schedule(tree[0], event)
+    # Read only for a module with calls: a program without calls defines
+    # no class for them.
+    from ._call_schedule import CallSchedule
+
+    return CallSchedule(tree[0], event, tree[1], tree[2])
+
+
 def _tree(
     events: Sequence[Mapping[str, Any]],
     repeats: Sequence[Sequence[int]],

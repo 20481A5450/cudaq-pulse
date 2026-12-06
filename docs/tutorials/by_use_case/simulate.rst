@@ -2,8 +2,8 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Simulation
-==========
+Simulate a device
+=================
 
 For people who run programs without control electronics; see also
 :doc:`../../simulation/index`. Read first: :doc:`../first_pulse_program`.
@@ -20,7 +20,7 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU; listed under Start · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
    .. grid-item-card:: Simulating on a GPU
       :link: ../../targets/transmons/tutorials/gpu_simulation
@@ -31,7 +31,7 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         Core · Linux and an NVIDIA GPU; its CPU parts run anywhere · Transmons
+         Transmons
 
    .. grid-item-card:: A Storage Mode and Its Ancilla
       :link: ../../targets/cat_qubits/tutorials/storage_mode
@@ -42,10 +42,16 @@ For people who run programs without control electronics; see also
 
       .. card-footer::
 
-         Core · A CPU · Cat Qubits
+         Cat Qubits
 
 A card whose last line names one target leads to a tutorial of that
-target, kept with the target's pages under :doc:`../../targets/index`. A
+target. A
 card that names several leads to a tutorial with a tab for each: pick the
 target at its top.
 All the groups are on :doc:`../index`.
+
+.. toctree::
+   :hidden:
+
+   ../../targets/transmons/tutorials/gpu_simulation
+   ../../targets/cat_qubits/tutorials/storage_mode

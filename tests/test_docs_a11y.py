@@ -293,6 +293,21 @@ def test_a_figure_without_a_caption_closes_none():
     assert not bare.has_attr("class")
 
 
+def test_twins_outside_a_figure_share_one_description_after_the_last():
+    # The landing page's banner: a wide and a narrow drawing, one shown per screen width.
+    wide = nodes.image(uri="wide.svg", alt=_ALT, classes=["wide"])
+    narrow = nodes.image(uri="narrow.svg", alt=_ALT, classes=["narrow"])
+    document = _page(wide, narrow, nodes.paragraph("", "Text."))
+    a11y._describe(document, _DOCS)
+    parsed = _parsed(a11y._repair_body(_written(document)))
+    images = parsed.find_all("img")
+    descriptions = parsed.find_all("details", class_="figure-description")
+    assert len(descriptions) == 1
+    assert [image["aria-details"] for image in images] == [descriptions[0]["id"]] * 2
+    assert images[1].find_next_sibling() is descriptions[0]
+    assert images[0]["alt"] == images[1]["alt"] != _ALT
+
+
 def test_a_numbered_figure_takes_an_anchor_from_its_image_and_keeps_its_number():
     first = _themed("figures/rabi_pulse.svg", "A pulse.")
     again = _themed("figures/rabi_pulse.svg", "The same pulse.")

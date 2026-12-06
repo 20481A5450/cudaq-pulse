@@ -64,7 +64,8 @@ PUBLIC_MODULES = [
     "cudaq_pulse.summary",
 ]
 
-_DIRECTIVE = re.compile(r"^\.\. auto(\w+):: ([\w.]+)", re.M)
+# The name a directive documents, without a signature the page writes after it.
+_DIRECTIVE = re.compile(r"^\.\. auto(\w+):: ([^\s(]+)", re.M)
 _MEMBERS = re.compile(r"^\.\. automodule:: (\S+)\n((?:   :.*\n)+)", re.M)
 # A constant's directive, its options, and the text the page writes under it.
 _CONSTANT = re.compile(r"^\.\. autodata:: (\S+)\n((?:   :.*\n)*)((?:\n|   .*\n)*)", re.M)
@@ -760,3 +761,34 @@ def test_the_built_reference_heads_its_entries_at_levels_two_to_six():
         assert [tag for tag in headings if not re.search(r'\baria-level="[2-6]"', tag)] == [], page
         # A page with entries has one at its top level, and that is a heading.
         assert headings or not signatures, page
+
+
+def test_the_signatures_the_page_writes_for_a_qudit_and_a_coupling_are_the_codes():
+    # The page writes them by hand: the defaults of tuning=, control= and
+    # charge_coupling_hz= are objects the constructors compare with, which
+    # stand for None. Its parameters must be the code's, in order and of the
+    # same kind, with the defaults a user reads.
+    from collections.abc import Mapping
+
+    from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+
+    text = (_API / "quantum_system_components.rst").read_text()
+    for cls, none in ((PhysicalQudit, ("tuning",)), (Coupling, ("control", "charge_coupling_hz"))):
+        written = text.split(f".. autoclass:: cudaq_pulse.quantum_systems.{cls.__name__}(")[1]
+        written = written.split(")\n")[0]
+        expected = []
+        star = False
+        for name, p in inspect.signature(cls).parameters.items():
+            if p.kind is inspect.Parameter.KEYWORD_ONLY and not star:
+                expected.append("*")
+                star = True
+            if p.default is inspect.Parameter.empty:
+                expected.append(name)
+            elif name in none:
+                expected.append(f"{name}=None")
+            elif isinstance(p.default, Mapping):
+                assert not p.default
+                expected.append(f"{name}={{}}")
+            else:
+                expected.append(f"{name}={p.default!r}")
+        assert written.split(", ") == expected

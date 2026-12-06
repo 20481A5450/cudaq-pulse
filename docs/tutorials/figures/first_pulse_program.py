@@ -12,9 +12,20 @@ shots the tutorial runs:
 - ``rabi_pulse.svg``, the kernel's drive pulse at amplitude 0.16;
 - ``rabi_levels.svg``, the population of each level after it;
 - ``rabi_sweep.svg``, ``rabi_shots.svg`` and ``rabi_schedule.svg``.
+
+and, from the cat-qubit tab's storage mode and ``displace`` kernel:
+
+- ``storage_levels.svg``, the lowest levels the simulator keeps for the mode;
+- ``displace_pulse.svg``, the kernel's drive pulse at amplitude 0.1;
+- ``displace_photons.svg``, the photon numbers of the mode after it;
+- ``displace_wigner.svg``, the Wigner function after the same pulse with no readout;
+- ``displace_sweep.svg``, ``displace_shots.svg`` and ``displace_schedule.svg``.
 """
 
+import math
+
 import cudaq_pulse as pulse
+import matplotlib.colors as mcolors
 import numpy as np
 from _style import end_label, page_namespace, plot_axes, save_themed
 from _timeline import Timeline, draw
@@ -238,5 +249,277 @@ def shots(page, levels_at: float) -> None:
     save_themed(figure, "rabi_shots", title="Shots converge on the population", desc=alt)
 
 
+def storage_levels(page, shown: int = 5) -> None:
+    qudit = page["system"].physical_qudits[0]
+    energies = np.asarray(page["model"].energies_hz(qudit, shown)) / 1e9
+    spacing = energies[1] - energies[0]
+    assert np.allclose(np.diff(energies), spacing)
+
+    def figure(p):
+        fig, ax = plot_axes(p, height_in=2.4, width_in=4.2)
+        ax.axis("off")
+        for level, e in enumerate(energies):
+            ax.plot([0, 1], [e, e], color=p.text, lw=1.8)
+            ax.text(-0.08, e, f"level {level}", ha="right", va="center", fontsize=8.5, color=p.text)
+        for k in range(shown - 1):
+            x = 0.25 + 0.15 * k
+            ax.annotate(
+                "",
+                (x, energies[k + 1]),
+                (x, energies[k]),
+                arrowprops=dict(arrowstyle="<|-|>", color=p.drive, lw=1.1),
+            )
+        ax.text(
+            1.05,
+            (energies[0] + energies[1]) / 2,
+            f"each step: {spacing:.3f} GHz",
+            va="center",
+            fontsize=8,
+            color=p.drive,
+        )
+        ax.text(
+            0.5,
+            energies[-1] + spacing * 0.45,
+            f"... up to level {page['LEVELS'] - 1}",
+            ha="center",
+            fontsize=8,
+            color=p.muted,
+        )
+        ax.set_xlim(-0.55, 1.75)
+        ax.set_ylim(energies[0] - spacing * 0.4, energies[-1] + spacing * 0.9)
+        return fig
+
+    alt = (
+        f"The {shown} lowest of the {page['LEVELS']} levels the simulator keeps for the storage "
+        f"mode, evenly spaced: every step is {spacing:.3f} GHz, the frequency the drive is tuned "
+        "to, so a drive moves population up and down the whole ladder."
+    )
+    save_themed(figure, "storage_levels", title="The levels of a storage mode", desc=alt)
+
+
+def displace_pulse(page) -> None:
+    timeline = Timeline.of(page["displace"].lower(page["storage"], 0.1))
+    drive = next(pl for pl in timeline.pulses if pl.kind == "drive")
+    words = {(drive.lane, round(drive.start_ns, 3)): ("square, amplitude 0.1", "right")}
+
+    def figure(p):
+        return draw(
+            timeline,
+            p,
+            pulse_labels=words,
+            only={drive.lane},
+            xlim=(-2, drive.end_ns * 2.4),
+            lane_in=0.8,
+        )
+
+    alt = (
+        f"The drive pulse of the displace kernel at amplitude 0.1: a square pulse "
+        f"{drive.end_ns - drive.start_ns:g} ns long, at one height from its start to its end."
+    )
+    save_themed(figure, "displace_pulse", title="The kernel's drive pulse", desc=alt)
+
+
+def poisson(mean: float, count: int) -> np.ndarray:
+    return np.array([math.exp(-mean) * mean**n / math.factorial(n) for n in range(count)])
+
+
+def displace_photons(page, shown: int = 15) -> None:
+    levels = pulse.simulate(page["displace"], page["storage"], 0.1).level_populations(
+        page["storage"]
+    )
+    levels = np.asarray(levels)
+    mean = float(np.dot(np.arange(len(levels)), levels))
+    expected = poisson(mean, shown)
+    n = np.arange(shown)
+    peak = int(np.argmax(levels))
+    peaks = " and ".join(str(k) for k in n if levels[k] > levels[peak] - 1e-3)
+
+    def figure(p):
+        fig, ax = plot_axes(p, height_in=2.4)
+        ax.bar(n, levels[:shown], width=0.6, color=p.q, alpha=0.85, lw=0, zorder=2)
+        ax.plot(n, expected, "o", ms=4.5, mfc="none", mec=p.text, mew=1.0, zorder=3)
+        end_label(ax, n[peak], levels[peak], "simulated", p.q, dx=-8, dy=6, ha="right")
+        end_label(ax, n[peak + 2], expected[peak + 2], "Poisson, same mean", p.text, dx=8, dy=4)
+        ax.set_xticks(n)
+        ax.set_xlim(-0.6, shown - 0.4)
+        ax.set_xlabel("photon number")
+        ax.set_ylabel("population after the pulse")
+        return fig
+
+    gap = float(np.max(np.abs(levels[:shown] - expected)))
+    below = f"{10.0 ** (np.floor(np.log10(gap)) + 1):.0e}".replace("e-0", "e-")
+    alt = (
+        f"The population of each photon number of the storage mode after the 0.1 pulse, from 0 "
+        f"to {shown - 1} photons, beside a Poisson distribution of the same mean, {mean:.3f} "
+        f"photons. Both peak at {peaks} photons, at {levels[peak]:.3f}, and the two differ "
+        f"by less than {below}."
+    )
+    save_themed(figure, "displace_photons", title="A coherent state's photon numbers", desc=alt)
+
+
+def wigner(rho: np.ndarray, x: np.ndarray, y: np.ndarray, size: int = 120) -> np.ndarray:
+    """The Wigner function of *rho* at alpha = x + iy, as (2/pi) Tr[D(-alpha) rho D(alpha) P]
+    in a space of *size* levels, into which *rho* is padded so the displacements stay exact
+    where *rho* has population."""
+    padded = np.zeros((size, size), dtype=complex)
+    padded[: len(rho), : len(rho)] = rho
+    a = np.diag(np.sqrt(np.arange(1, size)), 1)
+    # a^dagger - a is anti-Hermitian: diagonalise it once, then each displacement
+    # D(r e^(i theta)) = R V e^(i r lambda) V^dagger R^dagger with R = e^(i theta n).
+    lam, vec = np.linalg.eigh(1j * (a.T - a))
+    parity = (-1.0) ** np.arange(size)
+    n = np.arange(size)
+    values = np.empty((len(y), len(x)))
+    for i, yy in enumerate(y):
+        for j, xx in enumerate(x):
+            r, theta = abs(xx + 1j * yy), math.atan2(yy, xx)
+            rot = np.exp(1j * theta * n)
+            d = (rot[:, None] * vec) @ np.diag(np.exp(-1j * r * lam)) @ (vec.conj().T * rot.conj())
+            shifted = d.conj().T @ padded @ d
+            values[i, j] = 2 / math.pi * float(np.real(np.dot(parity, np.diag(shifted))))
+    return values
+
+
+def displace_wigner(page) -> None:
+    rho = np.asarray(pulse.simulate(page["displace_only"], page["storage"], 0.1).density_matrix)
+    a = np.diag(np.sqrt(np.arange(1, len(rho))), 1)
+    beta = complex(np.trace(rho @ a))
+    x = np.linspace(-3.5, 3.5, 57)
+    y = np.linspace(beta.imag - 3.5, beta.imag + 3.5, 57)
+    values = wigner(rho, x, y)
+    assert values.min() > -1e-6, "a coherent state's Wigner function is nowhere negative"
+    peak = np.unravel_index(np.argmax(values), values.shape)
+    where = f"{abs(beta.real):.2f}{beta.imag:+.2f}i"
+
+    def figure(p):
+        fig, ax = plot_axes(p, height_in=3.0, width_in=3.6)
+        ax.grid(False)
+        cmap = mcolors.LinearSegmentedColormap.from_list("w", [p.surface, p.q])
+        levels = np.linspace(0, values.max(), 8)
+        ax.contourf(x, y, values, levels=levels[1:], cmap=cmap, extend="max")
+        ax.contour(x, y, values, levels=levels[1:], colors=p.q, linewidths=0.6)
+        ax.axhline(0, color=p.rule, lw=0.8)
+        ax.axvline(0, color=p.rule, lw=0.8)
+        ax.plot([beta.real], [beta.imag], "+", color=p.text, ms=8, mew=1.2)
+        ax.annotate(
+            f"β = {where}",
+            (beta.real, beta.imag),
+            xytext=(1.3, beta.imag - 2.6),
+            fontsize=8,
+            color=p.text,
+            arrowprops=dict(arrowstyle="-", color=p.text, lw=0.7),
+        )
+        ax.plot([0], [0], "o", ms=3, color=p.muted)
+        ax.annotate(
+            "vacuum", (0, 0), xytext=(6, 4), textcoords="offset points", fontsize=8, color=p.muted
+        )
+        ax.set_aspect("equal")
+        ax.set_xlim(x[0], x[-1])
+        ax.set_ylim(y[0], y[-1])
+        ax.set_xlabel("Re α")
+        ax.set_ylabel("Im α")
+        return fig
+
+    alt = (
+        "The Wigner function of the storage mode after the 0.1 pulse with no readout, over the "
+        "plane of the complex amplitude alpha: one round peak, the shape of the vacuum's, moved "
+        f"from the origin to the state's mean amplitude, beta = {where}, and nowhere negative. "
+        f"Its highest point is at {abs(x[peak[1]]):.2f}{y[peak[0]]:+.2f}i."
+    )
+    save_themed(figure, "displace_wigner", title="The Wigner function of the mode", desc=alt)
+
+
+def displace_sweep(page) -> None:
+    amplitudes, photons = np.asarray(page["amplitudes"]), np.asarray(page["photons"])
+    timeline = Timeline.of(page["displace"].lower(page["storage"], 0.1))
+    drive = next(pl for pl in timeline.pulses if pl.kind == "drive")
+    length_ns = drive.end_ns - drive.start_ns
+    scale = page["system"].physical_qudits[0].drive.amplitude_scale_rad_per_ns
+    fine = np.linspace(0, amplitudes[-1], 200)
+    closed = (scale * fine * length_ns / 2) ** 2
+
+    def figure(p):
+        fig, ax = plot_axes(p, height_in=2.7)
+        ax.plot(fine, closed, color=p.muted, lw=1.0, zorder=2)
+        ax.plot(amplitudes, photons, "o", ms=3.6, color=p.q, mec="none", zorder=3)
+        end_label(ax, amplitudes[-1], photons[-1], "simulated", p.q, dx=-8, ha="right", dy=4)
+        end_label(ax, fine[100], closed[100], "(A T / 2)²", p.muted, dy=-9)
+        ax.set_xlabel("drive amplitude")
+        ax.set_ylabel("mean photon number")
+        ax.set_xlim(0, amplitudes[-1] * 1.02)
+        ax.set_ylim(0, photons.max() * 1.08)
+        return fig
+
+    alt = (
+        f"The simulated mean photon number after the {length_ns:g} ns square pulse, for drive "
+        f"amplitudes from 0 to {amplitudes[-1]:g}, with the closed form (A T / 2) squared. It "
+        f"grows from {photons[0]:.2f} to {photons[-1]:.2f} as the square of the amplitude, every "
+        "simulated point on the curve, and has no maximum: a linear mode has no pi pulse."
+    )
+    save_themed(figure, "displace_sweep", title="Photons against drive amplitude", desc=alt)
+
+
+def displace_shots(page) -> None:
+    outcomes = np.asarray(page["outcomes"])[:, 0].astype(int)
+    levels = np.asarray(
+        pulse.simulate(page["displace"], page["storage"], 0.1).level_populations(page["storage"])
+    )
+    top = int(outcomes.max())
+    n = np.arange(top + 1)
+    found = np.bincount(outcomes, minlength=top + 1) / len(outcomes)
+    exact = float(np.dot(np.arange(len(levels)), levels))
+
+    def figure(p):
+        fig, ax = plot_axes(p, height_in=2.4)
+        ax.bar(n, found, width=0.6, color=p.readout, alpha=0.85, lw=0, zorder=2)
+        ax.plot(n, levels[: top + 1], "_", ms=14, mew=1.6, color=p.text, zorder=3)
+        peak = int(np.argmax(found))
+        end_label(ax, n[peak], found[peak], "shots", p.readout, dx=-8, dy=6, ha="right")
+        end_label(ax, n[peak + 2], levels[peak + 2], "population", p.text, dx=10)
+        ax.set_xticks(n)
+        ax.set_xlim(-0.6, top + 0.6)
+        ax.set_xlabel("photons found")
+        ax.set_ylabel("fraction of the shots")
+        return fig
+
+    alt = (
+        f"The photon numbers that {len(outcomes)} sampled shots found, as the fraction of the "
+        f"shots at each number from 0 to {top}, beside the simulated population of each. The "
+        f"shots scatter around the populations; their mean, {outcomes.mean():.2f} photons, is "
+        f"near the simulated mean of {exact:.3f}."
+    )
+    save_themed(figure, "displace_shots", title="Shots sample the photon numbers", desc=alt)
+
+
+def displace_schedule(page) -> None:
+    timeline = Timeline.of(page["scheduled"])
+    words = {(pl.lane, round(pl.start_ns, 3)): pl.kind for pl in timeline.pulses}
+    drive = next(pl for pl in timeline.pulses if pl.kind == "drive")
+    readout = next(pl for pl in timeline.pulses if pl.kind == "readout")
+    alt = (
+        f"Timeline of one call of the displace kernel on the storage mode: a "
+        f"{drive.end_ns - drive.start_ns:g} ns square drive pulse, then, where sync puts it, a "
+        f"{readout.end_ns - readout.start_ns:g} ns square readout pulse on the readout line."
+    )
+    save_themed(
+        lambda p: draw(timeline, p, pulse_labels=words),
+        "displace_schedule",
+        title="The schedule of one displace call",
+        desc=alt,
+    )
+
+
+def cat_qubits() -> None:
+    page = page_namespace("first_pulse_program.rst", target="cat-qubits")
+    storage_levels(page)
+    displace_pulse(page)
+    displace_photons(page)
+    displace_wigner(page)
+    displace_sweep(page)
+    displace_shots(page)
+    displace_schedule(page)
+
+
 if __name__ == "__main__":
     main()
+    cat_qubits()

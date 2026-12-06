@@ -191,6 +191,8 @@ def test_a_cz_calibration_belongs_to_its_coupling_and_is_read_only():
         "strength_hz",
         "calibrations",
         "operator",
+        "control",
+        "charge_coupling_hz",
     ]
 
 

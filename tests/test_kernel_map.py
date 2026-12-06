@@ -1,0 +1,742 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""The map of a kernel, seen from the program's tones: its figures against
+closed forms (a detuned wait is a Z rotation, a decaying one amplitude
+damping), the tone reference against simulate's own, composition, the
+labels of the Pauli errors, and what it refuses."""
+
+from __future__ import annotations
+
+import math
+
+import cudaq_pulse as pulse
+import numpy as np
+import pytest
+from cudaq_pulse._errors import InvalidTypeError, InvalidValueError
+from cudaq_pulse.quantum_systems import PhysicalQudit
+from cudaq_pulse.quantum_systems.drift import Drift
+
+PI_AMP = math.pi / 20
+I2 = np.eye(2)
+
+
+def _target(t1_us=0.0, qudit_count=1, offset_hz=0.0):
+    qudits = {
+        i: PhysicalQudit(
+            index=i,
+            frequency_hz=5e9 + 1e8 * i + (offset_hz if i == 0 else 0.0),
+            anharmonicity_hz=-2e8,
+            t1_us=t1_us,
+            t2_star_us=0.0,
+        )
+        for i in range(qudit_count)
+    }
+    return pulse.quantum_system(name="sim", qudits=qudits)
+
+
+@pulse.kernel
+def idle(q, wait_ns: float):
+    wait(get_drive_line(q), wait_ns * pulse.ns)
+
+
+@pulse.kernel
+def half(q):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def half_wait_half(q, wait_ns: float):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, wait_ns * pulse.ns)
+    drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def phase_after_half(q, phase: float):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    shift_phase(d.tone, phase)
+
+
+@pulse.kernel
+def idle_pair(a, b, wait_ns: float):
+    wait(get_drive_line(a), wait_ns * pulse.ns)
+    wait(get_drive_line(b), wait_ns * pulse.ns)
+
+
+def test_a_detuned_wait_is_a_z_rotation_seen_from_the_tone():
+    calibrated = _target()
+    program = idle.lower(calibrated.qudits[0], 1000.0)
+    theta = 2 * math.pi * 100e3 * 1e-6
+    m = pulse.simulate_map(program, levels=2, quantum_system=_target(offset_hz=100e3))
+    assert m.qudits == (0,) and m.levels == (2,)
+    assert m.leakage() == pytest.approx(0.0, abs=1e-12)
+    assert m.error(I2) == pytest.approx(2 * math.sin(theta / 2) ** 2 / 3, rel=1e-6)
+    p = m.pauli_error(I2)
+    assert list(p) == ["X", "Y", "Z"]
+    assert p["Z"] == pytest.approx(math.sin(theta / 2) ** 2, rel=1e-6)
+    assert p["X"] == pytest.approx(0.0, abs=1e-12) and p["Y"] == pytest.approx(0.0, abs=1e-12)
+    # The rotation itself is the ideal: error 0 against it.
+    rz = np.diag([1, np.exp(1j * theta)])
+    assert min(m.error(rz), m.error(rz.conj())) == pytest.approx(0.0, abs=1e-9)
+    # simulate reports no phase at all from the move; the map shows the tone's.
+    plus = np.array([1, 1]) / math.sqrt(2)
+    reported = pulse.simulate(
+        program, levels=2, initial_state=plus, quantum_system=_target(offset_hz=100e3)
+    ).density_matrix
+    assert np.angle(reported[0, 1]) == pytest.approx(0.0, abs=1e-9)
+    assert np.angle(m(plus)[0, 1]) == pytest.approx(theta, rel=1e-6)
+
+
+def test_a_decaying_wait_is_amplitude_damping():
+    t1_us, wait_ns = 20.0, 5000.0
+    qs = _target(t1_us=t1_us)
+    m = pulse.simulate_map(idle, qs.qudits[0], wait_ns, levels=2)
+    gamma = 1 - math.exp(-wait_ns / 1e3 / t1_us)
+    p = m.pauli_error(I2)
+    assert p["X"] == pytest.approx(gamma / 4, rel=1e-4)
+    assert p["Y"] == pytest.approx(gamma / 4, rel=1e-4)
+    assert p["Z"] == pytest.approx((2 - gamma - 2 * math.sqrt(1 - gamma)) / 4, rel=1e-3)
+    # Of a channel that keeps the subspace: error = (2 / 3) (1 - p_I).
+    assert m.error(I2) == pytest.approx(2 / 3 * sum(p.values()), rel=1e-9)
+
+
+def test_figures_add_up_with_leakage_counted():
+    qs = pulse.quantum_system("transmon_surface17")
+
+    @pulse.kernel
+    def x_gate(q):
+        d = get_drive_line(q)
+        drive(d, d.get_calibration(pulse.gates.X))
+
+    m = pulse.simulate_map(x_gate, qs.qudits[4], levels=3)
+    assert m.levels == (3,) and m.superoperator.shape == (9, 9)
+    leak, p = m.leakage(), m.pauli_error(pulse.gates.X)
+    assert 1e-5 < leak < 1e-3
+    d = 2
+    p_identity = 1 - leak - sum(p.values())
+    assert m.error(pulse.gates.X) == pytest.approx(
+        (d * (1 - p_identity) + leak) / (d + 1), rel=1e-9
+    )
+    # A gate of pulse.gates and its matrix give the same figure.
+    assert m.error(pulse.gates.X) == m.error(np.array([[0, 1], [1, 0]]))
+    with pytest.raises(ValueError, match="read-only"):
+        m.superoperator[0, 0] = 1.0
+
+
+def test_maps_compose_to_the_whole_kernel():
+    calibrated = _target(t1_us=30.0)
+    moved = _target(t1_us=30.0, offset_hz=200e3)
+    q = calibrated.qudits[0]
+    whole = pulse.simulate_map(half_wait_half, q, 400.0, levels=3, quantum_system=moved)
+    first = pulse.simulate_map(half, q, levels=3, quantum_system=moved)
+    gap = pulse.simulate_map(idle, q, 400.0, levels=3, quantum_system=moved)
+    composed = first @ gap @ first
+    np.testing.assert_allclose(composed.superoperator, whole.superoperator, atol=1e-9)
+    ground = np.array([1, 0, 0])
+    assert composed(ground)[1, 1].real == pytest.approx(whole(ground)[1, 1].real, abs=1e-9)
+    with pytest.raises(ValueError, match="same qudits with the same levels"):
+        pulse.simulate_map(half, q, levels=2) @ first
+
+
+def test_the_tones_phase_changes_are_part_of_the_reference():
+    qs = _target()
+    q = qs.qudits[0]
+    plain = pulse.simulate_map(phase_after_half, q, 0.0, levels=2)
+    shifted = pulse.simulate_map(phase_after_half, q, math.pi / 2, levels=2)
+    rx = np.array([[1, -1j], [-1j, 1]]) / math.sqrt(2)
+    s = np.diag([1, 1j])
+    # shift_phase(pi / 2) after a pi / 2 pulse is the S gate after it.
+    assert shifted.error(s @ rx) == pytest.approx(plain.error(rx), abs=1e-9)
+    assert shifted.error(s.conj().T @ rx) > 0.5
+
+
+@pulse.kernel
+def shifted_tone(
+    q, s1: float, s2: float, s3: float, s4: float, g1: float, g2: float, g3: float, g4: float
+):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    shift_frequency(d.tone, s1)
+    wait(d, g1 * pulse.ns)
+    shift_frequency(d.tone, s2)
+    wait(d, g2 * pulse.ns)
+    shift_frequency(d.tone, s3)
+    wait(d, g3 * pulse.ns)
+    shift_frequency(d.tone, s4)
+    wait(d, g4 * pulse.ns)
+
+
+_CASES = {
+    "late": ([0.0, 1e6, 0.0, 0.0], [400.0, 400.0, 4.0, 4.0]),
+    "late-and-back": ([0.0, 1e6, -1e6, 0.0], [400.0, 400.0, 4.0, 4.0]),
+    "several": ([0.0, 1e6, -3e6, 0.5e6], [200.0, 200.0, 300.0, 100.0]),
+    "at-the-start": ([2e6, 0.0, 0.0, 0.0], [600.0, 4.0, 4.0, 4.0]),
+}
+
+
+@pytest.mark.parametrize("case", list(_CASES))
+def test_the_tone_is_the_one_at_the_end_after_frequency_changes(case):
+    shifts, gaps = _CASES[case]
+    qs = _target()
+    m = pulse.simulate_map(shifted_tone, qs.qudits[0], *shifts, *gaps, levels=2)
+    # After a pi / 2 pulse rho01 is at pi / 2; while the tone runs `offset`
+    # above the qubit, the qubit falls behind it at -2 pi offset per second.
+    offset, angle = 0.0, math.pi / 2
+    for shift, gap in zip(shifts, gaps, strict=True):
+        offset += shift
+        angle -= 2 * math.pi * offset * gap * 1e-9
+    rho = m(np.array([1, 0]))
+    assert abs(rho[0, 1]) == pytest.approx(0.5, abs=1e-6)
+    assert np.angle(rho[0, 1] * np.exp(-1j * angle)) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_a_closing_change_back_to_the_native_tone_changes_no_map():
+    qs = _target(t1_us=30.0)
+    late = pulse.simulate_map(
+        shifted_tone, qs.qudits[0], 0.0, 1e6, 0.0, 0.0, 400.0, 400.0, 4.0, 4.0, levels=2
+    )
+    back = pulse.simulate_map(
+        shifted_tone, qs.qudits[0], 0.0, 1e6, -1e6, 0.0, 400.0, 400.0, 4.0, 4.0, levels=2
+    )
+    # The closing change keeps the tone's phase: only the last 8 ns differ,
+    # by the 1 MHz the qubit and tone are apart then.
+    turn = np.exp(-1j * 2 * math.pi * 1e6 * 8e-9)
+    rho_late, rho_back = late(np.array([1, 0])), back(np.array([1, 0]))
+    assert rho_back[0, 1] == pytest.approx(rho_late[0, 1] / turn, abs=1e-6)
+
+
+def test_two_qudits_label_the_first_qudit_first():
+    qs = _target(qudit_count=2)
+    moved = _target(qudit_count=2, offset_hz=200e3)  # only qudit 0 moves
+    m = pulse.simulate_map(
+        idle_pair, qs.qudits[0], qs.qudits[1], 1000.0, levels=2, quantum_system=moved
+    )
+    p = m.pauli_error(np.eye(4))
+    assert list(p) == [
+        "IX", "IY", "IZ", "XI", "XX", "XY", "XZ", "YI", "YX", "YY", "YZ", "ZI", "ZX", "ZY", "ZZ"
+    ]  # fmt: skip
+    theta = 2 * math.pi * 200e3 * 1e-6
+    assert p["ZI"] == pytest.approx(math.sin(theta / 2) ** 2, rel=1e-6)
+    assert p["IZ"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_a_map_reads_the_system_at_a_drift_age():
+    qs = _target()
+    drift = Drift({0: {"frequency_hz": lambda v, s, w: v + 1e5 * s}}, seed=0)
+    aged = drift(qs, 1 * pulse.s)  # 100 kHz above
+    program = idle.lower(qs.qudits[0], 1000.0)
+    from_age = pulse.simulate_map(program, levels=2, quantum_system=aged)
+    by_hand = pulse.simulate_map(program, levels=2, quantum_system=_target(offset_hz=100e3))
+    np.testing.assert_allclose(from_age.superoperator, by_hand.superoperator, atol=1e-12)
+
+
+def test_a_measured_branch_is_averaged_and_a_branch_that_turns_the_tone_is_refused():
+    @pulse.kernel
+    def reset(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        m = readout(r, square(40, 0.05))
+        sync(d, r)
+        if m:
+            drive(d, square(40, PI_AMP))
+
+    @pulse.kernel
+    def turned(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        m = readout(r, square(40, 0.05))
+        sync(d, r)
+        if m:
+            shift_phase(d.tone, 1.0)
+
+    qs = _target()
+    m = pulse.simulate_map(reset, qs.qudits[0], levels=2)
+    # Whatever it starts in, the qubit ends in |0> when its pi / 2 is
+    # undone by the outcome: here the map of a measure-and-flip.
+    assert np.trace(m(np.array([1, 0]))).real == pytest.approx(1.0, abs=1e-9)
+    with pytest.raises(pulse.UnsupportedError, match="on a branch of a measurement"):
+        pulse.simulate_map(turned, qs.qudits[0], levels=2)
+
+
+@pulse.classical(max_latency_ns=200)
+def _phase_from(bits: pulse.Bits) -> float:
+    return 0.5 if bits[0] else 0.0
+
+
+def test_a_tone_set_by_a_value_known_at_run_time_is_refused():
+    @pulse.kernel
+    def answered(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        m = readout(r, square(40, 0.05))
+        sync(d, r)
+        shift_phase(d.tone, _phase_from.submit([m]).result())
+        drive(d, square(40, PI_AMP / 2))
+
+    with pytest.raises(pulse.UnsupportedError, match="known only at run time"):
+        pulse.simulate_map(answered, _target().qudits[0], levels=2)
+
+
+def test_a_map_says_what_it_cannot_take():
+    qs = _target()
+    m = pulse.simulate_map(half, qs.qudits[0], levels=2)
+    with pytest.raises(InvalidValueError, match="its ideal gate is 2 x 2"):
+        m.error(np.eye(4))
+    with pytest.raises(InvalidValueError, match="not unitary"):
+        m.error(np.ones((2, 2)))
+    with pytest.raises(InvalidValueError, match="no ideal unitary"):
+        m.error(pulse.gates.READOUT)
+    with pytest.raises(InvalidTypeError, match="a unitary matrix or a gate of pulse.gates"):
+        m.error("x")
+    with pytest.raises(InvalidTypeError, match="expects a kernel and its arguments"):
+        pulse.simulate_map("half")
+    with pytest.raises(InvalidValueError, match="acts on states of dimension 2"):
+        m(np.eye(3))
+    assert repr(m) == "<KernelMap of qudits (0,) at levels (2,)>"
+
+
+# ── The tone at the end, as the next pulse sees it ───────────────────────────
+# Populations do not depend on the reference a state is seen in, so the map of
+# a program, then the map of a probe pulse on the line's own tone, must give
+# the populations of the program and the probe simulated as one.
+
+
+@pulse.kernel
+def probe(q):
+    drive(get_drive_line(q), square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def virtual_z_then_drive(q, with_probe: bool):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    shift_phase(d.tone, math.pi / 2)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def shift_then_drive(q, with_probe: bool):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    shift_frequency(d.tone, 1e6)
+    wait(d, 400 * pulse.ns)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, 400 * pulse.ns)
+    if with_probe:
+        # Back at the native frequency, the probe plays as it does alone;
+        # the change keeps the tone's phase.
+        shift_frequency(d.tone, -1e6)
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def other_tone_then_drive(q, with_probe: bool):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP))
+    drive(d, square(40, PI_AMP / 4), tone=d.tones[(1, 2)])
+    shift_phase(d.tones[(1, 2)], 1.0)
+    shift_phase(d.tone, 0.7)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pytest.mark.parametrize(
+    "kernel",
+    [virtual_z_then_drive, shift_then_drive, other_tone_then_drive],
+    ids=["virtual-z", "frequency-change", "other-tone"],
+)
+@pytest.mark.parametrize("levels", [2, 3])
+def test_the_map_is_seen_from_the_tone_of_the_next_pulse(kernel, levels):
+    qs = _target(t1_us=30.0)
+    q = qs.qudits[0]
+    if kernel is other_tone_then_drive and levels == 2:
+        pytest.skip("the 1-2 tone needs a third level")
+    ground = np.zeros(levels)
+    ground[0] = 1
+    composed = pulse.simulate_map(probe, q, levels=levels) @ pulse.simulate_map(
+        kernel, q, False, levels=levels
+    )
+    whole = pulse.simulate(kernel, q, True, levels=levels, initial_state=ground)
+    np.testing.assert_allclose(
+        np.diag(composed(ground)).real, np.diag(whole.density_matrix).real, atol=1e-6
+    )
+
+
+def _probe_check(kernel, qs, *qudits, levels=2, control_system=None, args=()):
+    """The largest difference of populations between the map of *kernel*
+    then the map of the probe, and the two simulated as one, from three
+    states of each qudit."""
+
+    def lowered(k, *more):
+        compiled = pulse.compile(k, quantum_system=qs, control_system=control_system)
+        return compiled.lower(*[qs.qudits[q] for q in qudits], *more)
+
+    first = pulse.simulate_map(lowered(kernel, *args, False), levels=levels, quantum_system=qs)
+    then = pulse.simulate_map(lowered(probe_all), levels=levels, quantum_system=qs)
+    worst = 0.0
+    single = [np.array([1, 0, 0][:levels], complex)]
+    single.append(np.array([1, 1, 0][:levels], complex) / math.sqrt(2))
+    single.append(np.array([1, 1j, 0][:levels], complex) / math.sqrt(2))
+    for psi in single:
+        state = psi
+        for _ in first.qudits[1:]:
+            state = np.kron(psi, state)
+        predicted = (then @ first)(state)
+        whole = pulse.simulate(
+            lowered(kernel, *args, True), levels=levels, initial_state=state, quantum_system=qs
+        ).density_matrix
+        worst = max(worst, float(np.max(np.abs(np.diag(whole).real - np.diag(predicted).real))))
+    return worst
+
+
+@pulse.kernel
+def probe_all(q):
+    drive(get_drive_line(q), square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def measured_xor(q, frequency: bool, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m0 = readout(r, square(40, 0.05))
+    sync(d, r)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m1 = readout(r, square(40, 0.05))
+    sync(d, r)
+    drive(d, square(40, PI_AMP / 2))
+    # A correction on the parity of the two outcomes.
+    if m0:
+        if not m1:
+            if frequency:
+                shift_frequency(d.tone, 1e6)
+            else:
+                shift_phase(d.tone, math.pi)
+    else:
+        if m1:
+            if frequency:
+                shift_frequency(d.tone, 1e6)
+            else:
+                shift_phase(d.tone, math.pi)
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pytest.mark.parametrize("frequency", [False, True], ids=["phase", "frequency"])
+def test_a_tone_changed_on_the_parity_of_two_outcomes_is_refused(frequency):
+    qs = _target(t1_us=30.0)
+    with pytest.raises(pulse.UnsupportedError, match="on a branch of a measurement"):
+        pulse.simulate_map(measured_xor, qs.qudits[0], frequency, False, levels=2)
+
+
+@pulse.kernel
+def measured_plain(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    if m:
+        drive(d, square(40, PI_AMP))
+    shift_phase(d.tone, 0.4)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+def test_a_drive_on_a_branch_leaves_the_tone_one_way():
+    qs = _target(t1_us=30.0)
+    assert _probe_check(measured_plain, qs, 0) < 1e-9
+
+
+@pulse.kernel
+def many_outcomes(q):
+    d, r = get_drive_line(q), get_readout_line(q)
+    for _ in range(11):
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        m = readout(r, square(40, 0.05))
+        sync(d, r)
+        if m:
+            shift_phase(d.tone, 0.1)
+
+
+def test_past_1024_outcome_paths_a_tone_changed_on_a_branch_is_refused():
+    with pytest.raises(pulse.UnsupportedError, match="more than 1024"):
+        pulse.simulate_map(many_outcomes, _target().qudits[0], levels=2)
+
+
+@pulse.kernel
+def on_the_line(q, change: int, with_probe: bool):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, 200 * pulse.ns)
+    if change == 1:
+        shift_phase(d.tone, 0.5)
+    if change == 2:
+        shift_frequency(d.tone, 1e6)
+    drive(d, square(40, PI_AMP / 2))
+    wait(d, 100 * pulse.ns)
+    if change == 2:
+        shift_frequency(d.tone, -1e6)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pytest.mark.parametrize("change", [0, 1, 2], ids=["none", "phase", "frequency"])
+@pytest.mark.parametrize("stated", [None, 5.002e9], ids=["line-unstated", "line-at-5.002GHz"])
+def test_a_broadcast_line_gives_each_qudit_it_reaches_its_tone(change, stated):
+    from cudaq_pulse.controller import DriveLine
+
+    qs = pulse.quantum_system(
+        name="sim",
+        qudits={
+            i: PhysicalQudit(
+                index=i, frequency_hz=5e9, anharmonicity_hz=-2e8, t1_us=30.0, t2_star_us=0.0
+            )
+            for i in range(2)
+        },
+    )
+    line = DriveLine([0, 1], broadcast=True, frequency_hz=stated)
+    box = pulse.Controller(clock_ghz=1.0, drive_lines=[line], readout_lines=[0, 1])
+    worst = _probe_check(on_the_line, qs, 0, control_system=box, args=(change,))
+    assert worst < 1e-9
+
+
+@pytest.mark.parametrize("frequency_hz", [None, "offset"], ids=["not-stated", "offset"])
+def test_a_qudit_without_an_absolute_frequency_is_seen_from_its_tone(frequency_hz):
+    from cudaq_pulse.quantum_systems import Offset
+
+    stated = Offset(1e8) if frequency_hz == "offset" else None
+    qs = pulse.quantum_system(
+        name="sim",
+        qudits={
+            0: PhysicalQudit(
+                index=0,
+                frequency_hz=stated,
+                anharmonicity_hz=None,
+                t1_us=30.0,
+                t2_star_us=0.0,
+            )
+        },
+    )
+    for change in (0, 1, 2):
+        assert _probe_check(on_the_line, qs, 0, args=(change,)) < 1e-9
+
+
+@pulse.classical(max_latency_ns=200)
+def _turn_from(bits: pulse.Bits) -> float:
+    return 0.5 if bits[0] else 0.0
+
+
+@pulse.kernel
+def other_tone_from_an_answer(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    shift_phase(d.tones[(1, 2)], _turn_from.submit([m]).result())
+    drive(d, square(40, PI_AMP / 4), tone=d.tones[(1, 2)])
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def answer_then_set(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    shift_phase(d.tone, _turn_from.submit([m]).result())
+    drive(d, square(40, PI_AMP / 2))
+    set_phase(d.tone, 0.3)
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+def test_a_value_known_at_run_time_is_refused_only_where_the_end_tone_needs_it():
+    qs = _target(t1_us=30.0)
+    pulse.simulate_map(other_tone_from_an_answer, qs.qudits[0], False, levels=3)
+    pulse.simulate_map(answer_then_set, qs.qudits[0], False, levels=2)
+    assert _probe_check(answer_then_set, qs, 0) < 1e-9
+
+
+def test_a_change_on_a_branch_that_a_later_drive_takes_gets_the_branch_message():
+    @pulse.kernel
+    def branch_then_drive(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        m = readout(r, square(40, 0.05))
+        sync(d, r)
+        if m:
+            shift_phase(d.tone, 1.0)
+        drive(d, square(40, PI_AMP / 2))
+
+    with pytest.raises(pulse.UnsupportedError, match="on a branch of a measurement"):
+        pulse.simulate_map(branch_then_drive, _target().qudits[0], levels=2)
+
+
+@pulse.classical(max_latency_ns=200)
+def _big_turn(bits: pulse.Bits) -> float:
+    return 1.5 if bits[0] else 0.0
+
+
+@pulse.kernel
+def answer_on_both_tones(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    v = _big_turn.submit([m]).result()
+    drive(d, square(40, PI_AMP / 4))
+    shift_phase(d.tones[(1, 2)], v)
+    drive(d, square(40, PI_AMP / 4), tone=d.tones[(1, 2)])
+    shift_phase(d.tone, v)
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+def test_an_answer_that_is_the_last_change_of_the_lines_own_tone_is_refused():
+    with pytest.raises(pulse.UnsupportedError, match="known only at run time"):
+        pulse.simulate_map(answer_on_both_tones, _target(t1_us=30.0).qudits[0], False, levels=3)
+
+
+@pulse.kernel
+def reset_rounds(q, rounds: int, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    for _ in range(rounds):
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        m = readout(r, square(40, 0.05))
+        sync(d, r)
+        if m:
+            drive(d, square(40, PI_AMP))
+        shift_phase(d.tone, 0.2)
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+def test_a_measured_reset_in_every_round_keeps_one_tone():
+    # 11 rounds are 2048 paths of outcomes: a drive on a branch changes no
+    # tone, so the tone is read once and the map is exact.
+    qs = _target()
+    assert _probe_check(reset_rounds, qs, 0, args=(11,)) < 1e-9
+
+
+def test_a_refusal_comes_before_the_simulations():
+    import time
+
+    started = time.perf_counter()
+    with pytest.raises(pulse.UnsupportedError, match="more than 1024 paths"):
+        pulse.simulate_map(many_outcomes, _target().qudits[0], levels=2)
+    assert time.perf_counter() - started < 2.0
+
+
+# ── Tones read from the program: which tone a change is on, and run-time values ─
+
+
+@pulse.kernel
+def answer_on_the_own_tone_beside_the_other(q, with_probe: bool):
+    # The other tone is set to the own tone's frequency: no frequency says
+    # which tone a drive or a change is on.
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    v = _big_turn.submit([m]).result()
+    drive(d, square(40, PI_AMP / 4))
+    set_frequency(d.tones[(1, 2)], 5e9)
+    shift_phase(d.tone, v)
+    drive(d, square(40, 0.0), tone=d.tones[(1, 2)])
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def answer_on_the_other_tone_at_the_own_frequency(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    v = _big_turn.submit([m]).result()
+    drive(d, square(40, PI_AMP / 4))
+    set_frequency(d.tones[(1, 2)], 5e9)
+    shift_phase(d.tones[(1, 2)], v)
+    drive(d, square(40, 0.0), tone=d.tones[(1, 2)])
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def answer_on_one_arm(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    v = _big_turn.submit([m]).result()
+    drive(d, square(40, PI_AMP / 4))
+    if m:
+        shift_phase(d.tone, v)
+    else:
+        drive(d, square(40, 0.0))
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def known_change_on_an_answer(q, with_probe: bool):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    m = readout(r, square(40, 0.05))
+    sync(d, r)
+    v = _big_turn.submit([m]).result()
+    drive(d, square(40, PI_AMP / 4))
+    if v > 1.0:
+        shift_phase(d.tone, 1.0)
+    wait(d, 100 * pulse.ns)
+    if with_probe:
+        drive(d, square(40, PI_AMP / 2))
+
+
+@pytest.mark.parametrize(
+    "kernel",
+    [answer_on_the_own_tone_beside_the_other, answer_on_one_arm, known_change_on_an_answer],
+    ids=["own-tone-at-the-other-frequency", "on-one-arm", "under-a-condition-on-an-answer"],
+)
+def test_a_tone_a_value_known_at_run_time_changes_is_refused(kernel):
+    with pytest.raises(pulse.UnsupportedError, match="known only at run time"):
+        pulse.simulate_map(kernel, _target(t1_us=30.0).qudits[0], False, levels=3)
+
+
+def test_a_value_known_at_run_time_on_the_other_tone_at_the_own_frequency_is_accepted():
+    qs = _target(t1_us=30.0)
+    assert _probe_check(answer_on_the_other_tone_at_the_own_frequency, qs, 0, levels=3) < 1e-9

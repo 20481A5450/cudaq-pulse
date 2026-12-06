@@ -12,8 +12,8 @@ Pipeline:
                 -> native MLIR lowering -> JIT compile -> cuDensityMat GPU execution
 
 Auxiliary X1 and data qubit D2 are coupled, about 2.1 GHz apart: X1 gets a
-pi/2 pulse and D2 a pi pulse, then both idle for a CZ slot (flux pulses are
-not modeled yet) under the coupling and the T1/T2 of Tab. I. Only X1 and
+pi/2 pulse and D2 a pi pulse, then both idle for a CZ slot (the calibrated
+CZ sends no pulse yet) under the coupling and the T1/T2 of Tab. I. Only X1 and
 D2 are simulated, a 9-dimensional space of three levels each; the other
 15 qudits are classical spectators.
 """

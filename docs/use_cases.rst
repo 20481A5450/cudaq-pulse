@@ -109,8 +109,8 @@ Read first: :doc:`targets/transmons/tutorials/own_quantum_system`.
 - Examples: :example:`22_runtime_qudits.py`,
   :example:`23_define_a_qpu.py`.
 
-Simulation
-----------
+Simulate a device
+-----------------
 
 You want to run a compiled program without control electronics: on a CPU,
 on an NVIDIA GPU, or in virtual time against its classical services.

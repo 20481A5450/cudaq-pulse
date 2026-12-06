@@ -170,9 +170,20 @@ def _walked(lowered: ScheduledKernel) -> tuple[Any, Any, Any, Any, Any]:
     repeats: list[tuple[int, ...]] = []
     periods: list[tuple[int, int, int]] = []
     segments: list[Any] = []
-    lines, events, _, _, _ = _walk(
-        lowered, values=False, waveforms=False, summary=(repeats, periods), segments=segments
-    )
+    try:
+        lines, events, _, _, _ = _walk(
+            lowered, values=False, waveforms=False, summary=(repeats, periods), segments=segments
+        )
+    except UnsupportedError as refused:
+        # The walk of a controller's program refuses a coupling line, in the
+        # words of an export, which a summary is not.
+        if not str(refused).startswith("this program holds a coupling line"):
+            raise
+        raise UnsupportedError(
+            "summary(): this program holds a coupling line, whose pulses a summary does not "
+            "count yet (it counts the drive and readout lines a controller plays); "
+            "lowered.schedule and lowered.lines list them"
+        ) from None
     return lines, events, repeats, periods, segments
 
 
