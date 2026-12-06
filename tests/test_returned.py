@@ -65,6 +65,14 @@ RETURNS = {
     "a number chosen in the arms of an if": (
         "if a:\n        n = 1\n    else:\n        n = 4\n    return n, a"
     ),
+    "a number set before an if and in its arm": "n = 1\n    if a:\n        n = 0\n    return n",
+    "a number each arm of an if returns": "if a:\n        return 0\n    return 1",
+    "numbers the arms of nested ifs return": (
+        "if a:\n        if b:\n            return 0\n        return 1\n    if c:\n"
+        "        return 2\n    return 3"
+    ),
+    "a number a returned conditional expression chose": "return 4 if a else 5",
+    "a float each arm of an if returns": "if a:\n        return 0.5\n    return 2.5",
 }
 
 
@@ -211,6 +219,21 @@ def test_a_number_the_results_chose_is_returned():
     n, a, b, c = pulse.simulate(program, levels=2, shots_count=SHOTS, seed=7).returned
     np.testing.assert_array_equal(n, a + 2 * b + 4 * c)
     assert sorted(set(n.tolist())) == list(range(8))
+
+
+@pytest.mark.level0
+def test_the_number_each_arm_returns_is_returned_as_when_set_in_the_arms():
+    # `if a: return 0` then `return 1` returns, for either result, what
+    # setting the number in the arms and returning it once returns.
+    returned = {}
+    for name in ("a number each arm of an if returns", "a number set before an if and in its arm"):
+        program = pulse.compile(pulse.kernel(_kernel(RETURNS[name])), control_system=CS).lower(Q0)
+        result = pulse.simulate(program, levels=2, shots_count=SHOTS, seed=7)
+        a = result.records[:, 0]
+        assert 0 < a.sum() < SHOTS
+        np.testing.assert_array_equal(result.returned, np.where(a != 0, 0, 1))
+        returned[name] = (program.mlir(), result.returned.tolist())
+    assert len(set(map(repr, returned.values()))) == 1
 
 
 def test_a_choice_is_on_any_level_but_zero():

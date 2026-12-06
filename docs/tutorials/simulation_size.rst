@@ -1,0 +1,556 @@
+..
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+Sizing a Simulation Before It Runs
+==================================
+
+Before ``pulse.simulate()`` runs, the compiled program already says how
+large its simulation is: which qudits it holds and how many levels each,
+how much memory its state takes, how many steps it integrates and how many
+branches its measurements open. This tutorial works those out for a round
+of a check, measures a few small simulations, and works out what a CPU, a
+GPU and a state vector hold.
+
+Each step is the same for every type of QPU; its code is that QPU's own.
+Pick the QPU here: every step of the page, and every tutorial with the same
+choice, then shows that QPU's code.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      The code runs on the shipped quantum system ``transmon_surface17``:
+      the round measures the Z check of its ancilla Z2 on four data
+      qubits. :doc:`../targets/transmons/target` describes the target.
+
+      All the code of this tab is also one Python script,
+      :download:`simulation_size-transmons.py <scripts/simulation_size-transmons.py>`.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      The code runs on a quantum system built in Python with
+      ``OscillatorModel``: a storage mode and a transmon ancilla that reads
+      its photon-number parity. The target is in development:
+      :doc:`../targets/cat_qubits/target` says what of it runs today.
+
+      All the code of this tab is also one Python script,
+      :download:`simulation_size-cat-qubits.py <scripts/simulation_size-cat-qubits.py>`.
+
+What you'll learn:
+
+- which qudits a simulation holds, and how large its state is;
+- how many steps it integrates and how many branches it follows;
+- how long small simulations take, and how that grows;
+- how much a GPU's memory holds, and how much less a state vector takes
+  than a density matrix.
+
+What is simulated
+-----------------
+
+A simulation holds only the qudits the program drives or measures,
+``program.qudits``, each with the levels its system's model gives it
+(``system.model.levels_of(q)``). The state is a density matrix: for a
+dimension ``D``, the product of the levels, it holds ``D * D`` complex
+numbers of 16 bytes.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         import math
+
+         import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
+
+         system = pulse.quantum_system("transmon_surface17")
+         names = {q.index: q.label for q in system.physical_qudits.values()}
+         ancilla = system.qudit("Z2")
+         data = [
+             system.qudit(names[d])
+             for layer in CZ_LAYERS
+             for a, d in layer
+             if a == ancilla.index
+         ]
+         cz_ns = max(
+             c.get_calibration(pulse.gates.CZ).duration_ns
+             for c in system.couplings
+         )
+
+
+         @pulse.kernel
+         def check(ancilla, *data):
+             a = get_drive_line(ancilla)
+             r = get_readout_line(ancilla)
+             lines = [get_drive_line(q) for q in data]
+             half = a.get_calibration(pulse.gates.X90)
+
+             drive(a, half)
+             for line in lines:
+                 sync(a, line)
+                 wait(a, cz_ns * pulse.ns)
+                 wait(line, cz_ns * pulse.ns)
+                 sync(a, line)
+             drive(a, half)
+             for line in lines:
+                 drive(line, line.get_calibration(pulse.gates.X))
+             sync(a, r)
+             readout(r, r.get_calibration(pulse.gates.READOUT))
+
+
+         program = check.lower(ancilla, *data)
+         dims = [system.model.levels_of(q) for q in program.qudits]
+         dimension = math.prod(dims)
+
+         print([names[q] for q in program.qudits], dims)
+         print(dimension, "dimensions,", 16 * dimension**2 / 1e6, "MB")
+
+      .. code-block:: text
+         :class: output
+
+         ['D4', 'D5', 'D7', 'D8', 'Z2'] [3, 3, 3, 3, 3]
+         243 dimensions, 0.944784 MB
+
+      The whole chip, all 17 qudits, would be a dimension of ``3**17``:
+
+      .. code-block:: python
+
+         print(f"{16 * (3**17) ** 2 / 1e15:,.0f} PB")  # 267 PB
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         import math
+
+         import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems import (
+             MicrowaveDrive,
+             OscillatorModel,
+             PhysicalQudit,
+             ResidualZZ,
+         )
+
+
+         def mode_and_ancilla(levels):
+             """A storage mode cut off at *levels* and a two-level ancilla."""
+             return pulse.quantum_system(
+                 name="mode-and-ancilla",
+                 qudits={
+                     0: PhysicalQudit(
+                         0,
+                         4.0e9,
+                         1000.0,
+                         2000.0,
+                         label="storage",
+                         drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                     ),
+                     1: PhysicalQudit(
+                         1,
+                         5.0e9,
+                         50.0,
+                         30.0,
+                         anharmonicity_hz=-200.0e6,
+                         label="ancilla",
+                         drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                     ),
+                 },
+                 residual_zz=[ResidualZZ((0, 1), 1.0e6)],
+                 model=OscillatorModel(levels={0: levels, 1: 2}),
+             )
+
+
+         quarter_ns, wait_ns = 20.0, 480.0
+
+
+         @pulse.kernel
+         def check(mode, aux):
+             s = get_drive_line(mode)
+             d = get_drive_line(aux)
+             r = get_readout_line(aux)
+             quarter = square(quarter_ns * pulse.ns, (math.pi / 2) / quarter_ns)
+
+             drive(s, square(40 * pulse.ns, 0.05))
+             drive(d, quarter)
+             sync(s, d)
+             wait(d, wait_ns * pulse.ns)
+             drive(d, quarter)
+             sync(s, d, r)
+             readout(r, square(200 * pulse.ns, 0.05))
+
+
+         system = mode_and_ancilla(20)
+         names = {q.index: q.label for q in system.physical_qudits.values()}
+         program = check.lower(system.qudit("storage"), system.qudit("ancilla"))
+         dims = [system.model.levels_of(q) for q in program.qudits]
+         dimension = math.prod(dims)
+
+         print([names[q] for q in program.qudits], dims)
+         print(dimension, "dimensions,", 16 * dimension**2 / 1e6, "MB")
+
+      .. code-block:: text
+         :class: output
+
+         ['storage', 'ancilla'] [20, 2]
+         40 dimensions, 0.0256 MB
+
+      The storage's levels are a cut-off you choose. Its photon number
+      must stay well below it: a coherent state of mean photon number 9
+      already needs about 20 levels.
+
+How many steps
+--------------
+
+``simulate`` integrates the state in steps of 0.05 ns, or shorter when the
+simulation holds a faster frequency (its ``dt_ns`` says when). So a
+program of length ``T`` takes at least ``T / 0.05 ns`` steps:
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         steps = math.ceil(float(program.duration) / 0.05)
+         print(float(program.duration), "ns:", steps, "steps or more")
+
+      .. code-block:: text
+         :class: output
+
+         672.0 ns: 13440 steps or more
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         steps = math.ceil(float(program.duration) / 0.05)
+         print(float(program.duration), "ns:", steps, "steps or more")
+
+      .. code-block:: text
+         :class: output
+
+         740.0 ns: 14800 steps or more
+
+How many branches
+-----------------
+
+By default a simulation follows every outcome of every measurement:
+a readout of a qudit of ``d`` levels splits each path into ``d``, so ``n``
+readouts give up to ``d ** n`` paths. ``branches="sampled"`` follows only
+the outcomes ``shots_count`` shots draw, at most one path per shot. Count
+them on readouts alone, at 2 levels:
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         @pulse.kernel
+         def read_all(qudits):
+             for qudit in qudits:
+                 drive_line = get_drive_line(qudit)
+                 line = get_readout_line(qudit)
+                 drive(drive_line, drive_line.get_calibration(pulse.gates.X90))
+                 sync(drive_line, line)
+                 readout(line, line.get_calibration(pulse.gates.READOUT))
+
+
+         for n in (1, 2, 3):
+             every = pulse.simulate(read_all, system.qudits[0:n], levels=2)
+             print(n, "readouts:", len(every.branches), "branches")
+
+      .. code-block:: text
+         :class: output
+
+         1 readouts: 2 branches
+         2 readouts: 4 branches
+         3 readouts: 8 branches
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         @pulse.kernel
+         def reads(aux, n: int):
+             r = get_readout_line(aux)
+             d = get_drive_line(aux)
+             for _ in range(n):
+                 drive(
+                     d, square(quarter_ns * pulse.ns, (math.pi / 2) / quarter_ns)
+                 )
+                 sync(d, r)
+                 readout(r, square(200 * pulse.ns, 0.05))
+                 sync(d, r)
+
+
+         for n in (1, 2, 3):
+             every = pulse.simulate(reads, system.qudit("ancilla"), n)
+             print(n, "readouts:", len(every.branches), "branches")
+
+      .. code-block:: text
+         :class: output
+
+         1 readouts: 2 branches
+         2 readouts: 4 branches
+         3 readouts: 8 branches
+
+What to notice: the paths double with each readout here. A loop of
+readouts, as in rounds of error correction, takes ``branches="sampled"``
+and a ``shots_count``.
+
+How long it takes
+-----------------
+
+Time a few small simulations on your machine. The work of a step grows
+faster than ``D * D``, as each step multiplies matrices of that size:
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      Drive a π pulse on 1 to 4 of the chip's qudits at once, with 2 and 3
+      levels each:
+
+      .. code-block:: python
+
+         import time
+
+
+         @pulse.kernel
+         def flip_all(qudits):
+             for qudit in qudits:
+                 line = get_drive_line(qudit)
+                 drive(line, line.get_calibration(pulse.gates.X))
+
+
+         for levels in (2, 3):
+             for k in (1, 2, 3, 4):
+                 flips = flip_all.lower(system.qudits[0:k])
+                 started = time.perf_counter()
+                 pulse.simulate(flips, levels=levels)
+                 seconds = time.perf_counter() - started
+                 print(
+                     f"{k} qudits of {levels} levels, "
+                     f"D = {levels**k}: {seconds:.3f} s"
+                 )
+
+      On a 128-core x86-64 Linux host with ``OMP_NUM_THREADS=2``, Python
+      3.12 and this page's build, on 2026-12-05, it printed (each a 40 ns
+      program, 800 steps):
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 20 20 20 20
+
+         * - Qudits
+           - Levels
+           - D
+           - Seconds
+         * - 1
+           - 2
+           - 2
+           - 0.002
+         * - 2
+           - 2
+           - 4
+           - 0.014
+         * - 3
+           - 2
+           - 8
+           - 0.082
+         * - 4
+           - 2
+           - 16
+           - 0.171
+         * - 1
+           - 3
+           - 3
+           - 0.006
+         * - 2
+           - 3
+           - 9
+           - 0.075
+         * - 3
+           - 3
+           - 27
+           - 0.367
+         * - 4
+           - 3
+           - 81
+           - 5.453
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      Displace the storage for 40 ns and let it idle for 250 ns, at
+      cut-offs of 10 to 80 levels:
+
+      .. code-block:: python
+
+         import time
+
+
+         @pulse.kernel
+         def displace(mode):
+             line = get_drive_line(mode)
+             drive(line, square(40 * pulse.ns, 0.05))
+             wait(line, 250 * pulse.ns)
+
+
+         for levels in (10, 20, 40, 80):
+             mode = mode_and_ancilla(levels).qudit("storage")
+             started = time.perf_counter()
+             pulse.simulate(displace, mode)
+             seconds = time.perf_counter() - started
+             print(f"{levels} levels: {seconds:.3f} s")
+
+      On a 128-core x86-64 Linux host with ``OMP_NUM_THREADS=2``, Python
+      3.12 and this page's build, on 2026-12-05, it printed (a 290 ns
+      program, 5,800 steps):
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 30 30 30
+
+         * - Storage levels
+           - D
+           - Seconds
+         * - 10
+           - 10
+           - 0.006
+         * - 20
+           - 20
+           - 0.120
+         * - 40
+           - 40
+           - 1.720
+         * - 80
+           - 80
+           - 8.677
+
+These are one machine's times, not a promise: they move with the machine,
+its load and the number of threads NumPy uses. At the largest sizes in
+each table the time grows faster than ``D * D``: fifteenfold from 27 to 81
+dimensions, where ``D * D`` grows ninefold, and fivefold from 40 to 80,
+where it grows fourfold.
+
+On a GPU
+--------
+
+``backend="gpu"`` evolves the same density matrix with cuDensityMat on an
+NVIDIA GPU (:doc:`../user_guide/gpu_execution`). The state alone takes
+``16 * D * D`` bytes of the GPU's memory, and the integrator needs room of
+its own beside it, which this page does not measure: the host that ran it
+has no GPU. From sizes alone:
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         gpu_bytes = 80e9
+         for levels in (2, 3):
+             most = max(
+                 k for k in range(1, 30) if 16 * (levels**k) ** 2 <= gpu_bytes
+             )
+             print(
+                 f"{levels} levels: up to {most} qudits in 80 GB, "
+                 "the state alone"
+             )
+
+      .. code-block:: text
+         :class: output
+
+         2 levels: up to 16 qudits in 80 GB, the state alone
+         3 levels: up to 10 qudits in 80 GB, the state alone
+
+      .. themed-figure:: figures/simulation_size_qudits.svg
+         :alt: The memory a simulation's state takes against the number of transmons simulated, 1 to 17, on a log axis: a density matrix of 16 * D * D bytes at 3 levels and at 2, and a state vector of 16 * D bytes at 3, beside 16 GB and 80 GB. The density matrix of the round's 5 qudits at 3 levels takes 0.94 MB; 80 GB holds up to 10 qudits at 3 levels and 16 at 2; the whole chip of 17 at 3 levels would take 267 PB, and its state vector 2.07 GB.
+         :width: 100%
+
+         The memory of the state against the transmons simulated, from sizes alone.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         gpu_bytes = 80e9
+         most = max(
+             n for n in range(2, 100_000) if 16 * (2 * n) ** 2 <= gpu_bytes
+         )
+         print(
+             f"a storage mode of up to {most:,} levels with its ancilla in 80 GB"
+         )
+
+      .. code-block:: text
+         :class: output
+
+         a storage mode of up to 35,355 levels with its ancilla in 80 GB
+
+      .. themed-figure:: figures/simulation_size_modes.svg
+         :alt: The memory of the state of a storage mode and its two-level ancilla against the storage's cut-off, 10 to 40,960 levels, on log axes: a density matrix of 16 * D * D bytes and a state vector of 16 * D, beside 16 GB and 80 GB. At 20 levels the density matrix takes 25.6 kB; 80 GB holds a cut-off of up to 35,355 levels.
+         :width: 100%
+
+         The memory of the state against the storage's cut-off, from sizes alone.
+
+A state vector instead
+----------------------
+
+A pure state, a vector of ``D`` amplitudes, takes ``16 * D`` bytes, not
+``16 * D * D``. Quantum trajectories evolve such vectors, one per shot,
+with jumps for decay, and average them. The library simulates density
+matrices today; trajectories are planned for the cat-qubit target (its
+status table, on :doc:`../targets/cat_qubits/target`). What a vector would
+take:
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         chip_vector = 16 * 3**17
+         print(f"{chip_vector / 1e9:.2f} GB")  # 2.07 GB, for the 17-qudit chip
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         print(
+             16 * dimension, "bytes"
+         )  # 640 bytes, for the mode and its ancilla
+
+Where to go next
+----------------
+
+- "How large and how long" in :doc:`../simulation/index` says what the
+  documentation states about size, and :doc:`../user_guide/gpu_execution`
+  what the GPU backend runs.
+- :doc:`../targets/transmons/tutorials/gpu_simulation` runs a coupled pair
+  on the CPU and on a GPU.
+- :doc:`schedule_resources` reads what the same round takes of its lines,
+  before anything is simulated.

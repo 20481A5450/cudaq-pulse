@@ -44,6 +44,17 @@ For people who run programs without control electronics; see also
 
          Cat Qubits
 
+   .. grid-item-card:: Sizing a Simulation Before It Runs
+      :link: ../simulation_size
+      :link-type: doc
+      :link-alt: Sizing a Simulation Before It Runs
+
+      Work out a simulation's dimension, memory, steps and branches before it runs, and time a few small ones
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
+
 A card whose last line names one target leads to a tutorial of that
 target. A
 card that names several leads to a tutorial with a tab for each: pick the

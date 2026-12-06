@@ -159,6 +159,14 @@ from ``|0>`` in the three levels simulated per transmon:
 
    same state with and without T: True
 
+.. themed-figure:: ../../../tutorials/figures/t_reference.svg
+   :alt: The Bloch vectors of with_t and without_t seen from above the pole, in two references. In D5's own reference, where the simulator reports them, both point along plus x, x 1.00: one state. Against the drive's tone, which the T gate advanced by pi/4, with_t points 45 degrees from plus x, at x 0.71 and y 0.71, the vector the tomography measures; without_t still points along plus x.
+   :width: 100%
+
+   ``with_t`` and ``without_t`` seen from above the pole. In D5's own
+   reference they are one vector. Turned by the phase each kernel left the
+   tone at, as the next pulse sees them, ``with_t`` is π/4 further on.
+
 Tomography
 ----------
 
@@ -666,6 +674,18 @@ What to notice:
 - the two targets turn about opposite axes, 0° and 180°: one sits below
   the control in frequency and the other above.
 
+Step through the CNOT to the first qubit, with the control in each state:
+
+.. step-figure:: ../../../tutorials/figures/cnot_turns.svg
+   :steps: 6
+   :alt: After the target's quarter turn of the CNOT from the middle qubit to the first. The target's Bloch vector projected on the y-z plane, seen along x, the axis of its quarter turn, with level 0 at the top and its path so far: with the control prepared in 0 (now in 0), the target is at y 0.00, z 1.00; with the control prepared in 1 (now in 1), the target is at y 0.00, z -0.99. The target ends flipped on 0.002 and 0.997 of shots, as the page prints.
+
+   The target's Bloch vector through ``cnot_check``, from
+   ``pulse.simulate(..., t_end=...)``. The two cross-resonance halves turn
+   it a quarter turn, one way with the control in 0 and the other with it
+   in 1, while the control's π pulses flip the control between them. The
+   target's own quarter turn then takes it back to 0 or on to 1.
+
 Inject the state into the code
 ------------------------------
 
@@ -707,6 +727,14 @@ qubit until it succeeds, as ``heralded_t`` does, and then encodes:
    :language: python
    :start-after: # [start inject]
    :end-before: # [end inject]
+
+.. themed-figure:: ../../../tutorials/figures/injection_timeline.svg
+   :alt: Timeline of injected_t with at most two attempts, on the drive and readout lines of the first, source and second qubits and the controller link. The source's herald readout runs from 0 to 300 ns and herald's answer is due at 352 ns; a rejected shot takes a pi pulse and a second herald readout, from 392 to 692 ns, answered at 744 ns. On the shots that succeed, the source's Y90 pulse and the two CNOTs follow, from 784 to 1704 ns: the source's line at the first qubit's tone from 784 to 1184 ns; the source's line at the second qubit's tone from 1224 to 1624 ns, each in two cross-resonance halves with the source's pi pulses, and then both targets' X90 quarter turns together, ending at 1704 ns. Then the T setting's turns, and the three readouts from 1744 to 2044 ns. Dashed pulses are driven only on the shots that take their arm.
+   :width: 100%
+
+   ``injected_t`` with at most two attempts, as the next block lowers it
+   for the T setting. Dashed pulses are driven only on the shots that take
+   their arm.
 
 Run it with at most two attempts, keep the shots that succeeded, and
 measure the encoded qubit:
@@ -785,6 +813,13 @@ and the three readouts can each misreport. Measure both settings again:
 
 What to notice: through the readout model the same state reads 0.943. The difference is the three readouts of the tomography,
 each wrong on about 1% of shots.
+
+.. themed-figure:: ../../../tutorials/figures/injection_settings.svg
+   :alt: The injected state's three numbers after the shots that succeeded, on a scale from 0.9 to 1: in the code space, 0.986 with the ideal readout and 0.964 through the readout model; parity along T, 0.966 with the ideal readout and 0.922 through the readout model; fidelity with |T_L>, 0.976 with the ideal readout and 0.943 through the readout model. Each fidelity is half the sum of the other two.
+   :width: 100%
+
+   The three numbers of both runs. Each fidelity is half the sum of the
+   other two.
 
 Here the state does wait. The two CNOTs take almost a microsecond, during
 which three qubits with a T2* of 80 µs hold one entangled state, and that

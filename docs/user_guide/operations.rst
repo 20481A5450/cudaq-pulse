@@ -160,22 +160,20 @@ two (``Coupling(..., control=...)``); a pair coupled through charge
 qudits' lines. With a control system, one of its ``CouplingLine``\ s
 must act on exactly those qudits, and the error names the lines that reach
 them. The line of a qudit that a call binds (a parameter annotated
-``Qudit``) can only be checked when the qudit is bound, which is the
-control system's check of each call; a kernel with no control system has
-none, so the line is a ``CompilationError`` there: pass the qudit as a
-static argument (leave its parameter unannotated).
+``Qudit``) can only be checked when the qudit is bound; a kernel with no
+control system has no such check, so the line is a ``CompilationError``
+there, and with a control system such a program does not compile yet (an
+``UnsupportedError``): pass the qudit as a static argument (leave its
+parameter unannotated).
 
 A coupling line first fetched inside a loop is fetched once per program as
 well, but that loop is unrolled; fetch the line before the loop to keep the
-loop rolled. A program that holds a coupling line compiles and simulates
-without a control system only: a controller's limits are not checked on
-a coupling line yet, and the formats of ``export_to_controller`` and
-``export_to_emulator`` hold no pulse on one. Both
-raise ``UnsupportedError``, and so does compiling the kernel for a quantum
-system that has a control system (where the limits are checked: for a
-kernel whose check runs at each call, at the call); the error says that
-``pulse.simulate`` simulates it, compiled for a quantum system with no
-control system. ``classical.emulation.emulate`` does not
+loop rolled. A program that holds a coupling line compiles for a control
+system, which checks the limits of the controller that declares the line
+on it (see "Coupling lines" in the control systems guide), and
+``pulse.simulate`` simulates it. The formats of ``export_to_controller``
+and ``export_to_emulator`` hold no pulse on one: both raise
+``UnsupportedError``. ``classical.emulation.emulate`` does not
 play a pulse on a coupling line yet either, and raises ``UnsupportedError``
 too, as do the program's operator forms (``lowered.mlir("qop")``,
 ``"cudm"``, ``"llvm"``), which ``simulate`` does not need for it, and its

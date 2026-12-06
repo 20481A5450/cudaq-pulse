@@ -55,6 +55,17 @@ decoders and estimators. Read first: :doc:`../measure_and_react`.
 
          Transmons
 
+   .. grid-item-card:: Breaking a Feedback Round into Its Stages
+      :link: ../../targets/transmons/tutorials/round_budget
+      :link-type: doc
+      :link-alt: Breaking a Feedback Round into Its Stages
+
+      Split a round with a decoder call into its stages, and see what feedback latency and a timeout add
+
+      .. card-footer::
+
+         Transmons
+
 A card whose last line names one target leads to a tutorial of that
 target. A
 card that names several leads to a tutorial with a tab for each: pick the
