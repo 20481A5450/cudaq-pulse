@@ -121,6 +121,7 @@ def GetMoveLineOp : PulseOp<"get_move_line", [Pure]> {
     of the controllers, in their order. It starts at time 0 and, as any
     line, is a linear value: each op that uses it returns the updated line.
     It belongs to no qudit: it carries the qudits each `pulse.move` names.
+    Its module has the unit attribute `pulse.moves`.
 
     ```mlir
     %mover = pulse.get_move_line {line = 0 : i64} : !pulse.move_line
@@ -129,6 +130,9 @@ def GetMoveLineOp : PulseOp<"get_move_line", [Pure]> {
   let arguments = (ins ConfinedAttr<I64Attr, [IntNonNegative]>:$line);
   let results = (outs MoveLineType:$result);
   let assemblyFormat = "attr-dict `:` qualified(type($result))";
+  // The module says it takes a move line (pulse.moves): what reads a
+  // program asks the module that, not its ops.
+  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//

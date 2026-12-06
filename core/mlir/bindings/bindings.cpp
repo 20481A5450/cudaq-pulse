@@ -728,6 +728,21 @@ unknownValue(const llvm::DenseMap<int64_t, MixedResult> &mixed, int64_t vid) {
                     what + " yet");
 }
 
+/// Whether the `len` packed words at `d` hold the record of a coupling
+/// line. This compilation also decodes a program that takes a move line
+/// and no coupling line (kOpAllocMove), which the refusals beside a coupling
+/// line do not concern: its module goes to the walks and passes of
+/// programs without one.
+inline bool holdsCouplingRecord(const int64_t *d, size_t len) {
+  for (size_t cur = 0; cur < len;) {
+    const RecordHeader header = readRecordHeader(d, cur, len);
+    if (header.opcode == kOpAllocCoupling)
+      return true;
+    cur += header.headerWords + static_cast<size_t>(header.plen);
+  }
+  return false;
+}
+
 /// madeFrom for a pulse on a coupling line.
 inline bool madeOnCouplingLine(mlir::Value value, mlir::Value given) {
   auto drive = value.getDefiningOp<pulse::DriveBasebandOp>();
@@ -8717,6 +8732,8 @@ public:
     const size_t len = stream.shape(0);
 #if !PULSE_BINDINGS_COUPLED
     SharedContextPool::charge(ctx_.get(), static_cast<int64_t>(len));
+#else
+    const bool coupling = holdsCouplingRecord(d, len);
 #endif
   // Where the decoding starts again in a context with the simulation dialect
   // (kOpExpectation): everything below is made anew.
@@ -9372,9 +9389,10 @@ public:
       }
       case kOpBlockBegin: {
 #if PULSE_BINDINGS_COUPLED
-        refuseBesideCouplingLine(
-            "a kernel with its own schedule (schedule=); compile with "
-            "flatten_schedules=True");
+        if (coupling)
+          refuseBesideCouplingLine(
+              "a kernel with its own schedule (schedule=); compile with "
+              "flatten_schedules=True");
 #endif
         // [policy (0 = asap, 1 = alap), callee name bytes, name words...,
         //  max_duration_cycles (optional)]
@@ -9727,8 +9745,9 @@ public:
 
       case kOpSelect: {
 #if PULSE_BINDINGS_COUPLED
-        refuseBesideCouplingLine(
-            "a value a measurement selects while the program runs");
+        if (coupling)
+          refuseBesideCouplingLine(
+              "a value a measurement selects while the program runs");
 #endif
         // [result id, condition (a measurement or i1), then id, else id]
         requirePayload(4);
@@ -10143,7 +10162,8 @@ public:
 
       case kOpClassicalDeclare: {
 #if PULSE_BINDINGS_COUPLED
-        refuseBesideCouplingLine("a classical call");
+        if (coupling)
+          refuseBesideCouplingLine("a classical call");
 #endif
         // [index, id, link, flags, min, nominal, max, timeout, deadline,
         //  name length, args length, results length, text words...,

@@ -145,6 +145,14 @@ LogicalResult GetDriveLineOp::verify() {
   return success();
 }
 
+LogicalResult GetMoveLineOp::verify() {
+  auto module = getOperation()->getParentOfType<ModuleOp>();
+  if (!module || !module->hasAttr("pulse.moves"))
+    return emitOpError("is in a module that does not say it takes a move "
+                       "line; give the module the unit attribute pulse.moves");
+  return success();
+}
+
 LogicalResult MoveOp::verify() {
   // One from-site and one to-site per qudit; a qudit carried once, a site
   // reached by one qudit. A from-site of -1 depends on the path the
