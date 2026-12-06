@@ -13,6 +13,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A loaded function takes its values as arguments, and a program is
+  rebound by name.** `pulse.load(..., values={"amplitude": 0.25})` loads a
+  function whose `f64` and `i64` arguments the module names in
+  `pulse.param_names`, one name per value argument in argument order, and
+  passes them on to the calls that take them, placed or placed by
+  `schedule=`, so one function loads with any numbers. A value not given, a
+  name the function does not take, a float for an `i64`, a number that is
+  not real and finite, and a module that does not name each value argument
+  once are refused by name. A value that sets a length (an `i64`, or an
+  `f64` that reaches a wait's or a waveform's length or a loop's bounds, also
+  through a loop that carries it or a branch that gives it) is put in when
+  the function loads, before its schedule is checked, so a placed loop may
+  count a value; one that sets a length known only when the program runs is
+  refused, naming the value and the function; the others stay float parameters, as a compiled kernel's
+  do (`program.generic.parameters`, `program.arguments`).
+  `program.rebind({"amplitude": 0.3})`, on a loaded or a compiled program,
+  gives the program with new numbers for some of its values and the others
+  kept, sharing its module: nothing is compiled or scheduled again, every
+  start stays, and amplitudes, phases and frequencies follow. A new number
+  for a value that sets a length is refused, naming it; its unchanged number
+  is taken. The entry may have
+  any name.
+
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
   a program from a basis of states of every simulated level and returns a
