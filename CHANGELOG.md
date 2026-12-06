@@ -13,6 +13,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **The map of a kernel, seen from the program's tones.**
+  `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
+  a program from a basis of states of every simulated level and returns a
+  `KernelMap`: what one run does to any state, turned from each simulated
+  qudit's own reference into that of the program's tones (each qudit's drive
+  tone at the end of the program, with its phase changes), so that a qudit
+  moved away from its tone shows the phase it gathers against it. Its figures
+  read the computational subspace: `error(ideal)` (one minus the average gate
+  fidelity, leakage counted), `leakage()` and `pauli_error(ideal)` (the Pauli
+  errors that follow the gate, by label, in the order `cudaq.Pauli1` and
+  `cudaq.Pauli2` take them); `ideal` is a unitary or a gate of `pulse.gates`.
+  `second @ first` composes maps, `m(state)` applies one. A program whose
+  tones end differently on different paths of measurement outcomes, or are
+  set from a value known only at run time, is refused. The
+  `SimulationResult` docstring and the simulation page now say which
+  reference `density_matrix` is in: an idle on a moved qudit shows no phase
+  there.
 - **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
   (`cudaq_pulse.quantum_systems.drift`) holds laws on named parameters and a
   seed, apart from any system; `drift(qs, age)` is `qs` at that age, which
@@ -63,8 +80,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   kind of waveform alike, the steps from idle into a drive and back to idle
   included (a square of amplitude A steps by A times the sample rate);
   drives that touch on one tone at one phase (or a phase turned by whole
-  turns) are read as one envelope, and where the tone or its phase changes
-  between them the step counts the sum of the two samples. On a line that
+  turns) are read as one envelope; where the phase changes between them the
+  step is the change the line plays, the later drive's first sample turned
+  by that change less the earlier one's last, and where the tone's frequency
+  changes, or a phase is known only at run time, the step counts the sum of
+  the two samples. On a line that
   several qudits share, whose output is the sum of their tones, drives of
   two or more of them that step at one instant step it by the sum of their
   steps' sizes: exact for tones in phase, the most it can be otherwise. Each
@@ -86,6 +106,38 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line under its controller's limit has none; `as_dict()` and system files
   write it `"inf"`, which stays JSON. A control system that states
   neither runs no new check, also in a process where another one does.
+- **`expectation(q, operator)`: a kernel statement a simulation answers, and
+  `result.code_state(qudit)`.**
+  `n = expectation(q, number)`, with `number` a function such as
+  `def number(a): return a.conj().T @ a` defined outside the kernel, takes the
+  expectation value of an operator on a qudit at that point of the program, and
+  `pulse.simulate(...).returned` gives it where the kernel returns it: a float,
+  or a complex number where the operator is not Hermitian. The operator is a
+  function of the qudit's lowering operator, so one program is simulated at any
+  number of levels; of several qudits, `expectation((q0, q1), zz)` takes a
+  function of one lowering operator each, on their joint space in the order
+  named. The statement takes no time: no pulse moves, and the value is taken at
+  the latest of the times the qudit's lines have reached. After a measurement
+  each branch has its own value (`result.branches[i].values`) and the mean is
+  over the branches, weighted by their probability; `result.errors` states
+  each mean's error (0.0 from the density matrix; from trajectories, a bound at
+  the confidence of four standard errors) and `result.counts` the shots, or
+  the probability, it is over. `result.code_state(qudit)` gives the qubit a
+  qudit encodes: its density matrix in levels 0 and 1, normalised, and the
+  leakage outside them. A statement the kernel does not return is simulated
+  too, its values in `branches[i].values` only. Hardware runs nothing for the
+  statement: the schedule and the exports are those of the program without it,
+  two drives the passes join being joined across it (the statement then reads
+  the joined drive where the first one ended); an expectation of a qudit whose
+  lines only statements take is refused when the kernel compiles. In MLIR it is
+  `simulation.expectation`, in a dialect of its own that is loaded only for a
+  program that holds one, so programs without it compile, schedule, simulate
+  and export as before. A statement in a loop or an arm of an if, the GPU
+  backend, `readout="model"`, `branches="sampled"` and classical calls are
+  refused by name for now. The name is not yet in `ops.__all__`: a kernel
+  imports it (`from cudaq_pulse.ops import expectation`). The T-state
+  injection tutorial's helper that reads `<Z>` from the branches is now named
+  `bloch_component`.
 - **`pulse.load` schedules a function that is not scheduled, when asked.**
   `pulse.load(module, entry="shot", qudits=qudits, schedule="asap")` schedules
   the entry under one of `compile`'s policies (`"asap"`, `"alap"`, `"rcp"`,
@@ -954,6 +1006,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   number a helper's arms returned names it by the call: `the value pick()
   returns from the measurement-conditioned if at line 3`. Kernels without
   such arms trace as before, and do no more work.
+- **A `SimulationResult` prints on one line.** Its `repr` printed the whole
+  density matrix, every measurement, every branch and the records, 3,244
+  characters over 45 lines for two qudits of three levels. It now prints
+  what the result is, in the style of the other public objects:
+  `<SimulationResult qudits (0, 1), dims (3, 3), 0 measurements, 1 branch,
+  no records, 0.0 to 16.0 ns>`, with `acceptance` added after a
+  `postselect` that dropped branches. The fields and equality are
+  unchanged.
+- **Dividing a time by zero names the expression.** `10 * pulse.ns / 0`
+  said `Fraction(1, 0)`, and `//`, `%` and `divmod` by a zero time spoke of
+  integers; each now raises `ZeroDivisionError` that names what was
+  divided, as `10 ns / 0 divides a time by zero` and `10 ns // 0 ns divides
+  a time by a zero time`. A division by anything else is unchanged.
 - **A program's schedule and exports make their events faster.** A
   `ScheduledEvent` sets its fields without looking up `__setattr__` for
   each one, as the generated `__init__` of a frozen dataclass does; each
@@ -1716,6 +1781,71 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A quantum system of one qudit says "1 qudit".** Its `repr`, the `repr`
+  of a quantum system with parameter drift and the doctor's "Process quantum
+  system" line said `1 qudits`; they now say `1 qudit`, as
+  `<QuantumSystem transmon_lattice:1 (1 qudit)>`. Two or more qudits print
+  as before.
+- **A program with a coupling line simulates correctly on free-threaded
+  CPython.** Its simulation ran a copy of the simulate function: the same
+  code object with other globals. Free-threaded CPython 3.14 caches the
+  globals a code object reads, so with several threads under load the copy
+  sometimes read the other function's names and failed with a `NameError`
+  or a `TypeError`. The backend that maps the coupling line's pulses is now
+  passed to the simulate function itself (#628).
+
+- **The compact controller export plays a loop that sets a tone's phase
+  at the phases it has.** In `export_to_controller(version=2)`, a loop kept
+  as a loop took each pulse's `phase_step_rad` from its first two
+  iterations. A body that plays on a tone and then sets its phase
+  (`drive(d, x)`, `set_phase(d.tone, 0.3)`) plays the first iteration at
+  the phase from before the loop and every later one at 0.3, so the export
+  stepped by 0.3 an iteration: in 100 rounds, 98 pulses were off, the last
+  by 29.4 rad. The first iteration of such a body is now exported before
+  the loop, as one that sets a frequency is. A loop whose first iteration
+  is in step with its later ones (a body that sets the phase before its
+  pulses), or that has two iterations, is exported as one loop as before.
+- **The controller export lists each phase exactly, in (-π, π].** A tone's
+  phase was a running sum in double: each `shift_phase` and each stretch of
+  a detuned tone was added in radians, so a pulse's phase depended on how
+  many additions led to it. Ten shifts of 0.1 rad were listed as
+  0.9999999999999999 rad, a kept loop's later rounds moved away from the
+  same rounds written out in the last digits, and a sum of shifts past π
+  was listed as it added up (3.330088 rad). `export_to_controller()` now
+  counts each phase value given to a tone as a whole number of 2⁻¹²⁸ turn
+  and frequency times time as an exact fraction of a turn, and rounds a
+  phase once where it lists it, in (-π, π]: 1.0 rad, and -2.953097 rad for
+  the sum above. A round of a kept loop is listed at its exact phase,
+  however many rounds the loop runs. In the rolled export
+  (`version=2`), `phase_rad` and `phase_step_rad` are each the exact value
+  rounded once; a reader that adds them in double, as `controller.unroll()`
+  does, is within the bound the backend program page states, modulo a
+  turn, of the phase the flat export lists.
+  `controller.check()` counts phases the same way.
+- **The slew check reads a kept loop's late rounds at their phases, and a
+  phase change as the step the line plays.** The check read a late round of
+  a kept loop as an earlier round turned by a float product of its rounds
+  and the step between rounds, some 1e-8 rad off after 10**8 rounds. A
+  drive after such a loop that turns the tone by a whole turn
+  (`shift_phase(d.tone, 2 * math.pi)` after 10**8 rounds of
+  `shift_phase(d.tone, 0.5)`) was taken as a step and refused, though it
+  plays on as one envelope, and after 10**16 rounds a turn by 0.5 rad was
+  taken as none. The check now counts a late round's phase in the exact
+  turns the walk counts phases in, so its verdict is the same at any number
+  of rounds. Where two drives that touch play one tone and its phase
+  changes between them, in any program, the step is now the change the line
+  plays (the later drive's first sample turned by that change, less the
+  earlier one's last) where it was the sum of the two samples' sizes: the
+  verdicts of existing programs change, with fewer false refusals (two
+  squares of 0.1 with a turn of 0.5 rad between them step by 0.0495, where
+  0.2 was counted). A phase known only at run time still takes the largest
+  step.
+- **A `schedule=` that is not a string raises `InvalidTypeError`.**
+  `pulse.compile(k, schedule=...)` and `@pulse.kernel(schedule=...)` raised a
+  bare `TypeError` for a list and reported other non-strings such as `3` or
+  `b"asap"` as an unknown policy with `InvalidValueError`. Both now raise
+  `InvalidTypeError` naming the type given and the valid policies; a string
+  policy and `@pulse.kernel(schedule=None)` behave as before (#608).
 - **`pulse.load(schedule="asap"/"alap")` places a program by the
   concurrency limits as `compile` does.** On a control system that declares
   `max_concurrent_drives` or `max_concurrent_readouts`, a function that

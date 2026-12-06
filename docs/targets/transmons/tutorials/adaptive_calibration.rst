@@ -300,9 +300,9 @@ frequency wanders by about 20 kHz over an hour:
    :class: output
 
    0 h: T1  29.1 µs, frequency  +0.0 kHz
-   1 h: T1   7.3 µs, frequency -16.7 kHz
-   2 h: T1  29.1 µs, frequency -25.4 kHz
-   1 h: T1   7.3 µs, frequency -16.7 kHz
+   1 h: T1   7.3 µs, frequency -15.0 kHz
+   2 h: T1   7.3 µs, frequency  -9.4 kHz
+   1 h: T1   7.3 µs, frequency -15.0 kHz
 
 What to notice: asked for 1 h again after 2 h, the drift gives the same
 values. Each parameter has one history, fixed by the seed and read at any

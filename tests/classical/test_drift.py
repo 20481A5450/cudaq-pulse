@@ -455,6 +455,15 @@ def test_programs_are_shared_and_bound_to_the_system_lowered_for():
     assert pulse.compile(half, quantum_system=qs).lower(qs.qudits[0]).quantum_system is qs
 
 
+def test_a_quantum_system_of_one_qudit_says_qudit_in_its_repr():
+    one = pulse.quantum_system("transmon_lattice:1")
+    assert repr(one) == "<QuantumSystem transmon_lattice:1 (1 qudit)>"
+    two = pulse.quantum_system("transmon_lattice:2")
+    assert repr(two) == "<QuantumSystem transmon_lattice:2 (2 qudits)>"
+    aged = Drift({0: ParameterDrift()}, seed=1)(one, H)
+    assert repr(aged) == "<QuantumSystem transmon_lattice:1 (1 qudit) at drift age 3600 s>"
+
+
 def test_simulate_plays_the_true_values_and_moves_no_time():
     drift = Drift({0: {"frequency_hz": linear_hz}}, seed=0)
     calm = _target(t1_us=0.0)
@@ -698,3 +707,15 @@ def test_a_law_of_ones_own_is_held_as_given():
     drift = Drift({0: {"frequency_hz": law}}, seed=0)
     assert drift.laws[0]["frequency_hz"] is law
     assert drift(_target(), H).true_qudits[0].frequency_hz != 5e9
+
+
+def test_the_numbers_of_different_purposes_come_from_separate_streams():
+    from cudaq_pulse.quantum_systems import drift as module
+
+    key = module._key(0, (0, "frequency_hz"))
+    grid = set(module._generator(key, module._GRID, 0).standard_normal(256))
+    grid |= set(module._generator(key, module._GRID, 1).standard_normal(256))
+    purposes = (module._BRIDGE, module._SWITCHES, module._RATE, module._POSITIONS, module._SPLIT)
+    for purpose in purposes:
+        for first in range(3):
+            assert module._generator(key, purpose, first).standard_normal() not in grid

@@ -40,7 +40,14 @@ namespace cudaq_pulse {
 /// What the coupled unit refused or could not read, for the unit that asked
 /// to throw as its own exception type.
 struct CoupledFailure {
-  enum Kind { None, PackedValue, NotSupportedYet, Unsupported, KernelRefused };
+  enum Kind {
+    None,
+    PackedValue,
+    NotSupportedYet,
+    Unsupported,
+    KernelRefused,
+    Refused
+  };
   Kind kind = None;
   std::string what;
   /// Of a PackedValue: the offset of the record that holds the value.
@@ -87,7 +94,7 @@ coupledEvents(const std::shared_ptr<mlir::MLIRContext> &context,
 
 /// PulseModule::event_tree(limit) of such a module: a new reference, or
 /// null with `failure` set. A Python error, like any exception other than
-/// the four kinds of CoupledFailure, propagates out of this function.
+/// the kinds of CoupledFailure, propagates out of this function.
 PyObject *coupledEventTree(const std::shared_ptr<mlir::MLIRContext> &context,
                            mlir::ModuleOp module, int64_t limit,
                            CoupledFailure &failure);
