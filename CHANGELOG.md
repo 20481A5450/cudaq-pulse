@@ -1863,6 +1863,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A long program that changes a tone no drive plays with compiles in time
+  linear in its length.** Scheduling placed each phase or frequency change by
+  looking down the rest of the tone's changes for a drive, and back up them
+  for where they start, so a written-out program that changes a tone every
+  round and never drives it (beside a coupling line or not) took time in the
+  square of its rounds: 2.1 s at 6,400 rounds where 1,600 took 0.16 s. Each
+  value's answer is now found once; 6,400 rounds compile in 0.5 s, with the
+  same MLIR, schedule and exports. Fixed #648.
+
 - **A tone changed before the kept loop that first plays it has the phases
   of the written-out loop.** A frequency or phase change on a tone of its
   own (a transition tone, `d.tones[(1, 2)]`) that had not played yet, whose

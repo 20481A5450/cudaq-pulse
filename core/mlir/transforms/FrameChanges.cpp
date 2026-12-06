@@ -313,8 +313,17 @@ private:
     // The last pulse before it, through the frame changes and the loops
     // that pass the tone on, as in the loops written out: a loop's result
     // is what its body yields, and the iteration arg of a loop that does
-    // not drive the tone is the value the loop is entered with.
+    // not drive the tone is the value the loop is entered with. Each
+    // value's is found once: a tone of its own changed many times would
+    // else be followed back to its start from every change on it.
+    llvm::SmallVector<mlir::Value, 4> path;
+    mlir::Operation *last = nullptr;
     for (mlir::Value value = tone;;) {
+      if (auto found = pulsesBefore.find(value); found != pulsesBefore.end()) {
+        last = found->second;
+        break;
+      }
+      path.push_back(value);
       mlir::Operation *def = value.getDefiningOp();
       if (auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(def)) {
         value = loop.getBody()->getTerminator()->getOperand(
@@ -334,31 +343,45 @@ private:
       }
       if (!isFrameChange(def)) {
         if (isPulse(def))
-          return trace(lineOf(def));
+          last = def;
         break;
       }
       value = def->getOperand(0);
     }
+    for (mlir::Value value : path)
+      pulsesBefore[value] = last;
+    if (last)
+      return trace(lineOf(last));
     if (mlir::Operation *next = nextPulse(change->getResult(0)))
       return trace(lineOf(next));
     return nullptr;
   }
 
   /// The first pulse that plays with `tone`, through the frame changes and
-  /// into the loops it is passed to.
-  static mlir::Operation *nextPulse(mlir::Value tone) {
+  /// into the loops it is passed to. Each value's is found once, as the
+  /// last pulse before a change.
+  mlir::Operation *nextPulse(mlir::Value tone) {
+    if (auto found = pulsesAfter.find(tone); found != pulsesAfter.end())
+      return found->second;
+    mlir::Operation *first = nullptr;
     for (mlir::OpOperand &use : tone.getUses()) {
       mlir::Operation *user = use.getOwner();
-      if (isPulse(user) && toneOf(user) == tone)
-        return user;
+      if (isPulse(user) && toneOf(user) == tone) {
+        first = user;
+        break;
+      }
       mlir::Value next =
           isFrameChange(user) ? user->getResult(0) : enteredAs(use);
-      if (next)
-        if (mlir::Operation *pulse = nextPulse(next))
-          return pulse;
+      if (next && (first = nextPulse(next)))
+        break;
     }
-    return nullptr;
+    pulsesAfter[tone] = first;
+    return first;
   }
+
+  /// The pulse each tone value was last played by before it, and the one
+  /// that next plays with it, or null: what lineOfTone() found.
+  llvm::DenseMap<mlir::Value, mlir::Operation *> pulsesBefore, pulsesAfter;
 };
 
 /// Whether iteration arg `index` of `loop` reaches the yield through frame
@@ -595,21 +618,34 @@ private:
   /// The op `freeAt(tone)` times: the drive, readout, loop or branch before
   /// the frame changes `tone` follows and the loops it passes through, or
   /// none for the function's tone. For a line, the op that made the version.
-  static mlir::Operation *sourceOf(mlir::Value tone) {
+  /// Each value's is found once, as nextPulse's.
+  mlir::Operation *sourceOf(mlir::Value tone) {
+    llvm::SmallVector<mlir::Value, 4> path;
+    mlir::Operation *source = nullptr;
     while (true) {
+      if (auto found = sources.find(tone); found != sources.end()) {
+        source = found->second;
+        break;
+      }
+      path.push_back(tone);
       if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(tone)) {
         auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
             argument.getOwner()->getParentOp());
         if (!loop || argument.getArgNumber() == 0)
-          return nullptr;
+          break;
         tone = loop.getInitArgs()[argument.getArgNumber() - 1];
         continue;
       }
       mlir::Operation *def = tone.getDefiningOp();
-      if (!isFrameChange(def))
-        return def;
+      if (!isFrameChange(def)) {
+        source = def;
+        break;
+      }
       tone = def->getOperand(0);
     }
+    for (mlir::Value value : path)
+      sources[value] = source;
+    return source;
   }
 
   /// When `tone` is free, as a pattern over the loops around its block; for
@@ -811,21 +847,36 @@ private:
   /// is passed to.
   std::optional<Time> nextPulse(mlir::Value tone, size_t depth,
                                 bool intoLoops = true) {
+    mlir::Operation *first = firstPulse(tone, intoLoops);
+    if (!first)
+      return std::nullopt;
+    Time time = timeOf(first, 0);
+    time.periods.resize(depth, 0);
+    return time;
+  }
+
+  /// The drive or readout nextPulse(`tone`) times, or null. Each value's is
+  /// found once: a tone changed many times that no pulse plays with would
+  /// else be followed to its end from every change on it.
+  mlir::Operation *firstPulse(mlir::Value tone, bool intoLoops) {
+    llvm::DenseMap<mlir::Value, mlir::Operation *> &known = pulses[intoLoops];
+    if (auto found = known.find(tone); found != known.end())
+      return found->second;
+    mlir::Operation *first = nullptr;
     for (mlir::OpOperand &use : tone.getUses()) {
       mlir::Operation *user = use.getOwner();
       if (isPulse(user) && toneOf(user) == tone && pulse::hasStart(user)) {
-        Time time = timeOf(user, 0);
-        time.periods.resize(depth, 0);
-        return time;
+        first = user;
+        break;
       }
       mlir::Value next = isFrameChange(user) ? user->getResult(0)
                          : intoLoops         ? enteredAs(use)
                                              : mlir::Value();
-      if (next)
-        if (auto time = nextPulse(next, depth, intoLoops))
-          return time;
+      if (next && (first = firstPulse(next, intoLoops)))
+        break;
     }
-    return std::nullopt;
+    known[tone] = first;
+    return first;
   }
 
   mlir::IntegerType i64;
@@ -833,6 +884,8 @@ private:
   const Names &names;
   llvm::DenseMap<mlir::Operation *, std::optional<Time>> firsts;
   llvm::DenseMap<mlir::Value, std::optional<Time>> free;
+  llvm::DenseMap<mlir::Value, mlir::Operation *> sources;
+  llvm::DenseMap<mlir::Value, mlir::Operation *> pulses[2];
 };
 
 /// The tone values a drive or readout plays with, later on some path: the

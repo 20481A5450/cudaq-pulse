@@ -1778,3 +1778,88 @@ def test_an_adaptive_loop_of_fifty_rounds_simulates_one_path_per_shot():
     )
     # Following all 2^50 paths is out of reach; one path takes about 0.1 s.
     assert seconds < 2.0, seconds
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("program", ["line_tone", "own_tone", "coupling_line"])
+def test_changes_of_a_tone_no_drive_plays_with_are_scheduled_in_linear_time(program):
+    # Each round changes the phase of a tone no drive plays with: a line's,
+    # a tone of its own, or a line's beside a coupling line. Placing each
+    # change looked down the rest of the tone's changes for a drive, and back
+    # up them for where they start or the drive before: the square of the
+    # rounds.
+    from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+    from cudaq_pulse.quantum_systems.tuning import Table
+
+    if program == "coupling_line":
+        tuning = Table((-1.0, 0.0, 1.0), (-1e7, 0.0, 1e7))
+        control = Table((-1.0, 0.0, 1.0), (2e6, 3e6, 4e6))
+        system = pulse.quantum_system(
+            name="tuned_pair",
+            qudits={
+                0: PhysicalQudit(0, 5e9, 0, 0, anharmonicity_hz=-2e8, tuning=tuning),
+                1: PhysicalQudit(1, 5.3e9, 0, 0, anharmonicity_hz=-2e8),
+            },
+            couplings=[Coupling((0, 1), 3e6, control=control)],
+        )
+
+        @pulse.kernel
+        def rounds(s, b, n: int):
+            ds = get_drive_line(s)
+            db = get_drive_line(b)
+            p = get_coupling_line(s, b)
+            for i in range(n):
+                drive(ds, square(16, 0.01 * (i * i % 7)))
+                sync(ds, db, p)
+                shift_phase(ds.tone, 0.1)
+                shift_phase(db.tone, 0.2)
+                drive(p, square(16, 0.1))
+                sync(ds, db, p)
+
+    else:
+        system = pulse.quantum_system(
+            name="pair",
+            qudits={
+                i: PhysicalQudit(i, 5e9 + 3e8 * i, 50.0, 30.0, anharmonicity_hz=-2e8)
+                for i in range(2)
+            },
+            couplings=[Coupling((0, 1), 3e6)],
+        )
+
+    if program == "line_tone":
+
+        @pulse.kernel
+        def rounds(s, b, n: int):
+            ds = get_drive_line(s)
+            db = get_drive_line(b)
+            for i in range(n):
+                drive(ds, square(16, 0.01 * (i * i % 7)))
+                sync(ds, db)
+                shift_phase(ds.tone, 0.1)
+                shift_phase(db.tone, 0.2)
+                drive(ds, square(16, 0.1))
+                sync(ds, db)
+
+    elif program == "own_tone":
+
+        @pulse.kernel
+        def rounds(s, b, n: int):
+            ds = get_drive_line(s)
+            db = get_drive_line(b)
+            t = ds.tones[(1, 2)]
+            for i in range(n):
+                drive(ds, square(16, 0.01 * (i * i % 7)))
+                sync(ds, db)
+                shift_phase(t, 0.2)
+                drive(db, square(16, 0.1))
+                sync(ds, db)
+
+    def compiling(n: int):
+        return lambda: pulse.compile(rounds, quantum_system=system).lower(
+            system.qudits[0], system.qudits[1], n
+        )
+
+    # Eight times the rounds, then four times: about 8x and 4x the time when
+    # linear, 64x and 16x when not.
+    _assert_linear("schedule", {n: compiling(n) for n in (200, 1600)}, 16)
+    _assert_linear("schedule", {n: compiling(n) for n in (1600, 6400)}, 8)
