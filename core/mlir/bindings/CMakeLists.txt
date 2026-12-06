@@ -79,6 +79,7 @@ add_dependencies(_cudaq_pulse_native CudaqPulseDialectSourceInc)
 target_link_libraries(_cudaq_pulse_native PRIVATE
   CudaqPulsePulse
   CudaqPulseClassical
+  CudaqPulseSimulation
   CudaqPulsePulseTransforms
   CudaqPulseQOp
   CudaqPulseCuDensityMat

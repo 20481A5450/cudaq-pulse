@@ -120,6 +120,38 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line under its controller's limit has none; `as_dict()` and system files
   write it `"inf"`, which stays JSON. A control system that states
   neither runs no new check, also in a process where another one does.
+- **`expectation(q, operator)`: a kernel statement a simulation answers, and
+  `result.code_state(qudit)`.**
+  `n = expectation(q, number)`, with `number` a function such as
+  `def number(a): return a.conj().T @ a` defined outside the kernel, takes the
+  expectation value of an operator on a qudit at that point of the program, and
+  `pulse.simulate(...).returned` gives it where the kernel returns it: a float,
+  or a complex number where the operator is not Hermitian. The operator is a
+  function of the qudit's lowering operator, so one program is simulated at any
+  number of levels; of several qudits, `expectation((q0, q1), zz)` takes a
+  function of one lowering operator each, on their joint space in the order
+  named. The statement takes no time: no pulse moves, and the value is taken at
+  the latest of the times the qudit's lines have reached. After a measurement
+  each branch has its own value (`result.branches[i].values`) and the mean is
+  over the branches, weighted by their probability; `result.errors` states
+  each mean's error (0.0 from the density matrix; from trajectories, a bound at
+  the confidence of four standard errors) and `result.counts` the shots, or
+  the probability, it is over. `result.code_state(qudit)` gives the qubit a
+  qudit encodes: its density matrix in levels 0 and 1, normalised, and the
+  leakage outside them. A statement the kernel does not return is simulated
+  too, its values in `branches[i].values` only. Hardware runs nothing for the
+  statement: the schedule and the exports are those of the program without it,
+  two drives the passes join being joined across it (the statement then reads
+  the joined drive where the first one ended); an expectation of a qudit whose
+  lines only statements take is refused when the kernel compiles. In MLIR it is
+  `simulation.expectation`, in a dialect of its own that is loaded only for a
+  program that holds one, so programs without it compile, schedule, simulate
+  and export as before. A statement in a loop or an arm of an if, the GPU
+  backend, `readout="model"`, `branches="sampled"` and classical calls are
+  refused by name for now. The name is not yet in `ops.__all__`: a kernel
+  imports it (`from cudaq_pulse.ops import expectation`). The T-state
+  injection tutorial's helper that reads `<Z>` from the branches is now named
+  `bloch_component`.
 - **`pulse.load` schedules a function that is not scheduled, when asked.**
   `pulse.load(module, entry="shot", qudits=qudits, schedule="asap")` schedules
   the entry under one of `compile`'s policies (`"asap"`, `"alap"`, `"rcp"`,
@@ -969,6 +1001,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Dividing a time by zero names the expression.** `10 * pulse.ns / 0`
+  said `Fraction(1, 0)`, and `//`, `%` and `divmod` by a zero time spoke of
+  integers; each now raises `ZeroDivisionError` that names what was
+  divided, as `10 ns / 0 divides a time by zero` and `10 ns // 0 ns divides
+  a time by a zero time`. A division by anything else is unchanged.
 - **A program's schedule and exports make their events faster.** A
   `ScheduledEvent` sets its fields without looking up `__setattr__` for
   each one, as the generated `__init__` of a frozen dataclass does; each
@@ -1731,6 +1768,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A program with a coupling line simulates correctly on free-threaded
+  CPython.** Its simulation ran a copy of the simulate function: the same
+  code object with other globals. Free-threaded CPython 3.14 caches the
+  globals a code object reads, so with several threads under load the copy
+  sometimes read the other function's names and failed with a `NameError`
+  or a `TypeError`. The backend that maps the coupling line's pulses is now
+  passed to the simulate function itself (#628).
+
 - **The compact controller export plays a loop that sets a tone's phase
   at the phases it has.** In `export_to_controller(version=2)`, a loop kept
   as a loop took each pulse's `phase_step_rad` from its first two
@@ -1777,6 +1822,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   squares of 0.1 with a turn of 0.5 rad between them step by 0.0495, where
   0.2 was counted). A phase known only at run time still takes the largest
   step.
+- **A `schedule=` that is not a string raises `InvalidTypeError`.**
+  `pulse.compile(k, schedule=...)` and `@pulse.kernel(schedule=...)` raised a
+  bare `TypeError` for a list and reported other non-strings such as `3` or
+  `b"asap"` as an unknown policy with `InvalidValueError`. Both now raise
+  `InvalidTypeError` naming the type given and the valid policies; a string
+  policy and `@pulse.kernel(schedule=None)` behave as before (#608).
 - **`pulse.load(schedule="asap"/"alap")` places a program by the
   concurrency limits as `compile` does.** On a control system that declares
   `max_concurrent_drives` or `max_concurrent_readouts`, a function that
