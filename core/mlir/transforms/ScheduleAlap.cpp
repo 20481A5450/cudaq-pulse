@@ -5002,23 +5002,33 @@ private:
     if (classical)
       start = takeBlockSlots(block, start, /*backward=*/false);
     record(block, start);
-    int64_t end = start + shape.length;
     for (auto [result, offset, source] :
-         llvm::zip(block.getOutputs(), shape.out, shape.source)) {
+         llvm::zip(block.getOutputs(), shape.out, shape.source))
       readyAt[result] = offset >= 0 ? start + offset : ready(inputs[source]);
-      // A call's line held past its end after a readout, as place() holds
-      // one.
-      if (offset > shape.length &&
-          !mlir::isa<pulse::MeasurementType>(result.getType())) [[unlikely]] {
-        tailNoted = true;
-        tailsEnd = std::max(tailsEnd, start + offset);
-        end = std::max(end, start + offset);
-      }
-    }
+    int64_t end = start + shape.length;
+    // Only a call's wrapper holds a line past its end, under resource limits.
+    if (resources.enabled) [[unlikely]]
+      end = heldTailOf(block, shape, start);
     for (int64_t &at : heldEnds)
       at = std::max(at, end);
     noteEnd(end, t);
     return mlir::success();
+  }
+
+  /// Where a call's wrapper started at `start` ends with the lines it holds
+  /// past its end after a readout, as place() holds one; noted as a tail.
+  [[gnu::cold, gnu::noinline]] int64_t
+  heldTailOf(pulse::ScheduleBlockOp block, const BlockShape &shape,
+             int64_t start) {
+    int64_t end = start + shape.length;
+    for (auto [result, offset] : llvm::zip(block.getOutputs(), shape.out))
+      if (offset > shape.length &&
+          !mlir::isa<pulse::MeasurementType>(result.getType())) {
+        tailNoted = true;
+        tailsEnd = std::max(tailsEnd, start + offset);
+        end = std::max(end, start + offset);
+      }
+    return end;
   }
 
   mlir::LogicalResult forwardLoop(mlir::scf::ForOp loop) {
