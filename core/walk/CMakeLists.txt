@@ -36,6 +36,7 @@ target_link_libraries(_walk_native PRIVATE
   CudaqPulsePulse
   CudaqPulseClassical
   CudaqPulseQOp
+  CudaqPulseSimulation
   MLIRArithDialect
   MLIRBytecodeWriter
   MLIRFuncDialect

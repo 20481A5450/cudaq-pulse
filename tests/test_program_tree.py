@@ -1213,3 +1213,14 @@ def test_programs_are_read_on_any_thread():
     assert len(made) == 8 * 40
     assert all(program.tree() == want[index] for index, program in made)
     made.clear()
+
+
+def test_a_program_that_takes_an_expectation_is_refused_by_name():
+    """The simulation dialect of an expectation is in no context the walk
+    reads into: such a program, which only pulse.simulate takes, is refused
+    as the lowerings to the simulators' dialects refuse it."""
+    from tests.test_expectation import OSCILLATOR, _photons
+
+    lowered = pulse.compile(_photons()).lower(OSCILLATOR.qudits[0])
+    with pytest.raises(RuntimeError, match="takes an expectation .*not built yet"):
+        read(lowered._module)

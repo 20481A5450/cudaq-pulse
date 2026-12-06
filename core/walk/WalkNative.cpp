@@ -203,8 +203,14 @@ Program readProgram(nb::handle module) {
     read = mlir::parseSourceString<mlir::ModuleOp>(
         llvm::StringRef(bytes.c_str(), bytes.size()), config);
   }
-  if (!read)
+  if (!read) {
+    // A program that takes an expectation holds the simulation dialect,
+    // which no backend runs and this module's contexts do not load:
+    // refused by name, as the main extension refuses its copy.
+    cudaq_pulse::requireSimulationDialect(
+        llvm::StringRef(bytes.c_str(), bytes.size()), &context->context);
     throw std::runtime_error("read: cannot read the module: " + failure);
+  }
   return Program(std::move(context), std::move(read));
 }
 
