@@ -13,6 +13,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A loaded function takes its values as arguments, and a program is
+  rebound by name.** `pulse.load(..., values={"amplitude": 0.25})` loads a
+  function whose `f64` and `i64` arguments the module names in
+  `pulse.param_names`, one name per value argument in argument order, and
+  passes them on to the calls that take them, placed or placed by
+  `schedule=`, so one function loads with any numbers. A value not given, a
+  name the function does not take, a float for an `i64`, a number that is
+  not real and finite, and a module that does not name each value argument
+  once are refused by name. A value that sets a length (an `i64`, or an
+  `f64` that reaches a wait's or a waveform's length or a loop's bounds, also
+  through a loop that carries it or a branch that gives it) is put in when
+  the function loads, before its schedule is checked, so a placed loop may
+  count a value; one that sets a length known only when the program runs is
+  refused, naming the value and the function; the others stay float parameters, as a compiled kernel's
+  do (`program.generic.parameters`, `program.arguments`).
+  `program.rebind({"amplitude": 0.3})`, on a loaded or a compiled program,
+  gives the program with new numbers for some of its values and the others
+  kept, sharing its module: nothing is compiled or scheduled again, every
+  start stays, and amplitudes, phases and frequencies follow. A new number
+  for a value that sets a length is refused, naming it; its unchanged number
+  is taken. The entry may have
+  any name.
+
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
   a program from a basis of states of every simulated level and returns a
@@ -792,11 +815,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   for a control system, a qudit that a call binds beside a coupling line,
   a controller with `update_buses` that plays the program, any controller
   of the system with `space_updates=True` (spacing runs before the check
-  and walks the whole program), and a program
-  of more than 2,000,000 pulses, readouts, waits, syncs and tone changes,
-  each loop round and both arms of a measured `if` counted (its check
-  walks each).
+  and walks the whole program), and, where its check walks every
+  execution (below), a program of more than 2,000,000 pulses, readouts,
+  waits, syncs and tone changes, each loop round and both arms of a
+  measured `if` counted.
   Programs without coupling lines compile, check and export as before.
+- **A long kept loop beside a coupling line is checked from a few of its
+  rounds.** The check of a program that holds a coupling line reads a
+  rolled loop whose rounds repeat as the check of any other program does:
+  its events once, each limit of the coupling lines (volts and volts per
+  ns across pulses and the loop's back edge, the line's timestep, sample
+  rate, spacing and pulse lengths, waveform memory, `max_pulses`, a shared
+  memory, `max_program_duration`, feedback latency and `supports`) from
+  its first round, its second standing for every round between the first
+  and the last, and its last, every round counted. A loop of 1e8 rounds
+  with pulses on a coupling line in a measured `if` compiles and is
+  checked in milliseconds and a few tens of MB, where its walk of every
+  round took about 22 us and 2.5 KB a round and was refused past 2,000,000
+  records; violations past 10,000 are built when read, as for any program.
+  The check walks every execution, up to the 2,000,000 records above,
+  where the check of the other limits does (as the slew check of a drive
+  line does for a loop that changes a tone), and where the coupling lines'
+  rounds cannot be read from a few of them: a loop's rounds overlap in time
+  on a coupling line, another pulse on the line plays while its later
+  rounds run, a loop moves a coupling line by other than whole timesteps or
+  controller cycles, a later round is checked otherwise than the second, a
+  pulse on a coupling line in a loop has no start yet, or a measurement
+  read on another controller must be compared with more than 10,000
+  violations of the rest of the check. The refusal says which.
 - **Post-selection.** `SimulationResult.postselect(keep)` is the result
   over the branches the test `keep` accepts (a function of a `Branch`, as
   `lambda b: b.answers("herald")[-1]`): their state, normalized, their
@@ -1035,6 +1081,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A `transmon_lattice` name with a qudit count that is not a whole number
+  says what it got.** `pulse.quantum_system("transmon_lattice:-1")`, `:4.0`
+  or `:four` said the system needs a qudit count; it now says
+  `quantum system 'transmon_lattice' takes a qudit count of 1 or more, got
+  '-1'; e.g. transmon_lattice:4 or transmon_lattice:4:ring`. A name without
+  a count keeps its message, and so do `--quantum-system` and
+  `CUDAQ_PULSE_QUANTUM_SYSTEM`, which read the same names.
 - **Arms of a measurement-conditioned `if` may return values of their
   own.** `if result: return 0` then `return 1`, an `if`/`else` with a
   `return` of its own in each arm, nested such `if`s, `return 0 if result
@@ -1141,6 +1194,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   refuse a function that holds a call: "the schedule pass was run on this
   function alone and places no pulse.call (@x); run it on the module, which
   holds the function the call runs".
+- **A measurement leaves a placed `pulse.call`.** A call of a function that
+  returns a `!pulse.measurement` was refused by the schedule passes and by
+  `pulse.load(..., schedule=...)`: "calls @read, which returns a
+  '!pulse.measurement'; the schedule passes place a call whose definition
+  returns the lines and tones it takes, and nothing else". A function a
+  call runs may now return the measurements its readouts make, beside the
+  lines and tones it takes, so a readout is a gate of a calibration
+  database as a drive is. The call is placed and kept, and whatever reads
+  the measurement (a branch, a classical function's argument, a value a
+  loop carries, a branch after the loop on its last round's measurement)
+  waits for it as for the readout written in place: its end, then the
+  feedback latency, and on a readout line with a fine delay that line's
+  delay. A loop whose rounds hold such calls stays rolled. A change of a
+  tone in a branch on the measurement is placed where it is with the
+  readout written in place. A readout of a qudit takes both its lines and
+  syncs them before it reads out: the sync is what orders it after the
+  qudit's gates, and one without it starts beside them. Still refused: a
+  function that takes a measurement, and one that returns a measurement
+  none of its readouts makes ("calls @either, which returns a measurement
+  that none of its readouts makes; a function a call runs returns the
+  measurements its own readouts make"). Under `"rcp"` and `"alap_rcp"`
+  with a feedback latency, a readout call, whether it returns its
+  measurement or not, now holds its readout line for the latency after its
+  readout ends, as the readout written in place does; before, the next
+  readout on the line could start up to the latency earlier than in place
+  (three rounds with a latency of 37 cycles: readouts at 40, 140 and 240,
+  now 40, 177 and 314, as in place). Any other program that does not
+  return a measurement from a call is scheduled as before.
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place
@@ -1829,6 +1910,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`controller.sample_waveform` validates `duration_cycles`.** A non-real or
+  boolean `duration_cycles` now raises `pulse.InvalidTypeError` naming it, and
+  zero, negative, NaN, infinite or non-whole-sample durations raise
+  `pulse.InvalidValueError` instead of returning an empty or truncated array.
+- **A tone changed before the kept loop that first plays it has the phases
+  of the written-out loop.** A frequency or phase change on a tone of its
+  own (a transition tone, `d.tones[(1, 2)]`) that had not played yet, whose
+  first drive is in a loop the program keeps, was placed at cycle 0 instead
+  of where the line reaches it: after `wait(d, 1001)` and
+  `set_frequency(t, 5.3e9)` on a 4.7 GHz 1-2 tone, the kept loop's drives
+  counted the 0.6 GHz detuning from cycle 0, 2.51 rad from those of the same
+  loop written out. The change is now placed on the line the loop plays the
+  tone on, after the waits before it there and no later than that drive; a
+  change after a kept loop is made on the line the tone last played on
+  inside it, or before it when the loop only changes the tone. The tone
+  counts its phase from its own frequency until it is retuned, so both forms
+  export the same phases and simulate to the same state.
 - **A quantum system of one qudit says "1 qudit".** Its `repr`, the `repr`
   of a quantum system with parameter drift and the doctor's "Process quantum
   system" line said `1 qudits`; they now say `1 qudit`, as

@@ -12,6 +12,7 @@ the page, not this file.
 import math
 
 import cudaq_pulse as pulse
+from cudaq_pulse.quantum_systems import SimulationModel
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
 
 system = pulse.quantum_system("transmon_surface17")
@@ -50,7 +51,9 @@ def check(ancilla, *data):
 
 
 program = check.lower(ancilla, *data)
-dims = [system.model.levels_of(q) for q in program.qudits]
+model = system.model
+assert isinstance(model, SimulationModel)
+dims = [model.levels_of(q) for q in program.qudits]
 dimension = math.prod(dims)
 
 print([names[q] for q in program.qudits], dims)

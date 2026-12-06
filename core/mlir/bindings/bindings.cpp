@@ -4353,21 +4353,29 @@ public:
     return nb::steal<nb::object>(program);
   }
 
-  /// controller_events() of a module that holds a coupling line, every
-  /// execution, for the check of its controller's limits; with a list
-  /// `phases`, the phases of its drives as controller_events() gives them
-  /// (a pulse on a coupling line has none). The exports never read it.
+  /// controller_events() (or, with `own`, (num, den, grid),
+  /// controller_events_on()) of a module that holds a coupling line, for the
+  /// check of its controller's limits: its coupling lines are lines of the
+  /// walk as in coupled_controller_program(). With a list `repeats` a long
+  /// rolled loop whose iterations repeat has its events once, as
+  /// controller_events() gives them; with a list `phases`, the phases of its
+  /// drives (a pulse on a coupling line has none). The exports never read it.
   LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) nb::object
-  coupled_controller_events(nb::handle parameters, nb::handle amplitudes,
-                            nb::object phases) {
+  coupled_controller_events(
+      nb::handle parameters, nb::handle amplitudes, nb::object slots,
+      nb::object repeats, nb::object periods, nb::object phases,
+      std::optional<std::tuple<int64_t, int64_t, int64_t>> own) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     if (!saysCouplingLines())
       throw std::invalid_argument("coupled_controller_events: the module "
                                   "holds no coupling line");
+    if (own && !phases.is_none())
+      throw std::invalid_argument("coupled_controller_events: phases are "
+                                  "given in program cycles only");
     cudaq_pulse::CoupledFailure failure;
     PyObject *events = cudaq_pulse::coupledControllerEvents(
         ctx_, *module_, runTime_, parameters.ptr(), amplitudes.ptr(),
-        phases.ptr(), failure);
+        slots.ptr(), repeats.ptr(), periods.ptr(), phases.ptr(), own, failure);
     throwCoupled(failure);
     if (!events)
       throw nb::python_error();
@@ -7001,6 +7009,38 @@ public:
       bindSlots(*result.source_, slots);
       dropQrefArguments(*result.source_);
     }
+    return result;
+  }
+
+  /// This module with its float arguments replaced by `f64_args`, in order,
+  /// and its schedule as it is: a loaded program's values, which set no
+  /// length, put in without scheduling it again.
+  [[gnu::cold, gnu::noinline]] PulseModule
+  with_values(const std::vector<double> &f64_args) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    auto owning = mlir::OwningOpRef<mlir::ModuleOp>(module_->clone());
+    auto funcOp = owning->lookupSymbol<mlir::func::FuncOp>("main");
+    if (!funcOp)
+      throw std::runtime_error("with_values: no 'main' func in module");
+    mlir::Block &entryBlock = funcOp.getBody().front();
+    if (entryBlock.getNumArguments() != f64_args.size() ||
+        !llvm::all_of(entryBlock.getArgumentTypes(),
+                      [](mlir::Type type) { return type.isF64(); }))
+      throw std::invalid_argument(
+          "with_values: main takes other arguments than one f64 per value");
+    mlir::OpBuilder builder(ctx_.get());
+    builder.setInsertionPointToStart(&entryBlock);
+    for (auto [arg, value] : llvm::zip(entryBlock.getArguments(), f64_args))
+      arg.replaceAllUsesWith(mlir::arith::ConstantFloatOp::create(
+          builder, funcOp.getLoc(), builder.getF64Type(),
+          llvm::APFloat(value)));
+    dropArguments(funcOp);
+    PulseModule result(ctx_, std::move(owning));
+    result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
+    result.runTime_ = runTime_;
+    if (verified_ == version_.load())
+      result.verified();
     return result;
   }
 
@@ -11102,14 +11142,25 @@ cudaq_pulse::coupledEventTree(const std::shared_ptr<mlir::MLIRContext> &context,
 
 PyObject *cudaq_pulse::coupledControllerEvents(
     const std::shared_ptr<mlir::MLIRContext> &context, mlir::ModuleOp module,
-    bool runTime, PyObject *parameters, PyObject *amplitudes, PyObject *phases,
+    bool runTime, PyObject *parameters, PyObject *amplitudes, PyObject *slots,
+    PyObject *repeats, PyObject *periods, PyObject *phases,
+    const std::optional<std::tuple<int64_t, int64_t, int64_t>> &own,
     CoupledFailure &failure) {
   nb::object events;
   BorrowedModule borrowed(context, module, runTime);
   runCoupled(failure, [&] {
-    events = borrowed.held.controller_events(
-        nb::handle(parameters), nb::handle(amplitudes), nb::none(), nb::none(),
-        nb::none(), nb::none(), nb::borrow(nb::handle(phases)));
+    nb::object slotList = nb::borrow(slots), repeatList = nb::borrow(repeats),
+               periodList = nb::borrow(periods);
+    if (own) {
+      auto [num, den, grid] = *own;
+      events = borrowed.held.controller_events_on(
+          nb::handle(parameters), nb::handle(amplitudes), num, den, grid,
+          slotList, repeatList, periodList);
+    } else {
+      events = borrowed.held.controller_events(
+          nb::handle(parameters), nb::handle(amplitudes), slotList, repeatList,
+          periodList, nb::none(), nb::borrow(phases));
+    }
   });
   return events.release().ptr();
 }
@@ -11634,6 +11685,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "This module with its runtime qudits bound to carriers and its "
            "float arguments kept; with schedule, scheduled again when its "
            "control system lists a line of a carrier")
+      .def("with_values", &PulseModule::with_values, nb::arg("f64_args"),
+           "This module with its float arguments replaced by these values, "
+           "its schedule as it is")
       .def("controller_native_tones", &PulseModule::controller_native_tones,
            nb::arg("summarize") = false, nb::arg("unsynced") = false,
            "For each event of controller_program(), not rolled: the qref "
@@ -11677,9 +11731,15 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "each event's op number (with_holds)")
       .def("coupled_controller_events", &PulseModule::coupled_controller_events,
            nb::arg("parameters"), nb::arg("amplitudes"),
+           nb::arg("slots").none() = nb::none(),
+           nb::arg("repeats").none() = nb::none(),
+           nb::arg("periods").none() = nb::none(),
            nb::arg("phases").none() = nb::none(),
-           "controller_events() of a program that holds a coupling line, "
-           "every execution, for the check of its controller's limits")
+           nb::arg("own").none() = nb::none(),
+           "controller_events() of a program that holds a coupling line, for "
+           "the check of its controller's limits: summarized with `repeats`, "
+           "with the phases of its drives with `phases`, and with `own`, "
+           "controller_events_on()")
       .def("coupled_executions", &PulseModule::coupled_executions,
            "How many records coupled_controller_program() makes, counted "
            "without walking the program; None past 2**63")

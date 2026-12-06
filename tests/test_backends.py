@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -171,6 +172,45 @@ def test_an_incompatible_backend_is_refused(tmp_path, monkeypatch, target, messa
     assert isinstance(caught.value, backends.BackendError)
     assert isinstance(caught.value, TypeError)
     sys.modules.pop("dummy_controller", None)
+
+
+_PUBLIC = [
+    "GROUP",
+    "Backend",
+    "BackendError",
+    "BackendNotFoundError",
+    "IncompatibleBackendError",
+    "available",
+    "get",
+    "register",
+    "unregister",
+    "validate",
+]
+
+
+def test_every_public_name_imports_from_the_backends_module():
+    """``import cudaq_pulse.backends``, ``from cudaq_pulse import backends``,
+    ``pulse.backends`` and ``from cudaq_pulse.backends import X`` give one
+    module and its names, in a fresh interpreter."""
+    code = (
+        "import json, pickle, cudaq_pulse.backends, cudaq_pulse as pulse\n"
+        "from cudaq_pulse import backends\n"
+        f"from cudaq_pulse.backends import {', '.join(_PUBLIC)}\n"
+        "names = dict(globals())\n"
+        "print(json.dumps([backends is cudaq_pulse.backends is pulse.backends, backends.__all__,"
+        " [names[n] is getattr(backends, n) for n in backends.__all__],"
+        " sorted({getattr(names[n], '__module__', backends.__name__) for n in backends.__all__}),"
+        " GROUP, type(pickle.loads(pickle.dumps(BackendNotFoundError('x')))).__qualname__]))\n"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert json.loads(out.stdout) == [
+        True,
+        _PUBLIC,
+        [True] * len(_PUBLIC),
+        ["cudaq_pulse.backends"],
+        "cudaq_pulse.backends",
+        "BackendNotFoundError",
+    ]
 
 
 def test_importing_cudaq_pulse_looks_for_no_backend():

@@ -138,6 +138,17 @@ What to notice: the amplitude falls half as fast as the photon number,
 and the state stays pure all the way: loss shrinks a coherent state
 towards the vacuum without blurring it.
 
+Step through the waits to watch it go:
+
+.. step-figure:: ../../../tutorials/figures/loss_wigner.svg
+   :steps: 6
+   :alt: After 2000 ns of idling on the storage mode with a T1 of 1 microsecond. The Wigner function is the same round peak, as high and as wide, moved to <a> = 0.74; the start's is dotted, at 2.00, and circles mark the earlier steps. Beside it, the photon numbers, a Poisson distribution of mean 0.54, with the start's marked. Purity 1.000000.
+
+   The Wigner function and the photon numbers of the coherent state after
+   each wait of ``idle_for``, from the same simulation. The peak sits at
+   ``<a>`` and keeps its height and width; the photon numbers stay a
+   Poisson distribution whose mean falls with it.
+
 The dispersive shift
 --------------------
 
@@ -218,6 +229,21 @@ With no stabilization built yet, the cats are given as initial states:
    odd cat  : P(ancilla reads 1) = 0.0021
    coherent : P(ancilla reads 1) = 0.5054
 
+Inside the measurement, each photon number of the coherent state turns the
+ancilla at its own rate:
+
+.. step-figure:: ../../../tutorials/figures/parity_turns.svg
+   :steps: 9
+   :alt: After the second quarter turn, 520 ns into the parity measurement of the coherent state of amplitude 1.5. Seen from above the pole, the ancilla's Bloch vectors, one for each photon number from 0 to 5, each point at a pole; even numbers solid, odd ones dashed. Its population of level 1, given each photon number, is 1.00, 0.00, 1.00, 0.00, 1.00 and 0.01.
+
+   The ancilla's Bloch vector for each photon number of the coherent
+   state, from 0 to 5, through ``parity``, from ``pulse.simulate(...,
+   t_end=...)``, with its population of level 1. The first quarter turn
+   tips each one towards -y. In the wait, n photons turn it clockwise at
+   n times chi, so at the end of the wait the even numbers point along -y
+   and the odd ones along +y, and the second quarter turn sends them to
+   ``|1>`` and ``|0>``.
+
 .. themed-figure:: ../../../tutorials/figures/cat_photons.svg
    :alt: The photon numbers of the three states given to the parity measurement, even numbers as solid bars and odd numbers hatched, with how often the ancilla reads 1 on each: the even cat, 0.998; the odd cat, 0.002; the coherent, 0.505. The even cat holds only even numbers, the odd cat only odd ones, and the coherent state both, in near equal parts.
    :width: 100%
@@ -260,6 +286,20 @@ storage tone by pi, after which every pulse sees ``|beta>`` as
 
    The photons left after the two pushes, for each turn of the tone
    between them, with the closed form.
+
+Pick a turn to follow ``<a>`` through the two pushes:
+
+.. choose-figure:: ../../../tutorials/figures/phase_path.svg
+   :label: Turn
+   :choices: turn 0; turn π/2; turn π; turn 3π/2
+   :key: 3
+   :alt: The storage mode's mean amplitude <a> in its phase plane through there_and_back, with the tone turned by pi between the two pushes. The first push takes it in a straight line from 0 to 0.00-1.50i; the second takes it as far along a line turned clockwise by 180 degrees, straight back, to <a> = 0.00+0.00i. Beside it, the mean photon number over the 40 ns: 2.25 after the first push and 0.00 at the end. The other turns are dotted.
+
+   The mode's mean amplitude ``<a>`` through ``there_and_back`` for each
+   turn, from ``pulse.simulate(..., t_end=...)``, and its mean photon
+   number in time. After ``shift_phase`` by the turn, the same push goes
+   as far again along a line turned clockwise by that angle: a turn of π
+   takes the mode straight back to the vacuum.
 
 Where to go next
 ----------------
