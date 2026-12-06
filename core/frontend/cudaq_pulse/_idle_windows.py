@@ -2414,7 +2414,9 @@ def reaching(
                     f"left alone: {name} drives qudit {other}'s drive line, and {why}"
                 )
                 continue
-            if other not in found and other in readouts:
+            # Every round of the window, which the stretch was found for the
+            # first of.
+            if other in found or other in readouts:
                 read = _read_during(lines, items, other, _window_event(found, w))
                 if read is not None:
                     reasons[w.qudit, w.end] = (
@@ -2520,15 +2522,25 @@ def _first(event: _Event) -> int:
 def _read_during(
     lines: list[tuple[str, int]], items: list[Any], qudit: int, window: _Event
 ) -> tuple[int, int] | None:
-    """Where *qudit*'s readout, or a coupling line that reaches it, runs
-    while *window* does, in any iteration of the loops around either, if
-    one does: the first and last cycle of it inside the window's first
+    """Where *qudit* is busy while *window* runs, in any iteration of the
+    loops around either, if it is: an op on its drive line, its readout, a
+    coupling line that reaches it, or a pulse at its tone from another
+    line. The first and last cycle of that inside the window's first
     execution, or of all its executions when it meets a later one."""
     for item in items:
-        if item.__class__ is tuple or item.kind != "readout" or not 0 <= item.line < len(lines):
+        if (
+            item.__class__ is tuple
+            or item.kind not in ("drive", "readout", "wait")
+            or not 0 <= item.line < len(lines)
+        ):
             continue
         role, owner = lines[item.line]
-        if owner == qudit and role in ("readout", "coupling") and _overlap(window, item):
+        mine = owner == qudit and (
+            role == "drive" or (role in ("readout", "coupling") and item.kind == "readout")
+        )
+        if not mine and item.kind != "wait" and 0 <= item.tone < len(lines):
+            mine = item.tone != item.line and lines[item.tone] == ("drive", qudit)
+        if mine and _overlap(window, item):
             low = _first(item)
             high = low + item.end - item.start
             high += sum(

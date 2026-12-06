@@ -583,3 +583,62 @@ def test_a_neighbour_read_out_during_a_later_round_of_the_window_is_busy():
     assert window.result == (
         "left alone: small() drives qudit 1's drive line, and qudit 1 is busy from 1000 to 1100"
     )
+
+
+@pulse.kernel
+def held_and_busy_after_rounds(a, b, c, d, n: int, at: int, how: int):
+    # As read_after_rounds, with b's drive line held: b idles from 8 to the
+    # end, and its readout (how 0), a pulse at its tone from d's line (1) or
+    # a pulse on its own line (2), at `at`, meets the window of a later round
+    # only.
+    da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    drive(db, square(8, 0.1))
+    for _ in range(n):
+        drive(da, square(40, 0.1))
+        drive(dc, square(400, 0.1))
+        sync(da, dc)
+    if how == 2:
+        dd = get_drive_line(d)
+        wait(dd, at)
+        sync(db, dd)
+        drive(db, square(100, 0.05))
+        sync(db, da)
+    elif how == 1:
+        dd = get_drive_line(d)
+        wait(dd, at)
+        drive(dd, square(100, 0.05), tone=db.tone)
+        sync(db, dd, da)
+    else:
+        rb = get_readout_line(b)
+        wait(rb, at)
+        readout(rb, square(100, 0.05))
+        sync(db, rb, da)
+    drive(db, square(8, 0.1))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+@pytest.mark.parametrize("n", [4, 1000])
+@pytest.mark.parametrize("align", ["center", "start", "end"])
+@pytest.mark.parametrize("at", [1250, 1380, 1500])
+@pytest.mark.parametrize("how", [0, 1, 2])
+def test_a_neighbour_with_a_drive_line_busy_during_a_later_round_is_busy(
+    schedule, n, align, at, how
+):
+    rule = pulse.IdleReplacement(small, threshold=100, qudits=[Q[0]], align=align)
+    program = (
+        pulse.compile(held_and_busy_after_rounds, schedule=schedule)
+        .replace_idle(rule)
+        .lower(Q[0], Q[1], Q[2], Q[3], n, at, how)
+    )
+    (window,) = program.idle_windows
+    assert (window.start, window.end, window.filled) == (40, 400, False)
+    busy = re.fullmatch(
+        r"left alone: small\(\) drives qudit 1's drive line, and qudit 1 is busy from "
+        r"(\d+) to (\d+)",
+        window.result,
+    )
+    assert busy is not None, window.result
+    start, end = int(busy[1]), int(busy[2])
+    # Where the scheduler places it: as written under asap; rcp may place a
+    # pulse that waits on nothing later, still in a round of the window.
+    assert end - start == 100 and (start == at or schedule == "rcp")
