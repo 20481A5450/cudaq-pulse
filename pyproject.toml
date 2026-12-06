@@ -291,6 +291,11 @@ builtins = [
   "wf_add", "wf_mul", "wf_neg", "wf_scale", "wf_sub",
 ]
 
+[tool.ruff.format]
+# Shown in docs/tutorials/control_electronics.rst, whose code column holds 76
+# characters: formatted with `ruff format --line-length 76`.
+exclude = ["examples/controller_backend/sequencer_backend.py"]
+
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B"]
 # An external's placeholder result names its type: return float().

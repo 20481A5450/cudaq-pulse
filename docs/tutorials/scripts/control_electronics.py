@@ -135,7 +135,12 @@ from typing import Any
 import cudaq_pulse as pulse
 from cudaq_pulse import backends
 from cudaq_pulse.backends import IncompatibleBackendError
-from cudaq_pulse.controller import FORMAT, evaluate_expression, sample_waveform, shape_key
+from cudaq_pulse.controller import (
+    FORMAT,
+    evaluate_expression,
+    sample_waveform,
+    shape_key,
+)
 
 
 @dataclass(frozen=True)
@@ -148,8 +153,10 @@ class Step:
     start: int  # in clock cycles
     length: int
     segment: int = 0
-    condition: tuple[int, bool] | None = None  # (the readout it tests, the arm)
-    waveform: Mapping[str, Any] = field(default_factory=dict)  # of a drive or a readout
+    # (the readout it tests, the arm)
+    condition: tuple[int, bool] | None = None
+    # of a drive or a readout
+    waveform: Mapping[str, Any] = field(default_factory=dict)
     amplitude: complex = 0j
     frequency_hz: float = 0.0
     phase_rad: float = 0.0
@@ -175,8 +182,13 @@ def read_program(exported: Mapping[str, Any]) -> Program:
     """The records of an exported program. Nothing else reads the export."""
     if exported["format"] != FORMAT:
         raise IncompatibleBackendError(f"cannot read {exported['format']}")
-    channels = {line["line"]: f"{line['role']}{line['qudit']}" for line in exported["lines"]}
-    links = {int(key): link["name"] for key, link in exported["links"].items()}
+    channels = {
+        line["line"]: f"{line['role']}{line['qudit']}"
+        for line in exported["lines"]
+    }
+    links = {
+        int(key): link["name"] for key, link in exported["links"].items()
+    }
     steps = []
     for event in exported["events"]:
         kind = event["kind"]
@@ -189,12 +201,18 @@ def read_program(exported: Mapping[str, Any]) -> Program:
         if conditions:
             if len(conditions) > 1 or conditions[0]["test"] != "is_set":
                 raise IncompatibleBackendError(
-                    f"event {event['index']} tests more than one measurement register"
+                    f"event {event['index']} tests more than one "
+                    "measurement register"
                 )
-            step["condition"] = (conditions[0]["readouts"][0], conditions[0]["arm"])
+            step["condition"] = (
+                conditions[0]["readouts"][0],
+                conditions[0]["arm"],
+            )
         if kind in ("drive", "readout"):
             if event["frequency_hz"] is None or "tone" in event:
-                raise IncompatibleBackendError(f"event {event['index']} changes a tone at run time")
+                raise IncompatibleBackendError(
+                    f"event {event['index']} changes a tone at run time"
+                )
             amplitude = event["amplitude"]
             step.update(
                 waveform=event["waveform"],
@@ -206,7 +224,8 @@ def read_program(exported: Mapping[str, Any]) -> Program:
             answers = _answers(event["length"])
             if len(answers) != 1 or event["max_cycles"] is None:
                 raise IncompatibleBackendError(
-                    f"the wait {event['index']} needs one answer and an upper bound"
+                    f"the wait {event['index']} needs one answer and an "
+                    "upper bound"
                 )
             step.update(
                 max_length=event["max_cycles"],
@@ -222,7 +241,9 @@ def read_program(exported: Mapping[str, Any]) -> Program:
             Step(
                 index=event["index"],
                 kind=kind,
-                channel=event["link"] if kind in ("submit", "answer") else event["line"],
+                channel=event["link"]
+                if kind in ("submit", "answer")
+                else event["line"],
                 start=event["start_cycles"],
                 length=event["duration_cycles"],
                 segment=event["segment"],
@@ -233,7 +254,9 @@ def read_program(exported: Mapping[str, Any]) -> Program:
     # The converters' rate is the controller's, else one sample per cycle.
     rate = (exported.get("limits") or {}).get("sample_rate_ghz")
     samples_per_cycle = rate / exported["clock_ghz"] if rate else 1.0
-    return Program(exported["clock_ghz"], channels, links, steps, samples_per_cycle)
+    return Program(
+        exported["clock_ghz"], channels, links, steps, samples_per_cycle
+    )
 
 
 def _answers(expression: Any) -> set[int]:
@@ -250,7 +273,14 @@ program = read_program(scheduled.export_to_controller())
 print(dict(program.channels))
 for step in program.steps:
     shape = step.waveform["shape"]
-    print(step.kind, step.channel, step.start, step.length, shape, step.condition)
+    print(
+        step.kind,
+        step.channel,
+        step.start,
+        step.length,
+        shape,
+        step.condition,
+    )
 
 # Prints:
 #   {0: 'drive0', 1: 'readout0'}
@@ -269,24 +299,29 @@ class Listing:
     link's channel, in clock cycles. An instruction behind ``if m<k>:``
     lasts its length whether or not it plays: when the test fails the
     channel idles for that long. ``idle`` fills the time between two steps;
-    ``wait`` is a wait the program asked for. A register ``m<k>`` holds the outcome
-    of the acquisition that wrote it; a register ``r<k>`` holds an answer as
-    the function returned it.
+    ``wait`` is a wait the program asked for. A register ``m<k>`` holds the
+    outcome of the acquisition that wrote it; a register ``r<k>`` holds an
+    answer as the function returned it.
     """
 
     timestep: int
     waveforms: list[Any] = field(default_factory=list)
     channels: dict[str, list[str]] = field(default_factory=dict)
-    lines: dict[str, int] = field(default_factory=dict)  # each channel's line or link
+    # each channel's line or link
+    lines: dict[str, int] = field(default_factory=dict)
 
     def text(self) -> str:
         lines = [f"timestep: {self.timestep} cycles"]
         for number, samples in enumerate(self.waveforms):
             lines.append(f"w{number}: {len(samples)} samples")
         for name, instructions in self.channels.items():
-            unit = "clock cycles" if name.startswith("link:") else "timesteps"
+            unit = (
+                "clock cycles" if name.startswith("link:") else "timesteps"
+            )
             lines.append(f"{name} (times in {unit}):")
-            lines.extend(f"    {instruction}" for instruction in instructions)
+            lines.extend(
+                f"    {instruction}" for instruction in instructions
+            )
         return "\n".join(lines)
 
 
@@ -295,7 +330,9 @@ def lower(program: Program, timestep: int = 1) -> Listing:
     listing = Listing(timestep)
     table: dict[Any, int] = {}
     names = {**program.channels}
-    names.update({-1 - link: f"link:{name}" for link, name in program.links.items()})
+    names.update(
+        {-1 - link: f"link:{name}" for link, name in program.links.items()}
+    )
     cursor = dict.fromkeys(names, 0)
     last: dict[int, Step] = {}
     frequency: dict[int, float] = {}
@@ -304,11 +341,17 @@ def lower(program: Program, timestep: int = 1) -> Listing:
         listing.lines[name] = channel if channel >= 0 else -1 - channel
 
     for step in program.steps:
-        channel = -1 - step.channel if step.kind in ("submit", "answer") else step.channel
+        channel = (
+            -1 - step.channel
+            if step.kind in ("submit", "answer")
+            else step.channel
+        )
         out = listing.channels[names[channel]]
         unit = 1 if channel < 0 else timestep
         if step.start % unit or step.length % unit:
-            raise IncompatibleBackendError(f"step {step.index} is off the timestep")
+            raise IncompatibleBackendError(
+                f"step {step.index} is off the timestep"
+            )
         ticks = step.length // unit
         guard = ""
         if step.condition is not None:
@@ -321,27 +364,43 @@ def lower(program: Program, timestep: int = 1) -> Listing:
             if key not in table:
                 table[key] = len(listing.waveforms)
                 listing.waveforms.append(
-                    sample_waveform(step.waveform, step.length, program.samples_per_cycle)
+                    sample_waveform(
+                        step.waveform,
+                        step.length,
+                        program.samples_per_cycle,
+                    )
                     / step.amplitude
                 )
-            wave = f"w{table[key]} gain={abs(step.amplitude):g} phase={step.phase_rad:g}"
+            wave = (
+                f"w{table[key]} gain={abs(step.amplitude):g} "
+                f"phase={step.phase_rad:g}"
+            )
             if step.kind == "drive":
                 instruction = f"drive {wave} for {ticks}"
             else:
-                instruction = f"acquire {wave} for {ticks} into m{step.index}"
+                instruction = (
+                    f"acquire {wave} for {ticks} into m{step.index}"
+                )
         elif step.kind == "wait" and step.answer >= 0:
             # The sequencer waits the register's value, so the length the
-            # program computes must be that value in clock cycles and no more.
+            # program computes must be that value in clock cycles and no
+            # more.
             low, high = step.length, step.max_length
             for value in (low, high):
                 given = evaluate_expression(
-                    step.length_expression, {}, {step.answer: [float(value)]}
+                    step.length_expression,
+                    {},
+                    {step.answer: [float(value)]},
                 )
                 if given != value:
                     raise IncompatibleBackendError(
-                        f"the wait {step.index} is not its answer in clock cycles"
+                        f"the wait {step.index} is not its answer in "
+                        "clock cycles"
                     )
-            instruction = f"wait_reg r{step.answer}/{unit} min={low // unit} max={high // unit}"
+            instruction = (
+                f"wait_reg r{step.answer}/{unit} "
+                f"min={low // unit} max={high // unit}"
+            )
         elif step.kind == "wait":
             instruction = f"wait {ticks}"
         elif step.kind == "submit":
@@ -353,20 +412,29 @@ def lower(program: Program, timestep: int = 1) -> Listing:
         before = last.get(channel)
         if step.start < cursor[channel]:
             # Two steps at once on one channel: the two arms of one branch
-            # become one instruction; anything else this sequencer cannot do.
+            # become one instruction; anything else this sequencer cannot
+            # do.
             if before is None or not _two_arms(before, step):
                 raise IncompatibleBackendError(
-                    f"step {step.index} starts at cycle {step.start} while its channel is busy "
-                    f"until cycle {cursor[channel]}; a channel runs one instruction at a time"
+                    f"step {step.index} starts at cycle {step.start} while "
+                    f"its channel is busy until cycle {cursor[channel]}; a "
+                    "channel runs one instruction at a time"
                 )
             # The second arm may start later than the first: it idles first.
             lead = (step.start - before.start) // unit
-            out[-1] = f"{out[-1]} else: " + (f"idle {lead}; " if lead else "") + instruction
+            out[-1] = (
+                f"{out[-1]} else: "
+                + (f"idle {lead}; " if lead else "")
+                + instruction
+            )
             cursor[channel] = max(cursor[channel], step.start + step.length)
             continue
         if step.start > cursor[channel]:
             out.append(f"idle {(step.start - cursor[channel]) // unit}")
-        if step.kind in ("drive", "readout") and frequency.get(channel) != step.frequency_hz:
+        if (
+            step.kind in ("drive", "readout")
+            and frequency.get(channel) != step.frequency_hz
+        ):
             frequency[channel] = step.frequency_hz
             out.append(f"set_freq {step.frequency_hz:.0f}")
         out.append(guard + instruction)
@@ -380,7 +448,8 @@ def _two_arms(first: Step, second: Step) -> bool:
     return (
         first.condition is not None
         and second.condition is not None
-        and first.condition == (second.condition[0], not second.condition[1])
+        and first.condition
+        == (second.condition[0], not second.condition[1])
         and first.frequency_hz == second.frequency_hz
     )
 
@@ -483,9 +552,15 @@ print(wait_listing.text())
 
 # %% Check the lowering against the schedule
 _TIMED = re.compile(
-    r"(?:if (?:not )?m\d+: )?(?P<kind>drive|acquire|wait|send)\b.*? (?:for )?(?P<ticks>\d+)(?: into m\d+)?$"
+    r"(?:if (?:not )?m\d+: )?(?P<kind>drive|acquire|wait|send)\b.*? "
+    r"(?:for )?(?P<ticks>\d+)(?: into m\d+)?$"
 )
-_KINDS = {"drive": "drive", "acquire": "readout", "wait": "wait", "send": "submit"}
+_KINDS = {
+    "drive": "drive",
+    "acquire": "readout",
+    "wait": "wait",
+    "send": "submit",
+}
 
 
 def read_back(listing: Listing) -> list[dict[str, Any]]:
@@ -520,18 +595,30 @@ def read_back(listing: Listing) -> list[dict[str, Any]]:
                 if found is None:
                     raise ValueError(f"cannot read back {arm!r}")
                 length = int(found["ticks"]) * unit
-                events.append((cursor + lead, _KINDS[found["kind"]], line, length))
+                events.append(
+                    (cursor + lead, _KINDS[found["kind"]], line, length)
+                )
                 longest = max(longest, lead + length)
             cursor += longest
     events.sort(key=lambda event: event[0])
     return [
-        {"kind": kind, "line": line, "start_cycles": start, "duration_cycles": length}
+        {
+            "kind": kind,
+            "line": line,
+            "start_cycles": start,
+            "duration_cycles": length,
+        }
         for start, kind, line, length in events
     ]
 
 
 for event in read_back(listing):
-    print(event["kind"], event["line"], event["start_cycles"], event["duration_cycles"])
+    print(
+        event["kind"],
+        event["line"],
+        event["start_cycles"],
+        event["duration_cycles"],
+    )
 
 # Prints:
 #   drive 0 0 40
@@ -586,7 +673,9 @@ class SequencerBackend:
         timestep = self.control_system().cycles_per_timestep
         return lower(read_program(program), timestep)
 
-    def run(self, artifact: Listing, *, shots_count: int = 1) -> list[dict[str, int]]:
+    def run(
+        self, artifact: Listing, *, shots_count: int = 1
+    ) -> list[dict[str, int]]:
         self.hardware.upload(artifact)
         return self.hardware.run(shots_count)
 
