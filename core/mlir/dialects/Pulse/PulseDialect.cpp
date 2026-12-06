@@ -93,7 +93,8 @@ void PulseDialect::initialize() {
       >();
   [this]<typename... Ops>(List<Ops...>) {
     ((std::is_same_v<Ops, GetCouplingLineOp> ||
-              std::is_same_v<Ops, DriveBasebandOp>
+              std::is_same_v<Ops, DriveBasebandOp> ||
+              std::is_same_v<Ops, GetMoveLineOp> || std::is_same_v<Ops, MoveOp>
           ? void()
           : addOperations<Ops>()),
      ...);
@@ -103,6 +104,10 @@ void PulseDialect::initialize() {
       >{});
   addOperations<CallOp>();
   addOperations<LeaveIfOp>();
+  // In a file of its own (MoveLinesDialect.cpp), as the ops of coupling
+  // lines are, so that this file makes the models of the other ops as it
+  // did before move lines existed.
+  addMoveLines();
 }
 
 // PulseDialect::addCouplingLines is in CouplingLinesDialect.cpp: the models

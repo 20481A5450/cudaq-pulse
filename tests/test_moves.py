@@ -537,5 +537,44 @@ def test_a_program_that_moves_qudits_and_holds_a_coupling_line_is_refused():
         move(get_move_line(), a, to=(16,))
 
     q = tuned.qudits
-    with pytest.raises(pulse.PulseError, match="coupling line"):
+    # A move line is a control system's, and a coupling line is fetched only
+    # without one: compile refuses the coupling line.
+    with pytest.raises(
+        pulse.PulseError,
+        match="a program with a coupling line compiles and simulates without a control system only",
+    ):
         pulse.compile(both, quantum_system=tuned, control_system=BOX).lower(q[0], q[1], q[2], q[3])
+
+
+@pytest.mark.level0
+def test_the_site_tree_of_a_module_that_moves_qudits_and_holds_a_coupling_line_is_refused():
+    # Such a module is not compiled (above), but can be parsed: the walk of a
+    # coupled module has no move node, so site_tree() refuses it rather than
+    # read it without its moves.
+    from cudaq_pulse._native import MLIRPipeline
+
+    module = MLIRPipeline().parse_to_module(
+        textwrap.dedent(
+            """\
+            module attributes {pulse.moves, pulse.coupling_lines} {
+              func.func @both() {
+                %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+                %q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit
+                %c = pulse.get_coupling_line %q1 : (!pulse.qudit) -> !pulse.coupling_line
+                %mover = pulse.get_move_line {line = 0 : i64} : !pulse.move_line
+                %c1000 = arith.constant 1000 : i64
+                %long = pulse.duration_from_int %c1000 : (i64) -> !pulse.duration
+                %moved = pulse.move %mover, %long, %q0 {from_sites = array<i64: 0>,
+                    to_sites = array<i64: 16>} : (!pulse.move_line, !pulse.duration,
+                    !pulse.qudit) -> !pulse.move_line
+                return
+              }
+            }
+            """
+        )
+    )
+    with pytest.raises(
+        UnsupportedError,
+        match="a program that moves qudits and holds a coupling line is not supported yet",
+    ):
+        module.site_tree()

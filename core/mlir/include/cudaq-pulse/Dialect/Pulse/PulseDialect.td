@@ -53,6 +53,9 @@ def PulseDialect : Dialect {
     /// Registers the ops and the type of coupling lines, which initialize()
     /// leaves out (pulse::registerCouplingLines, CouplingLines.h).
     void addCouplingLines();
+    /// Registers the ops of move lines, which initialize() leaves out and
+    /// calls this for (MoveLinesDialect.cpp).
+    void addMoveLines();
     ::mlir::Type parseType(::mlir::DialectAsmParser &parser) const override;
     void printType(::mlir::Type type,
                    ::mlir::DialectAsmPrinter &printer) const override;

@@ -4735,10 +4735,10 @@ private:
           // And it starts once its controller can know that the run-time
           // waits of the others on its timeline ended.
           if (!waitEnds.empty()) {
-            start =
-                std::max(start, learnedFloorOf(t, owner, op,
-                                               !mlir::isa<pulse::WaitOp,
-                                                          pulse::MoveOp>(op)));
+            start = std::max(
+                start,
+                learnedFloorOf(t, owner, op,
+                               !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)));
             if (unlearned.wait)
               return refuseUnlearned();
           }

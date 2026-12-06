@@ -8593,7 +8593,6 @@ public:
 
     auto driveTy = pulse::DriveLineType::get(ctx_.get());
     auto readoutTy = pulse::ReadoutLineType::get(ctx_.get());
-    auto moveTy = pulse::MoveLineType::get(ctx_.get());
     // Whether a move line was taken (kOpAllocMove).
     bool tookMoveLine = false;
     auto toneTy = pulse::ToneType::get(ctx_.get());
@@ -9332,7 +9331,8 @@ public:
         if (!regions.empty())
           builder_->setInsertionPointToEnd(regions.front().parent);
         auto line = pulse::GetMoveLineOp::create(
-            *builder_, loc, moveTy, builder_->getI64IntegerAttr(p[0]));
+            *builder_, loc, pulse::MoveLineType::get(ctx_.get()),
+            builder_->getI64IntegerAttr(p[0]));
         bind(p[1], line.getResult());
         module->setAttr("pulse.moves", builder_->getUnitAttr());
         tookMoveLine = true;
@@ -9345,6 +9345,9 @@ public:
           throw std::invalid_argument("packed: malformed move payload");
         int64_t n = p[3];
         mlir::Value line = look(p[0]);
+        if (!mlir::isa<pulse::MoveLineType>(line.getType()))
+          throw std::invalid_argument("packed: a move on a line that is not a "
+                                      "move line");
         llvm::SmallVector<mlir::Value> qudits;
         for (int64_t j = 0; j < n; ++j)
           qudits.push_back(getQubit(p[4 + j]));
@@ -9353,7 +9356,7 @@ public:
         auto duration = pulse::DurationFromIntOp::create(*builder_, loc, durTy,
                                                          cycles.getResult());
         auto move = pulse::MoveOp::create(
-            *builder_, loc, moveTy, line, duration.getResult(), qudits,
+            *builder_, loc, line.getType(), line, duration.getResult(), qudits,
             builder_->getDenseI64ArrayAttr(llvm::ArrayRef(p + 4 + n, n)),
             builder_->getDenseI64ArrayAttr(llvm::ArrayRef(p + 4 + 2 * n, n)),
             /*start_cycles=*/{}, /*duration_cycles=*/{}, /*period_cycles=*/{});
@@ -9710,7 +9713,7 @@ public:
         if (tookMoveLine) [[unlikely]]
           for (int64_t j = 0; j < n; ++j)
             if (mlir::isa<pulse::MoveLineType>(inVals[j].getType()))
-              outTypes[j] = moveTy;
+              outTypes[j] = inVals[j].getType();
         if (n == 2) {
           if (inVals[0] == inVals[1]) [[unlikely]]
             rejectRepeatedLine(1, 2, cur);
@@ -11366,8 +11369,7 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "The lines and the scheduled ops with their numbers, times and "
            "the loops and branches they lie in")
       .def_prop_ro(
-          "moves",
-          [](PulseModule &self) { return self.hasMoves(); },
+          "moves", [](PulseModule &self) { return self.hasMoves(); },
           "Whether the module takes a move line (pulse.moves): its moves are "
           "read from site_tree(), as no event lists them")
       .def("controller_dependencies", &PulseModule::controller_dependencies,
