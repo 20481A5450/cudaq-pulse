@@ -708,10 +708,28 @@ lines or tones of two qudits, two tones made apart or two links as one
 result is refused, and so is a loop that yields another than it takes in:
 what follows would play on a line that depends on the path. A qudit picked
 by an operation such as ``arith.select``, or passed through a branch or a
-loop, is refused too. A control system
-with line delays, or a controller with ``max_instructions`` or
-``max_program_duration``, is refused: ``load`` does not apply or check those
-yet.
+loop, is refused too. A controller with ``max_instructions`` or
+``max_program_duration`` is refused: ``load`` does not check those yet.
+
+On a control system with line delays (a line's ``delay_ns``, see
+:ref:`line-delays`) the schedule as written is in scheduled time, before
+the delays (``pulse.schedule_state = #pulse.schedule_state<timed>``), and
+``load`` places it as ``compile`` places a kernel after scheduling it: every
+drive, readout and wait on a delayed line starts that line's delay later,
+the changes of the tones are then placed again where ``compile`` places
+them after the delays (whatever starts the module gave them), and the rest of a delay that is not a whole step of the
+line's grid is the line's fine delay (``program.fine_delays``,
+``fine_delay_ns`` in the export). Calls are written out first, so each
+operation of a call moves with its line. The program is then placed, and
+verified so: a branch that starts before a delayed readout ends is
+refused, and so is a fine delay the controller does not add, as ``compile``
+refuses it. A function whose delays are applied already
+(``pulse.schedule_state = #pulse.schedule_state<placed>``, as in a compiled
+program's module on delayed lines), as the entry or as a function a call
+runs, is refused: which delays such a schedule holds is not known, and
+``load`` applies the control system's own. With ``schedule=`` (below) the
+entry is scheduled on its delayed lines as a kernel is, and placed by the
+schedule passes.
 
 Assembly is the form to pass between different builds: it holds an
 operation's properties by name. Bytecode holds them by position, in the
@@ -878,8 +896,11 @@ to schedule it with, one of ``compile``'s (``"asap"``, ``"alap"``, ``"rcp"``,
 system), as in ``pulse.load(text, entry="shot", qudits=qudits,
 schedule="asap")``, and ``load`` then schedules the entry where a compiled
 program is scheduled: on its qudits, with the control system's clocks on it.
-Only the entry is scheduled: a function it calls is kept as it is, and a
-call of a function that is not scheduled is refused.
+On lines with a delay the passes then start each line's operations its
+delay later, as for a compiled kernel, and the loaded program is the kernel
+compiled on that control system: the same schedule, export, fine delays and
+simulation. Only the entry is scheduled: a function it calls is kept as it
+is, and a call of a function that is not scheduled is refused.
 
 A call in such a function states no start and is placed by the function it
 runs, on each line: a line that function first uses at its cycle 40 is free
@@ -950,8 +971,9 @@ definition, with any grid and limits part, and the delay in program cycles
 of the line of each line and tone argument (``@x.delay3.3`` for a drive
 line and its tone 3 cycles late, ``@cx.grid12.5.delay3.3.0.0``), states
 ``pulse.line_delays``, and is shared by every call with those delays.
-``pulse.load`` does not schedule a function on a control system with line
-delays yet.
+``pulse.load(..., schedule=)`` on a control system with line delays
+schedules the entry so, and writes each call out from the function it runs,
+the copy included.
 
 A readout is a gate like any other: the function a call runs may return
 the measurement its readout makes, and whatever reads it (a branch, a

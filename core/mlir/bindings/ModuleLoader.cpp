@@ -54,6 +54,7 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
+#include "cudaq-pulse/Analysis/LineDelay.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
@@ -397,17 +398,34 @@ public:
           "starts after that");
     return true;
   }
+  /// Refuses the call of `name`, a function whose lines' delays are applied:
+  /// which delays its schedule holds is not known.
+  [[noreturn, gnu::cold, gnu::noinline]] static void
+  refusePlaced(const std::string &caller, const std::string &name) {
+    throw std::invalid_argument(
+        "load: " + caller + " calls " + name +
+        ", which is placed (its lines' delays applied); a function a call "
+        "runs is timed, and load applies the control system's delays");
+  }
   /// The function `caller` calls by `name`, checked to be one a call can be
   /// written in place of: defined, scheduled, one block that ends in a
-  /// return, and no loop, schedule block or qudit of its own.
+  /// return, and no loop, schedule block or qudit of its own. With
+  /// `copies`, for calls the schedule passes placed, it may be one of their
+  /// copies for lines with a delay, which is placed.
   static mlir::func::FuncOp calledFunction(mlir::ModuleOp source,
                                            const std::string &caller,
-                                           const std::string &name) {
+                                           const std::string &name,
+                                           bool copies) {
     auto callee = source.lookupSymbol<mlir::func::FuncOp>(name);
     if (!callee || callee.isDeclaration())
       throw std::invalid_argument("load: " + caller + " calls " + name +
                                   ", which the module does not define");
-    if (pulse::scheduleStateOf(callee) != pulse::ScheduleState::Timed)
+    pulse::ScheduleState state = pulse::scheduleStateOf(callee);
+    if (state == pulse::ScheduleState::Placed &&
+        !(copies && callee->hasAttr(pulse::kLineDelaysAttr)))
+      refusePlaced(caller, name);
+    if (state != pulse::ScheduleState::Timed &&
+        state != pulse::ScheduleState::Placed)
       throw std::invalid_argument("load: " + caller + " calls " + name +
                                   ", which is not scheduled");
     if (!llvm::hasSingleElement(callee.getBody()))
@@ -502,7 +520,8 @@ public:
   static Written writtenBy(mlir::ModuleOp source, const std::string &caller,
                            const std::string &name,
                            llvm::StringMap<Written> &known,
-                           llvm::SmallVectorImpl<std::string> &open) {
+                           llvm::SmallVectorImpl<std::string> &open,
+                           bool copies) {
     auto found = known.find(name);
     if (found != known.end()) {
       if (open.size() + found->second.calls > kMostCallDepth + 1)
@@ -514,7 +533,7 @@ public:
                                   " calls a function that calls itself");
     if (open.size() > kMostCallDepth)
       refuseCallDepth(open.front());
-    mlir::func::FuncOp callee = calledFunction(source, caller, name);
+    mlir::func::FuncOp callee = calledFunction(source, caller, name, copies);
     open.push_back(name);
     Written written;
     // The callee's own calls are counted after the walk, not from inside
@@ -531,8 +550,8 @@ public:
     });
     for (pulse::CallOp nested : nestedCalls) {
       refuseUnplaced(nested, name, /*called=*/true);
-      Written below =
-          writtenBy(source, name, nested.getCallee().str(), known, open);
+      Written below = writtenBy(source, name, nested.getCallee().str(), known,
+                                open, copies);
       written.operations =
           std::min(written.operations + below.operations, kMostWritten + 1);
       written.calls = std::max(written.calls, below.calls + 1);
@@ -572,6 +591,8 @@ public:
               " calls a function named main, the name the "
               "loaded function takes");
         refuseUnsupported(callee, /*called=*/true);
+        if (pulse::scheduleStateOf(callee) == pulse::ScheduleState::Placed)
+          refusePlaced(caller, name);
         auto copy = mlir::cast<mlir::func::FuncOp>(callee->clone());
         module.push_back(copy);
         open.push_back(copy);
@@ -599,8 +620,8 @@ public:
     for (pulse::CallOp call : calls) {
       refuseUnplaced(call, entry, /*called=*/false);
       llvm::SmallVector<std::string> open{entry};
-      Written below =
-          writtenBy(source, entry, call.getCallee().str(), counts, open);
+      Written below = writtenBy(source, entry, call.getCallee().str(), counts,
+                                open, present);
       if (regionsAround(call) + below.nesting > kMostNesting - 2)
         refuseNesting(entry);
       written += below.operations;
@@ -820,6 +841,14 @@ public:
           schedule +
           "\" was given; drop schedule=, or give a function that is not "
           "scheduled");
+    // A schedule as written is in scheduled time: the caller applies the
+    // control system's line delays to it (applyLineDelays below).
+    if (schedule.empty() && state == pulse::ScheduleState::Placed)
+      throw std::invalid_argument(
+          "load: " + entry +
+          " is placed (pulse.schedule_state<placed>: its lines' delays are "
+          "applied); load takes a function scheduled before its lines' "
+          "delays (timed) and applies the control system's own");
     if (schedule.empty() && state != pulse::ScheduleState::Timed)
       throw std::invalid_argument(
           "load: " + entry +
@@ -1872,6 +1901,47 @@ bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {
     Loader::refuseUnsupported(main, /*called=*/false, /*written=*/true,
                               /*bound=*/true);
   return true;
+}
+
+bool applyLineDelays(mlir::ModuleOp module) {
+  auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+  if (!main || pulse::scheduleStateOf(main) != pulse::ScheduleState::Timed)
+    return false;
+  const pulse::ClockAttributes clocks(module);
+  if (!clocks.delayed())
+    return false;
+  pulse::LineDelays lines(clocks);
+  constexpr int64_t longest = int64_t(1) << 60;
+  bool moved = false;
+  main.walk([&](mlir::Operation *op) {
+    std::optional<int64_t> start = pulse::startCycles(op);
+    if (!start)
+      return;
+    // Tone changes are placed again once the pulses have moved (the
+    // binding runs pulse-frame-changes), as for a compiled program.
+    int64_t shift = lines.of(op);
+    if (shift == 0)
+      return;
+    llvm::SmallVector<int64_t, 2> last;
+    for (mlir::scf::ForOp loop : pulse::enclosingLoops(op, main))
+      last.push_back(
+          std::max<int64_t>(0, pulse::constantTripCount(loop).value_or(1) - 1));
+    // The loader held every start in the last trip and every duration to
+    // 2^50 cycles, and a delay is at most 2^60: the sum does not overflow.
+    if (pulse::scheduledStart(op, last).value_or(*start) +
+            pulse::durationCycles(op).value_or(0) + shift >
+        longest)
+      throw std::invalid_argument(
+          "load: the program lasts more than 2**60 cycles with its lines "
+          "delayed (their delay_ns), more than a schedule counts");
+    pulse::setStartCycles(op, *start + shift);
+    moved = true;
+  });
+  if (moved)
+    main->setAttr(pulse::kScheduleStateAttr,
+                  pulse::ScheduleStateAttr::get(module.getContext(),
+                                                pulse::ScheduleState::Placed));
+  return moved;
 }
 
 } // namespace cudaq_pulse::loader

@@ -3355,39 +3355,6 @@ def test_a_requested_schedule_is_one_of_compiles(system):
         pulse.load(UNSCHEDULED, entry="shot", qudits=system.qudits[:2], schedule="soon")
 
 
-def test_line_delays_are_refused_in_the_words_of_what_was_asked(system):
-    """A control system with line delays is refused with or without
-    *schedule*: without, because the schedule as written would move; with,
-    because the function is not scheduled on delayed lines yet."""
-    from cudaq_pulse.controller import DriveLine, ReadoutLine
-
-    delayed = pulse.ControlSystem(
-        controllers=[
-            pulse.Controller(
-                drive_lines=[DriveLine(q, delay_ns=1.5 if q == 0 else 0.0) for q in range(2)],
-                readout_lines=[ReadoutLine(q) for q in range(2)],
-            )
-        ]
-    )
-    with pytest.raises(
-        pulse.UnsupportedError,
-        match=r"load\(\) does not schedule a function on a control system with line delays yet; "
-        "load on a control system without line delays",
-    ):
-        pulse.load(
-            UNSCHEDULED,
-            entry="shot",
-            qudits=system.qudits[:2],
-            schedule="asap",
-            control_system=delayed,
-        )
-    with pytest.raises(
-        pulse.UnsupportedError,
-        match=r"load\(\) keeps the function's schedule, and this control system has line delays",
-    ):
-        pulse.load(MODULE, entry="round", qudits=system.qudits[:2], control_system=delayed)
-
-
 def test_a_module_given_as_bytecode_is_scheduled_as_its_assembly_is(system):
     from cudaq_pulse._native import _cudaq_pulse_native as native
 
