@@ -96,6 +96,7 @@ if TYPE_CHECKING:
     from ._controller_cost import usage as usage
     from ._coupling_lines import CouplingLine as CouplingLine
     from ._device import QuantumSystem
+    from ._move_lines import MoveLine as MoveLine
     from ._op_classes import ExpressionTerm as ExpressionTerm
     from ._op_classes import OpClass as OpClass
     from ._op_tables import OpCounts as OpCounts
@@ -121,6 +122,7 @@ __all__ = [
     "FunctionUsage",
     "LimitExceeded",
     "LinkUsage",
+    "MoveLine",
     "OpClass",
     "OpCounts",
     "OpCycles",
@@ -3836,6 +3838,7 @@ class ControllerNames(Protocol):
     if TYPE_CHECKING:
         CouplingLine: type[CouplingLine]
         DriveLine: type[DriveLine]
+        MoveLine: type[MoveLine]
         ReadoutLine: type[ReadoutLine]
         UpdateBus: type[UpdateBus]
         ExpressionTerm: type[ExpressionTerm]
@@ -3907,6 +3910,7 @@ class _Loaded(str):
 _ELSEWHERE = {
     "CouplingLine": "cudaq_pulse._coupling_lines",
     "DriveLine": "cudaq_pulse._system",
+    "MoveLine": "cudaq_pulse._move_lines",
     "ReadoutLine": "cudaq_pulse._system",
     "UpdateBus": "cudaq_pulse._system",
     "ExpressionTerm": "cudaq_pulse._op_classes",
@@ -3949,6 +3953,7 @@ class _ControllerModule(types.ModuleType):
         OpCycles: Any
         CouplingLine: Any
         DriveLine: Any
+        MoveLine: Any
         ReadoutLine: Any
         UpdateBus: Any
 
@@ -3966,6 +3971,7 @@ class _ControllerModule(types.ModuleType):
     OpCycles = _Loaded("OpCycles")
     CouplingLine = _Loaded("CouplingLine")
     DriveLine = _Loaded("DriveLine")
+    MoveLine = _Loaded("MoveLine")
     ReadoutLine = _Loaded("ReadoutLine")
     UpdateBus = _Loaded("UpdateBus")
 

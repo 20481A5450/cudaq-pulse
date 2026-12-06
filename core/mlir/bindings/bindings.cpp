@@ -239,6 +239,8 @@ constexpr int kOpLeaveValues = 48;
 constexpr int kOpExpectation = 49;
 constexpr int kOpCouplingTone = 50;
 constexpr int kOpDriveCouplingToned = 51;
+constexpr int kOpAllocMove = 52;
+constexpr int kOpMove = 53;
 // A payload length of 0xFF means the length is in the next word.
 constexpr int kExtendedPayload = 0xFF;
 
@@ -728,6 +730,23 @@ unknownValue(const llvm::DenseMap<int64_t, MixedResult> &mixed, int64_t vid) {
   throw Unsupported(std::string("a program that holds a coupling line cannot "
                                 "hold ") +
                     what + " yet");
+}
+
+/// Whether the `len` packed words at `d` hold a record of a coupling line
+/// (its fetch, a pulse on it, its tone). This compilation also decodes a
+/// program that takes a move line and no coupling line (kOpAllocMove), which
+/// the refusals beside a coupling line do not concern: its module goes to the
+/// walks and passes of programs without one.
+inline bool holdsCouplingRecord(const int64_t *d, size_t len) {
+  for (size_t cur = 0; cur < len;) {
+    const RecordHeader header = readRecordHeader(d, cur, len);
+    if (header.opcode == kOpAllocCoupling ||
+        header.opcode == kOpDriveCoupling || header.opcode == kOpCouplingTone ||
+        header.opcode == kOpDriveCouplingToned)
+      return true;
+    cur += header.headerWords + static_cast<size_t>(header.plen);
+  }
+  return false;
 }
 
 /// madeFrom for a pulse on a coupling line.
@@ -1379,8 +1398,8 @@ inline double i2f(int64_t bits) {
 /// only at run time: anything but a line, a tone or a link.
 static bool yieldsValue(mlir::Type type) {
   return !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                    pulse::ToneType, pulse::QuditType, classical::LinkType>(
-      type);
+                    pulse::ToneType, pulse::QuditType, classical::LinkType,
+                    pulse::MoveLineType>(type);
 }
 
 /// The native frequency of a runtime qudit's line stands in the arguments
@@ -1509,7 +1528,7 @@ struct SegmentWalk {
       return classical::intAttr(op, names.timeline);
     for (mlir::Value operand : op->getOperands())
       if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                    pulse::ToneType>(operand.getType())) {
+                    pulse::ToneType, pulse::MoveLineType>(operand.getType())) {
         mlir::Operation *allocation = trace(operand);
         return allocation ? classical::intAttr(allocation, names.timeline) : 0;
       }
@@ -3633,6 +3652,20 @@ struct Slots {
 };
 #include "ControllerProgram.h"
 
+/// Raises UnsupportedError: a program that moves qudits has no export.
+/// Formats /1 and /2 have no event for a move; a backend reads the moves
+/// from the scheduled program's tree.
+[[noreturn]] static void refuseMoves() {
+  nb::object error =
+      nb::module_::import_("cudaq_pulse._errors").attr("UnsupportedError");
+  PyErr_SetString(error.ptr(),
+                  "cannot export the program: it moves qudits (move() on a "
+                  "move line), and the export formats /1 and /2 have no event "
+                  "for a move; the program compiles, is scheduled and checked, "
+                  "and a backend reads its moves from its scheduled tree");
+  throw nb::python_error();
+}
+
 /// Raises UnsupportedError if `walk` played or changed a tone of a
 /// transition of a qudit with a carrier per transition: an export gives a
 /// tone its frequency alone, as an offset from its line's qudit's carrier,
@@ -3711,7 +3744,8 @@ struct SimulationProgram {
 
 static bool isThreadedType(mlir::Type type) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                   pulse::ToneType, classical::LinkType>(type);
+                   pulse::ToneType, classical::LinkType, pulse::MoveLineType>(
+      type);
 }
 
 static bool isReadoutOp(mlir::Operation *op) {
@@ -3957,6 +3991,16 @@ public:
     return askedCouplingLines();
   }
 
+  /// Whether the module takes a move line (pulse.moves). Only a context
+  /// that registers coupling lines registers move lines, so until one has,
+  /// nothing is asked of the module.
+  [[gnu::always_inline]] bool takesMoveLine() {
+    if (!__atomic_load_n(&pulse::couplingLinesRegistered, __ATOMIC_RELAXED))
+        [[likely]]
+      return false;
+    return (*module_)->hasAttr("pulse.moves");
+  }
+
   [[gnu::noinline, gnu::cold]] bool askedCouplingLines() {
     if (saysCouplingLines_ < 0)
       __atomic_store_n(&saysCouplingLines_,
@@ -4103,9 +4147,10 @@ public:
   std::tuple<std::string, std::string, bool, std::vector<std::string>>
   serialize() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    // A module that holds a coupling line says so in its producer string,
-    // so that load() reads it into a context that registers their ops.
-    const char *producer = saysCouplingLines()
+    // A module that holds a coupling line or a move line says so in its
+    // producer string, so that load() reads it into a context that
+    // registers their ops.
+    const char *producer = saysCouplingLines() || takesMoveLine()
                                ? cudaq_pulse::kCoupledBytecodeProducer
                                : cudaq_pulse::kBytecodeProducer;
     auto write = [producer](mlir::ModuleOp module) {
@@ -4200,7 +4245,8 @@ public:
   /// readout and wait, once per loop iteration and in program order. Both arms
   /// of a conditional are listed. Lines are numbered in allocation order. A
   /// classical call adds a "submit" and an "answer" event, whose line is the
-  /// link id and whose qubit is -1.
+  /// link id and whose qubit is -1. A move, and a wait on a move line, are
+  /// no event of a line of a qudit: site_tree() lists them.
   std::vector<Event> events() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
 #if !PULSE_BINDINGS_COUPLED
@@ -4223,6 +4269,9 @@ public:
         if (mlir::isa<PULSE_LINE_PULSES>(op)) {
           requireExportedMode(&op);
           mlir::Operation *allocation = trace(op.getOperand(0));
+          // A wait on a move line, which belongs to no qudit.
+          if (!allocation && onMoveLine(op)) [[unlikely]]
+            continue;
           int64_t line = allocation ? lineIndex.lookup(allocation) : -1;
 #if PULSE_BINDINGS_COUPLED
           int64_t qubit = allocation ? eventQudit(allocation) : -1;
@@ -4507,6 +4556,8 @@ public:
           for (mlir::Operation &op : block) {
             if (mlir::isa<PULSE_LINE_PULSES>(op)) {
               mlir::Operation *allocation = trace(op.getOperand(0));
+              if (!allocation && onMoveLine(op)) [[unlikely]]
+                continue;
               int64_t line = allocation ? lineIndex.lookup(allocation) : -1;
 #if PULSE_BINDINGS_COUPLED
               int64_t qubit = allocation ? eventQudit(allocation) : -1;
@@ -4901,6 +4952,42 @@ public:
   // (a written wait is not merged, a written drive not fused with one of
   // the kernel's).
 
+  /// The site_tree node of `move`, numbered `site`, on line `line`, with
+  /// its start in the first iteration of the loops around it (`iteration`,
+  /// all 0) and its shift per iteration of each.
+  LLVM_ATTRIBUTE_NOINLINE static nb::tuple
+  moveNode(pulse::MoveOp move, nb::object site, int64_t line,
+           llvm::SmallVectorImpl<int64_t> &iteration) {
+    mlir::Operation *op = move.getOperation();
+    std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
+    nb::list shifts;
+    if (start)
+      for (int64_t &k : iteration) {
+        k = 1;
+        std::optional<int64_t> next = pulse::scheduledStart(op, iteration);
+        k = 0;
+        shifts.append(next ? nb::cast(*next - *start) : nb::none());
+      }
+    nb::list qudits, from, to;
+    for (mlir::Value qudit : move.getQudits()) {
+      auto alloc = qudit.getDefiningOp<pulse::QuditAllocOp>();
+      qudits.append(alloc ? alloc.getQuditAttr().getInt() : int64_t{-1});
+    }
+    for (int64_t s : move.getFromSites())
+      from.append(s);
+    for (int64_t s : move.getToSites())
+      to.append(s);
+    return nb::make_tuple("move", std::move(site), line, int64_t{-1}, start,
+                          pulse::scheduledDuration(op), shifts, false, qudits,
+                          from, to);
+  }
+
+  /// Whether `op` (a drive, readout or wait whose line traces to no
+  /// acquisition) is on a move line.
+  LLVM_ATTRIBUTE_NOINLINE static bool onMoveLine(mlir::Operation &op) {
+    return mlir::isa<pulse::MoveLineType>(op.getOperand(0).getType());
+  }
+
   /// The site number a packed site record gave `op`, if any.
   static std::optional<int64_t> siteOf(mlir::Operation *op) {
     auto loc = mlir::dyn_cast<mlir::FileLineColLoc>(op->getLoc());
@@ -4939,9 +5026,21 @@ public:
   ///   of each, outermost first, and whether its length is known only when
   ///   the program runs;
   /// - ("sync", site, lines);
+  /// - ("move", site, line, -1, start_cycles, duration_cycles, shifts,
+  ///   False, qudits, from_sites, to_sites) for a move: the eight fields
+  ///   above, then the qudits it carries (-1 for a runtime one), the sites
+  ///   they leave (-1 where that depends on the path the program took) and
+  ///   the sites they reach. Its line is a move line, which the lines list
+  ///   as ("move", its index among the control system's move lines);
   /// - ("answer",) for a blocking wait on a classical answer;
   /// - ("for", trips, nodes) for a loop;
   /// - ("if", nodes, nodes) for the two arms of a branch.
+  /// Whether the module takes a move line (the attribute pulse.moves).
+  bool hasMoves() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return takesMoveLine();
+  }
+
   nb::tuple site_tree() {
     // The tree has no node for a pulse.call: a module that holds calls is
     // read through event_tree(), or after its calls are written out.
@@ -4952,11 +5051,31 @@ public:
           "(pulse-expand-calls)");
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     // Asked once of the module (Variant.h, saysCouplingLines).
-    if (saysCouplingLines()) [[unlikely]]
+    if (saysCouplingLines()) [[unlikely]] {
+      // The coupled walk has no move node: a program with both is refused
+      // rather than read without its moves.
+      if ((*module_)->hasAttr("pulse.moves")) {
+        nb::object error = nb::module_::import_("cudaq_pulse._errors")
+                               .attr("UnsupportedError");
+        PyErr_SetString(error.ptr(),
+                        "a program that moves qudits and holds a coupling "
+                        "line is not supported yet");
+        throw nb::python_error();
+      }
       return coupledSiteTree();
+    }
     llvm::DenseMap<mlir::Operation *, int64_t> lineIndex;
     nb::list lines;
+    // A module that takes a move line lists it among its lines: one test
+    // for the module, not one per op.
+    bool moves = takesMoveLine();
     module_->walk([&](mlir::Operation *op) {
+      if (moves) [[unlikely]]
+        if (auto move = mlir::dyn_cast<pulse::GetMoveLineOp>(op)) {
+          lineIndex.try_emplace(op, static_cast<int64_t>(lineIndex.size()));
+          lines.append(nb::make_tuple("move", move.getLine()));
+          return;
+        }
       if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
         return;
       lineIndex.try_emplace(op, static_cast<int64_t>(lineIndex.size()));
@@ -4970,6 +5089,9 @@ public:
     const AttrNames &names = ContextStore::names(ctx_.get(), ownNames);
     auto indexOf = [&](mlir::Value value) -> int64_t {
       mlir::Operation *allocation = trace(value);
+      // A move line belongs to no qudit: the tracer gives none.
+      if (!allocation && moves) [[unlikely]]
+        allocation = pulse::moveLineOf(value);
       if (!allocation)
         return -1;
       auto found = lineIndex.find(allocation);
@@ -4982,6 +5104,11 @@ public:
     std::function<void(mlir::Block &, nb::list &)> build =
         [&](mlir::Block &block, nb::list &out) {
           for (mlir::Operation &op : block) {
+            if (moves && mlir::isa<pulse::MoveOp>(op)) [[unlikely]] {
+              out.append(moveNode(mlir::cast<pulse::MoveOp>(op), site(op),
+                                  indexOf(op.getOperand(0)), iteration));
+              continue;
+            }
             bool played = mlir::isa<pulse::DriveOp, pulse::ReadoutOp>(op);
             bool wait = mlir::isa<pulse::WaitOp>(op);
             if (played || wait ||
@@ -5444,6 +5571,8 @@ public:
       throw std::invalid_argument("controller_program: a controller's ratio "
                                   "and grid are positive, on a walk of every "
                                   "execution");
+    if (exportable && takesMoveLine()) [[unlikely]]
+      refuseMoves();
     ControllerWalk walk(*module_, rolled ? ControllerWalk::Walk::Rolled
                                          : ControllerWalk::Walk::Every);
     walk.runTime = runTime_;
@@ -8444,7 +8573,8 @@ private:
 
 bool isTimedPulseType(mlir::Type type) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                   pulse::ToneType, pulse::MeasurementType>(type) ||
+                   pulse::ToneType, pulse::MeasurementType,
+                   pulse::MoveLineType>(type) ||
          pulse::isClassicalType(type);
 }
 
@@ -8720,6 +8850,8 @@ public:
     const size_t len = stream.shape(0);
 #if !PULSE_BINDINGS_COUPLED
     SharedContextPool::charge(ctx_.get(), static_cast<int64_t>(len));
+#else
+    const bool coupling = holdsCouplingRecord(d, len);
 #endif
   // Where the decoding starts again in a context with the simulation dialect
   // (kOpExpectation): everything below is made anew.
@@ -8801,6 +8933,8 @@ public:
 
     auto driveTy = pulse::DriveLineType::get(ctx_.get());
     auto readoutTy = pulse::ReadoutLineType::get(ctx_.get());
+    // Whether a move line was taken (kOpAllocMove).
+    bool tookMoveLine = false;
     auto toneTy = pulse::ToneType::get(ctx_.get());
     auto wfTy = pulse::WaveformType::get(ctx_.get());
     auto durTy = pulse::DurationType::get(ctx_.get());
@@ -9290,11 +9424,12 @@ public:
           } else if (madeOnCouplingLine(other, then)) {
             entry = then;
           } else if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                               pulse::ToneType, pulse::CouplingLineType>(
-                         then.getType())) {
+                               pulse::ToneType, pulse::CouplingLineType,
+                               pulse::MoveLineType>(then.getType())) {
 #else
           } else if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                               pulse::ToneType>(then.getType())) {
+                               pulse::ToneType, pulse::MoveLineType>(
+                         then.getType())) {
 #endif
             mlir::Value a = enteringArm(then, region.body.get(), entered);
             mlir::Value b = enteringArm(other, region.elseBody.get(), entered);
@@ -9372,9 +9507,10 @@ public:
       }
       case kOpBlockBegin: {
 #if PULSE_BINDINGS_COUPLED
-        refuseBesideCouplingLine(
-            "a kernel with its own schedule (schedule=); compile with "
-            "flatten_schedules=True");
+        if (coupling)
+          refuseBesideCouplingLine(
+              "a kernel with its own schedule (schedule=); compile with "
+              "flatten_schedules=True");
 #endif
         // [policy (0 = asap, 1 = alap), callee name bytes, name words...,
         //  max_duration_cycles (optional)]
@@ -9580,6 +9716,59 @@ public:
                              readout_freqs);
 #endif
 
+      case kOpAllocMove: {
+#if !PULSE_BINDINGS_COUPLED
+        // A context registers move lines beside coupling lines: a program
+        // that takes one, in a context that does not, is decoded again from
+        // its start by the file's second compilation, in one that does.
+        if (!pulse::holdsCouplingLines(*ctx_)) [[unlikely]]
+          return decodeCoupled(stream, clock_ghz, qudit_count, qubit_freqs,
+                               param_names, param_types, name, slot_count,
+                               readout_freqs);
+#endif
+        // [move line index, result]: made before the regions around it, as
+        // a qudit is, so that every later use is dominated.
+        requirePayload(2);
+        if (p[0] < 0)
+          throw std::invalid_argument("packed: negative move line index");
+        mlir::OpBuilder::InsertionGuard guard(*builder_);
+        if (!regions.empty())
+          builder_->setInsertionPointToEnd(regions.front().parent);
+        auto line = pulse::GetMoveLineOp::create(
+            *builder_, loc, pulse::MoveLineType::get(ctx_.get()),
+            builder_->getI64IntegerAttr(p[0]));
+        bind(p[1], line.getResult());
+        module->setAttr("pulse.moves", builder_->getUnitAttr());
+        tookMoveLine = true;
+        break;
+      }
+
+      case kOpMove: {
+        // [line, result line, cycles, n, n qudits, n from-sites, n to-sites]
+        if (plen < 4 || p[3] < 1 || plen != 4 + 3 * p[3] || p[2] < 1)
+          throw std::invalid_argument("packed: malformed move payload");
+        int64_t n = p[3];
+        mlir::Value line = look(p[0]);
+        if (!mlir::isa<pulse::MoveLineType>(line.getType()))
+          throw std::invalid_argument("packed: a move on a line that is not a "
+                                      "move line");
+        llvm::SmallVector<mlir::Value> qudits;
+        for (int64_t j = 0; j < n; ++j)
+          qudits.push_back(getQubit(p[4 + j]));
+        auto cycles =
+            mlir::arith::ConstantIntOp::create(*builder_, loc, p[2], 64);
+        auto duration = pulse::DurationFromIntOp::create(*builder_, loc, durTy,
+                                                         cycles.getResult());
+        auto move = pulse::MoveOp::create(
+            *builder_, loc, line.getType(), line, duration.getResult(), qudits,
+            builder_->getDenseI64ArrayAttr(llvm::ArrayRef(p + 4 + n, n)),
+            builder_->getDenseI64ArrayAttr(llvm::ArrayRef(p + 4 + 2 * n, n)),
+            /*start_cycles=*/{}, /*duration_cycles=*/{}, /*period_cycles=*/{});
+        bind(p[1], move.getUpdatedLine());
+        lengthen(p[2], cur);
+        break;
+      }
+
       case kOpAllocTone: {
         if (plen != 5)
           requirePayload(3);
@@ -9721,8 +9910,9 @@ public:
 
       case kOpSelect: {
 #if PULSE_BINDINGS_COUPLED
-        refuseBesideCouplingLine(
-            "a value a measurement selects while the program runs");
+        if (coupling)
+          refuseBesideCouplingLine(
+              "a value a measurement selects while the program runs");
 #endif
         // [result id, condition (a measurement or i1), then id, else id]
         requirePayload(4);
@@ -9923,6 +10113,12 @@ public:
                                         : mlir::Type(driveTy));
 #endif
         }
+        // A move line is written as a drive line: its value says it is not.
+        // Only a program that took one has one.
+        if (tookMoveLine) [[unlikely]]
+          for (int64_t j = 0; j < n; ++j)
+            if (mlir::isa<pulse::MoveLineType>(inVals[j].getType()))
+              outTypes[j] = inVals[j].getType();
         if (n == 2) {
           if (inVals[0] == inVals[1]) [[unlikely]]
             rejectRepeatedLine(1, 2, cur);
@@ -10131,7 +10327,8 @@ public:
 
       case kOpClassicalDeclare: {
 #if PULSE_BINDINGS_COUPLED
-        refuseBesideCouplingLine("a classical call");
+        if (coupling)
+          refuseBesideCouplingLine("a classical call");
 #endif
         // [index, id, link, flags, min, nominal, max, timeout, deadline,
         //  name length, args length, results length, text words...,
@@ -10528,14 +10725,15 @@ public:
     return nb::steal(made);
   }
   /// The context another compiler's module is read into: this builder's,
-  /// or for a module that names a coupling line, one that registers their
-  /// ops (pulse/CouplingLines.h).
+  /// or for a module that names a coupling line or a move line, one that
+  /// registers their ops (pulse/CouplingLines.h).
   std::shared_ptr<mlir::MLIRContext> foreignContext(nb::handle module) {
     char *data = nullptr;
     Py_ssize_t size = 0;
     if (PyBytes_Check(module.ptr()) &&
         PyBytes_AsStringAndSize(module.ptr(), &data, &size) == 0 &&
-        llvm::StringRef(data, size).contains("coupling_line")) [[unlikely]]
+        (llvm::StringRef(data, size).contains("coupling_line") ||
+         llvm::StringRef(data, size).contains("move_line"))) [[unlikely]]
       return SharedContextPool::acquireCoupled();
     return ctx_;
   }
@@ -10942,12 +11140,14 @@ JITModule createJITModule(mlir::ModuleOp module,
 // the Python runtime
 // -----------------------------------------------------------------------
 class MLIRPipeline {
-  /// The ops of coupling lines registered in `ctx`, a context of this
-  /// pipeline's own that no other thread reaches, when `text` names one, so
-  /// that it parses and the passes refuse it in their own words.
+  /// The ops of coupling lines and move lines registered in `ctx`, a
+  /// context of this pipeline's own that no other thread reaches, when
+  /// `text` names one, so that it parses and the passes refuse it in their
+  /// own words.
   static void registerCouplingLinesFor(const std::string &text,
                                        mlir::MLIRContext &ctx) {
-    if (text.find("coupling_line") != std::string::npos) [[unlikely]]
+    if (text.find("coupling_line") != std::string::npos ||
+        text.find("move_line") != std::string::npos) [[unlikely]]
       pulse::registerCouplingLines(ctx);
   }
 
@@ -11787,6 +11987,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("site_tree", &PulseModule::site_tree,
            "The lines and the scheduled ops with their numbers, times and "
            "the loops and branches they lie in")
+      .def_prop_ro(
+          "moves", [](PulseModule &self) { return self.hasMoves(); },
+          "Whether the module takes a move line (pulse.moves): its moves are "
+          "read from site_tree(), as no event lists them")
       .def("controller_dependencies", &PulseModule::controller_dependencies,
            "For each event of controller_program(), not rolled: the "
            "arguments its tone frequency, frame phase and waveform depend on")

@@ -29,6 +29,19 @@ public:
   }
 };
 
+/// A line that carries qudits between sites: it belongs to no qudit, and
+/// each move on it names the qudits it carries. Written by hand for the
+/// same reason: a context registers it, with the ops of move lines, beside
+/// the type and ops of coupling lines (CouplingLines.h).
+class MoveLineType
+    : public mlir::Type::TypeBase<MoveLineType, mlir::Type, mlir::TypeStorage> {
+public:
+  using Base::Base;
+  static constexpr llvm::StringLiteral name = "pulse.move_line";
+  static constexpr llvm::StringLiteral getMnemonic() { return {"move_line"}; }
+};
+
 } // namespace pulse
 
 MLIR_DECLARE_EXPLICIT_TYPE_ID(::pulse::CouplingLineType)
+MLIR_DECLARE_EXPLICIT_TYPE_ID(::pulse::MoveLineType)

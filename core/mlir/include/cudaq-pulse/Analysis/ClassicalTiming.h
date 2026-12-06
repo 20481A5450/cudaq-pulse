@@ -196,10 +196,10 @@ inline bool readers(mlir::Value value, const pulse::Controllers &controllers,
     }
     if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType, pulse::ToneType,
 #if PULSE_COUPLED
-                  LinkType>(next.getType()) ||
+                  LinkType, pulse::MoveLineType>(next.getType()) ||
         (pulse::kCoupled && mlir::isa<pulse::CouplingLineType>(next.getType())))
 #else
-                  LinkType>(next.getType()))
+                  LinkType, pulse::MoveLineType>(next.getType()))
 #endif
       continue;
     mlir::Operation *def = next.getDefiningOp();
@@ -603,8 +603,8 @@ inline bool takersInRound(mlir::Value value,
       // it, at a cycle that does not depend on the arm taken.
       for (mlir::Value result : branch.getResults())
         if (kept.waits ||
-            !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(
-                result.getType()))
+            !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                       pulse::MoveLineType>(result.getType()))
           goesOn(result);
     } else if (mlir::isa<mlir::scf::YieldOp>(user)) {
       mlir::Operation *parent = user->getParentOp();

@@ -13,6 +13,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Qudits that move between sites.** A controller lists the lines that carry
+  qudits from site to site (`Controller(move_lines=[...])`, each a
+  `cudaq_pulse.controller.MoveLine` that states its own rules:
+  `shortest_ns(positions, at, moving)` and `path(start, end, s)`). A kernel
+  takes one with `get_move_line()` and writes `move(line, q0, q1, to=(16,
+  17))`, with an optional `duration=`. The compiler follows where each qudit
+  sits in the order the kernel is written, through loops (a loop stays one
+  loop when each round begins where the first does) and the arms of measured
+  ifs; a move shorter than its line allows is a `ControllerLimitError`. After
+  scheduling it checks that nothing reaches a qudit while it is carried, that
+  a site holds one qudit at a time and that one qudit's moves run as written,
+  and names the `sync` that fixes a program that breaks a rule. A program that
+  moves qudits compiles and is scheduled; it has no export (formats /1 and /2
+  have no event for a move).
 - **A loaded function takes its values as arguments, and a program is
   rebound by name.** `pulse.load(..., values={"amplitude": 0.25})` loads a
   function whose `f64` and `i64` arguments the module names in

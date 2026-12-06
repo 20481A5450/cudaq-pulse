@@ -567,7 +567,15 @@ _FIRST_COMPILE = {
     # (31,478 -> 31,484): that if hands kernel._returned_arms its arms' names
     # and its test, so that a kernel whose arms return two of its
     # measurements is refused for that, with the measurements to return.
-    "cudaq_pulse.kernel._emitter": 31_484,
+    # And 163 nodes (31,484 -> 31,647): the one table of the kinds of line
+    # wait() and sync() take, and take_timed_line, by which kernel/_coupling.py
+    # and kernel/_moves.py add theirs when they load (in place of each
+    # patching the tracer's tables); get_move_line and move, names of the
+    # kernel language that are not in KERNEL_OPS, handed to kernel/_moves.py
+    # (loaded there) where a name is neither in the table nor range, and
+    # their keywords handed over as one argument. None of it runs in a
+    # program that takes neither a coupling line nor a move line.
+    "cudaq_pulse.kernel._emitter": 31_647,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

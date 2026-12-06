@@ -35,11 +35,12 @@ using namespace mlir;
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.cpp.inc"
 
 MLIR_DEFINE_EXPLICIT_TYPE_ID(::pulse::CouplingLineType)
+MLIR_DEFINE_EXPLICIT_TYPE_ID(::pulse::MoveLineType)
 
 namespace pulse {
 
-/// A type of the dialect: the generated parser's, then !pulse.coupling_line,
-/// in a context that registers it.
+/// A type of the dialect: the generated parser's, then !pulse.coupling_line
+/// and !pulse.move_line, in a context that registers them.
 Type PulseDialect::parseType(DialectAsmParser &parser) const {
   llvm::SMLoc typeLoc = parser.getCurrentLocation();
   llvm::StringRef mnemonic;
@@ -50,25 +51,30 @@ Type PulseDialect::parseType(DialectAsmParser &parser) const {
   if (mnemonic == CouplingLineType::getMnemonic() &&
       holdsCouplingLines(*getContext()))
     return CouplingLineType::get(getContext());
+  if (mnemonic == MoveLineType::getMnemonic() &&
+      holdsCouplingLines(*getContext()))
+    return MoveLineType::get(getContext());
   parser.emitError(typeLoc) << "unknown  type `" << mnemonic << "` in dialect `"
                             << getNamespace() << "`";
   return {};
 }
 
-/// !pulse.coupling_line, the one type the generated printer does not
-/// print: apart, so that the printer every program's types go through is
-/// compiled as the generated one alone is.
+/// !pulse.coupling_line and !pulse.move_line, the types the generated
+/// printer does not print: apart, so that the printer every program's types go
+/// through is compiled as the generated one alone is.
 [[gnu::noinline, gnu::cold]] static void
 printOtherType(Type type, DialectAsmPrinter &printer) {
   if (isa<CouplingLineType>(type))
     printer << CouplingLineType::getMnemonic();
+  else if (isa<MoveLineType>(type))
+    printer << MoveLineType::getMnemonic();
 }
 
 /// A type of the dialect: the generated printer's, then
-/// !pulse.coupling_line. Every program's types are printed here, and what
-/// the compiler inlines of the generated printer moves with the code around
-/// it: flattened, each type's mnemonic is written inline, whatever else this
-/// file holds.
+/// !pulse.coupling_line or !pulse.move_line. Every program's types are printed
+/// here, and what the compiler inlines of the generated printer moves with the
+/// code around it: flattened, each type's mnemonic is written inline, whatever
+/// else this file holds.
 [[gnu::flatten]] void
 PulseDialect::printType(Type type, DialectAsmPrinter &printer) const {
   if (succeeded(generatedTypePrinter(type, printer)))
@@ -83,17 +89,19 @@ struct List {};
 
 void PulseDialect::initialize() {
   registerAttributes();
-  // Every type and op but those of coupling lines, which a context registers
-  // only for a program that holds one (registerCouplingLines): a context
-  // for programs without one registers what it did before they existed.
-  // (The type of a coupling line is not among the generated ones.)
+  // Every type and op but those of coupling lines and move lines, which a
+  // context registers only for a program that holds one
+  // (registerCouplingLines): a context for programs without one registers
+  // what it did before they existed. (Their types are not among the
+  // generated ones.)
   addTypes<
 #define GET_TYPEDEF_LIST
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.cpp.inc"
       >();
   [this]<typename... Ops>(List<Ops...>) {
     ((std::is_same_v<Ops, GetCouplingLineOp> ||
-              std::is_same_v<Ops, DriveBasebandOp>
+              std::is_same_v<Ops, DriveBasebandOp> ||
+              std::is_same_v<Ops, GetMoveLineOp> || std::is_same_v<Ops, MoveOp>
           ? void()
           : addOperations<Ops>()),
      ...);

@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from ._controller_cost import FunctionUsage
     from ._coupling_lines import CouplingLine
     from ._device import QuantumSystem
+    from ._move_lines import MoveLine
     from ._op_classes import OpClass
     from ._op_tables import OpCycles
     from .compiler import ScheduledKernel, _MachineModel
@@ -999,6 +1000,11 @@ class Controller:
     no limit). A drive past one is a violation naming its line. They are
     limits of the instrument: ``as_dict()`` and a system file hold them when
     they are stated, and no export lists them.
+    ``move_lines`` are the lines it carries qudits between sites with, each
+    a ``cudaq_pulse.controller.MoveLine`` that states its own rules; a kernel
+    takes one with ``get_move_line()``. None by default; names are unique
+    among them. A move line's rules are code: ``as_dict()`` and a system file
+    cannot hold a controller that has move lines, and no export lists them.
     """
 
     clock_ghz: float | None = None
@@ -1036,6 +1042,7 @@ class Controller:
     processors: Sequence[Processor] = ()
     max_slew_per_ns: float | None = None
     max_frequency_offset_hz: float | None = None
+    move_lines: Sequence[MoveLine] = ()
 
     if TYPE_CHECKING:
         # peer_latency_cycles as an outcome counts it: 0 where none is stated.
@@ -1332,6 +1339,10 @@ class Controller:
         elif _LIMITED and not _LIMITED.isdisjoint(map(type, self.drive_lines)):
             # A drive line of it states a limit of its own (_line_limits).
             object.__setattr__(self, "_analog", True)
+        if self.move_lines:
+            from ._move_lines import move_lines
+
+            object.__setattr__(self, "move_lines", move_lines(self.move_lines))
 
     def __hash__(self) -> int:
         # The limits of its lines' output only tell equal controllers apart.
@@ -1352,6 +1363,13 @@ class Controller:
         holds and reads back. A peer latency that is not stated is left
         out, so ``Controller(**data)`` of a controller that states none, or
         one number, is that controller again."""
+        if self.move_lines:
+            from ._errors import UnsupportedError
+
+            raise UnsupportedError(
+                "Controller.as_dict(): the controller has move lines, whose rules are code "
+                "(each a MoveLine subclass), which a system file cannot hold"
+            )
         data = self._as_limits()
         if self.peer_latency_cycles is None:
             del data["peer_latency_cycles"]

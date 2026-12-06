@@ -739,6 +739,11 @@ def read(module: Any) -> tuple[list[tuple[str, int]], list[Any]]:
             elif kind == "answer":
                 out.append(("barrier",))
             else:
+                if kind == "move":
+                    # A move: the eight fields, then the qudits it carries
+                    # (its ``lines``), the sites they leave and reach.
+                    out.append(moved(node, copies, path, arms))
+                    continue
                 _, site, line, tone, start, duration, shifts, variable = node
                 if start is None or duration is None or None in shifts:
                     raise UnsupportedError(
@@ -752,8 +757,40 @@ def read(module: Any) -> tuple[list[tuple[str, int]], list[Any]]:
                     _Event(site, kind, line, tone, at, at + duration, tuple(shifts), path, arms)
                 )
 
+    def moved(
+        node: Any,
+        copies: tuple[int, ...],
+        path: tuple[tuple[int, int, int], ...],
+        arms: tuple[tuple[int, int], ...],
+    ) -> _Event:
+        _, site, line, _, start, duration, shifts, variable = node[:8]
+        if start is None or duration is None or None in shifts or variable:
+            raise UnsupportedError(
+                "idle replacement: the program is not scheduled without its arguments' values"
+            )
+        at = start + sum(k * shift for k, shift in zip(copies, shifts, strict=True))
+        event = _Event(site, "move", line, -1, at, at + duration, tuple(shifts), path, arms)
+        event.lines = tuple(node[8])
+        return event
+
     walk(tree, (), (), ())
-    return [(str(role), int(qudit)) for role, qudit in lines], out
+    return [_own_line(entry) for entry in lines], out
+
+
+def _own_line(entry: Any) -> tuple[str, int]:
+    """A line as ``(role, qudit)``: the qudit whose own line it is, or -1.
+    Lines may also come as ``(role, qudits[, name])``: a named line (a zone
+    or other shared line, even of one qudit), a line of several qudits, and
+    a move line are no qudit's own."""
+    role, held = str(entry[0]), entry[1]
+    if role == "move":
+        return role, -1
+    if held.__class__ is int:
+        return role, held
+    if isinstance(held, (tuple, list)):
+        named = len(entry) > 2 and entry[2] is not None
+        return role, int(held[0]) if len(held) == 1 and not named else -1
+    return role, int(held)
 
 
 def numbered(items: list[Any]) -> list[Any]:
@@ -1015,12 +1052,16 @@ class _Line:
         self.gaps: list[Gap] = []
 
 
-def gaps(lines: list[tuple[str, int]], items: list[Any]) -> dict[int, list[Gap]]:
+def gaps(
+    lines: list[tuple[str, int]], items: list[Any], reaches_moving: Iterable[int] = ()
+) -> dict[int, list[Gap]]:
     """Per qudit with a drive line, the gaps of that line in program order;
     the last one ends where the last line does. Executions of one gap of
     the kernel (the iterations of a loop, and the copies the schedule made
     of one) are one ``Gap``, the shortest, which lists them all; ``varies``
-    says they differ."""
+    says they differ. A qudit in transit (a move carries it) does not idle,
+    unless its drive line is one of *reaches_moving* (by index), which
+    reach moving qudits."""
     state: dict[int, _Line] = {}
     drive_of: dict[int, int] = {}
     for index, (role, qudit) in enumerate(lines):
@@ -1036,6 +1077,8 @@ def gaps(lines: list[tuple[str, int]], items: list[Any]) -> dict[int, list[Gap]]
     # one written after a gap, or of another iteration, may run during it:
     # they are laid over the gaps at the end.
     readouts: dict[int, list[_Event]] = {qudit: [] for qudit in state}
+    # Each qudit's moves, likewise (a qudit in transit does not idle).
+    carried: dict[int, list[_Event]] = {qudit: [] for qudit in state}
     anchored, crowded = _sync_shifts(lines, items)
 
     def close(qudit: int, hi: _Event | None, end: int, restart: int) -> None:
@@ -1138,6 +1181,20 @@ def gaps(lines: list[tuple[str, int]], items: list[Any]) -> dict[int, list[Gap]]
                     else:
                         line.inner.append((event, _Timed(meet, event), _Timed(meet, event), "sync"))
             continue
+        if event.kind == "move":
+            # A move holds its move line, as any timed op holds its own: a
+            # sync with that line meets where the move ends.
+            if event.line >= 0:
+                known = free.get(event.line)
+                if known is None or event.end >= known.at:
+                    free[event.line] = _Timed(event.end, event)
+            # Laid over the gaps by time at the end, as the qudit's own
+            # readouts are: a move need not run in the gap open as written.
+            if not any(copy for _, copy, _ in event.path):
+                for qudit in event.lines:
+                    if qudit in state and drive_of[qudit] not in reaches_moving:
+                        carried[qudit].append(event)
+            continue
         role, qudit = lines[event.line] if event.line >= 0 else ("", -1)
         if event.line >= 0 and event.kind in ("drive", "readout", "wait"):
             known = free.get(event.line)
@@ -1187,6 +1244,8 @@ def gaps(lines: list[tuple[str, int]], items: list[Any]) -> dict[int, list[Gap]]
         close(qudit, None, end, end)
         for gap in line.gaps:
             _lay(gap, readouts[qudit])
+            if carried[qudit]:
+                _lay(gap, carried[qudit], "carried")
             # A pulse at the tone that repeats with another period than the
             # line's ops is elsewhere in every round.
             beat = gap.lo or gap.hi
@@ -1285,7 +1344,7 @@ def _sync_shifts(
         event: _Event = item
         if event.kind != "sync":
             note(event)
-            if event.line >= 0 and event.kind in ("drive", "readout", "wait"):
+            if event.line >= 0 and event.kind in ("drive", "readout", "wait", "move"):
                 last = free.get(event.line)
                 if last is None or event.end >= last.at:
                     free[event.line] = _Timed(event.end, event)
@@ -1333,14 +1392,15 @@ def _sync_shifts(
     return anchored, crowded
 
 
-def _lay(gap: Gap, readouts: list[_Event]) -> None:
+def _lay(gap: Gap, readouts: list[_Event], what: str = "readout") -> None:
     """Lay over *gap* the executions of its qudit's own *readouts* (each
     given at the first iteration of its loops) that run during it. In a
     loop that holds both, the gap stands for every iteration and a readout
     of any other iteration may be the one that runs during it, so every
     distance between two iterations is laid; a readout that repeats there
     with another period makes the gap uneven. Readouts too many to list
-    are one hole from the first to the last."""
+    are one hole from the first to the last. *what* names them in the gap
+    (``"carried"`` for the qudit's moves, laid the same way)."""
     beat = gap.lo or gap.hi
     for event in readouts:
         start = event.start
@@ -1370,9 +1430,9 @@ def _lay(gap: Gap, readouts: list[_Event]) -> None:
             first = start + sum(min(p * a, p * b) for p, a, b in terms)
             last = start + sum(max(p * a, p * b) for p, a, b in terms) + length
             gap.holes.append((max(first, gap.start), min(last, gap.end)))
-            gap.repeats.add("readout")
+            gap.repeats.add(what)
             continue
-        gap.inner += [(event, at, at + length, "readout") for at in sorted(found)]
+        gap.inner += [(event, at, at + length, what) for at in sorted(found)]
 
 
 def _starts(
@@ -1665,6 +1725,8 @@ def kept(gap: Gap, part: tuple[int, int], rule: Any, log: list[Site], forward: b
                 "left alone: a loop reads the qudit out, plays a coupling line that reaches "
                 "it, or plays its tone in every round meanwhile"
             )
+        if "carried" in gap.repeats:
+            return "left alone: a loop moves the qudit in every round meanwhile"
         if gap.repeats & {"frame", "frequency"}:
             return (
                 "left alone: a loop changes the frame of the qudit's tone in every round meanwhile"
@@ -2577,6 +2639,7 @@ def prove(
     name: str,
     forward: bool,
     runs: dict[int, int] | None = None,
+    reaches_moving: Iterable[int] = (),
 ) -> None:
     """Check that *module*, the program of *base* with its windows filled,
     is that program with something written into its gaps: every drive,
@@ -2584,8 +2647,9 @@ def prove(
     periods, and so is every change of a frame but a phase shift (the
     passes fold a phase shift into the pulse after it, which may now be a
     fill's); what was written has no slack on the side the schedule places
-    from; and no written pulse plays while its qudit is read out or its
-    tone plays from another line. A ``CompilationError`` names the first op
+    from; and no written pulse plays while its qudit is read out, its tone
+    plays from another line, or a move carries it (*reaches_moving*: the
+    drive lines that reach moving qudits). A ``CompilationError`` names the first op
     that moved. With *runs* (``Plan.runs``), each tile that holds a fill
     must run as many times as the windows it fills report."""
     filled_lines, final = read(module)
@@ -2650,13 +2714,13 @@ def prove(
         if len(base) != len(own):
             _in_other_loops(base, own, log, name)
         _back_to_back(final, name, forward)
-        _clear_of_the_qudit(lines, final, name)
+        _clear_of_the_qudit(lines, final, name, reaches_moving)
         if runs:
             _runs_as_reported(final, runs, loops, name)
         return
     _in_other_loops(base, own, log, name)
     _back_to_back(final, name, forward)
-    _clear_of_the_qudit(lines, final, name)
+    _clear_of_the_qudit(lines, final, name, reaches_moving)
     if runs:
         _runs_as_reported(final, runs, loops, name)
 
@@ -2873,17 +2937,32 @@ def _overlap(a: _Event, b: _Event) -> bool:
     return _meets(_first(a) - _first(b), terms, a.start - a.end, b.end - b.start)
 
 
-def _clear_of_the_qudit(lines: list[tuple[str, int]], final: list[Any], name: str) -> None:
+def _clear_of_the_qudit(
+    lines: list[tuple[str, int]], final: list[Any], name: str, reaches_moving: Iterable[int] = ()
+) -> None:
     """Check that no pulse written into a window plays while its qudit's
     own readout runs, a coupling line that reaches it plays or its tone
-    plays from another line, in any iteration
+    plays from another line, or a move carries it (unless its drive line is
+    one of *reaches_moving*), in any iteration
     of the loops around either: the gaps are found from two iterations of
     each loop, and this is what they must have got right."""
     readout_of = {qudit: index for index, (role, qudit) in enumerate(lines) if role == "readout"}
     written: dict[int, list[_Event]] = {}
     busy: dict[int, list[_Event]] = {}
+    drive_of: dict[int, int] = {}
+    for index, (role, qudit) in enumerate(lines):
+        if role == "drive" and qudit >= 0:
+            drive_of.setdefault(qudit, index)
     for item in final:
-        if item.__class__ is tuple or item.kind not in _PLAYS:
+        if item.__class__ is tuple:
+            continue
+        if item.kind == "move":
+            for qudit in item.lines:
+                own = drive_of.get(qudit)
+                if own is not None and own not in reaches_moving:
+                    busy.setdefault(qudit, []).append(item)
+            continue
+        if item.kind not in _PLAYS:
             continue
         role, qudit = lines[item.line] if item.line >= 0 else ("", -1)
         if item.site is not None and item.site < 0:
@@ -2900,7 +2979,9 @@ def _clear_of_the_qudit(lines: list[tuple[str, int]], final: list[Any], name: st
             for pulse in pulses:
                 if _overlap(pulse, other):
                     what = (
-                        "its own readout runs"
+                        "a move carries it"
+                        if other.kind == "move"
+                        else "its own readout runs"
                         if other.line == readout_of.get(qudit)
                         else "a coupling line that reaches it plays"
                         if lines[other.line][0] == "coupling"

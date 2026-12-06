@@ -344,6 +344,17 @@ def _program_tree(backend: Any, scheduled: Any) -> Any:
     samples, at baseband or at the line's tone, which a backend that reads
     every drive as a qudit's would play on a qudit's drive output. Any other
     backend is refused with ``IncompatibleBackendError``.
+
+    A program that moves qudits is given only to a backend that says it
+    plays move lines, with ``move_lines = True``; any other backend is
+    refused with ``IncompatibleBackendError``, naming the move line. Its tree
+    lists each move line as ``("move", (), name)``, ``name`` being the name
+    of the control system's ``MoveLine`` (None for one without a name), and
+    each move as ``("move", op, line, -1, start_cycles, duration_cycles,
+    shifts, variable, qudits, from_sites, to_sites)``: the fields of any
+    timed node, then the qudits it carries, the sites they leave (-1 where
+    that depends on the path the program took) and the sites they reach.
+    Its waits and syncs on a move line name that line.
     """
     from ._walk_native import read
 
@@ -362,4 +373,31 @@ def _program_tree(backend: Any, scheduled: Any) -> Any:
                     f"one (line {index}, {line!r}); a backend that plays them on their own "
                     "outputs says so with coupling_lines = True"
                 )
+    if module.moves:
+        tree = _moved_tree(backend, scheduled, tree)
     return tree
+
+
+def _moved_tree(backend: Any, scheduled: Any, tree: Any) -> Any:
+    """*tree*, of a program that moves qudits, for *backend*: each move
+    line named as the control system names it, or ``IncompatibleBackendError``
+    for a backend that does not play move lines."""
+    from .._move_lines import lines_of
+
+    found = lines_of(scheduled.options.machine)
+    lines = list(tree[0])
+    for index, line in enumerate(lines):
+        if line[0] != "move":
+            continue
+        k = line[2]
+        name = found[k].name if 0 <= k < len(found) else None
+        if getattr(backend, "move_lines", False) is not True:
+            label = getattr(backend, "name", None) or type(backend).__name__
+            what = f"move line {name!r}" if name else f"move line {k}"
+            raise IncompatibleBackendError(
+                f"backend {label!r} does not play move lines, and this program moves qudits "
+                f"on {what} (line {index}); a backend that carries qudits between sites says "
+                "so with move_lines = True"
+            )
+        lines[index] = ("move", (), name)
+    return (lines, *tree[1:])

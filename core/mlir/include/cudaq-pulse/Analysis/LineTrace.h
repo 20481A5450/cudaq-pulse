@@ -26,6 +26,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Compiler.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
@@ -91,7 +92,8 @@ inline bool sameCouplingLine(mlir::Operation *a, mlir::Operation *b) {
 #endif
 
 inline bool isLinearPulseType(mlir::Type type) {
-  return mlir::isa<DriveLineType, ReadoutLineType, ToneType>(type) ||
+  return mlir::isa<DriveLineType, ReadoutLineType, ToneType, MoveLineType>(
+             type) ||
 #if PULSE_COUPLED
          isClassicalType(type) ||
          (kCoupled && mlir::isa<CouplingLineType>(type));
@@ -158,6 +160,19 @@ inline mlir::Value linearPredecessor(mlir::Value value) {
     if (operand.getType() == type && rank-- == 0)
       return operand;
   return {};
+}
+
+/// The `pulse.get_move_line` a move line value is a version of, or null.
+/// AllocationTracer gives none for a move line (it belongs to no qudit):
+/// only a program that moves qudits asks here, where a line traces to none.
+LLVM_ATTRIBUTE_NOINLINE inline mlir::Operation *moveLineOf(mlir::Value value) {
+  while (value) {
+    mlir::Operation *def = value.getDefiningOp();
+    if (def && mlir::isa<GetMoveLineOp>(def))
+      return def;
+    value = linearPredecessor(value);
+  }
+  return nullptr;
 }
 
 /// Whether `a` and `b` lie in different arms of some `scf.if`, so at most

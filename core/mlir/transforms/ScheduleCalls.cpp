@@ -118,7 +118,7 @@ llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module) {
 namespace {
 
 bool isLine(mlir::Type type) {
-  return mlir::isa<DriveLineType, ReadoutLineType>(type);
+  return mlir::isa<DriveLineType, ReadoutLineType, MoveLineType>(type);
 }
 
 bool isLineOrTone(mlir::Type type) {
