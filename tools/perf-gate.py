@@ -345,11 +345,24 @@ def _environment(python: str) -> dict[str, str]:
     return env
 
 
+# What a measured process gets as PATH: the same in every run, whatever the
+# job's PATH is (it runs nothing it looks up; Valgrind is given by its path).
+RUN_PATH = "/usr/bin:/bin"
+
+
+def run_dir() -> Path:
+    """The measured processes' own folder (their HOME, the marks library),
+    at the same path in every run of a checkout: the path strings a process
+    starts with are hashed and allocated before a case runs, and a folder
+    named at random moved a case's count by up to 0.67% between runs."""
+    return ROOT / "build" / "perf-gate"
+
+
 def _run_env(pythonpath: str, home: str) -> dict[str, str]:
-    """A fixed environment: the process sees the same variables, and so the
-    same stack layout, in every run."""
+    """A fixed environment: the process sees the same variables, with the
+    same values, and so the same stack and heap layout, in every run."""
     return {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "PATH": RUN_PATH,
         "HOME": home,
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
@@ -509,7 +522,7 @@ def _callgrind(
     directory.mkdir(parents=True)
     command = [
         *prefix,
-        "valgrind",
+        shutil.which("valgrind") or "valgrind",
         "--tool=callgrind",
         "--instr-atstart=no",
         "--cache-sim=yes",
@@ -595,9 +608,9 @@ def measure_instructions(
     python: str, env: dict[str, str], processes: int, workdir: Path, dumps: Path
 ) -> tuple[dict[str, Measured], list[Difference], bool]:
     """Each case's instructions per repetition in *processes* identical
-    runs, made side by side (their dumps in *dumps*), how far each dump's
-    summary is above its totals, and whether address randomization was
-    off."""
+    runs, made side by side (their dumps in *dumps*; the marks library in
+    *workdir*, the run folder), how far each dump's summary is above its
+    totals, and whether address randomization was off."""
     marks = _build_marks(workdir)
     prefix = _no_aslr()
     with concurrent.futures.ThreadPoolExecutor(processes) as pool:
@@ -1680,9 +1693,9 @@ def measure_native_base(
                 ]
                 if stray:
                     raise GateError(f"the base's package links into its checkout: {stray[0]}")
-                env = _run_env(pythonpath, str(workdir))
+                env = _run_env(pythonpath, str(run_dir() / "home"))
                 _byte_compile(python, env, pythonpath)
-                measured, _, _ = measure_instructions(python, env, 1, workdir, dumps)
+                measured, _, _ = measure_instructions(python, env, 1, run_dir(), dumps)
                 work, why = measure_python_work(python, env)
             except (GateError, OSError, subprocess.CalledProcessError) as e:
                 return None, f"the base could not be measured: {str(e).splitlines()[0]}"
@@ -2202,7 +2215,12 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="perf-gate-") as tmp:
         workdir = Path(tmp)
-        env = _run_env(pythonpath, str(workdir))
+        # The run folder starts empty: what an earlier run left in its HOME
+        # is not this run's.
+        if run_dir().exists():
+            shutil.rmtree(run_dir())
+        (run_dir() / "home").mkdir(parents=True)
+        env = _run_env(pythonpath, str(run_dir() / "home"))
         _byte_compile(args.python, env, pythonpath)
         sizes, tolerances = _structural(args.python, env)
         instructions = None
@@ -2224,7 +2242,7 @@ def main() -> int:
             dumps = args.dumps.resolve() if args.dumps else workdir / "callgrind"
             try:
                 instructions, differences, no_aslr = measure_instructions(
-                    args.python, env, args.processes, workdir, dumps
+                    args.python, env, args.processes, run_dir(), dumps
                 )
             except GateError as e:
                 problems.append(f"Callgrind: {e}")
@@ -2257,7 +2275,7 @@ def main() -> int:
                             env,
                             pythonpath,
                             args.processes,
-                            workdir,
+                            run_dir(),
                             dumps / "base",
                         )
                         if base is not None:

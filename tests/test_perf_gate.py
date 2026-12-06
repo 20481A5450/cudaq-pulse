@@ -1219,6 +1219,8 @@ def repo(tmp_path, monkeypatch):
             "pyproject.toml": _PYPROJECT,
             "uv.lock": _UV_LOCK.format(numpy="2.0", pytest="8.0"),
             "benchmarks__baselines__perf_gate.json": "{}\n",
+            # As the project's: the gate's run folder is build/perf-gate.
+            ".gitignore": "build*/\n",
         }
     )
     # The gate's git runs in it; the environment is still this checkout's.
@@ -2201,6 +2203,8 @@ def test_the_built_base_runs_from_the_trees_own_paths(repo, tmp_path, monkeypatc
         k = pythonpath / "cudaq_pulse" / "k.py"
         seen.update(
             pythonpath=env["PYTHONPATH"],
+            home=env["HOME"],
+            marks=workdir,
             link=os.readlink(k),
             source=k.read_text(),
             only_base=(root / "core" / "frontend" / "cudaq_pulse" / "only_base.py").exists(),
@@ -2220,6 +2224,8 @@ def test_the_built_base_runs_from_the_trees_own_paths(repo, tmp_path, monkeypatc
     # The base's package and sources, at the tree's paths.
     assert seen == {
         "pythonpath": str(pythonpath),
+        "home": str(root / "build" / "perf-gate" / "home"),
+        "marks": root / "build" / "perf-gate",
         "link": str(root / "core" / "frontend" / "cudaq_pulse" / "k.py"),
         "source": "x = 1\n",
         "only_base": True,
@@ -2258,3 +2264,26 @@ def test_a_package_left_aside_stops_the_gate_before_it_measures(tmp_path):
     out = subprocess.run(command, capture_output=True, text=True)
     assert out.returncode == 1
     assert "set aside by a run stopped while it measured a base" in out.stderr
+
+
+def test_a_measured_process_starts_with_the_same_strings_in_every_run(monkeypatch, tmp_path):
+    # Its environment and folders are hashed and allocated before a case
+    # runs: a random work folder or the job's PATH moved counts between runs.
+    monkeypatch.setenv("PATH", "/" + "p" * 300 + ":" + os.environ["PATH"])
+    env = gate._run_env("python", "home")
+    assert env["PATH"] == gate.RUN_PATH
+    assert set(env) == {
+        "PATH",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "PYTHONPATH",
+        "PYTHONHASHSEED",
+        "PYTHONDONTWRITEBYTECODE",
+        "PYTHONNOUSERSITE",
+        "CUDAQ_PULSE_CONTEXT_MAX_MODULES",
+        "CUDAQ_PULSE_CONTEXT_MAX_WORDS",
+        "OPENBLAS_NUM_THREADS",
+    }
+    monkeypatch.setattr(gate, "ROOT", tmp_path)
+    assert gate.run_dir() == tmp_path / "build" / "perf-gate"
