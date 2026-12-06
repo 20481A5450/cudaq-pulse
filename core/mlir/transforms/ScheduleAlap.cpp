@@ -7274,9 +7274,11 @@ static Resources latencyOf(const Resources &resources) {
 
 static Readiness readinessOf(const Resources &resources,
                              const pulse::Controllers &controllers) {
-  return Readiness{readoutLatencyOf(resources, controllers),
-                   resources.readoutDelays,
-                   controllers.enabled() ? &controllers : nullptr};
+  Readiness readiness;
+  readiness.latency = readoutLatencyOf(resources, controllers);
+  readiness.delays = resources.readoutDelays;
+  readiness.controllers = controllers.enabled() ? &controllers : nullptr;
+  return readiness;
 }
 
 /// When each value in a scheduled block becomes available, in local time,
