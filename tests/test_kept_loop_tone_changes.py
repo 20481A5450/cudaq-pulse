@@ -222,8 +222,8 @@ PLAIN = pulse.ControlSystem(
 )
 
 
-def set_before_the_loop(q):
-    d = get_drive_line(q)
+def set_before_the_loop(a, b):
+    d = get_drive_line(a)
     t = d.tones[(1, 2)]
     wait(d, 1001)
     set_frequency(t, 5.3e9)
@@ -232,8 +232,8 @@ def set_before_the_loop(q):
         wait(d, 3)
 
 
-def shifted_before_the_loop_and_in_it(q):
-    d = get_drive_line(q)
+def shifted_before_the_loop_and_in_it(a, b):
+    d = get_drive_line(a)
     t = d.tones[(1, 2)]
     wait(d, 777)
     shift_frequency(t, 3.7e8)
@@ -243,8 +243,8 @@ def shifted_before_the_loop_and_in_it(q):
         shift_phase(t, 0.3)
 
 
-def own_tone_and_transition_tone(q):
-    d = get_drive_line(q)
+def own_tone_and_transition_tone(a, b):
+    d = get_drive_line(a)
     t = d.tones[(1, 2)]
     drive(d, square(4, 0.1))
     wait(d, 503)
@@ -256,8 +256,8 @@ def own_tone_and_transition_tone(q):
         drive(d, square(5, 0.1), tone=t)
 
 
-def retuned_inside_the_loop(q):
-    d = get_drive_line(q)
+def retuned_inside_the_loop(a, b):
+    d = get_drive_line(a)
     t = d.tones[(1, 2)]
     wait(d, 301)
     for _ in range(8):
@@ -270,8 +270,8 @@ def retuned_inside_the_loop(q):
         shift_frequency(d.tone, -4.1e6)
 
 
-def retuned_between_two_loops(q):
-    d = get_drive_line(q)
+def retuned_between_two_loops(a, b):
+    d = get_drive_line(a)
     t = d.tones[(1, 2)]
     for _ in range(5):
         drive(d, square(5, 0.1), tone=t)
@@ -283,23 +283,66 @@ def retuned_between_two_loops(q):
         drive(d, square(5, 0.1), tone=t)
 
 
+def retuned_at_the_start_of_a_round_driven_in_an_inner_loop(a, b):
+    # The change is where the round starts, before the inner loop's drives:
+    # 2 pi (20 MHz) (5 ns) before the drive on the line's own tone.
+    d = get_drive_line(a)
+    t = d.tones[(1, 2)]
+    for _ in range(3):
+        shift_frequency(d.tone, 2.0e7)
+        for _ in range(2):
+            drive(d, square(5, 0.1), tone=t)
+            drive(d, square(5, 0.1))
+
+
+def transition_tone_retuned_at_the_start_of_a_round(a, b):
+    d = get_drive_line(a)
+    t = d.tones[(1, 2)]
+    for _ in range(3):
+        shift_frequency(t, 2.0e7)
+        for _ in range(2):
+            drive(d, square(5, 0.1))
+            drive(d, square(5, 0.1), tone=t)
+
+
+def retuned_on_another_line_after_a_loop_that_only_turns_it(a, b):
+    # The loop passes the tone on without driving it: the change after it is
+    # made on the line the tone last drove on before the loop.
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    t = da.tones[(1, 2)]
+    drive(da, square(5, 0.1), tone=t)
+    for _ in range(4):
+        shift_phase(t, 0.2)
+        wait(da, 10)
+    wait(db, 900)
+    set_frequency(t, 5.4e9)
+    drive(db, square(5, 0.1), tone=t)
+
+
 RETUNED = [
     set_before_the_loop,
     shifted_before_the_loop_and_in_it,
     own_tone_and_transition_tone,
     retuned_inside_the_loop,
     retuned_between_two_loops,
+    retuned_at_the_start_of_a_round_driven_in_an_inner_loop,
+    transition_tone_retuned_at_the_start_of_a_round,
+    retuned_on_another_line_after_a_loop_that_only_turns_it,
 ]
+POLICIES = [None, "asap", "alap", "rcp", "alap_rcp"]
 
 
-def _drives(body, threshold):
-    """Each drive's cycle, frequency and phase, with *body*'s loops kept
-    (*threshold* 0) or written out."""
+def _drives(body, threshold, schedule=None):
+    """Each drive's cycle, line, frequency and phase, with *body*'s loops
+    kept (*threshold* 0) or written out, under the *schedule* policy."""
     kernel = pulse.kernel(body, unroll_threshold=threshold)
-    lowered = pulse.compile(kernel, control_system=PLAIN).lower(CLOCKED.qudits[0])
+    options = {} if schedule is None else {"schedule": schedule}
+    compiled = pulse.compile(kernel, control_system=PLAIN, quantum_system=CLOCKED, **options)
+    lowered = compiled.lower(CLOCKED.qudits[0], CLOCKED.qudits[1])
     assert ("scf.for" in lowered.mlir()) == (threshold == 0)
     return [
-        (e["start_cycles"], e["frequency_hz"], e["phase_rad"])
+        (e["start_cycles"], e["line"], e["frequency_hz"], e["phase_rad"])
         for e in lowered.export_to_controller(version=1)["events"]
         if e["kind"] == "drive"
     ]
@@ -308,10 +351,12 @@ def _drives(body, threshold):
 @pytest.mark.level0
 def test_a_retuned_tone_drives_at_the_same_phase_kept_or_written_out():
     for body in RETUNED:
-        kept, written_out = _drives(body, 0), _drives(body, 10**7)
-        assert [row[:2] for row in kept] == [row[:2] for row in written_out], body.__name__
-        for (start, _, a), (_, _, b) in zip(kept, written_out, strict=True):
-            assert abs(math.remainder(a - b, 2 * math.pi)) < 1e-6, (body.__name__, start, a, b)
+        for schedule in POLICIES:
+            case = (body.__name__, schedule)
+            kept, written_out = _drives(body, 0, schedule), _drives(body, 10**7, schedule)
+            assert [row[:3] for row in kept] == [row[:3] for row in written_out], case
+            for (start, _, _, a), (*_, b) in zip(kept, written_out, strict=True):
+                assert abs(math.remainder(a - b, 2 * math.pi)) < 1e-6, (*case, start, a, b)
 
 
 def test_a_transition_tone_gains_no_phase_before_it_is_retuned():
@@ -319,7 +364,17 @@ def test_a_transition_tone_gains_no_phase_before_it_is_retuned():
     # phase 0 at its first drive there and gains 2 pi (0.6 GHz) (8 ns) a round.
     for threshold in (0, 10**7):
         drives = _drives(set_before_the_loop, threshold)
-        assert drives[0][:2] == (1001, 5.3e9)
+        assert drives[0][:3] == (1001, 0, 5.3e9)
         step = 2 * math.pi * 0.6e9 * 8e-9
-        for k, (_, _, phase) in enumerate(drives):
+        for k, (*_, phase) in enumerate(drives):
             assert abs(math.remainder(phase - k * step, 2 * math.pi)) < 1e-6, (threshold, k)
+
+
+def test_a_change_at_the_start_of_a_round_is_made_before_the_inner_loop():
+    # 2 pi (20 MHz) (5 ns) = 0.628 rad: the line's own tone turns while the
+    # 1-2 tone drives first in the round, kept as written out.
+    for threshold in (0, 10**7):
+        drives = _drives(retuned_at_the_start_of_a_round_driven_in_an_inner_loop, threshold)
+        own = [row for row in drives if row[2] != drives[0][2]]
+        assert own[0][0] == 5
+        assert abs(math.remainder(own[0][3] - 2 * math.pi * 2.0e7 * 5e-9, 2 * math.pi)) < 1e-9

@@ -176,6 +176,8 @@ bool notBefore(const Time &a, const Time &b) {
   return true;
 }
 
+bool passesThrough(mlir::scf::ForOp loop, unsigned index);
+
 /// Where the program makes each frame change on the line of its tone: the
 /// version of that line current there, after the ops before the change on
 /// it. The tone's line is its own, from `pulse.get_drive_line` or
@@ -308,7 +310,9 @@ private:
     if (mlir::Operation *line = trace(tone))
       return line;
     // The last pulse before it, through the frame changes and the loops
-    // that pass the tone on, as in the loops written out.
+    // that pass the tone on, as in the loops written out: a loop's result
+    // is what its body yields, and the iteration arg of a loop that does
+    // not drive the tone is the value the loop is entered with.
     for (mlir::Value value = tone;;) {
       mlir::Operation *def = value.getDefiningOp();
       if (auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(def)) {
@@ -316,8 +320,19 @@ private:
             mlir::cast<mlir::OpResult>(value).getResultNumber());
         continue;
       }
-      if (!def || !isFrameChange(def)) {
-        if (def && isPulse(def))
+      if (!def) {
+        auto argument = mlir::cast<mlir::BlockArgument>(value);
+        auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+            argument.getOwner()->getParentOp());
+        if (loop && argument.getArgNumber() > 0 &&
+            passesThrough(loop, argument.getArgNumber() - 1)) {
+          value = loop.getInitArgs()[argument.getArgNumber() - 1];
+          continue;
+        }
+        break;
+      }
+      if (!isFrameChange(def)) {
+        if (isPulse(def))
           return trace(lineOf(def));
         break;
       }
@@ -413,7 +428,10 @@ public:
           source = by;
         }
       }
-    } else if ((time = nextPulse(change->getResult(0), depth))) {
+    } else if ((time = nextPulse(change->getResult(0), depth,
+                                 /*intoLoops=*/false))) {
+      // At the next drive or readout at its own depth: one in a loop
+      // inside would hold the change past where the line reaches it.
       source = change;
     } else {
       // When its tone is free is no one pattern (a loop carries the tone
@@ -782,8 +800,10 @@ private:
 
   /// The start of the first drive or readout that plays with the change
   /// whose result is `tone`, in iteration 0 of the loops inside `depth`:
-  /// through frame changes and into the loops the tone is passed to.
-  std::optional<Time> nextPulse(mlir::Value tone, size_t depth) {
+  /// through frame changes and, with `intoLoops`, into the loops the tone
+  /// is passed to.
+  std::optional<Time> nextPulse(mlir::Value tone, size_t depth,
+                                bool intoLoops = true) {
     for (mlir::OpOperand &use : tone.getUses()) {
       mlir::Operation *user = use.getOwner();
       if (isPulse(user) && toneOf(user) == tone && pulse::hasStart(user)) {
@@ -791,10 +811,11 @@ private:
         time.periods.resize(depth, 0);
         return time;
       }
-      mlir::Value next =
-          isFrameChange(user) ? user->getResult(0) : enteredAs(use);
+      mlir::Value next = isFrameChange(user) ? user->getResult(0)
+                         : intoLoops         ? enteredAs(use)
+                                             : mlir::Value();
       if (next)
-        if (auto time = nextPulse(next, depth))
+        if (auto time = nextPulse(next, depth, intoLoops))
           return time;
     }
     return std::nullopt;
