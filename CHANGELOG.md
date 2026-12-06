@@ -1891,6 +1891,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A bare `round_duration(...)` in a kernel says to write
+  `pulse.round_duration(...)`.** It is not a pulse operation, so the call
+  raised `unknown pulse op: round_duration` and named nothing to write
+  instead. The error now says to write `pulse.round_duration(...)`, which
+  is not a bare name in a kernel. A misspelled operation still gets the
+  suggestion it got before (#610).
 - **`controller.sample_waveform` validates `duration_cycles`.** A non-real or
   boolean `duration_cycles` now raises `pulse.InvalidTypeError` naming it, and
   zero, negative, NaN, infinite or non-whole-sample durations raise
