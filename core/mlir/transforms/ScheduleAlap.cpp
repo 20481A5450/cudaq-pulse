@@ -159,10 +159,10 @@ static bool isBaseband(mlir::Operation *op) {
 static bool isTimedOp(mlir::Operation *op) {
   return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
 #if PULSE_COUPLED
-                   classical::SubmitOp, classical::WaitOp>(op) ||
+                   classical::SubmitOp, classical::WaitOp, pulse::MoveOp>(op) ||
          isBaseband(op);
 #else
-                   classical::SubmitOp, classical::WaitOp>(op);
+                   classical::SubmitOp, classical::WaitOp, pulse::MoveOp>(op);
 #endif
 }
 
@@ -306,6 +306,8 @@ static int64_t durationOf(mlir::Operation *op) {
       length = std::min(length, highest.getInt());
     return length;
   }
+  if (auto move = mlir::dyn_cast<pulse::MoveOp>(op)) [[unlikely]]
+    return pulse::moveCycles(move).value_or(0);
   return pulse::waitCycles(mlir::cast<pulse::WaitOp>(op)).value_or(0);
 }
 
@@ -340,6 +342,13 @@ static mlir::FailureOr<int64_t> placedDuration(mlir::Operation *op) {
     if (auto drive = mlir::dyn_cast<pulse::DriveBasebandOp>(op))
       return checkPulse(drive.getPulse());
 #endif
+  if (auto move = mlir::dyn_cast<pulse::MoveOp>(op)) [[unlikely]] {
+    std::optional<int64_t> cycles = pulse::moveCycles(move);
+    if (!cycles || *cycles < 1)
+      return move.emitError("a move lasts a constant number of cycles, at "
+                            "least one");
+    return *cycles;
+  }
   auto wait = mlir::dyn_cast<pulse::WaitOp>(op);
   if (!wait || op->hasAttr("classical.variable"))
     return durationOf(op);
@@ -390,7 +399,8 @@ static bool holdsCalls(mlir::scf::ForOp loop) {
 /// that share a tone run in the order the tone is threaded through them.
 static bool isTimedType(mlir::Type type) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                   pulse::ToneType, pulse::MeasurementType>(type) ||
+                   pulse::ToneType, pulse::MeasurementType,
+                   pulse::MoveLineType>(type) ||
 #if PULSE_COUPLED
          pulse::isClassicalType(type) ||
          (pulse::kCoupled && mlir::isa<pulse::CouplingLineType>(type));
@@ -401,10 +411,12 @@ static bool isTimedType(mlir::Type type) {
 
 static bool isLineType(mlir::Type type) {
 #if PULSE_COUPLED
-  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(type) ||
+  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::MoveLineType>(type) ||
          (pulse::kCoupled && mlir::isa<pulse::CouplingLineType>(type));
 #else
-  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(type);
+  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::MoveLineType>(type);
 #endif
 }
 
@@ -753,7 +765,8 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
       return false;
     return llvm::all_of(line.getUsers(), [](mlir::Operation *user) {
       return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                       pulse::SyncOp, mlir::scf::YieldOp, mlir::scf::ForOp>(
+                       pulse::SyncOp, mlir::scf::YieldOp, mlir::scf::ForOp,
+                       pulse::MoveOp>(
 #if PULSE_COUPLED
                  user) ||
              isBaseband(user) || user->hasAttr(pulse::kCallProxyAttr);
@@ -2215,7 +2228,8 @@ private:
         mlir::Operation *user = use.getOwner();
         unsigned at = use.getOperandNumber();
         auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user);
-        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(user)) {
+        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                      pulse::MoveOp>(user)) {
           add(controllerOf(user));
         } else if (mlir::isa<mlir::scf::YieldOp>(user)) {
           mlir::Operation *parent = user->getParentOp();
@@ -2574,10 +2588,12 @@ private:
     };
     auto played = [](mlir::Operation *op) {
 #if PULSE_COUPLED
-      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op) ||
+      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                       pulse::MoveOp>(op) ||
              isBaseband(op);
 #else
-      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op);
+      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                       pulse::MoveOp>(op);
 #endif
     };
     int64_t instance = classical::intAttr(submit, classical::kInstanceAttr, -1);
@@ -2709,11 +2725,13 @@ private:
       for (mlir::Value operand : op->getOperands())
         if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
 #if PULSE_COUPLED
-                      pulse::ToneType>(operand.getType()) ||
+                      pulse::ToneType, pulse::MoveLineType>(
+                operand.getType()) ||
             (pulse::kCoupled &&
              mlir::isa<pulse::CouplingLineType>(operand.getType()))) {
 #else
-                      pulse::ToneType>(operand.getType())) {
+                      pulse::ToneType, pulse::MoveLineType>(
+                operand.getType())) {
 #endif
           it->second = timelineOfValue(operand);
           break;
@@ -2863,7 +2881,8 @@ private:
   /// (record): a drive's, readout's or wait's on its line; -1 for a block,
   /// a request, an answer and a wait of a variable time.
   int64_t ownerOfRecorded(mlir::Operation *op) {
-    if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op) ||
+    if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                   pulse::MoveOp>(op) ||
         (classical && op->hasAttr("classical.variable")))
       return kAnyOwner;
     return controllerOf(op);
@@ -2978,7 +2997,8 @@ private:
       auto takesLanes = [](mlir::Region &arm) {
         return arm
             .walk([](mlir::Operation *op) {
-              return isTimedOp(op) && !mlir::isa<pulse::WaitOp>(op)
+              return isTimedOp(op) &&
+                             !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)
                          ? mlir::WalkResult::interrupt()
                          : mlir::WalkResult::advance();
             })
@@ -4718,9 +4738,10 @@ private:
           // And it starts once its controller can know that the run-time
           // waits of the others on its timeline ended.
           if (!waitEnds.empty()) {
-            start =
-                std::max(start, learnedFloorOf(t, owner, op,
-                                               !mlir::isa<pulse::WaitOp>(op)));
+            start = std::max(
+                start,
+                learnedFloorOf(t, owner, op,
+                               !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)));
             if (unlearned.wait)
               return refuseUnlearned();
           }
@@ -4734,10 +4755,10 @@ private:
       if constexpr (Gridded)
         step = grid.of(op->getOperand(0), lines);
 #if PULSE_COUPLED
-      if (resources.enabled && !mlir::isa<pulse::WaitOp>(op) &&
+      if (resources.enabled && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op) &&
           !isBaseband(op)) {
 #else
-      if (resources.enabled && !mlir::isa<pulse::WaitOp>(op)) {
+      if (resources.enabled && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)) {
 #endif
         bool isDrive = mlir::isa<pulse::DriveOp>(op);
         auto &lanes = isDrive ? driveLanes[t] : readoutLanes[t];
@@ -5387,11 +5408,14 @@ private:
 #if PULSE_COUPLED
     if (classical &&
         !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                   pulse::ToneType, classical::LinkType>(type) &&
+                   pulse::ToneType, classical::LinkType, pulse::MoveLineType>(
+            type) &&
         !(pulse::kCoupled && mlir::isa<pulse::CouplingLineType>(type)))
 #else
-    if (classical && !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                                pulse::ToneType, classical::LinkType>(type))
+    if (classical &&
+        !mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::ToneType, classical::LinkType, pulse::MoveLineType>(
+            type))
 #endif
       return kNever;
     if (isolated() && !mlir::isa<classical::LinkType>(type))
@@ -5703,10 +5727,10 @@ private:
       if constexpr (Gridded)
         step = grid.of(op->getOperand(0), lines);
 #if PULSE_COUPLED
-      if (resources.enabled && !mlir::isa<pulse::WaitOp>(op) &&
+      if (resources.enabled && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op) &&
           !isBaseband(op)) {
 #else
-      if (resources.enabled && !mlir::isa<pulse::WaitOp>(op)) {
+      if (resources.enabled && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)) {
 #endif
         auto &lanes = isReadout ? readoutLanes[t] : driveLanes[t];
         ++(isReadout ? readoutUses : driveUses)[t];
@@ -5750,7 +5774,8 @@ private:
           for (mlir::Value measurement : valueMeasurements(op))
             bound(measurement,
                   start - controllers.extra(readerOf(measurement), owner));
-          if (!earliestAfter.empty() && !mlir::isa<pulse::WaitOp>(op))
+          if (!earliestAfter.empty() &&
+              !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op))
             noteAfterWaits(t, owner, start);
         }
       }

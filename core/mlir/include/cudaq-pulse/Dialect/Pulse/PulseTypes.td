@@ -130,6 +130,18 @@ def CouplingLineType : Type<CPred<"::llvm::isa<::pulse::CouplingLineType>($_self
                             "Physical coupling channel (linear resource)",
                             "::pulse::CouplingLineType">;
 
+// `!pulse.move_line`: a line that carries qudits from the sites they sit at
+// to other sites of the quantum system. It belongs to no qudit: each
+// `pulse.move` on it names the qudits it carries. Like drive lines, it is a
+// linear resource with time state: `pulse.move`, `pulse.wait` and
+// `pulse.sync` consume it and return its next value. Written by hand
+// (CouplingLineType.h), as the type of a coupling line is: a context
+// registers it, with the ops of move lines, beside those of coupling lines
+// (CouplingLines.h), only for a program that holds one.
+def MoveLineType : Type<CPred<"::llvm::isa<::pulse::MoveLineType>($_self)">,
+                        "Line that carries qudits between sites (linear resource)",
+                        "::pulse::MoveLineType">;
+
 //===----------------------------------------------------------------------===//
 // Composite type predicates
 //===----------------------------------------------------------------------===//
@@ -143,7 +155,7 @@ def DrivenLineType : Type<
 
 def AnyLineType : Type<
   Or<[DriveLineType.predicate, ReadoutLineType.predicate,
-      CouplingLineType.predicate]>,
+      CouplingLineType.predicate, MoveLineType.predicate]>,
   "any pulse line type"
 >;
 
@@ -151,7 +163,7 @@ def AnyLineType : Type<
 // the links and call handles of the classical dialect.
 def AnyTimedType : Type<
   Or<[DriveLineType.predicate, ReadoutLineType.predicate,
-      ToneType.predicate, MeasurementType.predicate,
+      MoveLineType.predicate, ToneType.predicate, MeasurementType.predicate,
       CPred<"$_self.getDialect().getNamespace() == \"classical\"">]>,
   "a pulse line, tone, measurement, link or call handle"
 >;

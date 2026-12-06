@@ -164,9 +164,13 @@ follows are refused, naming the ``shift_phase`` that says it. A line of
 one qudit, an operator that does not turn, or one that turns at two
 frequencies has no tone (a ``CompilationError`` names why), and a
 coupling line plays at no other tone. ``line.tones`` holds the one tone,
-by the level changes of the operator's part it is at. A program that
-drives a coupling line at its tone compiles; ``simulate`` of it is not
-available yet. A
+by the level changes of the operator's part it is at. ``simulate`` takes a
+pump in the rotating-wave form: with ``G = control(A) - control(0)`` at the
+complex amplitude and ``theta`` the tone's phase, the pulse's real
+modulation ``2 Re(G e^{-i theta})`` keeps, on each part of the operator,
+the half that turns at ``|w| - f`` (the part's frequency ``w`` less the
+tone's ``f``) and drops the half at ``|w| + f``; a part that does not turn
+takes none. A
 calibrated pulse (a ``DragPulse``, a ``ReadoutPulse``, a ``FluxCZ``) does
 not play on it: a coupling line has no calibrated gates yet. ``wait`` and
 ``sync`` take it as any line, and it schedules as a line of its own, so a pulse on

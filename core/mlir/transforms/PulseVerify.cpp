@@ -67,10 +67,12 @@ namespace {
 
 static bool isTimedOp(mlir::Operation *op) {
 #if PULSE_COUPLED
-  return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op) ||
+  return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                   pulse::MoveOp>(op) ||
          (pulse::kCoupled && mlir::isa<pulse::DriveBasebandOp>(op));
 #else
-  return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op);
+  return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+                   pulse::MoveOp>(op);
 #endif
 }
 
@@ -300,6 +302,9 @@ private:
             "operation is scheduled before time zero: start " +
                 llvm::Twine(at));
     mlir::Operation *physicalLine = trace(op->getOperand(0));
+    // A move line belongs to no qudit, so the tracer gives none.
+    if (!physicalLine) [[unlikely]]
+      physicalLine = pulse::moveLineOf(op->getOperand(0));
     if (!physicalLine) {
       if (first) {
         passOver(op);
@@ -490,6 +495,8 @@ private:
       if (period < 0)
         return fault("period_cycles must not be negative");
       mlir::Operation *line = trace(op->getOperand(0));
+      if (!line) [[unlikely]]
+        line = pulse::moveLineOf(op->getOperand(0));
       auto [it, inserted] = periodOf.try_emplace(line, period);
       if (!inserted && it->second != period)
         fault("operations on one line in a loop must share its period");
@@ -567,6 +574,8 @@ private:
       if (auto drive = mlir::dyn_cast<pulse::DriveBasebandOp>(op))
         return pulse::waveformCycles(drive.getPulse());
 #endif
+    if (auto move = mlir::dyn_cast<pulse::MoveOp>(op)) [[unlikely]]
+      return pulse::moveCycles(move);
     return pulse::waitCycles(mlir::cast<pulse::WaitOp>(op));
   }
 

@@ -124,7 +124,7 @@ struct Read {
       return classical::intAttr(op, classical::kTimelineAttr);
     for (mlir::Value operand : op->getOperands())
       if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                    pulse::ToneType>(operand.getType())) {
+                    pulse::ToneType, pulse::MoveLineType>(operand.getType())) {
         mlir::Operation *allocation = trace(operand);
         return allocation
                    ? classical::intAttr(allocation, classical::kTimelineAttr)

@@ -17,7 +17,6 @@ from __future__ import annotations
 import math
 import struct
 import sys
-import types
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -68,29 +67,17 @@ _LINE = "coupling_line"
 
 
 # What the tracer's tables say of a coupling line, written when this module
-# loads: its word in messages, wait() taking one as it takes the lines with
-# a tone, and its code in a sync's record (the decoder's second compilation
-# reads it, bindings.cpp). Each is one assignment, so a tracer in another
-# thread reads a table as it was or as it now is; they need not change
-# together, since a kernel without a coupling line gets the same from either.
+# loads: its word in messages, wait() and sync() taking one as they take the
+# lines with a tone (_emitter.take_timed_line), and its code in a sync's
+# record (the decoder's second compilation reads it, bindings.cpp). Each is
+# one assignment, so a tracer in another thread reads a table as it was or
+# as it now is; they need not change together, since a kernel without a
+# coupling line gets the same from either.
 def _extend_tracer() -> None:
     from . import _emitter, packed_ir_builder
 
-    timed = (*_emitter._LINE_TYPES, _LINE)
     packed_ir_builder._LINE_TYPE_CODES[_LINE] = 2
-    _emitter._TYPE_WORDS[_LINE] = "coupling line"
-    _emitter._OPERAND_TYPES["wait"] = (timed,)
-    _emitter._EMIT_TABLE["wait"] = (*_emitter._EMIT_TABLE["wait"][:3], (timed,))
-    # sync() takes one too: the tracer's own function, reading the three
-    # line types where it reads the two with a tone.
-    plain = _emitter._sync_lines
-    _emitter._sync_lines = types.FunctionType(
-        plain.__code__,
-        {**plain.__globals__, "_LINE_TYPES": timed},
-        plain.__name__,
-        plain.__defaults__,
-        plain.__closure__,
-    )
+    _emitter.take_timed_line(_LINE, "coupling line")
 
 
 _extend_tracer()

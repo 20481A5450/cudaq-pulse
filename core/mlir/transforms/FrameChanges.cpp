@@ -226,8 +226,8 @@ firstOnward(mlir::Value tone,
 }
 
 bool isLine(mlir::Value value) {
-  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(
-      value.getType());
+  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::MoveLineType>(value.getType());
 }
 
 /// A time in every iteration of the enclosing loops: `base` plus k_l times
@@ -324,7 +324,7 @@ private:
       return classical::intAttr(op, timeline);
     for (mlir::Value operand : op->getOperands())
       if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                    pulse::ToneType>(operand.getType())) {
+                    pulse::ToneType, pulse::MoveLineType>(operand.getType())) {
         mlir::Operation *allocation = trace(operand);
         return allocation ? classical::intAttr(allocation, timeline) : 0;
       }

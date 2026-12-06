@@ -13,6 +13,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Qudits that move between sites.** A controller lists the lines that carry
+  qudits from site to site (`Controller(move_lines=[...])`, each a
+  `cudaq_pulse.controller.MoveLine` that states its own rules:
+  `shortest_ns(positions, at, moving)` and `path(start, end, s)`). A kernel
+  takes one with `get_move_line()` and writes `move(line, q0, q1, to=(16,
+  17))`, with an optional `duration=`. The compiler follows where each qudit
+  sits in the order the kernel is written, through loops (a loop stays one
+  loop when each round begins where the first does) and the arms of measured
+  ifs; a move shorter than its line allows is a `ControllerLimitError`. After
+  scheduling it checks that nothing reaches a qudit while it is carried, that
+  a site holds one qudit at a time and that one qudit's moves run as written,
+  and names the `sync` that fixes a program that breaks a rule. A program that
+  moves qudits compiles and is scheduled; it has no export (formats /1 and /2
+  have no event for a move).
 - **A loaded function takes its values as arguments, and a program is
   rebound by name.** `pulse.load(..., values={"amplitude": 0.25})` loads a
   function whose `f64` and `i64` arguments the module names in
@@ -84,8 +98,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the program places the change on the timeline (such a change is not folded
   into a later pulse); a change placed while a pump pulse plays, and
   `set_phase` and `set_frequency` on such a drive tone, are refused by name. `drive(line,
-  waveform)` stays at baseband. Such a program compiles; simulating it is
-  not available yet, and export stays refused for coupling lines. A `Table`
+  waveform)` stays at baseband. `simulate` takes such a program in the
+  rotating-wave form: of the pulse's real modulation `2 Re(G e^{-i theta})`,
+  `G = control(A) - control(0)`, each part of the operator keeps the half
+  that turns at `|w| - f` and drops the half at `|w| + f`. Export stays
+  refused for coupling lines. A `Table`
   or `ExchangeControl` given a complex amplitude that is not real gives
   `t(|A|) e^{i arg A}`; a real one keeps its value.
 - **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
@@ -1952,6 +1969,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   value's answer is now found once; 6,400 rounds compile in 0.5 s, with the
   same MLIR, schedule and exports. Fixed #648.
 
+- **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
+  in scalar divide".** Each drive term that plays throughout raised one
+  `RuntimeWarning`, while a Python float was silent; the states were already
+  the same (#642).
 - **`controller.sample_waveform` validates `duration_cycles`.** A non-real or
   boolean `duration_cycles` now raises `pulse.InvalidTypeError` naming it, and
   zero, negative, NaN, infinite or non-whole-sample durations raise

@@ -135,15 +135,14 @@ struct InlineUntimedScheduleBlock
   mlir::LogicalResult
   matchAndRewrite(pulse::ScheduleBlockOp block,
                   mlir::PatternRewriter &rewriter) const override {
-    bool timed =
-        block.getBody()
-            .walk([](mlir::Operation *op) {
-              return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(
-                         op)
-                         ? mlir::WalkResult::interrupt()
-                         : mlir::WalkResult::advance();
-            })
-            .wasInterrupted();
+    bool timed = block.getBody()
+                     .walk([](mlir::Operation *op) {
+                       return mlir::isa<pulse::DriveOp, pulse::ReadoutOp,
+                                        pulse::WaitOp, pulse::MoveOp>(op)
+                                  ? mlir::WalkResult::interrupt()
+                                  : mlir::WalkResult::advance();
+                     })
+                     .wasInterrupted();
     if (timed)
       return mlir::failure();
     mlir::Block &body = block.getBody().front();

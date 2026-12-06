@@ -21,6 +21,8 @@ from ..kernel.ir_builder import Parameter
 if TYPE_CHECKING:
     from .._units import Time
     from ..gates import Gate
+    from ._moving import get_move_line as get_move_line
+    from ._moving import move as move
 
 __all__ = [
     "cosine",
@@ -32,7 +34,9 @@ __all__ = [
     "gaussian_square",
     "get_coupling_line",
     "get_drive_line",
+    "get_move_line",
     "get_readout_line",
+    "move",
     "readout",
     "set_frequency",
     "set_phase",
@@ -146,6 +150,27 @@ def round_duration(
         "round_duration() takes a line from get_drive_line or get_readout_line, inside a "
         f"@cudaq_pulse.kernel function; got {line!r}"
     )
+
+
+def __getattr__(name: str) -> Any:
+    # get_move_line and move are defined in ._moving, loaded at their first
+    # use, so that a program that moves no qudit loads none of them.
+    if name in ("get_move_line", "move"):
+        from . import _moving
+
+        return getattr(_moving, name)
+    # expectation is made by kernel._expectation when first asked for (What
+    # a simulation reads, below).
+    if name == "expectation":
+        from ..kernel._expectation import expectation
+
+        globals()["expectation"] = expectation
+        return expectation
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), "get_move_line", "move"})
 
 
 def _require_context(op_name: str) -> NoReturn:
@@ -303,15 +328,6 @@ if TYPE_CHECKING:
     # a tuple of qudits) at this point of the program, as a simulation gives
     # it (kernel._expectation).
     expectation: functools.partial[float]
-
-
-def __getattr__(name: str) -> Any:
-    if name == "expectation":
-        from ..kernel._expectation import expectation
-
-        globals()["expectation"] = expectation
-        return expectation
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ── Phase / frequency ops ───────────────────────────────────────────────
