@@ -292,16 +292,34 @@ def _table_problems(
 
 def _interpolated(amplitudes: tuple[Any, ...], values: tuple[Any, ...], at: Any, unit: str) -> Any:
     """*values* at *at*, linear between *amplitudes*; an amplitude outside
-    them is an ``InvalidValueError``."""
+    them is an ``InvalidValueError``. A complex amplitude that is not real
+    (a drive at a coupling line's tone) gives the value at its modulus
+    turned by its phase, ``t(|A|) e^{i arg A}``; a real one, of any sign,
+    the value there, as before."""
     import numpy as np
 
-    given = np.asarray(at, dtype=float)
+    given = np.asarray(at)
+    turned = None
+    if given.dtype.kind == "c":
+        if np.any(given.imag):
+            # The real ones keep their own sign; the others are taken at
+            # their modulus and turned by their phase.
+            real = given.imag == 0
+            turned = np.where(real, 1.0 + 0j, np.exp(1j * np.angle(given)))
+            given = np.where(real, given.real, np.abs(given))
+        else:
+            given = given.real
+    given = np.asarray(given, dtype=float)
     if given.size and (given.min() < amplitudes[0] or given.max() > amplitudes[-1]):
+        shown = f"{at!r}" if turned is None else f"{at!r} (at its modulus)"
         raise InvalidValueError(
             f"the table is given from {amplitudes[0]} to {amplitudes[-1]}{unit}; "
-            f"{at!r} is outside it"
+            f"{shown} is outside it"
         )
     found = np.interp(given, amplitudes, values)
+    if turned is not None:
+        found = found * turned
+        return complex(found) if given.ndim == 0 else found
     return float(found) if given.ndim == 0 else found
 
 
@@ -311,8 +329,10 @@ class Table(_Component):
     as a qudit's ``tuning``, ``values`` are its 0-1 frequency in Hz; as a
     coupling's ``control``, its exchange in Hz. Called with an amplitude (a
     float or an array), it gives the value there; an amplitude outside the
-    table is an ``InvalidValueError``. ``source`` says where the table comes
-    from. A system file holds it, which it does not a function."""
+    table is an ``InvalidValueError``. A complex amplitude that is not real
+    (a pulse at a coupling line's tone) gives the value at its modulus
+    turned by its phase, ``t(|A|) e^{i arg A}``. ``source`` says where the
+    table comes from. A system file holds it, which it does not a function."""
 
     __slots__ = ()
     _fields = ("amplitudes", "values", "source")
@@ -358,8 +378,10 @@ class ExchangeControl(_Component):
     the idle point, increasing, and spanning 0) is ``exchange_hz``, and
     linear between them. It moves no qudit's frequency. The exchange at 0 is
     the idle coupling, the coupling's ``strength_hz``. Called with an
-    amplitude (a float or an array), it gives the exchange there.
-    ``source`` says where the table comes from.
+    amplitude (a float or an array), it gives the exchange there; a complex
+    amplitude that is not real, the exchange at its modulus turned by its
+    phase, ``J(|A|) e^{i arg A}``. ``source`` says where the table comes
+    from.
     """
 
     __slots__ = ()
@@ -744,6 +766,7 @@ class _Controlled:
     __slots__ = ()
     if TYPE_CHECKING:
         control: Any
+        operator: Any
         charge_coupling_hz: Any
         qudits: tuple[int, ...]
         strength_hz: Any
@@ -801,7 +824,11 @@ class _Controlled:
         control, strength = self.control, self.strength_hz
         if control is not None and strength is not None and _finite(strength):
             try:
-                idle = float(control(0.0))
+                # A control may give complex Hz (a pump's rate has a phase):
+                # a float where the imaginary part is 0.
+                idle = complex(control(0.0))
+                if idle.imag == 0.0:
+                    idle = idle.real
             except Exception as error:  # noqa: BLE001 - anyone's callable
                 problems.append(
                     Problem(
@@ -815,7 +842,8 @@ class _Controlled:
                     problems.append(
                         Problem(
                             f"gives {idle!r} Hz at amplitude 0, and the coupling's "
-                            f"strength_hz is {strength!r}: both are its idle exchange",
+                            f"strength_hz is {strength!r}: both are its idle "
+                            f"{'exchange' if self.operator is None else 'rate'}",
                             path=f"{where}.control",
                             value=control,
                             fix=f"make them agree within {_IDLE_TOLERANCE_HZ:g} Hz",
@@ -1056,7 +1084,12 @@ def evaluated(given: Any, amplitudes: Any) -> Any:
     that gives a pair gives a pair of arrays."""
     import numpy as np
 
-    at = np.asarray(amplitudes, dtype=float)
+    at = np.asarray(amplitudes)
+    # Complex amplitudes (a drive at a coupling line's tone) are given as
+    # they are; a control may give complex Hz (the rate's phase): kept
+    # complex where an imaginary part is not zero.
+    kind: Any = complex if at.dtype.kind == "c" else float
+    at = np.asarray(at, dtype=kind)
     try:
         found = given(at)
         if isinstance(found, tuple):
@@ -1064,13 +1097,17 @@ def evaluated(given: Any, amplitudes: Any) -> Any:
             if len(pair) == 2 and all(np.shape(v) == at.shape for v in found):
                 return pair
         elif np.shape(found) == at.shape:
-            return np.asarray(found, dtype=float)
+            found = np.asarray(found)
+            if found.dtype.kind != "c":
+                return np.asarray(found, dtype=float)
+            return found if np.any(found.imag) else np.ascontiguousarray(found.real)
     except (TypeError, ValueError):
         pass
-    if at.size and isinstance(given(float(at.reshape(-1)[0])), tuple):
+    if at.size and isinstance(given(kind(at.reshape(-1)[0])), tuple):
         first, second = np.vectorize(given, otypes=[float, float])(at)
         return (first, second)
-    return np.vectorize(given, otypes=[float])(at)
+    found = np.vectorize(given, otypes=[complex])(at)
+    return found if np.any(found.imag) else np.ascontiguousarray(found.real)
 
 
 # ── What a system file holds of them ───────────────────────────────────────

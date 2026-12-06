@@ -1778,3 +1778,88 @@ def test_an_adaptive_loop_of_fifty_rounds_simulates_one_path_per_shot():
     )
     # Following all 2^50 paths is out of reach; one path takes about 0.1 s.
     assert seconds < 2.0, seconds
+
+
+def _coupled_rounds(pumped: bool):
+    """Rounds of drives, a sync and two Zs beside a coupling line, unrolled:
+    at baseband, or with the line played at its tone, which follows the Zs."""
+    from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
+    from cudaq_pulse.quantum_systems.tuning import Table
+
+    if pumped:
+        qs = pulse.quantum_system(
+            name="pumped_pair",
+            qudits={
+                0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=None),
+                1: PhysicalQudit(1, 8.0e9, 0.0, 0.0, anharmonicity_hz=None),
+            },
+            couplings=[Coupling((0, 1), 0.0, operator=_two_photon, control=_linear_pump)],
+            model=OscillatorModel(levels={0: 4, 1: 3}),
+        )
+    else:
+        qs = pulse.quantum_system(
+            name="tuned_pair",
+            qudits={
+                0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=-2.0e8),
+                1: PhysicalQudit(1, 5.3e9, 0.0, 0.0, anharmonicity_hz=-2.0e8),
+            },
+            couplings=[Coupling((0, 1), 3.0e6, control=Table((-1.0, 0.0, 1.0), (2e6, 3e6, 4e6)))],
+        )
+
+    @pulse.kernel
+    def rounds(a, b, n: int, toned: int):
+        d0 = get_drive_line(a)
+        d1 = get_drive_line(b)
+        c = get_coupling_line(a, b)
+        for i in range(n):
+            drive(d0, square(16, 0.01 * (i * i % 7)))
+            sync(d0, d1, c)
+            shift_phase(d0.tone, 0.1)
+            shift_phase(d1.tone, 0.2)
+            if toned:
+                drive(c, square(16, 0.1), tone=c.tone)
+            else:
+                drive(c, square(16, 0.1))
+            drive(d1, square(16, 0.1))
+
+    def program(n: int) -> Callable[[], object]:
+        # Compiled anew at each run: a lowered program is kept for its
+        # arguments.
+        return lambda: (
+            pulse.compile(rounds, quantum_system=qs, unroll_threshold=1_000_000)
+            .lower(qs.qudits[0], qs.qudits[1], n, int(pumped))
+            .mlir()
+        )
+
+    return program
+
+
+def _two_photon(a, b):
+    return a @ a @ b.conj().T
+
+
+def _linear_pump(amplitude):
+    return 2.0e6 * amplitude
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("pumped", [False, True])
+def test_phase_changes_beside_a_coupling_line_compile_in_linear_time(pumped):
+    # Each Z beside a coupling line asks whether a coupling line's tone
+    # follows its tone: a walk of the module for each is the square of the
+    # Zs, 64 times the time for 8 times the rounds.
+    program = _coupled_rounds(pumped)
+    _assert_linear("coupled rounds", {n: program(n) for n in (200, 1600)}, 16)
+
+
+@pytest.mark.scaling
+def test_a_pump_tone_compiles_in_the_time_of_a_baseband_coupling_line():
+    # The checks of a drive at a coupling line's tone find where its line
+    # and tone were acquired: walked back once for each value, 1,600 rounds
+    # compile in about the time of the same rounds at baseband; walked back
+    # from each pulse, in twice it, and in four times the time for twice
+    # the rounds.
+    seconds = cpu_seconds_each(
+        {pumped: _coupled_rounds(pumped)(1600) for pumped in (False, True)}, run_s=0.25
+    )
+    assert seconds[True] < 1.3 * seconds[False], seconds

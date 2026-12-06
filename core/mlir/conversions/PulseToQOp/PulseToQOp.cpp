@@ -76,6 +76,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -845,6 +846,45 @@ appendOperatorTerms(ModuleOp module, DenseF64ArrayAttr terms,
   return success();
 }
 
+/// The records of `pulse.operator_terms` (see appendOperatorTerms) of the
+/// coupling of qudits `a` and `c`, in either order: for each, its qudits as
+/// the coupling names them, its quadrature and rate, and the matrices of
+/// its two qudits. A pulse on the pair's coupling line scales each by the
+/// change of the coupling's control (kMappedSamples, what 3), turning as
+/// the record turns. Empty for a pair whose coupling states no operator.
+struct OperatorRecord {
+  int64_t a, b;
+  double quadrature, rate;
+  ArrayRef<double> matrixA, matrixB;
+};
+LLVM_ATTRIBUTE_NOINLINE static SmallVector<OperatorRecord>
+operatorRecordsOf(ModuleOp module, int64_t a, int64_t c) {
+  SmallVector<OperatorRecord> found;
+  auto terms = module->getAttrOfType<DenseF64ArrayAttr>("pulse.operator_terms");
+  if (!terms)
+    return found;
+  ArrayRef<double> values = terms.asArrayRef();
+  size_t at = 0;
+  // appendOperatorTerms has checked the records before this is asked.
+  while (values.size() - at >= 8) {
+    const auto qa = static_cast<int64_t>(values[at]);
+    const auto qb = static_cast<int64_t>(values[at + 1]);
+    const auto da = static_cast<size_t>(values[at + 6]);
+    const auto db = static_cast<size_t>(values[at + 7]);
+    const double quadrature = values[at + 3];
+    const double rate = values[at + 4];
+    at += 8;
+    const size_t sizeA = 2 * da * da, sizeB = 2 * db * db;
+    if (values.size() - at < sizeA + sizeB)
+      break;
+    if ((qa == a && qb == c) || (qa == c && qb == a))
+      found.push_back({qa, qb, quadrature, rate, values.slice(at, sizeA),
+                       values.slice(at + sizeA, sizeB)});
+    at += sizeA + sizeB;
+  }
+  return found;
+}
+
 /// The readout crosstalk terms of the program's readouts on this path
 /// (module attributes `pulse.crosstalk_pairs`, `pulse.crosstalk_chi_hz` and
 /// `pulse.readout_resonators`): for each readout of a qudit z that an entry
@@ -1123,7 +1163,9 @@ pulseTrain(ArrayRef<pulse::Occurrence> occurrences,
 /// the control the line reaches, not yet a coefficient. After the header
 /// come what the term is (0: the qudit's frequency shift on its number
 /// operator, 1: half its anharmonicity shift on n (n - 1), 2: the change of
-/// the pair's exchange), its sign, the number of the line's qudits and
+/// the pair's exchange, 3: the change of a term of the operator a pair's
+/// coupling states, operatorRecordsOf), its sign, the number of the line's
+/// qudits and
 /// their indices, then the samples, one per program cycle. The quantum
 /// system's tuning or control maps them (runtime/_coupled.py); no
 /// evaluator knows the kind, so a term nobody mapped fails where it is
@@ -1353,6 +1395,10 @@ struct PulseToQOpPass
     std::map<pulse::MeasurementKey, double> measurementEndNs;
     SmallVector<Operation *> driveOrder;
     DenseMap<Operation *, SmallVector<pulse::Occurrence>> drives;
+    // The drives at a coupling line's tone (a pump), with their tone's
+    // frame as they start.
+    std::conditional_t<Coupled, SmallVector<pulse::Occurrence>, std::monostate>
+        pumped;
     pulse::ExecutionWalker walker(clockGHz, path);
     walker.onTimed = [&](const pulse::Occurrence &occurrence) {
       endCycles = std::max(endCycles,
@@ -1365,6 +1411,12 @@ struct PulseToQOpPass
       if ((windowEnd && startNs >= *windowEnd) ||
           (windowStart && endNs <= *windowStart))
         return;
+      if constexpr (Coupled)
+        if (isa<pulse::CouplingLineType>(
+                occurrence.op->getOperand(0).getType())) {
+          pumped.push_back(occurrence);
+          return;
+        }
       auto &list = drives[occurrence.op];
       if (list.empty())
         driveOrder.push_back(occurrence.op);
@@ -1391,6 +1443,45 @@ struct PulseToQOpPass
     std::conditional_t<Coupled, SmallVector<pulse::coupled::Occurrence>,
                        std::monostate>
         couplingPulses;
+    // The changes of the drive tones a coupling line's tone follows, by
+    // qudit: when, and by how much (phase in rad, frequency in Hz).
+    struct FollowedChange {
+      double ns, phase, hz;
+      bool known;
+    };
+    std::conditional_t<Coupled, std::map<int64_t, std::vector<FollowedChange>>,
+                       std::monostate>
+        followed;
+    std::conditional_t<Coupled, pulse::coupled::ToneRoots, std::monostate>
+        followRoots;
+    // The refusal of a followed change its kept loop could not place.
+    std::string unplaced;
+    std::conditional_t<Coupled, llvm::SmallDenseSet<int64_t, 4>, std::monostate>
+        followedSet;
+    if constexpr (Coupled)
+      module.walk([&](pulse::ToneOp tone) {
+        if (auto said = tone->getAttrOfType<DenseI64ArrayAttr>(
+                pulse::kCouplingToneAttr);
+            said && said.size() == 4)
+          for (unsigned k = 0; k < 2; ++k)
+            if (said[2 * k + 1] != 0)
+              followedSet.insert(said[2 * k]);
+      });
+    // The qudits whose drive tone `tone` is, that a coupling line's tone
+    // follows (none for any other tone).
+    auto followedQudits = [&](Value tone) {
+      SmallVector<int64_t, 2> qudits;
+      if constexpr (Coupled) {
+        auto line = dyn_cast_or_null<pulse::GetDriveLineOp>(followRoots(tone));
+        if (!line)
+          return qudits;
+        for (Value operand : line->getOperands())
+          if (auto alloc = operand.getDefiningOp<pulse::QuditAllocOp>())
+            if (followedSet.count(alloc.getQuditAttr().getInt()))
+              qudits.push_back(alloc.getQuditAttr().getInt());
+      }
+      return qudits;
+    };
     if constexpr (Coupled) {
       pulse::coupled::Path taken;
       for (const auto &[key, outcome] : path)
@@ -1408,8 +1499,50 @@ struct PulseToQOpPass
           return;
         couplingPulses.push_back(o);
       };
+      // The changes of the drive tones of the qudits a coupling line's tone
+      // follows (pulse.coupling_tone), with the time each is made: the
+      // pump's phase and frequency at each of its pulses count them.
+      // A change counts from where the program places it (its scheduled
+      // time): a phase change as a frequency change, which its own tone
+      // gains phase from there.
+      second.onToneChange = [&](Operation *op, double madeNs,
+                                const pulse::Affine &value) {
+        bool phase = isa<pulse::ShiftPhaseOp>(op);
+        if (!phase && !isa<pulse::ShiftFrequencyOp>(op))
+          return;
+        for (int64_t q : followedQudits(op->getOperand(0))) {
+          // A change the rounds of its kept loop cannot place at one time
+          // each: what turns a pump would be a guess.
+          if (auto why = op->getAttrOfType<StringAttr>(pulse::kUnplacedAttr);
+              why && unplaced.empty())
+            unplaced = "a phase or frequency change of the drive tone of "
+                       "qudit " +
+                       std::to_string(q) + ", which a coupling line's tone " +
+                       "follows, is made " + why.getValue().str() +
+                       "; sync its line with the coupling line just before "
+                       "it, or write the loop out (unroll_threshold)";
+          followed[q].push_back({madeNs, phase ? value.constant : 0.0,
+                                 phase ? 0.0 : value.constant,
+                                 value.isConstant()});
+        }
+      };
+      second.onDrive = [&](const pulse::coupled::Occurrence &o) {
+        // A phase change folded into a drive (pulse-fold-phases leaves those
+        // of a followed tone in place): made where the drive starts.
+        if (auto folded = o.op->getAttrOfType<FloatAttr>("frame_phase_offset"))
+          for (int64_t q : followedQudits(o.op->getOperand(2)))
+            followed[q].push_back({o.startCycles / clockGHz,
+                                   folded.getValueAsDouble(), 0.0, true});
+      };
       if (!second.run(mainFunc)) {
         second.errorOp->emitError(second.error);
+        return signalPassFailure();
+      }
+      if (!unplaced.empty()) {
+        mainFunc->emitError(unplaced);
+        // For a caller that raises it as a CompilationError.
+        module->setAttr(pulse::kRefusalAttr,
+                        StringAttr::get(module.getContext(), unplaced));
         return signalPassFailure();
       }
     }
@@ -1669,6 +1802,23 @@ struct PulseToQOpPass
         int64_t a = qudits[0], c = qudits[1];
         if (!ops.simulated(a) || !ops.simulated(c))
           continue;
+        // A coupling that states its own operator: the change of its control
+        // on each of the operator's terms, turning as the term turns
+        // (runtime/_operator_terms.py writes them for this simulation).
+        if (SmallVector<OperatorRecord> records =
+                operatorRecordsOf(module, a, c);
+            !records.empty()) {
+          for (auto [term, record] : llvm::enumerate(records)) {
+            SmallVector<Value, 2> leaves{ops.matrix(record.a, record.matrixA),
+                                         ops.matrix(record.b, record.matrixB)};
+            WaveformCallbackData callback =
+                unmapped(3.0, 1.0, record.rate * startNs,
+                         static_cast<int32_t>(record.quadrature), record.rate);
+            allProducts.push_back(ops.matrixProduct(
+                leaves, 0.0, &callback, name + "_" + std::to_string(term)));
+          }
+          continue;
+        }
         if (!quditFreqHz.count(a) || !quditFreqHz.count(c)) {
           o.op->emitError("a pulse on a coupling line reaches a qudit the "
                           "simulated system gives no frequency for");
@@ -1692,6 +1842,162 @@ struct PulseToQOpPass
                         unmapped(2.0, signs[term], detuning * startNs,
                                  static_cast<int32_t>(term / 2), detuning)));
         }
+      }
+    }
+
+    // Each drive at a coupling line's tone as the terms a pulse at
+    // baseband on that line takes, unmapped, with the tone's frequency and
+    // phase and the complex samples (what 4 and 5 of kMappedSamples:
+    // exec/CAT-step5.INTERFACE.md).
+    if constexpr (Coupled) {
+      pulse::coupled::AllocationTracer lines;
+      int index = 0;
+      for (const pulse::Occurrence &o : pumped) {
+        Operation *allocation = lines(o.op->getOperand(0));
+        if (!allocation || !isa<pulse::GetCouplingLineOp>(allocation)) {
+          o.op->emitError("the coupling line of this pulse is not known");
+          return signalPassFailure();
+        }
+        auto qudits = pulse::coupled::couplingQudits(allocation);
+        if (qudits.size() != 2 || llvm::is_contained(qudits, -1)) {
+          o.op->emitError("a drive at a coupling line's tone plays on the "
+                          "line of two bound qudits");
+          return signalPassFailure();
+        }
+        int64_t a = qudits[0], c = qudits[1];
+        if (!ops.simulated(a) || !ops.simulated(c))
+          continue;
+        const pulse::ToneState &tone = o.tone;
+        if (!tone.frequencyHz.isConstant() ||
+            !tone.frameFrequencyHz.isConstant() || !tone.phase.isConstant()) {
+          o.op->emitError("the tone of a drive on a coupling line is simulated "
+                          "from its values: give the kernel's float arguments");
+          return signalPassFailure();
+        }
+        const double startNs = o.startCycles / clockGHz;
+        const double durationNs = o.durationCycles / clockGHz;
+        SmallVector<double> samples;
+        for (int64_t k = 0; k < o.durationCycles; ++k) {
+          auto value = envelopeAt(o.op->getOperand(1), (k + 0.5) / clockGHz,
+                                  durationNs, clockGHz);
+          if (!value) {
+            o.op->emitError(
+                "the waveform of a pulse on a coupling line is simulated "
+                "from its values: give the kernel's float arguments");
+            return signalPassFailure();
+          }
+          samples.push_back(value->real());
+          samples.push_back(value->imag());
+        }
+        // The tone's phase at the pulse's start, in the lab: its frame phase,
+        // what it gained off its frame frequency since its last change, and
+        // its frame frequency's turn since t = 0 (driveTiming, without the
+        // qudit's frame), with a folded phase change.
+        double toneHz = tone.frequencyHz.constant;
+        const double frameHz = tone.frameFrequencyHz.constant;
+        double phase = tone.phase.constant +
+                       (toneHz - frameHz) * (2.0 * M_PI) * 1.0e-9 *
+                           (startNs - tone.timeNs) +
+                       frameHz * (2.0 * M_PI) * 1.0e-9 * startNs +
+                       phaseOffsetOf(o.op);
+        // Following: each change of a followed drive tone made by the pulse's
+        // start turns the pump by its scale times the change (a change of
+        // frequency also by the phase it gained since); one made while the
+        // pulse plays is refused.
+        if (Operation *pump = followRoots(o.op->getOperand(2));
+            pump && isa<pulse::ToneOp>(pump)) {
+          DenseI64ArrayAttr said =
+              pump->getAttrOfType<DenseI64ArrayAttr>(pulse::kCouplingToneAttr);
+          const double endNs = startNs + durationNs;
+          for (unsigned k = 0; said && said.size() == 4 && k < 2; ++k) {
+            const double scale = static_cast<double>(said[2 * k + 1]);
+            auto changes = followed.find(said[2 * k]);
+            if (scale == 0.0 || changes == followed.end())
+              continue;
+            for (const FollowedChange &change : changes->second) {
+              if (change.ns > startNs + 1e-9) {
+                if (change.ns < endNs - 1e-9) {
+                  char at[96];
+                  std::snprintf(at, sizeof at,
+                                "%g ns, while the drive at %g-%g ns", change.ns,
+                                startNs, endNs);
+                  std::string text =
+                      "a phase or frequency change of the drive tone of "
+                      "qudit " +
+                      std::to_string(said[2 * k]) + " is made at " + at +
+                      " at the tone of the coupling line of qudits " +
+                      std::to_string(said[0]) + " and " +
+                      std::to_string(said[2]) +
+                      ", which follows it, plays; make it before or after "
+                      "that drive";
+                  o.op->emitError(text);
+                  // For a caller that raises it as a CompilationError.
+                  module->setAttr(pulse::kRefusalAttr,
+                                  StringAttr::get(module.getContext(), text));
+                  return signalPassFailure();
+                }
+                continue;
+              }
+              if (!change.known) {
+                o.op->emitError("a change of a drive tone a coupling line's "
+                                "tone follows is simulated from its value: "
+                                "give the kernel's float arguments");
+                return signalPassFailure();
+              }
+              phase +=
+                  scale * (change.phase + change.hz * (2.0 * M_PI) * 1.0e-9 *
+                                              (startNs - change.ns));
+              toneHz += scale * change.hz;
+            }
+          }
+        }
+        auto unmapped = [&](double what, double sign, double rate,
+                            int32_t quadrature) {
+          WaveformCallbackData callback{
+              kMappedSamples,
+              {startNs, durationNs, 0.0, 0.0, 0.0, 0.0, 0.0, rate * startNs,
+               static_cast<double>(quadrature), rate}};
+          llvm::append_range(
+              callback.parameters,
+              ArrayRef<double>{what, sign, 2.0, static_cast<double>(a),
+                               static_cast<double>(c),
+                               toneHz * (2.0 * M_PI) * 1.0e-9, phase});
+          llvm::append_range(callback.parameters, samples);
+          return callback;
+        };
+        const std::string name = "coupling_tone_" + std::to_string(index++);
+        if (SmallVector<OperatorRecord> records =
+                operatorRecordsOf(module, a, c);
+            !records.empty()) {
+          for (auto [term, record] : llvm::enumerate(records)) {
+            SmallVector<Value, 2> leaves{ops.matrix(record.a, record.matrixA),
+                                         ops.matrix(record.b, record.matrixB)};
+            WaveformCallbackData callback = unmapped(
+                4.0, 1.0, record.rate, static_cast<int32_t>(record.quadrature));
+            allProducts.push_back(ops.matrixProduct(
+                leaves, 0.0, &callback, name + "_" + std::to_string(term)));
+          }
+          continue;
+        }
+        if (!quditFreqHz.count(a) || !quditFreqHz.count(c)) {
+          o.op->emitError("a pulse on a coupling line reaches a qudit the "
+                          "simulated system gives no frequency for");
+          return signalPassFailure();
+        }
+        // The exchange, as a pulse at baseband on its line takes it.
+        const double detuning =
+            (quditFreqHz[a] - quditFreqHz[c]) * 2.0 * M_PI * 1.0e-9;
+        const std::pair<int64_t, StringRef> terms[][2] = {
+            {{a, "spin_x"}, {c, "spin_x"}},
+            {{a, "spin_y"}, {c, "spin_y"}},
+            {{a, "spin_y"}, {c, "spin_x"}},
+            {{a, "spin_x"}, {c, "spin_y"}}};
+        const double signs[] = {1.0, 1.0, 1.0, -1.0};
+        for (auto [term, factors] : llvm::enumerate(terms))
+          allProducts.push_back(
+              ops.timed(factors, name + "_" + std::to_string(term),
+                        unmapped(5.0, signs[term], detuning,
+                                 static_cast<int32_t>(term / 2))));
       }
     }
 

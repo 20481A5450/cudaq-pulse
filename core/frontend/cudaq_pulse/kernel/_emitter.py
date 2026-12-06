@@ -2026,11 +2026,11 @@ class PulseIREmitter:
                         value = obj[index]
                     except PulseError:
                         raise
-                    except (TypeError, IndexError, KeyError) as e:
-                        raise CompilationError(
-                            f"subscript failed: {type(obj).__name__}[{index!r}]: {e}",
-                            code="python_error",
-                        ) from e
+                    except (TypeError, IndexError, KeyError):
+                        # The read Python refused: an entry of a dict keyed by
+                        # qudit handles, or the error (_qudit_handles).
+                        self._push_pulse_results("subscript", [obj, index])
+                        index, value = pop()
                     push(value)
                     if (
                         value.__class__ is IRValue
@@ -4351,7 +4351,9 @@ class PulseIREmitter:
                 from ._moves import traced
 
                 return traced(self, fname, call_args)
-            raise CompilationError(f"unknown pulse op: {fname}", code="unknown_name")
+            from ._emit_errors import unknown_op
+
+            return unknown_op(self, fname, call_args)
 
         value_count, attr_names, rtypes, operand_types = entry
         line_op = False
@@ -4434,9 +4436,9 @@ class PulseIREmitter:
                 except AttributeError:
                     bad = True
                 if bad:
-                    from ._emit_errors import operand_error
+                    from ._qudit_handles import named_by_handle
 
-                    raise operand_error(fname, call_args)
+                    return named_by_handle(self, fname, call_args)
                 ca = a.chan
                 if ca is not None and ca.value is not a:
                     call_args[0] = ca.value
