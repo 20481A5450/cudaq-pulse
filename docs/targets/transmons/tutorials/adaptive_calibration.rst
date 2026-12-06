@@ -238,6 +238,17 @@ Along this branch, each readout found the qubit decayed. The estimate falls
 from the first guess of 150 µs toward the model qubit's 29 µs, and the next
 wait shortens with it.
 
+Step through the three shots of that branch:
+
+.. step-figure:: ../../../tutorials/figures/adaptive_steps.svg
+   :steps: 4
+   :alt: After shot 3 along the likeliest branch of the three-shot simulation: shot 3 waited 56.6 microseconds and read 0, so the distribution moves toward shorter T1: the estimate falls from 111.0 to 98.1 microseconds and the next wait is 50.1. The estimator's distribution over T1 is drawn against T1, with the model qubit's 29.1 microseconds marked, and the shots' waits below it.
+
+   The estimator's distribution over T1 along the likeliest branch, from
+   the answers ``likeliest.answers("update_t1")`` holds, with each shot's
+   wait below and the next one outlined. Each readout of 0 moves it toward
+   a shorter T1, and the next wait shortens with it.
+
 .. themed-figure:: ../../../tutorials/figures/adaptive_branches.svg
    :alt: The T1 estimate after each of three shots, along each of the 8 branches of the simulation, from the first guess of 150 microseconds. After three shots the branches end between 98 and 207 microseconds. The likeliest branch, with probability 0.60, ends at 98.1.
    :width: 100%
@@ -256,6 +267,15 @@ Over the full 50 shots, the estimate settles near the true value.
 On a model qubit with a T1 of 160 µs and the paper's readout errors, 400
 simulated runs of 50 shots give a median of 155 µs. Berritta et al. report
 159 µs on their processor.
+
+.. themed-figure:: ../../../tutorials/figures/adaptive_runs.svg
+   :alt: The T1 estimate after each of the 50 shots of the 400 simulated runs behind the histogram, on the model qubit with a T1 of 160 microseconds, from the prior's 150. After 10 shots their middle 68% spans 116 to 203 microseconds; after 50 it has narrowed to 123 to 195, around a median of 155. One run, dashed, ends at 113.
+   :width: 100%
+
+   The estimate after each shot of the same 400 runs, simulated as
+   ``benchmarks/classical/adaptive_t1_estimates.py`` runs them: their
+   median and middle 68%, and one run. After the last shot they are the
+   histogram below.
 
 .. themed-figure:: ../../../tutorials/figures/adaptive_t1_estimates.svg
    :alt: Histogram of the final T1 estimates of 400 simulated runs of 50 adaptive shots each, on a model qubit with a T1 of 160 microseconds. Their median is 155 microseconds and the middle 68% lie between 123 and 195. Above them, the published estimate of 159 microseconds with its 68% interval of 131 to 202.

@@ -1,0 +1,507 @@
+..
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+What a Program Takes: Reading a Schedule's Resources
+====================================================
+
+A compiled program already says what it takes, before it runs on a QPU or
+in a simulator: how long it lasts, how many pulses it holds, how busy each
+line is and how many drives run at once. This tutorial reads those
+numbers from one round of a parity check, with ``summary()``, and sees how
+they change under a limit on drives at once and over many rounds.
+
+Each step is the same for every type of QPU; its code is that QPU's own.
+Pick the QPU here: every step of the page, and every tutorial with the same
+choice, then shows that QPU's code.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      The code runs on the shipped quantum system ``transmon_surface17``:
+      the round measures the Z check of its ancilla Z2 on four data
+      qubits. :doc:`../targets/transmons/target` describes the target.
+
+      All the code of this tab is also one Python script,
+      :download:`schedule_resources-transmons.py <scripts/schedule_resources-transmons.py>`.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      The code runs on a quantum system built in Python with
+      ``OscillatorModel``: a storage mode and a transmon ancilla that reads
+      its photon-number parity. The target is in development:
+      :doc:`../targets/cat_qubits/target` says what of it runs today.
+
+      All the code of this tab is also one Python script,
+      :download:`schedule_resources-cat-qubits.py <scripts/schedule_resources-cat-qubits.py>`.
+
+What you'll learn:
+
+- how long a program lasts and how many pulses it holds, before it runs;
+- how busy and how idle each line is, with its tones and waveform samples;
+- how many drives run at once, and what a limit on them costs;
+- why a program of ten thousand rounds is as quick to read as one of ten.
+
+Nothing on this page simulates: every number comes from the compiled
+schedule.
+
+A round to size
+---------------
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      The round turns Z2 to the X basis, waits out a CZ with each of its
+      four data qubits, turns it back, echoes the data qubits and reads Z2
+      out, then flips Z2 back if it read 1. On the built-in system a CZ
+      holds its duration in the schedule and no pulse performs it, so the
+      kernel waits for it on both qudits:
+
+      .. code-block:: python
+
+         import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
+         from cudaq_pulse.summary import summary
+
+         system = pulse.quantum_system("transmon_surface17")
+         names = {q.index: q.label for q in system.physical_qudits.values()}
+         ancilla = system.qudit("Z2")
+         data = [
+             system.qudit(names[d])
+             for layer in CZ_LAYERS
+             for a, d in layer
+             if a == ancilla.index
+         ]
+         cz_ns = max(
+             c.get_calibration(pulse.gates.CZ).duration_ns
+             for c in system.couplings
+         )
+
+
+         @pulse.kernel
+         def check(ancilla, *data):
+             a = get_drive_line(ancilla)
+             r = get_readout_line(ancilla)
+             lines = [get_drive_line(q) for q in data]
+             half = a.get_calibration(pulse.gates.X90)
+
+             drive(a, half)
+             for line in lines:
+                 sync(a, line)
+                 wait(a, cz_ns * pulse.ns)
+                 wait(line, cz_ns * pulse.ns)
+                 sync(a, line)
+             drive(a, half)
+             for line in lines:
+                 drive(line, line.get_calibration(pulse.gates.X))
+
+             sync(a, r)
+             outcome = readout(r, r.get_calibration(pulse.gates.READOUT))
+             sync(a, r)
+             if outcome:
+                 drive(a, a.get_calibration(pulse.gates.X))
+
+
+         print([names[q.index] for q in data])  # ['D5', 'D8', 'D4', 'D7']
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      A storage mode of 20 levels and a two-level ancilla, coupled by a
+      residual ZZ of 1 MHz. The round displaces the storage while the
+      ancilla takes its first quarter turn, waits for the storage's
+      photon-number parity to turn the ancilla, turns it again and reads
+      the ancilla out, then flips the ancilla back if it read 1. The
+      numbers are illustrative, not those of a device:
+
+      .. code-block:: python
+
+         import math
+
+         import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems import (
+             MicrowaveDrive,
+             OscillatorModel,
+             PhysicalQudit,
+             ResidualZZ,
+         )
+         from cudaq_pulse.summary import summary
+
+         system = pulse.quantum_system(
+             name="mode-and-ancilla",
+             qudits={
+                 0: PhysicalQudit(
+                     0,
+                     4.0e9,
+                     1000.0,
+                     2000.0,
+                     label="storage",
+                     drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                 ),
+                 1: PhysicalQudit(
+                     1,
+                     5.0e9,
+                     50.0,
+                     30.0,
+                     anharmonicity_hz=-200.0e6,
+                     label="ancilla",
+                     drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                 ),
+             },
+             residual_zz=[ResidualZZ((0, 1), 1.0e6)],
+             model=OscillatorModel(levels={0: 20, 1: 2}),
+         )
+         names = {q.index: q.label for q in system.physical_qudits.values()}
+         storage, ancilla = system.qudit("storage"), system.qudit("ancilla")
+         quarter_ns, wait_ns = 20.0, 480.0
+
+
+         @pulse.kernel
+         def check(mode, aux):
+             s = get_drive_line(mode)
+             d = get_drive_line(aux)
+             r = get_readout_line(aux)
+             rate = (math.pi / 2) / quarter_ns
+             quarter = square(quarter_ns * pulse.ns, rate)
+
+             drive(s, square(40 * pulse.ns, 0.05))
+             drive(d, quarter)
+             sync(s, d)
+             wait(d, wait_ns * pulse.ns)
+             drive(d, quarter)
+
+             sync(s, d, r)
+             odd = readout(r, square(200 * pulse.ns, 0.05))
+             sync(d, r)
+             if odd:
+                 drive(d, square(2 * quarter_ns * pulse.ns, rate))
+
+Its length and its pulses
+-------------------------
+
+Lower the kernel for its qudits. ``program.duration`` is how long the
+schedule lasts, and ``program.schedule`` lists every timed operation.
+``summary(program)`` gives the rest as plain data: a ``dict`` of numbers
+and, per resource, a tuple of small dicts.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         program = check.lower(ancilla, *data)
+         row = summary(program)
+
+         print(
+             f"{float(program.duration):g} ns, "
+             f"{len(program.schedule)} operations"
+         )
+         print(row["duration_cycles"], "cycles at", row["clock_ghz"], "GHz")
+         print(row["pulses"], "pulses on", len(row["lines"]), "lines")
+
+      .. code-block:: text
+         :class: output
+
+         712 ns, 16 operations
+         1424 cycles at 2.0 GHz
+         8 pulses on 6 lines
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         program = check.lower(storage, ancilla)
+         row = summary(program)
+
+         print(
+             f"{float(program.duration):g} ns, "
+             f"{len(program.schedule)} operations"
+         )
+         print(row["duration_cycles"], "cycles at", row["clock_ghz"], "GHz")
+         print(row["pulses"], "pulses on", len(row["lines"]), "lines")
+
+      .. code-block:: text
+         :class: output
+
+         780 ns, 6 operations
+         1560 cycles at 2.0 GHz
+         5 pulses on 3 lines
+
+Times in a summary are clock cycles of the program (its keys end in
+``_cycles``), and ``clock_ghz`` is there once, so ``cycles / clock_ghz`` is
+nanoseconds. The operations count the waits; the pulses count only the
+drives and the readouts. A branch counts as its busier arm, so the flip
+after a readout of 1 is one of the pulses.
+
+What each line does
+-------------------
+
+``row["lines"]`` has one entry per control line, ordered by qudit and role:
+its pulses, the cycles it is busy and idle, its distinct tones, and the
+samples of its distinct waveforms, which is what the line's waveform memory
+would hold.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         for line in row["lines"]:
+             who = f"{names[line['qudit']]} {line['role']}"
+             print(
+                 f"{who:11} {line['pulses']} pulses, "
+                 f"busy {line['busy_cycles']:3}, "
+                 f"idle {line['idle_cycles']:4}, {line['tones']} tone, "
+                 f"{line['waveform_samples']} samples"
+             )
+
+      .. code-block:: text
+         :class: output
+
+         D4 drive    1 pulses, busy  80, idle 1344, 1 tone, 80 samples
+         D5 drive    1 pulses, busy  80, idle 1344, 1 tone, 80 samples
+         D7 drive    1 pulses, busy  80, idle 1344, 1 tone, 80 samples
+         D8 drive    1 pulses, busy  80, idle 1344, 1 tone, 80 samples
+         Z2 drive    3 pulses, busy 240, idle 1184, 1 tone, 80 samples
+         Z2 readout  1 pulses, busy 400, idle 1024, 1 tone, 400 samples
+
+      .. themed-figure:: figures/resources_round.svg
+         :alt: Bars for each line of the transmon round on Z2 and its four data qubits, the length of the round, 712 ns: the busy part solid, the idle part hatched. D4 drive busy 40 ns in 1 pulse; D5 drive busy 40 ns in 1 pulse; D7 drive busy 40 ns in 1 pulse; D8 drive busy 40 ns in 1 pulse; Z2 drive busy 120 ns in 3 pulses; Z2 readout busy 200 ns in 1 pulse. Every line is idle for most of the round.
+         :width: 100%
+
+         Each line's busy and idle time in one round on Z2, from ``row["lines"]``.
+
+      What to notice:
+
+      - Every line is idle for most of the round. Busy time counts the
+        pulses on a line; the waits that hold the CZs are idle time.
+      - Waveform samples count each distinct shape once, at any amplitude:
+        Z2's two X90 and its X are one 80-sample shape at two amplitudes.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         for line in row["lines"]:
+             who = f"{names[line['qudit']]} {line['role']}"
+             print(
+                 f"{who:15} {line['pulses']} pulses, "
+                 f"busy {line['busy_cycles']:3}, "
+                 f"idle {line['idle_cycles']:4}, {line['tones']} tone, "
+                 f"{line['waveform_samples']} samples"
+             )
+
+      .. code-block:: text
+         :class: output
+
+         storage drive   1 pulses, busy  80, idle 1480, 1 tone, 80 samples
+         ancilla drive   3 pulses, busy 160, idle 1400, 1 tone, 120 samples
+         ancilla readout 1 pulses, busy 400, idle 1160, 1 tone, 400 samples
+
+      .. themed-figure:: figures/resources_parity.svg
+         :alt: Bars for each line of the cat-qubit parity round, the length of the round, 780 ns: the busy part solid, the idle part hatched. storage drive busy 40 ns in 1 pulse; ancilla drive busy 80 ns in 3 pulses; ancilla readout busy 200 ns in 1 pulse. Every line is idle for most of the round.
+         :width: 100%
+
+         Each line's busy and idle time in one parity round, from ``row["lines"]``.
+
+      What to notice:
+
+      - Every line is idle for most of the round. Busy time counts the
+        pulses on a line; the wait in which the storage's parity turns the
+        ancilla is idle time.
+      - Waveform samples count each distinct shape once, at any amplitude:
+        the ancilla's two quarter turns share a 40-sample shape, and its
+        flip is another of 80.
+
+How many at once
+----------------
+
+``row["lanes"]`` gives the most drives and the most readouts that run at
+once (``peak``), against what the control system runs at once (``most``,
+``None`` where it states none). Control electronics often run fewer
+drives at once than a program asks for. Give the control system a limit,
+and schedule with ``"rcp"``, which places a pulse when a lane is free.
+Two summaries of one kernel compare with ``==``, so the keys that differ
+say what the limit costs:
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         lanes = pulse.ControlSystem(max_concurrent_drives=2)
+         two_lanes = system.replace(control_system=lanes)
+         limited = pulse.compile(check, quantum_system=two_lanes, schedule="rcp")
+         handles = [two_lanes.qudit(names[q.index]) for q in data]
+         row_two = summary(limited.lower(two_lanes.qudit("Z2"), *handles))
+
+         print(row["lanes"]["drive"], row["duration_cycles"])
+         print(row_two["lanes"]["drive"], row_two["duration_cycles"])
+         print([key for key in row if row[key] != row_two[key]])
+
+      .. code-block:: text
+         :class: output
+
+         {'peak': 5, 'most': None} 1424
+         {'peak': 2, 'most': 2} 1424
+         ['lanes']
+
+      .. themed-figure:: figures/resources_at_once.svg
+         :alt: The number of drives that run at once over the 712 ns round, as late as possible without a limit and with rcp on two drive lanes. Without a limit, the four data qubits' echoes and Z2's flip run together at the end, 5 at once from 672 ns, after Z2's readout from 472 to 672 ns. With two lanes, each echo starts as soon as its CZ is done, and never more than 2 drives overlap (from 432 ns). Both rounds are 712 ns long.
+         :width: 100%
+
+         The drives that run at once in the round, as late as possible and with two drive lanes.
+
+      What to notice: the limit costs no time here. As late as possible,
+      the four echoes of the data qubits run at the end of the round,
+      together with Z2's flip after a readout of 1: five drives at once.
+      ``"rcp"`` starts each echo as soon as its CZ is done instead, so no
+      more than two drives ever overlap. Only the lanes differ between the
+      two summaries.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         lanes = pulse.ControlSystem(max_concurrent_drives=1)
+         one_lane = system.replace(control_system=lanes)
+         limited = pulse.compile(check, quantum_system=one_lane, schedule="rcp")
+         handles = one_lane.qudit("storage"), one_lane.qudit("ancilla")
+         row_two = summary(limited.lower(*handles))
+
+         print(row["lanes"]["drive"], row["duration_cycles"])
+         print(row_two["lanes"]["drive"], row_two["duration_cycles"])
+         print([key for key in row if row[key] != row_two[key]])
+
+         for before, after in zip(row["lines"], row_two["lines"]):
+             changed = {
+                 k: (before[k], after[k])
+                 for k in before
+                 if before[k] != after[k]
+             }
+             print(names[before["qudit"]], before["role"], changed)
+
+      .. code-block:: text
+         :class: output
+
+         {'peak': 2, 'most': None} 1560
+         {'peak': 1, 'most': 1} 1600
+         ['duration_cycles', 'lanes', 'lines']
+         storage drive {'idle_cycles': (1480, 1520)}
+         ancilla drive {'idle_cycles': (1400, 1440)}
+         ancilla readout {'idle_cycles': (1160, 1200)}
+
+      What to notice: with one lane, the ancilla's quarter turn waits for
+      the storage's displacement, and the round is 40 cycles (20 ns)
+      longer. No line gets a pulse more; every line idles 40 cycles more.
+
+Many rounds
+-----------
+
+Error correction and repeated measurements run the same round many times.
+Put the round in a loop: up to 8 rounds the compiler writes the loop out,
+and past that it keeps one loop, which the summary reads once, whatever its
+trip count. ``row["loops"]`` lists each kept loop with its period, and the
+compile's ``metrics.op_count`` counts the operations the program holds:
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         @pulse.kernel
+         def rounds_of(rounds: int, ancilla, *data):
+             for _ in range(rounds):
+                 check(ancilla, *data)
+
+
+         for rounds in (1, 10, 10_000):
+             many = rounds_of.lower(rounds, ancilla, *data)
+             found = summary(many)
+             periods = [loop["period_cycles"] for loop in found["loops"]]
+             us = found["duration_cycles"] / found["clock_ghz"] / 1000
+             held = many.metrics.op_count
+             print(
+                 f"{rounds:>5} rounds: {us:.2f} us, {found['pulses']} pulses, "
+                 f"{held} operations held, loop periods {periods}"
+             )
+
+      .. code-block:: text
+         :class: output
+
+             1 rounds: 0.71 us, 8 pulses, 43 operations held, loop periods []
+            10 rounds: 7.12 us, 80 pulses, 45 operations held, loop periods [1424]
+         10000 rounds: 7120.00 us, 80000 pulses, 45 operations held, loop periods [1424]
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         @pulse.kernel
+         def rounds_of(rounds: int, mode, aux):
+             for _ in range(rounds):
+                 check(mode, aux)
+
+
+         for rounds in (1, 10, 10_000):
+             many = rounds_of.lower(rounds, storage, ancilla)
+             found = summary(many)
+             periods = [loop["period_cycles"] for loop in found["loops"]]
+             us = found["duration_cycles"] / found["clock_ghz"] / 1000
+             held = many.metrics.op_count
+             print(
+                 f"{rounds:>5} rounds: {us:.2f} us, {found['pulses']} pulses, "
+                 f"{held} operations held, loop periods {periods}"
+             )
+
+      .. code-block:: text
+         :class: output
+
+             1 rounds: 0.78 us, 5 pulses, 19 operations held, loop periods []
+            10 rounds: 7.62 us, 50 pulses, 21 operations held, loop periods [1520]
+         10000 rounds: 7600.02 us, 50000 pulses, 21 operations held, loop periods [1520]
+
+      A round in the loop is 1520 cycles, 40 fewer than one round alone:
+      the next round's displacement starts during this round's last flip.
+
+What to notice: the length and the pulses grow with the rounds; the
+operations the program holds do not, once the loop is kept. A controller
+that runs loops holds the round once, and reading the summary costs the
+same at ten thousand rounds as at ten.
+
+Where to go next
+----------------
+
+- "Summarize a schedule" in :doc:`../user_guide/scheduling` describes every
+  key of a summary, and how a summary reads a schedule its control system
+  refuses.
+- ``program.exposure`` counts each qudit's driven, read out and idle cycles
+  per round, with what the idle time costs at its T1 and T2 star: see
+  "Inspecting a compilation" in :doc:`../user_guide/compilation`.
+- :doc:`../targets/transmons/tutorials/control_systems` puts five control
+  systems under one chip and compares the rounds they give.
+- :doc:`../performance` says what compiling, checking and exporting a
+  program cost.

@@ -1,0 +1,255 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="524.16pt" height="221.76pt" viewBox="0 0 524.16 221.76" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">The box and the qubit it drives</title>
+ <desc id="desc">Diagram of the controller box and the one-qubit system it belongs to. The box has a 1 GHz clock, so a cycle is 1 ns. Its sequencer starts an instruction every 4 cycles and sends no pulse shorter than 16 cycles; its waveform memory holds 16384 samples per line; its converters take samples at 1 GHz, at amplitudes up to 1, with up to 4 tone frequencies per line. Line 0, a drive line, runs from the converters to qudit 0 at 5 GHz, and line 1, its readout line, comes back. An outcome reaches the sequencer 200 cycles after its readout ends.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 221.76
+L 524.16 221.76
+L 524.16 0
+L 0 0
+L 0 221.76
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 17.28 211.68
+L 349.92 211.68
+Q 357.12 211.68 357.12 204.48
+L 357.12 17.28
+Q 357.12 10.08 349.92 10.08
+L 17.28 10.08
+Q 10.08 10.08 10.08 17.28
+L 10.08 204.48
+Q 10.08 211.68 17.28 211.68
+L 17.28 211.68
+z
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #5a6066; stroke-width: 1.4; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 27.36 103.68
+L 129.6 103.68
+Q 133.92 103.68 133.92 99.36
+L 133.92 47.52
+Q 133.92 43.2 129.6 43.2
+L 27.36 43.2
+Q 23.04 43.2 23.04 47.52
+L 23.04 99.36
+Q 23.04 103.68 27.36 103.68
+L 27.36 103.68
+z
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #5a6066; stroke-width: 1.1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 27.36 198.72
+L 129.6 198.72
+Q 133.92 198.72 133.92 194.4
+L 133.92 128.16
+Q 133.92 123.84 129.6 123.84
+L 27.36 123.84
+Q 23.04 123.84 23.04 128.16
+L 23.04 194.4
+Q 23.04 198.72 27.36 198.72
+L 27.36 198.72
+z
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #5a6066; stroke-width: 1.1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 149.76 103.68
+L 241.2 103.68
+Q 245.52 103.68 245.52 99.36
+L 245.52 47.52
+Q 245.52 43.2 241.2 43.2
+L 149.76 43.2
+Q 145.44 43.2 145.44 47.52
+L 145.44 99.36
+Q 145.44 103.68 149.76 103.68
+L 149.76 103.68
+z
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #5a6066; stroke-width: 1.1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 261.36 115.92
+L 342 115.92
+Q 346.32 115.92 346.32 111.6
+L 346.32 47.52
+Q 346.32 43.2 342 43.2
+L 261.36 43.2
+Q 257.04 43.2 257.04 47.52
+L 257.04 111.6
+Q 257.04 115.92 261.36 115.92
+L 261.36 115.92
+z
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #5a6066; stroke-width: 1.1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 261.36 198.72
+L 342 198.72
+Q 346.32 198.72 346.32 194.4
+L 346.32 142.56
+Q 346.32 138.24 342 138.24
+L 261.36 138.24
+Q 257.04 138.24 257.04 142.56
+L 257.04 194.4
+Q 257.04 198.72 261.36 198.72
+L 261.36 198.72
+z
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #5a6066; stroke-width: 1.1; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 452.88 143.28
+C 458.60 143.28 464.10 141.00 468.15 136.95
+C 472.20 132.90 474.48 127.40 474.48 121.68
+C 474.48 115.95 472.20 110.45 468.15 106.40
+C 464.10 102.35 458.60 100.08 452.88 100.08
+C 447.15 100.08 441.65 102.35 437.60 106.40
+C 433.55 110.45 431.28 115.95 431.28 121.68
+C 431.28 127.40 433.55 132.90 437.60 136.95
+C 441.65 141.00 447.15 143.28 452.88 143.28
+L 452.88 143.28
+z
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #eeeeee; stroke-width: 1.4; stroke-linejoin: miter"/>
+   </g>
+   <g id="line2d_1">
+    <path d="M 344.88 78.48
+L 431.28 113.04
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke: #76b900; stroke-width: 1.6; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 344.88 168.48
+L 431.28 130.32
+" clip-path="url(#p0eb2b633b2)" style="fill: none; stroke-dasharray: 6.4,3.2; stroke-dashoffset: 0; stroke: #f06292; stroke-width: 1.6"/>
+   </g>
+   <g id="text_1">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="24.48" y="26.68" transform="rotate(-0 24.48 26.68)">box = pulse.Controller(...)</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="78.48" y="56.92" transform="rotate(-0 78.48 56.92)">clock</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="78.48" y="72.63" transform="rotate(-0 78.48 72.63)">1 GHz</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="78.48" y="86.31" transform="rotate(-0 78.48 86.31)">a cycle is 1 ns</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="78.48" y="137.56" transform="rotate(-0 78.48 137.56)">sequencer</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="78.48" y="153.27" transform="rotate(-0 78.48 153.27)">starts every 4 cycles</text>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="78.48" y="166.95" transform="rotate(-0 78.48 166.95)">pulses of 16 cycles</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="78.48" y="180.63" transform="rotate(-0 78.48 180.63)">or more</text>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="195.48" y="56.92" transform="rotate(-0 195.48 56.92)">waveform memory</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="195.48" y="72.63" transform="rotate(-0 195.48 72.63)">16384 samples</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="195.48" y="86.31" transform="rotate(-0 195.48 86.31)">per line</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="301.68" y="56.92" transform="rotate(-0 301.68 56.92)">converters out</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="301.68" y="72.63" transform="rotate(-0 301.68 72.63)">samples at 1 GHz</text>
+   </g>
+   <g id="text_14">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="301.68" y="86.31" transform="rotate(-0 301.68 86.31)">amplitude ≤ 1</text>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="301.68" y="99.99" transform="rotate(-0 301.68 99.99)">≤ 4 tones a line</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="301.68" y="151.96" transform="rotate(-0 301.68 151.96)">converters in</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="301.68" y="167.67" transform="rotate(-0 301.68 167.67)">samples at 1 GHz</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="301.68" y="181.35" transform="rotate(-0 301.68 181.35)">an outcome</text>
+   </g>
+   <g id="patch_9">
+    <path d="M 78.48 102.24
+Q 78.48 113.04 78.48 122.61
+" style="fill: none; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 80.73 118.11
+L 78.48 122.61
+L 76.23 118.11
+z
+" style="fill: #b4bac1; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 132.48 136.08
+Q 163.08 119.16 192.60 102.83
+" style="fill: none; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 187.57 103.04
+L 192.60 102.83
+L 189.75 106.98
+z
+" style="fill: #b4bac1; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 244.08 73.44
+Q 251.28 73.44 257.25 73.44
+" style="fill: none; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 252.75 71.19
+L 257.25 73.44
+L 252.75 75.69
+z
+" style="fill: #b4bac1; stroke: #b4bac1; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 258.48 174.24
+Q 196.2 174.24 135.37 174.24
+" style="fill: none; stroke: #f06292; stroke-width: 1.3; stroke-linecap: round"/>
+    <path d="M 139.87 176.49
+L 135.37 174.24
+L 139.87 171.99
+z
+" style="fill: #f06292; stroke: #f06292; stroke-width: 1.3; stroke-linecap: round"/>
+   </g>
+   <g id="text_19">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #f06292" x="195.84" y="166.55" transform="rotate(-0 195.84 166.55)">200 cycles after</text>
+   </g>
+   <g id="text_20">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #f06292" x="195.84" y="186.07" transform="rotate(-0 195.84 186.07)">the readout ends</text>
+   </g>
+   <g id="text_21">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #76b900" x="388.79" y="90.37" transform="rotate(-338.19 388.79 90.37)">line 0: drive</text>
+   </g>
+   <g id="text_22">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #f06292" x="390.53" y="158.56" transform="rotate(-23.82 390.53 158.56)">line 1: readout</text>
+   </g>
+   <g id="text_23">
+    <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="452.88" y="124.01" transform="rotate(-0 452.88 124.01)">0</text>
+   </g>
+   <g id="text_24">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="452.88" y="157.99" transform="rotate(-0 452.88 157.99)">qudit 0, 5 GHz</text>
+   </g>
+   <g id="text_25">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #eeeeee" x="452.88" y="37.48" transform="rotate(-0 452.88 37.48)">system one-qubit</text>
+   </g>
+   <g id="text_26">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="452.88" y="51.03" transform="rotate(-0 452.88 51.03)">clock 1 GHz</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p0eb2b633b2">
+   <rect x="2.88" y="2.88" width="518.4" height="216"/>
+  </clipPath>
+ </defs>
+</svg>
