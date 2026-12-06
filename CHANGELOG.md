@@ -64,10 +64,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   changed, and every call that needs the copy runs it. A sync of lines on
   different grids is placed on their common grid, as in place. On one
   controller with a coarse grid a call no longer puts its definition's
-  operations off the grid. The native extension's `line_controllers(module)`
-  gives the controller of each line `event_tree()` numbers. Still refused: calls
-  on lines with a delay, in a program with a longest duration, and under
-  `rcp`/`alap_rcp` on controllers whose starts are not known exactly.
+  operations off the grid. Still refused: calls on lines with a delay, in a
+  program with a longest duration, and under `rcp`/`alap_rcp` on
+  controllers whose starts are not known exactly.
 
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates

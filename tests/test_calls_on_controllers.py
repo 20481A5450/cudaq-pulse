@@ -368,3 +368,157 @@ def test_a_readout_gate_waits_for_its_own_controller_not_the_slowest(apart, poli
     # its 4 cycles of peer latency too (24), on that controller's grid of 5.
     assert driven.start_cycles == {1: read.end + 12, 2: 160}[apart]
     assert list(controller.check(kept)) == []
+
+
+# On three controllers: qudit 0 on controller 2 (a grid of 2, learns its own
+# outcome at once, 45 cycles to reach the others), qudit 1 on controller 0
+# (a grid of 4, the slowest: 60 cycles) and qudit 2 on controller 1.
+SPREAD = (
+    "pulse.control_system = #pulse.control_system<clock_period_fs = 1000000, lines = ["
+    + ", ".join(
+        f"#pulse.line<{kind}, qudits = [{q}], controller = {c}>"
+        for q, c in ((0, 2), (1, 0), (2, 1))
+        for kind in ("drive", "readout")
+    )
+    + "], controllers = [#pulse.controller<grid_cycles = 4, feedback_latency_cycles = 60,"
+    " peer_latency_cycles = 20>, #pulse.controller<grid_cycles = 2, peer_latency_cycles = 20>,"
+    " #pulse.controller<grid_cycles = 2, peer_latency_cycles = 45>]>"
+)
+
+_HEAD = """
+    %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
+    %q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit
+    %q2 = pulse.qudit_alloc {qudit = 2 : i64} : !pulse.qudit
+    %d0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> (!d, !t)
+    %d1, %t1 = pulse.get_drive_line %q1 : (!pulse.qudit) -> (!d, !t)
+    %d2, %t2 = pulse.get_drive_line %q2 : (!pulse.qudit) -> (!d, !t)
+    %r0, %rt0 = pulse.get_readout_line %q0 : (!pulse.qudit) -> (!r, !t)
+    %n40 = arith.constant 40 : i64
+    %n100 = arith.constant 100 : i64
+    %ax = arith.constant 0.25 : f64
+    %ar = arith.constant 0.05 : f64
+    %z = arith.constant 0.0 : f64
+    %wx = pulse.square %n40, %ax, %z : i64, f64, f64 -> !w
+    %wr = pulse.square %n100, %ar, %z : i64, f64, f64 -> !w
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c3 = arith.constant 3 : index
+"""
+
+# Readouts and branches written in place on qudits 0 and 2.
+_BRANCHES = {
+    # a branch on qudit 0's outcome drives qudits 2 and 0; qudit 0 again
+    # after it, on the line the branch yields
+    "yielded_line": """
+    %ra, %rta, %m = pulse.readout %r0, %wr, %rt0, iq : !r, !w, !t -> !r, !t, !m
+    %bit = pulse.is_set %m : !m -> i1
+    %o:4 = scf.if %bit -> (!d, !t, !d, !t) {
+      %a, %at = pulse.drive %d2, %wx, %t2 : !d, !w, !t -> !d, !t
+      %b, %bt = pulse.drive %d0, %wx, %t0 : !d, !w, !t -> !d, !t
+      scf.yield %a, %at, %b, %bt : !d, !t, !d, !t
+    } else {
+      scf.yield %d2, %t2, %d0, %t0 : !d, !t, !d, !t
+    }
+    %e, %et = pulse.drive %o#2, %wx, %o#3 : !d, !w, !t -> !d, !t
+""",
+    # qudit 0's outcome carried to the next round, where a branch on it
+    # drives qudit 0
+    "carried": """
+    %ra, %rta, %m = pulse.readout %r0, %wr, %rt0, iq : !r, !w, !t -> !r, !t, !m
+    %l:5 = scf.for %i = %c0 to %c3 step %c1
+        iter_args(%ld = %d0, %lt = %t0, %lr = %ra, %lrt = %rta, %lm = %m)
+        -> (!d, !t, !r, !t, !m) {
+      %bit = pulse.is_set %lm : !m -> i1
+      %o:2 = scf.if %bit -> (!d, !t) {
+        %a, %at = pulse.drive %ld, %wx, %lt : !d, !w, !t -> !d, !t
+        scf.yield %a, %at : !d, !t
+      } else {
+        scf.yield %ld, %lt : !d, !t
+      }
+      %rb, %rtb, %mb = pulse.readout %lr, %wr, %lrt, iq : !r, !w, !t -> !r, !t, !m
+      scf.yield %o#0, %o#1, %rb, %rtb, %mb : !d, !t, !r, !t, !m
+    }
+""",
+    # a measurement a branch yields, and a branch on it that drives qudit 0
+    "yielded_measurement": """
+    %ra, %rta, %m = pulse.readout %r0, %wr, %rt0, iq : !r, !w, !t -> !r, !t, !m
+    %bit = pulse.is_set %m : !m -> i1
+    %y:3 = scf.if %bit -> (!r, !t, !m) {
+      %rb, %rtb, %mb = pulse.readout %ra, %wr, %rta, iq : !r, !w, !t -> !r, !t, !m
+      scf.yield %rb, %rtb, %mb : !r, !t, !m
+    } else {
+      %rc, %rtc, %mc = pulse.readout %ra, %wr, %rta, iq : !r, !w, !t -> !r, !t, !m
+      scf.yield %rc, %rtc, %mc : !r, !t, !m
+    }
+    %bit2 = pulse.is_set %y#2 : !m -> i1
+    %o:2 = scf.if %bit2 -> (!d, !t) {
+      %a, %at = pulse.drive %d0, %wx, %t0 : !d, !w, !t -> !d, !t
+      scf.yield %a, %at : !d, !t
+    } else {
+      scf.yield %d0, %t0 : !d, !t
+    }
+""",
+}
+
+_X = f"""
+  func.func private @x(%l: !d, %t: !t) -> (!d, !t)
+      attributes {{pulse.length_cycles = 40 : i64, {TIMED}}} {{
+    %n = arith.constant 40 : i64
+    %a = arith.constant 0.25 : f64
+    %z = arith.constant 0.0 : f64
+    %w = pulse.square %n, %a, %z : i64, f64, f64 -> !w
+    %l1, %t1 = pulse.drive %l, %w, %t
+        <{{duration_cycles = 40 : i64, start_cycles = 0 : i64}}> : !d, !w, !t -> !d, !t
+    return %l1, %t1 : !d, !t
+  }}
+"""
+
+
+def _spread_module(body: str, unrelated_call: bool) -> str:
+    """*body* in a kernel on SPREAD, after one call of @x on qudit 1 with
+    *unrelated_call*."""
+    call = "    %u:2 = pulse.call @x(%d1, %t1) : (!d, !t) -> (!d, !t)\n" if unrelated_call else ""
+    return (
+        "!d = !pulse.drive_line\n!r = !pulse.readout_line\n!t = !pulse.tone\n"
+        "!m = !pulse.measurement\n!w = !pulse.waveform\n"
+        f"module attributes {{{SPREAD}}} {{\n"
+        + (_X if unrelated_call else "")
+        + "  func.func @kernel() {"
+        + _HEAD
+        + call
+        + body
+        + "    return\n  }\n}\n"
+    )
+
+
+def _native_events(text: str, policy: str) -> list:
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    module = native.MLIRPipeline().parse_to_module(text)
+    module.schedule(policy, **({"max_drives": 2, "max_readouts": 1} if "rcp" in policy else {}))
+    module.run_passes(["pulse-verify"])
+    written = native.MLIRPipeline().parse_to_module(module.print())
+    written.run_passes(["pulse-expand-calls"])
+    events = written.events()
+    return sorted((kind, qudit, start, cycles) for kind, _, qudit, start, cycles in events)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("case", sorted(_BRANCHES))
+def test_a_call_elsewhere_leaves_branches_waiting_line_by_line(case, policy):
+    """One call, on a qudit no branch touches, does not make what a branch
+    yields wait for every controller, nor a measurement carried by a loop or
+    yielded by a branch count as read by any controller: qudit 0's drives
+    wait for its own controller (at once), as with no call at all, not 45
+    cycles more."""
+    alone = _native_events(_spread_module(_BRANCHES[case], unrelated_call=False), policy)
+    with_call = _native_events(_spread_module(_BRANCHES[case], unrelated_call=True), policy)
+    assert [e for e in with_call if e[1] != 1] == alone
+    if policy == "asap":
+        drives = [e[2] for e in alone if e[0] == "drive" and e[1] == 0]
+        expected = {
+            "yielded_line": [100, 140],
+            "carried": [100, 200, 300],
+            "yielded_measurement": [200],
+        }
+        assert drives == expected[case]

@@ -371,7 +371,7 @@ def test_a_kept_loop_of_calls_on_several_grids_stays_rolled(policy):
     on = [qudits[node[4][0]] for node in calls]
     assert on == [0, 2, 1]
     assert [machine.owners[q] for q in on[:2]] == [0, 2]
-    # The call node keeps its shape; each line's controller is read beside
-    # it.
+    # The call node keeps its shape; each line's controller is its qudit's
+    # (event_tree's qudits) on the control system.
     assert all(len(node) == 5 for node in calls)
-    assert native.line_controllers(module) == [machine.owners[q] for q in qudits] == [0, 1, 2]
+    assert [machine.owners[q] for q in qudits] == [0, 1, 2]

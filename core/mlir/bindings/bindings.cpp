@@ -4860,33 +4860,6 @@ public:
     return made;
   }
 
-  /// By line number, as event_tree() numbers the lines of a module with
-  /// pulse.call ops (its `qudits`): the controller of the module's control
-  /// system that declares the line, or None for a line it does not list.
-  [[gnu::cold, gnu::noinline]] nb::list line_controllers() {
-    std::lock_guard<std::recursive_mutex> guard(*lock_);
-    mlir::ModuleOp module = *module_;
-    llvm::SmallPtrSet<mlir::Operation *, 8> called = definitionsOf(module);
-    pulse::ControlSystemAttr system = pulse::controlSystemOf(module);
-    nb::list controllers;
-    for (mlir::Operation &function : *module.getBody())
-      if (!called.contains(&function))
-        function.walk([&](mlir::Operation *op) {
-          bool drive = mlir::isa<pulse::GetDriveLineOp>(op);
-          if (!drive && !mlir::isa<pulse::GetReadoutLineOp>(op))
-            return;
-          int64_t qudit = pulse::quditOf(op);
-          nb::object owner = nb::none();
-          if (system)
-            for (pulse::LineAttr line : system.getLines())
-              if ((line.getKind() == pulse::LineKind::Drive) == drive &&
-                  llvm::is_contained(line.getQudits(), qudit))
-                owner = nb::cast(line.getController());
-          controllers.append(std::move(owner));
-        });
-    return controllers;
-  }
-
   /// The events the exposure of the module's classical calls asks about:
   /// event_tree(limit), `limit` the larger of `listed` and `perCall` events
   /// per call. Only a call with a first use asks about an event. Where
@@ -12326,16 +12299,6 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("module"), nb::arg("entry"), nb::arg("clock_ghz"),
            nb::arg("qudits"), nb::arg("latencies"), nb::arg("keys"),
            nb::arg("devices"));
-
-  // A function of the extension, not a method of PulseModule: one more
-  // attribute on that class moves CPython's type method cache for every
-  // attribute read of a module (export_to_emulator +0.4%).
-  m.def(
-      "line_controllers",
-      [](PulseModule &module) { return module.line_controllers(); },
-      nb::arg("module"),
-      "By line number of module.event_tree() with pulse.call ops, the "
-      "controller that declares the line, or None");
 
   m.def(
       "build_stamp", [] { return std::string(cudaqPulseBuildStamp); },

@@ -1973,6 +1973,27 @@ private:
     return controllerOfLine(op->getOperand(0));
   }
 
+  /// Where `result` is what a call's wrapper hands out: the controller
+  /// that reads it, when it is a measurement one of the call's readouts
+  /// makes (pulse.call_readers: the wrapper input that is that readout's
+  /// line), else -1. Nothing for any other value. A wrapper is a block the
+  /// pass made (kCallProxyAttr); a stated reader that does not fit it is
+  /// not taken.
+  std::optional<int64_t> callReaderOf(mlir::OpResult result) {
+    auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(result.getOwner());
+    if (!block || !block->hasAttr(pulse::kCallProxyAttr))
+      return std::nullopt;
+    auto readers =
+        block->getAttrOfType<mlir::DenseI64ArrayAttr>(pulse::kCallReadersAttr);
+    if (!readers ||
+        static_cast<size_t>(readers.size()) != block->getNumResults())
+      return kAnyOwner;
+    int64_t input = readers.asArrayRef()[result.getResultNumber()];
+    if (input < 0 || input >= static_cast<int64_t>(block.getInputs().size()))
+      return kAnyOwner;
+    return controllerOfLine(block.getInputs()[input]);
+  }
+
   /// The controller that read `measurement`, or -1. A measurement a loop
   /// carries, or a branch yields, may be any readout it is carried from:
   /// their one controller, or -1 where they differ or one is not a readout.
@@ -1981,17 +2002,9 @@ private:
       return controllerOf(readout);
     if (!several())
       return kAnyOwner;
-    // A measurement a call returns: the controller of the readout line the
-    // call's readout is on (kCallReadersAttr).
     if (auto result = mlir::dyn_cast<mlir::OpResult>(measurement))
-      if (auto block =
-              mlir::dyn_cast<pulse::ScheduleBlockOp>(result.getOwner()))
-        if (auto readers = block->getAttrOfType<mlir::DenseI64ArrayAttr>(
-                pulse::kCallReadersAttr)) [[unlikely]] {
-          int64_t input = readers.asArrayRef()[result.getResultNumber()];
-          return input >= 0 ? controllerOfLine(block.getInputs()[input])
-                            : kAnyOwner;
-        }
+      if (std::optional<int64_t> reader = callReaderOf(result)) [[unlikely]]
+        return *reader;
     if (blocksPresent())
       return kAnyOwner;
     auto [it, inserted] = carriedReaders.try_emplace(measurement, kAnyOwner);
@@ -2040,6 +2053,12 @@ private:
       auto result = mlir::cast<mlir::OpResult>(value);
       mlir::Operation *op = result.getOwner();
       unsigned index = result.getResultNumber();
+      if (std::optional<int64_t> c = callReaderOf(result)) [[unlikely]] {
+        reader = *c != kAnyOwner && (reader == kNoOwner || reader == *c)
+                     ? *c
+                     : kAnyOwner;
+        continue;
+      }
       if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
         work.push_back(loop.getInitArgs()[index]);
         work.push_back(loop.getBody()->getTerminator()->getOperand(index));
@@ -2284,6 +2303,35 @@ private:
     return it->second;
   }
 
+  /// The tones a call's wrapper `block` is given: any of the controllers
+  /// of its lines may play a pulse on each (toneUsersOf).
+  LLVM_ATTRIBUTE_NOINLINE void noteCallTones(pulse::ScheduleBlockOp block) {
+    if constexpr (Gridded) {
+      llvm::SmallVector<int64_t, 4> players;
+      for (mlir::Value input : block.getInputs())
+        if (isLineType(input.getType())) {
+          int64_t owner = controllerOfLine(input);
+          if (!llvm::is_contained(players, owner))
+            players.push_back(owner);
+        }
+      for (mlir::Value input : block.getInputs()) {
+        if (!mlir::isa<pulse::ToneType>(input.getType()))
+          continue;
+        mlir::Operation *of = lines(input);
+        if (!of) {
+          tonesUntraced = true;
+          continue;
+        }
+        auto &users = toneUsers[of];
+        for (int64_t owner : players.empty()
+                                 ? llvm::ArrayRef<int64_t>(kAnyOwner)
+                                 : llvm::ArrayRef<int64_t>(players))
+          if (!llvm::is_contained(users, owner))
+            users.push_back(owner);
+      }
+    }
+  }
+
   /// The controllers that play a pulse on a tone of `allocation`, or
   /// acquire with it: any (-1) once some tone played does not trace to its
   /// allocation.
@@ -2293,6 +2341,11 @@ private:
       toneUsersFound = true;
       if constexpr (Gridded)
         region->walk([&](mlir::Operation *op) {
+          if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op);
+              block && block->hasAttr(pulse::kCallProxyAttr)) [[unlikely]] {
+            noteCallTones(block);
+            return;
+          }
           mlir::Value tone = toneOperand(op);
           if (auto acquire = mlir::dyn_cast<pulse::IQAcquireOp>(op))
             tone = acquire.getTone();
@@ -6566,19 +6619,24 @@ private:
   static constexpr size_t kArmIndexedAfter = 8;
   /// The controller of each lane's last op.
   Lanes driveOwners, readoutOwners;
-  /// Whether the region is a schedule block's body or holds a block: a
-  /// block's shape does not tell which controllers use what it hands out,
-  /// so there what a branch yields waits for every controller, and a
-  /// measurement not read out where it is may be any controller's. Found
-  /// where a branch on readouts, or a measurement not read out where it is
-  /// used, first asks, on several controllers.
+  /// Whether the region is a schedule block's body or holds a block other
+  /// than a call's wrapper: a block's shape does not tell which controllers
+  /// use what it hands out, so there what a branch yields waits for every
+  /// controller, and a measurement not read out where it is may be any
+  /// controller's. Found where a branch on readouts, or a measurement not
+  /// read out where it is used, first asks, on several controllers.
   bool blocksPresent() {
     if (blocksFound < 0)
       blocksFound = mlir::isa_and_nonnull<pulse::ScheduleBlockOp>(
                         region->getParentOp()) ||
                     region
-                        ->walk([](pulse::ScheduleBlockOp) {
-                          return mlir::WalkResult::interrupt();
+                        ->walk([](pulse::ScheduleBlockOp block) {
+                          // A call's wrapper hands out lines, tones and the
+                          // measurements its call returns, each traced to its
+                          // controller (callReaderOf, toneUsersOf).
+                          return block->hasAttr(pulse::kCallProxyAttr)
+                                     ? mlir::WalkResult::skip()
+                                     : mlir::WalkResult::interrupt();
                         })
                         .wasInterrupted();
     return blocksFound > 0;
