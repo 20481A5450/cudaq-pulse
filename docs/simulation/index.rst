@@ -278,8 +278,12 @@ statement, returned or not, ordered by the statement's number (its place
 among the kernel's statements). ``result.postselect(...)`` gives the means over the branches it
 keeps. ``result.errors`` states each mean's error: 0.0 from the density
 matrix; from trajectories, a bound at the confidence of four standard errors
-(four standard errors where at least 30 trajectories carry the mean, else the
-larger of that and an empirical Bernstein bound). A trajectory's value is not
+(1 - 6.3e-5) that holds for any distribution of the trajectories' values: a
+betting confidence interval for a bounded mean (Waudby-Smith and Ramdas
+2023). For n trajectories it is about the larger of 4.5 standard errors and
+14 / n of the value's range: the second sets the error of a mean that a few
+trajectories set, as a level only rare jumps reach, since a value no
+trajectory drew may be large. A trajectory's value is not
 a measurement outcome: only the mean over the trajectories estimates the
 ensemble's value.
 

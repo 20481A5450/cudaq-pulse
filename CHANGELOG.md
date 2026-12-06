@@ -1960,6 +1960,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The error a trajectory simulation states is a bound at the stated
+  confidence for any distribution of the trajectories' values.** Where at
+  least 30 trajectories carried a mean, its error was four standard errors.
+  A level that only rare jumps reach has a bulk of tiny values and a few
+  large ones, and a seed that drew few large ones stated too small an
+  error: against the density matrix, 0.2 to 0.9 % of such levels fell outside
+  it, where 6.3e-5 is promised. Every mean of trajectories (level
+  populations, `result.errors`) now states the betting confidence interval
+  for a bounded mean (Waudby-Smith and Ramdas 2023) at the same confidence,
+  whatever the count. For n trajectories it is about the larger of 4.5
+  standard errors (was 4) and 14 / n of the value's range; the second sets
+  the error of a level that only rare jumps reach, where no bound that holds
+  for every distribution can state less than 9.7 / n.
 - **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
   in scalar divide".** Each drive term that plays throughout raised one
   `RuntimeWarning`, while a Python float was silent; the states were already

@@ -21,9 +21,8 @@ Trajectories (a model that simulates the register by trajectories,
 ``runtime._trajectories``): each trajectory's value is
 ``<psi|O|psi> / <psi|psi>`` at the statement's time; the mean is over the
 trajectories, and its error is a bound at the confidence of every other
-value a result of trajectories states (four standard errors where at least
-30 trajectories carry the mean, else the larger of that and the empirical
-Bernstein bound; ``_trajectories._estimate``), over the range of the
+value a result of trajectories states, for any distribution of the values
+(a betting interval; ``_trajectories._estimate``), over the range of the
 operator's eigenvalues (of its Hermitian and anti-Hermitian parts apart,
 where it is not Hermitian).
 
@@ -571,28 +570,44 @@ def trajectory_statistics(
     from ._trajectories import _estimate
 
     n = per.shape[0]
-    out: dict[int, tuple[Any, Any, Any]] = {}
+    # Every part of every statement is one column of one estimate.
+    columns: list[Any] = []
+    lows: list[float] = []
+    highs: list[float] = []
+    # Per statement, each part's (mean, error), or its column in the estimate.
+    parts_of: list[list[tuple[float, float] | int]] = []
     for j, number in enumerate(numbers):
         op = matrices[number]
         parts = [(op + op.conj().T) / 2]
         if not hermitian[number]:
             parts.append((op - op.conj().T) / 2j)
-        means, errors = [], []
+        taken: list[tuple[float, float] | int] = []
         for k, part in enumerate(parts):
             x = per[:, j].real if k == 0 else per[:, j].imag
             eig = np.linalg.eigvalsh(part)
             low, high = float(eig[0]), float(eig[-1])
             if high - low <= 0.0:
-                means.append(float(x.mean()))
-                errors.append(math.nan if n < 2 else floor * 0.0)
+                taken.append((float(x.mean()), math.nan if n < 2 else 0.0))
                 continue
-            mean, error, _ = _estimate(x[:, None], low, high, floor * (high - low))
-            means.append(float(mean[0]))
-            errors.append(float(error[0]))
+            taken.append(len(columns))
+            columns.append(x)
+            lows.append(low)
+            highs.append(high)
+        parts_of.append(taken)
+    if columns:
+        low_, high_ = np.array(lows), np.array(highs)
+        means, errors, _ = _estimate(np.stack(columns, axis=1), low_, high_, floor * (high_ - low_))
+    out: dict[int, tuple[Any, Any, Any]] = {}
+    for number, taken in zip(numbers, parts_of, strict=True):
+        pairs = [t if isinstance(t, tuple) else (float(means[t]), float(errors[t])) for t in taken]
         if hermitian[number]:
-            out[number] = (means[0], errors[0], n)
+            out[number] = (pairs[0][0], pairs[0][1], n)
         else:
-            out[number] = (complex(means[0], means[1]), complex(errors[0], errors[1]), n)
+            out[number] = (
+                complex(pairs[0][0], pairs[1][0]),
+                complex(pairs[0][1], pairs[1][1]),
+                n,
+            )
     return out
 
 
@@ -669,7 +684,8 @@ def _stated(result: SimulationResult, which: int) -> Any:
 def errors(result: SimulationResult) -> Any:
     """The stated error of each expectation the kernel returned, shaped as
     ``returned``: 0.0 from the density matrix; from trajectories, a bound
-    at the confidence of four standard errors (NaN for one trajectory).
+    at the confidence of four standard errors for any distribution of the
+    trajectories' values (NaN for one trajectory).
     ``None`` in place of what is not an expectation, and where the kernel
     returns none."""
     return _stated(result, 1)
