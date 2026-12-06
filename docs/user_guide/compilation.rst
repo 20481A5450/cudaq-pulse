@@ -864,14 +864,27 @@ the readout ends.
 A loop whose rounds hold such calls stays rolled, and may carry the
 measurement to the next round or out of the loop.
 
+A call keeps its function's schedule: the function's operations keep their
+places relative to each other wherever the call is placed. Under
+``"alap"`` a readout written in place may float later than its sync, to
+end with the program, while a readout call cannot: when the qudit's drive
+line is needed early, the call starts there and its readout with it (a
+readout call at 74, where the same readout written in place is at 90 and
+its sync at 74). Both schedules keep every gate and branch after the
+measurement at the same cycles.
+
 Under the policies with resource limits (``"rcp"`` and ``"alap_rcp"``) a
 call takes all its lanes at one start, its sync included: it starts where
 every pulse of its function finds a lane free. A readout call therefore
-starts where its readout finds a readout lane, and its sync with it, so it
-can start later than the same readout written in place, where the sync is
-placed as soon as both lines are free and only the readout waits for the
-lane. Two qudits read out with one readout lane, then a 40-cycle gate on
-the second qudit (``rcp``):
+starts where its readout finds a readout lane, and its sync with it, while
+in the same readout written in place the sync is placed as soon as both
+lines are free and only the readout waits for the lane. So the call can
+start later than in place under ``"rcp"``, and under ``"alap_rcp"`` either
+way. Its readout line is held as in place: the next readout on the line
+starts no earlier than the feedback latency after the call's readout ends.
+Under ``"alap_rcp"`` a gate after the function's last readout call may end
+with that hold rather than with the last pulse. Two qudits read out with
+one readout lane, then a 40-cycle gate on the second qudit (``rcp``):
 
 .. list-table::
    :header-rows: 1

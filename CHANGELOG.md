@@ -1049,8 +1049,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   function that takes a measurement, and one that returns a measurement
   none of its readouts makes ("calls @either, which returns a measurement
   that none of its readouts makes; a function a call runs returns the
-  measurements its own readouts make"). A program that does not return a
-  measurement from a call is scheduled as before.
+  measurements its own readouts make"). Under `"rcp"` and `"alap_rcp"`
+  with a feedback latency, a readout call, whether it returns its
+  measurement or not, now holds its readout line for the latency after its
+  readout ends, as the readout written in place does; before, the next
+  readout on the line could start up to the latency earlier than in place
+  (three rounds with a latency of 37 cycles: readouts at 40, 140 and 240,
+  now 40, 177 and 314, as in place). Any other program that does not
+  return a measurement from a call is scheduled as before.
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place

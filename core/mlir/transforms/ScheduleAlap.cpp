@@ -4966,12 +4966,22 @@ private:
     if (classical)
       start = takeBlockSlots(block, start, /*backward=*/false);
     record(block, start);
+    int64_t end = start + shape.length;
     for (auto [result, offset, source] :
-         llvm::zip(block.getOutputs(), shape.out, shape.source))
+         llvm::zip(block.getOutputs(), shape.out, shape.source)) {
       readyAt[result] = offset >= 0 ? start + offset : ready(inputs[source]);
+      // A call's line held past its end after a readout, as place() holds
+      // one.
+      if (offset > shape.length &&
+          !mlir::isa<pulse::MeasurementType>(result.getType())) [[unlikely]] {
+        tailNoted = true;
+        tailsEnd = std::max(tailsEnd, start + offset);
+        end = std::max(end, start + offset);
+      }
+    }
     for (int64_t &at : heldEnds)
-      at = std::max(at, start + shape.length);
-    noteEnd(start + shape.length, t);
+      at = std::max(at, end);
+    noteEnd(end, t);
     return mlir::success();
   }
 
@@ -7124,6 +7134,9 @@ private:
 struct Readiness {
   int64_t latency = 0;
   llvm::ArrayRef<int64_t> delays;
+  /// Under resource limits a readout holds its line for the feedback
+  /// latency after it ends, as place() does in place.
+  bool holdsLines = false;
   /// On several controllers, their latencies: an outcome a branch yields
   /// values under reaches the other controllers later.
   const pulse::Controllers *controllers = nullptr;
@@ -7317,10 +7330,14 @@ private:
       length = std::max(length, end);
       for (mlir::Value result : op->getResults())
         state[result] = State{end, -1};
-      // Its outcome after the feedback latency and the line's delay.
-      if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op))
+      // Its outcome after the feedback latency and the line's delay; under
+      // resource limits its line after the latency.
+      if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op)) {
         state[readout.getResult()] =
             State{end + readiness.latency + readiness.delayOf(op, trace), -1};
+        if (readiness.holdsLines)
+          state[readout.getUpdatedLine()] = State{end + readiness.latency, -1};
+      }
       if (auto submit = mlir::dyn_cast<classical::SubmitOp>(op))
         state[submit.getFuture()] = State{end + budgetOf(op), -1};
       return;
@@ -7433,6 +7450,10 @@ static void writeShape(pulse::ScheduleBlockOp block, bool classical,
   }
   llvm::SmallVector<int64_t> out, source;
   int64_t length = availability.length;
+  // A line held for the feedback latency after a readout (and what a sync
+  // after it waits for) is free later than the block's operations end; the
+  // block does not last longer for it.
+  int64_t held = readiness.holdsLines ? length : kNever;
   for (mlir::Value value :
        block.getBody().front().getTerminator()->getOperands()) {
     Availability::State s = availability.of(value);
@@ -7441,7 +7462,7 @@ static void writeShape(pulse::ScheduleBlockOp block, bool classical,
     // A measurement handed out is usable later than the block ends; the
     // block does not last longer for it.
     if (!mlir::isa<pulse::MeasurementType>(value.getType()))
-      length = std::max(length, s.source >= 0 ? 0 : s.time);
+      length = std::max(length, s.source >= 0 ? 0 : std::min(s.time, held));
   }
   mlir::MLIRContext *context = block.getContext();
   block->setAttr(
@@ -8123,6 +8144,7 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
                  "the schedule passes do not place a pulse.call ")
              << refused << " yet";
     Readiness readiness = readinessOf(resources, controllers);
+    readiness.holdsLines = resources.enabled;
     if (mlir::failed(pulse::wrapCalls(
             function,
             [&](pulse::ScheduleBlockOp block) {

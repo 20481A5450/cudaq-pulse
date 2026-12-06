@@ -509,10 +509,12 @@ llvm::SmallVector<Driven, 2> drivenBy(mlir::func::FuncOp callee) {
 
 /// A readout whose measurement a function a call runs returns: the
 /// readout, the places of its line and tone arguments, where it starts and
-/// ends, and the place of the result it is returned as.
+/// ends, and the places of the results it is returned as (one readout may be
+/// returned more than once).
 struct Read {
   ReadoutOp op;
-  unsigned line, tone, result;
+  unsigned line, tone;
+  llvm::SmallVector<unsigned, 1> results;
   int64_t start, end;
 };
 
@@ -526,15 +528,25 @@ llvm::SmallVector<Read, 1> readsOf(mlir::func::FuncOp callee) {
     auto readout = handed.getDefiningOp<ReadoutOp>();
     if (!readout || handed != readout.getResult())
       continue;
+    // A readout returned again is stood in for once, for every place.
+    if (Read *known = llvm::find_if(
+            reads, [&](const Read &read) { return read.op == readout; });
+        known != reads.end()) {
+      known->results.push_back(static_cast<unsigned>(index));
+      continue;
+    }
     std::optional<int64_t> start = startCycles(readout);
     std::optional<int64_t> duration = durationCycles(readout);
     int line = rootArgument(callee, readout.getLine());
     int tone = rootArgument(callee, readout.getTone());
     if (!start || !duration || line < 0 || tone < 0)
       continue;
-    reads.push_back({readout, static_cast<unsigned>(line),
-                     static_cast<unsigned>(tone), static_cast<unsigned>(index),
-                     *start, *start + *duration});
+    reads.push_back({readout,
+                     static_cast<unsigned>(line),
+                     static_cast<unsigned>(tone),
+                     {static_cast<unsigned>(index)},
+                     *start,
+                     *start + *duration});
   }
   llvm::sort(reads, [](const Read &a, const Read &b) {
     return std::tie(a.line, a.start) < std::tie(b.line, b.start);
@@ -552,7 +564,8 @@ llvm::SmallVector<Read, 1> readsOf(mlir::func::FuncOp callee) {
 /// at for a returned measurement passes through. A call that states no
 /// start passes everything through. Fails, silently, for a call whose
 /// results are not the lines and tones it takes and the measurements of
-/// its readouts.
+/// its readouts (standInForCalls reports it for a call that returns a
+/// measurement).
 mlir::LogicalResult standIn(CallOp call, const Spans &spans,
                             llvm::ArrayRef<Driven> driven,
                             llvm::ArrayRef<Read> reads) {
@@ -639,7 +652,8 @@ mlir::LogicalResult standIn(CallOp call, const Spans &spans,
         timed(made, read.start, read.end);
         line = made.getUpdatedLine();
         standing[read.tone] = made.getUpdatedTone();
-        records[read.result] = made.getResult();
+        for (unsigned result : read.results)
+          records[result] = made.getResult();
         at = read.end;
       }
       if (span != spans.end() && span->second.second > at)
@@ -688,9 +702,11 @@ mlir::LogicalResult standIn(CallOp call, const Spans &spans,
 /// that is not itself called is replaced by what stands for it on its lines
 /// and tones (standIn), and the functions calls run are taken out. For the
 /// pass that places frame changes, which then sees where each tone is free
-/// without the definitions' operations. Fails, silently, where a call
-/// cannot be stood in for.
-mlir::LogicalResult standInForCalls(mlir::ModuleOp standing) {
+/// without the definitions' operations. False where a call cannot be stood
+/// in for; a failure, with an error, where that call returns a measurement:
+/// without its readout, a phase or frequency change that a branch on the
+/// measurement makes would be placed before the measurement exists.
+mlir::FailureOr<bool> standInForCalls(mlir::ModuleOp standing) {
   SpanCache spans;
   llvm::SmallVector<CallOp> calls;
   llvm::SetVector<mlir::Operation *> callees;
@@ -709,19 +725,27 @@ mlir::LogicalResult standInForCalls(mlir::ModuleOp standing) {
     auto target =
         standing.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
     if (!target || target.isExternal())
-      return mlir::failure();
+      return false;
     if (callees.contains(call->getParentOfType<mlir::func::FuncOp>()))
       continue;
     auto [found, fresh] = pulses.try_emplace(target.getOperation());
     if (fresh)
       found->second = {drivenBy(target), readsOf(target)};
     if (mlir::failed(standIn(call, spansOf(target, standing, spans),
-                             found->second.driven, found->second.reads)))
-      return mlir::failure();
+                             found->second.driven, found->second.reads))) {
+      // A call that is not placed is refused by pulse-verify.
+      if (!returnsRecord(target) || !call.getStartCycles())
+        return false;
+      return call.emitError("the phase and frequency changes around this "
+                            "pulse.call of @")
+             << call.getCallee()
+             << " cannot be placed: it returns a measurement, and its "
+                "readouts cannot be stood in for where it is placed";
+    }
   }
   for (mlir::Operation *callee : callees)
     callee->erase();
-  return mlir::success();
+  return true;
 }
 
 } // namespace pulse

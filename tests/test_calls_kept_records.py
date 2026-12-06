@@ -617,3 +617,61 @@ def test_a_readout_call_is_placed_as_before_when_it_returns_its_measurement(poli
     assert list(loaded(kept, system, policy, 17).schedule) == list(
         loaded(unrecorded, system, policy, 17).schedule
     )
+
+
+def _latency(system):
+    """One controller with a feedback latency of 37 cycles (a fine delay of
+    a readout line: the lit test schedule_calls_return_a_measurement.mlir,
+    since load() refuses line delays)."""
+    from cudaq_pulse import Controller, ControlSystem
+
+    return ControlSystem(
+        controllers=[
+            Controller(
+                clock_ghz=system.clock_ghz,
+                feedback_latency_cycles=37,
+                max_fine_delay_ns=2.0,
+                drive_lines=list(range(17)),
+                readout_lines=list(range(17)),
+            )
+        ]
+    )
+
+
+RESOURCE_CASES = [
+    pytest.param(
+        build,
+        policy,
+        records,
+        id=f"{build.__name__}-{policy}-{'returned' if records else 'kept'}",
+        marks=pytest.mark.level0 if (build, policy, records) == (SHOTS[0], "rcp", True) else (),
+    )
+    for build in SHOTS
+    for policy in ("rcp", "alap_rcp")
+    # Only the first shot reads no measurement, so only it is written with
+    # the measurement kept inside the call as well.
+    for records in ((True, False) if build is SHOTS[0] else (True,))
+]
+
+
+@pytest.mark.parametrize(("build", "policy", "records"), RESOURCE_CASES)
+def test_a_readout_call_holds_its_readout_line_for_the_latency_as_in_place(
+    build, policy, records, system
+):
+    """Under the policies with resource limits, a readout line is free again
+    the feedback latency after its readout ends, a readout call's as one
+    written in place, whether the call returns its measurement or not."""
+    machine = _latency(system)
+    kept, in_place = write(build, 2, records=records)
+    with_calls = loaded(kept, system, policy, 2, control_system=machine)
+    written = loaded(in_place, system, policy, 2, control_system=machine)
+    assert list(with_calls.schedule) == list(written.schedule)
+    assert export_or_refusal(with_calls) == export_or_refusal(written)
+    readouts = sorted(
+        (event.line, event.start_cycles, event.start_cycles + event.duration_cycles)
+        for event in with_calls.schedule
+        if event.kind == "readout"
+    )
+    assert len(readouts) >= 3
+    for (line, _, end), (next_line, start, _) in zip(readouts, readouts[1:], strict=False):
+        assert line != next_line or start >= end + 37
