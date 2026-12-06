@@ -142,7 +142,9 @@ def load(
     A call in the entry that states no start is placed by the function it
     runs, which is scheduled already and records its length
     (``pulse.length_cycles``), takes lines, tones, ``f64`` and ``i64``,
-    returns the lines and tones it takes, and holds drives, readouts, waits
+    returns the lines and tones it takes and the measurements its readouts
+    make (whatever reads one waits for it as for the readout written in
+    place), and holds drives, readouts, waits
     of a fixed length, syncs and changes of a tone's phase or frequency; a call of any other
     function, one that is not scheduled among them, is refused, as is every
     call on a control system of several controllers. The classical functions

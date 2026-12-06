@@ -118,7 +118,7 @@ namespace pulse {
 /// (PulseCallOp.cpp), and what stands in for the placed calls of a copy of
 /// a module (ScheduleCalls.cpp).
 bool callsVerified();
-mlir::LogicalResult standInForCalls(mlir::ModuleOp standing);
+mlir::FailureOr<bool> standInForCalls(mlir::ModuleOp standing);
 } // namespace pulse
 
 namespace {
@@ -1224,9 +1224,13 @@ struct PulseFrameChangesPass
 
   void runOnOperation() override {
     mlir::ModuleOp module = getOperation();
-    if (pulse::callsVerified() && pulse::moduleHasCalls(module)) [[unlikely]]
-      if (placeAroundCalls(module))
+    if (pulse::callsVerified() && pulse::moduleHasCalls(module)) [[unlikely]] {
+      mlir::FailureOr<bool> placed = placeAroundCalls(module);
+      if (mlir::failed(placed))
+        return signalPassFailure();
+      if (*placed)
         return;
+    }
     // An unchanged module needs no verifying again.
     if (!placeAndMark<true>(module))
       markAllAnalysesPreserved();
@@ -1240,11 +1244,13 @@ struct PulseFrameChangesPass
   /// in their order. Which changes no pulse takes is not marked here: what
   /// follows a call's return decides that for the changes its definition
   /// leaves. False, with the module as it was, where a call cannot be stood
-  /// in for.
-  bool placeAroundCalls(mlir::ModuleOp module) {
+  /// in for; a failure, with an error, where that call returns a
+  /// measurement.
+  mlir::FailureOr<bool> placeAroundCalls(mlir::ModuleOp module) {
     mlir::OwningOpRef<mlir::ModuleOp> standing = module.clone();
-    if (mlir::failed(pulse::standInForCalls(*standing)))
-      return false;
+    mlir::FailureOr<bool> stood = pulse::standInForCalls(*standing);
+    if (mlir::failed(stood) || !*stood)
+      return stood;
     placeAndMark<true>(*standing);
     for (auto copy : standing->getOps<mlir::func::FuncOp>()) {
       auto function =
