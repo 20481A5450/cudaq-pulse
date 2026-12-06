@@ -18,7 +18,44 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
 
+#include "cudaq-pulse/Analysis/LineTrace.h"
+#include "cudaq-pulse/Analysis/Variant.h"
+
 namespace {
+
+/// Whether the tone `tone` is the drive tone of a qudit that the tone of a
+/// coupling line follows (`pulse.coupling_tone`): a change of it counts for
+/// the pump from where the program places it, so it is not moved or folded.
+LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) bool
+followedSlow(mlir::Value tone) {
+  while (mlir::Value previous = pulse::linearPredecessor(tone))
+    tone = previous;
+  auto line = tone.getDefiningOp<pulse::GetDriveLineOp>();
+  auto module = line ? line->getParentOfType<mlir::ModuleOp>() : nullptr;
+  if (!module || tone != line.getTone())
+    return false;
+  llvm::SmallVector<int64_t, 2> qudits;
+  for (mlir::Value operand : line->getOperands())
+    if (auto alloc = operand.getDefiningOp<pulse::QuditAllocOp>())
+      qudits.push_back(alloc.getQuditAttr().getInt());
+  bool found = false;
+  module.walk([&](pulse::ToneOp pump) {
+    auto said =
+        pump->getAttrOfType<mlir::DenseI64ArrayAttr>(pulse::kCouplingToneAttr);
+    if (said && said.size() == 4)
+      for (unsigned k = 0; k < 2; ++k)
+        if (said[2 * k + 1] != 0 && llvm::is_contained(qudits, said[2 * k]))
+          found = true;
+  });
+  return found;
+}
+
+/// Only a module that holds a coupling line asks further.
+inline bool followed(pulse::ShiftPhaseOp op) {
+  if (!pulse::saysCouplingLines(op.getOperation())) [[likely]]
+    return false;
+  return followedSlow(op.getTone());
+}
 
 struct FoldShiftPhaseIntoDrive
     : public mlir::OpRewritePattern<pulse::ShiftPhaseOp> {
@@ -43,6 +80,8 @@ struct FoldShiftPhaseIntoDrive
 
     auto phaseVal = op.getPhaseRad();
     if (auto cst = phaseVal.getDefiningOp<mlir::arith::ConstantFloatOp>()) {
+      if (followed(op)) [[unlikely]]
+        return mlir::failure();
       double delta = cst.value().convertToDouble();
       driveOp->setAttr("frame_phase_offset",
                        rewriter.getF64FloatAttr(existing + delta));
@@ -84,6 +123,8 @@ struct SinkShiftPhaseThroughIf
     if (!branch || branch.getElseRegion().empty() ||
         std::distance(tone.use_begin(), tone.use_end()) != 2)
       return mlir::failure();
+    if (followed(op)) [[unlikely]]
+      return mlir::failure();
 
     mlir::Value result = branch.getResult(*index);
     rewriter.modifyOpInPlace(branch.thenYield(), [&] {
@@ -116,7 +157,7 @@ struct SinkShiftPhaseIntoBlock
       return mlir::failure();
     mlir::OpOperand &use = *tone.use_begin();
     auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(use.getOwner());
-    if (!block)
+    if (!block || followed(op))
       return mlir::failure();
     unsigned index = use.getOperandNumber();
     mlir::BlockArgument arg = block.getBody().getArgument(index);
@@ -151,7 +192,7 @@ struct HoistShiftPhaseOutOfBlock
               : pulse::ScheduleBlockOp();
     auto constant =
         op.getPhaseRad().getDefiningOp<mlir::arith::ConstantFloatOp>();
-    if (!block || !constant)
+    if (!block || !constant || followed(op))
       return mlir::failure();
     unsigned index = use.getOperandNumber();
     rewriter.modifyOpInPlace(yield,

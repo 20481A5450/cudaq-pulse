@@ -154,12 +154,11 @@ line's, and a phase or frequency change of either qudit's drive tone (a
 virtual Z) turns the pump with it, scaled by the level change the operator
 makes of that qudit (``2 x`` for a ``shift_phase(x)`` of the storage of
 ``a^2 b^dagger``, ``-x`` of the buffer), so the pump stays on the axis the
-drives use. Each such change counts from its own place on the timeline, not
-from where the kernel writes it: a phase change from where its tone is free
-(the end of the tone's latest pulse or change), a frequency change from
-where it is made. A pump pulse takes the changes made by its start; one
-made while it plays is a ``CompilationError`` naming the qudit and the
-time.
+drives use. Each such change counts from where the program places it on
+the timeline (after the waits and syncs before it on its qudit's line), not
+from where the kernel writes it, and the compiler does not fold it into a
+later pulse. A pump pulse takes the changes placed by its start; one placed
+while it plays is a ``CompilationError`` naming the qudit and the time.
 ``set_phase`` and ``set_frequency`` on a qudit's drive tone that a pump
 follows are refused, naming the ``shift_phase`` that says it. A line of
 one qudit, an operator that does not turn, or one that turns at two

@@ -123,6 +123,35 @@ mlir::LogicalResult standInForCalls(mlir::ModuleOp standing);
 
 namespace {
 
+#if PULSE_COUPLED
+/// Whether `tone` is the drive tone of a qudit that the tone of a coupling
+/// line follows (`pulse.coupling_tone`): its changes count for the pump from
+/// where they are placed, so a change where the tone has no time of its own
+/// is placed where the program reaches it on the tone's line.
+bool followedTone(mlir::Value tone) {
+  while (mlir::Value previous = pulse::linearPredecessor(tone))
+    tone = previous;
+  auto line = tone.getDefiningOp<pulse::GetDriveLineOp>();
+  auto module = line ? line->getParentOfType<mlir::ModuleOp>() : nullptr;
+  if (!module || tone != line.getTone())
+    return false;
+  llvm::SmallVector<int64_t, 2> qudits;
+  for (mlir::Value operand : line->getOperands())
+    if (auto alloc = operand.getDefiningOp<pulse::QuditAllocOp>())
+      qudits.push_back(alloc.getQuditAttr().getInt());
+  bool found = false;
+  module.walk([&](pulse::ToneOp pump) {
+    auto said =
+        pump->getAttrOfType<mlir::DenseI64ArrayAttr>(pulse::kCouplingToneAttr);
+    if (said && said.size() == 4)
+      for (unsigned k = 0; k < 2; ++k)
+        if (said[2 * k + 1] != 0 && llvm::is_contained(qudits, said[2 * k]))
+          found = true;
+  });
+  return found;
+}
+#endif
+
 bool isFrameChange(mlir::Operation *op) {
   return mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
                    pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op);
@@ -377,6 +406,14 @@ public:
         reached->periods.resize(depth, 0);
         by = sourceOf(line);
       }
+#if PULSE_COUPLED
+      // A followed tone's change counts for the pump from where it is
+      // placed: after a sync on its line, where the sync meets.
+      if (pulse::kCoupled && line && !reached &&
+          followedTone(change->getOperand(0)))
+        if ((reached = syncedAt(line, depth)))
+          by = line.getDefiningOp();
+#endif
       mlir::Operation *readout = nullptr;
       if (std::optional<Time> known = measured(change, depth, readout);
           known && later(*known, reached)) {
@@ -447,6 +484,29 @@ public:
   }
 
 private:
+#if PULSE_COUPLED
+  /// Where the sync that gives `line` meets: the latest of where its lines
+  /// are free (each one's own sync followed back), none if it gives no line
+  /// or none of its lines has a time.
+  std::optional<Time> syncedAt(mlir::Value line, size_t depth) {
+    auto sync = line.getDefiningOp<pulse::SyncOp>();
+    if (!sync)
+      return std::nullopt;
+    std::optional<Time> latest;
+    for (mlir::Value operand : sync->getOperands()) {
+      std::optional<Time> at = freeAt(operand);
+      if (!at)
+        at = syncedAt(operand, depth);
+      if (!at)
+        continue;
+      at->periods.resize(depth, 0);
+      if (!latest || later(*at, latest))
+        latest = std::move(at);
+    }
+    return latest;
+  }
+#endif
+
   /// When the segment `opener` opens starts, for `change` in it: where the
   /// wait ends at its lowest length, or where the answer is in. In the
   /// iteration of the loops around both; after the last iteration of a loop

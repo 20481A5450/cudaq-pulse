@@ -7206,6 +7206,12 @@ private:
               lowered->getOperation()->getAttrOfType<mlir::StringAttr>(
                   pulse::kInvalidValueAttr))
         throw InvalidValue(refused.getValue().str());
+      // The program as written (a change that a drive at a coupling line's
+      // tone follows, made while it plays).
+      if (auto refused =
+              lowered->getOperation()->getAttrOfType<mlir::StringAttr>(
+                  pulse::kRefusalAttr))
+        throw Refused(refused.getValue().str());
       throw;
     }
 

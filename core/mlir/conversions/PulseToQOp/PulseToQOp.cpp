@@ -1500,26 +1500,26 @@ struct PulseToQOpPass
       // The changes of the drive tones of the qudits a coupling line's tone
       // follows (pulse.coupling_tone), with the time each is made: the
       // pump's phase and frequency at each of its pulses count them.
-      // A phase change counts from where its tone is free, the end of the
-      // tone's latest pulse or change, wherever the program writes it or a
-      // pass folds it into the tone's next pulse; a frequency change from
-      // where it is made, as its own tone gains phase from there.
-      second.onToneChange = [&](Operation *op, double freeNs, double madeNs,
+      // A change counts from where the program places it (its scheduled
+      // time): a phase change as a frequency change, which its own tone
+      // gains phase from there.
+      second.onToneChange = [&](Operation *op, double madeNs,
                                 const pulse::Affine &value) {
         bool phase = isa<pulse::ShiftPhaseOp>(op);
         if (!phase && !isa<pulse::ShiftFrequencyOp>(op))
           return;
         for (int64_t q : followedQudits(op->getOperand(0)))
-          followed[q].push_back(
-              {phase ? freeNs : madeNs, phase ? value.constant : 0.0,
-               phase ? 0.0 : value.constant, value.isConstant()});
+          followed[q].push_back({madeNs, phase ? value.constant : 0.0,
+                                 phase ? 0.0 : value.constant,
+                                 value.isConstant()});
       };
       second.onDrive = [&](const pulse::coupled::Occurrence &o) {
-        // A phase change folded into a drive: from where its tone was free.
+        // A phase change folded into a drive (pulse-fold-phases leaves those
+        // of a followed tone in place): made where the drive starts.
         if (auto folded = o.op->getAttrOfType<FloatAttr>("frame_phase_offset"))
           for (int64_t q : followedQudits(o.op->getOperand(2)))
-            followed[q].push_back(
-                {o.tone.timeNs, folded.getValueAsDouble(), 0.0, true});
+            followed[q].push_back({o.startCycles / clockGHz,
+                                   folded.getValueAsDouble(), 0.0, true});
       };
       if (!second.run(mainFunc)) {
         second.errorOp->emitError(second.error);
@@ -1897,14 +1897,23 @@ struct PulseToQOpPass
             for (const FollowedChange &change : changes->second) {
               if (change.ns > startNs + 1e-9) {
                 if (change.ns < endNs - 1e-9) {
-                  char at[32];
-                  std::snprintf(at, sizeof at, "%g", change.ns);
-                  o.op->emitError("a phase or frequency change of the drive "
-                                  "tone of qudit ")
-                      << said[2 * k] << " is made at " << at
-                      << " ns, while this drive at the tone of its coupling "
-                         "line, which follows it, plays; make it before or "
-                         "after the drive";
+                  char at[96];
+                  std::snprintf(at, sizeof at,
+                                "%g ns, while the drive at %g-%g ns", change.ns,
+                                startNs, endNs);
+                  std::string text =
+                      "a phase or frequency change of the drive tone of "
+                      "qudit " +
+                      std::to_string(said[2 * k]) + " is made at " + at +
+                      " at the tone of the coupling line of qudits " +
+                      std::to_string(said[0]) + " and " +
+                      std::to_string(said[2]) +
+                      ", which follows it, plays; make it before or after "
+                      "that drive";
+                  o.op->emitError(text);
+                  // For a caller that raises it as a CompilationError.
+                  module->setAttr(pulse::kRefusalAttr,
+                                  StringAttr::get(module.getContext(), text));
                   return signalPassFailure();
                 }
                 continue;
