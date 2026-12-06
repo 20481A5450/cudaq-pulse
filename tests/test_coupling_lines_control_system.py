@@ -534,11 +534,83 @@ def test_a_program_of_more_executions_than_the_check_walks_is_refused_by_name():
         _lower(_arms(3_000_000), _box(CouplingLine(0)), unroll_threshold=0)
     message = str(raised.value)
     assert "at most 2,000,000 of them yet, and this one has 3,000,002;" in message, message
-    assert "where the rounds of its loops cannot be read from a few of them" in message
+    assert "where the check of its coupling lines cannot read a loop from a few" in message
     assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 1_000_000
     # Fewer rounds are walked one at a time, and checked as a summary would.
     lowered = _lower(_arms(100), _box(CouplingLine(0)), unroll_threshold=0)
     assert pulse.controller.check(lowered) == []
+
+
+def test_a_refusal_names_the_check_of_other_limits_that_walks_every_execution():
+    """A drive line's slew check walks every execution of a loop that
+    changes a tone; the refusal says that this check walks it."""
+    from cudaq_pulse.ops import shift_phase
+
+    def turning(rounds):
+        @pulse.kernel
+        def turns(a, b):
+            c = get_coupling_line(a)
+            d = get_drive_line(b)
+            for _ in range(rounds):
+                drive(d, square(16, 0.3))
+                shift_phase(d.tone, 0.7)
+                drive(c, square(16, 0.2))
+
+        return turns
+
+    with pytest.raises(pulse.UnsupportedError) as raised:
+        _lower(turning(1_000_000), _box(CouplingLine(0), max_slew_per_ns=1.0), unroll_threshold=0)
+    message = str(raised.value)
+    assert "where the check of its other limits walks every execution" in message, message
+    assert "this one has 3,000,000;" in message, message
+    # Without the slew limit, the loop is read from a few of its rounds.
+    lowered = _lower(turning(1_000_000), _box(CouplingLine(0)), unroll_threshold=0)
+    assert pulse.controller.check(lowered) == []
+
+
+def test_a_readout_of_the_round_before_sends_the_check_to_every_execution():
+    """No walk names a readout of a loop's round before (a readout carried
+    to the next round names none); a summary that did would be walked in
+    full rather than read from a few rounds."""
+    from cudaq_pulse._coupling_limits import _NotSummarizedError, _Summary
+
+    def event(index, kind, line, start, conditions=()):
+        return {
+            "index": index,
+            "kind": kind,
+            "line": line,
+            "qudit": 0,
+            "start_cycles": start,
+            "duration_cycles": 16,
+            "end_cycles": start + 16,
+            "iteration": [index // 2],
+            "conditions": list(conditions),
+            "waveform": None,
+        }
+
+    lines = [
+        {"line": 0, "role": "coupling", "qudit": 0},
+        {"line": 1, "role": "readout", "qudit": 1},
+    ]
+    # Rounds 0 and 1 played out; round 2 stands for 98 copies, its drive
+    # conditioned on the readout of the round before (index 2).
+    events = [
+        event(0, "readout", 1, 0),
+        event(1, "drive", 0, 16),
+        event(2, "readout", 1, 32),
+        event(3, "drive", 0, 48),
+        event(4, "readout", 1, 64),
+        event(
+            5,
+            "drive",
+            0,
+            80,
+            [{"branch": 0, "arm": True, "readouts": [2], "answers": [], "test": "is_set"}],
+        ),
+    ]
+    repeats = [[4, 6, 98, 32, 0, 0, 0]]
+    with pytest.raises(_NotSummarizedError):
+        _Summary(lines, events, repeats, [])
 
 
 @pytest.mark.level2

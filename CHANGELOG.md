@@ -791,10 +791,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   checked in milliseconds and a few tens of MB, where its walk of every
   round took about 22 us and 2.5 KB a round and was refused past 2,000,000
   records; violations past 10,000 are built when read, as for any program.
-  Where its rounds cannot be read from a few of them (a loop's rounds
-  overlap in time on a coupling line, or another pulse on it plays while
-  the loop runs), the check walks every execution, up to the 2,000,000
-  records above.
+  The check walks every execution, up to the 2,000,000 records above,
+  where the check of the other limits does (as the slew check of a drive
+  line does for a loop that changes a tone), and where the coupling lines'
+  rounds cannot be read from a few of them: a loop's rounds overlap in time
+  on a coupling line, another pulse on the line plays while its later
+  rounds run, a loop moves a coupling line by other than whole timesteps or
+  controller cycles, a later round is checked otherwise than the second, a
+  pulse on a coupling line in a loop has no start yet, or a measurement
+  read on another controller must be compared with more than 10,000
+  violations of the rest of the check. The refusal says which.
 - **Post-selection.** `SimulationResult.postselect(keep)` is the result
   over the branches the test `keep` accepts (a function of a `Branch`, as
   `lambda b: b.answers("herald")[-1]`): their state, normalized, their

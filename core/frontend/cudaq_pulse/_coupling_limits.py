@@ -37,6 +37,7 @@ from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
 from ._errors import UnsupportedError
+from ._loops import _at
 from ._programs import _CheckedPerCall
 
 if TYPE_CHECKING:
@@ -88,20 +89,33 @@ def _quiet(run: Any, *args: Any) -> Any:
         raise
 
 
-def _bounded(module: Any) -> None:
+# Where the check of a program that holds a coupling line walks every
+# execution: the rest of its check (``_PlainView``), or its coupling lines'
+# own (``_source``).
+_OTHER_LINES = (
+    "where the check of its other limits walks every execution (as the slew check of a "
+    "drive line does for a loop that changes a tone)"
+)
+_OWN_ROUNDS = (
+    "where the check of its coupling lines cannot read a loop from a few of its rounds (as "
+    "where the rounds overlap in time on a coupling line, or another pulse on the line plays "
+    "while its later rounds run)"
+)
+
+
+def _bounded(module: Any, where: str = _OTHER_LINES) -> None:
     """Refuses by name a walk of every execution of *module* past
-    ``MAX_EXECUTIONS``, counted before any is made: it is taken where the
-    rounds of a loop cannot be read from a few of them."""
+    ``MAX_EXECUTIONS``, counted before any is made; *where* says why the
+    check walks it."""
     executions = module.coupled_executions()
     if executions is None or executions > MAX_EXECUTIONS:
         counted = "more than 2**63" if executions is None else f"{executions:,}"
         raise UnsupportedError(
             "a program that holds a coupling line is checked against its controller's limits "
-            "one pulse, readout, wait, sync and tone change at a time where the rounds of its "
-            "loops cannot be read from a few of them, each loop round and both arms of a "
-            f"measured if counted, at most {MAX_EXECUTIONS:,} of them yet, and this one has "
-            f"{counted}; give its loops fewer rounds, or compile it with no control system to "
-            "simulate it"
+            f"one pulse, readout, wait, sync and tone change at a time {where}, each loop round "
+            f"and both arms of a measured if counted, at most {MAX_EXECUTIONS:,} of them yet, "
+            f"and this one has {counted}; give its loops fewer rounds, or compile it with no "
+            "control system to simulate it"
         )
 
 
@@ -453,8 +467,6 @@ class _Said:
         self.make, self.times = make, times
 
     def render(self, shift: Any) -> str:
-        from ._loops import _at
-
         return self.make(*[_at(t, shift) for t in self.times])
 
 
@@ -690,24 +702,18 @@ class _Summary:
 
     def _resolved(self, ref: int, path: tuple[Any, ...]) -> int:
         """The place in ``pool`` of the readout *ref* an event in copies
-        *path* names: in its copy of each loop they share, in the copy
-        before of a loop whose previous round it was read in, and in the
-        last copy of a loop the event comes after."""
+        *path* names: in its copy of each loop they share, and in the last
+        copy of a loop the event comes after. A readout of the round before
+        a later copy is not read here (no walk names one today: a readout
+        carried to the next round names none), so the check then walks
+        every execution."""
         for k in range(len(path) - 1, -1, -1):
             rep, j = path[k]
             size = rep.end - rep.begin
             if rep.begin - size <= ref < rep.begin:
-                if j == 0:
-                    break
-                moved = ref + size
-                outer = dict(path[:k])
-                return self.row_at(
-                    moved,
-                    tuple(
-                        (x, j - 1 if x is rep else outer.get(x, x.copies - 1))
-                        for x in self.chains[moved]
-                    ),
-                )
+                if j:
+                    raise _NotSummarizedError
+                break
             if rep.begin <= ref < rep.end:
                 break
         copies = dict(path)
@@ -838,7 +844,7 @@ def _source(lowered: ScheduledKernel, module: Any, summarize: bool) -> Any:
             return _Every(lines, events)
         return _Summary(lines, events, repeats, periods)
     with lowered._lock:
-        _bounded(module)
+        _bounded(module, _OWN_ROUNDS)
         lines, events, _ = module.coupled_controller_program(_PARAMETERS, _AMPLITUDES)
     return _Every(lines, events)
 
