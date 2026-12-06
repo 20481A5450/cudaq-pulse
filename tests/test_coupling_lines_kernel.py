@@ -393,8 +393,9 @@ def test_exports_refuse_a_program_that_holds_a_coupling_line():
         with pytest.raises(pulse.UnsupportedError) as raised:
             export()
         message = str(raised.value)
-        assert "it is not exported yet" in message and "with no control system" in message
+        assert message.startswith("this program holds a coupling line, which is not exported")
         assert "cudaq-pulse.controller/1" in message and "cudaq-pulse.emulation/1" in message
+        assert "through the typed walk of the scheduled program" in message
 
     @pulse.kernel
     def plain(a):
@@ -411,15 +412,29 @@ def test_exports_refuse_a_program_that_holds_a_coupling_line():
     assert plain.lower(A).export_to_emulator()["format"] == "cudaq-pulse.emulation/1"
 
 
-def test_a_check_of_limits_refuses_it_and_the_program_pickles():
+def test_a_check_of_limits_checks_it_and_the_program_pickles():
     lowered = detune.lower(A, D, 0.31)
-    with pytest.raises(
-        pulse.UnsupportedError, match="compiles and simulates without a control system only"
-    ):
-        pulse.controller.check(lowered, pulse.Controller(min_pulse_cycles=4))
+    # Checked for a controller it was not compiled for: that controller's
+    # limits, its coupling lines with theirs.
+    box = pulse.Controller(min_pulse_cycles=50).with_coupling_lines(
+        [CouplingLine(0), CouplingLine((0, 1), min_pulse_cycles=8)]
+    )
+    found = pulse.controller.check(lowered, box)
+    assert found == [
+        "line 2 (drive of qudit 0): the drive at 80 lasts 40 cycles; the controller plays none "
+        "shorter than 50 (Controller.min_pulse_cycles)"
+    ], found
+    assert pulse.controller.check(lowered, pulse.Controller(min_pulse_cycles=50)) == [
+        "line 2 (drive of qudit 0): the drive at 80 lasts 40 cycles; the controller plays none "
+        "shorter than 50 (Controller.min_pulse_cycles)",
+        "line 0 (coupling of qudit 0) is not a coupling line of this controller; give it "
+        "CouplingLine(0)",
+        "line 1 (coupling of qudits 0 and 1) is not a coupling line of this controller; give "
+        "it CouplingLine((0, 1))",
+    ]
     back = pickle.loads(pickle.dumps(lowered))
     assert _events(back) == _events(lowered) and "pulse.coupling_lines" in back.mlir()
-    with pytest.raises(pulse.UnsupportedError, match="it is not exported yet"):
+    with pytest.raises(pulse.UnsupportedError, match="which is not exported"):
         back.export_to_controller()
 
 
@@ -746,15 +761,11 @@ def test_a_line_the_control_system_does_not_have_is_refused():
     message = _raises(tuned, qs.qudits[1])
     assert "no coupling line of the control system acts on exactly qudit 1" in message
     assert "the coupling lines that reach it are CouplingLine((0, 1))" in message
-    # A line the controller has: what a controller's limits say of it is
-    # not checked yet, so the program is refused for now, and says so.
-    with pytest.raises(
-        pulse.UnsupportedError, match="compiles and simulates without a control system only"
-    ):
-        tuned.lower(qs.qudits[0])
+    # A line the controller has compiles, checked against its limits.
+    assert tuned.lower(qs.qudits[0]).lines[0].controller == 0
 
 
-def test_what_scheduling_does_not_do_yet_is_refused():
+def test_a_coupling_line_compiles_on_the_controller_that_declares_it():
     several = pulse.ControlSystem(
         controllers=[
             pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1]),
@@ -764,8 +775,8 @@ def test_what_scheduling_does_not_do_yet_is_refused():
     # Several controllers with no coupling line among them: none acts on the qudit.
     message = _raises(pulse.compile(tuned, quantum_system=QS, control_system=several), A)
     assert "no coupling line of the control system acts on exactly qudit 0" in message
-    # With one, and with a delay on it, the program is scheduled; what the
-    # controllers' limits say of it is not checked yet, and it says so.
+    # With one, and with a delay on it, the program is scheduled on that
+    # controller, its delay included, and checked against its limits.
     wired = pulse.ControlSystem(
         controllers=[
             pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1]),
@@ -774,23 +785,27 @@ def test_what_scheduling_does_not_do_yet_is_refused():
             ),
         ]
     )
-    with pytest.raises(
-        pulse.UnsupportedError, match="compiles and simulates without a control system only"
-    ):
-        pulse.compile(tuned, quantum_system=QS, control_system=wired).lower(A)
+    lowered = pulse.compile(tuned, quantum_system=QS, control_system=wired).lower(A)
+    (line,) = lowered.lines
+    assert (line.role, line.controller, line.output_qudits, line.delay_ns) == (
+        "coupling",
+        1,
+        (0,),
+        2.0,
+    )
+    assert pulse.controller.check(lowered) == []
     # A control system with no coupling line has none that acts on the qudit.
     plain = pulse.ControlSystem(controllers=[pulse.Controller()])
     message = _raises(pulse.compile(tuned, quantum_system=QS, control_system=plain), A)
     assert "no coupling line of the control system acts on exactly qudit 0" in message
+    assert "with_coupling_lines([CouplingLine(0)])" in message
     assert "compile the kernel for the quantum system with no control system" in message
     # What it says to do compiles.
     alone = QS.replace(control_system=None)
     assert alone.control_system is None and tuned.lower(alone.qudits[0]).schedule
     delayed = pulse.Controller().with_coupling_lines([CouplingLine(0, delay_ns=2.0)])
-    with pytest.raises(
-        pulse.UnsupportedError, match="compiles and simulates without a control system only"
-    ):
-        pulse.compile(tuned, quantum_system=QS, control_system=delayed).lower(A)
+    events = _events(pulse.compile(tuned, quantum_system=QS, control_system=delayed).lower(A))
+    assert events == [("drive", 0, 0, 2 * int(QS.clock_ghz), 20)], events
     # A delay that is not whole timesteps of its controller, which has no fine delay.
     uneven = pulse.Controller().with_coupling_lines([CouplingLine(0, delay_ns=2.2)])
     with pytest.raises(
@@ -912,7 +927,7 @@ def test_a_module_told_later_that_it_holds_a_coupling_line_is_asked_again():
     )
     assert given.segment_boundaries() == []
     given.set_attributes("{pulse.coupling_lines}")
-    with pytest.raises(pulse.UnsupportedError, match="it is not exported yet"):
+    with pytest.raises(pulse.UnsupportedError, match="which is not exported"):
         given.segment_boundaries()
 
 
@@ -942,10 +957,9 @@ def test_a_stream_written_by_hand_with_a_bad_coupling_record_is_refused():
     assert str(raised.value) == "packed: malformed coupling line"
 
 
-def test_a_broadcast_drive_line_beside_a_coupling_line_is_refused_as_any_control_system_is():
-    """A broadcast drive line is a control system's; a program with a
-    coupling line compiles without a control system only. A kernel that
-    fetches both traces, and is refused where its controller is checked."""
+def test_a_broadcast_drive_line_beside_a_coupling_line_compiles():
+    """A broadcast drive line is a control system's; a program that fetches
+    it and a coupling line compiles for that control system."""
     from cudaq_pulse.controller import DriveLine
 
     box = pulse.Controller(
@@ -972,9 +986,9 @@ def test_a_broadcast_drive_line_beside_a_coupling_line_is_refused_as_any_control
         drive(beam, square(40, 0.1))
         drive(tune, square(40, 0.1))
 
-    with pytest.raises(pulse.UnsupportedError) as raised:
-        pulse.compile(both, quantum_system=system).lower(*system.qudits)
-    assert "compiles and simulates without a control system only" in str(raised.value)
+    lowered = pulse.compile(both, quantum_system=system).lower(*system.qudits)
+    assert [line.role for line in lowered.lines] == ["drive", "coupling"]
+    assert pulse.controller.check(lowered) == []
 
 
 def test_the_tracing_module_loads_only_for_a_kernel_with_a_coupling_line():

@@ -1,0 +1,613 @@
+..
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+Budgeting a Round's Errors from Coherence and Readout
+=====================================================
+
+A round of error correction loses some of its qubits' state while they
+wait: an excited qubit relaxes at its T1, and a superposition dephases at
+its T2 star. Its readouts misreport some outcomes, and its pulses take time
+in which the qubits decay too. This tutorial reads each of those from the
+compiled round, before anything runs, adds them into a budget per qubit and
+per round, and checks the idle part against a simulation.
+
+Each step is the same for every type of QPU; its code is that QPU's own.
+Pick the QPU here: every step of the page, and every tutorial with the same
+choice, then shows that QPU's code.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      The code runs on the shipped quantum system ``transmon_surface17``:
+      the round measures the Z check of its ancilla Z2 on four data
+      qubits. :doc:`../targets/transmons/target` describes the target.
+
+      All the code of this tab is also one Python script,
+      :download:`error_budget-transmons.py <scripts/error_budget-transmons.py>`.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      The code runs on a quantum system built in Python with
+      ``OscillatorModel``: a storage mode and a transmon ancilla that reads
+      its photon-number parity. The target is in development:
+      :doc:`../targets/cat_qubits/target` says what of it runs today.
+
+      All the code of this tab is also one Python script,
+      :download:`error_budget-cat-qubits.py <scripts/error_budget-cat-qubits.py>`.
+
+What you'll learn:
+
+- what each qubit's idle time in a round costs at its T1 and T2 star;
+- how a readout's assignment errors and a bound for the time in pulses
+  join the idle error in one budget;
+- what a slower control system and many rounds do to the budget;
+- how the idle error compares with a simulation of the same wait.
+
+The round and its idle time
+---------------------------
+
+``program.exposure`` reads, per qudit, the cycles of the round in which
+it is driven, read out and idle, and what the idle time costs: ``decay``,
+the probability ``1 - exp(-t / T1)`` that an excited qudit relaxes, and
+``dephasing``, the probability of a phase flip from pure dephasing.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      The round runs on a controller with 100 ns of feedback latency, the
+      time from the end of Z2's readout to the flip that depends on it:
+
+      .. code-block:: python
+
+         import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
+
+
+         def qpu(feedback_ns):
+             """transmon_surface17 under a controller with this much feedback
+             latency."""
+             controller = pulse.Controller(
+                 feedback_latency_cycles=round(2 * feedback_ns)
+             )
+             control_system = pulse.ControlSystem(controllers=[controller])
+             return pulse.quantum_system("transmon_surface17").replace(
+                 control_system=control_system
+             )
+
+
+         system = qpu(100)
+         names = {q.index: q.label for q in system.physical_qudits.values()}
+         cz_ns = max(
+             c.get_calibration(pulse.gates.CZ).duration_ns
+             for c in system.couplings
+         )
+
+
+         @pulse.kernel
+         def check(ancilla, *data):
+             a = get_drive_line(ancilla)
+             r = get_readout_line(ancilla)
+             lines = [get_drive_line(q) for q in data]
+             half = a.get_calibration(pulse.gates.X90)
+
+             drive(a, half)
+             for line in lines:
+                 sync(a, line)
+                 wait(a, cz_ns * pulse.ns)
+                 wait(line, cz_ns * pulse.ns)
+                 sync(a, line)
+             drive(a, half)
+             for line in lines:
+                 drive(line, line.get_calibration(pulse.gates.X))
+
+             sync(a, r)
+             outcome = readout(r, r.get_calibration(pulse.gates.READOUT))
+             sync(a, r)
+             if outcome:
+                 drive(a, a.get_calibration(pulse.gates.X))
+
+
+         def round_on(system):
+             """The round, lowered for Z2 and its data qubits on *system*."""
+             ancilla = system.qudit("Z2")
+             data = [
+                 system.qudit(names[d])
+                 for layer in CZ_LAYERS
+                 for a, d in layer
+                 if a == ancilla.index
+             ]
+             return check.lower(ancilla, *data)
+
+
+         program = round_on(system)
+         print(program.exposure)
+
+      .. code-block:: text
+         :class: output
+
+         qudit  loop  rounds  cycles  drive  readout  idle  idle %  exact     decay  dephasing
+             3     -       1    1624     80        0  1544    95.1    yes  1.29e-02   1.94e-03
+             4     -       1    1624     80        0  1544    95.1    yes  2.37e-02   2.37e-03
+             6     -       1    1624     80        0  1544    95.1    yes  2.12e-02   0.00e+00
+             7     -       1    1624     80        0  1544    95.1    yes  2.31e-02   3.48e-03
+            14     -       1    1624    160      400  1064    65.5     no  1.24e-02   4.90e-03
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      The storage mode loses one photon at a time at its ``t1_us`` of
+      1 ms; the ancilla has a T1 of 50 µs. The numbers are illustrative,
+      not those of a device:
+
+      .. code-block:: python
+
+         import math
+
+         import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems import (
+             MicrowaveDrive,
+             OscillatorModel,
+             PhysicalQudit,
+             ResidualZZ,
+         )
+
+         system = pulse.quantum_system(
+             name="mode-and-ancilla",
+             qudits={
+                 0: PhysicalQudit(
+                     0,
+                     4.0e9,
+                     1000.0,
+                     2000.0,
+                     label="storage",
+                     drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                 ),
+                 1: PhysicalQudit(
+                     1,
+                     5.0e9,
+                     50.0,
+                     30.0,
+                     anharmonicity_hz=-200.0e6,
+                     label="ancilla",
+                     drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                 ),
+             },
+             residual_zz=[ResidualZZ((0, 1), 1.0e6)],
+             model=OscillatorModel(levels={0: 20, 1: 2}),
+         )
+         names = {q.index: q.label for q in system.physical_qudits.values()}
+         storage, ancilla = system.qudit("storage"), system.qudit("ancilla")
+         quarter_ns, wait_ns = 20.0, 480.0
+
+
+         @pulse.kernel
+         def check(mode, aux):
+             s = get_drive_line(mode)
+             d = get_drive_line(aux)
+             r = get_readout_line(aux)
+             rate = (math.pi / 2) / quarter_ns
+             quarter = square(quarter_ns * pulse.ns, rate)
+
+             drive(s, square(40 * pulse.ns, 0.05))
+             drive(d, quarter)
+             sync(s, d)
+             wait(d, wait_ns * pulse.ns)
+             drive(d, quarter)
+
+             sync(s, d, r)
+             odd = readout(r, square(200 * pulse.ns, 0.05))
+             sync(d, r)
+             if odd:
+                 drive(d, square(2 * quarter_ns * pulse.ns, rate))
+
+
+         program = check.lower(storage, ancilla)
+         print(program.exposure)
+
+      .. code-block:: text
+         :class: output
+
+         qudit  loop  rounds  cycles  drive  readout  idle  idle %  exact     decay  dephasing
+             0     -       1    1560     80        0  1480    94.9    yes  7.40e-04   0.00e+00
+             1     -       1    1560     80      400  1080    69.2     no  1.07e-02   6.26e-03
+
+What to notice: the rows say ``exact: no`` where a branch keeps the qudit
+busy for different lengths; ``exposure`` then counts the less busy arm, so
+the idle time it reports is the most the qudit idles.
+
+A budget per qubit
+------------------
+
+The idle error is one part. Two more come from the same program and the
+system's description:
+
+- **Readout.** A readout reports the wrong level with the probabilities of
+  its ``DispersiveReadout``, ``error_1to0`` and ``error_0to1``.
+- **Time in pulses.** ``exposure`` leaves out what a pulse costs. A bound,
+  labelled as one: treat the qudit as excited and idle for all of its
+  driven and read-out cycles too, ``1 - exp(-t / T1)`` of them. The true
+  cost of a pulse depends on its shape and the state it drives, which only
+  a simulation says.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         import math
+
+
+         def budget(program, system):
+             """Per qudit: idle decay, idle dephasing, the pulse-time bound and
+             readout error."""
+             clock_ghz = system.clock_ghz
+             rows = {}
+             for row in program.exposure:
+                 qudit = system.physical_qudits[row.qudit]
+                 busy_us = (
+                     (row.drive_cycles + row.readout_cycles) / clock_ghz / 1000
+                 )
+                 pulses = -math.expm1(-busy_us / qudit.t1_us)
+                 reads = 0.0
+                 if row.readout_cycles and qudit.readout is not None:
+                     reads = max(
+                         qudit.readout.error_1to0, qudit.readout.error_0to1
+                     )
+                 rows[qudit.label] = (row.decay, row.dephasing, pulses, reads)
+             return rows
+
+
+         rows = budget(program, system)
+         print(
+             f"{'qudit':5} {'decay':>9} {'dephase':>9} "
+             f"{'pulses':>9} {'readout':>9} {'sum':>9}"
+         )
+         for label, parts in rows.items():
+             print(
+                 f"{label:5}"
+                 + "".join(f" {part:9.2e}" for part in parts)
+                 + f" {sum(parts):9.2e}"
+             )
+
+      .. code-block:: text
+         :class: output
+
+         qudit     decay   dephase    pulses   readout       sum
+         D4     1.29e-02  1.94e-03  6.74e-04  0.00e+00  1.55e-02
+         D5     2.37e-02  2.37e-03  1.24e-03  0.00e+00  2.73e-02
+         D7     2.12e-02  0.00e+00  1.11e-03  0.00e+00  2.23e-02
+         D8     2.31e-02  3.48e-03  1.21e-03  0.00e+00  2.77e-02
+         Z2     1.24e-02  4.90e-03  6.54e-03  1.32e-03  2.51e-02
+
+      .. themed-figure:: figures/error_budget_round.svg
+         :alt: One bar per qudit of the transmon round, its error a round split into its parts: D4: idle decay 1.29%, idle dephasing 0.19%, pulse time, a bound 0.07%, readout 0.00%, 1.55% in all; D5: idle decay 2.37%, idle dephasing 0.24%, pulse time, a bound 0.12%, readout 0.00%, 2.73% in all; D7: idle decay 2.12%, idle dephasing 0.00%, pulse time, a bound 0.11%, readout 0.00%, 2.23% in all; D8: idle decay 2.31%, idle dephasing 0.35%, pulse time, a bound 0.12%, readout 0.00%, 2.77% in all; Z2: idle decay 1.24%, idle dephasing 0.49%, pulse time, a bound 0.65%, readout 0.13%, 2.51% in all.
+         :width: 100%
+
+         Each qudit's error a round, from ``budget``: idle decay and dephasing, the pulse-time bound and readout.
+
+      What to notice: each data qubit's budget is idle time, 1.5 to
+      2.8 % a round. Z2 is busy longest, so its pulse-time bound is the
+      largest, and its readout error is small next to its idle error.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         def budget(program, system):
+             """Per qudit: idle decay, idle dephasing, the pulse-time bound and
+             readout error."""
+             clock_ghz = system.clock_ghz
+             rows = {}
+             for row in program.exposure:
+                 qudit = system.physical_qudits[row.qudit]
+                 busy_us = (
+                     (row.drive_cycles + row.readout_cycles) / clock_ghz / 1000
+                 )
+                 pulses = -math.expm1(-busy_us / qudit.t1_us)
+                 reads = 0.0
+                 if row.readout_cycles and qudit.readout is not None:
+                     reads = max(
+                         qudit.readout.error_1to0, qudit.readout.error_0to1
+                     )
+                 rows[qudit.label] = (row.decay, row.dephasing, pulses, reads)
+             return rows
+
+
+         rows = budget(program, system)
+         print(
+             f"{'qudit':7} {'decay':>9} {'dephase':>9} "
+             f"{'pulses':>9} {'readout':>9} {'sum':>9}"
+         )
+         for label, parts in rows.items():
+             print(
+                 f"{label:7}"
+                 + "".join(f" {part:9.2e}" for part in parts)
+                 + f" {sum(parts):9.2e}"
+             )
+
+      .. code-block:: text
+         :class: output
+
+         qudit       decay   dephase    pulses   readout       sum
+         storage  7.40e-04  0.00e+00  4.00e-05  0.00e+00  7.80e-04
+         ancilla  1.07e-02  6.26e-03  4.79e-03  0.00e+00  2.18e-02
+
+      For the storage, ``decay`` is the probability that one photon is
+      lost. A state of mean photon number ``n`` loses one about ``n`` times
+      as often, and a lost photon flips the cat's parity: the storage's
+      budget grows with the cat's size.
+
+      .. themed-figure:: figures/error_budget_parity.svg
+         :alt: One bar per qudit of the cat-qubit parity round, its error a round split into its parts: storage: idle decay 0.07%, idle dephasing 0.00%, pulse time, a bound 0.00%, readout 0.00%, 0.08% in all; ancilla: idle decay 1.07%, idle dephasing 0.63%, pulse time, a bound 0.48%, readout 0.00%, 2.18% in all.
+         :width: 100%
+
+         The storage's and the ancilla's error a round, from ``budget``.
+
+      What to notice: the ancilla's budget is almost thirty times the
+      storage's. This system states no readout errors, so its readout
+      column is 0.
+
+A slower control system
+-----------------------
+
+A control system with more feedback latency makes the round longer, and
+every qudit waits longer in it:
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         for feedback_ns in (100, 400):
+             slower = qpu(feedback_ns)
+             longer = round_on(slower)
+             data_rows = [
+                 r for r in longer.exposure if names[r.qudit].startswith("D")
+             ]
+             mean = sum(r.decay for r in data_rows) / len(data_rows)
+             print(
+                 f"{feedback_ns} ns of feedback: {float(longer.duration):g} ns, "
+                 f"mean data decay {mean:.2e}"
+             )
+
+      .. code-block:: text
+         :class: output
+
+         100 ns of feedback: 812 ns, mean data decay 2.02e-02
+         400 ns of feedback: 1112 ns, mean data decay 2.80e-02
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         for feedback_ns in (100, 400):
+             controller = pulse.Controller(
+                 feedback_latency_cycles=round(2 * feedback_ns)
+             )
+             slower = system.replace(
+                 control_system=pulse.ControlSystem(controllers=[controller])
+             )
+             longer = check.lower(
+                 slower.qudit("storage"), slower.qudit("ancilla")
+             )
+             mode = next(
+                 r for r in longer.exposure if names[r.qudit] == "storage"
+             )
+             print(
+                 f"{feedback_ns} ns of feedback: {float(longer.duration):g} ns, "
+                 f"storage decay {mode.decay:.2e}"
+             )
+
+      .. code-block:: text
+         :class: output
+
+         100 ns of feedback: 880 ns, storage decay 8.40e-04
+         400 ns of feedback: 1180 ns, storage decay 1.14e-03
+
+Many rounds
+-----------
+
+In a kept loop, ``exposure`` gives one row per loop, with its ``rounds``
+and the figures of one round. The per-round budget is the number to keep:
+over ``N`` rounds, the chance that a qudit decays at least once is
+``1 - (1 - p) ** N``, which nears 1 for any ``p`` given rounds enough.
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      .. code-block:: python
+
+         @pulse.kernel
+         def rounds_of(rounds: int, ancilla, *data):
+             for _ in range(rounds):
+                 check(ancilla, *data)
+
+
+         z2 = system.qudit("Z2")
+         data = [
+             system.qudit(names[d])
+             for layer in CZ_LAYERS
+             for a, d in layer
+             if a == z2.index
+         ]
+         many = rounds_of.lower(100, z2, *data)
+         for row in many.exposure:
+             if names[row.qudit] == "D5":
+                 at_least_once = 1 - (1 - row.decay) ** row.rounds
+                 print(
+                     f"D5, loop {row.loop}: {row.rounds} rounds, "
+                     f"{row.decay:.2e} a round, "
+                     f"{at_least_once:.2f} at least once"
+                 )
+
+      .. code-block:: text
+         :class: output
+
+         D5, loop None: 1 rounds, 2.37e-02 a round, 0.02 at least once
+         D5, loop 0: 99 rounds, 2.37e-02 a round, 0.91 at least once
+
+      The compiler keeps 99 rounds in the loop and writes one out beside
+      it; both rows have the same per-round figures.
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      .. code-block:: python
+
+         @pulse.kernel
+         def rounds_of(rounds: int, mode, aux):
+             for _ in range(rounds):
+                 check(mode, aux)
+
+
+         many = rounds_of.lower(100, storage, ancilla)
+         for row in many.exposure:
+             if names[row.qudit] == "storage":
+                 at_least_once = 1 - (1 - row.decay) ** row.rounds
+                 print(
+                     f"storage, loop {row.loop}: {row.rounds} rounds, "
+                     f"{row.decay:.2e} a round, "
+                     f"{at_least_once:.2f} at least once"
+                 )
+
+      .. code-block:: text
+         :class: output
+
+         storage, loop None: 1 rounds, 2.00e-05 a round, 0.00 at least once
+         storage, loop 0: 100 rounds, 7.20e-04 a round, 0.07 at least once
+
+      All 100 rounds are in the loop. The row outside it is the 20 ns the
+      last round runs on past the loop's period.
+
+``exposure`` reads the loop once, however many rounds it holds.
+
+Check the idle error against a simulation
+-----------------------------------------
+
+``exposure`` computes the idle error from the coherence times alone. A
+simulation of the same wait gives it from the model's evolution. Hold a
+qudit in its excited level for the round's idle time, with a kernel whose
+wait a float sets, and compare:
+
+.. tab-set::
+   :sync-group: target
+
+   .. tab-item:: Transmons
+      :sync: transmons
+
+      The model relaxes a qudit toward its thermal mixture, down at
+      ``(1 - p) / T1`` and up at ``p / T1`` for its thermal population
+      ``p``, while ``decay`` counts every way out of level 1 at ``1 / T1``.
+      So at two levels the simulation's ``P(0)`` is ``(1 - p)`` times the
+      decay:
+
+      .. code-block:: python
+
+         d5 = system.qudit("D5")
+         idle_cycles = next(
+             r.idle_cycles for r in program.exposure if names[r.qudit] == "D5"
+         )
+         idle_ns = idle_cycles / system.clock_ghz
+
+
+         @pulse.kernel
+         def hold(qudit, wait_ns: float):
+             wait(get_drive_line(qudit), wait_ns * pulse.ns)
+
+
+         held = hold.lower(d5, idle_ns)
+         decay = held.exposure[0].decay
+         thermal = system.physical_qudits[d5.index].thermal_population
+         relaxed = pulse.simulate(
+             held, initial_state=[0.0, 1.0], levels=2
+         ).level_population(0)
+         print(
+             f"idle {idle_ns:g} ns: decay {decay:.4e}, "
+             f"(1 - p) x decay {(1 - thermal) * decay:.4e}"
+         )
+         print(f"simulated P(0): {relaxed:.4e}")
+
+      .. code-block:: text
+         :class: output
+
+         idle 772 ns: decay 2.3690e-02, (1 - p) x decay 2.3050e-02
+         simulated P(0): 2.3050e-02
+
+   .. tab-item:: Cat Qubits
+      :sync: cat-qubits
+
+      For the storage, start from a coherent state of mean photon number 4
+      and compare the photons lost with ``n`` times ``exposure``'s decay:
+
+      .. code-block:: python
+
+         import numpy as np
+
+         idle_cycles = next(
+             r.idle_cycles
+             for r in program.exposure
+             if names[r.qudit] == "storage"
+         )
+         idle_ns = idle_cycles / system.clock_ghz
+
+
+         @pulse.kernel
+         def hold(mode, wait_ns: float):
+             wait(get_drive_line(mode), wait_ns * pulse.ns)
+
+
+         beta, levels = 2.0, 20
+         amplitudes = np.array(
+             [beta**k / math.sqrt(math.factorial(k)) for k in range(levels)]
+         )
+         start = amplitudes / np.linalg.norm(amplitudes)
+         number = np.diag(np.arange(levels, dtype=float))
+
+         held = hold.lower(storage, idle_ns)
+         rho = pulse.simulate(held, initial_state=start).density_matrix
+         lost = beta**2 - float(np.real(np.trace(rho @ number)))
+         print(
+             f"idle {idle_ns:g} ns: "
+             f"n x exposure {beta**2 * held.exposure[0].decay:.4e}, "
+             f"simulated {lost:.4e}"
+         )
+
+      .. code-block:: text
+         :class: output
+
+         idle 740 ns: n x exposure 2.9589e-03, simulated 2.9591e-03
+
+What to notice: the idle error ``exposure`` computes is what the model
+evolves. ``exposure`` reads a wait a float sets at the call's own length,
+so the kernel gives the idle error of the time it waits.
+
+Where to go next
+----------------
+
+- :doc:`../targets/transmons/tutorials/coherence` measures T1, Ramsey
+  fringes and an echo on a simulated qubit: the times this budget reads.
+- :doc:`../targets/transmons/tutorials/idle_replacement` fills a qudit's
+  idle window with echo pulses during a neighbour's readout.
+- :doc:`../targets/transmons/tutorials/control_systems` compares the
+  rounds of five control systems.
+- "Inspecting a compilation" in :doc:`../user_guide/compilation` describes
+  every field of ``exposure``.

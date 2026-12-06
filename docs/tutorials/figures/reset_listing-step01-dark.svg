@@ -1,0 +1,197 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="509.73pt" height="232.74pt" viewBox="0 0 509.73 232.74" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">The reset's listing on its channels, instruction 1 of 7</title>
+ <desc id="desc">The reset's listing placed on its channels drive0 and readout0, in timesteps of 4 cycles, through instruction 1 of 7. drive0 reaches 'set_freq 5000000000' at timestep 0: it sets drive0's oscillator to 5 GHz.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 232.74
+L 509.73 232.74
+L 509.73 0
+L 0 0
+L 0 232.74
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 65.08 105.84
+L 500.54 105.84
+L 500.54 2.88
+L 65.08 2.88
+L 65.08 105.84
+z
+" style="fill: none"/>
+   </g>
+   <g id="line2d_1">
+    <path d="M 65.08 56.41
+L 500.54 56.41
+" clip-path="url(#pabad087c14)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 65.08 101.72
+L 500.54 101.72
+" clip-path="url(#pabad087c14)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_3">
+      <path d="M 66.88 105.84
+L 66.88 2.88
+" clip-path="url(#pabad087c14)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+     </g>
+     <g id="line2d_4">
+      <defs>
+       <path id="mfe68c2d5a2" d="M 0 0
+L 0 3
+" style="stroke: #5a6066; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="66.88" y="105.84" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="66.88" y="118.79" transform="rotate(-0 66.88 118.79)">0</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_5">
+      <path d="M 102.87 105.84
+L 102.87 2.88
+" clip-path="url(#pabad087c14)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+     </g>
+     <g id="line2d_6">
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="102.87" y="105.84" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="102.87" y="118.79" transform="rotate(-0 102.87 118.79)">10</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_7">
+      <path d="M 282.81 105.84
+L 282.81 2.88
+" clip-path="url(#pabad087c14)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+     </g>
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="282.81" y="105.84" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="282.81" y="118.79" transform="rotate(-0 282.81 118.79)">60</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_9">
+      <path d="M 462.75 105.84
+L 462.75 2.88
+" clip-path="url(#pabad087c14)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+     </g>
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="462.75" y="105.84" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="462.75" y="118.79" transform="rotate(-0 462.75 118.79)">110</text>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_11">
+      <path d="M 498.74 105.84
+L 498.74 2.88
+" clip-path="url(#pabad087c14)" style="fill: none; stroke: #2c2f33; stroke-width: 0.8; stroke-linecap: round"/>
+     </g>
+     <g id="line2d_12">
+      <g>
+       <use xlink:href="#mfe68c2d5a2" x="498.74" y="105.84" style="fill: #5a6066; stroke: #5a6066; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_5">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #b4bac1" x="498.74" y="118.79" transform="rotate(-0 498.74 118.79)">120</text>
+     </g>
+    </g>
+    <g id="text_6">
+     <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #b4bac1" x="500.54" y="128.67" transform="rotate(-0 500.54 128.67)">timesteps of 4 cycles</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2"/>
+   <g id="patch_3">
+    <path d="M 65.08 105.84
+L 500.54 105.84
+" style="fill: none; stroke: #5a6066; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #eeeeee" x="58.55" y="47.50" transform="rotate(-0 58.55 47.50)">drive0</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #eeeeee" x="58.55" y="92.81" transform="rotate(-0 58.55 92.81)">readout0</text>
+   </g>
+   <g id="line2d_13">
+    <path d="M 66.88 56.41
+" style="fill: none; stroke: #76b900; stroke-width: 1.6; stroke-linecap: round"/>
+    <defs>
+     <path id="m3ed8290394" d="M -0 3.18
+L 3.18 0
+L 0 -3.18
+L -3.18 -0
+z
+" style="stroke: #000000; stroke-opacity: 0; stroke-linejoin: miter"/>
+    </defs>
+    <g>
+     <use xlink:href="#m3ed8290394" x="66.88" y="56.41" style="fill: #76b900; stroke: #000000; stroke-opacity: 0; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="line2d_14">
+    <path d="M 66.88 105.84
+L 66.88 2.88
+" clip-path="url(#pabad087c14)" style="fill: none; stroke: #eeeeee; stroke-opacity: 0.55; stroke-linecap: round"/>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="text_9">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #b4bac1" x="2.88" y="144.89" transform="rotate(-0 2.88 144.89)">timestep: 4 cycles   w0: 40 samples   w1: 200 samples</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="2.88" y="160.93" transform="rotate(-0 2.88 160.93)">drive0 (times in timesteps):</text>
+   </g>
+   <g id="text_11">
+    <text style="font-weight: 700; font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="2.88" y="175.90" transform="rotate(-0 2.88 175.90)">▸ set_freq 5000000000</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #b4bac1" x="2.88" y="189.94" transform="rotate(-0 2.88 189.94)">   drive w0 gain=0.5 phase=0 for 10</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #b4bac1" x="2.88" y="203.98" transform="rotate(-0 2.88 203.98)">   idle 100</text>
+   </g>
+   <g id="text_14">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #b4bac1" x="2.88" y="218.02" transform="rotate(-0 2.88 218.02)">   if m2: drive w0 gain=0.5 phase=0 for 10</text>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="251.71" y="160.93" transform="rotate(-0 251.71 160.93)">readout0 (times in timesteps):</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #b4bac1" x="251.71" y="175.90" transform="rotate(-0 251.71 175.90)">   idle 10</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #b4bac1" x="251.71" y="189.94" transform="rotate(-0 251.71 189.94)">   set_freq 5000000000</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #b4bac1" x="251.71" y="203.98" transform="rotate(-0 251.71 203.98)">   acquire w1 gain=0.05 phase=0 for 50 into m2</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="pabad087c14">
+   <rect x="65.08" y="2.88" width="435.45" height="102.96"/>
+  </clipPath>
+ </defs>
+</svg>

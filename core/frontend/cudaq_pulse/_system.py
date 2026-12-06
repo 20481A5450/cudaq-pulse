@@ -2418,16 +2418,22 @@ class ControlSystem:
         found: list[str] = []
         for line in lines:
             owner = played.get((line["role"], line["qudit"]))
-            owners.append(owner)
             if owner is None:
-                where = f"line {line['line']} (the {line['role']} line of qudit {line['qudit']})"
-                found.append(
-                    f"{where} is not on the one Controller compile() was given; add "
-                    f"{line['qudit']} to its {line['role']}_lines, or {_DESCRIBE}"
-                    if getattr(self._machine, "_bare", False)
-                    else f"{where} is on no controller; add {line['qudit']} to the "
-                    f"{line['role']}_lines of one of the control system's controllers"
-                )
+                # A coupling line names the controller that declares it (the
+                # check of a program that holds one, _coupling_limits).
+                owner = line.get("controller")
+                if owner is None:
+                    where = (
+                        f"line {line['line']} (the {line['role']} line of qudit {line['qudit']})"
+                    )
+                    found.append(
+                        f"{where} is not on the one Controller compile() was given; add "
+                        f"{line['qudit']} to its {line['role']}_lines, or {_DESCRIBE}"
+                        if getattr(self._machine, "_bare", False)
+                        else f"{where} is on no controller; add {line['qudit']} to the "
+                        f"{line['role']}_lines of one of the control system's controllers"
+                    )
+            owners.append(owner)
         return owners, found
 
     def _violations(

@@ -81,6 +81,16 @@ the kernel, a number such measurements chose (``ones = (1 if first else 0)
 and dicts of these. Returning a value computed from a ``float`` parameter,
 or a measurement made inside a loop or branch, is an error.
 
+Which arm of an ``if`` on a measurement runs is known only when the program
+runs, so arms that each end the kernel with a ``return`` give one value: the
+number the measurement chose. ``if first: return 0`` followed by
+``return 1`` returns what ``n = 1``, ``if first: n = 0``, ``return n``
+returns, and compiles to the same program. Arms that return values an
+``if`` cannot choose between (a tuple, a string, a measurement made in the
+arm, or a different measurement of the kernel's in each arm: return both,
+``return first, second``, and choose after the call), or a value in one arm
+and nothing in the other, are refused with the reason.
+
 A call is one shot. A simulation with ``shots_count`` runs many, and its
 result holds what the kernel returned for all of them, ``result.returned``,
 shaped as the kernel's ``return`` with a NumPy array of one entry per shot

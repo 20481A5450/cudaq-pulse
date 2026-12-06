@@ -143,6 +143,13 @@ without a fill only lists that stretch:
 The window is 260 ns long: the 200 ns readout and the 60 ns wait after it,
 during which Z2's resonator rings down.
 
+.. themed-figure:: ../../../tutorials/figures/idle_window.svg
+   :alt: Timeline of data_beside_readout on D5's drive line and Z2's readout line. D5 plays an X90 pulse from 0 to 40 ns, then nothing: its idle window runs from 40 to 300 ns, the 260 ns the page lists, while Z2's readout plays from 40 to 240 ns and its resonator rings down. D5's second X90 pulse starts at 300 ns.
+   :width: 100%
+
+   ``data_beside_readout`` with the window ``listed`` reports shaded: from
+   the end of D5's first quarter turn to the start of its second.
+
 Filling it with echoes
 ----------------------
 
@@ -208,3 +215,15 @@ that holds almost no shift. Here, four flips follow the shift closely
 enough to cancel it again. How many to use, and where, depends on how the
 shift changes over the window, which the simulator gives from the
 resonator's equation.
+
+Pick a fill to follow the phase through the window:
+
+.. choose-figure:: ../../../tutorials/figures/echo_fill.svg
+   :label: Fill
+   :choices: no fill; 1 flip; 2 flips; 4 flips
+   :alt: D5's conditional phase gathered since its idle window opened, in degrees, against the time into the 260 ns window, with no fill. Z2's readout plays for the first 200 ns. With no fill, the phase only grows. It ends at +2.15 degrees, as the page prints for no fill.
+
+   D5's conditional phase so far, from ``pulse.simulate(..., t_end=...)``
+   at each time into the window, with Z2 excited against Z2 in its ground
+   state. A π pulse turns what has gathered around, and each fill ends at
+   the phase printed above.

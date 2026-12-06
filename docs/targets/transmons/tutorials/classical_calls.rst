@@ -222,6 +222,23 @@ What to notice:
 
 That last point is why real-time budgets are tight.
 
+Follow the qubit through one shot, an outcome at a time:
+
+.. themed-figure:: ../../../tutorials/figures/call_wait_levels.svg
+   :alt: D1's level-1 population through one shot of correct_if_needed from the equal superposition, along the shots of each readout outcome. Before the 300 ns readout it is 0.50. On the shots that read 0 it is 0 after the readout and stays below 0.01; no pi pulse is driven, and it ends at 0.003. On the shots that read 1 or more it is 1 after the readout and decays to 0.868 by the time the answer is due at 4350.5 ns; then the pi pulse is driven and leaves 0.127 in level 1, the part that decayed while it waited. A late answer leaves the same curves as one in time.
+   :width: 100%
+
+   D1's level-1 population from ``pulse.simulate(..., t_end=...)``, along
+   the branches of each outcome. What decays during the wait, the π pulse
+   turns back up.
+
+.. themed-figure:: ../../../tutorials/figures/call_branch_levels.svg
+   :alt: How each branch of the simulation ends: what decided the pi pulse, and D1's levels after the shot. read 0, decode's answer in time decides, no pi pulse is driven: 0.392 of shots, ending 0.997 in level 0 and 0.003 in level 1; read 0, the answer is late and the readout decides, no pi pulse is driven: 0.113 of shots, ending 0.997 in level 0 and 0.003 in level 1; read 1 or more, decode's answer in time decides, a pi pulse is driven: 0.385 of shots, ending 0.867 in level 0 and 0.127 in level 1; read 1 or more, the answer is late and the readout decides, a pi pulse is driven: 0.111 of shots, ending 0.867 in level 0 and 0.127 in level 1. Weighted by their shares, the shots end 0.933 in level 0, the ground state the page prints.
+   :width: 100%
+
+   How each branch of ``result`` ends. A late answer leaves the decision
+   to the readout, which decides as ``decode`` does, so it ends the same.
+
 Where to go next
 ----------------
 
