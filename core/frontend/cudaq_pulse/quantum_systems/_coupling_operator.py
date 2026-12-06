@@ -24,7 +24,13 @@ import weakref
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from .._errors import InvalidTypeError, Problem, QuantumSystemDefinitionError, _count
+from .._errors import (
+    InvalidTypeError,
+    InvalidValueError,
+    Problem,
+    QuantumSystemDefinitionError,
+    _count,
+)
 from .base import (
     _COUPLING_GATES,
     _NO_CALIBRATIONS,
@@ -93,12 +99,16 @@ class _Operated:
         strength_hz: Any,
         calibrations: Any = _NO_CALIBRATIONS,
         operator: Any = None,
+        control: Any = _Calibrations,
+        charge_coupling_hz: Any = tuple,
     ) -> None:
-        # The class made for an operator, called again: a coupling of it
-        # with the operator given, of the class it was made from without.
-        if qudits.__class__ is not tuple and isinstance(qudits, Sequence):
-            qudits = tuple(qudits)
-        operator_coupling(self, qudits, strength_hz, calibrations, operator)  # type: ignore[arg-type]
+        # The class made for an operator, called again: a coupling of the
+        # class it was made from, built as that class builds one.
+        base: Any = type(self).__mro__[2]
+        object.__setattr__(self, "__class__", base)
+        base.__init__(
+            self, qudits, strength_hz, calibrations, operator, control, charge_coupling_hz
+        )
 
     def __copy__(self) -> Self:
         # A coupling is read-only: a copy is itself (a lambda's would not
@@ -196,12 +206,32 @@ def _operated_class(base: type, operator: Any) -> type:
 
 
 def operator_coupling(
-    coupling: Coupling, qudits: Any, strength_hz: Any, calibrations: Any, operator: Any
+    coupling: Coupling,
+    qudits: Any,
+    strength_hz: Any,
+    calibrations: Any,
+    operator: Any,
+    given: Any = _Calibrations,
 ) -> None:
     """What ``Coupling(..., operator=operator)`` builds into *coupling*: its
     fields, and the class made for *operator*; ``None`` is the model's
-    operator, a coupling of the class it was built as."""
+    operator, a coupling of the class it was built as. *given* is what
+    ``Coupling.__init__`` made of ``control=`` and ``charge_coupling_hz=``
+    (the control, or both as a ``tuning._Both``)."""
+    if qudits.__class__ is not tuple and isinstance(qudits, Sequence):
+        qudits = tuple(qudits)
     where = f"the coupling of qudits {qudits}"
+    if given is not _Calibrations and given is not None:
+        from .tuning import _Both
+
+        both = given.__class__ is _Both
+        control, charge = (given.control, given.charge) if both else (given, None)
+        if (control is not _Calibrations and control is not None) or charge is not None:
+            raise InvalidValueError(
+                f"{where} is given an operator and a "
+                f"{'control' if charge is None else 'charge coupling'}; a coupling that states "
+                "its own operator takes neither yet: give it operator= alone"
+            )
     if operator is not None and not callable(operator):
         raise InvalidTypeError(
             f"the operator of {where} is a callable of the two qudits' lowering operators, as "

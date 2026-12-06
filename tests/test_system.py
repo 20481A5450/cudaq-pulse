@@ -11,6 +11,7 @@ import json
 import math
 import os
 import pickle
+import re
 import tomllib
 import types
 import warnings
@@ -18,9 +19,11 @@ from collections.abc import Mapping
 from fractions import Fraction
 
 import cudaq_pulse as pulse
+import numpy as np
 import pytest
 from cudaq_pulse import Controller, ControlSystem
 from cudaq_pulse._errors import (
+    InvalidTypeError,
     InvalidValueError,
     QuantumSystemDefinitionError,
     UnsupportedError,
@@ -125,6 +128,37 @@ def test_a_controller_checks_its_wiring_fields():
 def test_a_controller_cycle_count_error_names_the_value(kwargs, message):
     with pytest.raises(InvalidValueError, match=message):
         pulse.Controller(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        (
+            {"alignment_tolerance_cycles": -1},
+            InvalidValueError,
+            "Controller.alignment_tolerance_cycles must be a finite number >= 0, got -1",
+        ),
+        (
+            {"alignment_tolerance_cycles": "2"},
+            pulse.InvalidTypeError,
+            "Controller.alignment_tolerance_cycles must be a finite number >= 0, got '2'",
+        ),
+        (
+            {"alignment_tolerance_cycles": math.nan},
+            InvalidValueError,
+            "Controller.alignment_tolerance_cycles must be a finite number >= 0, got nan",
+        ),
+        (
+            {"max_fine_delay_ns": -1.0},
+            InvalidValueError,
+            "Controller.max_fine_delay_ns must be a finite number >= 0, got -1.0",
+        ),
+    ],
+    ids=["negative", "string", "nan", "negative-delay"],
+)
+def test_a_controller_delay_or_tolerance_error_names_the_value(kwargs, error, message):
+    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+        pulse.Controller(drive_lines=[0], readout_lines=[0], **kwargs)
 
 
 _CYCLE_COUNTS = ["instruction_cycles", "min_idle_cycles", "detector_recovery_cycles"]
@@ -517,6 +551,42 @@ def test_a_control_systems_line_delays_and_reference_clock_are_checked():
 
 
 @pytest.mark.parametrize(
+    ("name", "value", "error_type", "requirement"),
+    [
+        ("max_concurrent_drives", True, InvalidTypeError, "positive int"),
+        ("max_concurrent_drives", 1.5, InvalidTypeError, "positive int"),
+        ("max_concurrent_drives", "2", InvalidTypeError, "positive int"),
+        ("max_concurrent_drives", 0, InvalidValueError, "positive int"),
+        ("max_concurrent_drives", -2, InvalidValueError, "positive int"),
+        ("max_concurrent_readouts", True, InvalidTypeError, "positive int"),
+        ("max_concurrent_readouts", 1.5, InvalidTypeError, "positive int"),
+        ("max_concurrent_readouts", "2", InvalidTypeError, "positive int"),
+        ("max_concurrent_readouts", 0, InvalidValueError, "positive int"),
+        ("max_concurrent_readouts", -3, InvalidValueError, "positive int"),
+        ("line_switch_penalty_cycles", True, InvalidTypeError, "non-negative int"),
+        ("line_switch_penalty_cycles", 1.5, InvalidTypeError, "non-negative int"),
+        ("line_switch_penalty_cycles", "2", InvalidTypeError, "non-negative int"),
+        ("line_switch_penalty_cycles", -4, InvalidValueError, "non-negative int"),
+    ],
+)
+def test_control_system_limits_are_checked_when_constructed(name, value, error_type, requirement):
+    with pytest.raises(error_type) as error:
+        pulse.ControlSystem(**{name: value})
+    assert str(error.value) == f"ControlSystem.{name} must be a {requirement}, got {value!r}"
+
+
+def test_control_system_accepts_numpy_integer_limits():
+    system = pulse.ControlSystem(
+        max_concurrent_drives=np.int64(3),
+        max_concurrent_readouts=np.int32(2),
+        line_switch_penalty_cycles=np.int64(0),
+    )
+    assert system.max_concurrent_drives == 3 and type(system.max_concurrent_drives) is int
+    assert system.max_concurrent_readouts == 2 and type(system.max_concurrent_readouts) is int
+    assert system.line_switch_penalty_cycles == 0 and type(system.line_switch_penalty_cycles) is int
+
+
+@pytest.mark.parametrize(
     ("name", "value", "requirement"),
     [
         ("max_concurrent_drives", 0, "must be positive"),
@@ -526,10 +596,11 @@ def test_a_control_systems_line_delays_and_reference_clock_are_checked():
         ("line_switch_penalty_cycles", -4, "cannot be negative"),
     ],
 )
-def test_control_system_limit_errors_include_the_value(name, value, requirement):
-    system = pulse.ControlSystem(**{name: value})
+def test_compile_retains_control_system_limit_guards(name, value, requirement):
+    machine = dataclasses.replace(pulse.ControlSystem()._machine, **{name: value})
+    stand_in = types.SimpleNamespace(_machine=machine)
     with pytest.raises(ValueError) as error:
-        pulse.compile(drive_and_branch, control_system=system)
+        pulse.compile(drive_and_branch, control_system=stand_in)
     assert str(error.value) == f"ControlSystem.{name} {requirement}, got {value!r}"
 
 

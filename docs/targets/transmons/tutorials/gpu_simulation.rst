@@ -77,7 +77,7 @@ duration sets the slot a CZ gate takes:
    cz_slot = cz.duration_ns * pulse.ns
 
 The kernel gives X1 a π/2 pulse and D2 a π pulse, then idles both for the
-CZ's slot. Flux pulses aren't simulated yet, so the slot is a wait:
+CZ's slot. The calibrated CZ sends no pulse yet, so the slot is a wait:
 
 .. code-block:: python
 

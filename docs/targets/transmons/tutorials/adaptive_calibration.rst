@@ -267,6 +267,83 @@ simulated runs of 50 shots give a median of 155 µs. Berritta et al. report
 What to notice: the runs scatter, but their median lands within a few
 microseconds of both.
 
+A drifting qubit
+----------------
+
+The tracker exists because T1 moves. In simulation, a ``Drift`` says how:
+laws on named parameters of the quantum system and a seed. Called with the
+system and an age, it gives the system at that age. Here qubit 0's T1
+drops to a quarter and back, staying about ten minutes in each, and its
+frequency wanders by about 20 kHz over an hour:
+
+.. code-block:: python
+
+   from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck, Telegraph
+
+   hour = 3600 * pulse.s
+   drift = Drift(
+       {
+           0: {
+               "t1_us": Telegraph(low_fraction=0.25, dwell_time=600 * pulse.s),
+               "frequency_hz": OrnsteinUhlenbeck(20e3, correlation_time=hour),
+           }
+       },
+       seed=11,
+   )
+   calibrated = system.physical_qudits[0]
+   for hours in (0, 1, 2, 1):
+       true = drift(system, hours * hour).true_qudits[0]
+       offset_khz = (true.frequency_hz - calibrated.frequency_hz) / 1e3
+       print(f"{hours} h: T1 {true.t1_us:5.1f} µs, frequency {offset_khz:+5.1f} kHz")
+
+.. code-block:: text
+   :class: output
+
+   0 h: T1  29.1 µs, frequency  +0.0 kHz
+   1 h: T1   7.3 µs, frequency -15.0 kHz
+   2 h: T1   7.3 µs, frequency  -9.4 kHz
+   1 h: T1   7.3 µs, frequency -15.0 kHz
+
+What to notice: asked for 1 h again after 2 h, the drift gives the same
+values. Each parameter has one history, fixed by the seed and read at any
+age in any order. There is no clock: the age is a number you keep.
+
+The system at an age compiles as the calibrated one, and ``simulate`` plays
+its true values. A program compiled once is played at each age:
+
+.. code-block:: python
+
+   aged = drift(system, 1 * hour)
+   print("compiles as the calibrated system:", aged.fingerprint == system.fingerprint)
+
+
+   @pulse.kernel
+   def t1_point(qubit, wait_ns: float):
+       drive_line = get_drive_line(qubit)
+       drive(drive_line, drive_line.get_calibration(pulse.gates.X))
+       wait(drive_line, wait_ns * pulse.ns)
+
+
+   program = t1_point.lower(qubit, 20_000.0)
+   for hours in (0, 1):
+       at_age = drift(system, hours * hour)
+       p1 = pulse.simulate(program, levels=2, quantum_system=at_age).level_population(1)
+       print(f"P(1) after 20 µs at {hours} h: {p1:.3f}")
+
+.. code-block:: text
+   :class: output
+
+   compiles as the calibrated system: True
+   P(1) after 20 µs at 0 h: 0.501
+   P(1) after 20 µs at 1 h: 0.082
+
+What to notice: the same program, compiled for the calibrated T1, finds
+the qubit decayed far more at 1 h, where its T1 is a quarter. Laws can name
+any number the system states: a qudit's fields, its ``"drive"`` and
+``"readout"`` fields in a dict of their own, and a coupling's
+``"strength_hz"`` keyed by its pair of qudits
+(:doc:`../../../user_guide/classical_calls` lists the laws).
+
 Where to go next
 ----------------
 

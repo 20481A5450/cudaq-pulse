@@ -50,20 +50,12 @@ All of this use case: :doc:`../../tutorials/by_use_case/start`.
 
       Install, write one kernel, drive a storage mode into a coherent state, count its photons and read the schedule
 
-      .. card-footer::
-
-         :bdg-primary:`Read first` First steps · A CPU
-
    .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
       :link: ../../tutorials/several_qubits.html?target=cat-qubits
       :link-type: url
       :link-alt: Several Qubits: Registers, Sync and Scheduling
 
       Drive a register of storage modes, line pulses up with sync, compare two schedules, see an ancilla's dispersive shift
-
-      .. card-footer::
-
-         Core · A CPU
 
 Run feedback and error correction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -80,10 +72,6 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       Read a storage mode's parity through its ancilla, and reset the ancilla only if it read 1
 
-      .. card-footer::
-
-         :bdg-primary:`Read first` First steps · A CPU
-
 Simulation
 ~~~~~~~~~~
 
@@ -98,10 +86,6 @@ All of this use case: :doc:`../../tutorials/by_use_case/simulate`.
       :link-alt: A Storage Mode and Its Ancilla
 
       Drive and count a storage mode, lose its photons, measure an ancilla's dispersive shift and read a cat's parity (the cat-qubit target, in development)
-
-      .. card-footer::
-
-         Core · A CPU
 
 Examples
 --------
@@ -124,4 +108,3 @@ run today and each checking its results against closed forms or numpy:
 
    target
    cat_chain
-   tutorials/storage_mode

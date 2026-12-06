@@ -76,8 +76,58 @@ Return values
 
 A call returns what the kernel returns: ``None`` without a ``return``, a
 measurement's outcome (0, 1, ...) for a measurement made at the top level of
-the kernel, values known at compile time, or tuples and lists of these.
-Returning a value computed from a ``float`` parameter is an error.
+the kernel, a number such measurements chose (``ones = (1 if first else 0)
++ (1 if second else 0)``), values known at compile time, or tuples, lists
+and dicts of these. Returning a value computed from a ``float`` parameter,
+or a measurement made inside a loop or branch, is an error.
+
+A call is one shot. A simulation with ``shots_count`` runs many, and its
+result holds what the kernel returned for all of them, ``result.returned``,
+shaped as the kernel's ``return`` with a NumPy array of one entry per shot
+in place of each number:
+
+.. code-block:: python
+   :class: fragment
+
+   @pulse.kernel
+   def two_readouts(qubit):
+       d, r = get_drive_line(qubit), get_readout_line(qubit)
+       half = d.get_calibration(pulse.gates.X90)
+       ro = r.get_calibration(pulse.gates.READOUT)
+       drive(d, half)
+       sync(d, r)
+       first = readout(r, ro)
+       sync(d, r)
+       drive(d, half)
+       sync(d, r)
+       second = readout(r, ro)
+       ones = (1 if first else 0) + (1 if second else 0)
+       return {"levels": [first, second], "ones": ones}
+
+   print(two_readouts(qubit))
+   program = pulse.compile(two_readouts, control_system=control_system).lower(qubit)
+   result = pulse.simulate(program, levels=2, shots_count=2000, seed=7)
+   returned = result.returned
+   print(returned["levels"].shape, returned["levels"][:4].tolist())
+   print(returned["ones"][:8], np.bincount(returned["ones"]))
+
+.. code-block:: text
+
+   {'levels': [0, 1], 'ones': 1}
+   (2000, 2) [[0, 0], [0, 0], [0, 0], [0, 1]]
+   [0 0 0 1 2 0 2 1] [ 524 1002  474]
+
+The call's dict is one shot's (another call may print other levels). A tuple
+or dict the kernel returns stays a tuple or dict, so ``first, second =
+result.returned`` reads as ``first, second = kernel(qubit)`` does; a list of
+numbers is one array with a row per shot; a number known at compile time is
+the array that repeats it; and a value that is not a number (a ``str``,
+``None`` beside other values) is held as it is. ``returned`` is ``None`` for
+a kernel that returns nothing and without ``shots_count``, and it is worked
+out from ``records`` when read: a simulation computes and keeps nothing for
+it. A simulation whose window (``t_end``) ends before a measurement the
+kernel returns, or one that chooses a returned number, took no level of it:
+reading ``returned`` then raises ``ExecutionError`` naming the measurement.
 
 Quantum systems
 ---------------
@@ -267,8 +317,9 @@ it did, and the program is as long as it was (280 ns).
 
 **Windows.** A qudit idles while its drive line has no operation, its
 line's tone does not play from another line (a cross-resonance pulse at its
-tone makes it busy), and its own readout does not run, in any iteration of
-the loops around them. A window is such a stretch of at
+tone makes it busy), its own readout does not run, and no coupling line
+that reaches it plays (a wait on a coupling line is not the qudit being
+busy), in any iteration of the loops around them. A window is such a stretch of at
 least ``threshold``, an ``int`` of clock cycles or a time
 (``100 * pulse.ns``); a stretch of exactly the threshold is one. A window
 ends at the next operation on the line or at the qudit's tone, where a
@@ -486,7 +537,11 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    a pulse in, with the loop's rounds, and one for the rest of the
    program's length; an example follows. A qudit is driven while a pulse
    plays on its drive line or at its tone from another line; a ``wait`` is
-   idle time, and a drive during a readout counts in both. Lines run on
+   idle time, and a drive during a readout counts in both. A pulse on a
+   coupling line is neither drive time nor idle time of the qudits the
+   line reaches: it is their ``coupling_cycles``, the time a qudit's
+   frequency or its pair's exchange is being moved, and the table has a
+   ``coupling`` column where a row has some. Lines run on
    their own, so a loop the qudit has no pulse in takes none of its time.
    ``decay`` and ``dephasing`` are what the idle time of one round costs at
    the qudit's T1 and T2 star (see ``QuditExposure``); what a pulse costs
@@ -496,7 +551,10 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    has a wait of run-time length, a loop whose rounds overlap, whose
    operations repeat with different periods or that runs while the qudit is
    busy outside it, and a branch whose arms keep the qudit busy for
-   different lengths, where the less busy arm is counted. It works on a
+   different lengths, where the less busy arm is counted. A call whose
+   float values set a wait length is read with that length, as its
+   ``.duration`` is; the module without the values (``.generic``) has its
+   waits at their lowest lengths, and none of its rows is exact. It works on a
    program ``pulse.load`` read as on a compiled one, and is built when
    read: a program that never reads it loads none of it.
 
@@ -747,6 +805,26 @@ and implementation replace the module's:
 
    qudits = [system.qudits[0], system.qudits[2]]
    program = pulse.load(text, entry="main", qudits=qudits, classical=[decide])
+
+A function that is not scheduled is refused. ``schedule=`` names the policy
+to schedule it with, one of ``compile``'s (``"asap"``, ``"alap"``, ``"rcp"``,
+``"alap_rcp"``; the two with resource limits take them from the control
+system), as in ``pulse.load(text, entry="shot", qudits=qudits,
+schedule="asap")``, and ``load`` then schedules the entry where a compiled
+program is scheduled: on its qudits, with the control system's clocks on it.
+Only the entry is scheduled: a function it calls is kept as it is, and a
+call of a function that is not scheduled is refused.
+
+A call in such a function states no start and is placed by the function it
+runs, on each line: a line that function first uses at its cycle 40 is free
+for the caller until then. The function it runs is scheduled already and
+records its length, takes lines, tones, ``f64`` and ``i64``, returns the
+lines and tones it takes, and holds drives, readouts, waits of a fixed
+length, syncs and changes of a tone's phase or frequency; on a control system of several controllers
+a call is refused. The classical functions the entry calls are scheduled as
+a compiled kernel's are, with the latencies, links and controllers of the
+control system. ``schedule=`` is refused for a function that is scheduled
+already.
 
 A call of another function of the module is a placed ``pulse.call``: it
 states its start and its length (``start_cycles`` and ``duration_cycles``,

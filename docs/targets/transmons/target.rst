@@ -28,10 +28,10 @@ What it is
 ----------
 
 .. themed-figure:: figures/transmon_device.svg
-   :alt: One transmon, a qudit of a few levels, and the lines into it. Its drive line comes in from the left. Below it, a readout resonator is joined to it by a dispersive shift and sits on a feedline, which the readout line feeds. To its right, a neighbour transmon is joined to it by a coupling, an exchange g. From above, its flux line, dashed: not modeled.
+   :alt: One transmon, a qudit of a few levels, and the lines into it. Its drive line comes in from the left. Below it, a readout resonator is joined to it by a dispersive shift and sits on a feedline, which the readout line feeds. To its right, a neighbour transmon is joined to it by a coupling, an exchange g. From above, its flux line, which a kernel drives as the qudit's coupling line.
    :width: 100%
 
-   One transmon and its lines. Dashed: not modeled.
+   One transmon and its lines.
 
 One transmon is one qudit of the quantum system:
 
@@ -45,8 +45,10 @@ One transmon is one qudit of the quantum system:
   in the model: |t-exchange| across the |t-couplings| couplings of
   |t-system|;
 - its **flux line** moves its frequency, which is how the chip makes a
-  ``CZ``. Flux lines are not modeled: a ``CZ`` holds its slot in a schedule
-  and sends no pulse.
+  ``CZ``. A kernel drives it as the qudit's coupling line
+  (``get_coupling_line(q)``), and the CPU simulation moves the qudit's
+  frequency with the pulse; the calibrated ``CZ`` sends no pulse yet and
+  holds its slot in a schedule.
 
 ``pulse.quantum_system`` loads the shipped system, and its model says how
 each qudit is simulated:
@@ -258,7 +260,7 @@ How it is simulated
 -------------------
 
 .. themed-figure:: figures/transmon_simulation_path.svg
-   :alt: A flow from left to right, then down. A kernel, compiled and scheduled, is simulated on only the qudits it uses, with 3 levels each, as a density matrix that decays with T1 and T2 star and evolves under the couplings. The density matrix is evolved on a CPU, by the NumPy reference, or on a GPU, by cuDensityMat, a research preview. A readout is ideal, or goes through the calibrated errors; flux lines are not modeled.
+   :alt: A flow from left to right, then down. A kernel, compiled and scheduled, is simulated on only the qudits it uses, with 3 levels each, as a density matrix that decays with T1 and T2 star and evolves under the couplings. The density matrix is evolved on a CPU, by the NumPy reference, or on a GPU, by cuDensityMat, a research preview. A readout is ideal, or goes through the calibrated errors; a pulse on a coupling line moves its qudit's frequency on the CPU.
    :width: 100%
 
    How a program on the transmon target is simulated.
@@ -303,8 +305,9 @@ How it maps onto the library
      - ``Coupling``, its exchange ``strength_hz``; a ``FluxCZ`` calibration
      - Built
    * - The flux line
-     - None: a ``CZ`` is a wait of its slot
-     - Not modeled
+     - ``tuning`` of the qudit (a ``FluxTuning`` from the calibration);
+       ``get_coupling_line(q)``; a ``CZ`` is still a wait of its slot
+     - Built, simulated on the CPU
    * - The shipped systems
      - ``pulse.quantum_system("transmon_surface17")``, and
        ``transmon_lattice:N``, a lattice made when its name is looked up
