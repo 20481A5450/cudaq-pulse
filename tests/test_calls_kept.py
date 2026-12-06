@@ -528,7 +528,9 @@ def _most_at_once(module, kind: str) -> int:
 def test_a_call_takes_its_lanes_at_one_start(policy):
     """With two drives at once, a call of a function that drives two lines
     together waits until two lanes are free: it does not start one drive
-    beside the drive that holds a lane."""
+    beside the drive that holds a lane. With one drive at once the call
+    runs the function's copy under that limit, its drives one after the
+    other."""
     module = native.MLIRPipeline().parse_to_module(LONG_THEN_PAIR)
     module.schedule(policy, max_drives=2, max_readouts=1)
     text = module.print()
@@ -536,13 +538,13 @@ def test_a_call_takes_its_lanes_at_one_start(policy):
     assert (int(starts["long"]), int(starts["pair"])) == (0, 64)
     module.run_passes(["pulse-verify", "pulse-expand-calls"])
     assert _most_at_once(module, "drive") == 2
-    refused = native.MLIRPipeline().parse_to_module(LONG_THEN_PAIR)
-    with pytest.raises(
-        RuntimeError,
-        match="the function this call runs has 2 drives at once, and 1 may run at once; "
-        "a function a call runs keeps the resource limits by itself",
-    ):
-        refused.schedule(policy, max_drives=1, max_readouts=1)
+    copied = native.MLIRPipeline().parse_to_module(LONG_THEN_PAIR)
+    copied.schedule(policy, max_drives=1, max_readouts=1)
+    text = copied.print()
+    assert "pulse.call @pair.limit1.1(" in text
+    assert "func.func private @pair.limit1.1(" in text
+    copied.run_passes(["pulse-verify", "pulse-expand-calls"])
+    assert _most_at_once(copied, "drive") == 1
 
 
 def _two_drives(name: str, first: str, second: str, length: int) -> str:

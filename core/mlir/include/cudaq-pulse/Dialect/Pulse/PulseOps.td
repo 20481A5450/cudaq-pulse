@@ -767,8 +767,14 @@ def CallOp : PulseOp<"call", [
     program with a longest duration. A function that some call of the
     module runs keeps the schedule it has: the passes do not touch it, and
     refuse a call of one that has none. Under resource limits a call takes
-    a lane for each of the callee's pulses at one start, and a callee with
-    more pulses at once than may run at once is refused.
+    a lane for each of the callee's pulses at one start. A callee with more
+    pulses at once than may run at once is scheduled again under the
+    limits, as a copy beside it: a private function named after it and the
+    limits (`@x.limit1.2` for one drive and two readouts at once, a switch
+    penalty a third number), which states `pulse.scheduled_from = @x` and
+    `pulse.lane_limits`. The call then runs the copy and lasts its length;
+    every call of the callee shares one copy, and the callee itself stays
+    as it is written.
 
     ```mlir
     func.func private @x90(%d: !pulse.drive_line, %t: !pulse.tone)
@@ -787,6 +793,16 @@ def CallOp : PulseOp<"call", [
     $callee `(` $args `)` `` custom<Timing>("getOperationName()", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` functional-type($args, results)
   }];
   let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    /// The function this call runs: the function its callee names, a
+    /// definition or a copy the schedule passes made of one. Null where the
+    /// module has none of that name.
+    ::mlir::Operation *getCalledFunction();
+    /// The definition the function this call runs was made of: the function
+    /// a copy names in `pulse.scheduled_from`, or the called function itself
+    /// where it is no copy. Null where the module has neither.
+    ::mlir::Operation *getDefinition();
+  }];
 }
 
 def LeaveIfOp : PulseOp<"leave_if", []> {

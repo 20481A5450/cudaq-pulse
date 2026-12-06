@@ -115,12 +115,15 @@ mlir::LogicalResult refuseCoupledCalls(mlir::func::FuncOp function);
 /// How a pulse.call is placed and kept (ScheduleCalls.cpp): for the rounds
 /// of a schedule each call of a function is wrapped in a schedule block
 /// that states its definition's footprint, and the wrapper is taken away
-/// once it has its start. The functions the calls of a module run.
+/// once it has its start; under resource limits a call whose definition
+/// does not keep them runs a copy scheduled under them. The definitions of
+/// a module.
 extern const char kCallProxyAttr[];
 extern const char kCallPulsesAttr[];
 mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
-          llvm::function_ref<void(pulse::ScheduleBlockOp)> writeShape);
+          llvm::function_ref<void(pulse::ScheduleBlockOp)> writeShape,
+          llvm::ArrayRef<int64_t> laneLimits);
 void unwrapCall(pulse::ScheduleBlockOp block);
 llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module);
 /// Whether `module` holds a pulse.call (PulseCallCheck.cpp).
@@ -8249,10 +8252,15 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
                  "the schedule passes do not place a pulse.call ")
              << refused << " yet";
     Readiness readiness = readinessOf(resources, controllers);
-    if (mlir::failed(
-            pulse::wrapCalls(function, [&](pulse::ScheduleBlockOp block) {
+    const int64_t limits[] = {resources.maxDrives, resources.maxReadouts,
+                              resources.switchPenalty};
+    if (mlir::failed(pulse::wrapCalls(
+            function,
+            [&](pulse::ScheduleBlockOp block) {
               writeShape(block, data, readiness);
-            })))
+            },
+            resources.enabled ? llvm::ArrayRef<int64_t>(limits)
+                              : llvm::ArrayRef<int64_t>())))
       return mlir::failure();
   }
   int64_t waited = waitedLatency(
@@ -8439,16 +8447,19 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
 /// runs is a definition: it keeps the schedule it has and is not touched,
 /// and a call of one that has none is refused where it is. Every other
 /// function is scheduled, one after another, its calls placed by their
-/// definitions. Nothing else runs on the module meanwhile, so a function
-/// may read the definitions it calls.
+/// definitions, and the copies of definitions that its calls run are put in
+/// the module meanwhile. Nothing else runs on the module meanwhile, so a
+/// function may read the definitions it calls.
 static mlir::LogicalResult scheduleWithCalls(mlir::ModuleOp module,
                                              const Resources &resources,
                                              bool isAlap) {
   llvm::SmallPtrSet<mlir::Operation *, 8> called =
       pulse::calledFunctions(module);
-  for (auto function : module.getOps<mlir::func::FuncOp>()) {
-    if (function.isExternal() || called.contains(function))
-      continue;
+  llvm::SmallVector<mlir::func::FuncOp> programs;
+  for (auto function : module.getOps<mlir::func::FuncOp>())
+    if (!function.isExternal() && !called.contains(function))
+      programs.push_back(function);
+  for (mlir::func::FuncOp function : programs) {
     // As the pass on one function, with its calls placed.
     if (mlir::failed(schedule(function, resources, isAlap, /*withCalls=*/true)))
       return mlir::failure();

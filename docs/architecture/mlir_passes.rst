@@ -159,7 +159,12 @@ The three schedule passes run on a module, whose functions they schedule,
 or, nested under ``func.func`` in a ``--pass-pipeline``, on one function. A
 ``pulse.call`` that states no start is placed by the pass on the module,
 which reads the function the call runs; the pass on one function refuses a
-function that holds a call.
+function that holds a call. Under resource limits a function with more
+pulses at once than may run at once is scheduled again under them as a
+private copy beside it (``@x.limit<drives>.<readouts>``, stating
+``pulse.scheduled_from`` and ``pulse.lane_limits``), and its calls run the
+copy. In C++, ``pulse::CallOp::getCalledFunction()`` gives the function a
+call runs and ``getDefinition()`` the function that one was made of.
 
 pulse-schedule-asap, pulse-schedule-alap
    Place each operation as early, or as late, as its dependencies allow; a
