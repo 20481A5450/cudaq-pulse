@@ -263,29 +263,24 @@ def test_a_surface_code_shot_of_gates_over_the_lane_limits_loads(policy, system)
             assert after.start_cycles >= drive.start_cycles + drive.duration_cycles
 
 
-def test_a_copy_for_lines_on_a_grid_is_refused_by_name(system):
+def test_a_copy_for_lines_on_a_grid_is_scheduled_on_the_grid(system):
     """A controller of 1 GHz starts operations every 2 cycles of the
-    system's 2 GHz clock, and a copy scheduled under the limits alone could
-    start one between them: no copy is made for such lines yet, and the
-    call is refused, saying so."""
+    system's 2 GHz clock: the copy under the limits is scheduled for that
+    grid too, and every operation starts on it."""
     machine = pulse.ControlSystem(
         controllers=[pulse.Controller(clock_ghz=1.0)],
         max_concurrent_drives=4,
         max_concurrent_readouts=2,
     )
-    with pytest.raises(
-        pulse.CompilationError,
-        match="calls @prepare, which has more pulses at once than may run at once, on lines "
-        "whose controller starts operations every 2 cycles; the schedule passes do not "
-        "schedule a definition again for such lines yet",
-    ):
-        pulse.load(
-            surface_shot(1),
-            entry="shot",
-            qudits=system.qudits,
-            control_system=machine,
-            schedule="rcp",
-        )
+    program = pulse.load(
+        surface_shot(1),
+        entry="shot",
+        qudits=system.qudits,
+        control_system=machine,
+        schedule="rcp",
+    )
+    assert program.schedule
+    assert all(event.start_cycles % 2 == 0 for event in program.schedule)
 
 
 @pytest.mark.level0

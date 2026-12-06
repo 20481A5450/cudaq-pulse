@@ -43,6 +43,7 @@ import numpy as np
 
 from .._errors import InvalidValueError, NotFoundError, UnsupportedError
 from . import simulate as _simulate
+from ._attributes import _level_attributes
 
 # How the refusal of a program that holds a coupling line starts
 # (bindings.cpp, refuseSimulatedCouplingLines; PulseToQOp.cpp).
@@ -82,8 +83,11 @@ def simulate_coupled(
     if not str(refused).startswith(_REFUSAL):
         raise refused
     from ..quantum_systems.models import TransmonModel
+    from ._trajectories import _TrajectoryOscillatorModel, simulate_trajectories
 
-    if getattr(type(target.model), "_simulate", None) is not TransmonModel._simulate:
+    simulates = getattr(type(target.model), "_simulate", None)
+    traced = simulates is _TrajectoryOscillatorModel._simulate
+    if simulates is not TransmonModel._simulate and not traced:
         raise refused
     if options["backend"] != "cpu":
         raise UnsupportedError(
@@ -95,6 +99,12 @@ def simulate_coupled(
             "a program with a coupling line and a qudit that a call binds (a parameter "
             "annotated Qudit) is not simulated yet; pass the qudit as a static argument"
         ) from None
+    if traced:
+        dims, _ = _level_attributes(target, lowered.qudits, options["levels"])
+        if math.prod(dims) > target.model._dense_up_to:
+            return simulate_trajectories(
+                lowered, target, mapping=functools.partial(_Mapping, target=system), **options
+            )
     try:
         return _compiled(system, lowered)(lowered, target, **options)
     except _simulate._DivergedError as error:
@@ -110,6 +120,7 @@ def _compiled(system: Any, lowered: Any) -> Any:
     return functools.partial(
         _simulate._simulate_compiled,
         cpu_backend=functools.partial(_MappingBackend, system, lowered),
+        values_put_in=True,
     )
 
 
@@ -131,7 +142,8 @@ class _MappingBackend(_simulate._CpuBackend):
     ) -> None:
         if arguments:
             # A pulse's samples are read from its waveform's values: the
-            # program with its float arguments substituted.
+            # program with its float arguments substituted (simulate() gives
+            # the program with them put in where they set no length).
             module, arguments = compiled._concrete(), []
         super().__init__(module, dims, dt_ns, base, lock, arguments)
         self.module = _Mapping(module, target)
@@ -144,21 +156,25 @@ class _MappingBackend(_simulate._CpuBackend):
                 self.base, _simulate._interval_attributes(entries, t0, t1, 1)
             )
             self.module.operator_program(self.arguments)
-            fastest = self.module.fastest
-        step = self._given
-        if fastest * step > _TURN:
-            # Whole steps per program cycle: a pulse's samples change at the
-            # cycles' edges, which a step must not straddle.
-            cycle = self._cycle_ns
-            step = cycle / math.ceil(cycle * fastest / _TURN)
-            if (t1 - t0) / step > _MOST_STEPS:
-                raise InvalidValueError(
-                    f"simulate(): a pulse on a coupling line turns a level at "
-                    f"{fastest:.3g} rad/ns between {t0:g} and {t1:g} ns, which takes more "
-                    f"than {_MOST_STEPS} steps of the integrator"
-                )
-        self.dt_ns = step
+        self.dt_ns = mapped_step(self.module.fastest, self._given, self._cycle_ns, t0, t1)
         return super().evolve(state, entries, t0, t1)
+
+
+def mapped_step(fastest: float, given: float, cycle: float, t0: float, t1: float) -> float:
+    """The integrator's step from *t0* to *t1* (ns): *given*, shortened to
+    whole steps per program cycle of *cycle* ns where a mapped coefficient
+    turns at *fastest* rad/ns, faster than ``_TURN`` per step. A pulse's
+    samples change at the cycles' edges, which a step must not straddle."""
+    if fastest * given <= _TURN:
+        return given
+    step = cycle / math.ceil(cycle * fastest / _TURN)
+    if (t1 - t0) / step > _MOST_STEPS:
+        raise InvalidValueError(
+            f"simulate(): a pulse on a coupling line turns a level at "
+            f"{fastest:.3g} rad/ns between {t0:g} and {t1:g} ns, which takes more "
+            f"than {_MOST_STEPS} steps of the integrator"
+        )
+    return step
 
 
 class _Mapping:

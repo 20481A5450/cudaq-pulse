@@ -242,6 +242,9 @@ constexpr int kOpCouplingTone = 50;
 constexpr int kOpDriveCouplingToned = 51;
 constexpr int kOpAllocMove = 52;
 constexpr int kOpMove = 53;
+// The payload of a line acquisition that carries the line's own number,
+// frequency, Rabi scale and transition.
+constexpr int64_t kNamedLinePayload = 7;
 // A payload length of 0xFF means the length is in the next word.
 constexpr int kExtendedPayload = 0xFF;
 
@@ -4832,8 +4835,9 @@ public:
 
   /// The copies of definitions the schedule passes made in the module, by
   /// name: (the definition each was made of, {"lane_limits": (drives,
-  /// readouts, switch penalty, feedback latency)} with what it was scheduled
-  /// under; the latency is 0 for a definition that reads nothing out).
+  /// readouts, switch penalty, feedback latency), "line_grids": (the grid
+  /// of each line argument)} with what it was scheduled under, each where
+  /// it was; the latency is 0 for a definition that reads nothing out).
   nb::dict scheduled_definitions() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     nb::dict made;
@@ -4843,13 +4847,17 @@ public:
       if (!from)
         continue;
       nb::dict key;
-      if (auto limits = function->getAttrOfType<mlir::DenseI64ArrayAttr>(
-              pulse::kLaneLimitsAttr)) {
-        nb::list each;
-        for (int64_t limit : limits.asArrayRef())
-          each.append(limit);
-        key["lane_limits"] = nb::tuple(each);
-      }
+      auto state = [&](llvm::StringRef attr, const char *field) {
+        if (auto numbers =
+                function->getAttrOfType<mlir::DenseI64ArrayAttr>(attr)) {
+          nb::list each;
+          for (int64_t number : numbers.asArrayRef())
+            each.append(number);
+          key[field] = nb::tuple(each);
+        }
+      };
+      state(pulse::kLaneLimitsAttr, "lane_limits");
+      state(pulse::kLineGridsAttr, "line_grids");
       made[nb::str(function.getSymName().str().c_str())] =
           nb::make_tuple(nb::str(from.getValue().str().c_str()), key);
     }
@@ -5040,6 +5048,40 @@ public:
   bool hasMoves() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     return takesMoveLine();
+  }
+
+  /// The frequency in Hz each line's acquisition states for its tone
+  /// (`frequency_hz`), or None, by line in the order `site_tree` and the
+  /// exports number lines: what a control system with named lines gives a
+  /// line that states its own transition (_named_lines.py).
+  nb::list line_frequencies() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    nb::list found;
+    module_->walk([&](mlir::Operation *op) {
+      if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
+        return;
+      if (auto hz = op->getAttrOfType<mlir::FloatAttr>("frequency_hz"))
+        found.append(hz.getValueAsDouble());
+      else
+        found.append(nb::none());
+    });
+    return found;
+  }
+
+  /// Each line's place among the lines of its role that reach its qudit
+  /// (`line`, 0 where the acquisition has none), by line as
+  /// `line_frequencies` numbers them: which of two named lines of a qudit
+  /// it is (_line_limits.py).
+  nb::list line_places() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    nb::list found;
+    module_->walk([&](mlir::Operation *op) {
+      if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
+        return;
+      auto place = op->getAttrOfType<mlir::IntegerAttr>("line");
+      found.append(place ? place.getInt() : int64_t{0});
+    });
+    return found;
   }
 
   nb::tuple site_tree() {
@@ -7249,6 +7291,56 @@ public:
     return result;
   }
 
+  /// Folds the float arithmetic (addf, subf, mulf, divf, negf) whose
+  /// operands are constants, as values put in by with_values() leave it,
+  /// in walk order (an op's operands are folded before it): no loop,
+  /// branch or timed op changes, so the schedule stays as it is.
+  void fold_arithmetic() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    llvm::SmallVector<mlir::Operation *> ops;
+    module_->walk([&](mlir::Operation *op) {
+      if (mlir::isa<mlir::arith::AddFOp, mlir::arith::SubFOp,
+                    mlir::arith::MulFOp, mlir::arith::DivFOp,
+                    mlir::arith::NegFOp>(op))
+        ops.push_back(op);
+    });
+    mlir::OpBuilder builder(ctx_.get());
+    bool folded = false;
+    for (mlir::Operation *op : ops) {
+      if (!op->getResult(0).getType().isF64())
+        continue;
+      llvm::APFloat x(0.0), y(0.0);
+      if (!mlir::matchPattern(op->getOperand(0), mlir::m_ConstantFloat(&x)))
+        continue;
+      bool unary = mlir::isa<mlir::arith::NegFOp>(op);
+      if (!unary &&
+          !mlir::matchPattern(op->getOperand(1), mlir::m_ConstantFloat(&y)))
+        continue;
+      double a = x.convertToDouble(), b = unary ? 0.0 : y.convertToDouble();
+      double value = a / b;
+      if (unary)
+        value = -a;
+      else if (mlir::isa<mlir::arith::AddFOp>(op))
+        value = a + b;
+      else if (mlir::isa<mlir::arith::SubFOp>(op))
+        value = a - b;
+      else if (mlir::isa<mlir::arith::MulFOp>(op))
+        value = a * b;
+      builder.setInsertionPoint(op);
+      op->getResult(0).replaceAllUsesWith(mlir::arith::ConstantFloatOp::create(
+          builder, op->getLoc(), builder.getF64Type(), llvm::APFloat(value)));
+      op->erase();
+      folded = true;
+    }
+    if (!folded)
+      return;
+    // A fold keeps a verified module valid: it is not verified again.
+    bool verified = verified_ == version_.load();
+    changed();
+    if (verified)
+      this->verified();
+  }
+
   /// This module with its float arguments replaced by `f64_args`, in order,
   /// and its schedule as it is: a loaded program's values, which set no
   /// length, put in without scheduling it again.
@@ -9146,6 +9238,31 @@ public:
                                     std::to_string(cur));
       const int64_t *p = d + cur + headerWords;
 
+      // A line of a control system that names its lines, or whose line
+      // states a transition or a Rabi scale (_named_lines.py): payload
+      // qudit, line, tone, then its place among its qudit's lines of the
+      // role (`line`, 0: none), its tone's frequency (NaN: the qudit's),
+      // its Rabi scale (NaN: the qudit's) and its transition (lower << 16 |
+      // upper, or -1).
+      auto namedLine = [&](mlir::Operation *op, const int64_t *q) {
+        if (q[3] > 0)
+          op->setAttr("line", builder_->getI64IntegerAttr(q[3]));
+        double hz = i2f(q[4]);
+        if (!std::isnan(hz))
+          op->setAttr("frequency_hz", builder_->getF64FloatAttr(hz));
+        double scale = i2f(q[5]);
+        if (!std::isnan(scale))
+          op->setAttr("drive_scale_rad_per_ns",
+                      builder_->getF64FloatAttr(scale));
+        if (q[6] >= 0) {
+          op->setAttr("transition",
+                      builder_->getDenseI64ArrayAttr(
+                          {(q[6] >> 16) & 0x3FFF, q[6] & 0xFFFF}));
+          // Bit 30: the target's model drives that transition alone.
+          if (q[6] & (int64_t{1} << 30))
+            op->setAttr("drives_one_transition", builder_->getUnitAttr());
+        }
+      };
       auto requirePayload = [&](int64_t expected) {
         if (plen != expected)
           throw std::invalid_argument(
@@ -9577,20 +9694,24 @@ public:
       }
 
       case kOpAllocDrive: {
-        requirePayload(3);
+        if (plen != kNamedLinePayload)
+          requirePayload(3);
         auto qref = getQubit(p[0]);
         auto gdl = pulse::GetDriveLineOp::create(*builder_, loc, driveTy,
                                                  toneTy, qref);
         if (p[0] >= 0)
           gdl->setAttr("frequency_hz",
                        builder_->getF64FloatAttr(freqVec[p[0]]));
+        if (plen == kNamedLinePayload)
+          namedLine(gdl, p);
         bind(p[1], gdl.getLine());
         bind(p[2], gdl.getTone());
         break;
       }
 
       case kOpAllocReadout: {
-        requirePayload(3);
+        if (plen != kNamedLinePayload)
+          requirePayload(3);
         auto qref = getQubit(p[0]);
         auto grl = pulse::GetReadoutLineOp::create(*builder_, loc, readoutTy,
                                                    toneTy, qref);
@@ -9601,6 +9722,8 @@ public:
                                             ? readoutData[p[0]]
                                             : freqVec[p[0]]));
         }
+        if (plen == kNamedLinePayload)
+          namedLine(grl, p);
         bind(p[1], grl.getLine());
         bind(p[2], grl.getTone());
         break;
@@ -11987,6 +12110,12 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "one readout per qudit read out when no op uses an answer")
       .def("strip_sites", &PulseModule::strip_sites,
            "Remove the site numbers the packed site records gave")
+      .def("line_frequencies", &PulseModule::line_frequencies,
+           "The frequency each line's acquisition states for its tone, or "
+           "None, by line")
+      .def("line_places", &PulseModule::line_places,
+           "Each line's place among the lines of its role on its qudit, by "
+           "line")
       .def("site_tree", &PulseModule::site_tree,
            "The lines and the scheduled ops with their numbers, times and "
            "the loops and branches they lie in")
@@ -12006,6 +12135,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "This module with its runtime qudits bound to carriers and its "
            "float arguments kept; with schedule, scheduled again when its "
            "control system lists a line of a carrier")
+      .def("fold_arithmetic", &PulseModule::fold_arithmetic,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "Fold the arithmetic of constants in place; the schedule stays")
       .def("with_values", &PulseModule::with_values, nb::arg("f64_args"),
            "This module with its float arguments replaced by these values, "
            "its schedule as it is")

@@ -168,6 +168,12 @@ holds its line for a feedback latency, stating ``pulse.scheduled_from`` and
 ``pulse.lane_limits``), and its calls run the copy. In C++,
 ``pulse::CallOp::getCalledFunction()`` gives the function a call runs and
 ``getDefinition()`` the function that one was made of.
+On lines whose controllers start operations on grids, a call starts on
+the least common multiple of its lines' grids, and a call whose function
+does not fit them runs a copy of the function scheduled again for them, the
+same way, named after it and the grid of each line argument
+(``@two.grid4``, ``@cx.grid4.3``; under limits followed by the limits'
+part), and stating ``pulse.line_grids`` too.
 
 pulse-schedule-asap, pulse-schedule-alap
    Place each operation as early, or as late, as its dependencies allow; a

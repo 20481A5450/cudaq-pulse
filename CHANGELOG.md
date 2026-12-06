@@ -27,6 +27,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and names the `sync` that fixes a program that breaks a rule. A program that
   moves qudits compiles and is scheduled; it has no export (formats /1 and /2
   have no event for a move).
+- **A drive line that reaches qudits while they move.** `DriveLine(...,
+  reaches_moving=True)` says that a drive on the line reaches its qudits
+  while a move line carries them, so compile takes such a drive where it
+  refuses one on any other line. The line keeps every other keyword (shared,
+  broadcast, the limits of its output), and a system file holds it as
+  `"reaches_moving": true`. A readout line does not take it.
 - **A loaded function takes its values as arguments, and a program is
   rebound by name.** `pulse.load(..., values={"amplitude": 0.25})` loads a
   function whose `f64` and `i64` arguments the module names in
@@ -74,6 +80,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `cudaq-pulse-opt --pulse-make-callees` runs the step on a module.
   The user guide's "Calibrations as Pulse MLIR" page shows the block, the
   reader and a shot of a device's gates.
+- **Calls on several controllers and grids.** The schedule passes place a
+  `pulse.call` on a control system of several controllers, and on lines whose
+  controller starts operations less often than every program cycle (a slower
+  clock or several cycles per timestep), and keep it; `pulse.load(...,
+  schedule=)` was refused there. A call starts on the grids of the lines it
+  has operations on, and in a branch on readouts it waits, line by line, for
+  their outcomes to reach each line's controller. A definition whose own
+  schedule does not fit those grids is scheduled again for them, once per
+  set of grids, as a private copy beside it (`@two.grid4`, `@cx.grid4.3`;
+  `.limit<d>.<r>` follows under resource limits) that states
+  `pulse.scheduled_from` and `pulse.line_grids`; the definition is not
+  changed, and every call that needs the copy runs it. A sync of lines on
+  different grids is placed on their common grid, as in place. On one
+  controller with a coarse grid a call no longer puts its definition's
+  operations off the grid. Still refused: calls on lines with a delay, in a
+  program with a longest duration, and under `rcp`/`alap_rcp` on
+  controllers whose starts are not known exactly.
+
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
   a program from a basis of states of every simulated level and returns a
@@ -371,6 +395,40 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (`BUFFER[q]`). A kernel whose qudits are runtime (annotated `Qudit` or
   `Register`) still names qudits by its parameters only. Programs that compiled
   before compile as they did.
+- **Named lines, and lines that state their transition, Rabi rate and
+  calibrations.** `DriveLine(..., name="ef")` and `ReadoutLine(...,
+  name="feed")` name a line, and a kernel takes it by name:
+  `get_drive_line(q, line="ef")`, `get_readout_line(q, line="feed")`, or the
+  whole line without a qudit, `get_drive_line(line="raman")` (of a line with
+  a tone per qudit, a tuple of its qudits' lines), so a kernel with no qudit
+  parameters can drive a broadcast line. Two lines of a role may now reach
+  one qudit (on one controller, with one delay), where `Controller` raised
+  "lists a carrier twice" or "choosing between lines is not supported yet":
+  at most one of them unnamed, the qudit's own, which `get_drive_line(q)`
+  takes; where all are named, `get_drive_line(q)` is a `CompilationError`
+  naming them. Of lines that reach other qudits too, only broadcast lines
+  over the same qudits may share a qudit (a named broadcast line beside a
+  shared line over the same qudits is refused), and an update bus may not
+  list a qudit that two lines of its role reach. A drive line's
+  `transition=(1, 2)` puts its tone at that
+  transition's frequency, `amplitude_scale_rad_per_ns=` is the Rabi rate of
+  that transition, which the simulator uses in place of the qudit's `Drive`
+  (a simulation model with `_drives_one_transition = True` drives that
+  transition alone), and `calibrations={pulse.gates.X90: DragPulse(...)}`
+  are what `line.get_calibration(gate)` gives, also on a broadcast line,
+  where it was refused; the qudit's calibrations are the fallback, and on a
+  broadcast line its qudits' when they all publish the same one. A readout
+  line's `transition=` says which levels its probe distinguishes. Each drive
+  line has its own output limits: a limit one line states is not its
+  qudit's other line's, two lines of one qudit are two outputs, a line's
+  tone offset is measured from its own transition's frequency, and a named
+  line may state `max_slew_per_ns=` and `max_frequency_offset_hz=` too. On a
+  qudit with a carrier per transition, a tone that names no transition
+  drives the one its line states, at the line's Rabi rate with matrix
+  element 1. Lines with none of these are the objects they were; the
+  controller exports gain no key, and a system file writes what a line
+  states. Idle replacement gives no fill to a qudit that two of the
+  program's drive lines reach. Example `32_qutrit_second_line.py`.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
@@ -1983,6 +2041,38 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   existing handlers keep working (#565).
 
 ### Fixed
+
+- **A kept loop with a measured arm simulates beside a coupling line with
+  float arguments (Fixed #650).** Simulating such a program stopped with
+  "no outcome on pulse.path for this measurement" when the values, put in,
+  folded a loop of one round into its body: under `asap` a kept loop of two
+  rounds runs its first round before the loop. The simulation of the
+  coupling line's pulses read the program with its values put in and
+  scheduled again, while the outcome paths named its measurements as the
+  compiled program numbers them. It now puts the values into the compiled
+  program as it was scheduled, so the kept loop simulates to the same
+  state, measurements and branches as its rounds written out.
+- **A program with a coupling line and float arguments simulates its
+  pulses at the times it was compiled with.** Its simulation scheduled the
+  program again with the values put in, which could move a pulse or a
+  readout after a loop of one round or none, end the simulation earlier,
+  and give other outcome probabilities than the same program with the
+  values written in. It now gives the same state, probabilities,
+  measurement times and end as that program.
+- **`controller.check(lowered, other)` lists a program's violations in the
+  order compiling for `other` lists them.** Checked for another controller
+  with a shared readout line, a program listed the shared line's violation
+  after its other lines' violations (and, holding a coupling line, after the
+  plain lines' and before the coupling lines'); the violations were the
+  same. It now comes first, as compiling for that controller lists it.
+- **A long program that changes a tone no drive plays with compiles in time
+  linear in its length.** Scheduling placed each phase or frequency change by
+  looking down the rest of the tone's changes for a drive, and back up them
+  for where they start, so a written-out program that changes a tone every
+  round and never drives it (beside a coupling line or not) took time in the
+  square of its rounds: 2.1 s at 6,400 rounds where 1,600 took 0.16 s. Each
+  value's answer is now found once; 6,400 rounds compile in 0.5 s, with the
+  same MLIR, schedule and exports. Fixed #648.
 
 - **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
   in scalar divide".** Each drive term that plays throughout raised one
