@@ -1891,6 +1891,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`controller.check(lowered, other)` lists a program's violations in the
+  order compiling for `other` lists them.** Checked for another controller
+  with a shared readout line, a program listed the shared line's violation
+  after its other lines' violations (and, holding a coupling line, after the
+  plain lines' and before the coupling lines'); the violations were the
+  same. It now comes first, as compiling for that controller lists it.
 - **`controller.sample_waveform` validates `duration_cycles`.** A non-real or
   boolean `duration_cycles` now raises `pulse.InvalidTypeError` naming it, and
   zero, negative, NaN, infinite or non-whole-sample durations raise

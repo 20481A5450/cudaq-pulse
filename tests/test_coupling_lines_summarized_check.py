@@ -12,7 +12,15 @@ import random
 import cudaq_pulse as pulse
 import cudaq_pulse._coupling_limits as coupling_limits
 import pytest
-from cudaq_pulse.controller import CouplingLine
+from cudaq_pulse.controller import CouplingLine, ReadoutLine
+from cudaq_pulse.ops import (
+    drive,
+    get_coupling_line,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    square,
+)
 from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
 from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
 
@@ -271,3 +279,161 @@ def test_the_summary_finds_what_every_execution_finds(tmp_path):
 def test_the_summary_finds_what_every_execution_finds_on_many_programs(tmp_path):
     compared, summarized = _compare(range(60, 1060), tmp_path)
     assert summarized >= compared // 2, (compared, summarized)
+
+
+@pulse.kernel
+def _fallback(a, b, x: float):
+    c = get_coupling_line(a)
+    d = get_drive_line(b)
+    r = get_readout_line(b)
+    q = get_readout_line(a)
+    m = readout(r, square(16, 0.05))
+    readout(q, square(16, 0.05))
+    if m:
+        for _ in range(10):
+            readout(q, square(16, 0.05))
+            readout(r, square(16, 0.05))
+            drive(d, square(16, 0.3))
+            drive(c, square(16, 0.6))
+    else:
+        drive(c, square(50000, 0.1))
+
+
+_SLEW = {"amplitude_per_volt": 1.0, "max_volts": 1.0, "max_volts_per_ns": 0.05}
+
+
+@pytest.mark.parametrize("shared", [True, False])
+@pytest.mark.parametrize("slew", [True, False])
+@pytest.mark.parametrize("shortest", [0, 20])
+def test_check_for_another_controller_lists_what_compiling_for_it_lists(shared, slew, shortest):
+    # A shared feedline's violation comes first, then the plain lines'
+    # (pulses shorter than *shortest*), the coupling line's, and a drive
+    # line's slew last, in both lists.
+    permissive = pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1])
+    other = pulse.Controller(
+        drive_lines=[0, 1],
+        readout_lines=[ReadoutLine([0, 1], max_concurrent_tones=1)] if shared else [0, 1],
+        max_slew_per_ns=0.05 if slew else None,
+        max_pulses=50,
+        min_pulse_cycles=shortest,
+    ).with_coupling_lines([CouplingLine(0, **_SLEW)])
+    here = _system(permissive.with_coupling_lines([CouplingLine(0)]))
+    lowered = pulse.compile(_fallback, quantum_system=here, unroll_threshold=0).lower(
+        *here.qudits, 0.1
+    )
+    there = _system(other)
+    with pytest.raises(pulse.controller.ControllerLimitError) as raised:
+        pulse.compile(_fallback, quantum_system=there, unroll_threshold=0).lower(*there.qudits, 0.1)
+    listed = list(raised.value.violations)
+    assert any("(coupling of qudit 0)" in v for v in listed)
+    assert list(pulse.controller.check(lowered, other)) == listed
+
+
+def _ordered_controller(rng: random.Random):
+    """A controller of random limits, with a shared readout line or not."""
+    line: dict = {}
+    if rng.random() < 0.7:
+        line["amplitude_per_volt"] = rng.choice([0.5, 1.0])
+        line["max_volts"] = rng.choice([0.5, 1.0])
+        if rng.random() < 0.7:
+            line["max_volts_per_ns"] = rng.choice([0.05, 0.3, 1.0])
+    if rng.random() < 0.3:
+        line["min_idle_cycles"] = rng.choice([0, 8])
+    if rng.random() < 0.3:
+        line["min_pulse_cycles"] = rng.choice([8, 16])
+    if rng.random() < 0.2:
+        line["waveform_memory_samples"] = rng.choice([40, 400])
+    limits: dict = {}
+    if rng.random() < 0.6:
+        limits["max_pulses"] = rng.choice([4, 50, 300, 10**6])
+    if rng.random() < 0.5:
+        limits["max_slew_per_ns"] = rng.choice([0.01, 0.05, 0.5])
+    if rng.random() < 0.3:
+        limits["min_pulse_cycles"] = rng.choice([12, 20])
+    if rng.random() < 0.2:
+        limits["max_pulse_cycles"] = 24
+    if rng.random() < 0.3:
+        limits["waveform_memory_samples"] = rng.choice([60, 2000])
+    readouts: list = [0, 1]
+    if rng.random() < 0.6:
+        readouts = [ReadoutLine([0, 1], max_concurrent_tones=rng.choice([1, 1, 2]))]
+    return pulse.Controller(
+        drive_lines=[0, 1], readout_lines=readouts, **limits
+    ).with_coupling_lines([CouplingLine(0, **line)])
+
+
+def _ordered_kernel(seed: int, folder):
+    """A random program of *seed* with readouts on both qudits, some at once
+    on the shared line; its controller and schedule policy."""
+    import importlib.util
+
+    rng = random.Random(seed)
+    program = _program(rng)
+    controller = _ordered_controller(rng)
+    policy = rng.choice(("asap", "alap", "rcp"))
+    body: list[str] = []
+    names: list[int] = []
+    for item in program:
+        _lines(item, 1, body, names)
+    lines = []
+    for line in body:
+        if "readout(r," in line and rng.random() < 0.4:
+            pad = line[: len(line) - len(line.lstrip())]
+            if rng.random() < 0.5:
+                lines.append(line.replace("readout(r,", "readout(q,"))
+            else:
+                lines += [f"{pad}sync(q, r)", f"{pad}readout(q, square(16, 0.05))", line]
+        else:
+            lines.append(line)
+    if rng.random() < 0.5:
+        lines += [
+            "    sync(q, r)",
+            "    readout(q, square(32, 0.05))",
+            "    readout(r, square(32, 0.05))",
+        ]
+    head = [
+        "from cudaq_pulse import kernel",
+        "from cudaq_pulse.ops import (drive, gaussian, get_coupling_line, get_drive_line,",
+        "    get_readout_line, readout, shift_phase, square, sync, wait)",
+        "",
+        "",
+        "@kernel",
+        "def fuzzed(a, b, x: float):",
+        "    c = get_coupling_line(a)",
+        "    d = get_drive_line(b)",
+        "    r = get_readout_line(b)",
+        "    e = get_drive_line(a)",
+        "    q = get_readout_line(a)",
+    ]
+    path = folder / f"ordered_{seed}.py"
+    path.write_text("\n".join(head + lines) + "\n")
+    spec = importlib.util.spec_from_file_location(f"ordered_{seed}", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.fuzzed, controller, policy
+
+
+# Programs that never drive their coupling line, checked by the plain check,
+# and programs that do, with a shared line's and a plain line's violations.
+@pytest.mark.parametrize("seed", [28, 54, 259, 582])
+def test_check_lists_a_shared_lines_violation_first_as_compiling_does(seed, tmp_path):
+    kernel, controller, policy = _ordered_kernel(seed, tmp_path)
+    permissive = pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1])
+    here = _system(permissive.with_coupling_lines([CouplingLine(0)]))
+    there = _system(controller)
+    compared = 0
+    for x in (0.2, 0.9):
+        try:
+            pulse.compile(kernel, quantum_system=there, schedule=policy, unroll_threshold=0).lower(
+                *there.qudits, x
+            )
+            listed: list[str] = []
+        except pulse.controller.ControllerLimitError as error:
+            listed = list(error.violations)
+        lowered = pulse.compile(
+            kernel, quantum_system=here, schedule=policy, unroll_threshold=0
+        ).lower(*here.qudits, x)
+        assert list(pulse.controller.check(lowered, controller)) == listed
+        compared += bool(listed)
+    assert compared

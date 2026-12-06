@@ -3569,7 +3569,12 @@ def _checked(lowered: ScheduledKernel, machine: Any, limits: Controller | None) 
     if any(len(line) > 2 for line in limits._all_lines):
         from ._shared_lines import against
 
-        found = [*found, *against(lowered, limits)]
+        # A shared line's violations first, as compiling lists them.
+        shared = against(lowered, limits)
+        if shared:
+            from ._loops import joined
+
+            found = [*shared, *found] if type(found) is list else joined(shared, found)
     if limits is not machine.controller and limits._analog:
         # The limits of another controller's lines' analog output.
         from ._line_limits import violations as analog
