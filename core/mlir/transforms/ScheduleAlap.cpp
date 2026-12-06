@@ -561,15 +561,17 @@ public:
   }
 
   /// The places of `loop`'s extrapolations in `list`, the list this was
-  /// made from, in list order.
-  llvm::SmallVector<unsigned, 2> of(mlir::scf::ForOp loop,
-                                    llvm::ArrayRef<Extrapolation> list) const {
+  /// made from, in list order: in the index, or, for a short list, in
+  /// `scratch`.
+  llvm::ArrayRef<unsigned> of(mlir::scf::ForOp loop,
+                              llvm::ArrayRef<Extrapolation> list,
+                              llvm::SmallVectorImpl<unsigned> &scratch) const {
     if (list.size() <= kWalked) {
-      llvm::SmallVector<unsigned, 2> found;
+      scratch.clear();
       for (auto [i, e] : llvm::enumerate(list))
         if (e.loop == loop)
-          found.push_back(static_cast<unsigned>(i));
-      return found;
+          scratch.push_back(static_cast<unsigned>(i));
+      return scratch;
     }
     auto it = places.find(static_cast<mlir::Operation *>(loop));
     if (it == places.end())
@@ -634,6 +636,9 @@ struct LoopGroups {
   llvm::SmallVector<unsigned> ofArg, ofArgBackward;
   llvm::DenseMap<mlir::Operation *, unsigned> ofOp;
   llvm::DenseMap<mlir::Operation *, unsigned> ofWaitBackward;
+  /// By group, the grid its shifts are whole steps of, forward and backward
+  /// (Scheduler::groupGrids), found once.
+  mutable std::optional<llvm::SmallVector<int64_t, 4>> grids[2];
   bool mixedWaits = false;
   /// The groups of the drives, and of the readouts, in the body, which take
   /// lanes under resources.
@@ -1213,6 +1218,11 @@ struct NoLineTrace {};
 /// The most iterations after which a loop's iterations may repeat for the
 /// scheduler to run that many in each (see Scheduler::regroup).
 constexpr int64_t kMostRegrouped = 8;
+/// The fewest iterations a loop skips when its iterations move by whole
+/// steps of the grids its own ops start on but not of every grid, or its
+/// lanes on several controllers repeat only as times: skipping fewer takes
+/// longer than simulating them.
+constexpr int64_t kFewestOwnGridSkipped = 4;
 
 /// The most iterations of a loop as written regrouping runs in each, over
 /// every time it regroups the loop.
@@ -1316,7 +1326,7 @@ public:
   /// none skipped) and none ends after the operations' ends, the makespan is
   /// the last end, and the backward pass is the same without it.
   bool tailMayPassOps() const {
-    return !extrapolations.empty() || !covers.empty() || tailsEnd > opsEnd;
+    return endsSkipped || !covers.empty() || tailsEnd > opsEnd;
   }
 
   /// Set the last end (see backward) from the forward schedule, outside a
@@ -1396,6 +1406,9 @@ public:
   /// The latest end the forward pass gave an operation, and the latest
   /// hold or sync it noted (see tailMayPassOps).
   int64_t opsEnd = 0, tailsEnd = 0;
+  /// Whether the forward pass skipped iterations whose ends it did not
+  /// carry to opsEnd and tailsEnd (groups that move apart).
+  bool endsSkipped = false;
   /// Schedule without the last end, as before it (see cappedHolds).
   bool uncapped = false;
   /// Whether the forward pass met an expectation (simulation.expectation):
@@ -3205,7 +3218,10 @@ private:
   }
 
   /// Whether lanes of equal times are interchangeable for the rest of the
-  /// schedule: on one controller, with no branch whose arms both take lanes,
+  /// schedule: on one controller, or on several no two of whose starts may
+  /// differ (every lane gap is 0, so a lane's owner never counts) while at
+  /// least kFewestOwnGridSkipped iterations of the loop being checked are
+  /// left to skip (`lanesLeft`), with no branch whose arms both take lanes,
   /// as their lanes merge lane by lane. An arm that takes none leaves each
   /// lane where the other arm's is or before it.
   bool lanesByTime() {
@@ -3221,17 +3237,20 @@ private:
             })
             .wasInterrupted();
       };
+      lanesOnSeveral = several();
       lanesInterchangeable =
-          !several() && !region
-                             ->walk([&](mlir::scf::IfOp branch) {
-                               return takesLanes(branch.getThenRegion()) &&
-                                              takesLanes(branch.getElseRegion())
-                                          ? mlir::WalkResult::interrupt()
-                                          : mlir::WalkResult::advance();
-                             })
-                             .wasInterrupted();
+          (!several() || !startsMayDiffer()) &&
+          !region
+               ->walk([&](mlir::scf::IfOp branch) {
+                 return takesLanes(branch.getThenRegion()) &&
+                                takesLanes(branch.getElseRegion())
+                            ? mlir::WalkResult::interrupt()
+                            : mlir::WalkResult::advance();
+               })
+               .wasInterrupted();
     }
-    return lanesInterchangeable;
+    return lanesInterchangeable &&
+           (!lanesOnSeveral || lanesLeft >= kFewestOwnGridSkipped);
   }
 
   /// Whether an iteration moved the lanes by `shift`, so that the next one
@@ -4145,22 +4164,152 @@ private:
     return periods;
   }
 
-  /// Whether each group's shift is whole steps of every grid and points
-  /// the way the pass runs (`sign` 1 forward, -1 backward), and some group
-  /// moves.
-  bool groupsMove(const GroupShifts &shifts, int64_t sign) const {
+  /// Whether each group's shift is whole steps of the grids its ops of
+  /// `loop` start on (groupGrids; without `ownGrids`, of every grid) and
+  /// points the way the pass runs (`sign` 1 forward, -1 backward), and some
+  /// group moves.
+  bool groupsMove(mlir::scf::ForOp loop, const LoopGroups &groups,
+                  const GroupShifts &shifts, int64_t sign,
+                  bool ownGrids = true) {
     bool moves = false;
-    for (const std::optional<int64_t> &shift : shifts) {
+    llvm::ArrayRef<int64_t> grids;
+    for (auto [group, shift] : llvm::enumerate(shifts)) {
       if (!shift)
         continue;
       if (sign * *shift < 0)
         return false;
       if constexpr (Gridded)
-        if (*shift % grid.lcm() != 0)
-          return false;
+        if (*shift % grid.lcm() != 0) {
+          if (!ownGrids)
+            return false;
+          if (grids.empty())
+            grids = groupGrids(loop, groups, sign < 0);
+          if (*shift % grids[group] != 0)
+            return false;
+        }
       moves = true;
     }
     return moves;
+  }
+
+  /// The grid `op` of a loop's body starts on: its line's; for a call's
+  /// wrapper, the least common multiple of its lines' grids; for another
+  /// schedule block, every line's (its requests take link lanes there).
+  int64_t gridOfOp(mlir::Operation *op) {
+    if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
+      if (!block->hasAttr(pulse::kCallProxyAttr))
+        return grid.lcm();
+      int64_t step = 1;
+      for (mlir::Value input : block.getInputs())
+        if (isLineType(input.getType()))
+          step = std::lcm(step, grid.of(input, lines));
+      return step;
+    }
+    if (op->getNumOperands() > 0 && isLineType(op->getOperand(0).getType()))
+      return grid.of(op->getOperand(0), lines);
+    return 1;
+  }
+
+  /// By group of `groups` (the way the pass runs, `backward`), the least
+  /// common multiple of the grids the ops of `loop`'s body in it start on
+  /// (gridOfOp) and of its syncs' grids: a shift of the group by whole
+  /// steps of it puts each of them on its grid again. A sync is in the
+  /// group of the op or carried value its first line continues; where that
+  /// is not found, every group takes every line's grid. Groups a branch
+  /// relates (groups.branches) share the least common multiple of theirs.
+  [[gnu::noinline]] llvm::ArrayRef<int64_t>
+  groupGrids(mlir::scf::ForOp loop, const LoopGroups &groups, bool backward) {
+    std::optional<llvm::SmallVector<int64_t, 4>> &known =
+        groups.grids[backward];
+    if (!known)
+      known = computeGroupGrids(loop, groups, backward);
+    return *known;
+  }
+
+  llvm::SmallVector<int64_t, 4> computeGroupGrids(mlir::scf::ForOp loop,
+                                                  const LoopGroups &groups,
+                                                  bool backward) {
+    llvm::SmallVector<int64_t, 4> grids(groups.count, 1);
+    for (mlir::Operation *op : llvm::make_first_range(groups.ofOp)) {
+      unsigned group = groups.groupOf(op, backward);
+      if (group < grids.size())
+        grids[group] = std::lcm(grids[group], gridOfOp(op));
+    }
+    llvm::ArrayRef<unsigned> carried = groups.argGroups(backward);
+    bool found = true;
+    loop.getBody()->walk([&](pulse::SyncOp sync) {
+      std::optional<unsigned> group;
+      for (mlir::Value value = sync->getOperand(0); value && !group;
+           value = pulse::linearPredecessor(value)) {
+        if (mlir::Operation *made = value.getDefiningOp()) {
+          if (groups.ofOp.contains(made))
+            group = groups.groupOf(made, backward);
+        } else if (auto argument = mlir::cast<mlir::BlockArgument>(value);
+                   argument.getOwner() == loop.getBody() &&
+                   argument.getArgNumber() > 0 &&
+                   argument.getArgNumber() - 1 < carried.size()) {
+          group = carried[argument.getArgNumber() - 1];
+        }
+      }
+      if (!group || *group >= grids.size()) {
+        found = false;
+        return mlir::WalkResult::interrupt();
+      }
+      grids[*group] = std::lcm(grids[*group], syncGrid(sync));
+      return mlir::WalkResult::advance();
+    });
+    if (!found) {
+      grids.assign(groups.count, grid.lcm());
+      return grids;
+    }
+    // A group a branch relates to another starts the ops the branch decides
+    // on their own grid, but where the other group's times put them (an
+    // outcome, an answer): both groups move by whole steps of both grids,
+    // and so on along every branch that relates them.
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (auto [condition, decided] : groups.branches) {
+        if (condition >= grids.size() || decided >= grids.size())
+          continue;
+        int64_t both = std::lcm(grids[condition], grids[decided]);
+        if (grids[condition] != both || grids[decided] != both) {
+          grids[condition] = grids[decided] = both;
+          changed = true;
+        }
+      }
+    }
+    return grids;
+  }
+
+  /// Whether `shift`, by which every carried value of `loop` moved, is
+  /// whole steps of every grid, or of every grid an op of its body starts
+  /// on (loopGrid) with at least kFewestOwnGridSkipped iterations left to
+  /// skip (`left`).
+  bool onLoopGrid(mlir::scf::ForOp loop, int64_t shift, int64_t left) {
+    if constexpr (Gridded)
+      return shift % grid.lcm() == 0 ||
+             (left >= kFewestOwnGridSkipped && shift % loopGrid(loop) == 0);
+    else
+      return true;
+  }
+
+  /// The least common multiple of the grids the ops of `loop`'s body start
+  /// on (gridOfOp) and of its syncs' grids.
+  [[gnu::noinline]] int64_t loopGrid(mlir::scf::ForOp loop) {
+    auto [known, fresh] = loopGrids.try_emplace(loop, 1);
+    if (!fresh)
+      return known->second;
+    int64_t step = 1;
+    loop.getBody()->walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+      if (auto sync = mlir::dyn_cast<pulse::SyncOp>(op))
+        step = std::lcm(step, syncGrid(sync));
+      else
+        step = std::lcm(step, gridOfOp(op));
+      return mlir::isa<pulse::ScheduleBlockOp>(op)
+                 ? mlir::WalkResult::skip()
+                 : mlir::WalkResult::advance();
+    });
+    return loopGrids[loop] = step;
   }
 
   /// Whether, backward without resources, `branch` holds nothing in its
@@ -4194,9 +4343,11 @@ private:
   /// group holding it back or ahead of it, with every op in the body where
   /// its group puts it (backward, each wait with what its answers decide):
   /// then what holds it back stays behind.
-  bool groupsSteady(const LoopGroups &groups, const GroupShifts &shifts,
-                    int64_t sign) const {
-    if (!groupsMove(shifts, sign) || (sign < 0 && groups.mixedWaits))
+  bool groupsSteady(mlir::scf::ForOp loop, const LoopGroups &groups,
+                    const GroupShifts &shifts, int64_t sign, int64_t left) {
+    if (!groupsMove(loop, groups, shifts, sign,
+                    left >= kFewestOwnGridSkipped) ||
+        (sign < 0 && groups.mixedWaits))
       return false;
     bool ahead = false;
     for (auto [condition, decided] : groups.branches) {
@@ -4271,8 +4422,10 @@ private:
   /// repeat the one before, with `left` iterations after it; if the last
   /// two runs of some fewer than kMostRegrouped iterations, from two on,
   /// each moved every timed value by one shift the way the pass runs
-  /// (`sign`), and more than two such runs are left, ask for the loop to be
-  /// regrouped by that many.
+  /// (`sign`), whole steps of every grid, and more than two such runs are
+  /// left, ask for the loop to be regrouped by that many. Only shifts of
+  /// every grid: a loop regrouped on shifts of its own grids alone is not
+  /// skipped any sooner, and its regrouped rounds take longer to schedule.
   void noteRecent(RecentStates &recent, mlir::scf::ForOp loop,
                   llvm::ArrayRef<int64_t> state, llvm::ArrayRef<Carried> kinds,
                   int64_t left, int64_t sign) {
@@ -4303,7 +4456,7 @@ private:
       auto later =
           groupShifts(*groups, recent.before(n), state, kinds, sign < 0);
       if (earlier && later && *earlier == *later &&
-          groupsMove(*earlier, sign)) {
+          groupsMove(loop, *groups, *earlier, sign, /*ownGrids=*/false)) {
         regroup = Regroup{loop, n};
         return;
       }
@@ -5428,6 +5581,10 @@ private:
       if (!links.empty() && !lanesBound)
         slotsBefore = heldSlots(links, false);
       int64_t savedEnd = iterationEnd;
+      // This iteration's own latest op and tail ends (0: none), apart from
+      // those before it.
+      int64_t opsEndBefore = std::exchange(opsEnd, 0),
+              tailsEndBefore = std::exchange(tailsEnd, 0);
       iterationEnd = 0;
       auto savedEnds = iterationEnds;
       std::fill(iterationEnds.begin(), iterationEnds.end(), -1);
@@ -5448,6 +5605,11 @@ private:
         readyAt[arg] = time;
       if (mlir::failed(forwardBlock(*loop.getBody())))
         return mlir::failure();
+      lanesLeft = count - 1 - k;
+      int64_t iterationOpsEnd =
+          std::exchange(opsEnd, std::max(opsEndBefore, opsEnd));
+      int64_t iterationTailsEnd =
+          std::exchange(tailsEnd, std::max(tailsEndBefore, tailsEnd));
       llvm::SmallVector<int64_t> next;
       for (mlir::Value value : yield.getOperands())
         next.push_back(ready(value));
@@ -5462,7 +5624,7 @@ private:
       bool repeated = shifted && lastShift == shift;
       bool steady =
           !lanesBound && repeated && shift >= 0 &&
-          (!Gridded || shift % grid.lcm() == 0) &&
+          (!Gridded || onLoopGrid(loop, shift, count - 1 - k)) &&
           slotsHoldSteadyState(loop, shift) &&
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, false,
@@ -5480,7 +5642,7 @@ private:
         if (!cycle)
           cycle.emplace(*this, loop, count, 1);
         bool others = !lanesBound && repeated && shift >= 0 &&
-                      (!Gridded || shift % grid.lcm() == 0) &&
+                      (!Gridded || onLoopGrid(loop, shift, count - 1 - k)) &&
                       slotsHoldSteadyState(loop, shift) &&
                       slotsMoved(links, slotsBefore, false,
                                  [&](llvm::ArrayRef<mlir::Operation *>) {
@@ -5510,7 +5672,7 @@ private:
         unshifted.reset();
       }
       bool mixed = nowGroups && bounded && lastGroups == nowGroups &&
-                   groupsSteady(*groups, *nowGroups, 1) &&
+                   groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
                    slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
                    groupLanesMoved(groupLanes, *groups, *nowGroups) &&
                    slotsMoved(links, slotsBefore, false,
@@ -5524,14 +5686,15 @@ private:
       if (resources.enabled && nowGroups && !mixed && groupsApply()) {
         if (!cycle)
           cycle.emplace(*this, loop, count, 1);
-        bool others = bounded && lastGroups == nowGroups &&
-                      groupsSteady(*groups, *nowGroups, 1) &&
-                      slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
-                      slotsMoved(links, slotsBefore, false,
-                                 [&](llvm::ArrayRef<mlir::Operation *> ops) {
-                                   return requestsShift(loop, *groups,
-                                                        *nowGroups, ops, false);
-                                 });
+        bool others =
+            bounded && lastGroups == nowGroups &&
+            groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
+            slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
+            slotsMoved(links, slotsBefore, false,
+                       [&](llvm::ArrayRef<mlir::Operation *> ops) {
+                         return requestsShift(loop, *groups, *nowGroups, ops,
+                                              false);
+                       });
         cycleMixed = mixed = cycle->steadyGroups(
             k, *groups, others ? &*nowGroups : nullptr, bounded);
       }
@@ -5571,6 +5734,7 @@ private:
           }
           extrapolations.push_back(
               {loop, 0, opPeriods(*groups, *lastGroups, 1)});
+          endsSkipped = true;
           break;
         }
       }
@@ -5607,6 +5771,13 @@ private:
           cycle->move(remaining);
         else if (resources.enabled)
           moveLanes(lanesBefore, distance);
+        // The ends of the operations and of the holds and syncs the
+        // iterations not simulated reach: the last one's, this one's own
+        // moved by `distance`.
+        if (iterationOpsEnd > 0)
+          opsEnd = std::max(opsEnd, iterationOpsEnd + distance);
+        if (iterationTailsEnd > 0)
+          tailsEnd = std::max(tailsEnd, iterationTailsEnd + distance);
         extrapolations.push_back({loop, shift, nullptr});
         break;
       }
@@ -5766,8 +5937,9 @@ private:
          --level) {
       if (level >= static_cast<int64_t>(loops.size()))
         continue;
-      auto places =
-          forwardExtrapolationsByLoop.of(loops[level], forwardExtrapolations);
+      llvm::SmallVector<unsigned, 2> scratch;
+      llvm::ArrayRef<unsigned> places = forwardExtrapolationsByLoop.of(
+          loops[level], forwardExtrapolations, scratch);
       if (places.empty())
         continue;
       int64_t period =
@@ -6284,6 +6456,7 @@ private:
         tracks.pop_back();
       if (mlir::failed(simulated))
         return mlir::failure();
+      lanesLeft = k;
       int64_t iterationArmStart = armStart;
       ArmStarts iterationArmStarts = takeArmStarts();
       putArmStarts(armStartsBefore);
@@ -6299,7 +6472,7 @@ private:
       bool repeated = shifted && lastShift == shift;
       bool steady =
           !lanesBound && repeated && shift <= 0 &&
-          (!Gridded || shift % grid.lcm() == 0) &&
+          (!Gridded || onLoopGrid(loop, shift, k)) &&
           slotsHoldSteadyState(loop, -shift) &&
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, true,
@@ -6310,7 +6483,7 @@ private:
         if (!cycle)
           cycle.emplace(*this, loop, count, -1);
         bool others = !lanesBound && repeated && shift <= 0 &&
-                      (!Gridded || shift % grid.lcm() == 0) &&
+                      (!Gridded || onLoopGrid(loop, shift, k)) &&
                       slotsHoldSteadyState(loop, -shift) &&
                       slotsMoved(links, slotsBefore, true,
                                  [&](llvm::ArrayRef<mlir::Operation *>) {
@@ -6359,7 +6532,7 @@ private:
       // would not start where its ops do.
       bool mixed = nowGroups && !track.earliest.empty() &&
                    lastGroups == nowGroups &&
-                   groupsSteady(*groups, *nowGroups, -1);
+                   groupsSteady(loop, *groups, *nowGroups, -1, k);
       if (mixed)
         for (auto [shift, earliest] : llvm::zip(*nowGroups, track.earliest))
           if (shift.value_or(0) != 0 && earliest == kNever)
@@ -6755,6 +6928,8 @@ private:
   ExtrapolationsByLoop forwardExtrapolationsByLoop;
   // Lines whose controllers start operations only every few program cycles.
   pulse::LineGrid grid;
+  /// By loop, the grid every op of its body starts on (loopGrid).
+  llvm::DenseMap<mlir::Operation *, int64_t> loopGrids;
   [[no_unique_address]] std::conditional_t<Gridded, pulse::AllocationTracer,
                                            NoLineTrace> lines;
   /// Under rcp on several controllers: which plays each line, and what
@@ -6822,7 +6997,10 @@ private:
   static constexpr size_t kMostFollowed = 256;
   /// Per timeline, how many ops have taken its drive and readout lanes.
   llvm::SmallVector<int64_t, 1> driveUses, readoutUses;
-  bool lanesKnown = false, lanesInterchangeable = false;
+  bool lanesKnown = false, lanesInterchangeable = false, lanesOnSeveral = false;
+  /// The iterations left to skip of the loop whose lanes are being checked
+  /// (lanesByTime).
+  int64_t lanesLeft = 0;
   /// Where the iterations of the loops being watched (LaneCycle) note the
   /// lanes they take, innermost last.
   llvm::SmallVector<LanePicks *, 2> picking;
@@ -6967,6 +7145,54 @@ static void markCovered(llvm::ArrayRef<std::pair<int64_t, int64_t>> line,
         covered[i] = true;
 }
 
+/// Complete `line`, the starts of an op along a loop of `trips` iterations
+/// that the scheduler simulated, with the iterations it extrapolated past
+/// either end, as they would have been simulated: each moves the op by
+/// `period`, what the loop's extrapolations moved it by, or else by the
+/// step between the two simulated iterations next to that end. A run of
+/// such steps stands as two (the second `covered`, spanning the rest),
+/// which leaves every test of writeTiming and peelAround on the steps as it
+/// is on the whole run: the schedule is written as when every iteration is
+/// simulated.
+static void
+lineThroughSkipped(llvm::SmallVectorImpl<std::pair<int64_t, int64_t>> &line,
+                   llvm::SmallVectorImpl<bool> &covered, int64_t trips,
+                   std::optional<int64_t> period) {
+  if (trips <= 0 || line.empty() || (!period && line.size() < 2))
+    return;
+  if (covered.empty())
+    covered.assign(line.size(), false);
+  auto consecutive = [&](size_t i) {
+    return line[i].first == line[i - 1].first + 1 && !covered[i];
+  };
+  if (int64_t skipped = line.front().first;
+      skipped > 0 && (period || consecutive(1))) {
+    int64_t step = period ? *period : line[1].second - line[0].second;
+    int64_t from = line.front().second;
+    // Iterations 0 and, past one, 1; the rest up to the first simulated
+    // one covered.
+    llvm::SmallVector<std::pair<int64_t, int64_t>, 2> added{
+        {0, from - skipped * step}};
+    if (skipped > 1)
+      added.push_back({1, from - (skipped - 1) * step});
+    line.insert(line.begin(), added.begin(), added.end());
+    covered.insert(covered.begin(), added.size(), false);
+    covered[added.size()] = skipped > static_cast<int64_t>(added.size());
+  }
+  size_t n = line.size();
+  if (int64_t skipped = trips - 1 - line.back().first;
+      skipped > 0 && (period || (n >= 2 && consecutive(n - 1)))) {
+    int64_t step = period ? *period : line[n - 1].second - line[n - 2].second;
+    int64_t from = line.back().second;
+    if (skipped > 1) {
+      line.push_back({trips - 2, from + (skipped - 1) * step});
+      covered.push_back(skipped > 2);
+    }
+    line.push_back({trips - 1, from + skipped * step});
+    covered.push_back(false);
+  }
+}
+
 /// Writes the timing of `op` from its samples, or tells why they are not
 /// affine; or, with no loop, that its samples are affine and its start at
 /// the first iteration, which no round simulated, is before time zero.
@@ -7013,14 +7239,79 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
       }
     }
     // The last extrapolation of the loop.
-    if (!found)
-      if (auto places = extrapolationsByLoop.of(loop, extrapolations);
+    if (!found) {
+      llvm::SmallVector<unsigned, 2> scratch;
+      if (auto places = extrapolationsByLoop.of(loop, extrapolations, scratch);
           !places.empty())
         periods[level] = extrapolations[places.back()].periodOf(op).value_or(0);
+    }
   }
   int64_t base = samples.front().start;
   for (auto [k, period] : llvm::zip(samples.front().iteration, periods))
     base -= k * period;
+
+  // The period the iterations of loop `level` that were not simulated
+  // moved `op` by, where every extrapolation of the loop says one.
+  auto skippedPeriod = [&](size_t level) -> std::optional<int64_t> {
+    llvm::SmallVector<unsigned, 2> scratch;
+    llvm::ArrayRef<unsigned> places =
+        extrapolationsByLoop.of(loops[level], extrapolations, scratch);
+    std::optional<int64_t> period;
+    for (unsigned place : places) {
+      std::optional<int64_t> own = extrapolations[place].periodOf(op);
+      if (!own || (period && *period != *own))
+        return std::nullopt;
+      period = own;
+    }
+    return period;
+  };
+  // Along loop `level` through `sample`: nothing, where the starts are
+  // affine with the loop's period, or what to peel or unroll.
+  auto alongLoop = [&](int64_t level,
+                       const Sample &sample) -> std::optional<NotAffine> {
+    auto trips = pulse::constantTripCount(loops[level]).value_or(0);
+    // The simulated iterations along this loop, from the samples: an
+    // extrapolated loop has few of its trips among them.
+    llvm::SmallVector<std::pair<int64_t, int64_t>> line;
+    for (const Sample &other : samples) {
+      bool along = true;
+      for (auto [i, k] : llvm::enumerate(other.iteration))
+        if (static_cast<int64_t>(i) != level && k != sample.iteration[i])
+          along = false;
+      if (along && other.iteration[level] >= 0 &&
+          other.iteration[level] < trips)
+        line.push_back({other.iteration[level], at.lookup(other.iteration)});
+    }
+    llvm::SmallVector<bool> covered;
+    if (!covers.empty())
+      coveredLine(line, op, loops, level, sample.iteration, samples, at, covers,
+                  trips);
+    llvm::sort(line);
+    line.erase(std::unique(line.begin(), line.end(),
+                           [](const auto &a, const auto &b) {
+                             return a.first == b.first;
+                           }),
+               line.end());
+    if (!covers.empty())
+      markCovered(line, covered, loops[level],
+                  llvm::ArrayRef(sample.iteration).take_front(level), covers);
+    lineThroughSkipped(line, covered, trips, skippedPeriod(level));
+    llvm::SmallVector<int64_t> steps;
+    for (size_t i = 1; i < line.size(); ++i)
+      steps.push_back((line[i].second - line[i - 1].second) /
+                      (covered.empty() || !covered[i]
+                           ? 1
+                           : line[i].first - line[i - 1].first));
+    if (llvm::all_equal(steps) && (steps.empty() || steps[0] == periods[level]))
+      return std::nullopt;
+    bool front = line.front().first == 0 && steps.size() >= 2 &&
+                 llvm::all_equal(llvm::ArrayRef(steps).drop_front());
+    bool back = line.back().first == trips - 1 && steps.size() >= 2 &&
+                llvm::all_equal(llvm::ArrayRef(steps).drop_back());
+    if (front || back)
+      return NotAffine{loops[level], front, !front && back};
+    return peelAround(loops[level], line, trips, covered);
+  };
 
   for (const Sample &sample : samples) {
     int64_t expected = base;
@@ -7031,56 +7322,17 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
     // Find the innermost loop along which this sample breaks the pattern,
     // and whether only the loop's first or last iteration differs.
     for (int64_t level = static_cast<int64_t>(loops.size()) - 1; level >= 0;
-         --level) {
-      auto trips = pulse::constantTripCount(loops[level]).value_or(0);
-      // The simulated iterations along this loop, from the samples: an
-      // extrapolated loop has few of its trips among them.
-      llvm::SmallVector<std::pair<int64_t, int64_t>> line;
-      for (const Sample &other : samples) {
-        bool along = true;
-        for (auto [i, k] : llvm::enumerate(other.iteration))
-          if (static_cast<int64_t>(i) != level && k != sample.iteration[i])
-            along = false;
-        if (along && other.iteration[level] >= 0 &&
-            other.iteration[level] < trips)
-          line.push_back({other.iteration[level], at.lookup(other.iteration)});
-      }
-      llvm::SmallVector<bool> covered;
-      if (!covers.empty())
-        coveredLine(line, op, loops, level, sample.iteration, samples, at,
-                    covers, trips);
-      llvm::sort(line);
-      line.erase(std::unique(line.begin(), line.end(),
-                             [](const auto &a, const auto &b) {
-                               return a.first == b.first;
-                             }),
-                 line.end());
-      if (!covers.empty())
-        markCovered(line, covered, loops[level],
-                    llvm::ArrayRef(sample.iteration).take_front(level), covers);
-      llvm::SmallVector<int64_t> steps;
-      for (size_t i = 1; i < line.size(); ++i)
-        steps.push_back((line[i].second - line[i - 1].second) /
-                        (covered.empty() || !covered[i]
-                             ? 1
-                             : line[i].first - line[i - 1].first));
-      if (llvm::all_equal(steps) &&
-          (steps.empty() || steps[0] == periods[level]))
-        continue;
-      bool front = line.front().first == 0 && steps.size() >= 2 &&
-                   llvm::all_equal(llvm::ArrayRef(steps).drop_front());
-      bool back = line.back().first == trips - 1 && steps.size() >= 2 &&
-                  llvm::all_equal(llvm::ArrayRef(steps).drop_back());
-      if (front || back)
-        return NotAffine{loops[level], front, !front && back};
-      return peelAround(loops[level], line, trips, covered);
-    }
+         --level)
+      if (auto problem = alongLoop(level, sample))
+        return problem;
     return NotAffine{loops.back()};
   }
   // The extrapolations of the loops around the op, in list order.
   llvm::SmallVector<std::pair<unsigned, size_t>, 4> around;
   for (auto [level, loop] : llvm::enumerate(loops))
-    for (unsigned place : extrapolationsByLoop.of(loop, extrapolations))
+    for (llvm::SmallVector<unsigned, 2> scratch;
+         unsigned place :
+         extrapolationsByLoop.of(loop, extrapolations, scratch))
       around.push_back({place, level});
   llvm::sort(around);
   for (auto [place, level] : around)
@@ -7091,6 +7343,11 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
       // rounds that were not: they move what the simulated ones moved.
       if (periods[level] == 0 && op->hasAttr(pulse::kCallProxyAttr))
         continue;
+      // The simulated iterations move it otherwise than the skipped ones:
+      // what walking every iteration would peel along the loop.
+      if (auto problem =
+              alongLoop(static_cast<int64_t>(level), samples.front()))
+        return problem;
       return NotAffine{loops[level]};
     }
 
