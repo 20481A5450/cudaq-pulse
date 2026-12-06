@@ -169,7 +169,7 @@ def device() -> None:
         ancilla = (1.35, 0.3, 1.9, h)
         _box(ax, p, *storage, "storage\nlinear mode, many levels", p.drive, weight="bold")
         _box(ax, p, *buffer, "buffer\nlossy linear mode", p.q, weight="bold")
-        _box(ax, p, *element, "nonlinear\nelement", p.muted, planned=True, size=8)
+        _box(ax, p, *element, "nonlinear\nelement", p.muted, size=8)
         _box(ax, p, *ancilla, "ancilla\ntransmon", p.readout, weight="bold")
         mid = storage[1] + h / 2
         _line(ax, p, [storage[0] + storage[2], element[0]], [mid, mid])
