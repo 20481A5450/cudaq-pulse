@@ -354,10 +354,47 @@ A fill shorter than its window is completed with
 waits: centred by default, or at the window's start or end with
 ``align="start"`` or ``align="end"``. A fill longer than its window is a
 ``CompilationError`` that gives both lengths; shorten the fill or raise the
-threshold. In this version a fill drives and waits on its own qudit's drive
-line, at that line's tone, and may shift the tone's phase by constants that
-add up to zero; a readout, a ``sync``, a change of frequency, another line
-or a classical call in a fill is a ``CompilationError``.
+threshold. In this version a fill drives and waits on drive lines, each at
+that line's tone, and may shift those tones' phases by constants that add up
+to zero on each; a readout, a ``sync``, a change of frequency, a readout
+line, a coupling line or a classical call in a fill is a
+``CompilationError``.
+
+**Other qudits' lines.** A fill may drive the drive lines of other qudits,
+which it names as a kernel does (see :doc:`kernels`), when each of those lines
+is idle over the whole window:
+
+.. code-block:: python
+
+   BUFFER = {qs.qudits[0]: qs.qudits[1]}
+
+   @pulse.kernel
+   def hold(q, window):
+       drive(get_drive_line(q), square(window, 0.05))
+       drive(get_drive_line(BUFFER[q]), square(window, 0.2))
+
+   held = compiled.replace_idle(
+       pulse.IdleReplacement(hold, threshold=40, qudits=[qs.qudits[0]])
+   )
+
+Every line the fill plays on starts the window where the qudit's own line
+does, and ends it there too (the lines meet in a ``sync`` at both ends). The
+window is left alone, and its ``result`` says why, when one of those lines
+is not idle over the whole window:
+
+- an operation on it, its qudit's readout, a coupling line that reaches its
+  qudit, or its tone played from another line, in any round
+  (``qudit 1 is busy from 120 to 160``);
+- a change of its tone's phase or frequency, or a ``sync`` of it, in the
+  window;
+- its idle time there is in or next to an arm of a branch, comes after a
+  wait whose length is known only when the program runs, or differs between
+  rounds.
+
+It is also left alone when the fills of two windows drive one line in one
+of its idle stretches (both are), when it is that line's own window (a window
+whose line another window's fill drives is not filled again), and when the
+filled program would move an operation of the kernel.
 
 **Loops.** A window in a loop is written once, in the loop's body, and the
 loop stays rolled: a thousand rounds compile as nine do. A ``sync`` of the
@@ -941,6 +978,37 @@ ancilla at cycle 292, against 208 with the readouts written in place.
 Under ``"alap_rcp"``, which places from the end, the difference can fall
 the other way (0 against 8 in the same rounds). Whether the call returns
 its measurement changes nothing here: it is placed the same.
+
+Under ``"rcp"`` and ``"alap_rcp"`` the function a call runs may have more
+drives or readouts at once than the control system runs at once. The call
+then runs a copy of it scheduled again under the limits: its operations
+alone, from cycle 0, each as early as its lines and the free drive and
+readout units allow, each readout holding its line for the feedback latency
+as in place, then its phase and frequency changes placed. Each line
+keeps its operations in the function's order and only their starts move,
+so the copy may last longer than the function, and the call lasts the
+copy's length. The copy is a private function of the module, directly after
+the function, named after it and the limits: ``@layer.limit4.2`` is
+``@layer`` scheduled for four drives and two readouts at once, and a switch
+penalty is a third number (``@layer.limit4.2.8``). A function that reads
+out is scheduled with the feedback latency as well, and a latency that is
+not 0 ends the name (``@measure.limit4.2.lat50``). The copy states
+``pulse.scheduled_from = @layer`` and ``pulse.lane_limits = array<i64: 4, 2,
+0, 0>`` (drives, readouts, switch penalty, latency). Every call of the function shares one copy, with the same name and
+text in every process, and a copy the module already holds for the same
+limits is run as it is. The function itself is not changed, and it is not a
+program of its own once no call runs it. A function that keeps the limits,
+and every function under ``"asap"`` and ``"alap"``, runs as it is written.
+On lines whose controller starts operations less often than every cycle
+of the program clock no copy is made yet, and such a call is refused,
+naming the controller's step.
+
+A backend sees the copy where it sees the call. The module the schedule
+passes leave keeps its calls, each naming the function it runs, the copy
+included; ``pulse-expand-calls`` writes each call out from that function and
+removes the copies and the functions they were made of. ``load`` writes the
+calls out the same way, so a loaded program, its export and its simulation
+hold the copy's operations, each later by its call's start.
 
 A call of another function of the module is a placed ``pulse.call``: it
 states its start and its length (``start_cycles`` and ``duration_cycles``,

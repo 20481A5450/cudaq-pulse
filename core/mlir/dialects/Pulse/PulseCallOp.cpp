@@ -98,6 +98,18 @@ LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &symbols) {
   return success();
 }
 
+Operation *CallOp::getCalledFunction() {
+  return SymbolTable::lookupNearestSymbolFrom(*this, getCalleeAttr());
+}
+
+Operation *CallOp::getDefinition() {
+  Operation *called = getCalledFunction();
+  if (!called)
+    return nullptr;
+  auto from = called->getAttrOfType<FlatSymbolRefAttr>(kScheduledFromAttr);
+  return from ? SymbolTable::lookupNearestSymbolFrom(called, from) : called;
+}
+
 } // namespace pulse
 
 #define GET_OP_CLASSES

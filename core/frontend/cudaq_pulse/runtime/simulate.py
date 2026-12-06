@@ -1789,6 +1789,11 @@ def _step_range(support: tuple[float, float], t0: float, h: float, steps: int) -
     """The steps, of an interval from *t0* in steps of *h*, that a drive term
     with this support can be nonzero on."""
     start, end = support
+    # As Python floats: a term that plays throughout ends at
+    # sys.float_info.max, and dividing that by a NumPy float (a NumPy t_end
+    # makes h one) overflows with a RuntimeWarning, where a Python float
+    # gives inf silently.
+    t0, h = float(t0), float(h)
     # Clamped as floats first: a term that plays throughout has a huge or
     # infinite duration.
     lo = int(math.floor(min(max((start - t0) / h - 1, 0.0), float(steps))))

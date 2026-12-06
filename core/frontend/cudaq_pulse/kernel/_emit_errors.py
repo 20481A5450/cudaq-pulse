@@ -346,6 +346,19 @@ def call_error(
     )
 
 
+def unknown_op(emitter: Any, fname: str, call_args: list[Any]) -> tuple[Any, ...]:
+    """What ``_emit_pulse_call`` does for a name the op table has not:
+    ``"subscript"`` is the read the tracer's loop hands over when Python
+    refused it (a dict keyed by qudit handles read with one of the kernel's
+    qudits gives the handle and its entry, ``_qudit_handles``); any other
+    name is an error."""
+    if fname == "subscript":
+        from ._qudit_handles import subscripted
+
+        return subscripted(emitter, *call_args)
+    raise CompilationError(f"unknown pulse op: {fname}", code="unknown_name")
+
+
 def named_subscript(error: Exception, obj: Any, index: Any) -> CompilationError | None:
     """The error in place of *error*, the tracer's for ``obj[index]`` read,
     assigned or deleted that Python refused, when *index* is or holds a

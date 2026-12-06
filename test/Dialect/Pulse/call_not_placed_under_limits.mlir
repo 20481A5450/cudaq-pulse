@@ -8,7 +8,10 @@
 
 // Under resource limits a call takes a lane for each pulse of the function
 // it runs, all at one start. A function with more pulses at once than may
-// run at once has no such start: its call is refused.
+// run at once is run as its copy under the limits, named after it and the
+// limits. A module that holds a function of that name which is not such a
+// copy (here, one written by hand without pulse.scheduled_from) has its
+// call refused, naming it.
 
 !d = !pulse.drive_line
 !t = !pulse.tone
@@ -23,13 +26,17 @@ func.func private @both(%a: !d, %at: !t, %b: !d, %bt: !t) -> (!d, !t, !d, !t) at
   return %a1, %at1, %b1, %bt1 : !d, !t, !d, !t
 }
 
+func.func private @both.limit1.2(%a: !d, %at: !t, %b: !d, %bt: !t) -> (!d, !t, !d, !t) attributes {pulse.length_cycles = 0 : i64, pulse.schedule_state = #pulse.schedule_state<timed>} {
+  return %a, %at, %b, %bt : !d, !t, !d, !t
+}
+
 // With two drives at once the call starts at 0 and both drives run.
 // CHECK-LABEL: func.func @main(
 // CHECK: pulse.call @both({{.*}}<{duration_cycles = 40 : i64, start_cycles = 0 : i64}>
 func.func @main(%qa: !pulse.qudit, %qb: !pulse.qudit) {
   %a, %at = pulse.get_drive_line %qa : (!pulse.qudit) -> (!d, !t)
   %b, %bt = pulse.get_drive_line %qb : (!pulse.qudit) -> (!d, !t)
-  // expected-error @+1 {{the function this call runs has 2 drives at once, and 1 may run at once; a function a call runs keeps the resource limits by itself}}
+  // expected-error @+1 {{calls @both, which has more pulses at once than may run at once, and the module holds a @both.limit1.2 that is not @both scheduled again under these limits}}
   %r:4 = pulse.call @both(%a, %at, %b, %bt) : (!d, !t, !d, !t) -> (!d, !t, !d, !t)
   return
 }

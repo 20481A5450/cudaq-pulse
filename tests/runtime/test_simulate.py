@@ -768,3 +768,32 @@ def test_a_simulation_result_prints_on_one_line():
         f"<SimulationResult qudits (0,), dims (2,), 1 measurement, 1 branch, {records}, "
         f"{start} to {end} ns, acceptance 0.5>"
     )
+
+
+@pulse.kernel
+def _x90_beside_readout(data, ancilla):
+    data_drive = get_drive_line(data)
+    ancilla_readout = get_readout_line(ancilla)
+    drive(data_drive, data_drive.get_calibration(pulse.gates.X90))
+    sync(data_drive, ancilla_readout)
+    readout(ancilla_readout, ancilla_readout.get_calibration(pulse.gates.READOUT))
+
+
+@pytest.mark.parametrize(
+    "numpy_floats",
+    [{"t_end": np.float64(45.0)}, {"t_end": 45.0, "dt_ns": np.float64(0.02)}],
+    ids=["t_end", "dt_ns"],
+)
+def test_a_numpy_t_end_or_dt_ns_simulates_as_a_python_float_without_warning(numpy_floats):
+    # A drive term that plays throughout ends at sys.float_info.max; with a
+    # NumPy t_end its range of steps overflowed with "overflow encountered in
+    # scalar divide", once per such term (#642). The step is t_end over a
+    # whole number of steps, so a NumPy dt_ns is checked too.
+    system = pulse.quantum_system("transmon_surface17")
+    d5, z2 = system.qudit("D5"), system.qudit("Z2")
+    python_floats = {key: float(value) for key, value in numpy_floats.items()}
+    expected = pulse.simulate(_x90_beside_readout, d5, z2, **python_floats)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = pulse.simulate(_x90_beside_readout, d5, z2, **numpy_floats)
+    assert np.array_equal(result.density_matrix, expected.density_matrix)

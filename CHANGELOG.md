@@ -53,6 +53,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `SimulationResult` docstring and the simulation page now say which
   reference `density_matrix` is in: an idle on a moved qudit shows no phase
   there.
+- **A function a call runs may have more pulses at once than may run at
+  once.** Under `rcp` and `alap_rcp` such a function was refused ("has 9
+  drives at once, and 4 may run at once"). The schedule passes now schedule a
+  copy of it under the limits, and its calls run the copy: a private
+  function directly after it, named after it and the limits
+  (`@layer.limit4.2` for four drives and two readouts at once, a switch
+  penalty a third number, `.lat50` for the feedback latency a function
+  that reads out is scheduled with), stating `pulse.scheduled_from` and
+  `pulse.lane_limits`. Each line keeps its operations in the function's
+  order; only their starts move, a readout holds its line for the latency
+  as in place, and the call lasts the copy's length. All
+  calls of the function share one copy, named and written alike in every
+  process; the function itself is unchanged. `pulse-expand-calls` and
+  `load` write the calls out from the copy. In C++,
+  `pulse::CallOp::getCalledFunction()` and `getDefinition()` give the
+  function a call runs and the function that one was made of. A copy for
+  lines whose controller starts operations less often than every program
+  cycle is not made yet: such a call is refused, naming the controller's
+  step.
 - **A pump at a coupling line's tone.** The coupling line of two qudits
   whose coupling's operator turns in their references (`operator=`, or the
   model's exchange) has a tone, `line.tone`, at `|p f_a + q f_b|`;
@@ -300,6 +319,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   pulse that drives such a coupling (it is on at `strength_hz` throughout),
   and so no pumped process and no cat-qubit target. Couplings given no
   operator, and every system, program and result without one, are unchanged.
+- **A fill drives other qudits' idle drive lines.** An `IdleReplacement` fill
+  may drive and wait on other qudits' drive lines, each at its own tone, when
+  each of those lines is idle over the whole window: every line it plays on
+  starts and ends the window with the qudit's own. A window is left alone,
+  and its `result` says why, when such a line is busy in it, when the fills
+  of two windows drive one line in one of its idle stretches, or when it is
+  that line's own window. Programs without idle replacement compile as they
+  did.
+- **A kernel names a qudit it was not given.** A qudit handle a kernel reads
+  from a global or a closure (`qs.qudits[2]`) is that qudit, and a dict keyed
+  by qudit handles may be read with one of the kernel's qudits
+  (`BUFFER[q]`). A kernel whose qudits are runtime (annotated `Qudit` or
+  `Register`) still names qudits by its parameters only. Programs that compiled
+  before compile as they did.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
@@ -1913,6 +1946,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
+  in scalar divide".** Each drive term that plays throughout raised one
+  `RuntimeWarning`, while a Python float was silent; the states were already
+  the same (#642).
 - **`controller.sample_waveform` validates `duration_cycles`.** A non-real or
   boolean `duration_cycles` now raises `pulse.InvalidTypeError` naming it, and
   zero, negative, NaN, infinite or non-whole-sample durations raise
