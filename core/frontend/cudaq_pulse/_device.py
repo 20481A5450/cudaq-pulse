@@ -61,7 +61,6 @@ if TYPE_CHECKING:
     from array import array
 
     from ._system import ControlSystem
-    from ._units import Time
     from .gates import Gate
     from .quantum_systems.base import (
         Coupling,
@@ -72,7 +71,6 @@ if TYPE_CHECKING:
         VirtualZ,
     )
     from .quantum_systems.calibration import Calibration
-    from .quantum_systems.drift import ParameterDriftModel
 
     type _MaybeSystem = QuantumSystem | None
 
@@ -436,16 +434,13 @@ class QuantumSystem:
     ``control_system`` is the ``ControlSystem`` that plays it, if given;
     ``compile(kernel, quantum_system=dev)`` checks every program against it.
 
-    A quantum system built with ``parameter_drift=`` drifts (see
-    ``cudaq_pulse.quantum_systems.drift``): ``physical_qudits`` are its
-    calibrated values, all that compiling reads, and ``true_qudits`` the
-    values ``simulate`` plays, which drift as it runs and as
-    ``advance(duration)`` moves time on; ``parameter_drift`` is the model of
-    each drifting qudit and ``parameter_drift_time`` the drift time so far.
-    It equals its non-drifting twin: the same fingerprint, compiled programs
-    and exports. Without drift, ``true_qudits`` is ``physical_qudits``,
-    ``parameter_drift`` and ``parameter_drift_time`` are ``None`` and
-    ``advance`` raises.
+    A ``Drift`` (``cudaq_pulse.quantum_systems.drift``) gives the system at
+    an age, ``drift(qs, age)``: ``physical_qudits`` and ``couplings`` are
+    its calibrated values, all that compiling reads, and ``true_qudits`` and
+    ``true_couplings`` the values ``simulate`` plays. It equals the system
+    it was made from: the same fingerprint, compiled programs and exports.
+    Without drift, ``true_qudits`` is ``physical_qudits`` and
+    ``true_couplings`` is ``couplings``.
     """
 
     # The registered name the quantum system was made from, as ``as_dict`` writes it.
@@ -813,15 +808,12 @@ class QuantumSystem:
         @property
         def frequency_frame(self) -> str: ...
 
-        # Parameter drift: read by __getattr__ without drift, and set by the
-        # drifting subclass (quantum_systems.drift).
+        # Drift: read by __getattr__ without drift, and set by the system at
+        # a drift age (quantum_systems.drift).
         @property
         def true_qudits(self) -> Mapping[int, PhysicalQudit]: ...
         @property
-        def parameter_drift(self) -> Mapping[int, ParameterDriftModel] | None: ...
-        @property
-        def parameter_drift_time(self) -> Time | None: ...
-        def advance(self, duration: Time) -> None: ...
+        def true_couplings(self) -> Sequence[Coupling]: ...
 
     def __getattr__(self, name: str) -> Any:
         """The description's fields, properties and methods, read from the
@@ -858,20 +850,8 @@ class QuantumSystem:
             return getattr(self.__dict__["_description"], name)
         if name == "true_qudits":
             return self.__dict__["_description"].qudits
-        if name == "parameter_drift" or name == "parameter_drift_time":
-            return None
-        if name == "advance":
-            system = self.name
-
-            def advance(duration: Any) -> None:
-                from ._errors import UnsupportedError
-
-                raise UnsupportedError(
-                    f"quantum system {system!r} is built without parameter drift, so it has no "
-                    "drift time to advance; pass parameter_drift= to pulse.quantum_system"
-                )
-
-            return advance
+        if name == "true_couplings":
+            return self.__dict__["_description"].couplings
         raise AttributeError(
             f"'QuantumSystem' object has no attribute {name!r}", name=name, obj=self
         )
@@ -885,17 +865,8 @@ class QuantumSystem:
         with *changes* in their place:
         ``qs.replace(qudits={**qs.physical_qudits, 0: qudit})`` changes one
         qudit. The values are the calibrated ones, so the variant has no
-        ``calibration`` of its own.
-
-        ``parameter_drift`` and ``parameter_drift_seed`` give the variant
-        drift, as ``pulse.quantum_system`` takes them; a variant without them
-        does not drift. ``qs.replace(parameter_drift=True)`` changes nothing
-        else, so it keeps the calibration and the fingerprint."""
+        ``calibration`` of its own, and no drift age."""
         described = self._description
-        if "parameter_drift" in changes or "parameter_drift_seed" in changes:
-            from .quantum_systems.drift import _replaced
-
-            return _replaced(self, changes)
         layout = changes.pop(
             "layout", None if self.layout == tuple(sorted(described.qudits)) else self.layout
         )
@@ -909,7 +880,7 @@ class QuantumSystem:
             raise InvalidTypeError(
                 f"QuantumSystem.replace() got an unexpected keyword argument {unknown[0]!r}; "
                 f"it takes {', '.join(_DESCRIPTION_FIELDS[:-1])}, frames, readout_crosstalk, "
-                "layout, control_system, clock_ghz, parameter_drift and parameter_drift_seed"
+                "layout, control_system and clock_ghz"
             )
         if "name" in changes:
             new_name = changes["name"]
@@ -1026,7 +997,7 @@ def _calibrated(
 ) -> QuantumSystem:
     base = target
     if calibration is not None:
-        target = calibration._apply(target)
+        target = calibration._apply(target, spec)
     elif spec == "transmon_surface17":
         from .quantum_systems.calibration import shipped_calibration
 
@@ -1235,6 +1206,14 @@ def _checked(config: Mapping[str, Any], source: str, problems: list[Problem]) ->
             )
         )
     for key in sorted(set(config) - set(_CONFIG_KEYS) - _RESERVED_CONFIG, key=str):
+        if key in ("tunings", "controls", "interactions", "calibrated"):
+            # What a system lists after its qudits and couplings, read after
+            # the rest (quantum_systems.components.declared_in): noted, not a
+            # problem.
+            from ._coupling_lines import declares
+
+            problems.append(declares(key, config[key]))
+            continue
         close = _closest(str(key), _CONFIG_KEYS)
         problems.append(
             Problem(
@@ -1299,6 +1278,25 @@ def _checked(config: Mapping[str, Any], source: str, problems: list[Problem]) ->
     if target is not None and crosstalk is not None:
         target = _with_crosstalk(target, crosstalk, problems)
     if problems or target is None:
+        if problems and target is not None:
+            # Only notes of what the file declares, perhaps.
+            from .quantum_systems.components import declared_in
+
+            return declared_in(
+                config,
+                problems,
+                target,
+                lambda described, control: _calibrated(
+                    described,
+                    spec if isinstance(spec, str) else None,
+                    source,
+                    layout,
+                    calibration,
+                    control,
+                    clock_ghz,
+                ),
+                control,
+            )
         return None
     try:
         return _calibrated(
@@ -1311,6 +1309,12 @@ def _checked(config: Mapping[str, Any], source: str, problems: list[Problem]) ->
             clock_ghz,
         )
     except (KeyError, ValueError) as error:
+        # What the quantum system itself finds wrong, as with its control
+        # system's coupling lines, keeps its own paths.
+        found = getattr(error, "problems", None)
+        if found and all(p.path.startswith("control_system.") for p in found):
+            problems.extend(found)
+            return None
         problems.append(
             Problem(
                 f"does not fit quantum system {name!r}: {Exception.__str__(error)}",
@@ -1390,8 +1394,6 @@ def quantum_system(
     measurement_run: str | None = None,
     control_system: ControlSystem | None = None,
     clock_ghz: float | None = None,
-    parameter_drift: bool | ParameterDriftModel | Mapping[int, ParameterDriftModel] = False,
-    parameter_drift_seed: int | None = None,
     frames: str = "dressed",
 ) -> QuantumSystem:
     """A quantum system: a registered one by name, or one built from its qudits.
@@ -1436,14 +1438,8 @@ def quantum_system(
     does not precess at its neighbours' shift; ``"bare"`` at its
     ``frequency_hz``. A system without couplings is the same either way.
 
-    ``parameter_drift`` makes the simulated system's qudit parameters drift
-    (``cudaq_pulse.quantum_systems.drift``): ``True`` for the default
-    ``ParameterDrift()`` on every qudit, a drift model for that model on
-    every qudit, or ``{qudit: model}`` for only those qudits (keyed as
-    ``physical_qudits``). Compiling reads only the calibrated values, so the
-    system equals its non-drifting twin; ``simulate`` plays its true values,
-    ``QuantumSystem.true_qudits``. ``parameter_drift_seed`` (an int) makes
-    the drift repeat; by default each system drifts its own way.
+    A ``Drift`` (``cudaq_pulse.quantum_systems.drift``) gives the system at
+    a drift age, ``drift(qs, age)``.
 
     Arguments with problems raise ``QuantumSystemDefinitionError`` listing all of
     them, each at the argument it is in.
@@ -1508,8 +1504,6 @@ def quantum_system(
             and measurement_run is None
             and control_system is None
             and clock_ghz is None
-            and not parameter_drift
-            and parameter_drift_seed is None
             and frames == "dressed"
         ):
             return _calibrated(
@@ -1522,8 +1516,6 @@ def quantum_system(
             and measurement_run is None
             and control_system is None
             and clock_ghz is None
-            and not parameter_drift
-            and parameter_drift_seed is None
             and frames == "dressed"
         ):
             from .quantum_systems._registry import current_quantum_system
@@ -1574,11 +1566,6 @@ def quantum_system(
         raise QuantumSystemDefinitionError(
             f"{_count(len(problems), 'problem')} in pulse.quantum_system()", problems=problems
         )
-    if parameter_drift or parameter_drift_seed is not None:
-        from .quantum_systems.drift import _replaced
-
-        drift = {"parameter_drift": parameter_drift, "parameter_drift_seed": parameter_drift_seed}
-        found = _replaced(found, drift)
     return found
 
 

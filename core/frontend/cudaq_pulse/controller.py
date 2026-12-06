@@ -94,6 +94,7 @@ if TYPE_CHECKING:
     from ._controller_cost import ProcessorUsage as ProcessorUsage
     from ._controller_cost import UsageReport as UsageReport
     from ._controller_cost import usage as usage
+    from ._coupling_lines import CouplingLine as CouplingLine
     from ._device import QuantumSystem
     from ._op_classes import ExpressionTerm as ExpressionTerm
     from ._op_classes import OpClass as OpClass
@@ -112,6 +113,7 @@ __all__ = [
     "FORMAT",
     "ControllerLimitError",
     "ControllerUsage",
+    "CouplingLine",
     "DriveLine",
     "Event",
     "ExpressionTerm",
@@ -917,6 +919,7 @@ def _walk(
     slots: list[int] | None = None,
     summary: tuple[list[tuple[int, ...]], list[tuple[int, int, int]] | None] | None = None,
     segments: list[Any] | None = None,
+    phases: list[Any] | None = None,
 ) -> tuple[
     list[Any],
     list[dict[str, Any]],
@@ -943,7 +946,9 @@ def _walk(
     (``_clocks.own_run_time``), and the line events off its grid are
     returned as (index, start, duration) in program cycles, with the
     violations of what they compute at run time. *slots* gets the
-    runtime-qudit slot of each line (-1 for none)."""
+    runtime-qudit slot of each line (-1 for none). With *summary* and no
+    *own*, a list *phases* gets each drive's phase in exact turns
+    (``_line_limits._Phases``)."""
     if values:
         if lowered.parameters:
             raise ValueError(
@@ -962,7 +967,7 @@ def _walk(
         with lowered._lock:
             if own is None:
                 lines, events = module.controller_events(
-                    _PARAMETERS, _AMPLITUDES, slots, repeats, periods, segments
+                    _PARAMETERS, _AMPLITUDES, slots, repeats, periods, segments, phases
                 )
             else:
                 ratio = own.ratio
@@ -1024,6 +1029,19 @@ def _walk(
         for line in lines:
             line["fine_delay_ns"] = fine.get((line["role"], line["qudit"]), 0.0)
     return lines, events, frames, off_grid, problems
+
+
+def _check_walk(lowered: ScheduledKernel, phases: list[Any]) -> tuple[list[Any], list[Any]]:
+    """The lines and events of the check walk of *lowered* playing every
+    iteration of every loop, at the values of its call where it has them;
+    the list *phases* gets each drive's phase in exact turns
+    (``_line_limits._Phases``)."""
+    module = lowered._concrete()
+    with lowered._lock:
+        lines, events = module.controller_events(
+            _PARAMETERS, _AMPLITUDES, None, None, None, None, phases
+        )
+    return lines, events
 
 
 def _walk_structured(
@@ -1535,8 +1553,11 @@ def unroll(program: Mapping[str, Any]) -> dict[str, Any]:
 
     A program already in format /1 is returned as it is. Times, iterations
     and references are those of the /1 export of the same kernel; a phase
-    is its first iteration's plus its steps, equal up to rounding; branches
-    are numbered in the order they first appear.
+    is its first iteration's plus its steps, taken into (-pi, pi], and
+    equals the /1 export's modulo a turn up to the rounding of that sum (at
+    the ends of the range the two can list pi and the double nearest -pi
+    for one phase); branches are
+    numbered in the order they first appear.
     """
     what = 'unroll() takes an exported program (a mapping with a "format")'
     if not isinstance(program, Mapping):
@@ -1719,13 +1740,15 @@ def unroll(program: Mapping[str, Any]) -> dict[str, Any]:
                 (tone,) = item["tones"]
                 phase = tone["phase_rad"]
                 if phase is not None:
-                    phase += sum(
+                    steps = sum(
                         j * step
                         for (_, _, j, _, _), step in zip(
                             loops, tone.get("phase_step_rad", ()), strict=False
                         )
                         if j and step is not None
                     )
+                    if steps:
+                        phase = _stepped(phase, steps)
             if kind == "frame_update":
                 event["op"] = item["op"]
                 event["value"] = resolve(item["value"])
@@ -3138,6 +3161,18 @@ def _copies(
         out.append(copy)
 
 
+def _stepped(phase: float, steps: float) -> float:
+    """*phase* moved on by *steps*, in (-pi, pi] as an export lists a phase.
+    The sum is made in double: it is the listed phase of that iteration,
+    modulo a turn, up to the rounding of the product of the iteration and
+    the step. The double nearest -pi is a little more than -pi: a sum that
+    is that double is kept, and one taken there from beyond (-pi, pi] is
+    listed as pi."""
+    total = phase + steps
+    moved = math.remainder(total, 2.0 * math.pi)
+    return math.pi if moved == -math.pi and total != moved else moved
+
+
 def _iteration(given: Sequence[int | None], copies: tuple[int, ...]) -> list[int]:
     """An event's iteration in format /2, a rolled loop's ``None``, with the
     rolled loops' iterations *copies* in their places."""
@@ -3767,6 +3802,7 @@ class ControllerNames(Protocol):
     UsageReport: type[UsageReport]
     WaveformMemoryScope: type[WaveformMemoryScope]
     if TYPE_CHECKING:
+        CouplingLine: type[CouplingLine]
         DriveLine: type[DriveLine]
         ReadoutLine: type[ReadoutLine]
         UpdateBus: type[UpdateBus]
@@ -3837,6 +3873,7 @@ class _Loaded(str):
 # The names _Loaded imports from elsewhere than _controller_cost: building
 # an enum costs more than the rest of an export.
 _ELSEWHERE = {
+    "CouplingLine": "cudaq_pulse._coupling_lines",
     "DriveLine": "cudaq_pulse._system",
     "ReadoutLine": "cudaq_pulse._system",
     "UpdateBus": "cudaq_pulse._system",
@@ -3878,6 +3915,7 @@ class _ControllerModule(types.ModuleType):
         OpClass: Any
         OpCounts: Any
         OpCycles: Any
+        CouplingLine: Any
         DriveLine: Any
         ReadoutLine: Any
         UpdateBus: Any
@@ -3894,6 +3932,7 @@ class _ControllerModule(types.ModuleType):
     OpClass = _Loaded("OpClass")
     OpCounts = _Loaded("OpCounts")
     OpCycles = _Loaded("OpCycles")
+    CouplingLine = _Loaded("CouplingLine")
     DriveLine = _Loaded("DriveLine")
     ReadoutLine = _Loaded("ReadoutLine")
     UpdateBus = _Loaded("UpdateBus")

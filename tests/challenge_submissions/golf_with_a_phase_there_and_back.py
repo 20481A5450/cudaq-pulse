@@ -6,7 +6,7 @@ import cudaq_pulse as pulse
 
 SCHEDULE = "rcp"
 
-# A CZ is a flux pulse. Flux lines are not modeled yet, so its 98 ns slot idles both qubits.
+# A CZ is a flux pulse. The calibrated CZ sends no pulse yet, so its 98 ns slot idles both qubits.
 CZ_SLOT = 98 * pulse.ns
 
 

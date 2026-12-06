@@ -218,11 +218,14 @@ What the simulator models, and what it does not:
   qudit's assignment error.
 - **The couplings are simulated**, always on, at the strengths in the
   table below.
-- **Flux lines are not modeled.** On the chip a CZ is a flux pulse that
-  moves a qudit's frequency. Here a ``FluxCZ`` holds the gate's duration,
-  |s17-cz-ns| with its buffers of |s17-cz-buffer-ns|, and sends no pulse:
-  a kernel waits for that time on both qudits. So a schedule has the right
-  length, and a simulation of it has no entangling gate.
+- **The calibrated CZ sends no pulse.** On the chip a CZ is a flux pulse
+  that moves a qudit's frequency. A kernel can send such a pulse itself, on
+  the coupling line of the qudit (``get_coupling_line``), and the CPU
+  simulation moves the qudit's frequency with it. The calibrated ``FluxCZ``
+  does not do that yet: it holds the gate's duration, |s17-cz-ns| with its
+  buffers of |s17-cz-buffer-ns|, and a kernel waits for that time on both
+  qudits. So a schedule has the right length, and a simulation of the
+  calibrated gate has no entangling gate.
 
 One round of error correction
 -----------------------------

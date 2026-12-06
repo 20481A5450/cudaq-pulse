@@ -216,11 +216,11 @@ def _describe(doctree: nodes.document, srcdir: Path) -> None:
         while f"figure-description-{count}" in doctree.ids:
             count += 1
         ident = f"figure-description-{count}"
-        for twin in (figure or parent).findall(nodes.image):
-            if twin.get("alt") == alt:
-                twin["alt"] = short
-                twin["a11y-described"] = True
-                twin["classes"].append(_TIE + ident)
+        twins = [twin for twin in (figure or parent).findall(nodes.image) if twin.get("alt") == alt]
+        for twin in twins:
+            twin["alt"] = short
+            twin["a11y-described"] = True
+            twin["classes"].append(_TIE + ident)
         # The name adds the figure's title to the label on screen, which tells
         # one figure's disclosure from the next where a reader lists the
         # page's controls. The name starts with the label's words, so the
@@ -240,7 +240,10 @@ def _describe(doctree: nodes.document, srcdir: Path) -> None:
         if figure is not None:
             figure += details
         else:
-            parent.insert(parent.index(image) + 1, details)
+            # Twins side by side are one drawing at two widths, and a screen
+            # shows one of them: the description follows the last.
+            last = max((twin for twin in twins if twin.parent is parent), key=parent.index)
+            parent.insert(parent.index(last) + 1, details)
 
 
 def _anchor_figures(doctree: nodes.document) -> int:
@@ -420,4 +423,4 @@ def setup(app: Sphinx) -> dict[str, Any]:
     # Raise env_version when the anchors or the markup written into pages
     # change: a build directory from before then reads and writes every page
     # again.
-    return {"env_version": 3, "parallel_read_safe": True, "parallel_write_safe": True}
+    return {"env_version": 4, "parallel_read_safe": True, "parallel_write_safe": True}

@@ -21,11 +21,11 @@ apart, which end in |1> when the drive is on resonance. A frequency error
 turns it away from |1>, so 1 - P(1) measures how well the calibration
 follows the drift.
 
-What is simulated: the simulator plays the QPU, a quantum system built with
-``parameter_drift=``. Programs are compiled from the worker's estimate;
-each batch is ``pulse.simulate`` of the program in use for 400 shots of
-50 us on the drifting system, which plays its true parameters and moves
-its drift clock on by the batch's 20 ms. The Ramsey shots are drawn from
+What is simulated: the simulator plays the QPU, the quantum system at the
+loop's age, ``drift(qs, age)``. Programs are compiled from the worker's
+estimate; each batch is ``pulse.simulate`` of the program in use for 400
+shots of 50 us on that system, which plays its true parameters, and the
+loop moves its age on by the batch's 20 ms. The Ramsey shots are drawn from
 the true frequency with ``cal.ramsey_probability`` (ideal pulses, no
 decay). The drift is far faster than a real quantum system's, so the run
 fits in seconds; the batches also take 20 ms of wall time, and the worker,
@@ -45,7 +45,7 @@ import cudaq_pulse as pulse
 import numpy as np
 from cudaq_pulse.classical import calibration as cal
 from cudaq_pulse.quantum_systems import transmon_surface17
-from cudaq_pulse.quantum_systems.drift import OrnsteinUhlenbeck, ParameterDrift
+from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck
 
 qs = transmon_surface17()
 qudit_index = 0
@@ -55,7 +55,7 @@ area_ns = (pulse_sigma / pulse.ns) * math.sqrt(2 * math.pi) * math.erf(2 / math.
 half_pi_amplitude = math.pi / 2 / (area_ns * qs.drive_amplitude_scale(qudit_index))
 fringe_wait = 1 * pulse.us
 
-drift = OrnsteinUhlenbeck(200e3, correlation_time=10 * pulse.s)
+wander = OrnsteinUhlenbeck(200e3, correlation_time=10 * pulse.s)
 shots_per_batch = 400
 shot_time = 50 * pulse.us  # the program, then the reset before the next shot
 batch_time = shots_per_batch * shot_time
@@ -122,9 +122,8 @@ def calibration_worker(records_in, updates_out):
 # ── The loop ─────────────────────────────────────────────────────────────────
 
 
-def run_batch(program, reset_time, qpu):
-    """One batch of shots of *program* on *qpu*, whose drift time moves on by
-    it; *reset_time* is the rest of each shot's ``shot_time``."""
+def run_batch(program, qpu):
+    """One batch of shots of *program* on *qpu*."""
     result = pulse.simulate(
         program,
         levels=3,
@@ -132,23 +131,17 @@ def run_batch(program, reset_time, qpu):
         quantum_system=qpu,
         shots_count=shots_per_batch,
         seed=0,
-        reset_time=reset_time,
     )
     return 1 - result.level_population(1)
 
 
 def follow(swapping, seed=5):
-    qpu = qs.replace(
-        parameter_drift={qudit_index: ParameterDrift(frequency=drift, t1=None, amplitude=None)},
-        parameter_drift_seed=seed,
-    )
-    calibrated_hz = qpu.physical_qudits[qudit_index].frequency_hz
+    drift = Drift({qudit_index: {"frequency_hz": wander}}, seed=seed)
+    age = 0 * pulse.s
+    calibrated_hz = qs.physical_qudits[qudit_index].frequency_hz
     shots = np.random.default_rng(seed)
     in_use_hz = 0.0
     program = fringe_top.lower(calibrated_system(0.0).qudits[qudit_index])
-    # A recalibration moves only the frequency, so every program the worker
-    # sends has this one's duration.
-    reset_time = shot_time - program.duration
     mean_hz, sigma_hz = 0.0, prior_sigma_hz
     spawn = multiprocessing.get_context("spawn")
     records_in, updates_out = spawn.Queue(), spawn.Queue()
@@ -169,6 +162,7 @@ def follow(swapping, seed=5):
                 in_use_hz, program = fresh
                 swaps += 1
                 lags.append(batch - sent)
+        qpu = drift(qs, age)  # the QPU at this batch's age
         true_offset_hz = qpu.true_qudits[qudit_index].frequency_hz - calibrated_hz
         records = []
         for _ in range(ramsey_shots):
@@ -176,7 +170,8 @@ def follow(swapping, seed=5):
             p1 = cal.ramsey_probability(wait_ns, phase, true_offset_hz)
             records.append((wait_ns, phase, int(shots.random() < p1)))
         records_in.put((batch, records))
-        trace.append((true_offset_hz, in_use_hz, run_batch(program, reset_time, qpu)))
+        trace.append((true_offset_hz, in_use_hz, run_batch(program, qpu)))
+        age += batch_time
         time.sleep(max(0.0, started + batch_time / pulse.s - time.monotonic()))
     records_in.put(None)
     while not isinstance(counts := updates_out.get(), dict):
@@ -199,7 +194,7 @@ if __name__ == "__main__":
     off, _, _, _ = runs[False]
     on, counts, swaps, lags = runs[True]
 
-    print(f"\n=== {batches} batches of {batch_time}, drift sigma {drift.sigma / 1e3:.0f} kHz ===")
+    print(f"\n=== {batches} batches of {batch_time}, drift sigma {wander.sigma / 1e3:.0f} kHz ===")
     print("  time    true offset   calibration in use   error, swaps off   error, swaps on")
     for batch in range(0, batches, 25):
         elapsed = batch * batch_time / pulse.s
@@ -217,7 +212,7 @@ if __name__ == "__main__":
     )
     # The same system without drift: on resonance.
     resonant = fringe_top.lower(qs.qudits[qudit_index])
-    floor = run_batch(resonant, shot_time - resonant.duration, qs)
+    floor = run_batch(resonant, qs)
     print(f"  (on resonance the error is {floor:.4f}: decay and thermal population)")
     tracking = np.sqrt(np.mean((on[settled:, 0] - on[settled:, 1]) ** 2))
     print(f"  calibration tracking error (rms, settled): {tracking / 1e3:.1f} kHz")

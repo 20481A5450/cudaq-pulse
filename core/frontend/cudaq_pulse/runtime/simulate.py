@@ -88,10 +88,19 @@ class Measurement:
     """One execution of a readout: which one, on which (quantum system) qudit, and
     when."""
 
+    #: Which readout: the kernel's ``readout`` calls are numbered from 0 in
+    #: the order the kernel makes them, and a loop written out at compile
+    #: time (see ``unroll_threshold``) makes one readout per round, each with
+    #: its own number.
     readout: int
+    #: The round of each loop around the readout that the program keeps,
+    #: outermost first; empty outside such loops.
     iteration: tuple[int, ...]
+    #: The quantum system's index of the qudit it measured.
     qudit: int
+    #: When it starts, in ns from the start of the program.
     start_ns: float
+    #: When it ends, in ns from the start of the program.
     end_ns: float
 
 
@@ -104,7 +113,11 @@ class Branch:
     -1 where this branch did not measure. With ``branches="sampled"``,
     ``probability`` is the fraction of the shots that took the branch."""
 
+    #: The level each measurement gave, one per entry of
+    #: ``SimulationResult.measurements``; -1 where this branch did not measure.
     levels: tuple[int, ...]
+    #: The branch's probability; with ``branches="sampled"``, the fraction of
+    #: the shots that took it.
     probability: float
     #: The classical calls this branch made, in time order.
     calls: tuple[CallRecord, ...] = ()
@@ -130,9 +143,14 @@ class SimulationResult:
     The state spans the qudits the program uses, ``qudits`` (quantum system
     indices, increasing), with ``dims[i]`` levels on ``qudits[i]``;
     ``density_matrix`` is indexed with ``qudits[0]`` as the least
-    significant digit. Qudits the program does not use are left out, with
-    their couplings, as classical spectators in their ground state.
-    ``measurements`` lists every measurement any path made, in the order of
+    significant digit. It is in each simulated qudit's own reference, which
+    turns at the qudit's frequency in the simulated system, not in the
+    reference of the program's tones: a qudit the simulated system moves
+    away from its tone shows no phase from that move (an idle shows none),
+    while the next pulse on the tone would see it. ``pulse.simulate_map``
+    gives the map seen from the tones. Qudits the program does not use are
+    left out, with their couplings, as classical spectators in their ground
+    state. ``measurements`` lists every measurement any path made, in the order of
     their end times; ``branches`` holds one ``Branch`` per path, with its
     measured levels (one per entry of ``measurements``, -1 where that path
     did not measure), its probability and its classical calls.
@@ -331,7 +349,6 @@ def simulate(
     latency_branching: bool = False,
     quantum_system: Any = None,
     branches: BranchCoverage | str = BranchCoverage.ALL,
-    reset_time: Time | None = None,
 ) -> SimulationResult:
     """Simulate one kernel call on the quantum system it is compiled for.
 
@@ -424,10 +441,11 @@ def simulate(
         A ``QuantumSystem`` to simulate instead of the one the program
         was compiled for: its qudits' frequencies, T1, T2, thermal
         populations, drive strength and readout parameters apply, while the
-        program (its tones and pulses) stays as compiled. A system with
-        parameter drift (``cudaq_pulse.quantum_systems.drift``) plays its
-        true values, ``true_qudits``, whether it is this one or the one the
-        program is compiled for, and the call advances its drift time.
+        program (its tones and pulses) stays as compiled. A system at a drift
+        age (``drift(qs, age)``, ``cudaq_pulse.quantum_systems.drift``)
+        plays its true values, ``true_qudits`` and ``true_couplings``,
+        whether it is this one or the one the program is compiled for; the
+        call moves no time.
     latency_branching:
         With a timeout, branch on whether the answer came in time with the
         probability of the function's latency model; by default, without
@@ -446,17 +464,6 @@ def simulate(
         the average over the shots'
         branches, and ``result.branches`` gives each one's share of the
         shots. It needs ``shots_count``. A ``BranchCoverage`` or its string.
-    reset_time:
-        The time between shots, after each run of the program, as
-        ``200 * pulse.us``: a system with parameter drift advances its drift
-        time by ``shots_count`` (or one) times the program's duration plus
-        this. By default 5 times the longest calibrated T1 of the program's
-        qudits, a passive reset. It changes nothing else, and nothing for a
-        system without drift. A call whose shots take longer than the
-        shortest correlation time of the drift models is split into chunks
-        of whole shots, each at least that long, and each plays the true
-        values at its start; the result merges them, weighted by shots, with
-        the records in shot order.
     """
     from ..compiler import ScheduledKernel
 
@@ -488,30 +495,6 @@ def simulate(
                 f"got {type(program).__name__}"
             )
         lowered = program.lower(*args)
-    if reset_time is not None:
-        options: dict[str, Any] = {
-            "levels": levels,
-            "initial_state": initial_state,
-            "shots_count": shots_count,
-            "seed": seed,
-            "backend": backend,
-            "t_start": 0.0,
-            "t_end": t_end,
-            "dt_ns": dt_ns,
-            "integrator": integrator,
-            "dephasing": dephasing,
-            "handlers": handlers,
-            "readout": readout,
-            "latency_branching": latency_branching,
-            "branches": branches,
-        }
-        system = lowered.quantum_system if quantum_system is None else quantum_system
-        if getattr(system, "_drift", False) is True:
-            return system._simulated(_simulate_lowered, lowered, reset_time, options)  # type: ignore[no-any-return]
-        from ..quantum_systems.drift import _reset_ns
-
-        _reset_ns(reset_time, lowered, system, levels)
-        return _simulate_lowered(lowered, quantum_system=quantum_system, **options)
     return _simulate_lowered(
         lowered,
         levels=levels,
@@ -594,15 +577,16 @@ def _simulate_lowered(
         )
     compiled_for = lowered.quantum_system
     if quantum_system is None:
-        if compiled_for._drift:
-            options = compiled_for._options(locals())
-            return compiled_for._simulated(_simulate_lowered, lowered, None, options)  # type: ignore[no-any-return]
         target = compiled_for._description
+        if compiled_for._drift:
+            # At a drift age: its true values play.
+            quantum_system = compiled_for._true_system()
+            target = _check_quantum_system(lowered, quantum_system)
     else:
         target = _check_quantum_system(lowered, quantum_system)
         if quantum_system._drift:
-            options = quantum_system._options(locals())
-            return quantum_system._simulated(_simulate_lowered, lowered, None, options)  # type: ignore[no-any-return]
+            quantum_system = quantum_system._true_system()
+            target = _check_quantum_system(lowered, quantum_system)
     try:
         step = _STEPS.get(
             (
@@ -642,6 +626,37 @@ def _simulate_lowered(
         )
     except _DivergedError as e:
         raise _diverged_error(lowered, target, levels, as_nanoseconds(dt_ns), e.step_ns) from None
+    except UnsupportedError as refused:
+        # A program that holds a coupling line is refused by the lowering
+        # every other program takes, and simulated by the module that maps
+        # its pulses with the quantum system (runtime/_coupled.py).
+        if not str(refused).startswith("this program holds a coupling line"):
+            raise
+        from ._coupled import simulate_coupled
+
+        coupled: SimulationResult = simulate_coupled(
+            refused,
+            lambda e: _diverged_error(lowered, target, levels, as_nanoseconds(dt_ns), e.step_ns),
+            compiled_for if quantum_system is None else quantum_system,
+            lowered,
+            target,
+            levels=levels,
+            initial_state=initial_state,
+            shots_count=shots_count,
+            seed=seed,
+            backend=backend,
+            t_start=t_start,
+            t_end=t_end,
+            dt_ns=step,
+            integrator=integrator,
+            clock_ghz=compiled_for.clock_ghz,
+            dephasing=dephasing,
+            handlers=handlers,
+            readout=readout,
+            latency_branching=latency_branching,
+            sampled=branches == "sampled",
+        )
+        return coupled
 
 
 def _step(
@@ -1012,6 +1027,129 @@ def _diverged_error(
     return error
 
 
+class _Backend:
+    """Interval evolution and projection for one state representation.
+
+    *base* holds the module attributes of the target and levels, in MLIR
+    syntax without braces; every interval sets them, then its own. The text
+    of *base* is the same in every interval: the module's context parses it
+    once.
+    """
+
+    # Whether evolve_together runs states as one batch; if not, a walk
+    # gains nothing by gathering siblings first.
+    batches = False
+
+    def __init__(
+        self, module: Any, dims: tuple[int, ...], dt_ns: float, base: str, lock: Any
+    ) -> None:
+        self.module = module
+        self.dims = dims
+        self.dim = math.prod(dims)
+        self.dt_ns = dt_ns
+        self.base = "{" + base + "}"
+        self.lock = lock
+
+    def steps(self, t0: float, t1: float) -> int:
+        return max(1, math.ceil((t1 - t0) / self.dt_ns - 1e-9))
+
+    def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
+        return state
+
+    def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
+        raise NotImplementedError
+
+    def evolve_together(
+        self, states: list[Any], paths: list[list[list[int]]], t0: float, t1: float
+    ) -> list[Any]:
+        """Evolve each state along its path (``evolve``) over the same window."""
+        return [self.evolve(s, e, t0, t1) for s, e in zip(states, paths, strict=True)]
+
+    @staticmethod
+    def project(state: Any, dims: tuple[int, ...], qudit: int, level: int) -> Any:
+        mask = _level_mask(dims, qudit, level)
+        if state.ndim == 1:
+            return state * mask
+        return state * np.outer(mask, mask)
+
+    @staticmethod
+    def weight(state: Any) -> float:
+        if state.ndim == 1:
+            return float(np.vdot(state, state).real)
+        return float(np.trace(state).real)
+
+    @staticmethod
+    def density(state: Any) -> npt.NDArray[np.complex128]:
+        if state.ndim == 1:
+            return np.asarray(np.outer(state, state.conj()))
+        return np.asarray(state)
+
+
+class _CpuBackend(_Backend):
+    """Fixed-step RK4 on the density matrix: the reference for the GPU path.
+
+    The lowering takes the float arguments as values, so a call with new
+    values lowers no differently from the last one.
+    """
+
+    def __init__(
+        self,
+        module: Any,
+        dims: tuple[int, ...],
+        dt_ns: float,
+        base: str,
+        lock: Any,
+        arguments: list[float],
+    ) -> None:
+        super().__init__(module, dims, dt_ns, base, lock)
+        self.arguments = arguments
+
+    def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
+        return self.density(state)
+
+    def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
+        steps = self.steps(t0, t1)
+        with self.lock:
+            self.module.set_attributes(self.base, _interval_attributes(entries, t0, t1, steps))
+            _, hamiltonian, collapse, *_ = self.module.operator_program(self.arguments)
+        static = np.zeros((self.dim, self.dim), dtype=np.complex128)
+        driven = []
+        for re, im, kind, params, factors in hamiltonian:
+            if kind:
+                # An unrolled program lists every pulse it plays; only those
+                # that overlap the interval act in it.
+                start, end = _propagate.support(params)
+                if end <= t0 or start >= t1:
+                    continue
+                driven.append((kind, params, _full_operator(factors, self.dims)))
+            else:
+                static += (re + 1j * im) * _full_operator(factors, self.dims)
+        jumps = [(re + 1j * im) * _full_operator(f, self.dims) for re, im, _, _, f in collapse]
+        decay = sum((c.conj().T @ c for c in jumps), np.zeros_like(static))
+        if t1 <= t0:
+            return state
+        h = (t1 - t0) / steps
+        stepper = _Stepper(self.dims, static, driven, jumps, decay, h)
+        if self.dims[1:] and any(k == 1 and p[1] >= 1e300 for k, p, _ in driven):
+            # Couplings of detuned qudits play throughout: idle stretches
+            # are propagated in the frame that turns with them.
+            from ._idle import step_through
+
+            rho = step_through(stepper, self.dims, state, t0, steps, self.dt_ns)
+            if rho is not None:
+                return rho
+        if driven:
+            ranges = stepper.ranges(t0, steps)
+            if len(ranges) > _APART_RANGES:
+                # Drives apart from each other: each stretch of them asks
+                # only its own terms.
+                return stepper.play_apart(state, t0, steps, ranges)
+            for lo, hi in ranges:
+                state = stepper.idle(state, lo - stepper.done)
+                state = stepper.play(state, t0, lo, hi)
+        return stepper.idle(state, steps - stepper.done)
+
+
 def _simulate_compiled(
     compiled: Any,
     target: Any,
@@ -1031,7 +1169,11 @@ def _simulate_compiled(
     readout: str = "ideal",
     latency_branching: bool = False,
     sampled: bool = False,
+    cpu_backend: Callable[..., _Backend] = _CpuBackend,
 ) -> SimulationResult:
+    # *cpu_backend* makes the CPU backend: the coupled simulation passes one
+    # that maps pulses on coupling lines (runtime/_coupled.py).
+    #
     # A cached specialization's module is shared by every call of it, from
     # any thread: an interval sets the module attributes it lowers with and
     # reads the lowering under the module's lock, in one step. The GPU path,
@@ -1114,7 +1256,7 @@ def _simulate_compiled(
         state = _thermal_state(target, qudits, dims, state)
     engine: _Backend
     if backend == "cpu":
-        engine = _CpuBackend(module, dims, dt_ns, base, lock, arguments)
+        engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
     else:
         # A program with classical calls lowers only with their answers
         # bound: the backend lowers its placeholders, as each interval does.
@@ -1528,64 +1670,6 @@ def _interval_attributes(entries: list[list[int]], t0: float, t1: float, steps: 
     )
 
 
-class _Backend:
-    """Interval evolution and projection for one state representation.
-
-    *base* holds the module attributes of the target and levels, in MLIR
-    syntax without braces; every interval sets them, then its own. The text
-    of *base* is the same in every interval: the module's context parses it
-    once.
-    """
-
-    # Whether evolve_together runs states as one batch; if not, a walk
-    # gains nothing by gathering siblings first.
-    batches = False
-
-    def __init__(
-        self, module: Any, dims: tuple[int, ...], dt_ns: float, base: str, lock: Any
-    ) -> None:
-        self.module = module
-        self.dims = dims
-        self.dim = math.prod(dims)
-        self.dt_ns = dt_ns
-        self.base = "{" + base + "}"
-        self.lock = lock
-
-    def steps(self, t0: float, t1: float) -> int:
-        return max(1, math.ceil((t1 - t0) / self.dt_ns - 1e-9))
-
-    def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
-        return state
-
-    def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
-        raise NotImplementedError
-
-    def evolve_together(
-        self, states: list[Any], paths: list[list[list[int]]], t0: float, t1: float
-    ) -> list[Any]:
-        """Evolve each state along its path (``evolve``) over the same window."""
-        return [self.evolve(s, e, t0, t1) for s, e in zip(states, paths, strict=True)]
-
-    @staticmethod
-    def project(state: Any, dims: tuple[int, ...], qudit: int, level: int) -> Any:
-        mask = _level_mask(dims, qudit, level)
-        if state.ndim == 1:
-            return state * mask
-        return state * np.outer(mask, mask)
-
-    @staticmethod
-    def weight(state: Any) -> float:
-        if state.ndim == 1:
-            return float(np.vdot(state, state).real)
-        return float(np.trace(state).real)
-
-    @staticmethod
-    def density(state: Any) -> npt.NDArray[np.complex128]:
-        if state.ndim == 1:
-            return np.asarray(np.outer(state, state.conj()))
-        return np.asarray(state)
-
-
 def _keep_map(key: Any, propagator: npt.NDArray[np.complex128], h: float) -> None:
     """Cache the RK4 map *propagator* of steps of *h*, unless it diverges.
 
@@ -1915,71 +1999,6 @@ class _Stepper:
         if not _bounded(rho, start):
             raise _DivergedError(h)
         return rho
-
-
-class _CpuBackend(_Backend):
-    """Fixed-step RK4 on the density matrix: the reference for the GPU path.
-
-    The lowering takes the float arguments as values, so a call with new
-    values lowers no differently from the last one.
-    """
-
-    def __init__(
-        self,
-        module: Any,
-        dims: tuple[int, ...],
-        dt_ns: float,
-        base: str,
-        lock: Any,
-        arguments: list[float],
-    ) -> None:
-        super().__init__(module, dims, dt_ns, base, lock)
-        self.arguments = arguments
-
-    def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
-        return self.density(state)
-
-    def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
-        steps = self.steps(t0, t1)
-        with self.lock:
-            self.module.set_attributes(self.base, _interval_attributes(entries, t0, t1, steps))
-            _, hamiltonian, collapse, *_ = self.module.operator_program(self.arguments)
-        static = np.zeros((self.dim, self.dim), dtype=np.complex128)
-        driven = []
-        for re, im, kind, params, factors in hamiltonian:
-            if kind:
-                # An unrolled program lists every pulse it plays; only those
-                # that overlap the interval act in it.
-                start, end = _propagate.support(params)
-                if end <= t0 or start >= t1:
-                    continue
-                driven.append((kind, params, _full_operator(factors, self.dims)))
-            else:
-                static += (re + 1j * im) * _full_operator(factors, self.dims)
-        jumps = [(re + 1j * im) * _full_operator(f, self.dims) for re, im, _, _, f in collapse]
-        decay = sum((c.conj().T @ c for c in jumps), np.zeros_like(static))
-        if t1 <= t0:
-            return state
-        h = (t1 - t0) / steps
-        stepper = _Stepper(self.dims, static, driven, jumps, decay, h)
-        if self.dims[1:] and any(k == 1 and p[1] >= 1e300 for k, p, _ in driven):
-            # Couplings of detuned qudits play throughout: idle stretches
-            # are propagated in the frame that turns with them.
-            from ._idle import step_through
-
-            rho = step_through(stepper, self.dims, state, t0, steps, self.dt_ns)
-            if rho is not None:
-                return rho
-        if driven:
-            ranges = stepper.ranges(t0, steps)
-            if len(ranges) > _APART_RANGES:
-                # Drives apart from each other: each stretch of them asks
-                # only its own terms.
-                return stepper.play_apart(state, t0, steps, ranges)
-            for lo, hi in ranges:
-                state = stepper.idle(state, lo - stepper.done)
-                state = stepper.play(state, t0, lo, hi)
-        return stepper.idle(state, steps - stepper.done)
 
 
 class _GpuBackend(_Backend):

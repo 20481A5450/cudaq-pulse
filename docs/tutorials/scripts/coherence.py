@@ -231,3 +231,45 @@ print(f"the same, two levels:  {two_level:.1f} µs")
 #   default dephasing:     34.0 µs
 #   dephasing='t2_echo':   44.6 µs
 #   the same, two levels:  46.2 µs
+
+
+# %% The error of a gate
+@pulse.kernel
+def x_gate(qubit):
+    drive_line = get_drive_line(qubit)
+    drive(drive_line, drive_line.get_calibration(pulse.gates.X))
+
+
+x_map = pulse.simulate_map(x_gate, qubit)
+print(f"error {x_map.error(pulse.gates.X):.2e}, leakage {x_map.leakage():.2e}")
+for label, p in x_map.pauli_error(pulse.gates.X).items():
+    print(f"{label}: {p:.2e}")
+
+# Prints:
+#   error 7.57e-04, leakage 1.45e-04
+#   X: 3.45e-04
+#   Y: 3.05e-04
+#   Z: 2.68e-04
+
+
+moved_d1 = d1.replace(frequency_hz=d1.frequency_hz + 100e3)
+moved = system.replace(qudits={**system.physical_qudits, 0: moved_d1})
+
+
+@pulse.kernel
+def idle(qubit):
+    wait(get_drive_line(qubit), 1 * pulse.us)
+
+
+plus = np.array([1, 1, 0]) / np.sqrt(2)
+reported = pulse.simulate(idle, qubit, initial_state=plus, quantum_system=moved)
+seen = pulse.simulate_map(idle, qubit, quantum_system=moved)(plus)
+for name, rho in (("as simulate reports it", reported.density_matrix), ("seen from the tone", seen)):
+    print(f"{name}: {round(np.angle(rho[0, 1]), 3) + 0.0:+.3f} rad")
+x_moved = pulse.simulate_map(x_gate, qubit, quantum_system=moved)
+print(f"X at +100 kHz: error {x_moved.error(pulse.gates.X):.2e}")
+
+# Prints:
+#   as simulate reports it: +0.000 rad
+#   seen from the tone: +0.628 rad
+#   X at +100 kHz: error 7.79e-04

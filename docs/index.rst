@@ -6,9 +6,14 @@ CUDA-Q Pulse
 ============
 
 .. image:: _static/cudaq-pulse-banner.svg
-   :alt: CUDA-Q Pulse: a Python pulse kernel beside a timeline of drive, readout and GPU lanes. As the kernel describes it, a readout result goes to a decoder on a GPU over NVQLink within a latency budget, and the answer conditions the next drive pulse. What Runs Today says which parts of this run.
+   :alt: CUDA-Q Pulse: a Python pulse kernel above a timeline of drive, readout and GPU lanes. As the kernel describes it, a readout result goes to a decoder on a GPU over NVQLink within a latency budget, and the answer conditions the next drive pulse. What Runs Today says which parts of this run.
    :width: 100%
-   :class: mb-4
+   :class: mb-4 landing-banner-wide
+
+.. image:: _static/cudaq-pulse-banner-narrow.svg
+   :alt: CUDA-Q Pulse: a Python pulse kernel above a timeline of drive, readout and GPU lanes. As the kernel describes it, a readout result goes to a decoder on a GPU over NVQLink within a latency budget, and the answer conditions the next drive pulse. What Runs Today says which parts of this run.
+   :width: 100%
+   :class: mb-4 landing-banner-narrow
 
 **CUDA-Q Pulse** compiles pulse programs for quantum control electronics.
 It is for people who build and run QPUs and their control systems: hardware
@@ -76,7 +81,7 @@ Then pick what you are doing
       :link-type: doc
       :link-alt: Simulate a device
 
-      Run a compiled program on a CPU or an NVIDIA GPU, or in virtual time against its classical services. Its CPU tutorial is "Your First Pulse Program". Flux lines are not modeled, so a simulated program has no entangling gate from a CZ.
+      Run a compiled program on a CPU or an NVIDIA GPU, or in virtual time against its classical services. Its CPU tutorial is "Your First Pulse Program". The calibrated CZ sends no pulse yet, so a simulated program has no entangling gate from it; a kernel can drive a flux pulse itself on a coupling line, on the CPU.
 
    .. grid-item-card:: Extend the compiler
       :link: architecture/pipeline

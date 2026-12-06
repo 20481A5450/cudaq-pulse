@@ -4,13 +4,18 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/IR/DialectImplementation.h"
+#include "mlir/IR/DialectRegistry.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
+#include <type_traits>
+
+#include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 
 #define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 
 #define GET_OP_CLASSES
@@ -29,20 +34,94 @@ using namespace mlir;
 #define GET_TYPEDEF_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.cpp.inc"
 
+MLIR_DEFINE_EXPLICIT_TYPE_ID(::pulse::CouplingLineType)
+
 namespace pulse {
+
+/// A type of the dialect: the generated parser's, then !pulse.coupling_line,
+/// in a context that registers it.
+Type PulseDialect::parseType(DialectAsmParser &parser) const {
+  llvm::SMLoc typeLoc = parser.getCurrentLocation();
+  llvm::StringRef mnemonic;
+  Type genType;
+  auto parseResult = generatedTypeParser(parser, &mnemonic, genType);
+  if (parseResult.has_value())
+    return genType;
+  if (mnemonic == CouplingLineType::getMnemonic() &&
+      holdsCouplingLines(*getContext()))
+    return CouplingLineType::get(getContext());
+  parser.emitError(typeLoc) << "unknown  type `" << mnemonic << "` in dialect `"
+                            << getNamespace() << "`";
+  return {};
+}
+
+/// !pulse.coupling_line, the one type the generated printer does not
+/// print: apart, so that the printer every program's types go through is
+/// compiled as the generated one alone is.
+[[gnu::noinline, gnu::cold]] static void
+printOtherType(Type type, DialectAsmPrinter &printer) {
+  if (isa<CouplingLineType>(type))
+    printer << CouplingLineType::getMnemonic();
+}
+
+/// A type of the dialect: the generated printer's, then
+/// !pulse.coupling_line. Every program's types are printed here, and what
+/// the compiler inlines of the generated printer moves with the code around
+/// it: flattened, each type's mnemonic is written inline, whatever else this
+/// file holds.
+[[gnu::flatten]] void
+PulseDialect::printType(Type type, DialectAsmPrinter &printer) const {
+  if (succeeded(generatedTypePrinter(type, printer)))
+    return;
+  printOtherType(type, printer);
+}
+
+namespace {
+template <typename... Ts>
+struct List {};
+} // namespace
 
 void PulseDialect::initialize() {
   registerAttributes();
+  // Every type and op but those of coupling lines, which a context registers
+  // only for a program that holds one (registerCouplingLines): a context
+  // for programs without one registers what it did before they existed.
+  // (The type of a coupling line is not among the generated ones.)
   addTypes<
 #define GET_TYPEDEF_LIST
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.cpp.inc"
       >();
-  addOperations<
+  [this]<typename... Ops>(List<Ops...>) {
+    ((std::is_same_v<Ops, GetCouplingLineOp> ||
+              std::is_same_v<Ops, DriveBasebandOp>
+          ? void()
+          : addOperations<Ops>()),
+     ...);
+  }(List<
 #define GET_OP_LIST
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.cpp.inc"
-      >();
+      >{});
   addOperations<CallOp>();
   addOperations<LeaveIfOp>();
+}
+
+// PulseDialect::addCouplingLines is in CouplingLinesDialect.cpp: the models
+// of its ops are made there, so that this file makes those of the other ops
+// as it did before they existed.
+
+bool holdsCouplingLines(mlir::MLIRContext &context) {
+  return context.isOperationRegistered(GetCouplingLineOp::getOperationName());
+}
+
+void registerCouplingLines(mlir::MLIRContext &context) {
+  if (!holdsCouplingLines(context))
+    context.getOrLoadDialect<PulseDialect>()->addCouplingLines();
+}
+
+void addCouplingLinesExtension(mlir::DialectRegistry &registry) {
+  registry.addExtension(+[](mlir::MLIRContext *, PulseDialect *dialect) {
+    dialect->addCouplingLines();
+  });
 }
 
 } // namespace pulse

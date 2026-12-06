@@ -20,6 +20,7 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 
 #define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
@@ -243,6 +244,9 @@ bool callsVerified();
 /// Refuses each pulse.call of `function`, which the schedule pass was run
 /// on alone: calls are placed when it runs on the module.
 mlir::LogicalResult refuseCalls(mlir::func::FuncOp function);
+/// Refuses each pulse.call of `function`, in a module that holds a coupling
+/// line: the schedule passes place none there yet.
+mlir::LogicalResult refuseCoupledCalls(mlir::func::FuncOp function);
 /// checkCallee, for a caller that writes calls out itself (pulse.load).
 mlir::LogicalResult checkCalledFunction(mlir::func::FuncOp callee);
 } // namespace pulse
@@ -256,6 +260,18 @@ mlir::LogicalResult pulse::refuseCalls(mlir::func::FuncOp function) {
         << call.getCallee()
         << "); run it on the module, which holds the function the call "
            "runs";
+    return mlir::WalkResult::interrupt();
+  });
+  return mlir::failure(found.wasInterrupted());
+}
+
+mlir::LogicalResult pulse::refuseCoupledCalls(mlir::func::FuncOp function) {
+  if (!callsVerified())
+    return mlir::success();
+  mlir::WalkResult found = function.walk([](pulse::CallOp call) {
+    call.emitError("the schedule passes do not place a pulse.call in a "
+                   "program that holds a coupling line yet; write the ops of @")
+        << call.getCallee() << " in its place before scheduling";
     return mlir::WalkResult::interrupt();
   });
   return mlir::failure(found.wasInterrupted());

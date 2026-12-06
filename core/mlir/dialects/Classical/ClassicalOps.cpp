@@ -13,6 +13,7 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseTimingFormat.h"
 #define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
