@@ -1810,6 +1810,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
+  in scalar divide".** Each drive term that plays throughout raised one
+  `RuntimeWarning`, while a Python float was silent; the states were already
+  the same (#642).
 - **A quantum system of one qudit says "1 qudit".** Its `repr`, the `repr`
   of a quantum system with parameter drift and the doctor's "Process quantum
   system" line said `1 qudits`; they now say `1 qudit`, as
