@@ -791,6 +791,12 @@ public:
           "load: " + entry +
           " selects values at run time (pulse.selected_values), which a "
           "loaded function cannot do yet");
+    // The values that set a length are put in first, so that what is
+    // checked and scheduled below counts with them: a loop's bounds among
+    // them. The others stay arguments, named in the loaded module.
+    mlir::ArrayAttr keptNames;
+    if (!valued.empty())
+      keptNames = bindValues(*source, found, valued, names, given);
     refuseUnsupported(found, /*called=*/false);
     // With a policy to schedule it by, the function is one that is not
     // scheduled, and its caller schedules what this returns.
@@ -941,8 +947,8 @@ public:
       if (ret->getParentOp() == main.getOperation())
         ret->setOperands({});
     });
-    if (!valued.empty())
-      bindValues(*module, main, valued, names, given);
+    if (keptNames)
+      module->getOperation()->setAttr("pulse.param_names", keptNames);
     main.setType(mlir::FunctionType::get(ctx_, main.getArgumentTypes(), {}));
     // What was written here from another compiler's module is checked as IR
     // before anything reads it; the verifier's reasons go with the refusal.
@@ -1115,6 +1121,35 @@ private:
             open.push_back(callee.getArgument(use.getOperandNumber()));
           continue;
         }
+        // Across regions: a loop's bounds and step set its trips, and so
+        // the schedule's length; a number it carries goes on as its
+        // iteration argument and its result.
+        unsigned number = use.getOperandNumber();
+        if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
+          unsigned control = loop.getNumControlOperands();
+          if (number < control)
+            return true;
+          open.push_back(loop.getRegionIterArgs()[number - control]);
+          open.push_back(loop.getResult(number - control));
+          continue;
+        }
+        // What a region yields is its operation's result, and for a loop
+        // the next trip's iteration argument too.
+        if (user->hasTrait<mlir::OpTrait::IsTerminator>()) {
+          mlir::Operation *parent = user->getParentOp();
+          if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(parent))
+            open.push_back(loop.getRegionIterArgs()[number]);
+          if (number < parent->getNumResults())
+            open.push_back(parent->getResult(number));
+          continue;
+        }
+        // A schedule block's operand is its block's argument.
+        if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(user)) {
+          mlir::Block &body = block->getRegion(0).front();
+          if (number < body.getNumArguments())
+            open.push_back(body.getArgument(number));
+          continue;
+        }
         if (user->getNumRegions() == 0 &&
             llvm::all_of(user->getResultTypes(), [](mlir::Type type) {
               return type.isIntOrIndexOrFloat();
@@ -1127,10 +1162,11 @@ private:
   }
   /// Puts in `main` the values `given` of its value arguments (`valued`,
   /// named `names`) that set a length, as constants: an i64, or an f64 that
-  /// reaches the length of a wait or of a waveform. A length is the
-  /// schedule's. The other values stay arguments of `main`, which the
-  /// module names in pulse.param_names, in argument order.
-  [[gnu::cold, gnu::noinline]] void
+  /// reaches the length of a wait or of a waveform, or a loop's trips. A
+  /// length is the schedule's. The other values stay arguments of `main`;
+  /// their names, in argument order, are returned (none when all are put
+  /// in), for the loaded module's pulse.param_names.
+  [[gnu::cold, gnu::noinline]] mlir::ArrayAttr
   bindValues(mlir::ModuleOp module, mlir::func::FuncOp main,
              llvm::ArrayRef<unsigned> valued, llvm::ArrayRef<std::string> names,
              const GivenValues &given) {
@@ -1157,29 +1193,88 @@ private:
       fixed.set(index);
     }
     (void)main.eraseArguments(fixed);
-    if (!kept.empty())
-      module->setAttr("pulse.param_names", builder.getArrayAttr(kept));
-    if (fixed.none())
-      return;
-    // A length computed from them is folded to the constant a writer would
-    // state, which the schedule reads.
-    llvm::SmallVector<mlir::Operation *> computed;
-    main.walk([&](mlir::Operation *op) {
-      if (mlir::isa<mlir::arith::ArithDialect>(op->getDialect()) &&
-          op->getNumRegions() == 0 &&
-          !op->hasTrait<mlir::OpTrait::ConstantLike>())
-        computed.push_back(op);
-    });
-    for (mlir::Operation *op : computed) {
-      if (!llvm::all_of(op->getOperands(), [](mlir::Value operand) {
-            return mlir::matchPattern(operand, mlir::m_Constant());
-          }))
-        continue;
-      mlir::OpBuilder before(op);
-      llvm::SmallVector<mlir::Value, 1> folded;
-      if (mlir::succeeded(before.tryFold(op, folded)) && !folded.empty()) {
-        op->replaceAllUsesWith(folded);
-        op->erase();
+    if (fixed.any())
+      foldLengths(main);
+    return kept.empty() ? mlir::ArrayAttr() : builder.getArrayAttr(kept);
+  }
+  /// Folds in `main` what is computed from constants to the constant a
+  /// writer would state, which the schedule reads: arithmetic, a number a
+  /// loop carries unchanged from a constant, and a number a branch gives
+  /// that is known without running it.
+  static void foldLengths(mlir::func::FuncOp main) {
+    auto isNumber = [](mlir::Type type) { return type.isIntOrIndexOrFloat(); };
+    auto constant = [](mlir::Value value) {
+      return mlir::matchPattern(value, mlir::m_Constant());
+    };
+    for (bool changed = true; changed;) {
+      changed = false;
+      // Post-order: what an operation reads is folded before it.
+      llvm::SmallVector<mlir::Operation *> ops;
+      main.walk([&](mlir::Operation *op) { ops.push_back(op); });
+      for (mlir::Operation *op : ops) {
+        if (mlir::isa<mlir::arith::ArithDialect>(op->getDialect()) &&
+            op->getNumRegions() == 0 &&
+            !op->hasTrait<mlir::OpTrait::ConstantLike>()) {
+          if (!llvm::all_of(op->getOperands(), constant))
+            continue;
+          mlir::OpBuilder before(op);
+          llvm::SmallVector<mlir::Value, 1> folded;
+          if (mlir::succeeded(before.tryFold(op, folded)) && !folded.empty()) {
+            op->replaceAllUsesWith(folded);
+            op->erase();
+            changed = true;
+          }
+          continue;
+        }
+        if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+          mlir::Operation *yield = loop.getBody()->getTerminator();
+          for (auto [i, carried] : llvm::enumerate(loop.getRegionIterArgs())) {
+            mlir::Value init = loop.getInitArgs()[i];
+            mlir::Value result = loop.getResult(i);
+            if (!isNumber(carried.getType()) ||
+                yield->getOperand(i) != carried || !constant(init))
+              continue;
+            auto read = [&](mlir::OpOperand &use) {
+              return use.getOwner() != yield;
+            };
+            if (result.use_empty() && llvm::none_of(carried.getUses(), read))
+              continue;
+            carried.replaceUsesWithIf(init, read);
+            result.replaceAllUsesWith(init);
+            changed = true;
+          }
+          continue;
+        }
+        auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op);
+        if (!branch || !branch.getNumResults() || !branch.elseBlock())
+          continue;
+        mlir::Operation *then = branch.thenBlock()->getTerminator();
+        mlir::Operation *other = branch.elseBlock()->getTerminator();
+        std::optional<bool> taken;
+        llvm::APInt condition;
+        if (mlir::matchPattern(branch.getCondition(),
+                               mlir::m_ConstantInt(&condition)))
+          taken = !condition.isZero();
+        for (auto [i, result] : llvm::enumerate(branch.getResults())) {
+          if (!isNumber(result.getType()) || result.use_empty())
+            continue;
+          mlir::Value first = then->getOperand(i);
+          mlir::Value second = other->getOperand(i);
+          mlir::Value known = first == second ? first
+                              : taken         ? (*taken ? first : second)
+                                              : mlir::Value();
+          // Only a number from outside the branch stands in for its result.
+          if (!known ||
+              branch->isAncestor(known.getParentRegion()->getParentOp()))
+            continue;
+          result.replaceAllUsesWith(known);
+          changed = true;
+        }
+        // A branch left with nothing to do and nothing read is dropped.
+        if (branch->use_empty() &&
+            llvm::hasSingleElement(*branch.thenBlock()) &&
+            llvm::hasSingleElement(*branch.elseBlock()))
+          branch.erase();
       }
     }
   }

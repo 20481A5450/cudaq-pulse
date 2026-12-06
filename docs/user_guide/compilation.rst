@@ -900,10 +900,13 @@ passes it on to the calls that take it:
 
 A value not given, a name the function does not take, a float for an
 ``i64``, and a number that is not real and finite are refused, naming the
-value; so is a module that does not name each value argument once. A value
-that sets a length, an ``i64`` or an ``f64`` that reaches the length of a
-wait or of a waveform, is put in when the function loads: the program's
-schedule holds every length. The other values stay float parameters of the
+value and the function; so is a module that does not name each value
+argument once. A value that sets a length, an ``i64`` or an ``f64`` that
+reaches the length of a wait or of a waveform or the bounds of a loop
+(through arithmetic, a loop that carries it, a branch that gives it, or a
+call), is put in when the function loads, before its schedule is read: the
+program's schedule holds every length, and a placed loop may count a
+value. The other values stay float parameters of the
 program, as a compiled kernel's do: ``program.generic.parameters`` names
 them and ``program.arguments`` holds their numbers.
 
@@ -912,7 +915,9 @@ them, the others kept. Nothing is loaded, compiled or scheduled again: the
 program shares its module, every start stays where it is, and what is
 computed from a value (an amplitude, a phase, a frequency) follows it in
 the schedule, the export and a simulation. A new number for a value that
-sets a length is refused, naming it: load the function again with it.
+sets a length is refused, naming it: load the function again with it. Its
+number as loaded is taken, so ``program.generic.rebind(values)`` with every
+value gives the program again.
 
 Threads
 -------

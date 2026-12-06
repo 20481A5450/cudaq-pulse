@@ -104,10 +104,11 @@ def load(
     number that is not real and finite is refused. The function passes its
     values on to the calls that take them. A value that sets a length (an
     ``i64``, or an ``f64`` that reaches the length of a wait or of a
-    waveform) is put in when the function is loaded, as a constant of the
-    program. Every other value stays a float parameter of the program, as a
-    compiled kernel's float parameters do: ``program.generic.parameters``
-    names them, ``program.arguments`` holds their numbers, and
+    waveform, or a loop's bounds) is put in when the function is loaded, as
+    a constant of the program. Every other value stays a float parameter of
+    the program, as a compiled kernel's float parameters do:
+    ``program.generic.parameters`` names them, ``program.arguments`` holds
+    their numbers, and
     ``program.rebind({"amplitude": 0.3})`` gives the program with another
     number, its schedule as it is.
 
@@ -227,7 +228,7 @@ def load(
     if values is not None:
         from ._named_values import given_values
 
-        numbers = given_values(values)
+        numbers = given_values(values, entry)
 
     if control_system is None:
         control_system = target.control_system

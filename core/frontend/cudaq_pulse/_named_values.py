@@ -24,32 +24,34 @@ from .compiler import ScheduledKernel, _View
 _I64 = range(-(2**63), 2**63)
 
 
-def given_values(values: Any) -> dict[str, int | float]:
-    """``load(values=)`` as a dict of each name to an ``int`` (given as an
-    integer, for an i64 or an f64) or a finite ``float``, or the error
-    naming the first that is neither."""
+def given_values(values: Any, entry: str) -> dict[str, int | float]:
+    """``load(values=)`` for the function *entry* as a dict of each name to
+    an ``int`` (given as an integer, for an i64 or an f64) or a finite
+    ``float``, or the error naming the entry and the first that is
+    neither."""
     from ._errors import InvalidTypeError, InvalidValueError
 
+    where = f"load(values=) for {entry}"
     if not isinstance(values, Mapping):
         raise InvalidTypeError(
-            "load(values=) takes a mapping of each value's name to its number, "
+            f"{where} takes a mapping of each value's name to its number, "
             f"got {type(values).__name__}"
         )
     given: dict[str, int | float] = {}
     for name, value in values.items():
         if not isinstance(name, str):
             raise InvalidTypeError(
-                f"load(values=) names each value by a str, got {type(name).__name__} {name!r}"
+                f"{where} names each value by a str, got {type(name).__name__} {name!r}"
             )
         if _integer(value):
             whole = operator.index(value)
             if whole not in _I64:
                 raise InvalidValueError(
-                    f"load(values=): the value of {name!r} is {whole}, outside the 64-bit integers"
+                    f"{where}: the value of {name!r} is {whole}, outside the 64-bit integers"
                 )
             given[name] = whole
         else:
-            given[name] = _real("load(values=)", name, value)
+            given[name] = _real(where, name, value)
     return given
 
 
@@ -109,11 +111,11 @@ def _viewed(view: ScheduledKernel) -> ScheduledKernel:
 
 
 class _Loaded(ScheduledKernel):
-    """A loaded function that takes values, without them. ``_fixed`` names
-    the values ``load`` put in, which set a length."""
+    """A loaded function that takes values, without them. ``_fixed`` gives
+    the values ``load`` put in, which set a length, by name."""
 
     __slots__ = ("_fixed",)
-    _fixed: tuple[str, ...]
+    _fixed: dict[str, int | float]
 
     def bind(self, values: Sequence[float]) -> ScheduledKernel:
         return _viewed(ScheduledKernel.bind(self, values))
@@ -123,7 +125,7 @@ class _LoadedClocked(_ClockedLowered):
     """A ``_Loaded`` function on several clocks."""
 
     __slots__ = ("_fixed",)
-    _fixed: tuple[str, ...]
+    _fixed: dict[str, int | float]
 
     def bind(self, values: Sequence[float]) -> ScheduledKernel:
         return _viewed(ScheduledKernel.bind(self, values))
@@ -134,7 +136,7 @@ class _LoadedChecked(_CheckedPerCall):
     checked against."""
 
     __slots__ = ("_fixed",)
-    _fixed: tuple[str, ...]
+    _fixed: dict[str, int | float]
 
     def bind(self, values: Sequence[float]) -> ScheduledKernel:
         return self._accept(_viewed(ScheduledKernel.bind(self, values)))
@@ -160,7 +162,7 @@ def loaded(
                 setattr(generic, name, getattr(program, name))
             except AttributeError:
                 pass
-    generic._fixed = tuple(name for name in given if name not in kept)
+    generic._fixed = {name: number for name, number in given.items() if name not in kept}
     if not kept:
         return generic  # type: ignore[no-any-return]
     return generic.bind([float(given[name]) for name in kept])  # type: ignore[no-any-return]
@@ -182,7 +184,7 @@ def rebind(program: ScheduledKernel, values: Any) -> ScheduledKernel:
         )
     generic = program.generic
     names = generic.parameters
-    fixed: tuple[str, ...] = getattr(generic, "_fixed", ())
+    fixed: Mapping[str, int | float] = getattr(generic, "_fixed", {})
     before = dict(zip(names, program.arguments, strict=True)) if program.arguments else {}
     after = dict(before)
     for name, value in values.items():
@@ -191,10 +193,13 @@ def rebind(program: ScheduledKernel, values: Any) -> ScheduledKernel:
                 f"rebind() names each value by a str, got {type(name).__name__} {name!r}"
             )
         if name in fixed:
-            raise InvalidValueError(
-                f"rebind(): the value {name!r} sets a length, and the program keeps "
-                "its lengths: load the function again with the new value"
-            )
+            # The number it was loaded with is the program's already.
+            if _real("rebind()", name, value) != fixed[name]:
+                raise InvalidValueError(
+                    f"rebind(): the value {name!r} sets a length, and the program keeps "
+                    "its lengths: load the function again with the new value"
+                )
+            continue
         if name not in names:
             known = ", ".join(repr(n) for n in names)
             raise InvalidValueError(
@@ -210,7 +215,7 @@ def rebind(program: ScheduledKernel, values: Any) -> ScheduledKernel:
             + (" is" if len(missing) == 1 else " are")
             + " not given; give every value the first time"
         )
-    if not values:
+    if after == before:
         return program
     if generic.waits is not None and before:
         # A compiled kernel whose float values set a wait's length.

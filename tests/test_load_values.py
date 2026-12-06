@@ -291,6 +291,12 @@ def test_a_value_that_sets_a_length_is_put_in_when_the_function_loads(system):
     for name in ("width", "gap_ns"):
         with pytest.raises(pulse.InvalidValueError, match=f"'{name}' sets a length"):
             program.rebind({name: 20})
+    # Their numbers as loaded are taken: every value rebinds the generic.
+    assert program.rebind({"width": 16, "gap_ns": 8.0}) is program
+    again = program.generic.rebind({"width": 16, "amplitude": 0.1, "gap_ns": 8.0})
+    assert again.arguments == program.arguments
+    assert again.export_to_controller() == program.export_to_controller()
+    assert program.rebind({"width": 16, "amplitude": 0.2}).arguments == (0.2,)
 
 
 @pytest.mark.parametrize(
@@ -310,17 +316,25 @@ def test_a_value_that_sets_a_length_is_put_in_when_the_function_loads(system):
         (
             dict(FIRST, **{"q1.phase": "0.3"}),
             pulse.InvalidTypeError,
-            r"the value of 'q1\.phase' must be a real number, got str",
+            r"load\(values=\) for shot: the value of 'q1\.phase' must be a real number, got str",
         ),
         (
             dict(FIRST, **{"q1.phase": True}),
             pulse.InvalidTypeError,
-            r"the value of 'q1\.phase' must be a real number, got bool",
+            r"for shot: the value of 'q1\.phase' must be a real number, got bool",
         ),
-        (dict(FIRST, **{"q1.phase": float("nan")}), pulse.InvalidValueError, "finite number"),
-        (dict(FIRST, **{"q1.phase": float("inf")}), pulse.InvalidValueError, "finite number"),
-        ([0.25, 0.5], pulse.InvalidTypeError, "takes a mapping of each value's name"),
-        ({1: 0.25}, pulse.InvalidTypeError, "names each value by a str"),
+        (
+            dict(FIRST, **{"q1.phase": float("nan")}),
+            pulse.InvalidValueError,
+            r"for shot: the value of 'q1\.phase' is nan; a value is a finite number",
+        ),
+        (
+            dict(FIRST, **{"q1.phase": float("inf")}),
+            pulse.InvalidValueError,
+            r"for shot: the value of 'q1\.phase' is inf; a value is a finite number",
+        ),
+        ([0.25, 0.5], pulse.InvalidTypeError, "for shot takes a mapping of each value's name"),
+        ({1: 0.25}, pulse.InvalidTypeError, "for shot names each value by a str"),
     ],
     ids=["missing", "none", "extra", "str", "bool", "nan", "inf", "list", "key"],
 )
@@ -338,7 +352,9 @@ def test_an_integer_value_is_given_as_an_int(system):
             schedule="asap",
             values={"width": 16.0, "amplitude": 0.1, "gap_ns": 8.0},
         )
-    with pytest.raises(pulse.InvalidValueError, match="outside the 64-bit integers"):
+    with pytest.raises(
+        pulse.InvalidValueError, match="for shot: the value of 'width' is .*, outside the 64-bit"
+    ):
         pulse.load(
             LENGTHS,
             entry="shot",
@@ -466,3 +482,180 @@ def test_rebind_of_a_compiled_kernel_keeps_the_lengths_its_values_set(system):
     assert call.rebind({"tau": 20.0}).arguments == call.arguments
     longer = call.generic.bind([30.0, 0.25])
     assert longer.duration > call.duration
+
+
+# The types of a drive's operands, and a wait's.
+DRIVEN = "!pulse.drive_line, !pulse.waveform, !pulse.tone"
+WAITED = "(!pulse.drive_line, !pulse.duration) -> !pulse.drive_line"
+
+
+def _looped(placed: bool, reps: int | None = None) -> str:
+    """A shot that drives qudit 0 twice per round for *reps* rounds: an i64
+    value argument, or the loop's bound written in for *reps*."""
+    value = "%reps: i64, " if reps is None else ""
+    bound = (
+        """    %two = arith.constant 2 : i64
+    %trips = arith.muli %reps, %two : i64
+    %ub = arith.index_cast %trips : i64 to index"""
+        if reps is None
+        else f"    %ub = arith.constant {2 * reps} : index"
+    )
+    names = '"reps", "amp"' if reps is None else '"amp"'
+    timed = f" attributes {{{TIMED}}}" if placed else ""
+    at = _at(0, 16, 16) if placed else ""
+    return f"""
+module attributes {{pulse.param_names = [{names}]}} {{
+  func.func @shot({value}%amp: f64, %q: !pulse.qudit){timed} {{
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> ({T})
+    %n = arith.constant 16 : i64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+{bound}
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %o:2 = scf.for %i = %c0 to %ub step %c1 iter_args(%a = %d, %b = %t) -> ({T}) {{
+      %d1, %t1 = pulse.drive %a, %w, %b{at} : {DRIVEN} -> {T}
+      scf.yield %d1, %t1 : {T}
+    }}
+    return
+  }}
+}}
+"""
+
+
+@pytest.mark.parametrize("policy", ("placed", *POLICIES))
+def test_a_loop_counts_a_value(system, policy):
+    placed = policy == "placed"
+    more = {} if placed else {"schedule": policy}
+
+    def loaded(text: str, values: dict) -> pulse.ScheduledKernel:
+        return pulse.load(text, entry="shot", qudits=system.qudits[:1], values=values, **more)
+
+    program = loaded(_looped(placed), {"reps": 2, "amp": 0.1})
+    assert program.generic.parameters == ("amp",)
+    written = loaded(_looped(placed, reps=2), {"amp": 0.1})
+    assert list(program.schedule) == list(written.schedule)
+    assert program.export_to_controller() == written.export_to_controller()
+    longer = loaded(_looped(placed), {"reps": 3, "amp": 0.1})
+    assert longer.duration > program.duration
+    with pytest.raises(pulse.InvalidValueError, match="'reps' sets a length"):
+        program.rebind({"reps": 3})
+    assert program.rebind({"reps": 2, "amp": 0.2}).export_to_controller() == (
+        loaded(_looped(placed), {"reps": 2, "amp": 0.2}).export_to_controller()
+    )
+
+
+_SQUARE = f"""
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> ({T})
+    %n = arith.constant 16 : i64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index"""
+
+_WAIT = """
+      %cycles = arith.fptosi %gap2 : f64 to i64
+      %length = pulse.duration_from_int %cycles : (i64) -> !pulse.duration"""
+
+# Each way an f64 value reaches a length across a region: the bound of a
+# loop, a number a loop carries, a number a branch gives, and a number read
+# in a schedule block.
+REGIONS = {
+    "loop-bound": f"""{_SQUARE}
+    %cycles = arith.fptosi %gap : f64 to i64
+    %ub = arith.index_cast %cycles : i64 to index
+    %o:2 = scf.for %i = %c0 to %ub step %c1 iter_args(%a = %d, %b = %t) -> ({T}) {{
+      %d1, %t1 = pulse.drive %a, %w, %b : {DRIVEN} -> {T}
+      scf.yield %d1, %t1 : {T}
+    }}""",
+    "loop-carried": f"""{_SQUARE}
+    %o:3 = scf.for %i = %c0 to %c2 step %c1 iter_args(%a = %d, %b = %t, %gap2 = %gap)
+        -> ({T}, f64) {{
+      %d1, %t1 = pulse.drive %a, %w, %b : {DRIVEN} -> {T}{_WAIT}
+      %d2 = pulse.wait %d1, %length : {WAITED}
+      scf.yield %d2, %t1, %gap2 : {T}, f64
+    }}""",
+    "branch": f"""{_SQUARE}
+    %d1, %t1 = pulse.drive %d, %w, %t : {DRIVEN} -> {T}
+    %yes = arith.constant true
+    %gap2 = scf.if %yes -> f64 {{
+      scf.yield %gap : f64
+    }} else {{
+      scf.yield %zero : f64
+    }}{_WAIT}
+    %d2 = pulse.wait %d1, %length : {WAITED}
+    %d3, %t3 = pulse.drive %d2, %w, %t1 : {DRIVEN} -> {T}""",
+    "schedule-block": f"""{_SQUARE}
+    %d1, %t1 = pulse.schedule_block asap (%d, %t) : ({T}) -> ({T}) {{
+    ^bb0(%a: !pulse.drive_line, %b: !pulse.tone):
+      %gap2 = arith.addf %gap, %zero : f64{_WAIT}
+      %a1 = pulse.wait %a, %length : {WAITED}
+      %a2, %b2 = pulse.drive %a1, %w, %b : {DRIVEN} -> {T}
+      pulse.yield %a2, %b2 : {T}
+    }}""",
+}
+
+
+@pytest.mark.parametrize("path", REGIONS)
+def test_a_value_that_sets_a_length_across_a_region_is_put_in(system, path):
+    text = f"""
+module attributes {{pulse.param_names = ["gap", "amp"]}} {{
+  func.func @shot(%gap: f64, %amp: f64, %q: !pulse.qudit) {{{REGIONS[path]}
+    return
+  }}
+}}
+"""
+
+    def loaded(gap: float, amp: float = 0.1) -> pulse.ScheduledKernel:
+        return pulse.load(
+            text,
+            entry="shot",
+            qudits=system.qudits[:1],
+            schedule="asap",
+            values={"gap": gap, "amp": amp},
+        )
+
+    program = loaded(3.0)
+    assert program.generic.parameters == ("amp",)
+    longer = loaded(5.0)
+    assert longer.duration > program.duration
+    with pytest.raises(pulse.InvalidValueError, match="'gap' sets a length"):
+        program.rebind({"gap": 5.0})
+    rebound = program.rebind({"gap": 3.0, "amp": 0.2})
+    assert list(rebound.schedule) == list(program.schedule)
+    assert rebound.export_to_controller() == loaded(3.0, 0.2).export_to_controller()
+
+
+def test_a_placed_wait_takes_its_length_from_a_branch(system):
+    text = f"""
+module attributes {{pulse.param_names = ["gap", "amp"]}} {{
+  func.func @shot(%gap: f64, %amp: f64, %q: !pulse.qudit) attributes {{{TIMED}}} {{
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> ({T})
+    %n = arith.constant 16 : i64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t{_at(0, 16)} : {DRIVEN} -> {T}
+    %yes = arith.constant true
+    %gap2 = scf.if %yes -> f64 {{
+      scf.yield %gap : f64
+    }} else {{
+      scf.yield %zero : f64
+    }}{_WAIT}
+    %d2 = pulse.wait %d1, %length{_at(16, 8)} : {WAITED}
+    %d3, %t3 = pulse.drive %d2, %w, %t1{_at(24, 16)} : {DRIVEN} -> {T}
+    return
+  }}
+}}
+"""
+    program = pulse.load(
+        text, entry="shot", qudits=system.qudits[:1], values={"gap": 8.0, "amp": 0.1}
+    )
+    assert program.generic.parameters == ("amp",)
+    assert [(e.start_cycles, e.duration_cycles) for e in program.schedule] == [
+        (0, 16),
+        (16, 8),
+        (24, 16),
+    ]
+    with pytest.raises(pulse.InvalidValueError, match="'gap' sets a length"):
+        program.rebind({"gap": 4.0})
