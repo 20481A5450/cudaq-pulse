@@ -231,7 +231,9 @@ firstOnward(mlir::Value tone,
 
 bool isLine(mlir::Value value) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                   pulse::MoveLineType>(value.getType());
+                   pulse::MoveLineType>(value.getType()) ||
+         (pulse::kCoupled &&
+          mlir::isa<pulse::CouplingLineType>(value.getType()));
 }
 
 /// A time in every iteration of the enclosing loops: `base` plus k_l times
@@ -471,20 +473,20 @@ bool passesThrough(mlir::scf::ForOp loop, unsigned index) {
 /// takes to reach the controller of the line; and on a readout line with a
 /// fine delay, that delay (the line's whole cycles of delay are in the
 /// readout's place already). The module's control system is read at the
-/// first readout a change depends on.
+/// first readout a change depends on. An op on the change's line starts
+/// there as the schedule passes place it: on its controller's grid, then
+/// later by the line's delay.
 class Outcomes {
 public:
   Outcomes(mlir::ModuleOp module, int64_t latency)
       : module(module), latency(latency) {}
 
   /// The cycles from the end of `readout` as placed until its outcome is
-  /// usable on the controller of `line` (null: on any).
+  /// usable on the controller of `line` (null: on any), before the line's
+  /// grid and delay (see `onLine`).
   LLVM_ATTRIBUTE_NOINLINE int64_t after(mlir::Operation *readout,
                                         mlir::Value line) {
-    if (!clocks) {
-      clocks.emplace(module);
-      controllers.emplace(*clocks);
-    }
+    load();
     mlir::Value read = readout->getOperand(0);
     int64_t wait = latency;
     if (controllers->enabled()) {
@@ -505,11 +507,47 @@ public:
     return wait + of(clocks->readoutReady) - of(clocks->readoutDelay);
   }
 
+  /// Where an op on `line` scheduled no earlier than `floor` starts: the
+  /// first instant of its controller's grid from `floor`, plus the line's
+  /// delay. `floor` itself for a null line.
+  LLVM_ATTRIBUTE_NOINLINE int64_t onLine(mlir::Value line, int64_t floor) {
+    if (!line)
+      return floor;
+    load();
+    if (grid->enabled())
+      floor = pulse::LineGrid::roundUp(floor, grid->of(line, trace));
+    if (!clocks->delayed())
+      return floor;
+    mlir::Operation *allocation = trace(line);
+    if (!allocation)
+      return floor;
+#if PULSE_COUPLED
+    if (mlir::isa<pulse::GetCouplingLineOp>(allocation))
+      return floor + pulse::couplingFact(allocation, "delay_cycles", 0);
+#endif
+    int64_t qudit = pulse::quditOf(allocation);
+    const llvm::SmallVector<int64_t> &delays =
+        mlir::isa<pulse::GetDriveLineOp>(allocation) ? clocks->driveDelay
+                                                     : clocks->readoutDelay;
+    return qudit >= 0 && qudit < static_cast<int64_t>(delays.size())
+               ? floor + delays[qudit]
+               : floor;
+  }
+
 private:
+  void load() {
+    if (clocks)
+      return;
+    clocks.emplace(module);
+    controllers.emplace(*clocks);
+    grid.emplace(*clocks);
+  }
+
   mlir::ModuleOp module;
   int64_t latency;
   std::optional<pulse::ClockAttributes> clocks;
   std::optional<pulse::Controllers> controllers;
+  std::optional<pulse::LineGrid> grid;
   pulse::AllocationTracer trace;
 };
 
@@ -1382,6 +1420,7 @@ private:
           continue;
         Time end = timeOf(def, pulse::scheduledDuration(def).value_or(0) +
                                    outcomes.after(def, line));
+        end.base = outcomes.onLine(line, end.base);
         end.periods.resize(depth, 0);
         if (later(end, latest)) {
           latest = std::move(end);

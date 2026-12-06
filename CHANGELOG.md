@@ -2083,9 +2083,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the readout's end plus the feedback latency (on several controllers, the
   reader's own latency and the time the outcome takes to reach the controller
   of the change's line; on a readout line with a fine delay, that delay as
-  well). Programs without a measured branch are placed as before. In
+  well), then the line's next timestep (its controller's, or the one a
+  coupling line states for itself) and the line's delay. Programs without a
+  measured branch and without a coupling line are placed as before. In
   `cudaq-pulse-opt`, the pass that places tone changes takes the latency as
   its `readout-latency` option (default 0), as the schedule passes do.
+- **A pump tone's change is now made where its coupling line is free, as a
+  drive tone's is.** A phase or frequency change of a coupling line's pump
+  tone was made where the tone was free, right after its last pump, even
+  when a wait, or a sync with a busy line, kept the coupling line busy past
+  it; the next pump then played with the phase gained at the new frequency
+  in between. The change is now made once the coupling line is free, also in
+  programs without a measurement, so a pump after a wait or a sync starts at
+  its new frequency with no phase gained before it.
 - **A quantum system of one qudit says "1 qudit".** Its `repr`, the `repr`
   of a quantum system with parameter drift and the doctor's "Process quantum
   system" line said `1 qudits`; they now say `1 qudit`, as

@@ -16,12 +16,14 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse import Controller, ControlSystem
-from cudaq_pulse.controller import ReadoutLine
-from cudaq_pulse.quantum_systems import PhysicalQudit
+from cudaq_pulse.controller import CouplingLine, DriveLine, ReadoutLine
+from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
 
 from tests.test_calls_kept_records import _latency, a_correction_in_each_round, loaded, write
 
-POLICIES = [pytest.param("asap", marks=pytest.mark.level0), "alap", "rcp", "alap_rcp"]
+POLICIES = ["asap", "alap", "rcp", "alap_rcp"]
+# Level 0 is near its cap: one case of the first test stands for the file.
+POLICIES_LEVEL0 = [pytest.param("asap", marks=pytest.mark.level0), "alap", "rcp", "alap_rcp"]
 LATENCY = 400
 CLOCK_GHZ = 2.0
 DETUNING_HZ = 1.0e6
@@ -82,7 +84,7 @@ def retuned_in_the_arm(qs):
     drive(d, square(40, 0.3))
 
 
-@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("policy", POLICIES_LEVEL0)
 def test_a_tone_change_in_an_arm_is_made_once_the_outcome_is_usable(policy):
     for latency in (0, LATENCY):
         lowered = _lowered(retuned_in_the_arm, latency, policy)
@@ -249,3 +251,421 @@ def test_the_simulation_retunes_the_tone_only_once_the_outcome_is_usable():
     np.testing.assert_allclose(
         results[0].density_matrix, results[1].density_matrix, rtol=0, atol=1e-12
     )
+
+
+# A line with a timestep grid or a delay starts the arm's ops later than the
+# outcome is usable: on its controller's grid, then later by its delay. The
+# change is made there too, so the arm's drive gains no phase at the new
+# frequency before it starts.
+
+
+def _one_controller(name, latency, steps=1, delay_ns=0.0):
+    controller = Controller(
+        clock_ghz=CLOCK_GHZ,
+        cycles_per_timestep=steps,
+        drive_lines=[DriveLine(0), DriveLine(1, delay_ns=delay_ns)],
+        readout_lines=[ReadoutLine(0), ReadoutLine(1)],
+        max_amplitude=1.0,
+        feedback_latency_cycles=latency,
+    )
+    system = ControlSystem(
+        controllers=[controller],
+        reference_clock_ghz=CLOCK_GHZ,
+        max_concurrent_drives=2,
+        max_concurrent_readouts=2,
+    )
+    return pulse.quantum_system(
+        name=name, qudits=_qudits(), control_system=system, clock_ghz=CLOCK_GHZ
+    )
+
+
+def _two_controllers(name):
+    # The reader's controller: 30 cycles of latency, 20 more to the other;
+    # the other, which drives qudit 1, starts ops every 8 cycles.
+    reader = Controller(
+        clock_ghz=CLOCK_GHZ,
+        drive_lines=[0],
+        readout_lines=[0],
+        feedback_latency_cycles=30,
+        peer_latency_cycles={1: 20},
+    )
+    receiver = Controller(
+        clock_ghz=CLOCK_GHZ,
+        cycles_per_timestep=8,
+        drive_lines=[1],
+        readout_lines=[1],
+        feedback_latency_cycles=10,
+        peer_latency_cycles={0: 50},
+    )
+    system = ControlSystem(controllers=[reader, receiver], reference_clock_ghz=CLOCK_GHZ)
+    return pulse.quantum_system(
+        name=name, qudits=_qudits(), control_system=system, clock_ghz=CLOCK_GHZ
+    )
+
+
+def _qudits():
+    return {
+        i: PhysicalQudit(i, 4.5e9 + 1.0e5 * i, 37.7, 9.2, anharmonicity_hz=-215e6) for i in range(2)
+    }
+
+
+@pulse.kernel
+def retuned_in_the_arm_of_another_line(qs):
+    d0 = get_drive_line(qs[0])
+    d1 = get_drive_line(qs[1])
+    r = get_readout_line(qs[0])
+    drive(d0, square(40, 0.5))
+    drive(d1, square(40, 0.5))
+    sync(d0, r)
+    if readout(r, square(400, 0.05)):
+        shift_frequency(d1.tone, 1.0e6)
+        drive(d1, square(40, 0.5))
+
+
+@pulse.kernel
+def retuned_with_nothing_after(qs):
+    d0 = get_drive_line(qs[0])
+    d1 = get_drive_line(qs[1])
+    r = get_readout_line(qs[0])
+    drive(d0, square(40, 0.5))
+    drive(d1, square(40, 0.5))
+    sync(d0, r)
+    if readout(r, square(400, 0.05)):
+        shift_frequency(d1.tone, 1.0e6)
+
+
+# (system, cycles from the readout's end until the outcome is usable on the
+# line, the line's grid, its delay, the export's controller).
+TIMED_LINES = {
+    # 30 cycles of latency on an 8-cycle grid: 440 + 30 = 470 is at 472.
+    "grid": (lambda: _one_controller("tone_latency_grid8", 30, steps=8), 30, 8, 0, None),
+    # 400 cycles, then the drive line's 2 ns (4 cycles) of delay: 844.
+    "delay": (
+        lambda: _one_controller("tone_latency_delay4", LATENCY, delay_ns=2.0),
+        LATENCY,
+        1,
+        4,
+        None,
+    ),
+    # The reader's 30 and 20 more to the receiving controller, on its 8-cycle
+    # grid: 440 + 50 = 490 is at 496.
+    "two": (lambda: _two_controllers("tone_latency_two_grid8"), 50, 8, 0, 1),
+}
+
+
+def _timed(case, kernel, policy):
+    """The lowered kernel, and where an op in its arm on qudit 1's drive
+    line starts: the readout's end plus the wait, on the grid, plus the
+    delay."""
+    make, wait, grid, delay, controller = TIMED_LINES[case]
+    qpu = make()
+    lowered = pulse.compile(kernel, quantum_system=qpu, schedule=policy).lower(qpu.qudits[0:2])
+    [end] = [e.start_cycles + e.duration_cycles for e in lowered.schedule if e.kind == "readout"]
+    assert end in (440, 446)
+    at = -(-(end + wait) // grid) * grid + delay
+    return lowered, at, controller
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("case", list(TIMED_LINES))
+def test_a_tone_change_in_an_arm_starts_where_the_arms_ops_on_its_line_do(case, policy):
+    lowered, at, _ = _timed(case, retuned_in_the_arm_of_another_line, policy)
+    assert _starts(lowered, "drive")[-1] == at
+    assert _changes(lowered) == [("shift_frequency", at, None)]
+    # The arm's drive plays the new frequency from its start, with no phase
+    # gained at it before.
+    drives, _ = lowered._concrete().drive_frames([], 1)
+    [(_, _, start, frequency, phase)] = [d for d in drives if d[2] == at]
+    assert frequency == pytest.approx(4.5e9 + 1.0e5 + DETUNING_HZ)
+    assert math.remainder(phase, 2 * math.pi) == pytest.approx(0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("case", list(TIMED_LINES))
+def test_a_tone_change_no_drive_follows_is_exported_where_the_arms_ops_would_start(case, policy):
+    lowered, at, controller = _timed(case, retuned_with_nothing_after, policy)
+    assert _changes(lowered) == [("shift_frequency", at, None)]
+    exported = (
+        lowered.export_to_controller()
+        if controller is None
+        else lowered.export_to_controller(controller=controller)
+    )
+    assert [
+        e["start_cycles"]
+        for e in exported["events"]
+        if e["kind"] == "frame_update" and e["conditions"]
+    ] == [at]
+
+
+# A coupling line's pump tone follows the same rule: its line's own timestep
+# or its controller's grid, then its delay.
+
+
+def _two_photon(a, b):
+    return a @ a @ b.conj().T
+
+
+def _linear_pump(amplitude):
+    return 2.0e6 * amplitude
+
+
+def _pumped(name, delay_ns=0.0, steps=None, controller_steps=1):
+    own = {"cycles_per_timestep": steps} if steps else {}
+    controller = Controller(
+        drive_lines=[0, 1],
+        readout_lines=[0, 1],
+        feedback_latency_cycles=30,
+        cycles_per_timestep=controller_steps,
+    ).with_coupling_lines([CouplingLine((0, 1), delay_ns=delay_ns, **own)])
+    return pulse.quantum_system(
+        name=name,
+        qudits={
+            0: PhysicalQudit(0, 5.0e9, 50.0, 30.0, anharmonicity_hz=None),
+            1: PhysicalQudit(1, 8.0e9, 50.0, 30.0, anharmonicity_hz=None),
+        },
+        couplings=[Coupling((0, 1), 0.0, operator=_two_photon, control=_linear_pump)],
+        model=OscillatorModel(levels={0: 4, 1: 3}),
+        control_system=ControlSystem(controllers=[controller]),
+    )
+
+
+@pulse.kernel
+def pump_retuned_in_the_arm(a, b):
+    c = get_coupling_line(a, b)
+    r = get_readout_line(a)
+    drive(c, square(16, 0.1), tone=c.tone)
+    sync(c, r)
+    if readout(r, square(400, 0.05)):
+        shift_frequency(c.tone, 1.0e5)
+        drive(c, square(16, 0.1), tone=c.tone)
+
+
+@pulse.kernel
+def pump_retuned_before_the_next_pump(a, b):
+    c = get_coupling_line(a, b)
+    r = get_readout_line(a)
+    drive(c, square(16, 0.1), tone=c.tone)
+    sync(c, r)
+    if readout(r, square(400, 0.05)):
+        shift_frequency(c.tone, 1.0e5)
+    drive(c, square(16, 0.1), tone=c.tone)
+
+
+# (system, cycles from the readout's end until the outcome is usable, the
+# line's grid, its delay); every readout ends at 416, the outcome usable at
+# 446.
+COUPLING_LINES = {
+    "plain": (lambda: _pumped("tone_latency_pump"), 1, 0),
+    # 3 ns: 6 cycles of delay, 452.
+    "delay": (lambda: _pumped("tone_latency_pump_delay", delay_ns=3.0), 1, 6),
+    # Its own timestep of 8: 448.
+    "own_grid": (lambda: _pumped("tone_latency_pump_grid", steps=8), 8, 0),
+    # Its own timestep of 8 and 8 ns (16 cycles) of delay: 464.
+    "own_grid_delay": (
+        lambda: _pumped("tone_latency_pump_grid_delay", delay_ns=8.0, steps=8),
+        8,
+        16,
+    ),
+    # Its controller's grid of 8 and 16 cycles of delay: 464.
+    "controller_grid_delay": (
+        lambda: _pumped("tone_latency_pump_ctrl_delay", delay_ns=8.0, controller_steps=8),
+        8,
+        16,
+    ),
+}
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("kernel", [pump_retuned_in_the_arm, pump_retuned_before_the_next_pump])
+@pytest.mark.parametrize("case", list(COUPLING_LINES))
+def test_a_pump_tone_change_in_an_arm_starts_where_the_next_pump_does(case, kernel, policy):
+    make, grid, delay = COUPLING_LINES[case]
+    qpu = make()
+    lowered = pulse.compile(kernel, quantum_system=qpu, schedule=policy).lower(
+        qpu.qudits[0], qpu.qudits[1]
+    )
+    [end] = [e.start_cycles + e.duration_cycles for e in lowered.schedule if e.kind == "readout"]
+    at = -(-(end + 30) // grid) * grid + delay
+    coupling = [row.index for row in lowered.lines if row.role == "coupling"]
+    pumps = sorted(
+        e.start_cycles for e in lowered.schedule if e.kind == "drive" and e.line in coupling
+    )
+    assert pumps[-1] == at
+    assert _changes(lowered) == [("shift_frequency", at, None)]
+    assert "pulse.unplaced" not in lowered.mlir()
+    # The second pump plays the new frequency from its start, with no phase
+    # gained at it before.
+    drives, _ = lowered._concrete().drive_frames([], 1)
+    [(_, _, _, before, _)] = [d for d in drives if d[2] == pumps[0]]
+    [(_, _, _, frequency, phase)] = [d for d in drives if d[2] == at]
+    assert frequency == pytest.approx(before + 1.0e5)
+    assert math.remainder(phase, 2 * math.pi) == pytest.approx(0.0, abs=1e-12)
+
+
+# Without a measurement too, a pump tone's change is made where its coupling
+# line is free, as a drive tone's is: after a wait or a sync that keeps the
+# line busy, where the next pump starts.
+
+
+@pulse.kernel
+def pump_retuned_after_a_wait(a, b):
+    c = get_coupling_line(a, b)
+    drive(c, square(16, 0.1), tone=c.tone)
+    wait(c, 96)
+    shift_frequency(c.tone, 1.0e5)
+    drive(c, square(16, 0.1), tone=c.tone)
+
+
+@pulse.kernel
+def pump_retuned_after_a_sync(a, b):
+    c = get_coupling_line(a, b)
+    d = get_drive_line(a)
+    drive(d, square(200, 0.1))
+    drive(c, square(16, 0.1), tone=c.tone)
+    sync(c, d)
+    shift_frequency(c.tone, 1.0e5)
+    drive(c, square(16, 0.1), tone=c.tone)
+
+
+@pulse.kernel
+def pump_retuned_after_a_readout_and_a_wait(a, b):
+    c = get_coupling_line(a, b)
+    r = get_readout_line(a)
+    drive(c, square(16, 0.1), tone=c.tone)
+    sync(c, r)
+    readout(r, square(400, 0.05))
+    sync(c, r)
+    wait(c, 32)
+    shift_frequency(c.tone, 3.0e7)
+    drive(c, square(16, 0.5), tone=c.tone)
+
+
+@pulse.kernel
+def pump_retuned_with_nothing_after(a, b):
+    c = get_coupling_line(a, b)
+    drive(c, square(16, 0.1), tone=c.tone)
+    wait(c, 96)
+    shift_frequency(c.tone, 1.0e5)
+
+
+@pulse.kernel
+def pump_retuned_in_each_round(a, b):
+    c = get_coupling_line(a, b)
+    d = get_drive_line(a)
+    for _ in range(3):
+        drive(d, square(48, 0.1))
+        drive(c, square(16, 0.1), tone=c.tone)
+        sync(c, d)
+        shift_frequency(c.tone, 1.0e5)
+    drive(c, square(16, 0.1), tone=c.tone)
+
+
+UNMEASURED_PUMPS = {
+    "plain": lambda: _pumped("tone_latency_pump"),
+    "delay": lambda: _pumped("tone_latency_pump_delay", delay_ns=3.0),
+    "own_grid": lambda: _pumped("tone_latency_pump_grid", steps=8),
+}
+
+
+def _pumps(lowered):
+    coupling = [row.index for row in lowered.lines if row.role == "coupling"]
+    return sorted(
+        e.start_cycles for e in lowered.schedule if e.kind == "drive" and e.line in coupling
+    )
+
+
+# A sync does not carry a delayed line's delay, for a drive tone as for a
+# pump tone: on the delayed line the change after a sync stays at the sync,
+# before the delayed pump. That case is left out here.
+FREE_CASES = [
+    (case, kernel)
+    for case in UNMEASURED_PUMPS
+    for kernel in (
+        pump_retuned_after_a_wait,
+        pump_retuned_after_a_sync,
+        pump_retuned_after_a_readout_and_a_wait,
+    )
+    if not (case == "delay" and kernel is pump_retuned_after_a_sync)
+]
+
+
+@pytest.mark.parametrize("unroll_threshold", [0, 10**6], ids=["kept", "written_out"])
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("case", "kernel"), FREE_CASES, ids=[f"{c}-{k.__name__}" for c, k in FREE_CASES]
+)
+def test_a_pump_tone_change_is_made_where_its_coupling_line_is_free(
+    case, kernel, policy, unroll_threshold
+):
+    qpu = UNMEASURED_PUMPS[case]()
+    lowered = pulse.compile(
+        kernel, quantum_system=qpu, schedule=policy, unroll_threshold=unroll_threshold
+    ).lower(qpu.qudits[0], qpu.qudits[1])
+    first, second = _pumps(lowered)
+    [(op, at, _)] = _changes(lowered)
+    assert op == "shift_frequency"
+    # The change is made where the line is free, where the second pump
+    # starts: the pump gains no phase at the new frequency before it starts.
+    assert at == second
+    drives, _ = lowered._concrete().drive_frames([], 1)
+    # The pumps, not qudit 0's drive at 5 GHz.
+    pumped = [d for d in drives if abs(d[3] - 5.0e9) > 1.0]
+    [(_, _, _, before, _)] = [d for d in pumped if d[2] == first]
+    [(_, _, _, frequency, phase)] = [d for d in pumped if d[2] == second]
+    assert frequency > before
+    assert math.remainder(phase, 2 * math.pi) == pytest.approx(0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("unroll_threshold", [0, 10**6], ids=["kept", "written_out"])
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("case", list(UNMEASURED_PUMPS))
+def test_a_pump_tone_change_nothing_follows_is_made_where_the_wait_ends(
+    case, policy, unroll_threshold
+):
+    qpu = UNMEASURED_PUMPS[case]()
+    lowered = pulse.compile(
+        pump_retuned_with_nothing_after,
+        quantum_system=qpu,
+        schedule=policy,
+        unroll_threshold=unroll_threshold,
+    ).lower(qpu.qudits[0], qpu.qudits[1])
+    [first] = _pumps(lowered)
+    assert _changes(lowered) == [("shift_frequency", first + 16 + 96, None)]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("case", ["plain", "own_grid"])
+def test_a_pump_tone_change_in_each_round_is_made_where_the_next_pump_starts(case, policy):
+    qpu = UNMEASURED_PUMPS[case]()
+    programs = [
+        pulse.compile(
+            pump_retuned_in_each_round,
+            quantum_system=qpu,
+            schedule=policy,
+            unroll_threshold=threshold,
+        ).lower(qpu.qudits[0], qpu.qudits[1])
+        for threshold in (0, 10**6)
+    ]
+    kept, written_out = programs
+    assert "scf.for" not in written_out.mlir()
+    pumps = _pumps(written_out)
+    assert len(pumps) == 4
+    # Each round's change where its sync frees the coupling line: the end of
+    # the round's 48-cycle drive, no later than the next pump.
+    coupling = [row.index for row in written_out.lines if row.role == "coupling"]
+    rounds = sorted(
+        e.start_cycles + e.duration_cycles
+        for e in written_out.schedule
+        if e.kind == "drive" and e.line not in coupling
+    )
+    changes = [start for _, start, _ in _changes(written_out)]
+    assert changes == rounds
+    assert all(at <= pump for at, pump in zip(changes, pumps[1:], strict=True))
+    # The kept loop makes them at the same times: its pumps play the same
+    # frequencies with the same phases.
+    assert _pumps(kept) == pumps
+    frames = [sorted(f[2:] for f in p._concrete().drive_frames([], 1)[0]) for p in programs]
+    assert [start for start, _, _ in frames[0]] == [start for start, _, _ in frames[1]]
+    for (_, f0, p0), (_, f1, p1) in zip(*frames, strict=True):
+        assert f0 == pytest.approx(f1)
+        assert math.remainder(p0 - p1, 2 * math.pi) == pytest.approx(0.0, abs=1e-9)
