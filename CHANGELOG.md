@@ -2041,6 +2041,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   after its other lines' violations (and, holding a coupling line, after the
   plain lines' and before the coupling lines'); the violations were the
   same. It now comes first, as compiling for that controller lists it.
+- **A program of many short kept loops in a row lowers in time linear in
+  their number.** Writing each operation's timing, and finding where the
+  forward schedule started an operation the backward one placed, looked
+  through the rounds extrapolated for every loop of the program to find
+  those of the loops around the operation: lowering took time in the
+  operations times the loops, about 2.2 to 2.7 times as long for each
+  doubling of loops of three rounds. Each loop's extrapolated rounds are now
+  found directly, and Python's cyclic collector waits while a program is
+  traced and built: it walked the growing trace several times over and found
+  nothing to free. The MLIR, schedule and exports are unchanged. Fixed #665.
+
 - **A long program that changes a tone no drive plays with compiles in time
   linear in its length.** Scheduling placed each phase or frequency change by
   looking down the rest of the tone's changes for a drive, and back up them

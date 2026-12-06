@@ -2054,3 +2054,35 @@ def test_a_tone_changed_200000_times_compiles_on_the_default_stack_in_linear_tim
     seconds = {int(n): s for n, s in json.loads(out.stdout).items()}
     # Eight times the changes: about 8x the time when linear, 64x when not.
     assert seconds[200_000] < seconds[25_000] * 16, seconds
+
+
+@pytest.mark.scaling
+def test_many_short_kept_loops_in_a_row_are_scheduled_in_linear_time():
+    # n kept loops of three rounds in a row. Writing the timing of each op,
+    # and the forward start of each op the backward pass placed, looked
+    # through what was extrapolated of every loop for that of the loops
+    # around the op: the ops times the loops. Sixteen times the loops: about
+    # 16x the schedule's time when linear, 256x when not.
+    from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+
+    system = pulse.quantum_system(
+        name="pair",
+        qudits={
+            i: PhysicalQudit(i, 5e9 + 3e8 * i, 50.0, 30.0, anharmonicity_hz=-2e8) for i in range(2)
+        },
+        couplings=[Coupling((0, 1), 3e6)],
+    )
+
+    def compiling(n: int) -> Callable[[], object]:
+        lines = ["def loops(s, b):", "    ds = get_drive_line(s)"]
+        for _ in range(n):
+            lines += ["    for _ in range(3):", "        drive(ds, square(4, 0.1))"]
+        scope: dict[str, Any] = {}
+        exec("from cudaq_pulse.ops import *\n" + "\n".join(lines), scope)
+        kernel = pulse.kernel(scope["loops"], unroll_threshold=0)
+        return lambda: pulse.compile(kernel, quantum_system=system).lower(
+            system.qudits[0], system.qudits[1]
+        )
+
+    seconds = native_seconds_each({n: compiling(n) for n in (1600, 25600)}, repeats=3)
+    assert seconds[25600] < seconds[1600] * 32, seconds
