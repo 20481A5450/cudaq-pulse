@@ -2374,6 +2374,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the same cycles, and so is a loop that was already skipped but written
   another way.
 
+- **A loop whose drive lanes swap from round to round on controllers whose
+  starts may differ is scheduled in the same time for any number of
+  rounds.** Where the controllers' starts are known only to some cycles
+  (`start_uncertainty_cycles`: a clock skew, or no shared reference clock),
+  a lane another controller held last is free only as long after it as the
+  two starts may be apart, so the schedule passes compare a loop's lanes
+  with the controller that held each. Under `rcp` and `alap_rcp` the two
+  drive lanes of a loop on several controllers often swap at every round,
+  and such a loop was gone through round by round, kept calls or not, in a
+  time that grew with its rounds. Once its lanes and their controllers
+  repeat every few rounds, the passes skip the rounds after, as on one
+  controller: 10**8 rounds take as long as 100, with the same schedule.
+
 - **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
   in scalar divide".** Each drive term that plays throughout raised one
   `RuntimeWarning`, while a Python float was silent; the states were already

@@ -3388,11 +3388,14 @@ private:
   /// (laneTriesPerLoop), after which the pass would simulate every iteration
   /// left, or, for a loop whose carried values move by periods of their own
   /// (LoopGroups), where its lanes did not move with them. For a loop on one
-  /// controller and timeline, with no call. It stands in for the lanes'
-  /// part of the steady test only (see `steady`). After an iteration that
-  /// moved every op, nested ones too, as it moved them in the one before
-  /// (by the shift, or by the shift of its group), each kind of lane by the
-  /// shift of the ops that take it, it is steady when
+  /// controller and timeline, with no call; or on several controllers whose
+  /// starts may differ (`owned`), on one timeline, where a lane's owner
+  /// counts (laneGap): there the second case below only, lane by lane with
+  /// the owners. It stands in for the lanes' part of the steady test only
+  /// (see `steady`). After an iteration that moved every op, nested ones
+  /// too, as it moved them in the one before (by the shift, or by the shift
+  /// of its group), each kind of lane by the shift of the ops that take it,
+  /// it is steady when
   ///  - the lanes it did not take that are later (forward; earlier,
   ///    backward) than every lane it gave a time to stay apart, and the
   ///    others moved by the shift (lane by lane; as a multiset where lanes
@@ -3424,13 +3427,14 @@ private:
         : s(scheduler), loop(loop), count(count), sign(sign),
           outer(scheduler.iteration.begin(),
                 std::prev(scheduler.iteration.end())) {
-      on = s.resources.enabled && !s.several() && !s.classical &&
+      owned = s.several() && s.startsMayDiffer();
+      on = s.resources.enabled && (!s.several() || owned) && !s.classical &&
            !s.holding() && s.floors.size() == 1 &&
-           !loop.getBody()
-                ->walk([](pulse::ScheduleBlockOp) {
-                  return mlir::WalkResult::interrupt();
-                })
-                .wasInterrupted();
+           (owned || !loop.getBody()
+                          ->walk([](pulse::ScheduleBlockOp) {
+                            return mlir::WalkResult::interrupt();
+                          })
+                          .wasInterrupted());
       if (!on)
         return;
       forEachScheduled(loop.getRegion(),
@@ -3539,6 +3543,12 @@ private:
              s.driveUses[0], moves.drives);
         kind(s.readoutLanes[0], from.readouts[0], first.readoutUses[0],
              s.readoutUses[0], moves.readouts);
+        if (owned) {
+          if (first.driveUses[0] != s.driveUses[0])
+            s.driveOwners[0] = from.driveOwners[0];
+          if (first.readoutUses[0] != s.readoutUses[0])
+            s.readoutOwners[0] = from.readoutOwners[0];
+        }
         return;
       }
       const LaneState &was = step(1).lanes;
@@ -3674,6 +3684,10 @@ private:
         noted.lanes.readouts = s.readoutLanes;
         noted.lanes.driveUses = s.driveUses;
         noted.lanes.readoutUses = s.readoutUses;
+        if (owned) {
+          noted.lanes.driveOwners = s.driveOwners;
+          noted.lanes.readoutOwners = s.readoutOwners;
+        }
         noted.driveSum = sum(s.driveLanes[0]);
         noted.readoutSum = sum(s.readoutLanes[0]);
         std::swap(noted.picks, picks);
@@ -3694,8 +3708,11 @@ private:
       if (!now.ok || sign * now.drives < 0 || sign * now.readouts < 0 ||
           (now.drives == 0 && now.readouts == 0))
         return false;
+      // Owned, only lanes that repeat exactly count, and a shift `steady` is
+      // told is on the loop's own grids already (onLoopGrid).
       if constexpr (Gridded)
-        if (now.drives % s.grid.lcm() != 0 || now.readouts % s.grid.lcm() != 0)
+        if (!owned && (now.drives % s.grid.lcm() != 0 ||
+                       now.readouts % s.grid.lcm() != 0))
           return false;
       int64_t left = sign > 0 ? count - 1 - k : k;
       if (left < 1)
@@ -3703,7 +3720,7 @@ private:
       moves = now;
       cycle = 0;
       closed = false;
-      if (movedApart()) {
+      if (!owned && movedApart()) {
         const Step &last = step(0);
         // Lanes apart are taken again as the loop reaches them; for a loop
         // of groups the steady test may find it steady after, so the loop
@@ -3969,7 +3986,7 @@ private:
     int64_t count, sign;
     /// The iterations of the loops around this run.
     llvm::SmallVector<int64_t, 2> outer;
-    bool on = false, took = false, closed = false;
+    bool on = false, owned = false, took = false, closed = false;
     int64_t skipBy = 0;
     /// The most iterations the lanes may repeat after.
     int64_t longest = 2;
