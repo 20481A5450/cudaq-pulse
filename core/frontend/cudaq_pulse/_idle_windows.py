@@ -2399,10 +2399,12 @@ def reaching(
                         stretch = gap
             if other in found and stretch is None:
                 busy = _busy(found[other], w.start, w.end)
-                reasons[w.qudit, w.end] = (
-                    f"left alone: {name} drives qudit {other}'s drive line, and qudit {other} is "
-                    f"busy from {busy[0]} to {busy[1]}"
+                why = (
+                    f"qudit {other} is busy from {busy[0]} to {busy[1]}"
+                    if busy[0] < busy[1]
+                    else _cut(found[other], w.start, w.end, other)
                 )
+                reasons[w.qudit, w.end] = f"left alone: {name} drives qudit {other}'s drive line, and {why}"
                 continue
             why = None if stretch is None else _not_plain(stretch)
             if why is not None:
@@ -2411,7 +2413,7 @@ def reaching(
                 )
                 continue
             if other not in found and other in readouts:
-                read = _read_during(lines, items, other, w.start, w.end)
+                read = _read_during(lines, items, other, _window_event(found, w))
                 if read is not None:
                     reasons[w.qudit, w.end] = (
                         f"left alone: {name} drives qudit {other}'s drive line, and qudit "
@@ -2464,22 +2466,73 @@ def _busy(listed: list[Gap], start: int, end: int) -> tuple[int, int]:
     return at, end
 
 
+def _cut(listed: list[Gap], start: int, end: int, qudit: int) -> str:
+    """Why *start* to *end*, which the gaps in *listed* cover with no time
+    busy in it, is not one idle stretch of *qudit*: where a change of its
+    tone, or a sync of its line, cuts it."""
+    cuts = sorted(
+        (low, what)
+        for gap in listed
+        for _, low, high, what in gap.inner
+        if low == high and start <= low <= end
+    )
+    # A change of the tone first: a sync often meets where it is made.
+    for low, what in cuts:
+        if what == "frame":
+            return f"the kernel changed the phase of qudit {qudit}'s tone at {low}"
+        if what == "frequency":
+            return f"the kernel changed the frequency of qudit {qudit}'s tone at {low}"
+    for low, what in cuts:
+        if what == "sync":
+            return f"a sync of qudit {qudit}'s drive line meets at {low}"
+    return f"qudit {qudit}'s idle time there is not one stretch"
+
+
+def _window_event(found: dict[int, list[Gap]], window: IdleWindow) -> _Event:
+    """*window*'s first execution as an event of the loops around it: those
+    that hold both ends of the qudit's gap it lies in."""
+    path: tuple[tuple[int, int, int], ...] = ()
+    shifts: tuple[int, ...] = ()
+    for gap in found.get(window.qudit, ()):
+        if not any(start <= window.start and window.end <= end for start, end in gap.idle()):
+            continue
+        ends = [event for event in (gap.lo, gap.hi) if event is not None]
+        depth = min((len(event.path) for event in ends), default=0)
+        for at in range(depth):
+            if any(event.path[at][0] != ends[0].path[at][0] for event in ends):
+                break
+            loop, _, trips = ends[0].path[at]
+            path += ((loop, 0, trips),)
+            shifts += (ends[0].shifts[at],)
+        break
+    return _Event(None, "window", -1, -1, window.start, window.end, shifts, path, ())
+
+
+def _first(event: _Event) -> int:
+    """Where *event* starts in the first iteration of every loop around it."""
+    return event.start - sum(
+        copy * shift for (_, copy, _), shift in zip(event.path, event.shifts, strict=True)
+    )
+
+
 def _read_during(
-    lines: list[tuple[str, int]], items: list[Any], qudit: int, start: int, end: int
+    lines: list[tuple[str, int]], items: list[Any], qudit: int, window: _Event
 ) -> tuple[int, int] | None:
     """Where *qudit*'s readout, or a coupling line that reaches it, runs
-    between *start* and *end*, if one does."""
+    while *window* does, in any iteration of the loops around either, if
+    one does: the first and last cycle of it inside the window's first
+    execution, or the window when it meets a later one."""
     for item in items:
         if item.__class__ is tuple or item.kind != "readout" or not 0 <= item.line < len(lines):
             continue
         role, owner = lines[item.line]
-        if (
-            owner == qudit
-            and role in ("readout", "coupling")
-            and item.start < end
-            and start < item.end
-        ):
-            return max(item.start, start), min(item.end, end)
+        if owner == qudit and role in ("readout", "coupling") and _overlap(window, item):
+            low = _first(item)
+            high = low + item.end - item.start
+            high += sum((trips - 1) * shift for (_, _, trips), shift in zip(item.path, item.shifts, strict=True))
+            if low < window.end and window.start < high:
+                return max(low, window.start), min(high, window.end)
+            return window.start, window.end
     return None
 
 
@@ -2782,11 +2835,6 @@ def _overlap(a: _Event, b: _Event) -> bool:
     """Whether some execution of *a* overlaps some execution of *b*, over
     every iteration of the loops around them."""
 
-    def first(event: _Event) -> int:
-        return event.start - sum(
-            copy * shift for (_, copy, _), shift in zip(event.path, event.shifts, strict=True)
-        )
-
     terms = []
     shared = True
     for depth in range(max(len(a.path), len(b.path))):
@@ -2804,7 +2852,7 @@ def _overlap(a: _Event, b: _Event) -> bool:
             terms.append((b.shifts[depth], 1 - other[2], 0))
     terms = sorted((term for term in terms if term[0] > 0), reverse=True)
     # a starts before b ends, and ends after b starts.
-    return _meets(first(a) - first(b), terms, a.start - a.end, b.end - b.start)
+    return _meets(_first(a) - _first(b), terms, a.start - a.end, b.end - b.start)
 
 
 def _clear_of_the_qudit(lines: list[tuple[str, int]], final: list[Any], name: str) -> None:

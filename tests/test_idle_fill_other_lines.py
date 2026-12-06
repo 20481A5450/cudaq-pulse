@@ -458,3 +458,91 @@ def test_a_neighbour_a_coupling_line_reaches_during_the_window_is_busy(drives_ne
     assert window.result == (
         "left alone: fill() drives qudit 1's drive line, and qudit 1 is busy from 100 to 300"
     )
+
+
+SMALL = {Q[0]: Q[1]}
+
+
+@pulse.kernel
+def small(q, window):
+    drive(get_drive_line(q), square(40, 0.05))
+    drive(get_drive_line(SMALL[q]), square(40, 0.2))
+
+
+@pulse.kernel
+def read_in_a_loop(a, b, n: int):
+    # b has no drive line: its readout in a kept loop runs on past a's
+    # window's start in its later rounds only.
+    da, rb = get_drive_line(a), get_readout_line(b)
+    drive(da, square(240, 0.1))
+    for _ in range(n):
+        readout(rb, square(100, 0.05))
+    sync(da, rb)
+    drive(da, square(40, 0.1))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+@pytest.mark.parametrize("n", [10, 1000])
+def test_a_neighbour_read_out_in_later_rounds_of_a_loop_is_busy(schedule, n):
+    rule = pulse.IdleReplacement(small, threshold=100, qudits=[Q[0]])
+    program = pulse.compile(read_in_a_loop, schedule=schedule).replace_idle(rule).lower(Q[0], Q[1], n)
+    (window,) = program.idle_windows
+    assert (window.start, window.end, window.filled) == (240, 100 * n, False)
+    assert window.result == (
+        f"left alone: small() drives qudit 1's drive line, and qudit 1 is busy from 240 to {100 * n}"
+    )
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+@pytest.mark.parametrize("n", [10, 1000])
+def test_a_neighbour_a_coupling_line_reaches_in_later_rounds_of_a_loop_is_busy(schedule, n):
+    qs = _coupled()
+    a, b, c = qs.qudits[0], qs.qudits[1], qs.qudits[2]
+
+    @pulse.kernel
+    def fill(q, window):
+        drive(get_drive_line(q), square(40, 0.05))
+        drive(get_drive_line(b), square(40, 0.1))
+
+    @pulse.kernel
+    def pulsed_in_a_loop(x, y, z, rounds: int):
+        dx, cy = get_drive_line(x), get_coupling_line(y)
+        drive(dx, square(240, 0.1))
+        for _ in range(rounds):
+            drive(cy, square(100, 0.1))
+        sync(dx, cy)
+        drive(dx, square(40, 0.1))
+
+    rule = pulse.IdleReplacement(fill, threshold=100 * pulse.ns, qudits=[a])
+    program = pulse.compile(pulsed_in_a_loop, schedule=schedule).replace_idle(rule).lower(a, b, c, n)
+    (window,) = program.idle_windows
+    assert (window.start, window.end, window.filled) == (240, 100 * n, False)
+    assert window.result == (
+        f"left alone: fill() drives qudit 1's drive line, and qudit 1 is busy from 240 to {100 * n}"
+    )
+
+
+@pulse.kernel
+def b_phase(a, b, c):
+    # b idles from 8 to 400 but for a sync at 200, where its tone turns.
+    da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    drive(da, square(40, 0.1))
+    drive(db, square(8, 0.1))
+    drive(dc, square(200, 0.1))
+    sync(dc, db)
+    shift_phase(db.tone, 0.3)
+    drive(dc, square(200, 0.1))
+    sync(da, dc, db)
+    drive(da, square(40, 0.1))
+    drive(db, square(40, 0.1))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+def test_a_neighbour_whose_line_a_sync_meets_in_the_window_is_left_alone(schedule):
+    rule = pulse.IdleReplacement(small, threshold=100, qudits=[Q[0]])
+    (window,) = pulse.compile(b_phase, schedule=schedule).replace_idle(rule).lower(Q[0], Q[1], Q[2]).idle_windows
+    assert (window.start, window.end, window.filled) == (40, 400, False)
+    assert window.result == (
+        "left alone: small() drives qudit 1's drive line, and a sync of qudit 1's drive line "
+        "meets at 200"
+    )

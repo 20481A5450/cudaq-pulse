@@ -379,12 +379,22 @@ is idle over the whole window:
 
 Every line the fill plays on starts the window where the qudit's own line
 does, and ends it there too (the lines meet in a ``sync`` at both ends). The
-window is left alone, and its ``result`` says why, when one of those lines is
-busy in it (an operation on it, its qudit's readout, or a coupling line
-that reaches its qudit: ``qudit 1 is busy from 120 to 160``), when the
-fills of two windows drive one line in one of its idle stretches, or when
-it is that line's own window: a window whose line another window's fill
-drives is not filled again.
+window is left alone, and its ``result`` says why, when one of those lines
+is not idle over the whole window:
+
+- an operation on it, its qudit's readout, a coupling line that reaches its
+  qudit, or its tone played from another line, in any round
+  (``qudit 1 is busy from 120 to 160``);
+- a change of its tone's phase or frequency, or a ``sync`` of it, in the
+  window;
+- its idle time there is in or next to an arm of a branch, comes after a
+  wait whose length is known only when the program runs, or differs between
+  rounds.
+
+It is also left alone when the fills of two windows drive one line in one
+of its idle stretches (both are), when it is that line's own window (a window
+whose line another window's fill drives is not filled again), and when the
+filled program would move an operation of the kernel.
 
 **Loops.** A window in a loop is written once, in the loop's body, and the
 loop stays rolled: a thousand rounds compile as nine do. A ``sync`` of the
