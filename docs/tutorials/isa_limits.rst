@@ -292,6 +292,14 @@ index, at one cycle:
      1  sync  at 40
      3  drive at 40
 
+.. themed-figure:: figures/joint_sync.svg
+   :alt: Timeline of joint on the two toy controllers, in cycles of the 1 GHz clock: event 0, a gaussian on q0 from cycle 0 to 40; event 2, a square on q0 from cycle 40 to 80; event 3, a square on q2 from cycle 40 to 80. The sync, event 1, is in both controllers' parts at cycle 40, and both sequencers start their pulse there. A band of 1 cycle either side of it marks how far off each controller's start may land without a shared reference clock, more than the tolerance of 0, which is why the compiler refuses that control system.
+   :width: 100%
+
+   Both parts of ``joint`` on one time axis. The sync is one event in
+   both; the shaded band is how far off each start may land without a
+   shared reference clock, which is what the compiler refused.
+
 Takeaway: both sequencers just wait until cycle 40. The ISA needs no
 handshake instruction.
 
@@ -383,6 +391,14 @@ format keeps the train as one loop:
    48 cycles each
      play
      wait
+
+.. themed-figure:: figures/train_loop.svg
+   :alt: The train of 1,000 pulses in two exports, in cycles of the 1 GHz clock, its start and its end with the long middle cut out. With version=2 it is one loop: its body of 2 events, a pulse of 40 cycles and a wait of 8, drawn once, and 1,000 trips of 48 cycles, ending at cycle 48,000. The default export lists all 2,000 events, a pulse every 48 cycles from 0 to 47,952.
+   :width: 100%
+
+   The train in both formats, at its start and its end. The structured
+   export keeps one body and its trips; the default lists every
+   execution.
 
 Against the controller's instruction memory:
 

@@ -1,0 +1,443 @@
+<!--
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+-->
+<svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="516.31pt" height="140.19pt" viewBox="0 0 516.31 140.19" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <title id="title">Two refused programs</title>
+ <desc id="desc">Two panels of the programs the compiler and the check refuse. Pulse lengths on the box's grid of 4-cycle timesteps: the page's flip lasts 40 cycles and fits; a flip_duration of 42 cycles ends between grid lines and is refused, as 40 or 44 would fit; on slower, the 40-cycle flip is shorter than the 64 cycles it needs. The outcome and the flip that tests it: the readout ends at cycle 240 and the conditional flip starts at 440, 200 cycles later, as the box needs; slower needs 400, so the flip would have to start at 640 or later.</desc>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 140.19
+L 516.31 140.19
+L 516.31 0
+L 0 0
+L 0 140.19
+z
+" style="fill: none"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 79.77 109.31
+L 219.74 109.31
+L 219.74 13.33
+L 79.77 13.33
+L 79.77 109.31
+z
+" style="fill: none"/>
+   </g>
+   <g id="line2d_1">
+    <path d="M 79.77 109.31
+L 79.77 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 87.55 109.31
+L 87.55 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_3">
+    <path d="M 95.33 109.31
+L 95.33 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_4">
+    <path d="M 103.10 109.31
+L 103.10 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_5">
+    <path d="M 110.88 109.31
+L 110.88 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_6">
+    <path d="M 118.65 109.31
+L 118.65 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_7">
+    <path d="M 126.43 109.31
+L 126.43 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_8">
+    <path d="M 134.21 109.31
+L 134.21 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_9">
+    <path d="M 141.98 109.31
+L 141.98 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_10">
+    <path d="M 149.76 109.31
+L 149.76 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_11">
+    <path d="M 157.53 109.31
+L 157.53 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_12">
+    <path d="M 165.31 109.31
+L 165.31 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_13">
+    <path d="M 173.09 109.31
+L 173.09 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_14">
+    <path d="M 180.86 109.31
+L 180.86 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_15">
+    <path d="M 188.64 109.31
+L 188.64 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_16">
+    <path d="M 196.41 109.31
+L 196.41 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_17">
+    <path d="M 204.19 109.31
+L 204.19 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_18">
+    <path d="M 211.97 109.31
+L 211.97 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_19">
+    <path d="M 219.74 109.31
+L 219.74 13.33
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.7; stroke-linecap: round"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_20">
+      <defs>
+       <path id="m5b935c8b90" d="M 0 0
+L 0 3
+" style="stroke: #b8bdc2; stroke-width: 0.8"/>
+      </defs>
+      <g>
+       <use xlink:href="#m5b935c8b90" x="79.77" y="109.31" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="79.77" y="122.27" transform="rotate(-0 79.77 122.27)">0</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_21">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="110.88" y="109.31" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="110.88" y="122.27" transform="rotate(-0 110.88 122.27)">16</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_22">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="141.98" y="109.31" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="141.98" y="122.27" transform="rotate(-0 141.98 122.27)">32</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_23">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="173.09" y="109.31" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="173.09" y="122.27" transform="rotate(-0 173.09 122.27)">48</text>
+     </g>
+    </g>
+    <g id="xtick_5">
+     <g id="line2d_24">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="204.19" y="109.31" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_5">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="204.19" y="122.27" transform="rotate(-0 204.19 122.27)">64</text>
+     </g>
+    </g>
+    <g id="text_6">
+     <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="219.74" y="135.15" transform="rotate(-0 219.74 135.15)">cycles; a line every 4, one timestep</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2"/>
+   <g id="patch_3">
+    <path d="M 79.77 38.83
+L 157.53 38.83
+L 157.53 23.83
+L 79.77 23.83
+z
+" clip-path="url(#p14efa878a5)" style="fill: #5b8c00; opacity: 0.32"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 79.77 38.83
+L 157.53 38.83
+L 157.53 23.83
+L 79.77 23.83
+L 79.77 38.83
+z
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #5b8c00; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 79.77 68.82
+L 161.42 68.82
+L 161.42 53.82
+L 79.77 53.82
+L 79.77 68.82
+z
+" clip-path="url(#p14efa878a5)" style="fill: none"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 79.77 68.82
+L 161.42 68.82
+L 161.42 53.82
+L 79.77 53.82
+L 79.77 68.82
+z
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke-dasharray: 3.6,2.16; stroke-dashoffset: 0; stroke: #5b8c00; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 79.77 98.81
+L 157.53 98.81
+L 157.53 83.82
+L 79.77 83.82
+z
+" clip-path="url(#p14efa878a5)" style="fill: #5b8c00; opacity: 0.32"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 79.77 98.81
+L 157.53 98.81
+L 157.53 83.82
+L 79.77 83.82
+L 79.77 98.81
+z
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #5b8c00; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="line2d_25">
+    <path d="M 79.77 103.91
+L 204.19 103.91
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke-dasharray: 1,1.6; stroke-dashoffset: 0; stroke: #5c636a"/>
+   </g>
+   <g id="line2d_26">
+    <path d="M 204.19 106.91
+L 204.19 100.91
+" clip-path="url(#p14efa878a5)" style="fill: none; stroke: #5c636a; stroke-linecap: round"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 79.77 109.31
+L 219.74 109.31
+" style="fill: none; stroke: #b8bdc2; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="73.94" y="33.54" transform="rotate(-0 73.94 33.54)">the page's flip</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="73.94" y="63.53" transform="rotate(-0 73.94 63.53)">flip_duration=42</text>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="73.94" y="93.52" transform="rotate(-0 73.94 93.52)">on slower</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="161.42" y="33.41" transform="rotate(-0 161.42 33.41)">40: fits</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #5c636a" transform="translate(165.31 58.60)">42: off the grid,</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; fill: #5c636a" transform="translate(165.31 68.20)">40 or 44 fit</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="202.25" y="92.39" transform="rotate(-0 202.25 92.39)">needs 64</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="79.77" y="9.33" transform="rotate(-0 79.77 9.33)">pulse lengths</text>
+   </g>
+  </g>
+  <g id="axes_2">
+   <g id="patch_10">
+    <path d="M 266.40 109.31
+L 489.31 109.31
+L 489.31 13.33
+L 266.40 13.33
+L 266.40 109.31
+z
+" style="fill: none"/>
+   </g>
+   <g id="line2d_27">
+    <path d="M 266.40 39.51
+L 489.31 39.51
+" clip-path="url(#p7c2de799f3)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_28">
+    <path d="M 266.40 83.13
+L 489.31 83.13
+" clip-path="url(#p7c2de799f3)" style="fill: none; stroke: #e8e8e8; stroke-width: 0.8; stroke-linecap: round"/>
+   </g>
+   <g id="matplotlib.axis_3">
+    <g id="xtick_6">
+     <g id="line2d_29">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="266.40" y="109.31" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_14">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="266.40" y="122.27" transform="rotate(-0 266.40 122.27)">0</text>
+     </g>
+    </g>
+    <g id="xtick_7">
+     <g id="line2d_30">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="340.70" y="109.31" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_15">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="340.70" y="122.27" transform="rotate(-0 340.70 122.27)">240</text>
+     </g>
+    </g>
+    <g id="xtick_8">
+     <g id="line2d_31">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="402.62" y="109.31" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_16">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="402.62" y="122.27" transform="rotate(-0 402.62 122.27)">440</text>
+     </g>
+    </g>
+    <g id="xtick_9">
+     <g id="line2d_32">
+      <g>
+       <use xlink:href="#m5b935c8b90" x="464.54" y="109.31" style="fill: #b8bdc2; stroke: #b8bdc2; stroke-width: 0.8"/>
+      </g>
+     </g>
+     <g id="text_17">
+      <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="464.54" y="122.27" transform="rotate(-0 464.54 122.27)">640</text>
+     </g>
+    </g>
+    <g id="text_18">
+     <text style="font-size: 9px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #5c636a" x="489.31" y="135.15" transform="rotate(-0 489.31 135.15)">cycles</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_4"/>
+   <g id="patch_11">
+    <path d="M 278.78 83.13
+L 340.70 83.13
+L 340.70 69.17
+L 278.78 69.17
+z
+" clip-path="url(#p7c2de799f3)" style="fill: #c2185b; opacity: 0.32"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 278.78 83.13
+L 340.70 83.13
+L 340.70 69.17
+L 278.78 69.17
+L 278.78 83.13
+z
+" clip-path="url(#p7c2de799f3)" style="fill: none; stroke: #c2185b; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 266.40 39.51
+L 278.78 39.51
+L 278.78 25.55
+L 266.40 25.55
+L 266.40 39.51
+z
+" clip-path="url(#p7c2de799f3)" style="fill: none; stroke: #5b8c00; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 402.62 39.51
+L 415.01 39.51
+L 415.01 25.55
+L 402.62 25.55
+L 402.62 39.51
+z
+" clip-path="url(#p7c2de799f3)" style="fill: none; stroke-dasharray: 3.6,2.16; stroke-dashoffset: 0; stroke: #5b8c00; stroke-width: 1.2; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 464.54 39.51
+L 476.93 39.51
+L 476.93 25.55
+L 464.54 25.55
+L 464.54 39.51
+z
+" clip-path="url(#p7c2de799f3)" style="fill: none; stroke-dasharray: 1,1.6; stroke-dashoffset: 0; stroke: #5c636a; stroke-linejoin: miter"/>
+   </g>
+   <g id="line2d_33">
+    <path d="M 340.70 52.60
+L 402.62 52.60
+" clip-path="url(#p7c2de799f3)" style="fill: none; stroke: #5c636a; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_34">
+    <path d="M 402.62 55.21
+L 402.62 49.98
+" clip-path="url(#p7c2de799f3)" style="fill: none; stroke: #5c636a; stroke-linecap: round"/>
+   </g>
+   <g id="line2d_35">
+    <path d="M 340.70 62.19
+L 464.54 62.19
+" clip-path="url(#p7c2de799f3)" style="fill: none; stroke-dasharray: 1,1.6; stroke-dashoffset: 0; stroke: #5c636a"/>
+   </g>
+   <g id="line2d_36">
+    <path d="M 464.54 64.81
+L 464.54 59.58
+" clip-path="url(#p7c2de799f3)" style="fill: none; stroke: #5c636a; stroke-linecap: round"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 266.40 109.31
+L 489.31 109.31
+" style="fill: none; stroke: #b8bdc2; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_19">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="262.68" y="35.17" transform="rotate(-0 262.68 35.17)">drive</text>
+   </g>
+   <g id="text_20">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: end; fill: #1a1a1a" x="262.68" y="78.80" transform="rotate(-0 262.68 78.80)">readout</text>
+   </g>
+   <g id="text_21">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="405.10" y="54.68" transform="rotate(-0 405.10 54.68)">box: 200</text>
+   </g>
+   <g id="text_22">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #5c636a" x="467.02" y="64.27" transform="rotate(-0 467.02 64.27)">slower: 400</text>
+   </g>
+   <g id="text_23">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5c636a" x="470.73" y="19.26" transform="rotate(-0 470.73 19.26)">640 or later</text>
+   </g>
+   <g id="text_24">
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: middle; fill: #5b8c00" x="408.81" y="19.26" transform="rotate(-0 408.81 19.26)">440</text>
+   </g>
+   <g id="text_25">
+    <text style="font-size: 8.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #1a1a1a" x="266.40" y="9.33" transform="rotate(-0 266.40 9.33)">the outcome and the flip that tests it</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p14efa878a5">
+   <rect x="79.77" y="13.33" width="139.96" height="95.97"/>
+  </clipPath>
+  <clipPath id="p7c2de799f3">
+   <rect x="266.40" y="13.33" width="222.91" height="95.97"/>
+  </clipPath>
+ </defs>
+</svg>
