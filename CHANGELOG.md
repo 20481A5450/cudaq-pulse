@@ -1029,6 +1029,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   refuse a function that holds a call: "the schedule pass was run on this
   function alone and places no pulse.call (@x); run it on the module, which
   holds the function the call runs".
+- **A measurement leaves a placed `pulse.call`.** A call of a function that
+  returns a `!pulse.measurement` was refused by the schedule passes and by
+  `pulse.load(..., schedule=...)`: "calls @read, which returns a
+  '!pulse.measurement'; the schedule passes place a call whose definition
+  returns the lines and tones it takes, and nothing else". A function a
+  call runs may now return the measurements its readouts make, beside the
+  lines and tones it takes, so a readout is a gate of a calibration
+  database as a drive is. The call is placed and kept, and whatever reads
+  the measurement (a branch, a classical function's argument, a value a
+  loop carries, a branch after the loop on its last round's measurement)
+  waits for it as for the readout written in place: its end, then the
+  feedback latency, and on a readout line with a fine delay that line's
+  delay. A loop whose rounds hold such calls stays rolled. A change of a
+  tone in a branch on the measurement is placed where it is with the
+  readout written in place. A readout of a qudit takes both its lines and
+  syncs them before it reads out: the sync is what orders it after the
+  qudit's gates, and one without it starts beside them. Still refused: a
+  function that takes a measurement, and one that returns a measurement
+  none of its readouts makes ("calls @either, which returns a measurement
+  that none of its readouts makes; a function a call runs returns the
+  measurements its own readouts make"). A program that does not return a
+  measurement from a call is scheduled as before.
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place

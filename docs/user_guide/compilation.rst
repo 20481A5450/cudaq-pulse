@@ -819,12 +819,50 @@ A call in such a function states no start and is placed by the function it
 runs, on each line: a line that function first uses at its cycle 40 is free
 for the caller until then. The function it runs is scheduled already and
 records its length, takes lines, tones, ``f64`` and ``i64``, returns the
-lines and tones it takes, and holds drives, readouts, waits of a fixed
-length, syncs and changes of a tone's phase or frequency; on a control system of several controllers
+lines and tones it takes and the measurements its readouts make, and holds
+drives, readouts, waits of a fixed length, syncs and changes of a tone's
+phase or frequency; on a control system of several controllers
 a call is refused. The classical functions the entry calls are scheduled as
 a compiled kernel's are, with the latencies, links and controllers of the
 control system. ``schedule=`` is refused for a function that is scheduled
 already.
+
+A readout is a gate like any other: the function a call runs may return
+the measurement its readout makes, and whatever reads it (a branch, a
+classical function's argument, a value a loop carries) waits for it as for
+the readout written in place, its end and then the feedback latency. A
+readout of a qudit takes both lines of the qudit and syncs them before it
+reads out. The sync is the function's own, and it is what orders the
+readout after the qudit's gates: the call waits for the drive line, which
+the gates before it hand on. A function that takes the drive line and does
+nothing with it orders nothing, and its readout starts beside the qudit's
+gates. A second sync after the readout keeps the qudit's next gate until
+the readout ends.
+
+.. code-block:: text
+
+   func.func private @read(%d: !pulse.drive_line, %dt: !pulse.tone,
+                           %r: !pulse.readout_line, %rt: !pulse.tone)
+       -> (!pulse.drive_line, !pulse.tone, !pulse.readout_line, !pulse.tone,
+           !pulse.measurement)
+       attributes {pulse.length_cycles = 100 : i64,
+                   pulse.schedule_state = #pulse.schedule_state<timed>} {
+     ...
+     %s:2 = pulse.sync %d, %r : ...
+     %r1, %rt1, %m = pulse.readout %s#1, %w, %rt, iq
+         <{duration_cycles = 100 : i64, start_cycles = 0 : i64}> : ...
+     return %s#0, %dt, %r1, %rt1, %m : ...
+   }
+
+   // in the entry: the readout follows the gate on the qudit, and the gate
+   // the branch applies starts once the measurement is known
+   %a:2 = pulse.call @x(%d0, %dt0) : ...
+   %b:5 = pulse.call @read(%a#0, %a#1, %r0, %rt0) : ...
+   %bit = pulse.is_set %b#4 : !pulse.measurement -> i1
+   scf.if %bit -> (...) { %c:2 = pulse.call @x(%d1, %dt1) : ... }
+
+A loop whose rounds hold such calls stays rolled, and may carry the
+measurement to the next round or out of the loop.
 
 A call of another function of the module is a placed ``pulse.call``: it
 states its start and its length (``start_cycles`` and ``duration_cycles``,

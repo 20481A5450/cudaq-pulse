@@ -159,7 +159,8 @@ The three schedule passes run on a module, whose functions they schedule,
 or, nested under ``func.func`` in a ``--pass-pipeline``, on one function. A
 ``pulse.call`` that states no start is placed by the pass on the module,
 which reads the function the call runs; the pass on one function refuses a
-function that holds a call.
+function that holds a call. A measurement the call returns is usable where
+its readout's would be with the function's operations in place.
 
 pulse-schedule-asap, pulse-schedule-alap
    Place each operation as early, or as late, as its dependencies allow; a

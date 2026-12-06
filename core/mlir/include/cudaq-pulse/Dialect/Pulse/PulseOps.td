@@ -760,15 +760,18 @@ def CallOp : PulseOp<"call", [
     so two calls may overlap in time where their lines do not. The call
     stays a call and lasts the callee's length. The passes place a call of a
     callee that takes lines, tones, `f64` and `i64`, returns the lines and
-    tones it takes, and holds drives, readouts, waits of a fixed length,
-    syncs and changes of a tone's phase or frequency; they refuse any
-    other, and every call on a
+    tones it takes and the measurements its readouts make, and holds drives,
+    readouts, waits of a fixed length, syncs and changes of a tone's phase
+    or frequency; they refuse any other, and every call on a
     control system of several controllers, on lines with a delay, or in a
     program with a longest duration. A function that some call of the
     module runs keeps the schedule it has: the passes do not touch it, and
-    refuse a call of one that has none. Under resource limits a call takes
-    a lane for each of the callee's pulses at one start, and a callee with
-    more pulses at once than may run at once is refused.
+    refuse a call of one that has none. A measurement the call returns is
+    usable where its readout's would be with the callee's operations in
+    place: the readout's end, then the feedback latency. Under resource
+    limits a call takes a lane for each of the callee's pulses at one
+    start, and a callee with more pulses at once than may run at once is
+    refused.
 
     ```mlir
     func.func private @x90(%d: !pulse.drive_line, %t: !pulse.tone)

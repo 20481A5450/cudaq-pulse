@@ -119,7 +119,8 @@ extern const char kCallProxyAttr[];
 extern const char kCallPulsesAttr[];
 mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
-          llvm::function_ref<void(pulse::ScheduleBlockOp)> writeShape);
+          llvm::function_ref<void(pulse::ScheduleBlockOp)> writeShape,
+          bool readoutDelays);
 void unwrapCall(pulse::ScheduleBlockOp block);
 llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module);
 /// Whether `module` holds a pulse.call (PulseCallCheck.cpp).
@@ -8122,10 +8123,12 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
                  "the schedule passes do not place a pulse.call ")
              << refused << " yet";
     Readiness readiness = readinessOf(resources, controllers);
-    if (mlir::failed(
-            pulse::wrapCalls(function, [&](pulse::ScheduleBlockOp block) {
+    if (mlir::failed(pulse::wrapCalls(
+            function,
+            [&](pulse::ScheduleBlockOp block) {
               writeShape(block, data, readiness);
-            })))
+            },
+            !resources.readoutDelays.empty())))
       return mlir::failure();
   }
   int64_t waited = waitedLatency(
