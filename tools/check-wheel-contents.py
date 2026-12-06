@@ -9,9 +9,10 @@ Every wheel has a manylinux_2_28 (x86_64, aarch64) or macosx_11_0_arm64
 platform, and its licenses under .dist-info/licenses and named in METADATA.
 
 A cudaq-pulse wheel: the cp312-abi3 tag, or cp314-cp314t for free-threaded
-CPython; the package, py.typed, the native extension built for that tag and
-its stub, and __builtins__.pyi at the root re-exporting exactly
-cudaq_pulse.ops.__all__; on Linux both CUDA runtime libraries; a
+CPython; the package, py.typed, the backends package, the two native
+extensions built for that tag (the main one and the walk's, in the backends
+package) and their stubs, and __builtins__.pyi at
+the root re-exporting exactly cudaq_pulse.ops.__all__; on Linux both CUDA runtime libraries; a
 requirement of exactly cudaq-pulse-tools==<its version>, whose wheel for its
 platform must be among DIST_FILEs; and no cudaq-pulse-opt, byte code, tests
 or hand-written top-level stub. Its licenses: LICENSE, NOTICE,
@@ -73,13 +74,16 @@ assert _spec is not None and _spec.loader is not None
 notices = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(notices)
 _PLATFORMS = re.compile(r"(manylinux_2_28_(x86_64|aarch64)|macosx_11_0_arm64)")
-# The extension each wheel tag carries: the abi3 one for GIL builds of 3.12
-# and newer, and a per-version one for free-threaded CPython, which has no
-# stable ABI before abi3t.
+# The file name each wheel tag gives an extension: the abi3 one for GIL
+# builds of 3.12 and newer, and a per-version one for free-threaded CPython,
+# which has no stable ABI before abi3t.
 _EXTENSIONS = {
-    ("cp312", "abi3"): re.compile(r"_cudaq_pulse_native\.abi3\.so"),
-    ("cp314", "cp314t"): re.compile(r"_cudaq_pulse_native\.cpython-314t-[\w-]+\.so"),
+    ("cp312", "abi3"): r"\.abi3\.so",
+    ("cp314", "cp314t"): r"\.cpython-314t-[\w-]+\.so",
 }
+# The extensions every wheel carries, by folder: the main one, and the
+# walk's, which a program loads on first use.
+_NATIVE = (("cudaq_pulse/_native", "_cudaq_pulse_native"), ("cudaq_pulse/backends", "_walk_native"))
 # The CUDA runtime, math and cuQuantum libraries, any case of a name. This
 # package's own libcudm-runtime-cuNN is not one.
 _BUNDLED_CUDA = re.compile(
@@ -258,21 +262,22 @@ def check_wheel(path: Path) -> list[str]:
         "cudaq_pulse/__init__.py",
         "cudaq_pulse/py.typed",
         "cudaq_pulse/_native/_cudaq_pulse_native.pyi",
+        "cudaq_pulse/backends/__init__.py",
+        "cudaq_pulse/backends/_walk_native.pyi",
         "cudaq_pulse/quantum_systems/calibrations/transmon_surface17.json",
     ]
     if linux:
         required += [f"cudaq_pulse/lib/libcudm-runtime-cu{major}.so" for major in (12, 13)]
     problems += [f"missing {item}" for item in required if item not in names]
-    native = sorted(
-        item.removeprefix("cudaq_pulse/_native/")
-        for item in names
-        if item.startswith("cudaq_pulse/_native/_cudaq_pulse_native.") and item.endswith(".so")
-    )
-    if extension is not None and (len(native) != 1 or not extension.fullmatch(native[0])):
-        problems.append(
-            f"native extensions {native}, expected one matching "
-            f"cudaq_pulse/_native/{extension.pattern}"
+    for folder, module in _NATIVE:
+        native = sorted(
+            item.removeprefix(f"{folder}/")
+            for item in names
+            if item.startswith(f"{folder}/{module}.") and item.endswith(".so")
         )
+        pattern = None if extension is None else re.escape(module) + extension
+        if pattern is not None and (len(native) != 1 or not re.fullmatch(pattern, native[0])):
+            problems.append(f"native extensions {native}, expected one matching {folder}/{pattern}")
 
     problems += _check_tools_requirement(metadata, version)
 

@@ -44,13 +44,13 @@ import threading
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from ._errors import InvalidTypeError, InvalidValueError, NotFoundError, PulseError
+from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, PulseError
 
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
 
-    from ._system import Controller, ControlSystem
-    from ._validation import _Report
+    from .._system import Controller, ControlSystem
+    from .._validation import _Report
 
 __all__ = [
     "GROUP",
@@ -175,7 +175,7 @@ def _instance(name: str, loaded: Any) -> Backend:
         )
     formats = getattr(backend, "formats", None)
     if formats is not None:
-        from .controller import _FORMATS
+        from ..controller import _FORMATS
 
         example = '("cudaq-pulse.controller/1",)'
         if isinstance(formats, str):
@@ -329,6 +329,37 @@ def validate(
             f"{found!r} is not a cudaq_pulse.backends.Backend: it needs a name, "
             "control_system(), emit() and run()"
         )
-    from . import _validation
+    from .. import _validation
 
     return _validation.validate(found, controller, shots_count, tolerance)
+
+
+def _program_tree(backend: Any, scheduled: Any) -> Any:
+    """The scheduled program of *scheduled* (a ``ScheduledKernel``) as the
+    walk's tree ``(lines, nodes, definitions)``, for *backend*.
+
+    A program that holds a coupling line (a ``("coupling", qudits)`` entry
+    in ``lines``) is given only to a backend that says it plays them, with
+    ``coupling_lines = True``: a drive on such a line is the line's own
+    samples, at baseband or at the line's tone, which a backend that reads
+    every drive as a qudit's would play on a qudit's drive output. Any other
+    backend is refused with ``IncompatibleBackendError``.
+    """
+    from ._walk_native import read
+
+    # The module the schedule reads, which numbers the lines of its events.
+    module = (
+        scheduled._concrete() if scheduled.rescheduled or scheduled.carriers else scheduled._module
+    )
+    with scheduled._lock:
+        tree: Any = read(module).tree()
+    if getattr(backend, "coupling_lines", False) is not True:
+        for index, line in enumerate(tree[0]):
+            if line[0] == "coupling":
+                name = getattr(backend, "name", None) or type(backend).__name__
+                raise IncompatibleBackendError(
+                    f"backend {name!r} does not play coupling lines, and this program holds "
+                    f"one (line {index}, {line!r}); a backend that plays them on their own "
+                    "outputs says so with coupling_lines = True"
+                )
+    return tree

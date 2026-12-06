@@ -1,0 +1,12 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/* Export only the module's init function; the embedded LLVM/MLIR and
+   nanobind stay private to the extension. */
+{
+  global:
+    PyInit__walk_native;
+  local:
+    *;
+};

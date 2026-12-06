@@ -1117,12 +1117,30 @@ scheduled program. Not yet: a qudit that a call binds (a parameter
 annotated ``Qudit``) beside a coupling line, a controller with
 ``update_buses`` that plays the program, any controller of the system with
 ``space_updates=True`` (spacing the updates walks the whole program before
-the check runs), and a program of more than
-2,000,000 pulses, readouts, waits, syncs and tone changes (each loop round
-and both arms of a measured ``if`` counted), which its check walks one at
-a time; each is an ``UnsupportedError`` that says so. The controller's
+the check runs), and, where the check walks every execution (below), a
+program of more than 2,000,000 pulses, readouts, waits, syncs and tone
+changes (each loop round and both arms of a measured ``if`` counted); each
+is an ``UnsupportedError`` that says so. The controller's
 ``supports`` is asked of a pulse or wait on a coupling line as of one on a
 drive line (``"play"``, ``"wait"``, ``"branch"``, ``"forward_outcome"``).
+
+A long kept loop whose rounds repeat is checked as on any other program,
+from a few of its rounds: its first, its second, which stands for every
+round between the first and the last, and its last, every round counted
+toward ``max_pulses`` and waveform memory. A loop of 1e8 rounds compiles in
+milliseconds. The check walks every execution instead where the check of
+the other limits does (as the slew check of a drive line does for a loop
+that changes a tone), and where its coupling lines' rounds cannot be read
+from a few of them: a loop's rounds overlap in time on a coupling line,
+another pulse on the line plays while the loop's later rounds run (from its
+third round on, as in the other arm of a measured ``if`` that lasts that
+long), a loop moves a coupling line by other than whole timesteps of the
+line or whole cycles of its controller, a later round is checked otherwise
+than the second (the check compares the third and the last but one with
+it), a pulse on a coupling line in a loop has no start yet, or a
+measurement read on another controller must be compared with more than
+10,000 violations of the rest of the check. The refusal past 2,000,000
+records says which of the two walks it.
 
 A quantum system checks its control system's coupling lines when it is
 built: a line that reaches a qudit with no tuning, a pair that is not
