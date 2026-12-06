@@ -747,3 +747,24 @@ def test_the_latest_timed_end_of_a_schedule_is_that_of_its_timed_events():
     assert schedule.latest_end(timed_only=True) == max(ends) == 33 + 2 * 12 + 5 + 2
     assert schedule.latest_end() is None
     assert Schedule([("wait", 0, 0, None, None, [])], ScheduledEvent).latest_end(True) == 0
+
+
+def test_a_simulation_result_prints_on_one_line():
+    result = _run(_rabi(_PI))
+    assert repr(result) == (
+        "<SimulationResult qudits (0,), dims (2,), 0 measurements, 1 branch, no records, "
+        "0.0 to 20.0 ns>"
+    )
+    shot = _run(_active_reset(_HALF_PI), shots_count=4, seed=2)
+    start, end = shot.times_ns
+    assert repr(shot) == (
+        "<SimulationResult qudits (0,), dims (2,), 1 measurement, 2 branches, 4 records, "
+        f"{start} to {end} ns>"
+    )
+    kept = shot.postselect(lambda b: b.levels[0] == 0)
+    n = len(kept.records)
+    records = f"{n} record" if n == 1 else f"{n} records"
+    assert repr(kept) == (
+        f"<SimulationResult qudits (0,), dims (2,), 1 measurement, 1 branch, {records}, "
+        f"{start} to {end} ns, acceptance 0.5>"
+    )

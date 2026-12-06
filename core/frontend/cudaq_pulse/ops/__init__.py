@@ -127,8 +127,18 @@ def round_duration(
 
     Call it in a kernel with a line from ``get_drive_line`` or
     ``get_readout_line``; *duration* must be known while the kernel compiles.
+    In a kernel it is written ``pulse.round_duration(...)``, not by bare name
+    as ``drive`` is.
     A line whose timestep is one cycle takes every whole cycle, so
     ``round_duration(line, n)`` is ``ceil(n)``.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            line = get_drive_line(qudit)
+            # With Controller(cycles_per_timestep=4): 44 cycles, or 40 with "down".
+            drive(line, gaussian(pulse.round_duration(line, 41), 0.1, 10.0))
     """
     # In a kernel, a call whose line is a line never runs this; one whose
     # line is not reaches it as a plain call and fails like a bad argument.
@@ -276,6 +286,32 @@ def sync(*targets: Line) -> None:
         targets: Two or more drive, readout or coupling lines to synchronize.
     """
     _require_context("sync")
+
+
+# ── What a simulation reads ─────────────────────────────────────────────
+#
+# Not in __all__ (nor a builtin of the editors' stub) until the statement is
+# built for loops, ifs and several qudits and documented: a kernel imports
+# it from here. It is made by ``kernel._expectation`` when first asked for,
+# so that importing cudaq_pulse makes nothing for it.
+
+if TYPE_CHECKING:
+    import functools
+
+    # expectation(qudit, operator) -> float: the expectation value of
+    # *operator*, a function of the qudit's lowering operator, on *qudit* (or
+    # a tuple of qudits) at this point of the program, as a simulation gives
+    # it (kernel._expectation).
+    expectation: functools.partial[float]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "expectation":
+        from ..kernel._expectation import expectation
+
+        globals()["expectation"] = expectation
+        return expectation
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ── Phase / frequency ops ───────────────────────────────────────────────
