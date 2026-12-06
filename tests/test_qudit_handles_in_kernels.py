@@ -296,9 +296,7 @@ def expected_of_both_given(s, b):
 
 def test_a_handle_names_the_qudit_of_an_expectation():
     assert _program(expected_from_a_dict, CS.qudits[0]) == _program(expected_given, *CS.qudits)
-    assert _program(expected_of_both, CS.qudits[0]) == _program(
-        expected_of_both_given, *CS.qudits
-    )
+    assert _program(expected_of_both, CS.qudits[0]) == _program(expected_of_both_given, *CS.qudits)
 
 
 def test_a_fill_that_fetches_a_coupling_line_by_a_handle_is_refused():

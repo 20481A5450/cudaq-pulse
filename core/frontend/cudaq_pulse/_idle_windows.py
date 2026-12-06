@@ -2399,12 +2399,14 @@ def reaching(
                         stretch = gap
             if other in found and stretch is None:
                 busy = _busy(found[other], w.start, w.end)
-                why = (
+                held = (
                     f"qudit {other} is busy from {busy[0]} to {busy[1]}"
                     if busy[0] < busy[1]
                     else _cut(found[other], w.start, w.end, other)
                 )
-                reasons[w.qudit, w.end] = f"left alone: {name} drives qudit {other}'s drive line, and {why}"
+                reasons[w.qudit, w.end] = (
+                    f"left alone: {name} drives qudit {other}'s drive line, and {held}"
+                )
                 continue
             why = None if stretch is None else _not_plain(stretch)
             if why is not None:
@@ -2521,7 +2523,7 @@ def _read_during(
     """Where *qudit*'s readout, or a coupling line that reaches it, runs
     while *window* does, in any iteration of the loops around either, if
     one does: the first and last cycle of it inside the window's first
-    execution, or the window when it meets a later one."""
+    execution, or of all its executions when it meets a later one."""
     for item in items:
         if item.__class__ is tuple or item.kind != "readout" or not 0 <= item.line < len(lines):
             continue
@@ -2529,10 +2531,14 @@ def _read_during(
         if owner == qudit and role in ("readout", "coupling") and _overlap(window, item):
             low = _first(item)
             high = low + item.end - item.start
-            high += sum((trips - 1) * shift for (_, _, trips), shift in zip(item.path, item.shifts, strict=True))
+            high += sum(
+                (trips - 1) * shift
+                for (_, _, trips), shift in zip(item.path, item.shifts, strict=True)
+            )
             if low < window.end and window.start < high:
                 return max(low, window.start), min(high, window.end)
-            return window.start, window.end
+            # It meets a later execution of the window.
+            return low, high
     return None
 
 

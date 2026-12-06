@@ -485,11 +485,14 @@ def read_in_a_loop(a, b, n: int):
 @pytest.mark.parametrize("n", [10, 1000])
 def test_a_neighbour_read_out_in_later_rounds_of_a_loop_is_busy(schedule, n):
     rule = pulse.IdleReplacement(small, threshold=100, qudits=[Q[0]])
-    program = pulse.compile(read_in_a_loop, schedule=schedule).replace_idle(rule).lower(Q[0], Q[1], n)
+    program = (
+        pulse.compile(read_in_a_loop, schedule=schedule).replace_idle(rule).lower(Q[0], Q[1], n)
+    )
     (window,) = program.idle_windows
     assert (window.start, window.end, window.filled) == (240, 100 * n, False)
     assert window.result == (
-        f"left alone: small() drives qudit 1's drive line, and qudit 1 is busy from 240 to {100 * n}"
+        f"left alone: small() drives qudit 1's drive line, and qudit 1 is busy from 240 "
+        f"to {100 * n}"
     )
 
 
@@ -514,7 +517,9 @@ def test_a_neighbour_a_coupling_line_reaches_in_later_rounds_of_a_loop_is_busy(s
         drive(dx, square(40, 0.1))
 
     rule = pulse.IdleReplacement(fill, threshold=100 * pulse.ns, qudits=[a])
-    program = pulse.compile(pulsed_in_a_loop, schedule=schedule).replace_idle(rule).lower(a, b, c, n)
+    program = (
+        pulse.compile(pulsed_in_a_loop, schedule=schedule).replace_idle(rule).lower(a, b, c, n)
+    )
     (window,) = program.idle_windows
     assert (window.start, window.end, window.filled) == (240, 100 * n, False)
     assert window.result == (
@@ -540,9 +545,41 @@ def b_phase(a, b, c):
 @pytest.mark.parametrize("schedule", ["asap", "rcp"])
 def test_a_neighbour_whose_line_a_sync_meets_in_the_window_is_left_alone(schedule):
     rule = pulse.IdleReplacement(small, threshold=100, qudits=[Q[0]])
-    (window,) = pulse.compile(b_phase, schedule=schedule).replace_idle(rule).lower(Q[0], Q[1], Q[2]).idle_windows
+    (window,) = (
+        pulse.compile(b_phase, schedule=schedule)
+        .replace_idle(rule)
+        .lower(Q[0], Q[1], Q[2])
+        .idle_windows
+    )
     assert (window.start, window.end, window.filled) == (40, 400, False)
     assert window.result == (
         "left alone: small() drives qudit 1's drive line, and a sync of qudit 1's drive line "
         "meets at 200"
+    )
+
+
+@pulse.kernel
+def read_after_rounds(a, b, c, n: int):
+    # a's window is in a kept loop; b, with no drive line, is read out once,
+    # at 1000, which meets the window of a later round only.
+    da, dc, rb = get_drive_line(a), get_drive_line(c), get_readout_line(b)
+    wait(rb, 1000)
+    readout(rb, square(100, 0.05))
+    for _ in range(n):
+        drive(da, square(40, 0.1))
+        drive(dc, square(400, 0.1))
+        sync(da, dc)
+
+
+def test_a_neighbour_read_out_during_a_later_round_of_the_window_is_busy():
+    rule = pulse.IdleReplacement(small, threshold=100, qudits=[Q[0]])
+    program = (
+        pulse.compile(read_after_rounds, schedule="asap")
+        .replace_idle(rule)
+        .lower(Q[0], Q[1], Q[2], 10)
+    )
+    (window,) = program.idle_windows
+    assert (window.start, window.end, window.filled) == (40, 400, False)
+    assert window.result == (
+        "left alone: small() drives qudit 1's drive line, and qudit 1 is busy from 1000 to 1100"
     )
