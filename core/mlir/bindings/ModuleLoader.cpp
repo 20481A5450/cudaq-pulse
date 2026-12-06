@@ -6,10 +6,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "ModuleLoader.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
@@ -70,6 +72,16 @@ namespace {
 /// functions its calls run beside it: the name the function had. writeCalls
 /// takes it away.
 constexpr llvm::StringLiteral kLoadedEntryAttr = "pulse.loaded_entry";
+
+/// What load() is given for a value argument of the entry: a number, and
+/// whether it was given as an int (`whole`).
+struct GivenValue {
+  bool integer = false;
+  int64_t whole = 0;
+  double number = 0.0;
+};
+/// The values load() is given, by the names the module lists.
+using GivenValues = std::map<std::string, GivenValue>;
 
 /// Collects the error diagnostics this thread emits while it is alive, so
 /// that a refusal carries them; another thread's go on to its own handler.
@@ -719,7 +731,7 @@ public:
                 const std::map<std::string, std::array<double, 3>> &latencies,
                 const std::map<std::string, int64_t> &keys,
                 const std::map<int64_t, int64_t> &devices,
-                const std::string &schedule) {
+                const std::string &schedule, const GivenValues &given) {
     auto controlSystem = pulse::controlSystemAt(ctx_, clock_ghz);
     if (!controlSystem)
       throw std::invalid_argument("load: clock_ghz " +
@@ -750,17 +762,25 @@ public:
       throw std::invalid_argument("load: " + entry + " is not a function");
     if (found.isDeclaration())
       throw std::invalid_argument("load: " + entry + " is only declared");
-    for (mlir::Type type : found.getArgumentTypes())
-      if (!mlir::isa<pulse::QuditType>(type))
-        throw std::invalid_argument(
-            "load: " + entry +
-            " takes an argument that is not a qudit; a loaded function takes "
-            "one !pulse.qudit per qudit it plays on and nothing else");
-    if (static_cast<int64_t>(found.getNumArguments()) != qudits)
+    // The entry takes its values, each an f64 or an i64, and one qudit per
+    // qudit it plays on.
+    llvm::SmallVector<unsigned> valued;
+    int64_t taken = 0;
+    for (auto [index, type] : llvm::enumerate(found.getArgumentTypes())) {
+      if (mlir::isa<pulse::QuditType>(type))
+        ++taken;
+      else if (type.isF64() || type.isSignlessInteger(64))
+        valued.push_back(static_cast<unsigned>(index));
+      else
+        refuseArgument(entry, type);
+    }
+    if (taken != qudits)
       throw std::invalid_argument("load: " + entry + " takes " +
-                                  std::to_string(found.getNumArguments()) +
-                                  " qudit(s), and " + std::to_string(qudits) +
-                                  " were given");
+                                  std::to_string(taken) + " qudit(s), and " +
+                                  std::to_string(qudits) + " were given");
+    std::vector<std::string> names;
+    if (!valued.empty() || !given.empty())
+      names = valueNames(*source, found, entry, valued, given);
     if (!llvm::hasSingleElement(found.getBody()))
       throw std::invalid_argument("load: " + entry +
                                   " has more than one block");
@@ -913,12 +933,16 @@ public:
     // Attributes on the arguments and results are another compiler's too.
     main.removeArgAttrsAttr();
     main.removeResAttrsAttr();
+    int64_t slot = 0;
     for (unsigned i = 0; i < main.getNumArguments(); ++i)
-      main.setArgAttr(i, "pulse.slot", builder_.getI64IntegerAttr(i));
+      if (mlir::isa<pulse::QuditType>(main.getArgument(i).getType()))
+        main.setArgAttr(i, "pulse.slot", builder_.getI64IntegerAttr(slot++));
     main.walk([&](mlir::func::ReturnOp ret) {
       if (ret->getParentOp() == main.getOperation())
         ret->setOperands({});
     });
+    if (!valued.empty())
+      bindValues(*module, main, valued, names, given);
     main.setType(mlir::FunctionType::get(ctx_, main.getArgumentTypes(), {}));
     // What was written here from another compiler's module is checked as IR
     // before anything reads it; the verifier's reasons go with the refusal.
@@ -949,6 +973,215 @@ private:
     if (mlir::isa<pulse::QuditType>(type))
       return "qudit";
     return mlir::isa<pulse::ToneType>(type) ? "tone" : "link";
+  }
+  /// Refuses an argument of the entry that is neither a value nor a qudit.
+  [[noreturn, gnu::cold, gnu::noinline]] static void
+  refuseArgument(const std::string &entry, mlir::Type type) {
+    std::string written;
+    llvm::raw_string_ostream os(written);
+    os << type;
+    throw std::invalid_argument(
+        "load: " + entry + " takes an argument of type '" + written +
+        "'; a loaded function takes its values, each an f64 or an i64 that "
+        "the module names in pulse.param_names, and one !pulse.qudit per "
+        "qudit it plays on");
+  }
+  /// `names` as 'a', 'b' and 'c'.
+  static std::string quoted(llvm::ArrayRef<std::string> names) {
+    std::string out;
+    for (size_t i = 0; i < names.size(); ++i) {
+      if (i)
+        out += i + 1 == names.size() ? " and " : ", ";
+      out += "'" + names[i] + "'";
+    }
+    return out;
+  }
+  /// The names of the entry's value arguments (the arguments `valued`, by
+  /// index), which the module lists in pulse.param_names in argument order,
+  /// checked against the values `given`: each name listed once, a value given
+  /// for each, an int for an i64, and none given that the entry does not
+  /// take.
+  [[gnu::cold, gnu::noinline]] static std::vector<std::string>
+  valueNames(mlir::ModuleOp source, mlir::func::FuncOp function,
+             const std::string &entry, llvm::ArrayRef<unsigned> valued,
+             const GivenValues &given) {
+    std::vector<std::string> names;
+    if (!valued.empty()) {
+      mlir::Attribute stated = source->getAttr("pulse.param_names");
+      auto listed = mlir::dyn_cast_or_null<mlir::ArrayAttr>(stated);
+      std::string count = std::to_string(valued.size()) + " value argument" +
+                          (valued.size() == 1 ? "" : "s");
+      if (!stated)
+        throw std::invalid_argument(
+            "load: " + entry + " takes " + count +
+            " (f64 or i64), and the module names none; list their names in "
+            "the module's pulse.param_names, in argument order");
+      if (!listed || !llvm::all_of(listed, [](mlir::Attribute name) {
+            return mlir::isa<mlir::StringAttr>(name);
+          }))
+        throw std::invalid_argument(
+            "load: the module's pulse.param_names is not a list of strings");
+      if (listed.size() != valued.size())
+        throw std::invalid_argument(
+            "load: " + entry + " takes " + count +
+            " (f64 or i64), and the module's pulse.param_names names " +
+            std::to_string(listed.size()) +
+            "; it names each value argument once, in argument order");
+      for (mlir::Attribute stated : listed) {
+        std::string name =
+            mlir::cast<mlir::StringAttr>(stated).getValue().str();
+        if (name.empty())
+          throw std::invalid_argument(
+              "load: the module's pulse.param_names holds an empty name");
+        if (llvm::is_contained(names, name))
+          throw std::invalid_argument("load: the module's pulse.param_names "
+                                      "names '" +
+                                      name + "' twice");
+        names.push_back(std::move(name));
+      }
+    }
+    std::vector<std::string> extra, missing;
+    for (const auto &[name, value] : given)
+      if (!llvm::is_contained(names, name))
+        extra.push_back(name);
+    if (!extra.empty())
+      throw std::invalid_argument(
+          "load: values= gives " + quoted(extra) + ", which " + entry +
+          " does not take; " +
+          (names.empty() ? "it takes no values" : "it takes " + quoted(names)));
+    for (auto [name, index] : llvm::zip(names, valued)) {
+      auto value = given.find(name);
+      if (value == given.end())
+        missing.push_back(name);
+      else if (function.getArgumentTypes()[index].isSignlessInteger(64) &&
+               !value->second.integer)
+        throw std::invalid_argument("load: the value '" + name + "' of " +
+                                    entry +
+                                    " is an i64, and values= gives it a "
+                                    "float; give it as an int");
+    }
+    if (!missing.empty())
+      throw std::invalid_argument(
+          "load: " + entry + " takes the value" +
+          (missing.size() == 1 ? " " : "s ") + quoted(missing) +
+          " (pulse.param_names), and values= gives none of " +
+          (missing.size() == 1 ? "that name" : "those names") +
+          "; give each as values={name: number}");
+    return names;
+  }
+  /// Whether `value` reaches a length: the length of a wait or of a
+  /// waveform, through the numbers computed from it and the arguments of
+  /// the functions its calls run in `module`.
+  static bool setsLength(mlir::Value value, mlir::ModuleOp module) {
+    // A waveform's numbers after the first that set no length: as
+    // PulseModule::parameter_roles reads them.
+    static const llvm::StringMap<llvm::SmallVector<unsigned, 2>> amplitudes = {
+        {"pulse.square", {1, 2}},       {"pulse.gaussian", {1}},
+        {"pulse.gaussian_square", {1}}, {"pulse.drag", {1}},
+        {"pulse.cosine", {1}},          {"pulse.tanh_ramp", {1}},
+        {"pulse.scale", {0}},
+    };
+    llvm::SmallVector<mlir::Value, 8> open{value};
+    llvm::DenseSet<mlir::Value> seen;
+    while (!open.empty()) {
+      mlir::Value next = open.pop_back_val();
+      if (!seen.insert(next).second)
+        continue;
+      for (mlir::OpOperand &use : next.getUses()) {
+        mlir::Operation *user = use.getOwner();
+        llvm::StringRef name = user->getName().getStringRef();
+        if (mlir::isa<pulse::WaitOp>(user) || name == "pulse.duration_from_int")
+          return true;
+        if (user->getNumResults() == 1 &&
+            mlir::isa<pulse::WaveformType>(user->getResult(0).getType())) {
+          // Its place among the operands that are numbers.
+          unsigned index = 0;
+          for (unsigned i = 0; i < use.getOperandNumber(); ++i)
+            index +=
+                !mlir::isa<pulse::WaveformType>(user->getOperand(i).getType());
+          auto found = amplitudes.find(name);
+          if (found != amplitudes.end() &&
+              llvm::is_contained(found->second, index))
+            continue;
+          if (index == 0)
+            return true;
+          continue;
+        }
+        if (auto call = mlir::dyn_cast<pulse::CallOp>(user)) {
+          auto callee =
+              module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+          if (callee && !callee.isDeclaration() &&
+              use.getOperandNumber() < callee.getNumArguments())
+            open.push_back(callee.getArgument(use.getOperandNumber()));
+          continue;
+        }
+        if (user->getNumRegions() == 0 &&
+            llvm::all_of(user->getResultTypes(), [](mlir::Type type) {
+              return type.isIntOrIndexOrFloat();
+            }))
+          for (mlir::Value result : user->getResults())
+            open.push_back(result);
+      }
+    }
+    return false;
+  }
+  /// Puts in `main` the values `given` of its value arguments (`valued`,
+  /// named `names`) that set a length, as constants: an i64, or an f64 that
+  /// reaches the length of a wait or of a waveform. A length is the
+  /// schedule's. The other values stay arguments of `main`, which the
+  /// module names in pulse.param_names, in argument order.
+  [[gnu::cold, gnu::noinline]] void
+  bindValues(mlir::ModuleOp module, mlir::func::FuncOp main,
+             llvm::ArrayRef<unsigned> valued, llvm::ArrayRef<std::string> names,
+             const GivenValues &given) {
+    mlir::Block &body = main.getBody().front();
+    mlir::OpBuilder builder(ctx_);
+    builder.setInsertionPointToStart(&body);
+    llvm::BitVector fixed(main.getNumArguments());
+    llvm::SmallVector<mlir::Attribute> kept;
+    for (auto [index, name] : llvm::zip(valued, names)) {
+      mlir::BlockArgument argument = body.getArgument(index);
+      const GivenValue &value = given.at(name);
+      bool whole = argument.getType().isSignlessInteger(64);
+      if (!whole && !setsLength(argument, module)) {
+        kept.push_back(builder.getStringAttr(name));
+        continue;
+      }
+      mlir::Value constant =
+          whole ? mlir::Value(mlir::arith::ConstantIntOp::create(
+                      builder, main.getLoc(), value.whole, 64))
+                : mlir::Value(mlir::arith::ConstantFloatOp::create(
+                      builder, main.getLoc(), builder.getF64Type(),
+                      llvm::APFloat(value.number)));
+      argument.replaceAllUsesWith(constant);
+      fixed.set(index);
+    }
+    (void)main.eraseArguments(fixed);
+    if (!kept.empty())
+      module->setAttr("pulse.param_names", builder.getArrayAttr(kept));
+    if (fixed.none())
+      return;
+    // A length computed from them is folded to the constant a writer would
+    // state, which the schedule reads.
+    llvm::SmallVector<mlir::Operation *> computed;
+    main.walk([&](mlir::Operation *op) {
+      if (mlir::isa<mlir::arith::ArithDialect>(op->getDialect()) &&
+          op->getNumRegions() == 0 &&
+          !op->hasTrait<mlir::OpTrait::ConstantLike>())
+        computed.push_back(op);
+    });
+    for (mlir::Operation *op : computed) {
+      if (!llvm::all_of(op->getOperands(), [](mlir::Value operand) {
+            return mlir::matchPattern(operand, mlir::m_Constant());
+          }))
+        continue;
+      mlir::OpBuilder before(op);
+      llvm::SmallVector<mlir::Value, 1> folded;
+      if (mlir::succeeded(before.tryFold(op, folded)) && !folded.empty()) {
+        op->replaceAllUsesWith(folded);
+        op->erase();
+      }
+    }
   }
   /// Refuses `op`, which gives a line, tone, link or qudit and is not one of
   /// the operations that make one or pass one on.
@@ -1296,15 +1529,34 @@ PyObject *submissions(mlir::MLIRContext *ctx, PyObject *module) {
 }
 
 /// The name `entry` gives: it is the name, or (name, policy) for a function
-/// its caller schedules by `schedule`.
-std::string entryOf(PyObject *entry, std::string &schedule) {
+/// its caller schedules by `schedule`, or (name, policy or "", values) for
+/// one given the values of its value arguments by name, each an int or a
+/// float.
+std::string entryOf(PyObject *entry, std::string &schedule,
+                    GivenValues &given) {
   Py_ssize_t size = 0;
   if (const char *data = PyUnicode_AsUTF8AndSize(entry, &size))
     return std::string(data, static_cast<size_t>(size));
-  if (!PyTuple_Check(entry) || PyTuple_Size(entry) != 2)
+  if (!PyTuple_Check(entry) ||
+      (PyTuple_Size(entry) != 2 && PyTuple_Size(entry) != 3))
     wrongArgument("a name is given as str");
   PyErr_Clear();
   schedule = textOf(PyTuple_GetItem(entry, 1));
+  if (PyTuple_Size(entry) == 3)
+    forItems(PyTuple_GetItem(entry, 2), [&](PyObject *key, PyObject *value) {
+      GivenValue &number = given[textOf(key)];
+      number.integer = PyLong_Check(value);
+      if (number.integer) {
+        number.whole = PyLong_AsLongLong(value);
+        if (number.whole == -1 && PyErr_Occurred())
+          wrongArgument("a value given as an int fits in 64 bits");
+        number.number = static_cast<double>(number.whole);
+      } else {
+        number.number = PyFloat_AsDouble(value);
+        if (number.number == -1.0 && PyErr_Occurred())
+          wrongArgument("a value is given as an int or a float");
+      }
+    });
   return textOf(PyTuple_GetItem(entry, 0));
 }
 
@@ -1315,7 +1567,8 @@ mlir::OwningOpRef<mlir::ModuleOp> function(mlir::MLIRContext *ctx,
                                            PyObject *devices) {
   std::string text = bytesOf(module);
   std::string schedule;
-  std::string name = entryOf(entry, schedule);
+  GivenValues given;
+  std::string name = entryOf(entry, schedule, given);
   std::map<std::string, std::array<double, 3>> stated;
   forItems(latencies, [&](PyObject *key, PyObject *value) {
     std::array<double, 3> latency{};
@@ -1337,7 +1590,7 @@ mlir::OwningOpRef<mlir::ModuleOp> function(mlir::MLIRContext *ctx,
   });
   Released released;
   return Loader(ctx).load_function(text, name, clockGHz, qudits, stated,
-                                   dispatch, links, schedule);
+                                   dispatch, links, schedule, given);
 }
 
 bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {

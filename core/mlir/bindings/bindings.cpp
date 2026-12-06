@@ -6742,6 +6742,38 @@ public:
     return result;
   }
 
+  /// This module with its float arguments replaced by `f64_args`, in order,
+  /// and its schedule as it is: a loaded program's values, which set no
+  /// length, put in without scheduling it again.
+  [[gnu::cold, gnu::noinline]] PulseModule
+  with_values(const std::vector<double> &f64_args) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    auto owning = mlir::OwningOpRef<mlir::ModuleOp>(module_->clone());
+    auto funcOp = owning->lookupSymbol<mlir::func::FuncOp>("main");
+    if (!funcOp)
+      throw std::runtime_error("with_values: no 'main' func in module");
+    mlir::Block &entryBlock = funcOp.getBody().front();
+    if (entryBlock.getNumArguments() != f64_args.size() ||
+        !llvm::all_of(entryBlock.getArgumentTypes(),
+                      [](mlir::Type type) { return type.isF64(); }))
+      throw std::invalid_argument(
+          "with_values: main takes other arguments than one f64 per value");
+    mlir::OpBuilder builder(ctx_.get());
+    builder.setInsertionPointToStart(&entryBlock);
+    for (auto [arg, value] : llvm::zip(entryBlock.getArguments(), f64_args))
+      arg.replaceAllUsesWith(mlir::arith::ConstantFloatOp::create(
+          builder, funcOp.getLoc(), builder.getF64Type(),
+          llvm::APFloat(value)));
+    dropArguments(funcOp);
+    PulseModule result(ctx_, std::move(owning));
+    result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
+    result.runTime_ = runTime_;
+    if (verified_ == version_.load())
+      result.verified();
+    return result;
+  }
+
   PulseModule specialize(const std::vector<double> &f64_args,
                          const std::vector<int64_t> &i64_args,
                          const std::string &schedule = "alap",
@@ -10732,6 +10764,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "This module with its runtime qudits bound to carriers and its "
            "float arguments kept; with schedule, scheduled again when its "
            "control system lists a line of a carrier")
+      .def("with_values", &PulseModule::with_values, nb::arg("f64_args"),
+           "This module with its float arguments replaced by these values, "
+           "its schedule as it is")
       .def("controller_native_tones", &PulseModule::controller_native_tones,
            nb::arg("summarize") = false, nb::arg("unsynced") = false,
            "For each event of controller_program(), not rolled: the qref "
