@@ -1171,6 +1171,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- The bytecode decoder skips source-position records for CPython's inline
+  caches, reducing peak memory while compiling large kernels. Source spans
+  for instructions are preserved.
 - **A `transmon_lattice` name with a qudit count that is not a whole number
   says what it got.** `pulse.quantum_system("transmon_lattice:-1")`, `:4.0`
   or `:four` said the system needs a qudit count; it now says
