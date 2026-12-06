@@ -1989,7 +1989,8 @@ private:
         static_cast<size_t>(readers.size()) != block->getNumResults())
       return kAnyOwner;
     int64_t input = readers.asArrayRef()[result.getResultNumber()];
-    if (input < 0 || input >= static_cast<int64_t>(block.getInputs().size()))
+    if (input < 0 || input >= static_cast<int64_t>(block.getInputs().size()) ||
+        !isLineType(block.getInputs()[input].getType()))
       return kAnyOwner;
     return controllerOfLine(block.getInputs()[input]);
   }
@@ -2303,10 +2304,75 @@ private:
     return it->second;
   }
 
-  /// The tones a call's wrapper `block` is given: any of the controllers
-  /// of its lines may play a pulse on each (toneUsersOf).
+  /// For a function a call runs, by argument: for a tone, the arguments
+  /// that are the lines it plays a pulse on or acquires with there (-1
+  /// among them where a line traces to no argument); empty for any other.
+  using ToneLines = llvm::SmallVector<llvm::SmallVector<int, 2>, 8>;
+
+  /// The argument of `function` that `value` continues, or -1.
+  static int argumentOf(mlir::Operation *function, mlir::Value value) {
+    while (mlir::Value before = pulse::linearPredecessor(value))
+      value = before;
+    auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+    return argument && argument.getOwner() == &function->getRegion(0).front()
+               ? static_cast<int>(argument.getArgNumber())
+               : -1;
+  }
+
+  /// ToneLines of `function`, found once per function.
+  const ToneLines &toneLinesOf(mlir::Operation *function) {
+    auto [it, inserted] = callToneLines.try_emplace(function);
+    if (!inserted)
+      return it->second;
+    ToneLines found(function->getRegion(0).front().getNumArguments());
+    function->walk([&](mlir::Operation *op) {
+      mlir::Value tone = toneOperand(op);
+      if (auto acquire = mlir::dyn_cast<pulse::IQAcquireOp>(op))
+        tone = acquire.getTone();
+      if (!tone)
+        return;
+      int at = argumentOf(function, tone);
+      if (at < 0)
+        return;
+      int line = argumentOf(function, op->getOperand(0));
+      if (!llvm::is_contained(found[at], line))
+        found[at].push_back(line);
+    });
+    it = callToneLines.find(function);
+    it->second = std::move(found);
+    return it->second;
+  }
+
+  /// The tones a call's wrapper `block` is given: each is used by the
+  /// controllers of the lines the function the call runs plays a pulse on
+  /// or acquires with on it (toneUsersOf); by any of the controllers of the
+  /// call's lines where that is not known.
   LLVM_ATTRIBUTE_NOINLINE void noteCallTones(pulse::ScheduleBlockOp block) {
     if constexpr (Gridded) {
+      // The wrapper holds the call alone (wrapCalls); its inputs are the
+      // call's lines and tones, in order.
+      mlir::Operation *call = &block.getBody().front().front();
+      mlir::Operation *function = nullptr;
+      if (call->getName().getStringRef() == "pulse.call")
+        if (auto callee =
+                call->getAttrOfType<mlir::FlatSymbolRefAttr>("callee"))
+          function = mlir::SymbolTable::lookupNearestSymbolFrom(call, callee);
+      if (function && !mlir::isa<mlir::func::FuncOp>(function))
+        function = nullptr;
+      llvm::SmallVector<mlir::Value, 8> argumentInput;
+      if (function) {
+        size_t next = 0;
+        for (mlir::Value argument : call->getOperands()) {
+          bool timed = isLineType(argument.getType()) ||
+                       mlir::isa<pulse::ToneType>(argument.getType());
+          argumentInput.push_back(timed && next < block.getInputs().size()
+                                      ? block.getInputs()[next++]
+                                      : mlir::Value());
+        }
+        if (argumentInput.size() !=
+            function->getRegion(0).front().getNumArguments())
+          function = nullptr;
+      }
       llvm::SmallVector<int64_t, 4> players;
       for (mlir::Value input : block.getInputs())
         if (isLineType(input.getType())) {
@@ -2314,20 +2380,45 @@ private:
           if (!llvm::is_contained(players, owner))
             players.push_back(owner);
         }
-      for (mlir::Value input : block.getInputs()) {
-        if (!mlir::isa<pulse::ToneType>(input.getType()))
+      auto add = [&](mlir::Operation *of, int64_t owner) {
+        auto &users = toneUsers[of];
+        if (!llvm::is_contained(users, owner))
+          users.push_back(owner);
+      };
+      auto addAll = [&](mlir::Operation *of) {
+        if (players.empty())
+          add(of, kAnyOwner);
+        for (int64_t owner : players)
+          add(of, owner);
+      };
+      if (!function) {
+        for (mlir::Value input : block.getInputs()) {
+          if (!mlir::isa<pulse::ToneType>(input.getType()))
+            continue;
+          if (mlir::Operation *of = lines(input))
+            addAll(of);
+          else
+            tonesUntraced = true;
+        }
+        return;
+      }
+      const ToneLines &used = toneLinesOf(function);
+      for (auto [index, input] : llvm::enumerate(argumentInput)) {
+        if (!input || !mlir::isa<pulse::ToneType>(input.getType()) ||
+            used[index].empty())
           continue;
         mlir::Operation *of = lines(input);
         if (!of) {
           tonesUntraced = true;
           continue;
         }
-        auto &users = toneUsers[of];
-        for (int64_t owner : players.empty()
-                                 ? llvm::ArrayRef<int64_t>(kAnyOwner)
-                                 : llvm::ArrayRef<int64_t>(players))
-          if (!llvm::is_contained(users, owner))
-            users.push_back(owner);
+        for (int line : used[index]) {
+          mlir::Value on = line >= 0 ? argumentInput[line] : mlir::Value();
+          if (on && isLineType(on.getType()))
+            add(of, controllerOfLine(on));
+          else
+            addAll(of);
+        }
       }
     }
   }
@@ -6644,6 +6735,8 @@ private:
   int8_t blocksFound = -1;
   /// What readerOf found for each measurement not read out where it is.
   llvm::DenseMap<mlir::Value, int64_t> carriedReaders;
+  /// ToneLines of each function a call runs (toneLinesOf).
+  llvm::DenseMap<mlir::Operation *, ToneLines> callToneLines;
   /// What usersOf found for each branch result, and toneUsersOf for each
   /// tone allocation.
   llvm::DenseMap<mlir::Value, llvm::SmallVector<int64_t, 2>> resultUsers;

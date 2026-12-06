@@ -522,3 +522,153 @@ def test_a_call_elsewhere_leaves_branches_waiting_line_by_line(case, policy):
             "yielded_measurement": [200],
         }
         assert drives == expected[case]
+
+
+# Qudits 0 and 1 on controller 0, which learns its own outcome at once;
+# qudit 2 on controller 1. Each passes an outcome on 45 cycles later.
+TWO = (
+    "pulse.control_system = #pulse.control_system<clock_period_fs = 1000000, lines = ["
+    + ", ".join(
+        f"#pulse.line<{kind}, qudits = [{q}], controller = {c}>"
+        for q, c in ((0, 0), (1, 0), (2, 1))
+        for kind in ("drive", "readout")
+    )
+    + "], controllers = [#pulse.controller<peer_latency_cycles = 45>,"
+    " #pulse.controller<peer_latency_cycles = 45>]>"
+)
+
+# Gates on qudits 1 and 2 that take both their tones, none of which plays a
+# pulse on qudit 1's tone on qudit 2's line: the function a call runs, and
+# the same operations written in place on the lines and tones {d1}, {t1},
+# {d2}, {t2}, with the names they leave for them.
+_TWO_GATES = {
+    # syncs both lines and drives qudit 2 with its own tone: qudit 1's tone
+    # is given and never driven
+    "cx": (
+        """
+    %s:2 = pulse.sync %l1, %l2 : !d, !d -> !d, !d
+    %b, %bt = pulse.drive %s#1, %w, %u2 <{duration_cycles = 30 : i64, start_cycles = 0 : i64}>
+        : !d, !w, !t -> !d, !t
+    %e:2 = pulse.sync %s#0, %b : !d, !d -> !d, !d
+    return %e#0, %u1, %e#1, %bt : !d, !t, !d, !t""",
+        """
+    %s{k}:2 = pulse.sync {d1}, {d2} : !d, !d -> !d, !d
+    %b{k}, %bt{k} = pulse.drive %s{k}#1, %w30, {t2} : !d, !w, !t -> !d, !t
+    %e{k}:2 = pulse.sync %s{k}#0, %b{k} : !d, !d -> !d, !d
+""",
+        ("%e{k}#0", "{t1}", "%e{k}#1", "%bt{k}"),
+    ),
+    # drives qudit 1's line with qudit 2's tone: qudit 1's own tone is given
+    # and never driven
+    "crossed": (
+        """
+    %a, %at = pulse.drive %l1, %w, %u2 <{duration_cycles = 30 : i64, start_cycles = 0 : i64}>
+        : !d, !w, !t -> !d, !t
+    return %a, %u1, %l2, %at : !d, !t, !d, !t""",
+        """
+    %a{k}, %at{k} = pulse.drive {d1}, %w30, {t2} : !d, !w, !t -> !d, !t
+""",
+        ("%a{k}", "{t1}", "{d2}", "%at{k}"),
+    ),
+    # waits on both lines between two syncs: no tone is driven at all
+    "idle": (
+        """
+    %f = pulse.duration_from_int %n30w : (i64) -> !pulse.duration
+    %s:2 = pulse.sync %l1, %l2 : !d, !d -> !d, !d
+    %a = pulse.wait %s#0, %f <{duration_cycles = 30 : i64, start_cycles = 0 : i64}>
+        : (!d, !pulse.duration) -> !d
+    %b = pulse.wait %s#1, %f <{duration_cycles = 30 : i64, start_cycles = 0 : i64}>
+        : (!d, !pulse.duration) -> !d
+    %e:2 = pulse.sync %a, %b : !d, !d -> !d, !d
+    return %e#0, %u1, %e#1, %u2 : !d, !t, !d, !t""",
+        """
+    %f{k} = pulse.duration_from_int %n30 : (i64) -> !pulse.duration
+    %s{k}:2 = pulse.sync {d1}, {d2} : !d, !d -> !d, !d
+    %a{k} = pulse.wait %s{k}#0, %f{k} : (!d, !pulse.duration) -> !d
+    %b{k} = pulse.wait %s{k}#1, %f{k} : (!d, !pulse.duration) -> !d
+    %e{k}:2 = pulse.sync %a{k}, %b{k} : !d, !d -> !d, !d
+""",
+        ("%e{k}#0", "{t1}", "%e{k}#1", "{t2}"),
+    ),
+}
+
+_TWO_TAIL = """
+    %ra, %rta, %m = pulse.readout %r0, %wr, %rt0, iq : !r, !w, !t -> !r, !t, !m
+    %bit = pulse.is_set %m : !m -> i1
+    %o:2 = scf.if %bit -> (!d, !t) {{
+      %x1, %xt1 = pulse.drive {d1}, %wx, {t1} : !d, !w, !t -> !d, !t
+      scf.yield %x1, %xt1 : !d, !t
+    }} else {{
+      scf.yield {d1}, {t1} : !d, !t
+    }}
+    %y1, %yt1 = pulse.drive %o#0, %wx, %o#1 : !d, !w, !t -> !d, !t
+"""
+
+
+def _two_module(gate: str, kept: bool, where: str) -> str:
+    """Qudit 0 read out, and qudit 1 driven where it is set and again after
+    it; the two-qudit *gate* on qudits 1 and 2 before the readout, after the
+    branch, or in a loop before it; as a call or written in place."""
+    body, in_place, leaves = _TWO_GATES[gate]
+
+    def apply(k: str, d1: str, t1: str, d2: str, t2: str) -> tuple[str, tuple[str, ...]]:
+        names = {"k": k, "d1": d1, "t1": t1, "d2": d2, "t2": t2}
+        if kept:
+            text = (
+                f"    %c{k}:4 = pulse.call @two({d1}, {t1}, {d2}, {t2})"
+                " : (!d, !t, !d, !t) -> (!d, !t, !d, !t)\n"
+            )
+            return text, tuple(f"%c{k}#{i}" for i in range(4))
+        return in_place.format(**names), tuple(n.format(**names) for n in leaves)
+
+    if where == "before":
+        text, (d1, t1, _, _) = apply("g", "%d1", "%t1", "%d2", "%t2")
+        middle = text + _TWO_TAIL.format(d1=d1, t1=t1)
+    elif where == "after":
+        text, _ = apply("g", "%y1", "%yt1", "%d2", "%t2")
+        middle = _TWO_TAIL.format(d1="%d1", t1="%t1") + text
+    else:
+        text, left = apply("g", "%ld1", "%lt1", "%ld2", "%lt2")
+        middle = (
+            "    %lp:4 = scf.for %i = %c0 to %c3 step %c1 iter_args(%ld1 = %d1, %lt1 = %t1,"
+            " %ld2 = %d2, %lt2 = %t2) -> (!d, !t, !d, !t) {\n"
+            + text
+            + f"      scf.yield {', '.join(left)} : !d, !t, !d, !t\n    }}\n"
+            + _TWO_TAIL.format(d1="%lp#0", t1="%lp#1")
+        )
+    function = (
+        "  func.func private @two(%l1: !d, %u1: !t, %l2: !d, %u2: !t) -> (!d, !t, !d, !t)\n"
+        f"      attributes {{pulse.length_cycles = 30 : i64, {TIMED}}} {{\n"
+        "    %n30w = arith.constant 30 : i64\n    %a30 = arith.constant 0.2 : f64\n"
+        "    %z30 = arith.constant 0.0 : f64\n"
+        "    %w = pulse.square %n30w, %a30, %z30 : i64, f64, f64 -> !w" + body + "\n  }\n"
+    )
+    return (
+        "!d = !pulse.drive_line\n!r = !pulse.readout_line\n!t = !pulse.tone\n"
+        "!m = !pulse.measurement\n!w = !pulse.waveform\n"
+        f"module attributes {{{TWO}}} {{\n"
+        + (function if kept else "")
+        + "  func.func @kernel() {"
+        + _HEAD
+        + "    %n30 = arith.constant 30 : i64\n    %a30 = arith.constant 0.2 : f64\n"
+        "    %w30 = pulse.square %n30, %a30, %z : i64, f64, f64 -> !w\n"
+        + middle
+        + "    return\n  }\n}\n"
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("where", ("before", "after", "loop"))
+@pytest.mark.parametrize("gate", sorted(_TWO_GATES))
+def test_a_tone_a_call_does_not_play_on_another_controller_waits_for_its_own(gate, where, policy):
+    """A call on qudits 1 and 2 (two controllers) is given qudit 1's tone
+    and plays no pulse on it on qudit 2's line. What a branch on qudit 0's
+    outcome yields of qudit 1's tone waits only for qudit 1's controller,
+    which reads it at once, as with the gate written in place: qudit 1 is
+    driven at 100 and 140, not 45 cycles later."""
+    kept = _native_events(_two_module(gate, kept=True, where=where), policy)
+    in_place = _native_events(_two_module(gate, kept=False, where=where), policy)
+    assert kept == in_place
+    if policy == "asap":
+        drives = [e[2] for e in kept if e[0] == "drive" and e[1] == 1]
+        assert {100, 140} <= set(drives)
