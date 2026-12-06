@@ -18,6 +18,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/OwningOpRef.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
 
@@ -107,6 +108,14 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
                                                llvm::StringRef name,
                                                llvm::ArrayRef<QuditLines> lines,
                                                mlir::ModuleOp module) {
+  mlir::SymbolTable symbols(module);
+  return makeCallee(definition, name, lines, symbols);
+}
+
+mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
+                                               llvm::StringRef name,
+                                               llvm::ArrayRef<QuditLines> lines,
+                                               mlir::SymbolTable &symbols) {
   auto refuse = [&]() {
     return definition.emitError("the definition ") << name << " ";
   };
@@ -332,7 +341,7 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
 
   std::string symbol = (name + "." + digestOf(printed(*made))).str();
   made->setSymName(symbol);
-  if (mlir::Operation *existing = module.lookupSymbol(symbol)) {
+  if (mlir::Operation *existing = symbols.lookup(symbol)) {
     auto same = mlir::dyn_cast<mlir::func::FuncOp>(existing);
     if (same && printed(same) == printed(*made))
       return same;
@@ -340,7 +349,8 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
                     << symbol;
   }
   mlir::func::FuncOp callee = made.release();
-  module.push_back(callee);
+  // At the end of the module: the name is free, so the table keeps it.
+  symbols.insert(callee);
   return callee;
 }
 
@@ -366,9 +376,11 @@ struct MakeCalleesPass
             return mlir::isa<QuditType>(type);
           }))
         definitions.push_back(function);
+    // One table for the module: each callee is looked up and added in it.
+    mlir::SymbolTable symbols(module);
     for (mlir::func::FuncOp definition : definitions)
       if (mlir::failed(
-              makeCallee(definition, definition.getSymName(), {}, module)))
+              makeCallee(definition, definition.getSymName(), {}, symbols)))
         return signalPassFailure();
   }
 };

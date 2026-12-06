@@ -348,7 +348,9 @@ def declared_in(
             # Its definitions, checked against the program clock it counts in.
             from .._calibration_definitions import attach, read
 
-            definitions = read(config["calibrations"], made.clock_ghz, problems)
+            definitions = read(
+                config["calibrations"], made.clock_ghz, problems, config.get("format")
+            )
             return None if definitions is None else attach(made, definitions)
         return made
     except QuantumSystemDefinitionError as error:

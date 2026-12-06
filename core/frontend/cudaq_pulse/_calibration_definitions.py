@@ -34,16 +34,31 @@ SYSTEM_FORMAT = "cudaq-pulse.system/2"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$.]*")
 
 
-def read(block: Any, clock_ghz: float, problems: list[Problem]) -> dict[str, str] | None:
+def read(
+    block: Any, clock_ghz: float, problems: list[Problem], file_format: Any = SYSTEM_FORMAT
+) -> dict[str, str] | None:
     """The definitions of a system file's ``"calibrations"`` *block*, each
     by name, its text with its lines joined by newlines; or ``None`` with
     a ``Problem`` for each thing wrong added to *problems*. Each definition
     is checked as the native callee step takes it (with a drive line and a
     readout line for each of its qudits), and against the program clock
-    *clock_ghz*, in which its schedule counts."""
+    *clock_ghz*, in which its schedule counts. The block is read only from
+    a file whose format, *file_format*, is ``cudaq-pulse.system/2``: a file
+    that states ``/1``, or no format, and holds the block is refused."""
     from ._errors import Problem
 
     found = len(problems)
+    if file_format != SYSTEM_FORMAT:
+        problems.append(
+            Problem(
+                "is read only from a system file of format "
+                f"{SYSTEM_FORMAT}, and this file "
+                + ("states no format" if file_format is None else f"is {file_format}"),
+                path="calibrations",
+                fix=f'state "format": "{SYSTEM_FORMAT}"',
+            )
+        )
+        return None
     if not isinstance(block, Mapping):
         problems.append(
             Problem(f"must be a mapping, got {type(block).__name__}", path="calibrations")
@@ -143,18 +158,43 @@ def attach(system: QuantumSystem, definitions: Mapping[str, str]) -> QuantumSyst
     return system
 
 
-def resolve(text: bytes, definitions: Mapping[str, str]) -> bytes:
+def resolve(
+    text: bytes,
+    definitions: Mapping[str, str],
+    entry: str,
+    carriers: tuple[int, ...],
+    machine: Any,
+) -> bytes:
     """The module *text* with each call of a definition of *definitions*
     that it does not hold running that definition's callee, made by the
-    native callee step; *text* itself when it calls none."""
+    native callee step with the lines each qudit has on the control system
+    of *machine*: the qudits of the function *entry*, in order, are the
+    carriers *carriers*. *text* itself when it calls none."""
     from ._errors import CompilationError
     from ._native import _cudaq_pulse_native as native
 
     try:
-        resolved: bytes = native.resolve_definitions(text, dict(definitions))
+        resolved: bytes = native.resolve_definitions(
+            text, dict(definitions), entry, _lines(carriers, machine)
+        )
     except ValueError as error:
         raise CompilationError(str(error), code="wrong_argument") from None
     return resolved or text
+
+
+def _lines(carriers: tuple[int, ...], machine: Any) -> list[tuple[bool, bool]]:
+    """Per carrier of *carriers*, whether the control system of *machine*
+    has a drive line and a readout line for it; empty where it plays every
+    line."""
+    from ._system import _one_controller
+
+    system = machine._system
+    if machine.controller is not None:
+        system = _one_controller(machine.controller)
+    if system is None or system._plays_everything:
+        return []
+    owners = system._line_owners
+    return [(("drive", c) in owners, ("readout", c) in owners) for c in carriers]
 
 
 class _WithDefinitions(QuantumSystem):
@@ -178,7 +218,21 @@ class _WithDefinitions(QuantumSystem):
         return data
 
     def replace(self, **changes: Any) -> QuantumSystem:
-        return attach(QuantumSystem.replace(self, **changes), self._mlir_definitions)
+        made = QuantumSystem.replace(self, **changes)
+        if made.clock_ghz != self.clock_ghz:
+            # The definitions count in the program clock: checked again in
+            # the new one, as a file of the variant would be read.
+            from ._errors import QuantumSystemDefinitionError
+
+            problems: list[Problem] = []
+            block = {"format": FORMAT, "definitions": dict(self._mlir_definitions)}
+            if read(block, made.clock_ghz, problems) is None:
+                raise QuantumSystemDefinitionError(
+                    f"QuantumSystem.replace(): the program clock {made.clock_ghz:g} GHz does "
+                    "not fit the system's calibration definitions",
+                    problems=problems,
+                )
+        return attach(made, self._mlir_definitions)
 
     def __reduce__(self) -> tuple[Any, ...]:
         # As QuantumSystem's, without its table of the systems unpickled by

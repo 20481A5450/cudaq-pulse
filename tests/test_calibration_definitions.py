@@ -187,6 +187,12 @@ def block(definitions=DEFINITIONS) -> dict:
     return {"format": "cudaq-pulse.calibrations/1", "definitions": dict(definitions)}
 
 
+def with_block(system, given) -> dict:
+    """The system file of *system* with the calibrations block *given*: of
+    format ``cudaq-pulse.system/2``, which a file that holds it states."""
+    return system.as_dict() | {"format": "cudaq-pulse.system/2", "calibrations": given}
+
+
 @pytest.fixture(scope="module")
 def plain():
     return pulse.quantum_system("transmon_surface17")
@@ -194,7 +200,7 @@ def plain():
 
 @pytest.fixture(scope="module")
 def system(plain):
-    return pulse.QuantumSystem.from_dict(plain.as_dict() | {"calibrations": block()})
+    return pulse.QuantumSystem.from_dict(with_block(plain, block()))
 
 
 def events(program) -> list[tuple]:
@@ -239,14 +245,12 @@ def test_the_block_is_read_as_the_systems_definitions_and_written_back(system, p
 
 
 def test_systems_with_other_definitions_are_not_equal(system, plain):
-    fewer = pulse.QuantumSystem.from_dict(plain.as_dict() | {"calibrations": block({"x": X})})
+    fewer = pulse.QuantumSystem.from_dict(with_block(plain, block({"x": X})))
     assert fewer != system and system != plain and fewer != plain
     # A compiled kernel reads no definition: one fingerprint for all three.
     assert fewer.fingerprint == system.fingerprint == plain.fingerprint
     # A definition given as a list of its lines is its text.
-    lines = pulse.QuantumSystem.from_dict(
-        plain.as_dict() | {"calibrations": block({"x": X.splitlines()})}
-    )
+    lines = pulse.QuantumSystem.from_dict(with_block(plain, block({"x": X.splitlines()})))
     assert lines == fewer
 
 
@@ -288,7 +292,7 @@ _DEFINITIONS = "calibrations.definitions"
 )
 def test_the_block_refuses_by_name(plain, given, path, message):
     with pytest.raises(QuantumSystemDefinitionError) as raised:
-        pulse.QuantumSystem.from_dict(plain.as_dict() | {"calibrations": given})
+        pulse.QuantumSystem.from_dict(with_block(plain, given))
     found = [p for p in raised.value.problems if p.path == path]
     assert found, [str(p) for p in raised.value.problems]
     assert message in found[0].message
@@ -408,3 +412,126 @@ def test_a_call_that_is_no_definition_or_passes_other_lines_is_refused(system, p
     # A system without definitions resolves no call, as before.
     with pytest.raises(CompilationError, match="calls 'x', which is not a function of this module"):
         load(plain, SHOT, schedule="asap")
+
+
+@pytest.mark.parametrize("stated", ["cudaq-pulse.system/1", None])
+def test_the_block_is_read_only_from_a_file_of_format_2(plain, stated):
+    data = with_block(plain, block())
+    if stated is None:
+        del data["format"]
+    else:
+        data["format"] = stated
+    with pytest.raises(QuantumSystemDefinitionError) as raised:
+        pulse.QuantumSystem.from_dict(data)
+    (problem,) = [p for p in raised.value.problems if p.path == "calibrations"]
+    assert problem.message.startswith(
+        "is read only from a system file of format cudaq-pulse.system/2, and this file "
+    )
+    assert problem.fix == 'state "format": "cudaq-pulse.system/2"'
+
+
+_STATES_2GHZ = X.replace(
+    "module {",
+    "module attributes {pulse.control_system = #pulse.control_system<clock_period_fs = 500000>} {",
+)
+
+
+def test_a_new_program_clock_is_checked_against_the_definitions(plain):
+    stating = pulse.QuantumSystem.from_dict(with_block(plain, block({"x": _STATES_2GHZ})))
+    with pytest.raises(QuantumSystemDefinitionError) as raised:
+        stating.replace(clock_ghz=1.0)
+    (problem,) = raised.value.problems
+    assert problem.path == "calibrations.definitions.x"
+    assert problem.message == (
+        "is scheduled on a clock of 2 GHz, and the quantum system's program clock is 1 GHz"
+    )
+    # A definition that states no clock counts in the program clock: the
+    # variant keeps it and reads back from its own file.
+    other = pulse.QuantumSystem.from_dict(with_block(plain, block({"x": X}))).replace(clock_ghz=1.0)
+    assert pulse.QuantumSystem.from_dict(other.as_dict()) == other
+
+
+def test_a_module_function_of_a_definitions_name_runs_only_where_it_is_that_definition(system):
+    resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
+    made = re.search(
+        r"  func\.func private @x\.1d093cdc\(.*?\n  \}( loc\(#\w+\))?\n", resolved, re.S
+    )
+    # Without the locations the module is printed with (aliases at its end).
+    made = re.sub(r" loc\(#\w+\)", "", made.group(0))
+    own = made.replace("@x.1d093cdc(", "@x(")
+    # The function the definition makes, under the definition's name: the
+    # calls run it, as they run the definition.
+    same = SHOT.replace("  func.func @shot", own + "  func.func @shot", 1)
+    assert native.resolve_definitions(same.encode(), DEFINITIONS).count(b"@x(") == 3
+    assert events(load(system, same, schedule="asap")) == events(
+        load(system, SHOT, schedule="asap")
+    )
+    # Another function of that name: refused by name.
+    other = same.replace("duration_cycles = 40", "duration_cycles = 48").replace(
+        "pulse.length_cycles = 40", "pulse.length_cycles = 48"
+    )
+    with pytest.raises(
+        CompilationError,
+        match=r"the module holds its own @x, and the quantum system defines x as another "
+        r"function; shot calls @x: rename the module's function, or leave it out to run "
+        r"the definition",
+    ):
+        load(system, other, schedule="asap")
+
+
+# A readout gate that gets only its qudit's readout line.
+MR = (
+    MZ.replace("func.func @mz(", "func.func @mr(")
+    .replace("    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)\n", "")
+    .replace("    %e:2 = pulse.sync %d, %r1 : !d, !r -> !d, !r\n", "")
+)
+_READ_1 = (
+    _ALIASES
+    + """module attributes {pulse.param_names = ["ro", "amp"]} {
+  func.func @shot(%ro: f64, %amp: f64, %q0: !pulse.qudit, %q1: !pulse.qudit) {
+    %d0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> (!d, !t)
+    %d1, %t1 = pulse.call @x(%amp, %d0, %t0) : (f64, !d, !t) -> (!d, !t)
+    %r, %rt = pulse.get_readout_line %q1 : (!pulse.qudit) -> (!r, !t)
+    %r1, %rt1, %m = pulse.call @mr(%ro, %r, %rt) : (f64, !r, !t) -> (!r, !t, !pulse.measurement)
+    return
+  }
+}"""
+)
+
+
+def test_a_callee_takes_the_lines_the_control_system_has_for_its_qudit(plain):
+    readout_system = pulse.QuantumSystem.from_dict(with_block(plain, block({"x": X, "mr": MR})))
+    # Qudit 1 has a readout line and no drive line: the readout gate on it
+    # takes its readout line alone.
+    machine = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=[0], readout_lines=[0, 1])]
+    )
+    program = pulse.load(
+        _READ_1,
+        entry="shot",
+        qudits=readout_system.qudits[:2],
+        values={"ro": 0.1, "amp": 0.25},
+        control_system=machine,
+        schedule="asap",
+    )
+    assert [(e.kind, e.qudit) for e in program.schedule] == [("drive", 0), ("readout", 1)]
+    # A gate that drives qudit 1 is refused by the line it lacks.
+    drives_1 = _READ_1.replace("%q0 : (!pulse.qudit)", "%q1 : (!pulse.qudit)", 1)
+    with pytest.raises(
+        CompilationError,
+        match="the definition x drives its qudit 0, whose controller has no drive line for it",
+    ):
+        pulse.load(
+            drives_1,
+            entry="shot",
+            qudits=readout_system.qudits[:2],
+            values={"ro": 0.1, "amp": 0.25},
+            control_system=machine,
+            schedule="asap",
+        )
+
+
+def test_a_module_that_does_not_parse_says_where_beside_definitions(system):
+    broken = SHOT.replace("%bit = pulse.is_set %m", "%bit = pulse.is_set %nowhere", 1)
+    with pytest.raises(CompilationError, match=r'loc\("-":\d+:\d+\): use of undeclared SSA value'):
+        load(system, broken, schedule="asap")

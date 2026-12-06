@@ -57,16 +57,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `from_dict` check each and refuse, by its path, one that is not;
   `QuantumSystem.mlir_definitions` gives their texts by name, and `as_dict()`
   writes the block back in a file of format `cudaq-pulse.system/2` (a system
-  without it is written as `cudaq-pulse.system/1`, as before).
+  without it is written as `cudaq-pulse.system/1`, as before; a file that
+  states `/1`, or no format, and holds the block is refused). A `replace`
+  that changes the program clock checks the definitions again.
   `pulse.load` runs a definition where a module calls it by name and holds no
-  function of that name. The function a call runs is made by one native step,
-  `pulse::makeCallee` in the public header
+  function of that name (a function of that name that is not the one the
+  definition makes is refused). The function a call runs is made by one
+  native step, `pulse::makeCallee` in the public header
   `cudaq-pulse/Transforms/Definitions.h`, so every host gets the same one:
-  the definition's values, then each line with its tone, named after the
-  definition and a digest of the function (`@x.1d093cdc`, the same on every
-  run and platform), its length recorded; a readout definition takes its
-  qudit's drive line too and syncs it with the readout line before the
-  readout. `cudaq-pulse-opt --pulse-make-callees` runs the step on a module.
+  the definition's values, then each line its qudit's controller has with
+  its tone, named after the definition and a digest of the function
+  (`@x.1d093cdc`, the same on every run and platform for one MLIR), its
+  length recorded; a readout definition takes its qudit's drive line too and
+  syncs it with the readout line before the readout. A host that makes many
+  callees passes the module's `SymbolTable`, built once.
+  `cudaq-pulse-opt --pulse-make-callees` runs the step on a module.
   The user guide's "Calibrations as Pulse MLIR" page shows the block, the
   reader and a shot of a device's gates.
 - **The map of a kernel, seen from the program's tones.**

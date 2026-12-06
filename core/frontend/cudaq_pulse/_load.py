@@ -120,9 +120,13 @@ def load(
     (``cudaq-pulse/Transforms/Definitions.h``). The call passes the
     definition's ``f64`` and ``i64`` values, then for each of its qudits the
     drive line and tone and the readout line and tone it uses; a readout
-    definition takes its qudit's drive line too, and its readout follows what
-    that line played. A call that passes other types, and a call of a name
-    that is neither a function of the module nor a definition, are refused.
+    definition takes its qudit's drive line too where the control system has
+    one, and its readout follows what that line played. A definition that
+    drives a qudit the control system has no drive line for is refused. A
+    call that passes other types, and a call of a name that is neither a
+    function of the module nor a definition, are refused; so is a module
+    function of a definition's name that is not the function the definition
+    makes.
 
     The classical functions the function calls are the module's
     ``classical.callable`` declarations: their types, latency, link and
@@ -246,11 +250,6 @@ def load(
         from ._named_values import given_values
 
         numbers = given_values(values, entry)
-    definitions = target.mlir_definitions
-    if definitions:
-        from ._calibration_definitions import resolve
-
-        text = resolve(text, definitions)
 
     if control_system is None:
         control_system = target.control_system
@@ -278,6 +277,11 @@ def load(
                 "load() does not check a controller's max_instructions or "
                 "max_program_duration yet; load on a control system without them"
             )
+    definitions = target.mlir_definitions
+    if definitions:
+        from ._calibration_definitions import resolve
+
+        text = resolve(text, definitions, entry, carriers, machine)
     builder = native.PulseModuleBuilder()
     try:
         declared = cast("list[Any]", builder.load_callables(text))

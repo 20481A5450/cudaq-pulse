@@ -44,9 +44,10 @@ measurements its readouts make.
 definition and refuse, by its path in the file, one that does not parse, is
 not one function, is not scheduled, takes something else than qudits and
 numbers, states another clock, or holds something a definition does not.
-A file with the block is format ``cudaq-pulse.system/2``; ``as_dict()``
+A file with the block is format ``cudaq-pulse.system/2``: ``as_dict()``
 writes it so, and a system without the block as ``cudaq-pulse.system/1``,
-as before.
+as before. A file that states ``cudaq-pulse.system/1``, or no format, and
+holds the block is refused at ``calibrations``.
 
 Read the definitions
 --------------------
@@ -84,6 +85,7 @@ list them, or read one's text.
    }}"""
 
    data = pulse.quantum_system("transmon_surface17").as_dict()
+   data["format"] = "cudaq-pulse.system/2"
    data["calibrations"] = {
        "format": "cudaq-pulse.calibrations/1",
        "definitions": {"x": X, "mz": MZ},
@@ -99,7 +101,8 @@ list them, or read one's text.
    cudaq-pulse.system/2
 
 ``as_dict()`` writes the block back, ``replace`` keeps it, and a pickled
-system carries it. Two systems with different definitions are not equal;
+system carries it. A ``replace`` that changes the program clock checks the
+definitions again, and refuses one that states another clock. Two systems with different definitions are not equal;
 their ``fingerprint`` is the same, as no compiled kernel reads a definition.
 
 Load a shot of the device's gates
@@ -152,7 +155,13 @@ system's numbers.
 The calls are placed by the schedule passes as any call is
 (:doc:`compilation`, "Loading a scheduled function"). A call that passes
 other types than the definition takes, or of a name that is neither a
-function of the module nor a definition of the system, is refused.
+function of the module nor a definition of the system, is refused. A
+module that holds its own function of a definition's name runs it only
+where it is the function the definition makes; another one is refused,
+naming the function. The lines a call passes for each qudit are those its
+controller has: a readout definition on a qudit with no drive line takes
+its readout line alone, and a definition that drives a qudit with no drive
+line is refused, naming the line it lacks.
 
 The function a call runs
 ------------------------
@@ -176,10 +185,16 @@ followed by what the definition returns. It keeps the definition's schedule
 and records its length. Its name is the definition's and a digest of the
 function itself: the same definition gives the same name in every process
 and on every platform, whatever else the module holds, and calls of one
-definition share one function. Where a definition reads out a qudit, the
-function takes the qudit's drive line as well and syncs it with the readout
-line before the first readout; the controller's lines for each qudit are an
-argument of ``makeCallee``. ``cudaq-pulse-opt --pulse-make-callees`` makes
+definition share one function. The digest follows MLIR's printer, so a new
+MLIR (an LLVM update) or a change to the dialect's printed form can rename
+the functions; the lit tests of the step state the digests, so that such a
+change shows there. Where a definition reads out a qudit whose
+controller has a drive line for it, the function takes the qudit's drive
+line as well and syncs it with the readout line before the first readout;
+the lines each qudit has are an argument of ``makeCallee``, which
+``pulse.load`` takes from the control system. ``cudaq-pulse-opt --pulse-make-callees`` makes
 the function of each private function of qudits in a module. Where the
 function has more pulses at once than a controller may run, the schedule
-passes run its copy under the limits, named after it: ``@x.1d093cdc.limit1.1``.
+passes run its copy under the limits, named after it: ``cx`` drives two
+lines at once, so under one drive at once its calls run
+``@cx.2fddadb8.limit1.1``.

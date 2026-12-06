@@ -7,32 +7,37 @@
 // of the qudits it plays on (and of the f64 and i64 values it reads),
 // scheduled on its own, that gets its lines from its qudits.
 //
+// clang-format off
 //   func.func @x(%amp: f64, %q: !pulse.qudit)
 //       attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
 //     %d, %t = pulse.get_drive_line %q : ...
-//     %d1, %t1 = pulse.drive %d, %w, %t <{duration_cycles = 40, start_cycles =
-//     0}> : ... return
+//     %d1, %t1 = pulse.drive %d, %w, %t <{duration_cycles = 40, start_cycles = 0}> : ...
+//     return
 //   }
+// clang-format on
 //
 // A pulse.call runs a function of lines and tones that returns them and
 // records its length. makeCallee makes that function from a definition:
 //
-//   func.func private @x.<digest>(%amp: f64, %d: !pulse.drive_line, %t:
-//   !pulse.tone)
+// clang-format off
+//   func.func private @x.<digest>(%amp: f64, %d: !pulse.drive_line, %t: !pulse.tone)
 //       -> (!pulse.drive_line, !pulse.tone)
-//       attributes {pulse.length_cycles = 40, pulse.schedule_state = ...} { ...
-//       }
+//       attributes {pulse.length_cycles = 40, pulse.schedule_state = ...} { ... }
+// clang-format on
 //
 // Every host that resolves a call to a definition calls it, so that each
 // gets the same callee for the same definition.
 //
 // Built as the object library CudaqPulseDefinitions (transforms/): a host
-// links $<TARGET_OBJECTS:CudaqPulseDefinitions> with CudaqPulsePulse.
+// links $<TARGET_OBJECTS:CudaqPulseDefinitions> with CudaqPulsePulse. The
+// header and the library are not installed: a host builds them in this
+// source tree.
 
 #pragma once
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Support/LLVM.h"
 
@@ -68,6 +73,9 @@ struct QuditLines {
 /// The digest is the first 8 hex digits of the SHA-256 of the callee as
 /// printed, without its name: the same for the same definition in every
 /// process and on every platform, and independent of the rest of `module`.
+/// It follows MLIR's printer, so a new MLIR (an LLVM bump) or a change to
+/// the Pulse dialect's printed form can rename callees; the lit tests of
+/// pulse-make-callees state the digests, so such a change shows there.
 /// The callee is put at the end of `module` once: a function of that name
 /// that is the same function is returned instead.
 ///
@@ -86,6 +94,16 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
                                                llvm::StringRef name,
                                                llvm::ArrayRef<QuditLines> lines,
                                                mlir::ModuleOp module);
+
+/// makeCallee into the module of `symbols`, its symbol table, which the
+/// callee is added to. A host that makes many callees in one module builds
+/// the table once and passes it to each call: each then takes the time of
+/// its own definition, where the form above builds the table of the whole
+/// module every time.
+mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
+                                               llvm::StringRef name,
+                                               llvm::ArrayRef<QuditLines> lines,
+                                               mlir::SymbolTable &symbols);
 
 /// pulse-make-callees: makeCallee of each private function of the module
 /// that takes a qudit, named after that function, with both lines for each

@@ -9,9 +9,12 @@
 #include "ContextDialects.h"
 
 #include <nanobind/stl/map.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
@@ -19,11 +22,15 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstdio>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -54,14 +61,18 @@ namespace {
 using Definitions = std::map<std::string, std::string>;
 
 /// A context of the calling thread's own, with the dialects a module of a
-/// compiled kernel has, and the errors emitted in it.
+/// compiled kernel has, and the errors emitted in it, each with where it is.
 struct Scratch {
   Scratch()
       : context(sharedContextDialects(),
                 mlir::MLIRContext::Threading::DISABLED),
         handler(&context, [this](mlir::Diagnostic &diagnostic) {
-          if (diagnostic.getSeverity() == mlir::DiagnosticSeverity::Error)
-            errors += "\n  " + diagnostic.str();
+          if (diagnostic.getSeverity() != mlir::DiagnosticSeverity::Error)
+            return mlir::success();
+          llvm::raw_string_ostream os(errors);
+          os << "\n  " << diagnostic.getLocation() << ": " << diagnostic.str();
+          for (mlir::Diagnostic &note : diagnostic.getNotes())
+            os << "\n    note: " << note.str();
           return mlir::success();
         }) {
     context.loadAllAvailableDialects();
@@ -73,6 +84,11 @@ struct Scratch {
   std::string errors;
   mlir::ScopedDiagnosticHandler handler;
 };
+
+/// The name a definition's text is read under: its place in the file.
+std::string sourceOf(const std::string &name) {
+  return "calibrations.definitions." + name;
+}
 
 std::string shown(double value) {
   char text[32];
@@ -86,6 +102,13 @@ std::string printed(mlir::TypeRange types) {
   os << "(";
   llvm::interleaveComma(types, os);
   os << ")";
+  return text;
+}
+
+std::string printed(mlir::Operation *op) {
+  std::string text;
+  llvm::raw_string_ostream os(text);
+  op->print(os, mlir::OpPrintingFlags().useLocalScope());
   return text;
 }
 
@@ -123,8 +146,9 @@ std::map<std::string, std::string> checkDefinitions(const Definitions &given,
   std::map<std::string, std::string> found;
   for (const auto &[name, text] : given) {
     std::string &why = found[name];
+    mlir::ParserConfig config(&scratch.context);
     auto module =
-        mlir::parseSourceString<mlir::ModuleOp>(text, &scratch.context);
+        mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
     if (!module) {
       why = "is not a module of the Pulse dialect:" + scratch.taken();
       continue;
@@ -151,81 +175,272 @@ std::map<std::string, std::string> checkDefinitions(const Definitions &given,
   return found;
 }
 
+/// The value `value` is the next version of, or null: through a loop's
+/// iteration argument and result, an if's result (its `then` arm), a sync,
+/// and any other op's result of a line's type (its operand of that type in
+/// the same place among them), as the schedule passes trace a line.
+mlir::Value before(mlir::Value value) {
+  if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value)) {
+    auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+        argument.getOwner()->getParentOp());
+    if (!loop || argument.getArgNumber() == 0)
+      return {};
+    return loop.getInitArgs()[argument.getArgNumber() - 1];
+  }
+  auto result = mlir::cast<mlir::OpResult>(value);
+  mlir::Operation *op = result.getOwner();
+  unsigned index = result.getResultNumber();
+  if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
+    return loop.getInitArgs()[index];
+  if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
+    return branch.thenYield().getOperand(index);
+  if (mlir::isa<pulse::SyncOp>(op))
+    return op->getOperand(index);
+  if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
+    return {};
+  mlir::Type type = value.getType();
+  unsigned rank = 0;
+  for (mlir::OpResult earlier : op->getResults().take_front(index))
+    rank += earlier.getType() == type;
+  for (mlir::Value operand : op->getOperands())
+    if (operand.getType() == type && rank-- == 0)
+      return operand;
+  return {};
+}
+
+/// The qudits of a loaded module's entry, by the lines its values are
+/// versions of: each line value's qudit, the place of a qudit argument of
+/// the entry among them, found once for each value it passes through.
+class QuditsOfLines {
+public:
+  explicit QuditsOfLines(mlir::func::FuncOp entry) {
+    if (!entry || entry.isExternal())
+      return;
+    block = &entry.getBody().front();
+    int64_t place = 0;
+    for (mlir::BlockArgument argument : block->getArguments())
+      if (mlir::isa<pulse::QuditType>(argument.getType()))
+        places[argument] = place++;
+  }
+
+  /// The place of the entry's qudit argument whose line `line` is a
+  /// version of, or -1.
+  int64_t operator()(mlir::Value line) {
+    llvm::SmallVector<mlir::Value> path;
+    int64_t found = -1;
+    for (mlir::Value value = line; value; value = before(value)) {
+      if (auto known = seen.find(value); known != seen.end()) {
+        found = known->second;
+        break;
+      }
+      path.push_back(value);
+      mlir::Operation *op = value.getDefiningOp();
+      if (op && mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op)) {
+        auto argument = mlir::dyn_cast<mlir::BlockArgument>(op->getOperand(0));
+        if (argument && argument.getOwner() == block)
+          found = places.lookup_or(argument, -1);
+        break;
+      }
+    }
+    for (mlir::Value value : path)
+      seen[value] = found;
+    return found;
+  }
+
+private:
+  mlir::Block *block = nullptr;
+  llvm::DenseMap<mlir::Value, int64_t> places;
+  llvm::DenseMap<mlir::Value, int64_t> seen;
+};
+
+/// The lines each qudit of `definition` has on its controller, as `call`
+/// passes them: the qudit of the first line it passes for each, looked up
+/// in `lines` (by the place of the entry's qudit argument). Empty, both
+/// lines for each, where a qudit is not found or the call does not pass
+/// the lines the definition gets.
+llvm::SmallVector<pulse::QuditLines>
+linesOf(pulse::CallOp call, mlir::func::FuncOp definition,
+        const std::vector<std::pair<bool, bool>> &lines,
+        QuditsOfLines &qudits) {
+  llvm::SmallVector<pulse::QuditLines> found;
+  if (lines.empty())
+    return found;
+  mlir::OperandRange args = call.getArgs();
+  size_t at = 0;
+  for (mlir::Type type : definition.getArgumentTypes())
+    at += !mlir::isa<pulse::QuditType>(type);
+  auto lineAt = [&](size_t place) -> mlir::Value {
+    return place < args.size() ? args[place] : mlir::Value();
+  };
+  for (mlir::BlockArgument qudit : definition.getArguments()) {
+    if (!mlir::isa<pulse::QuditType>(qudit.getType()))
+      continue;
+    bool drives = false, readsOut = false;
+    for (mlir::Operation *user : qudit.getUsers()) {
+      drives |= mlir::isa<pulse::GetDriveLineOp>(user);
+      readsOut |= mlir::isa<pulse::GetReadoutLineOp>(user);
+    }
+    mlir::Value first = lineAt(at);
+    if (!first)
+      return {};
+    bool driveFirst = mlir::isa<pulse::DriveLineType>(first.getType());
+    if (drives && !driveFirst)
+      return {};
+    // A drive line where the definition drives the qudit, or reads it out
+    // and the call passes one; then the readout line where it reads out.
+    at += 2 * ((drives || (readsOut && driveFirst)) + readsOut);
+    int64_t place = qudits(first);
+    if (place < 0 || static_cast<size_t>(place) >= lines.size())
+      return {};
+    found.push_back({lines[place].first, lines[place].second});
+  }
+  return found;
+}
+
 /// `text`, a module whose pulse.call ops may name definitions of `given`
 /// that it does not hold, with the callee of each such definition in it and
-/// those calls running it; "" for a module that has no such call.
-std::string resolveDefinitions(const std::string &text,
-                               const Definitions &given) {
+/// those calls running it; "" for a module that has no such call. `lines`
+/// gives, for each qudit argument of `entry` in order, whether its
+/// controller has a drive line and a readout line for it (empty: both).
+std::string
+resolveDefinitions(const std::string &text, const Definitions &given,
+                   const std::string &entry,
+                   const std::vector<std::pair<bool, bool>> &lines) {
   Scratch scratch;
   mlir::ParserConfig config(&scratch.context, /*verifyAfterParse=*/false);
-  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config);
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config, "-");
   if (!module)
     throw std::invalid_argument("load: cannot read the module" +
                                 scratch.taken());
-  std::map<std::string, std::vector<pulse::CallOp>> calls;
-  {
-    mlir::SymbolTable symbols(*module);
-    module->walk([&](pulse::CallOp call) {
-      auto held = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
-      if (!held || held.isExternal())
-        calls[call.getCallee().str()].push_back(call);
-    });
-  }
+  // One table for the module: each lookup, and each callee added, takes the
+  // time of its own name.
+  mlir::SymbolTable symbols(*module);
+  std::vector<pulse::CallOp> calls;
+  module->walk([&](pulse::CallOp call) {
+    auto held = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
+    if (!held || held.isExternal() || given.count(call.getCallee().str()))
+      calls.push_back(call);
+  });
   if (calls.empty())
     return {};
-  std::vector<mlir::OwningOpRef<mlir::ModuleOp>> read;
-  for (auto &[name, sites] : calls) {
-    std::string caller =
-        sites.front()->getParentOfType<mlir::func::FuncOp>().getSymName().str();
+
+  auto callerOf = [](pulse::CallOp call) {
+    return call->getParentOfType<mlir::func::FuncOp>().getSymName().str();
+  };
+  // Each definition read once, and each callee made once for the lines of
+  // its qudits.
+  std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>> read;
+  std::map<std::pair<std::string, std::string>, mlir::func::FuncOp> made;
+  std::set<std::string> own;
+  QuditsOfLines qudits(symbols.lookup<mlir::func::FuncOp>(entry));
+  bool resolved = false;
+  for (pulse::CallOp call : calls) {
+    std::string name = call.getCallee().str();
     auto found = given.find(name);
     if (found == given.end()) {
       std::string names;
-      for (const auto &entry : given)
-        names += (names.empty() ? "" : ", ") + entry.first;
+      for (const auto &item : given)
+        names += (names.empty() ? "" : ", ") + item.first;
       throw std::invalid_argument(
-          "load: " + caller + " calls @" + name +
+          "load: " + callerOf(call) + " calls @" + name +
           ", which is neither a function of the module nor a definition of "
           "the quantum system (its definitions: " +
           names + ")");
     }
-    read.push_back(mlir::parseSourceString<mlir::ModuleOp>(found->second,
-                                                           &scratch.context));
+    auto &source = read[name];
+    if (!source) {
+      mlir::ParserConfig definitionConfig(&scratch.context);
+      source = mlir::parseSourceString<mlir::ModuleOp>(
+          found->second, definitionConfig, sourceOf(name));
+    }
     std::string why;
     mlir::func::FuncOp definition =
-        read.back() ? definitionOf(*read.back(), why) : mlir::func::FuncOp();
-    mlir::FailureOr<mlir::func::FuncOp> callee = mlir::failure();
-    if (definition)
-      callee = pulse::makeCallee(definition, name, {}, *module);
-    if (mlir::failed(callee))
-      throw std::invalid_argument("load: the definition " + name + " " +
-                                  (why.empty() ? "is not one:" : why) +
-                                  scratch.taken());
-    mlir::FunctionType type = callee->getFunctionType();
-    for (pulse::CallOp call : sites) {
-      if (mlir::TypeRange(type.getInputs()) != call.getArgs().getTypes() ||
-          mlir::TypeRange(type.getResults()) != call->getResultTypes())
-        throw std::invalid_argument(
-            "load: " + caller + " calls @" + name + " with " +
-            printed(call.getArgs().getTypes()) + " and takes " +
-            printed(call->getResultTypes()) +
-            " from it; its definition runs as @" + callee->getSymName().str() +
-            ", which takes " + printed(type.getInputs()) + " and returns " +
-            printed(type.getResults()));
-      call.setCalleeAttr(
-          mlir::FlatSymbolRefAttr::get(&scratch.context, callee->getSymName()));
+        source ? definitionOf(*source, why) : mlir::func::FuncOp();
+    llvm::SmallVector<pulse::QuditLines> has;
+    std::string key;
+    if (definition) {
+      has = linesOf(call, definition, lines, qudits);
+      for (const pulse::QuditLines &qudit : has)
+        key +=
+            std::string(qudit.drive ? "d" : "-") + (qudit.readout ? "r" : "-");
     }
-    if (auto declared = module->lookupSymbol<mlir::func::FuncOp>(name);
-        declared && declared.isExternal() &&
-        declared.symbolKnownUseEmpty(*module))
-      declared.erase();
+    mlir::func::FuncOp &callee = made[{name, key}];
+    auto held = symbols.lookup<mlir::func::FuncOp>(name);
+    if (held && !held.isExternal()) {
+      // The module's own function of the definition's name: run as it is
+      // only where it is the function the definition makes.
+      if (own.count(name))
+        continue;
+      bool same = false;
+      if (definition) {
+        mlir::OwningOpRef<mlir::ModuleOp> aside =
+            mlir::ModuleOp::create(mlir::UnknownLoc::get(&scratch.context));
+        mlir::FailureOr<mlir::func::FuncOp> expected =
+            pulse::makeCallee(definition, name, has, *aside);
+        if (mlir::succeeded(expected)) {
+          mlir::OwningOpRef<mlir::func::FuncOp> copy = held.clone();
+          copy->setSymName(expected->getSymName());
+          copy->setPrivate();
+          same = printed(*copy) == printed(*expected);
+        }
+        scratch.taken();
+      }
+      if (!same)
+        throw std::invalid_argument(
+            "load: the module holds its own @" + name +
+            ", and the quantum system defines " + name +
+            " as another function; " + callerOf(call) + " calls @" + name +
+            ": rename the module's function, or leave it out to run the "
+            "definition");
+      own.insert(name);
+      continue;
+    }
+    if (!callee) {
+      mlir::FailureOr<mlir::func::FuncOp> fresh = mlir::failure();
+      if (definition)
+        fresh = pulse::makeCallee(definition, name, has, symbols);
+      if (mlir::failed(fresh))
+        throw std::invalid_argument("load: the definition " + name + " " +
+                                    (why.empty() ? "is not one:" : why) +
+                                    scratch.taken());
+      callee = *fresh;
+    }
+    mlir::FunctionType type = callee.getFunctionType();
+    if (mlir::TypeRange(type.getInputs()) != call.getArgs().getTypes() ||
+        mlir::TypeRange(type.getResults()) != call->getResultTypes())
+      throw std::invalid_argument(
+          "load: " + callerOf(call) + " calls @" + name + " with " +
+          printed(call.getArgs().getTypes()) + " and takes " +
+          printed(call->getResultTypes()) +
+          " from it; its definition runs as @" + callee.getSymName().str() +
+          ", which takes " + printed(type.getInputs()) + " and returns " +
+          printed(type.getResults()));
+    call.setCalleeAttr(
+        mlir::FlatSymbolRefAttr::get(&scratch.context, callee.getSymName()));
+    resolved = true;
   }
+  if (!resolved)
+    return {};
+  // The declarations of the definitions the module called, now called by
+  // no op: the uses of every symbol, found in one walk.
+  llvm::StringSet<> used;
+  if (auto uses = mlir::SymbolTable::getSymbolUses(*module))
+    for (const mlir::SymbolTable::SymbolUse &use : *uses)
+      used.insert(use.getSymbolRef().getRootReference().getValue());
+  for (const auto &item : read)
+    if (auto declared = symbols.lookup<mlir::func::FuncOp>(item.first);
+        declared && declared.isExternal() && !used.contains(item.first))
+      symbols.erase(declared);
   if (mlir::failed(mlir::verify(*module)))
     throw std::invalid_argument(
         "load: the module with the definitions it calls does not verify:" +
         scratch.taken());
+  // Printed with the locations of the module's text and of each
+  // definition's, so that what is found wrong later says where.
   std::string out;
   llvm::raw_string_ostream os(out);
-  module->print(os, mlir::OpPrintingFlags().assumeVerified());
+  module->print(os, mlir::OpPrintingFlags().assumeVerified().enableDebugInfo(
+                        /*enable=*/true, /*prettyForm=*/false));
   return out;
 }
 
@@ -243,16 +458,18 @@ void registerCalibrationDefinitions(nb::module_ &m) {
       "callee step does not take it, or an empty string");
   m.def(
       "resolve_definitions",
-      [](nb::bytes module, const Definitions &given) {
+      [](nb::bytes module, const Definitions &given, const std::string &entry,
+         const std::vector<std::pair<bool, bool>> &lines) {
         std::string text(module.c_str(), module.size());
         std::string out;
         {
           nb::gil_scoped_release release;
-          out = resolveDefinitions(text, given);
+          out = resolveDefinitions(text, given, entry, lines);
         }
         return nb::bytes(out.data(), out.size());
       },
-      nb::arg("module"), nb::arg("definitions"),
+      nb::arg("module"), nb::arg("definitions"), nb::arg("entry") = "",
+      nb::arg("lines") = std::vector<std::pair<bool, bool>>(),
       "The module with the callee of each definition it calls by name and "
       "does not hold; empty for a module that calls none");
 }
