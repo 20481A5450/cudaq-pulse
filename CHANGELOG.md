@@ -50,6 +50,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is taken. The entry may have
   any name.
 
+- **Calls on several controllers and grids.** The schedule passes place a
+  `pulse.call` on a control system of several controllers, and on lines whose
+  controller starts operations less often than every program cycle (a slower
+  clock or several cycles per timestep), and keep it; `pulse.load(...,
+  schedule=)` was refused there. A call starts on the grids of the lines it
+  has operations on, and in a branch on readouts it waits, line by line, for
+  their outcomes to reach each line's controller. A definition whose own
+  schedule does not fit those grids is scheduled again for them, once per
+  set of grids, as a private copy beside it (`@two.grid4`, `@cx.grid4.3`;
+  `.limit<d>.<r>` follows under resource limits) that states
+  `pulse.scheduled_from` and `pulse.line_grids`; the definition is not
+  changed, and every call that needs the copy runs it. A sync of lines on
+  different grids is placed on their common grid, as in place. On one
+  controller with a coarse grid a call no longer puts its definition's
+  operations off the grid. The native module's `line_controllers()` gives
+  the controller of each line `event_tree()` numbers. Still refused: calls
+  on lines with a delay, in a program with a longest duration, and under
+  `rcp`/`alap_rcp` on controllers whose starts are not known exactly.
+
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
   a program from a basis of states of every simulated level and returns a

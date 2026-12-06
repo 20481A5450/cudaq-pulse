@@ -126,6 +126,13 @@ wrapCalls(mlir::func::FuncOp function,
           llvm::ArrayRef<int64_t> laneLimits, bool readoutDelays);
 void unwrapCall(pulse::ScheduleBlockOp block);
 llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module);
+/// Makes each call of `function` whose definition does not fit the grids
+/// of its lines run a copy of it scheduled for them, under `limits`.
+mlir::LogicalResult copiesForGrids(mlir::func::FuncOp function,
+                                   llvm::ArrayRef<int64_t> limits);
+/// On lines of several grids, states a sync's instant on its lines' grids
+/// in the shape of each call's wrapper in `function`.
+void syncsOnGrids(mlir::func::FuncOp function);
 /// Whether `module` holds a pulse.call (PulseCallCheck.cpp).
 bool moduleHasCalls(mlir::ModuleOp module);
 /// Whether a pulse.call was verified in this process (PulseCallOp.cpp):
@@ -1205,6 +1212,8 @@ public:
     auto module = region.getParentOp()->getParentOfType<mlir::ModuleOp>();
     if (module && pulse::blocksOnCalls(module))
       holdControllers(pulse::controlSystemOf(module), controllers);
+    if constexpr (Gridded)
+      callsOnControllers = controllers.enabled() && pulse::callsVerified();
     auto count = static_cast<size_t>(isolated() ? lanesPer->count : 1);
     floors.assign(count, 0);
     ends.assign(count, 0);
@@ -4870,9 +4879,10 @@ private:
   /// lane that is free first, as a pulse written in place takes one. No
   /// lane is given a time before that start is found. The call's start. A
   /// call whose own pulses outnumber the lanes at some instant has no such
-  /// start: an error, and the pass fails (lanesRefused).
+  /// start: an error, and the pass fails (lanesRefused). A start is on the
+  /// grid `step`.
   int64_t takeCallLanes(pulse::ScheduleBlockOp block, int64_t t, int64_t start,
-                        bool backward) {
+                        bool backward, int64_t step) {
     auto stated =
         block->getAttrOfType<mlir::DenseI64ArrayAttr>(pulse::kCallPulsesAttr);
     if (!stated)
@@ -4901,8 +4911,8 @@ private:
     // moves nothing and the lanes are held where the call is.
     auto onGrid = [&](int64_t at) {
       if constexpr (Gridded)
-        return backward ? pulse::LineGrid::roundDown(at, grid.lcm())
-                        : pulse::LineGrid::roundUp(at, grid.lcm());
+        return backward ? pulse::LineGrid::roundDown(at, step)
+                        : pulse::LineGrid::roundUp(at, step);
       else
         return at;
     };
@@ -4990,6 +5000,75 @@ private:
   }
   /// Set by takeCallLanes where a call cannot keep the resource limits.
   bool lanesRefused = false;
+  /// On several controllers, in a process where a pulse.call was verified:
+  /// a call's wrapper then starts on the grids of its own lines, and in a
+  /// branch on readouts waits, line by line, for their outcomes to reach
+  /// each line's controller.
+  bool callsOnControllers = false;
+
+  /// In a function that holds calls on several controllers, for the
+  /// schedule block `block` of shape `shape`: where it wraps a call, `step`
+  /// becomes the grid the call starts on, the least common multiple of the
+  /// grids of the lines it has operations on (a schedule block keeps every
+  /// controller's), and the call starts no earlier than `start` nor, in a
+  /// branch on readouts, before their outcomes reach the controller of each
+  /// of those lines by the cycle the call first needs it. The call's
+  /// earliest start.
+  LLVM_ATTRIBUTE_NOINLINE int64_t
+  callOnControllers(pulse::ScheduleBlockOp block, const BlockShape &shape,
+                    int64_t start, int64_t &step) {
+    if constexpr (Gridded) {
+      if (!block->hasAttr(pulse::kCallProxyAttr))
+        return start;
+      int64_t own = 1;
+      for (auto [input, offset] : llvm::zip(block.getInputs(), shape.in))
+        if (offset >= 0 && isLineType(input.getType())) {
+          own = std::lcm(own, grid.of(input, lines));
+          if (!armFloors.empty())
+            start =
+                std::max(start, armFloorOf(controllerOfLine(input)) - offset);
+        }
+      step = own;
+    }
+    return start;
+  }
+
+  /// callOnControllers backward: `step` becomes the grid the call `block`
+  /// wraps starts on. Whether `block` wraps a call.
+  LLVM_ATTRIBUTE_NOINLINE bool callStep(pulse::ScheduleBlockOp block,
+                                        const BlockShape &shape,
+                                        int64_t &step) {
+    if constexpr (Gridded) {
+      if (!block->hasAttr(pulse::kCallProxyAttr))
+        return false;
+      int64_t own = 1;
+      for (auto [input, offset] : llvm::zip(block.getInputs(), shape.in))
+        if (offset >= 0 && isLineType(input.getType()))
+          own = std::lcm(own, grid.of(input, lines));
+      step = own;
+      return true;
+    }
+    return false;
+  }
+
+  /// In an arm being scheduled backward, the call `block` wraps, placed at
+  /// `start`, first needs each line it has operations on at the cycle its
+  /// shape states: the outcomes the arm waits for reach that line's
+  /// controller by then. A call of no line waits as a block does, for
+  /// every controller.
+  LLVM_ATTRIBUTE_NOINLINE void noteCallArmStarts(pulse::ScheduleBlockOp block,
+                                                 const BlockShape &shape,
+                                                 int64_t start) {
+    bool noted = false;
+    if constexpr (Gridded)
+      for (auto [input, offset] : llvm::zip(block.getInputs(), shape.in))
+        if (offset >= 0 && isLineType(input.getType())) {
+          noteArmStart(controllerOfLine(input), start + offset);
+          noted = true;
+        }
+    if (!noted)
+      armStart = std::min(armStart, start);
+  }
 
   /// Start the block once every operand is there when the block needs it.
   mlir::LogicalResult forwardScheduleBlock(pulse::ScheduleBlockOp block) {
@@ -5017,11 +5096,17 @@ private:
         if (unlearned.wait)
           return refuseUnlearned();
       }
+    int64_t step = 1;
+    if constexpr (Gridded) {
+      step = grid.lcm();
+      if (callsOnControllers) [[unlikely]]
+        start = callOnControllers(block, shape, start, step);
+    }
     // Only a call's wrapper is a block under resource limits.
     if (resources.enabled) [[unlikely]]
-      start = takeCallLanes(block, t, start, /*backward=*/false);
+      start = takeCallLanes(block, t, start, /*backward=*/false, step);
     if constexpr (Gridded)
-      start = pulse::LineGrid::roundUp(start, grid.lcm());
+      start = pulse::LineGrid::roundUp(start, step);
     if (classical)
       start = takeBlockSlots(block, start, /*backward=*/false);
     record(block, start);
@@ -5840,14 +5925,24 @@ private:
       else
         bound(inputs[source], needed);
     }
+    int64_t step = 1;
+    bool call = false;
+    if constexpr (Gridded) {
+      step = grid.lcm();
+      if (callsOnControllers) [[unlikely]]
+        call = callStep(block, shape, step);
+    }
     if (resources.enabled) [[unlikely]]
-      start = takeCallLanes(block, t, start, /*backward=*/true);
+      start = takeCallLanes(block, t, start, /*backward=*/true, step);
     if constexpr (Gridded)
-      start = pulse::LineGrid::roundDown(start, grid.lcm());
+      start = pulse::LineGrid::roundDown(start, step);
     if (classical)
       start = takeBlockSlots(block, start, /*backward=*/true);
     record(block, start);
-    armStart = std::min(armStart, start);
+    if (call) [[unlikely]]
+      noteCallArmStarts(block, shape, start);
+    else
+      armStart = std::min(armStart, start);
     if constexpr (Gridded)
       if (!earliestAfter.empty())
         for (mlir::Value input : inputs)
@@ -8298,13 +8393,19 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
   if (calls) [[unlikely]] {
     const pulse::Controllers controllers(clocks);
     auto module = function->getParentOfType<mlir::ModuleOp>();
-    const char *refused = controllers.enabled()
-                              ? "on a control system of several controllers"
-                          : clocks.delayed() ? "on lines with a delay"
-                          : module && (pulse::programBudget(module) ||
-                                       module->hasAttr(kProgramLimitsAttr))
-                              ? "in a program with a longest duration"
-                              : nullptr;
+    // Under resource limits a pulse of another controller frees a lane only
+    // as surely as the two starts are known, which a call's pulses do not
+    // account for.
+    const char *refused =
+        clocks.delayed() ? "on lines with a delay"
+        : module && (pulse::programBudget(module) ||
+                     module->hasAttr(kProgramLimitsAttr))
+            ? "in a program with a longest duration"
+        : resources.enabled && controllers.enabled() &&
+                controllers.spread(-1, -1) > 0
+            ? "under resource limits on controllers whose starts are not "
+              "known exactly (start_uncertainty_cycles)"
+            : nullptr;
     if (refused)
       return function.emitError(
                  "the schedule passes do not place a pulse.call ")
@@ -8315,6 +8416,10 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
     // the operations in place do.
     const int64_t limits[] = {resources.maxDrives, resources.maxReadouts,
                               resources.switchPenalty, readiness.latency};
+    if (mlir::failed(pulse::copiesForGrids(
+            function, resources.enabled ? llvm::ArrayRef<int64_t>(limits)
+                                        : llvm::ArrayRef<int64_t>())))
+      return mlir::failure();
     if (mlir::failed(pulse::wrapCalls(
             function,
             [&](pulse::ScheduleBlockOp block) {
@@ -8324,6 +8429,8 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
                               : llvm::ArrayRef<int64_t>(),
             !resources.readoutDelays.empty())))
       return mlir::failure();
+    if (controllers.enabled())
+      pulse::syncsOnGrids(function);
   }
   int64_t waited = waitedLatency(
       function, readoutLatencyOf(resources, pulse::Controllers(clocks)));
@@ -8506,8 +8613,9 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
 
 #if PULSE_COUPLED == 0
 /// A module that holds pulse.call ops. A function some call of the module
-/// runs is a definition: it keeps the schedule it has and is not touched,
-/// and a call of one that has none is refused where it is. Every other
+/// runs, or that the module holds a copy of, is a definition: it keeps the
+/// schedule it has and is not touched, and a call of one that has none is
+/// refused where it is. Every other
 /// function is scheduled, one after another, its calls placed by their
 /// definitions, and the copies of definitions that its calls run are put in
 /// the module meanwhile. Nothing else runs on the module meanwhile, so a

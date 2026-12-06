@@ -1,0 +1,337 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""``pulse.load(..., schedule=)`` places the calls of a function on a control
+system of several controllers whose clocks differ (1.0, 2.0 and 2.4 GHz on a
+12 GHz program clock: a timestep of 12, 6 and 5 program cycles): each call
+starts on the grids of its lines, a definition whose own schedule does not
+fit them runs a copy scheduled again for them, and an outcome read on one
+controller reaches another before a call there plays on it.
+"""
+
+from __future__ import annotations
+
+import re
+
+import cudaq_pulse as pulse
+import numpy as np
+import pytest
+from cudaq_pulse import controller
+from cudaq_pulse.quantum_systems import PhysicalQudit
+
+POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+D, T, R = "!pulse.drive_line", "!pulse.tone", "!pulse.readout_line"
+DRIVE = f"{D}, !pulse.waveform, {T} -> {D}, {T}"
+MEASURED = f"({R}, {T}, !pulse.measurement)"
+TIMED = "pulse.schedule_state = #pulse.schedule_state<timed>"
+
+
+def _controller(qudits, **options):
+    return pulse.Controller(drive_lines=qudits, readout_lines=qudits, max_amplitude=1.0, **options)
+
+
+def three_controllers() -> pulse.ControlSystem:
+    """Qudits 0 and 3 on a 1.0 GHz controller, qudit 1 on a 2.0 GHz one and
+    qudit 2 on a 2.4 GHz one that starts an operation every second cycle of
+    its own, with a shared reference clock."""
+    return pulse.ControlSystem(
+        controllers=[
+            _controller([0, 3], clock_ghz=1.0, feedback_latency_cycles=4, peer_latency_cycles=8),
+            _controller([1], clock_ghz=2.0, peer_latency_cycles=12),
+            _controller([2], clock_ghz=2.4, cycles_per_timestep=2, peer_latency_cycles=12),
+        ],
+        reference_clock_ghz=0.2,
+    )
+
+
+def two_controllers() -> pulse.ControlSystem:
+    """Qudits 0, 2 and 3 on a 2.4 GHz controller, qudit 1 on a 2.0 GHz
+    one."""
+    return pulse.ControlSystem(
+        controllers=[
+            _controller(
+                [0, 2, 3], clock_ghz=2.4, feedback_latency_cycles=6, peer_latency_cycles=10
+            ),
+            _controller([1], clock_ghz=2.0, peer_latency_cycles=10),
+        ],
+        reference_clock_ghz=0.2,
+    )
+
+
+# The program cycles between the instants each qudit's lines can start an
+# operation, by machine; and a qudit on another controller than qudit 0's.
+GRIDS = {three_controllers: (12, 6, 10, 12), two_controllers: (5, 6, 5, 5)}
+APART = {three_controllers: 2, two_controllers: 1}
+MACHINES = tuple(GRIDS)
+
+
+def system_of(machine) -> pulse.QuantumSystem:
+    qudits = {
+        i: PhysicalQudit(i, 4.6e9 + 7.0e7 * i, 40.0, 20.0, anharmonicity_hz=-2.1e8)
+        for i in range(4)
+    }
+    return pulse.quantum_system(name="four", qudits=qudits, clock_ghz=12.0, control_system=machine)
+
+
+def _square(name: str, cycles: int, amplitude: float) -> str:
+    return (
+        f"    %n{name} = arith.constant {cycles} : i64\n"
+        f"    %a{name} = arith.constant {amplitude} : f64\n"
+        f"    %z{name} = arith.constant 0.0 : f64\n"
+        f"    %w{name} = pulse.square %n{name}, %a{name}, %z{name}"
+        " : i64, f64, f64 -> !pulse.waveform\n"
+    )
+
+
+def _at(start: int, cycles: int) -> str:
+    return f"<{{duration_cycles = {cycles} : i64, start_cycles = {start} : i64}}>"
+
+
+# A gate whose writer left 7 cycles between its two drives, written for a
+# line that starts operations on every cycle: it fits none of these lines,
+# and each call runs its copy for the grid of its line.
+GAP = (
+    f"  func.func private @gap(%d: {D}, %t: {T}) -> ({D}, {T}) attributes"
+    f" {{pulse.length_cycles = 127 : i64, {TIMED}}} {{\n"
+    + _square("", 60, 0.2)
+    + f"    %d1, %t1 = pulse.drive %d, %w, %t {_at(0, 60)} : {DRIVE}\n"
+    f"    %d2, %t2 = pulse.drive %d1, %w, %t1 {_at(67, 60)} : {DRIVE}\n"
+    f"    return %d2, %t2 : {D}, {T}\n  }}\n"
+)
+# A gate on two qudits: the second is driven for 18 cycles between two syncs
+# of both lines. On a line of a 12-cycle grid and one of a 6-cycle grid the
+# syncs meet on their common grid, so the gate hands both lines on at 24
+# (at 30 on grids of 5 and 6).
+CZ = (
+    f"  func.func private @cz(%c: {D}, %ct: {T}, %u: {D}, %ut: {T}) -> ({D}, {T}, {D}, {T})"
+    f" attributes {{pulse.length_cycles = 18 : i64, {TIMED}}} {{\n"
+    + _square("", 18, 0.15)
+    + f"    %s:2 = pulse.sync %c, %u : {D}, {D} -> {D}, {D}\n"
+    f"    %u1, %ut1 = pulse.drive %s#1, %w, %ut {_at(0, 18)} : {DRIVE}\n"
+    f"    %e:2 = pulse.sync %s#0, %u1 : {D}, {D} -> {D}, {D}\n"
+    f"    return %e#0, %ct, %e#1, %ut1 : {D}, {T}, {D}, {T}\n  }}\n"
+)
+X = (
+    f"  func.func private @x(%d: {D}, %t: {T}) -> ({D}, {T}) attributes"
+    f" {{pulse.length_cycles = 60 : i64, {TIMED}}} {{\n"
+    + _square("", 60, 0.25)
+    + f"    %d1, %t1 = pulse.drive %d, %w, %t {_at(0, 60)} : {DRIVE}\n"
+    f"    return %d1, %t1 : {D}, {T}\n  }}\n"
+)
+
+
+def shot(calls: bool) -> str:
+    """A shot of three qudits: @gap on each, @cz on qudits 0 and 1, then @x
+    on qudits 1 and 2; as calls, or with each gate's operations written
+    where it is applied (with nothing to keep @gap's writer's 6 cycles)."""
+    lines = [
+        f"    %l{q}, %t{q} = pulse.get_drive_line %q{q} : (!pulse.qudit) -> ({D}, {T})"
+        for q in range(3)
+    ]
+    lines += [_square("60", 60, 0.2) + _square("18", 18, 0.15) + _square("x", 60, 0.25)]
+    state = {q: (f"%l{q}", f"%t{q}") for q in range(3)}
+    count = 0
+
+    def drive(q: int, waveform: str) -> None:
+        nonlocal count
+        count += 1
+        line, tone = state[q]
+        lines.append(
+            f"    %d{count}, %u{count} = pulse.drive {line}, %w{waveform}, {tone}"
+            f" : {D}, !pulse.waveform, {T} -> {D}, {T}"
+        )
+        state[q] = (f"%d{count}", f"%u{count}")
+
+    def sync(a: int, b: int) -> None:
+        nonlocal count
+        count += 1
+        lines.append(
+            f"    %s{count}:2 = pulse.sync {state[a][0]}, {state[b][0]} : {D}, {D} -> {D}, {D}"
+        )
+        state[a] = (f"%s{count}#0", state[a][1])
+        state[b] = (f"%s{count}#1", state[b][1])
+
+    def call(name: str, on: tuple[int, ...]) -> None:
+        nonlocal count
+        count += 1
+        operands = ", ".join(v for q in on for v in state[q])
+        types = ", ".join([f"{D}, {T}"] * len(on))
+        lines.append(
+            f"    %g{count}:{2 * len(on)} = pulse.call @{name}({operands}) : ({types}) -> ({types})"
+        )
+        for k, q in enumerate(on):
+            state[q] = (f"%g{count}#{2 * k}", f"%g{count}#{2 * k + 1}")
+
+    for q in range(3):
+        if calls:
+            call("gap", (q,))
+        else:
+            drive(q, "60")
+            drive(q, "60")
+    if calls:
+        call("cz", (0, 1))
+    else:
+        sync(0, 1)
+        drive(1, "18")
+        sync(0, 1)
+    for q in (1, 2):
+        if calls:
+            call("x", (q,))
+        else:
+            drive(q, "x")
+    head = "module {\n" + (GAP + CZ + X if calls else "")
+    return (
+        head
+        + "  func.func @shot(%q0: !pulse.qudit, %q1: !pulse.qudit, %q2: !pulse.qudit) {\n"
+        + "\n".join(lines)
+        + "\n    return\n  }\n}\n"
+    )
+
+
+def load(text: str, machine, policy: str):
+    system = system_of(machine())
+    return pulse.load(
+        text,
+        entry="shot",
+        qudits=system.qudits[:3],
+        control_system=system.control_system,
+        schedule=policy,
+    )
+
+
+def on_grids(program, machine) -> bool:
+    return all(e.start_cycles % GRIDS[machine][e.qudit] == 0 for e in program.schedule)
+
+
+def per_line(program) -> list:
+    """The pulses of each qudit's lines in their order: kind and cycles."""
+    ordered = sorted(program.schedule, key=lambda e: (e.qudit, e.start_cycles))
+    return [(e.qudit, e.kind, e.duration_cycles) for e in ordered]
+
+
+def events(program) -> list:
+    return sorted((e.kind, e.qudit, e.start_cycles, e.duration_cycles) for e in program.schedule)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("machine", MACHINES, ids=lambda m: m.__name__)
+def test_calls_on_controllers_with_different_clocks_are_placed_on_their_grids(machine, policy):
+    kept = load(shot(calls=True), machine, policy)
+    in_place = load(shot(calls=False), machine, policy)
+    assert on_grids(kept, machine) and on_grids(in_place, machine)
+    assert list(controller.check(kept)) == []
+    # Each line plays the same pulses in the same order.
+    assert per_line(kept) == per_line(in_place)
+    if policy == "asap":
+        assert events(kept) == events(in_place)
+
+
+READ = (
+    f"  func.func private @read(%r: {R}, %t: {T}) -> ({R}, {T}, !pulse.measurement) attributes"
+    f" {{pulse.length_cycles = 120 : i64, {TIMED}}} {{\n"
+    + _square("", 120, 0.05)
+    + f"    %r1, %t1, %m = pulse.readout %r, %w, %t, iq {_at(0, 120)} : {R}, !pulse.waveform, {T}"
+    f" -> {R}, {T}, !pulse.measurement\n"
+    f"    return %r1, %t1, %m : {R}, {T}, !pulse.measurement\n  }}\n"
+)
+
+
+def branch(calls: bool, apart: int, read_call: bool = False) -> str:
+    """Qudit 0 read out, and @x on qudit *apart* where its outcome is set:
+    as a call, or written in place. With *read_call* the readout is a call
+    of @read, which returns its record."""
+    readout = (
+        f"    %r1, %rt1, %m = pulse.call @read(%r, %rt) : ({R}, {T}) -> {MEASURED}\n"
+        if read_call
+        else _square("r", 120, 0.05)
+        + f"    %r1, %rt1, %m = pulse.readout %r, %wr, %rt, iq : {R}, !pulse.waveform, {T}"
+        f" -> {R}, {T}, !pulse.measurement\n"
+    )
+    arm = (
+        f"      %o:2 = pulse.call @x(%d, %dt) : ({D}, {T}) -> ({D}, {T})\n"
+        if calls
+        else _square("x", 60, 0.25).replace("    ", "      ")
+        + f"      %o:2 = pulse.drive %d, %wx, %dt : {D}, !pulse.waveform, {T} -> {D}, {T}\n"
+    )
+    return (
+        "module {\n"
+        + (X if calls else "")
+        + (READ if read_call else "")
+        + "  func.func @shot(%q0: !pulse.qudit, %q1: !pulse.qudit, %q2: !pulse.qudit) {\n"
+        f"    %r, %rt = pulse.get_readout_line %q0 : (!pulse.qudit) -> ({R}, {T})\n"
+        f"    %d, %dt = pulse.get_drive_line %q{apart} : (!pulse.qudit) -> ({D}, {T})\n"
+        + readout
+        + "    %bit = pulse.is_set %m : !pulse.measurement -> i1\n"
+        f"    %b:2 = scf.if %bit -> ({D}, {T}) {{\n"
+        + arm
+        + f"      scf.yield %o#0, %o#1 : {D}, {T}\n"
+        f"    }} else {{\n      scf.yield %d, %dt : {D}, {T}\n    }}\n"
+        "    return\n  }\n}\n"
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("machine", MACHINES, ids=lambda m: m.__name__)
+def test_a_call_in_a_branch_waits_for_the_outcome_to_reach_its_controller(machine, policy):
+    """A readout on qudit 0's controller, and a call on another controller
+    where its outcome is set: the call plays once the outcome reaches its
+    controller (feedback and peer latency, in program cycles), on its grid,
+    as the same drive written in place does."""
+    kept = load(branch(calls=True, apart=APART[machine]), machine, policy)
+    in_place = load(branch(calls=False, apart=APART[machine]), machine, policy)
+    assert events(kept) == events(in_place)
+    assert on_grids(kept, machine)
+    read = next(e for e in kept.schedule if e.kind == "readout")
+    played = next(e for e in kept.schedule if e.kind == "drive")
+    # On the reader alone the outcome is usable 4 or 6 of its own cycles
+    # after the readout ends (48 or 30 program cycles); another controller
+    # learns of it later still.
+    assert played.start_cycles > read.end + {three_controllers: 48, two_controllers: 30}[machine]
+    assert list(controller.check(kept)) == []
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_readout_gate_on_one_controller_feeds_a_call_on_another(policy):
+    """The readout as a call that returns its record: the same program as
+    with the readout written in place, the call on the other controller
+    waiting for the record to reach it."""
+    machine = three_controllers
+    kept = load(branch(calls=True, apart=2, read_call=True), machine, policy)
+    assert events(kept) == events(load(branch(calls=False, apart=2), machine, policy))
+    assert on_grids(kept, machine)
+    read = next(e for e in kept.schedule if e.kind == "readout")
+    played = next(e for e in kept.schedule if e.kind == "drive")
+    assert played.start_cycles > read.end + 48
+
+
+def _as_written(program, machine):
+    """*program*'s module, its calls written out and placed, loaded again as
+    it is written."""
+    text = program.mlir()
+    allocated = re.findall(r"(%\w+) = pulse\.qudit_alloc \{qudit = (\d+) : i64\}", text)
+    text = re.sub(r"^ *%\w+ = pulse\.qudit_alloc .*\n", "", text, flags=re.M)
+    arguments = ", ".join(f"{name}: !pulse.qudit" for name, _ in allocated)
+    text = text.replace("func.func @main()", f"func.func @main({arguments})")
+    system = system_of(machine())
+    return pulse.load(
+        text,
+        entry="main",
+        qudits=[system.qudits[int(q)] for _, q in allocated],
+        control_system=system.control_system,
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("machine", MACHINES, ids=lambda m: m.__name__)
+def test_a_kept_program_simulates_as_its_calls_written_out(machine, policy):
+    """The loaded program is its calls placed and written out: loaded again
+    as written it has the same events and simulates the same; with each gate
+    written in place, scheduled as soon as possible, it is the same
+    program."""
+    kept = load(shot(calls=True), machine, policy)
+    written = _as_written(kept, machine)
+    assert events(written) == events(kept)
+    rho = pulse.simulate(kept, levels=2).density_matrix
+    assert np.abs(rho - pulse.simulate(written, levels=2).density_matrix).max() <= 1e-12
+    if policy == "asap":
+        in_place = load(shot(calls=False), machine, policy)
+        assert np.abs(rho - pulse.simulate(in_place, levels=2).density_matrix).max() <= 1e-12

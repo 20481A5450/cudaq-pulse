@@ -4831,8 +4831,9 @@ public:
 
   /// The copies of definitions the schedule passes made in the module, by
   /// name: (the definition each was made of, {"lane_limits": (drives,
-  /// readouts, switch penalty, feedback latency)} with what it was scheduled
-  /// under; the latency is 0 for a definition that reads nothing out).
+  /// readouts, switch penalty, feedback latency), "line_grids": (the grid
+  /// of each line argument)} with what it was scheduled under, each where
+  /// it was; the latency is 0 for a definition that reads nothing out).
   nb::dict scheduled_definitions() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     nb::dict made;
@@ -4842,17 +4843,48 @@ public:
       if (!from)
         continue;
       nb::dict key;
-      if (auto limits = function->getAttrOfType<mlir::DenseI64ArrayAttr>(
-              pulse::kLaneLimitsAttr)) {
-        nb::list each;
-        for (int64_t limit : limits.asArrayRef())
-          each.append(limit);
-        key["lane_limits"] = nb::tuple(each);
-      }
+      auto state = [&](llvm::StringRef attr, const char *field) {
+        if (auto numbers =
+                function->getAttrOfType<mlir::DenseI64ArrayAttr>(attr)) {
+          nb::list each;
+          for (int64_t number : numbers.asArrayRef())
+            each.append(number);
+          key[field] = nb::tuple(each);
+        }
+      };
+      state(pulse::kLaneLimitsAttr, "lane_limits");
+      state(pulse::kLineGridsAttr, "line_grids");
       made[nb::str(function.getSymName().str().c_str())] =
           nb::make_tuple(nb::str(from.getValue().str().c_str()), key);
     }
     return made;
+  }
+
+  /// By line number, as event_tree() numbers the lines of a module with
+  /// pulse.call ops (its `qudits`): the controller of the module's control
+  /// system that declares the line, or None for a line it does not list.
+  [[gnu::cold, gnu::noinline]] nb::list line_controllers() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    mlir::ModuleOp module = *module_;
+    llvm::SmallPtrSet<mlir::Operation *, 8> called = definitionsOf(module);
+    pulse::ControlSystemAttr system = pulse::controlSystemOf(module);
+    nb::list controllers;
+    for (mlir::Operation &function : *module.getBody())
+      if (!called.contains(&function))
+        function.walk([&](mlir::Operation *op) {
+          bool drive = mlir::isa<pulse::GetDriveLineOp>(op);
+          if (!drive && !mlir::isa<pulse::GetReadoutLineOp>(op))
+            return;
+          int64_t qudit = pulse::quditOf(op);
+          nb::object owner = nb::none();
+          if (system)
+            for (pulse::LineAttr line : system.getLines())
+              if ((line.getKind() == pulse::LineKind::Drive) == drive &&
+                  llvm::is_contained(line.getQudits(), qudit))
+                owner = nb::cast(line.getController());
+          controllers.append(std::move(owner));
+        });
+    return controllers;
   }
 
   /// The events the exposure of the module's classical calls asks about:
@@ -11978,6 +12010,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("scheduled_definitions", &PulseModule::scheduled_definitions,
            "By name, the copies of definitions the schedule passes made: "
            "(the definition each was made of, what it was scheduled under)")
+      .def("line_controllers", &PulseModule::line_controllers,
+           "By line number of event_tree() with pulse.call ops, the "
+           "controller that declares the line, or None")
       .def("call_events", &PulseModule::call_events, nb::arg("listed"),
            nb::arg("per_call"),
            "event_tree() for the exposure of the module's classical calls: "
