@@ -622,3 +622,126 @@ def test_a_callee_off_its_lines_grids_runs_its_copy_named_after_it(policy, limit
     for name, (source, _) in copies.items():
         assert f"pulse.call @{name}(" in printed
         assert f"pulse.call @{source}(" not in printed
+
+
+def _readout_after(name: str, syncs: str, readout_line: str) -> str:
+    """A readout definition of qudit %q that gets %c's drive line and %q's
+    own drive line only to order its readout by *syncs*."""
+    return (
+        _ALIASES
+        + f"""module {{
+  func.func @{name}(%amp: f64, %c: !pulse.qudit, %q: !pulse.qudit) -> !pulse.measurement TIMED {{
+    %n = arith.constant 64 : i64
+    %zero = arith.constant 0.0 : f64
+    %dc, %tc = pulse.get_drive_line %c : (!pulse.qudit) -> (!d, !t)
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)
+    %r, %rt = pulse.get_readout_line %q : (!pulse.qudit) -> (!r, !t)
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+{syncs}    %r1, %rt1, %m = pulse.readout {readout_line}, %w, %rt, iq
+        <{{duration_cycles = 64 : i64, start_cycles = 0 : i64}}>
+        : !r, !pulse.waveform, !t -> !r, !t, !pulse.measurement
+    return %m : !pulse.measurement
+  }}
+}}""".replace("TIMED", _TIMED)
+    )
+
+
+# The readout of %q follows what %c's drive line played, tied through %q's
+# own drive line by a chain of two syncs, and by one sync of three lines.
+MZC = _readout_after(
+    "mzc",
+    "    %s:2 = pulse.sync %dc, %d : !d, !d -> !d, !d\n"
+    "    %u:2 = pulse.sync %s#1, %r : !d, !r -> !d, !r\n",
+    "%u#1",
+)
+MZ3 = _readout_after(
+    "mz3", "    %s:3 = pulse.sync %dc, %d, %r : !d, !d, !r -> !d, !d, !r\n", "%s#2"
+)
+_TIED = (
+    _ALIASES
+    + """module attributes {pulse.param_names = ["a", "ro"]} {
+  func.func @shot(%a: f64, %ro: f64, %q0: !pulse.qudit, %q1: !pulse.qudit) {
+    %d0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> (!d, !t)
+    %r1, %rt1 = pulse.get_readout_line %q1 : (!pulse.qudit) -> (!r, !t)
+    %zero = arith.constant 0.0 : f64
+    %n40 = arith.constant 40 : i64
+    %n64 = arith.constant 64 : i64
+    %w40 = pulse.square %n40, %a, %zero : i64, f64, f64 -> !pulse.waveform
+    %w64 = pulse.square %n64, %ro, %zero : i64, f64, f64 -> !pulse.waveform
+BODY    return
+  }
+}"""
+)
+_TIED_CALLED = (
+    "    %e0, %f0 = pulse.call @x(%a, %d0, %t0) : (f64, !d, !t) -> (!d, !t)\n"
+    "    %e1, %f1, %g, %h, %m = pulse.call @NAME(%ro, %e0, %f0, %r1, %rt1)\n"
+    "        : (f64, !d, !t, !r, !t) -> (!d, !t, !r, !t, !pulse.measurement)\n"
+)
+# The same readout written in place, where qudit 1 has no drive line.
+_TIED_IN_PLACE = (
+    "    %e0, %f0 = pulse.drive %d0, %w40, %t0 : !d, !pulse.waveform, !t -> !d, !t\n"
+    "    %u:2 = pulse.sync %e0, %r1 : !d, !r -> !d, !r\n"
+    "    %g, %h, %m = pulse.readout %u#1, %w64, %rt1, iq\n"
+    "        : !r, !pulse.waveform, !t -> !r, !t, !pulse.measurement\n"
+)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("name", ["mzc", "mz3"])
+def test_a_drive_line_left_out_keeps_the_order_it_gave(plain, name, policy):
+    """On qudit 1, which has no drive line, the drive line the definition
+    only syncs is left out, and what it ordered stays ordered: the readout
+    follows qudit 0's drive, as written in place, in the schedule, both
+    exports and the simulated state."""
+    tied = pulse.QuantumSystem.from_dict(
+        with_block(plain, block({"x": X, name: MZC if name == "mzc" else MZ3}))
+    )
+    machine = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=[0], readout_lines=[0, 1])]
+    )
+    loads = [
+        pulse.load(
+            _TIED.replace("BODY", body),
+            entry="shot",
+            qudits=tied.qudits[:2],
+            values={"a": 0.25, "ro": 0.1},
+            control_system=machine,
+            schedule=policy,
+        )
+        for body in (_TIED_CALLED.replace("NAME", name), _TIED_IN_PLACE)
+    ]
+    called, in_place = loads
+    assert [(e.kind, e.qudit, e.start_cycles) for e in called.schedule] == [
+        ("drive", 0, 0),
+        ("readout", 1, 40),
+    ]
+    assert list(called.schedule) == list(in_place.schedule)
+    assert called.export_to_controller() == in_place.export_to_controller()
+    assert called.export_to_controller(version=2) == in_place.export_to_controller(version=2)
+    a = pulse.simulate(called, levels=2, seed=7)
+    b = pulse.simulate(in_place, levels=2, seed=7)
+    np.testing.assert_allclose(a.density_matrix, b.density_matrix, atol=1e-12)
+
+
+def test_a_drive_line_left_out_whose_order_cannot_be_kept_is_refused():
+    # Between the two syncs qudit 0's drive line plays again: carried to the
+    # second sync, its later version would hold the readout longer than the
+    # drive line did.
+    played = _readout_after(
+        "mzp",
+        "    %s:2 = pulse.sync %dc, %d : !d, !d -> !d, !d\n"
+        "    %dc1, %tc1 = pulse.drive %s#0, %w, %tc"
+        " <{duration_cycles = 64 : i64, start_cycles = 0 : i64}>"
+        " : !d, !pulse.waveform, !t -> !d, !t\n"
+        "    %u:2 = pulse.sync %s#1, %r : !d, !r -> !d, !r\n",
+        "%u#1",
+    )
+    text = _TIED.replace("BODY", _TIED_CALLED.replace("NAME", "mzp"))
+    lines = [(True, True), (False, True)]
+    with pytest.raises(
+        ValueError,
+        match=r"the definition mzp gets the drive line of its qudit 1, whose controller has "
+        r"none, and syncs it with other lines, and a 'pulse.drive' between two of those syncs "
+        r"plays on one of them: without the drive line the order cannot be kept",
+    ):
+        native.resolve_definitions(text.encode(), {"x": X, "mzp": played}, "shot", lines)

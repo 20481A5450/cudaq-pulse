@@ -77,7 +77,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   length recorded; a readout definition takes its qudit's drive line too and
   syncs it with the readout line before the readout, where the qudit has a
   drive line (on a qudit with none, a drive line it only syncs is left out,
-  and one it drives is refused by name). A host that makes many
+  keeping the order its syncs gave, and one it drives is refused by name).
+  A host that makes many
   callees passes the module's `SymbolTable`, built once.
   `cudaq-pulse-opt --pulse-make-callees` runs the step on a module.
   The user guide's "Calibrations as Pulse MLIR" page shows the block, the

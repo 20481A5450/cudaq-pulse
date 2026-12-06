@@ -66,12 +66,13 @@ struct QuditLines {
 /// the qudit's first readout: what follows the qudit's gates on its drive
 /// line, the readout follows. Where the controller has no drive line for a
 /// qudit the definition reads out, a drive line the definition gets only to
-/// sync with the qudit's other lines is left out (one it drives is
-/// refused). The callee returns the last version of each
-/// line and tone it takes, in the same order, then what the definition
-/// returns: the measurements of its readouts. It keeps the definition's
-/// schedule and records its length (pulse.length_cycles), the end of its
-/// last operation.
+/// sync with other lines is left out, the order its syncs gave kept: the
+/// lines of each such sync join the next one on the drive line (one it
+/// drives is refused, and so is one whose order cannot be kept that way).
+/// The callee returns the last version of each line and tone it takes, in
+/// the same order, then what the definition returns: the measurements of
+/// its readouts. It keeps the definition's schedule and records its length
+/// (pulse.length_cycles), the end of its last operation.
 ///
 /// The digest is the first 8 hex digits of the SHA-256 of the callee as
 /// printed, without its name: the same for the same definition in every

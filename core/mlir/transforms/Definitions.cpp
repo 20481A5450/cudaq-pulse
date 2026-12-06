@@ -133,26 +133,87 @@ llvm::SmallVector<mlir::Operation *> onlySynced(mlir::Operation *acquisition) {
   return syncs;
 }
 
+/// The value `value` is a version of: the result of its line's acquisition.
+mlir::Value lineOf(mlir::Value value) {
+  while (mlir::Value before = linearPredecessor(value))
+    value = before;
+  return value;
+}
+
 /// Takes the drive line of `synced` (onlySynced: its acquisition, then its
-/// syncs) out: each sync keeps its other lines, a sync left with one line
-/// goes, and the acquisition goes.
-void dropSynced(llvm::ArrayRef<mlir::Operation *> synced) {
+/// syncs) out, keeping the order it gave: each sync keeps its other lines
+/// and takes those of the sync before it on the drive line, at the
+/// versions that sync left (what followed the drive line at a sync followed
+/// the lines it was synced with before); a sync left with one line goes,
+/// and the acquisition goes. "" where done; otherwise why the order cannot
+/// be kept, and nothing is changed: a line carried to a later sync is used
+/// by something between the two, which that sync would then wait for too.
+std::string dropSynced(llvm::ArrayRef<mlir::Operation *> synced) {
+  llvm::DenseSet<mlir::Operation *> old(synced.begin(), synced.end());
+  // First the check, on the syncs as they are: each line of a sync carried
+  // to a later one keeps its version until then.
+  {
+    llvm::DenseSet<mlir::Value> versions{synced.front()->getResult(0)};
+    llvm::SmallVector<mlir::Value> pending;
+    for (mlir::Operation *sync : synced.drop_front()) {
+      llvm::DenseSet<mlir::Value> here;
+      llvm::SmallVector<mlir::Value> left;
+      for (auto [operand, result] :
+           llvm::zip(sync->getOperands(), sync->getResults())) {
+        if (versions.contains(operand)) {
+          versions.insert(result);
+          continue;
+        }
+        here.insert(lineOf(operand));
+        left.push_back(result);
+      }
+      for (mlir::Value version : pending) {
+        if (here.contains(lineOf(version)))
+          continue;
+        for (mlir::Operation *user : version.getUsers())
+          if (!old.contains(user) && user->isBeforeInBlock(sync))
+            return "syncs it with other lines, and a '" +
+                   user->getName().getStringRef().str() +
+                   "' between two of those syncs plays on one of them: "
+                   "without the drive line the order cannot be kept";
+        left.push_back(version);
+      }
+      pending = std::move(left);
+    }
+  }
   llvm::DenseSet<mlir::Value> versions{synced.front()->getResult(0)};
+  llvm::SmallVector<mlir::Value> pending;
   for (mlir::Operation *sync : synced.drop_front()) {
-    llvm::SmallVector<mlir::Value> kept;
-    llvm::SmallVector<mlir::OpResult> results;
+    llvm::DenseSet<mlir::Value> here;
+    for (mlir::Value operand : sync->getOperands())
+      if (!versions.contains(operand))
+        here.insert(lineOf(operand));
+    // The lines of the sync before on the drive line that this one does not
+    // hold: carried, each from its version there, in the drive line's place.
+    llvm::SmallVector<mlir::Value> carried;
+    for (mlir::Value version : pending)
+      if (here.insert(lineOf(version)).second)
+        carried.push_back(version);
+    pending.clear();
+    llvm::SmallVector<mlir::Value> kept, replaced;
     for (auto [operand, result] :
          llvm::zip(sync->getOperands(), sync->getResults())) {
       if (versions.contains(operand)) {
         versions.insert(result);
+        kept.append(carried);
+        replaced.append(carried);
+        carried.clear();
         continue;
       }
       kept.push_back(operand);
-      results.push_back(result);
+      replaced.push_back(result);
     }
     if (kept.size() <= 1) {
-      if (!kept.empty())
-        results.front().replaceAllUsesWith(kept.front());
+      if (!kept.empty()) {
+        if (replaced.front() != kept.front())
+          replaced.front().replaceAllUsesWith(kept.front());
+        pending.push_back(kept.front());
+      }
       continue;
     }
     mlir::OpBuilder builder(sync);
@@ -161,11 +222,18 @@ void dropSynced(llvm::ArrayRef<mlir::Operation *> synced) {
     for (mlir::Value line : kept)
       state.addTypes(line.getType());
     mlir::Operation *fewer = builder.create(state);
-    for (auto [old, now] : llvm::zip(results, fewer->getResults()))
-      old.replaceAllUsesWith(now);
+    for (auto [before, was, now] :
+         llvm::zip(kept, replaced, fewer->getResults())) {
+      if (was == before)
+        before.replaceAllUsesExcept(now, fewer);
+      else
+        was.replaceAllUsesWith(now);
+      pending.push_back(now);
+    }
   }
   for (mlir::Operation *op : llvm::reverse(synced))
     op->erase();
+  return {};
 }
 
 } // namespace
@@ -278,9 +346,12 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
   mlir::IRMapping mapping;
   definition.getBody().cloneInto(&made->getBody(), mapping);
   mlir::Block &entry = made->getBody().front();
-  for (Qudit &qudit : found)
-    if (qudit.dropDrive) {
-      dropSynced(onlySynced(mapping.lookup(qudit.drive)));
+  for (size_t at = 0; at < found.size(); ++at)
+    if (Qudit &qudit = found[at]; qudit.dropDrive) {
+      std::string why = dropSynced(onlySynced(mapping.lookup(qudit.drive)));
+      if (!why.empty())
+        return refuse() << "gets the drive line of its qudit " << at
+                        << ", whose controller has none, and " << why;
       qudit.drive = nullptr;
     }
   auto take = [&](mlir::Operation *acquisition, mlir::Type line,

@@ -161,9 +161,12 @@ module that holds its own function of a definition's name runs it only
 where it is the function the definition makes; another one is refused,
 naming the function. The lines a call passes for each qudit are those its
 controller has. On a qudit with no drive line, a readout definition takes
-its readout line alone: a drive line it gets only to sync with the
-readout is left out, since a readout written in place there has no drive
-line to wait for. A definition that drives such a qudit is refused,
+its readout line alone: a drive line it gets only to sync with other
+lines is left out, since a readout written in place there has no drive
+line to wait for. The order those syncs gave is kept: lines synced with
+the drive line before are synced with the lines it was synced with after,
+as written in place, and a definition whose order cannot be kept so is
+refused by name. A definition that drives such a qudit is refused,
 naming the line it lacks.
 
 The function a call runs
