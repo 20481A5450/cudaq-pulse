@@ -350,12 +350,15 @@ def simulate_trajectories(
     latency_branching: bool = False,
     sampled: bool = False,
     taken: dict[str, Any] | None = None,
+    mapping: Any = None,
 ) -> SimulationResult:
     """Simulate *compiled* on *target* with ``shots_count`` trajectories.
 
     *taken*, given by ``runtime._expectations`` for a program that takes
     expectations, receives each trajectory's value of each and what the
-    result states of them."""
+    result states of them. *mapping*, given by ``runtime._coupled`` for a
+    program that holds a coupling line, wraps the module in one that maps
+    the pulses on its coupling lines."""
     if backend != "cpu":
         raise UnsupportedError(
             "this register is simulated by trajectories, which the GPU backend does not "
@@ -389,6 +392,12 @@ def simulate_trajectories(
         module = _placement(compiled) if compiled.arguments else compiled._concrete()
     else:
         module = compiled._module
+    if mapping is not None:
+        if arguments:
+            # A pulse's samples are read from its waveform's values: the
+            # program with its float arguments substituted.
+            module, arguments = compiled._concrete(), []
+        module = mapping(module)
     qudits = compiled.qudits
     if not qudits:
         raise InvalidValueError("the program uses no qudits; there is nothing to simulate")
@@ -440,6 +449,16 @@ def simulate_trajectories(
     with compiled._lock:
         module.set_attributes("{" + base + "}", _interval_attributes([], t_start, t_end, steps))
         _, hamiltonian, collapse, *_ = module.operator_program(arguments)
+        if mapping is not None:
+            from ._coupled import mapped_step
+
+            step = mapped_step(module.fastest, dt_ns, 1.0 / clock_ghz, t_start, t_end)
+            if step != dt_ns:
+                dt_ns, steps = step, max(1, math.ceil((t_end - t_start) / step - 1e-9))
+                module.set_attributes(
+                    "{" + base + "}", _interval_attributes([], t_start, t_end, steps)
+                )
+                _, hamiltonian, collapse, *_ = module.operator_program(arguments)
     operators = _Operators(dims, hamiltonian, collapse, t_start, t_end)
     names = [_jump_name(f, qudits, target) for _, _, _, _, f in collapse]
 
