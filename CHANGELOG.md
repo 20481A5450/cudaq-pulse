@@ -65,8 +65,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the program places the change on the timeline (such a change is not folded
   into a later pulse); a change placed while a pump pulse plays, and
   `set_phase` and `set_frequency` on such a drive tone, are refused by name. `drive(line,
-  waveform)` stays at baseband. Such a program compiles; simulating it is
-  not available yet, and export stays refused for coupling lines. A `Table`
+  waveform)` stays at baseband. `simulate` takes such a program in the
+  rotating-wave form: of the pulse's real modulation `2 Re(G e^{-i theta})`,
+  `G = control(A) - control(0)`, each part of the operator keeps the half
+  that turns at `|w| - f` and drops the half at `|w| + f`. Export stays
+  refused for coupling lines. A `Table`
   or `ExchangeControl` given a complex amplitude that is not real gives
   `t(|A|) e^{i arg A}`; a real one keeps its value.
 - **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`

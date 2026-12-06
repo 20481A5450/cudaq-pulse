@@ -7,9 +7,9 @@ qudits' drive tones (a virtual Z on a qudit turns it, scaled by the level
 change the operator makes).
 
 What the lowering hands the simulator for such a pulse is checked here
-field by field (exec/CAT-step5.INTERFACE.md: what 4 and 5 of the mapped
-samples), and end to end through a rotating-wave map of those fields
-written in this file, against a numpy REFERENCE independent of the library:
+field by field (what 4 and 5 of the mapped samples, recorded on their way
+into the simulator's rotating-wave map), and end to end against a numpy
+REFERENCE independent of the library:
 ``exp(-i H T)`` of ``2 pi g (e^{i phi} O + h.c.)`` with ``O = a^2 b^dagger``,
 the rotating-wave term of a pump on resonance (6 x 3 levels, g = 2 MHz,
 200 ns: |0, 1> = 0.160879, the phase of <0, 1|psi> pi/2 + phi, as exec/probes/cat5/rwa.py prints).
@@ -104,41 +104,16 @@ def _fock(s, b):
     return psi
 
 
-def _rwa_map(params):
-    """The rotating-wave map of exec/CAT-step5.INTERFACE.md, for a pulse
-    whose control's change has one phase over the pulse (a square): the
-    term's coefficient K Re_q[P(t) e^{i rate t}] as one kind-7 callback."""
-    head = list(params[:_HEADER])
-    what, sign, count = int(params[_HEADER]), params[_HEADER + 1], int(params[_HEADER + 2])
+def _record(params):
+    """Keeps what a pump's record says: what, the tone's Hz and phase at
+    the pulse's start, the qudits and the complex samples."""
+    what, count = int(params[_HEADER]), int(params[_HEADER + 2])
     qudits = [int(q) for q in params[_HEADER + 3 : _HEADER + 3 + count]]
     at = _HEADER + 3 + count
     tone_hz, phase = params[at] / (2.0e-9 * math.pi), params[at + 1]
     pairs = np.asarray(params[at + 2 :], dtype=float).reshape(-1, 2)
-    amplitudes = pairs[:, 0] + 1j * pairs[:, 1]
-    control = _MAPPED["system"]._description.coupling(*qudits).control
-    change = np.asarray([control(a) - control(0.0) for a in amplitudes], dtype=complex)
-    assert np.allclose(np.angle(change[np.abs(change) > 0]), np.angle(change[0]))
-    start, rate = head[0], head[9]
-    turn = 2.0 * math.pi * tone_hz * 1.0e-9
-    radians = 2.0 * math.pi * 1.0e-9
-    k = radians if what == 4 else 0.5 * sign * radians
-    if rate < 0:
-        # conj(dG) e^{i Phi(t)} e^{i rate t}
-        new_rate = rate + turn
-        new_phase = rate * start + phase - turn * 0.0 - np.angle(change[0])
-    else:
-        new_rate = rate - turn
-        new_phase = rate * start - phase + np.angle(change[0])
-    if rate == 0.0:
-        samples = np.zeros(len(change))
-    else:
-        samples = 2.0 * k * np.abs(change)
-    head[7], head[9] = new_phase + new_rate * 0.0, new_rate
-    # The callback's angle is phase + rate (t - start): at t = start it is
-    # the phase of P e^{i rate t} there.
-    _MAPPED["calls"].append((what, tone_hz, phase, qudits, amplitudes))
-    _MAPPED.setdefault("starts", []).append(start)
-    return [*head, *samples.tolist()]
+    _MAPPED["calls"].append((what, tone_hz, phase, qudits, pairs[:, 0] + 1j * pairs[:, 1]))
+    _MAPPED["starts"].append(params[0])
 
 
 _MAPPED: dict = {}
@@ -146,17 +121,18 @@ _MAPPED: dict = {}
 
 @pytest.fixture
 def rwa(monkeypatch):
-    """Simulation with the rotating-wave map above in place of the one the
-    simulator lane builds."""
+    """Simulation that records each pump's record on its way into the
+    simulator's rotating-wave map."""
     _MAPPED.clear()
     _MAPPED["calls"] = []
     _MAPPED["starts"] = []
+    mapped = _coupled._Mapping._pumped
 
-    def mapped(self, params):
-        _MAPPED["system"] = self._target
-        return _rwa_map(params)
+    def recorded(self, params):
+        _record(params)
+        return mapped(self, params)
 
-    monkeypatch.setattr(_coupled._Mapping, "_pumped", mapped)
+    monkeypatch.setattr(_coupled._Mapping, "_pumped", recorded)
     return _MAPPED
 
 
@@ -288,14 +264,6 @@ def test_lines_with_no_tone_are_refused_by_name():
     qs = _system()
     with pytest.raises(CompilationError, match=r"or at the line's own tone"):
         pulse.compile(other_tone, quantum_system=qs).lower(qs.qudits[0], qs.qudits[1])
-
-
-def test_simulating_a_pump_waits_for_the_simulator_and_says_so():
-    qs = _system()
-    with pytest.raises(
-        UnsupportedError, match=r"drive at a coupling line's tone, .* is not simulated yet"
-    ):
-        _run(pumped, qs, 0.0, 1.0, 40, psi0=_fock(2, 0))
 
 
 def test_the_exchange_line_has_a_tone_at_the_detuning(rwa):
