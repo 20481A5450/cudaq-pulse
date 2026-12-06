@@ -72,6 +72,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   lines whose controller starts operations less often than every program
   cycle is not made yet: such a call is refused, naming the controller's
   step.
+- **A pump at a coupling line's tone.** The coupling line of two qudits
+  whose coupling's operator turns in their references (`operator=`, or the
+  model's exchange) has a tone, `line.tone`, at `|p f_a + q f_b|`;
+  `drive(line, waveform, tone=line.tone)` plays at it (`pulse.drive` on a
+  `!pulse.coupling_line`, at a `pulse.tone` marked `pulse.coupling_tone`),
+  any complex waveform, and `shift_phase` / `shift_frequency` change it. A
+  phase or frequency change of either qudit's drive tone turns the pump,
+  scaled by the level change the operator makes of the qudit (for
+  `a^2 b^dagger`, `2 x` for the storage and `-x` for the buffer), from where
+  the program places the change on the timeline (such a change is not folded
+  into a later pulse); a change placed while a pump pulse plays, and
+  `set_phase` and `set_frequency` on such a drive tone, are refused by name. `drive(line,
+  waveform)` stays at baseband. Such a program compiles; simulating it is
+  not available yet, and export stays refused for coupling lines. A `Table`
+  or `ExchangeControl` given a complex amplitude that is not real gives
+  `t(|A|) e^{i arg A}`; a real one keeps its value.
 - **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
   (`cudaq_pulse.quantum_systems.drift`) holds laws on named parameters and a
   seed, apart from any system; `drift(qs, age)` is `qs` at that age, which
@@ -300,6 +316,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   pulse that drives such a coupling (it is on at `strength_hz` throughout),
   and so no pumped process and no cat-qubit target. Couplings given no
   operator, and every system, program and result without one, are unchanged.
+- **A fill drives other qudits' idle drive lines.** An `IdleReplacement` fill
+  may drive and wait on other qudits' drive lines, each at its own tone, when
+  each of those lines is idle over the whole window: every line it plays on
+  starts and ends the window with the qudit's own. A window is left alone,
+  and its `result` says why, when such a line is busy in it, when the fills
+  of two windows drive one line in one of its idle stretches, or when it is
+  that line's own window. Programs without idle replacement compile as they
+  did.
+- **A kernel names a qudit it was not given.** A qudit handle a kernel reads
+  from a global or a closure (`qs.qudits[2]`) is that qudit, and a dict keyed
+  by qudit handles may be read with one of the kernel's qudits
+  (`BUFFER[q]`). A kernel whose qudits are runtime (annotated `Qudit` or
+  `Register`) still names qudits by its parameters only. Programs that compiled
+  before compile as they did.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
@@ -629,8 +659,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tuning is its fifth argument (`PhysicalQudit(0, 5.0e9, 50.0, 30.0, f)`)
   and a coupling's control and charge coupling follow its operator
   (`Coupling((0, 1), 4.0e6, {}, None, g)`); the arguments taken by position
-  before keep their places. A coupling given `operator=` takes no control or
-  charge coupling yet. A tuning gives the
+  before keep their places. A coupling given `operator=` takes a control
+  too (`Coupling((0, 1), 0.0, operator=f, control=g)`): a pulse on its
+  coupling line adds `2 pi (g(A) - g(0)) (O + O^dagger)` at baseband, each
+  part of `O` turning in the qudits' references as its static term does; it
+  takes no charge coupling. A tuning gives the
   qudit's 0-1 frequency in Hz, or the frequency and the anharmonicity as a pair; a
   control gives the pair's exchange in Hz, and at amplitude 0 the
   coupling's `strength_hz`, which the system checks when it is built

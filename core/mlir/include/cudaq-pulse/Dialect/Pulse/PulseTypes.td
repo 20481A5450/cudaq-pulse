@@ -134,6 +134,13 @@ def CouplingLineType : Type<CPred<"::llvm::isa<::pulse::CouplingLineType>($_self
 // Composite type predicates
 //===----------------------------------------------------------------------===//
 
+// The line of a `pulse.drive`: a drive line, or a coupling line played at a
+// tone of its own (a pump at the frequency its coupling's operator turns at).
+def DrivenLineType : Type<
+  Or<[DriveLineType.predicate, CouplingLineType.predicate]>,
+  "drive line, or coupling line played at its tone"
+>;
+
 def AnyLineType : Type<
   Or<[DriveLineType.predicate, ReadoutLineType.predicate,
       CouplingLineType.predicate]>,
