@@ -142,6 +142,59 @@ def test_replace_keeps_or_changes_the_operator():
     assert type(plain) is Coupling and plain == Coupling((0, 1), 2.0e6)
 
 
+def exchange_hz(amplitude):
+    return 2.0e6 + 1.0e6 * amplitude
+
+
+def test_the_operator_comes_fourth_by_position_before_the_control():
+    assert Coupling((0, 1), 2.0e6, {}, two_photon).operator is two_photon
+    controlled = Coupling([0, 1], 2.0e6, {}, None, exchange_hz)
+    assert controlled.operator is None and controlled.control is exchange_hz
+    assert controlled == Coupling((0, 1), 2.0e6, control=exchange_hz)
+    charged = Coupling((0, 1), 2.0e6, {}, None, None, 3.0e6)
+    assert charged.operator is None and charged.charge_coupling_hz == 3.0e6
+
+
+@pytest.mark.parametrize(
+    ("keywords", "named"),
+    [
+        ({"control": exchange_hz}, "a control"),
+        ({"charge_coupling_hz": 3.0e6}, "a charge coupling"),
+        ({"control": exchange_hz, "charge_coupling_hz": 3.0e6}, "a charge coupling"),
+    ],
+)
+def test_an_operator_with_a_control_or_a_charge_coupling_is_refused(keywords, named):
+    message = rf"qudits \(0, 1\) is given an operator and {named}; .* operator= alone"
+    with pytest.raises(InvalidValueError, match=message):
+        Coupling([0, 1], 2.0e6, operator=two_photon, **keywords)
+    with pytest.raises(InvalidValueError, match=message):
+        Coupling((0, 1), 2.0e6, operator=two_photon).replace(**keywords)
+    if len(keywords) == 1:
+        with pytest.raises(InvalidValueError, match=message):
+            Coupling((0, 1), 2.0e6, **keywords).replace(operator=two_photon)
+    with pytest.raises(InvalidValueError, match=message):
+        made = type(Coupling((0, 1), 2.0e6, operator=hopping))
+        made((0, 1), 2.0e6, operator=two_photon, **keywords)
+
+
+def test_a_control_or_charge_coupling_given_none_takes_an_operator():
+    for keywords in ({"control": exchange_hz}, {"charge_coupling_hz": 3.0e6}):
+        made = Coupling((0, 1), 2.0e6, **keywords).replace(
+            operator=two_photon, control=None, charge_coupling_hz=None
+        )
+        assert made == Coupling((0, 1), 2.0e6, operator=two_photon)
+        assert (made.control, made.charge_coupling_hz) == (None, None)
+    operated = Coupling([0, 1], 2.0e6, {}, two_photon, None, None)
+    assert operated.qudits == (0, 1) and operated.operator is two_photon
+    controlled = Coupling((0, 1), 2.0e6, operator=two_photon).replace(
+        operator=None, control=exchange_hz
+    )
+    assert controlled == Coupling((0, 1), 2.0e6, control=exchange_hz)
+    assert controlled.operator is None
+    made = type(Coupling((0, 1), 2.0e6, operator=two_photon))
+    assert made((0, 1), 2.0e6, control=exchange_hz) == controlled
+
+
 @pytest.mark.parametrize("given", [3, "a @ b"])
 def test_an_operator_that_is_not_callable_is_refused(given):
     with pytest.raises(InvalidTypeError, match=r"callable of the two qudits' lowering operators"):

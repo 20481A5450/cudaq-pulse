@@ -13,7 +13,25 @@
 //
 // Include after the Pulse dialect op and type headers.
 
-#pragma once
+// Included once per variant (see Variant.h): plain, and as the variant that
+// reports the pulses on a coupling line (`onCouplingDrive`).
+
+#include "cudaq-pulse/Analysis/Variant.h"
+
+#if PULSE_COUPLED == 0
+#ifdef CUDAQ_PULSE_ANALYSIS_EXECUTION_H
+#define CUDAQ_PULSE_EXECUTION_SEEN
+#else
+#define CUDAQ_PULSE_ANALYSIS_EXECUTION_H
+#endif
+#else
+#ifdef CUDAQ_PULSE_ANALYSIS_EXECUTION_COUPLED_H
+#define CUDAQ_PULSE_EXECUTION_SEEN
+#else
+#define CUDAQ_PULSE_ANALYSIS_EXECUTION_COUPLED_H
+#endif
+#endif
+#ifndef CUDAQ_PULSE_EXECUTION_SEEN
 
 #include "cudaq-pulse/Analysis/Affine.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
@@ -33,6 +51,7 @@
 #include <vector>
 
 namespace pulse {
+PULSE_VARIANT_OPEN
 
 /// A tone's rotating frame. `phase` is the frame phase at `timeNs`, the end
 /// of its latest drive or the place of a later frame change; from there a
@@ -205,6 +224,10 @@ class ExecutionWalker {
 public:
   ExecutionWalker(double clockGHz, const Path &path)
       : clockGHz(clockGHz), path(path) {}
+  // A walk is not copied: a copy of a BitWalker as an ExecutionWalker would
+  // keep the flag that says it is one.
+  ExecutionWalker(const ExecutionWalker &) = delete;
+  ExecutionWalker &operator=(const ExecutionWalker &) = delete;
 
   /// Called for every drive, readout and wait occurrence.
   std::function<void(const Occurrence &)> onTimed;
@@ -221,10 +244,19 @@ public:
   std::function<bool(const Occurrence &)> onSubmit;
   /// An op of the function's body the walk ends at, before running it.
   mlir::Operation *stopBefore = nullptr;
+#if PULSE_COUPLED
+  /// Called for every occurrence of a pulse on a coupling line.
+  std::function<void(const Occurrence &)> onCouplingDrive;
+#endif
   /// Whether the walk is asked for tone states. One that is not passes over
   /// a phase or frequency change it cannot evaluate, which moves no op in
   /// time; one that is fails at it.
   bool toneValues = true;
+  /// Whether a tone change known only at run time makes the tone it changes
+  /// unknown (NaN) from there, rather than being passed over: one whose
+  /// value is an answer not bound yet, and every change in the arms of a
+  /// branch the walk skips because it waits for such an answer.
+  bool unknownTones = false;
 
   /// The readout whose measurement `value` is, if the walk has seen it.
   std::optional<MeasurementKey> measurementKeyOf(mlir::Value value) const {
@@ -360,6 +392,16 @@ private:
       Occurrence occurrence;
       return timed(op, occurrence);
     }
+#if PULSE_COUPLED
+    if (mlir::isa<DriveBasebandOp>(op)) {
+      Occurrence occurrence;
+      if (!timed(op, occurrence))
+        return false;
+      if (onCouplingDrive)
+        onCouplingDrive(occurrence);
+      return true;
+    }
+#endif
     if (name == "classical.submit") {
       Occurrence occurrence;
       if (!timed(op, occurrence))
@@ -375,8 +417,11 @@ private:
       auto value = affineNumber(op->getOperand(1));
       if (!value) {
         // An answer not bound yet: the change happens after it is due.
-        if (pendingAnswer(op->getOperand(1)) || !toneValues)
+        if (pendingAnswer(op->getOperand(1)) || !toneValues) {
+          if (unknownTones && toneValues) [[unlikely]]
+            unknown(op);
           return true;
+        }
         needsValues = true;
         return fail(op, "frame change is neither a constant nor affine in the "
                         "kernel's float arguments");
@@ -475,6 +520,10 @@ private:
         bits[target] = *bit;
       else
         bits.erase(target);
+      // Told as NaN alike: a bit not decided yet, and one not computed.
+      if (reportsBits) [[unlikely]]
+        reportBit(target,
+                  bit.value_or(std::numeric_limits<double>::quiet_NaN()));
     }
   }
 
@@ -696,6 +745,24 @@ private:
     return value;
   }
 
+  /// For a walk with unknownTones: the tone that `op` changes, if it is a
+  /// tone change or a drive that takes one, is unknown from here.
+  [[gnu::cold, gnu::noinline]] void unknown(mlir::Operation *op) {
+    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
+    llvm::StringRef name = op->getName().getStringRef();
+    if (name == "pulse.shift_phase" || name == "pulse.set_phase") {
+      toneOf(op->getOperand(0)).phase = nan;
+    } else if (name == "pulse.shift_frequency" ||
+               name == "pulse.set_frequency") {
+      ToneState &tone = toneOf(op->getOperand(0));
+      tone.frequencyHz = nan;
+      tone.phase = nan;
+    } else if (auto drive = mlir::dyn_cast<DriveOp>(op)) {
+      if (op->hasAttr("frame_phase_offset"))
+        toneOf(drive.getTone()).phase = nan;
+    }
+  }
+
   /// In a round of a loop: what a branch the walk skips gives holds
   /// nothing, not what an earlier round's run of the branch gave it.
   [[gnu::noinline]] void forget(mlir::scf::IfOp branch) {
@@ -722,6 +789,8 @@ private:
                                 notComputed(branch.getCondition()));
       if (!iteration.empty() && branch.getNumResults() != 0) [[unlikely]]
         forget(branch);
+      if (unknownTones) [[unlikely]]
+        branch->walk([&](mlir::Operation *inner) { unknown(inner); });
       return true;
     }
     if (*taken == 0.0 && branch.getElseRegion().empty())
@@ -745,9 +814,41 @@ private:
   static constexpr double kNotComputed =
       std::numeric_limits<double>::quiet_NaN();
   bool carriesBits = false;
+  /// Whether this walk is a BitWalker, which is told of each bit stored.
+  bool reportsBits = false;
   llvm::DenseMap<mlir::Value, double> bits;
   std::vector<int64_t> iteration;
   bool stopped = false;
+
+  friend class BitWalker;
+  void reportBit(mlir::Value target, double bit);
 };
 
+/// The walk, told of the bits it hands on. Only a walk that needs them is a
+/// BitWalker: an ExecutionWalker holds no hook and calls none.
+class BitWalker : public ExecutionWalker {
+public:
+  BitWalker(double clockGHz, const Path &path)
+      : ExecutionWalker(clockGHz, path) {
+    reportsBits = true;
+  }
+
+  /// Called for each bit (an i1 value) the walk carries into a loop's round
+  /// or out of a loop or an arm it ran. The results of a branch the walk
+  /// skips are not reported. It is given the value, what the path makes of
+  /// it (1 or 0; NaN where the path does not decide it yet and where the
+  /// walk cannot compute it), and the loop iteration the walk is in.
+  std::function<void(mlir::Value, double, const std::vector<int64_t> &)> onBit;
+};
+
+inline void ExecutionWalker::reportBit(mlir::Value target, double bit) {
+  auto &walker = static_cast<BitWalker &>(*this);
+  if (walker.onBit)
+    walker.onBit(target, bit, iteration);
+}
+
+PULSE_VARIANT_CLOSE
 } // namespace pulse
+
+#endif // CUDAQ_PULSE_EXECUTION_SEEN
+#undef CUDAQ_PULSE_EXECUTION_SEEN

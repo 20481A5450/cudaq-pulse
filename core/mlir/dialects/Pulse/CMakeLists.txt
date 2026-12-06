@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 add_mlir_dialect_library(CudaqPulsePulse
+  CouplingLinesDialect.cpp
   PulseAttrs.cpp
   PulseCallOp.cpp
   PulseDialect.cpp

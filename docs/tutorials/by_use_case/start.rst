@@ -21,7 +21,7 @@ For everyone. New here? Start with :doc:`../../getting_started`, then
 
       .. card-footer::
 
-         :bdg-primary:`Read first` First steps · A CPU · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
    .. grid-item-card:: Several Qubits: Registers, Sync and Scheduling
       :link: ../several_qubits
@@ -32,10 +32,10 @@ For everyone. New here? Start with :doc:`../../getting_started`, then
 
       .. card-footer::
 
-         Core · A CPU · Transmons · Cat Qubits
+         Transmons · Cat Qubits
 
 A card whose last line names one target leads to a tutorial of that
-target, kept with the target's pages under :doc:`../../targets/index`. A
+target. A
 card that names several leads to a tutorial with a tab for each: pick the
 target at its top.
 All the groups are on :doc:`../index`.

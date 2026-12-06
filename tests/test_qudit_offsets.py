@@ -23,6 +23,7 @@ from cudaq_pulse.quantum_systems import (
     ResidualZZ,
     TransmonModel,
 )
+from cudaq_pulse.quantum_systems.drift import Drift, ParameterDrift
 
 DRIVE = MicrowaveDrive(amplitude_scale_rad_per_ns=0.05)
 OFFSET_HZ = 2.0e6
@@ -195,10 +196,11 @@ def test_both_export_formats_and_a_kernel_of_any_qudit_give_offsets():
     assert natives and set(natives) == {0.0}
 
 
-def test_parameter_drift_needs_frequencies():
+def test_drift_needs_frequencies():
+    drift = Drift({0: ParameterDrift()}, seed=0)
     with pytest.raises(pulse.UnsupportedError, match="no frequency to drift from"):
-        _system(None).replace(parameter_drift=True, parameter_drift_seed=0)
-    assert _system(5.0e9).replace(parameter_drift=True, parameter_drift_seed=0) is not None
+        drift(_system(None), 1 * pulse.s)
+    assert drift(_system(5.0e9), 1 * pulse.s) is not None
 
 
 def test_a_coupling_needs_the_frequencies_of_its_qudits():
@@ -477,9 +479,9 @@ def test_offsets_with_bare_frames_play_at_the_offsets(offsets):
     assert drives == pytest.approx([offsets[0], offsets[0], offsets[0] - 2.0e8])
 
 
-def test_parameter_drift_needs_absolute_frequencies():
+def test_drift_needs_absolute_frequencies():
     with pytest.raises(pulse.UnsupportedError, match="no frequency to drift from"):
-        _referenced([0.0, 1.5e8]).replace(parameter_drift=True, parameter_drift_seed=0)
+        Drift({0: ParameterDrift()}, seed=0)(_referenced([0.0, 1.5e8]), 1 * pulse.s)
 
 
 def test_every_shipped_systems_transitions_are_what_they_were():
@@ -639,7 +641,7 @@ def test_simulate_refuses_a_system_whose_frequencies_are_measured_from_something
         pulse.simulate(pi_pulse, theirs.qudits[0], quantum_system=ours)
     for absolute, offsets in ((ours, theirs), (theirs, ours)):
         if absolute.frequency_frame == "absolute":
-            drifting = absolute.replace(parameter_drift=True, parameter_drift_seed=0)
+            drifting = Drift({0: ParameterDrift()}, seed=0)(absolute, 1 * pulse.s)
             with pytest.raises(InvalidValueError, match="frequency_frame"):
                 pulse.simulate(pi_pulse_on(offsets), quantum_system=drifting)
             with pytest.raises(InvalidValueError, match="frequency_frame"):
@@ -874,7 +876,7 @@ def test_simulate_refuses_another_system_with_an_offset_readout_frequency(wrong)
     # A system that lacks the program's qudit, and a drifting one, are told what they were.
     with pytest.raises(InvalidValueError, match=r"does not define qudits \[1\]"):
         pulse.simulate(program, quantum_system=_hz_system(None, "short", count=1))
-    drifting = fine.replace(parameter_drift=True, parameter_drift_seed=0)
+    drifting = Drift({0: ParameterDrift()}, seed=0)(fine, 1 * pulse.s)
     assert pulse.simulate(program, quantum_system=drifting).level_population(1) > 0.9
 
 
@@ -1065,59 +1067,27 @@ def test_a_calibration_of_couplings_needs_absolute_frequencies():
     assert pulse.quantum_system(name="s17", qudits=offsets, couplings=couplings) is not None
 
 
-# ── Parameter drift, whatever a model returns ───────────────────────────────
-
-
-class _Replacing:
-    """A drift model that returns changed copies, as the protocol says."""
-
-    def start(self, calibrated, rng):
-        return calibrated.replace(t1_us=calibrated.t1_us)
-
-    def advance(self, true, calibrated, seconds, rng):
-        return true.replace()
-
-
-class _LosingAtStart(_Replacing):
-    def start(self, calibrated, rng):
-        return calibrated.replace(frequency_hz=None)
-
-
-class _LosingLater(_Replacing):
-    def advance(self, true, calibrated, seconds, rng):
-        return true.replace(frequency_hz=Offset(1.0))
+# ── Drift, whatever a law returns ────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("frequency_hz", [None, Offset(1.5e8)])
-def test_parameter_drift_is_refused_whatever_class_the_model_returns(frequency_hz):
+def test_drift_is_refused_whatever_parameter_its_law_moves(frequency_hz):
     qs = _system(frequency_hz)
-    with pytest.raises(pulse.UnsupportedError, match="no frequency to drift from"):
-        qs.replace(parameter_drift=True, parameter_drift_seed=0)
-    with pytest.raises(InvalidValueError) as caught:
-        qs.replace(parameter_drift=_Replacing(), parameter_drift_seed=0)
-    message = str(caught.value)
-    assert "a drift model's start() returned qudit 0 with values a quantum system cannot" in message
-    assert f"its frequency_hz is {frequency_hz!r}: parameter_drift needs qudits with" in message
+    for laws in ({"frequency_hz": lambda v, s, w: v}, {"t1_us": lambda v, s, w: v}):
+        with pytest.raises(pulse.UnsupportedError, match="no frequency to drift from"):
+            Drift({0: laws}, seed=0)(qs, 1 * pulse.s)
 
 
-def test_a_drift_model_that_loses_the_frequency_is_refused_where_it_does():
+def test_a_law_that_loses_the_frequency_is_refused_where_it_does():
     qs = _system(5.0e9)
-    with pytest.raises(InvalidValueError) as caught:
-        qs.replace(parameter_drift=_LosingAtStart(), parameter_drift_seed=0)
-    message = str(caught.value)
-    assert "a drift model's start() returned qudit 0 with values a quantum system cannot" in message
-    assert "start().frequency_hz: None is not a positive, finite number of Hz" in message
-    drifting = qs.replace(parameter_drift=_LosingLater(), parameter_drift_seed=0)
-    with pytest.raises(InvalidValueError) as caught:
-        drifting.advance(1 * pulse.s)
-    assert "advance().frequency_hz: Offset(1.0) is not a positive, finite" in str(caught.value)
-    # The true values and the clock are as they were.
-    assert drifting.true_qudits[0].frequency_hz == 5.0e9
-    assert float(drifting.parameter_drift_time) == 0.0
-    # A model that keeps the frequency drifts as before.
-    kept = qs.replace(parameter_drift=_Replacing(), parameter_drift_seed=0)
-    kept.advance(1 * pulse.s)
-    assert kept.true_qudits[0].frequency_hz == 5.0e9
+    for lost, said in ((None, "None"), (Offset(1.0), "Offset(1.0)")):
+        drift = Drift({0: {"frequency_hz": lambda v, s, w, lost=lost: v if s < 1 else lost}})
+        assert drift(qs, 0 * pulse.s).true_qudits[0].frequency_hz == 5.0e9
+        with pytest.raises(InvalidValueError) as caught:
+            drift(qs, 1 * pulse.s)
+        message = str(caught.value)
+        assert "the drift's laws give qudit 0 values a quantum system cannot have" in message
+        assert f"frequency_hz: {said} is not a positive, finite" in message
 
 
 # ── The tone refusal, for every way a tone reaches a drive ──────────────────

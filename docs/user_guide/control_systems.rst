@@ -339,10 +339,15 @@ to idle. A square of amplitude 0.1 played at one sample per ns so steps by
 less. Where a drive starts as another on the same tone ends, at the same
 phase, the step between them is the difference of their samples, so a
 pulse built from a rising edge, a flat top and a falling edge played back
-to back is read as one; where the tone or its phase changes there, the step
-is counted as the sum of the two samples' magnitudes, the most it can be
-(a phase turned by a whole number of turns is no change). Each arm of a
-branch, and each round of a loop, rolled or not, is read with what plays
+to back is read as one. Where the phase changes there, the step is the
+change the line plays, which plays each sample times ``e^(-i phase)``: the
+later drive's first sample turned back by that change of phase, less the
+earlier one's last sample (a turn by 0.5 rad between two squares of 0.1
+steps by ``abs(0.1 * cmath.exp(-0.5j) - 0.1)``, 0.0495; a phase turned by a
+whole number of turns is no change). Where the tone's
+frequency changes, or a phase is known only at run time, the step is
+counted as the sum of the two samples' magnitudes, the most it can be. Each
+arm of a branch, and each round of a loop, rolled or not, is read with what plays
 before and after it; a kept loop is read from five of its rounds whatever
 its count (the first, the second, which stands for every round but the
 first and the last, and the last, with the rounds beside them), unless its
@@ -1030,6 +1035,64 @@ several lists the line's lowest qudit alone in its top-level ``qudits``. A progr
 that takes no broadcast line exports as it does without one, and a control
 system without one loads nothing for them. In a system file the line is
 ``{"qudits": [0, 1, 2], "broadcast": true, "frequency_hz": 5100000000.0}``.
+
+.. _coupling-lines:
+
+Coupling lines
+--------------
+
+A controller's coupling lines are its outputs that play a baseband
+waveform, with no tone, on a control of the quantum system: a flux pulse
+on a tunable qudit or on a tunable coupler, a gate voltage between two
+qudits. ``controller.with_coupling_lines([...])`` gives a controller its
+lines, each a ``CouplingLine`` (from ``cudaq_pulse.controller``) named by
+the set of qudits it acts on, and ``controller.coupling_lines`` lists
+them::
+
+    from cudaq_pulse.controller import CouplingLine
+
+    box = pulse.Controller(drive_lines=[0, 1, 2]).with_coupling_lines(
+        [
+            CouplingLine(0, amplitude_per_volt=0.52, max_volts=1.0),   # qudit 0's own tuning
+            CouplingLine((1, 2), amplitude_per_volt=0.31),             # the control of the coupling of 1 and 2
+        ]
+    )
+
+The result is a ``Controller`` with every field of the one it was made
+from, and the lines in place of any it had; with no lines it is the plain
+controller. The lines may be given as the controller is made, too:
+``pulse.Controller(drive_lines=[0, 1, 2], coupling_lines=[...])`` is the
+controller above, and a subclass of ``Controller`` takes the keyword too. A
+subclass that mixes in a built-in value (an ``int``, a ``str``, a ``tuple``)
+pickles and copies from its fields only, without that value. One carrier index is the line of that qudit's own tuning
+(``PhysicalQudit.tuning``); two are the line of the control of their
+coupling (``Coupling.control``). The qudits are a set: a tuple, a list
+and any order mean the same, a kernel fetches the line with
+``get_coupling_line`` of the same qudits, and a pulse on it acts on all of
+them at once. What the control does to the device is the quantum
+system's (see "Tuning and coupling controls" in the quantum systems
+guide). The line holds what the
+installation adds: ``amplitude_per_volt``, the amplitude at the device (in
+the unit of the tuning or control it reaches, flux quanta for a ``FluxTuning``)
+per volt at the output; ``max_volts``, the most the output plays; and its
+``delay_ns``.
+
+A quantum system checks its control system's coupling lines when it is
+built: a line that reaches a qudit with no tuning, a pair that is not
+coupled or whose coupling has no control of its own (a pair coupled
+through charge, ``charge_coupling_hz``, is reached through its qudits'
+tunings, and the error names the lines that reach them), three or more
+qudits, or what another line already reaches, is a
+``QuantumSystemDefinitionError`` naming the line and the fix. Building a
+controller checks its coupling lines themselves: each a ``CouplingLine``,
+no two acting on the same qudits. They are a set: a controller keeps them
+in the order of their qudits, and controllers given the same lines in any
+order are equal. In a system file a
+coupling line is ``{"qudits": [1, 2], "amplitude_per_volt": 0.31}`` in its
+controller's ``coupling_lines``, which ``as_dict()`` of a controller that
+has lines lists. The ``limits`` of ``export_to_controller()`` hold no
+coupling line: an export for a controller that has some is, byte for byte,
+the export for the controller without them.
 
 .. _control-systems-waveform-memory:
 

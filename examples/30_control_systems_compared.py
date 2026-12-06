@@ -20,8 +20,8 @@ The table gives the length of each schedule, the ground-state population
 after the reset, and the error a data qubit picks up while it waits for
 one round.
 
-That last number is not a logical error rate. Flux lines are not modeled
-yet, so a CZ is a slot in which its qubits wait, and a simulated round
+That last number is not a logical error rate. The calibrated CZ sends no
+pulse yet, so a CZ is a slot in which its qubits wait, and a simulated round
 measures no stabilizer. The idle error is what the simulator does give:
 a data qubit in a superposition, held for the round's length with one
 echo, and brought back.
@@ -77,7 +77,7 @@ def qec_round(qudits, cz_ns: float):
         for step, layer in enumerate(layers):
             sync(*drives)
             for a, d in layer:
-                # A CZ is a flux pulse, which is not modeled: both qubits wait.
+                # The calibrated CZ, a flux pulse, sends no pulse yet: both qubits wait.
                 wait(drives[a], cz_ns * pulse.ns)
                 wait(drives[d], cz_ns * pulse.ns)
             if step == 1:

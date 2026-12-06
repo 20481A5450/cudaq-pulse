@@ -15,8 +15,7 @@ The groups below are the steps of that work, not the six use cases of
 :doc:`the landing page <../index>`; :doc:`../use_cases` lists the guide
 pages under each use case.
 
-Each card says what you can do after reading the page and, in its last
-line, what kind of page it is: an explanation, a how-to, or a reference.
+Each card says what you can do after reading the page.
 
 Describe your hardware
 ----------------------
@@ -33,20 +32,12 @@ What the compiler needs to know before it can check a program: the chip and the 
 
       State your qudits, couplings and calibrated pulses in Python or a system file, and address them from a program.
 
-      .. card-footer::
-
-         Explanation and reference
-
    .. grid-item-card:: The Transmon Target
       :link: ../targets/transmons/target
       :link-type: doc
       :link-alt: The Transmon Target
 
       Read how a transmon is driven, read and coupled, how it maps onto the library, and the shipped system the tutorials run on, transmon_surface17.
-
-      .. card-footer::
-
-         Explanation and reference
 
    .. grid-item-card:: The Cat-Qubit Target
       :link: ../targets/cat_qubits/target
@@ -55,20 +46,12 @@ What the compiler needs to know before it can check a program: the chip and the 
 
       Read how a cat qubit is built, held, driven and read, how it maps onto the library, and which of its parts run today (in development).
 
-      .. card-footer::
-
-         Explanation and reference
-
    .. grid-item-card:: Describe Your Control System
       :link: control_systems
       :link-type: doc
       :link-alt: Describe Your Control System
 
       State each controller's clock, timestep, line delays, shared lines, waveform memory and limits, with every field in a table, so that a program your electronics cannot run fails when it compiles.
-
-      .. card-footer::
-
-         Reference
 
 Write kernels
 -------------
@@ -85,20 +68,12 @@ The language a pulse program is written in.
 
       Write kernels with arguments, loops, branches on measurements and calls to other kernels, and know which Python a kernel accepts.
 
-      .. card-footer::
-
-         :bdg-primary:`Start here` Explanation and reference
-
    .. grid-item-card:: Operations and Waveforms
       :link: operations
       :link-type: doc
       :link-alt: Operations and Waveforms
 
       Look up every operation and waveform a kernel can use, and try each envelope in the waveform explorer.
-
-      .. card-footer::
-
-         Reference
 
    .. grid-item-card:: Units, Time and Sign Conventions
       :link: conventions
@@ -107,20 +82,12 @@ The language a pulse program is written in.
 
       Know what a bare number means, which way a phase turns a pulse and what sign an exported phase has, each with a snippet that shows it.
 
-      .. card-footer::
-
-         Reference
-
    .. grid-item-card:: Set Up Your Editor
       :link: editors
       :link-type: doc
       :link-alt: Set Up Your Editor
 
       Get completion and checked arguments for the operations inside a kernel.
-
-      .. card-footer::
-
-         How-to
 
 Compile and schedule
 --------------------
@@ -137,10 +104,6 @@ From a kernel to a timed program.
 
       Call, compile and lower kernels, read a program's schedule, MLIR and metrics, fill idle time, and load a scheduled program.
 
-      .. card-footer::
-
-         How-to and reference
-
    .. grid-item-card:: Choose a Schedule
       :link: scheduling
       :link-type: doc
@@ -148,20 +111,12 @@ From a kernel to a timed program.
 
       Pick when each operation starts: the policies, one kernel under each, and what a control system adds.
 
-      .. card-footer::
-
-         Explanation
-
    .. grid-item-card:: Write Your Own Passes
       :link: custom_passes
       :link-type: doc
       :link-alt: Write Your Own Passes
 
       Check a schedule in Python, or load your own MLIR passes as a plugin.
-
-      .. card-footer::
-
-         How-to
 
 Lower to your electronics
 -------------------------
@@ -178,20 +133,12 @@ From a timed program to what a controller executes.
 
       Read every key of the program a backend receives: its events, its run-time expressions and the structured format.
 
-      .. card-footer::
-
-         Reference
-
    .. grid-item-card:: Write and Validate a Backend
       :link: writing_backends
       :link-type: doc
       :link-alt: Write and Validate a Backend
 
       Implement the backend interface, register the backend by its entry point and validate it against the export test corpus.
-
-      .. card-footer::
-
-         How-to and reference
 
 Measure and feed back
 ---------------------
@@ -209,10 +156,6 @@ Decisions during a shot.
 
       Declare a decoder or an estimator with its latency, call it from a kernel with a deadline, read the timing report, emulate it, and calibrate while the QPU runs.
 
-      .. card-footer::
-
-         How-to and reference
-
    .. grid-item-card:: Where Timing Is Exact and Where It Can Move
       :link: timing
       :link-type: doc
@@ -220,10 +163,6 @@ Decisions during a shot.
       :columns: 12 12 8 8
 
       Which waits and answers leave a schedule exact, which let it move, which lines move together, and where such a point cannot be.
-
-      .. card-footer::
-
-         Reference
 
 Simulation
 ----------
@@ -241,10 +180,6 @@ its own.
       :columns: 12 12 8 8
 
       Run a compiled program on a CPU or an NVIDIA GPU, or in virtual time against its classical services.
-
-      .. card-footer::
-
-         A section of its own
 
 .. toctree::
    :hidden:

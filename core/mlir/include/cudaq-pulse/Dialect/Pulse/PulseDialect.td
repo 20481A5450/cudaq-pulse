@@ -43,11 +43,19 @@ def PulseDialect : Dialect {
     ```
   }];
   let cppNamespace = "::pulse";
-  let useDefaultTypePrinterParser = 1;
+  // Written in PulseDialect.cpp: the generated parser and printer, then
+  // !pulse.coupling_line, which is not generated (CouplingLineType.h).
+  let useDefaultTypePrinterParser = 0;
   let useDefaultAttributePrinterParser = 1;
   let extraClassDeclaration = [{
     void registerTypes();
     void registerAttributes();
+    /// Registers the ops and the type of coupling lines, which initialize()
+    /// leaves out (pulse::registerCouplingLines, CouplingLines.h).
+    void addCouplingLines();
+    ::mlir::Type parseType(::mlir::DialectAsmParser &parser) const override;
+    void printType(::mlir::Type type,
+                   ::mlir::DialectAsmPrinter &printer) const override;
   }];
 }
 
