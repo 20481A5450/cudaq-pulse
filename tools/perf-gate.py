@@ -1595,13 +1595,55 @@ def native_base_scope(commit: str) -> str:
     return f"the change touches {', '.join(refused[:3])}" if refused else ""
 
 
+# Beside the tree's built package, the name it waits under while the base's
+# stands in its place.
+ASIDE = ".perf-gate-tree"
+
+
+def stage_package(built: Path, checkout: Path, root: Path, staged: Path) -> None:
+    """Lays out the new directory *staged* as the package built at *built* in
+    the checkout *checkout*, to run from the tree *root*: a link into the
+    checkout's FRONTEND points at the same file under *root*'s (other links
+    are kept), every other file is copied, and nothing byte-compiled is
+    taken (it names the path it was compiled from)."""
+    frontend = checkout / FRONTEND
+    staged.mkdir()
+    for folder, dirs, files in os.walk(built):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        here = Path(folder)
+        for name in [*dirs, *sorted(f for f in files if not f.endswith(".pyc"))]:
+            path = here / name
+            to = staged / path.relative_to(built)
+            if path.is_symlink():
+                target = Path(os.readlink(path))
+                if target.is_absolute() and target.is_relative_to(frontend):
+                    target = root / FRONTEND / target.relative_to(frontend)
+                to.symlink_to(target)
+            elif path.is_dir():
+                to.mkdir()
+            else:
+                shutil.copy2(path, to)
+
+
 def measure_native_base(
-    commit: str, python: str, workdir: Path, dumps: Path
+    commit: str, python: str, pythonpath: str, workdir: Path, dumps: Path
 ) -> tuple[NativeBase | None, str]:
     """Each case's count, Python work and calls on the base, checked out
-    beside the tree and built as the job builds it; or None and why not."""
+    beside the tree, built as the job builds it, and run from the tree's
+    paths: its FRONTEND sources replace the tree's, and its built package
+    the tree's at *pythonpath* (stage_package; the tree's waits beside it,
+    ASIDE), so that the same path strings, environment and working
+    directory run it. The tree is restored after it (FRONTEND must have no
+    uncommitted change; a file only the base has stays, untracked). Or None
+    and why not."""
     if "CUDAQ_PULSE_KEEP_SYMBOLS" not in (_git("show", f"{commit}:CMakeLists.txt") or ""):
         return None, "the base cannot keep its extension's symbols (it predates the option)"
+    if _git("status", "--porcelain", "--", FRONTEND) != "":
+        return None, f"{FRONTEND} differs from HEAD's, or git cannot tell"
+    tree_python = Path(pythonpath)
+    aside = tree_python.with_name(tree_python.name + ASIDE)
+    if aside.exists() or aside.is_symlink():
+        return None, f"{aside} is in the way"
     source = workdir / "base-tree"
     if _git("worktree", "add", "--detach", str(source), commit) is None:
         return None, f"git cannot check out the base {commit[:8]}"
@@ -1614,16 +1656,30 @@ def measure_native_base(
             build_tree(source, build, python)
         except (OSError, subprocess.CalledProcessError) as e:
             return None, f"the base could not be built: {e}"
-        pythonpath = str(build / "python")
         if not has_symbols(build / "python"):
             return None, "the base's extension has no symbols"
-        env = _run_env(pythonpath, str(workdir))
         try:
-            _byte_compile(python, env, pythonpath)
-            measured, _, _ = measure_instructions(python, env, 1, workdir, dumps)
-            work, why = measure_python_work(python, env)
-        except (GateError, subprocess.CalledProcessError) as e:
-            return None, f"the base could not be measured: {str(e).splitlines()[0]}"
+            if _git("restore", f"--source={commit}", "--worktree", "--", FRONTEND) is None:
+                return None, f"git cannot check out the base's {FRONTEND}"
+            try:
+                tree_python.rename(aside)
+            except OSError as e:
+                return None, f"the tree's package cannot make way for the base's: {e}"
+            try:
+                stage_package(build / "python", source, ROOT, tree_python)
+                env = _run_env(pythonpath, str(workdir))
+                _byte_compile(python, env, pythonpath)
+                measured, _, _ = measure_instructions(python, env, 1, workdir, dumps)
+                work, why = measure_python_work(python, env)
+            except (GateError, OSError, subprocess.CalledProcessError) as e:
+                return None, f"the base could not be measured: {str(e).splitlines()[0]}"
+            finally:
+                if tree_python.exists():
+                    shutil.rmtree(tree_python)
+                aside.rename(tree_python)
+        finally:
+            if _git("restore", "--source=HEAD", "--worktree", "--", FRONTEND) is None:
+                raise GateError(f"git cannot restore {FRONTEND} after measuring the base")
         if work is None:
             return None, f"on the base, {why}"
         calls = case_calls(dumps / "run0")
@@ -1990,7 +2046,12 @@ native base comparison:
   failure the base could judge, the gate checks the base out beside the
   tree, builds it as the job builds the tree (--build, with the
   extension's symbols kept: the same code, with names), and runs it once
-  under Callgrind (2 to 3 minutes in all). A row is layout only when the
+  under Callgrind (2 to 3 minutes in all) from the tree's own paths: for
+  that run the base's Python sources stand in the tree's, and its built
+  package in the tree's build (stage_package), so the base and the tree
+  run with the same path strings, environment and working directory (the
+  path strings alone, hashed and allocated as the process starts, move a
+  case's count by up to 0.5%). A row is layout only when the
   case ran the same Python work on the base and every named function
   outside the layout classes was called as many times in the tree as on
   the base; it passes as "layout" when its count is at most 0.4% above
@@ -2183,7 +2244,11 @@ def main() -> int:
                             why = "this tree's extension has no symbols (build it with --build)"
                         if not why:
                             native, why = measure_native_base(
-                                args.base_commit, args.python, workdir, dumps / "native-base"
+                                args.base_commit,
+                                args.python,
+                                pythonpath,
+                                workdir,
+                                dumps / "native-base",
                             )
                             tree_calls = case_calls(dumps / "run0")
                         if why:

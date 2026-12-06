@@ -2139,3 +2139,67 @@ def test_the_gate_judges_a_regression_against_the_records_for_its_repetitions():
     other = gate.Row("case", baseline, row.measured, 0.0, None, "same", "slower")
     gate.apply_address_keyed([other], {"case": dearer}, {}, records, {})
     assert other.verdict == "slower" and other.keyed is None
+
+
+def test_the_built_base_runs_from_the_trees_own_paths(repo, tmp_path, monkeypatch):
+    # The path strings a case's process starts with move its count (by up
+    # to 0.5% in CI, more than the limit): the base must run from the
+    # tree's paths, not from the folder it was built in.
+    base = repo(**{"CMakeLists.txt": "option(CUDAQ_PULSE_KEEP_SYMBOLS)\n"})
+    repo(
+        **{"core__frontend__cudaq_pulse__k.py": "x = 2\n", "core__mlir__lib__Foo.cpp": "int g();\n"}
+    )
+    root = repo.root
+
+    def package(build, checkout, native):
+        python = build / "python" / "cudaq_pulse"
+        (python / "__pycache__").mkdir(parents=True)
+        (python / "__pycache__" / "k.cpython-312.pyc").write_text(str(checkout))
+        (python / "k.py").symlink_to(checkout / "core" / "frontend" / "cudaq_pulse" / "k.py")
+        (python / "_native.so").write_text(native)
+        return build / "python"
+
+    pythonpath = package(root / "build" / "dev", root, "tree")
+    monkeypatch.setattr(
+        gate, "build_tree", lambda source, build, python: package(build, source, "base")
+    )
+    monkeypatch.setattr(gate, "has_symbols", lambda path: True)
+    monkeypatch.setattr(gate, "_byte_compile", lambda python, env, path: None)
+    monkeypatch.setattr(gate, "case_calls", lambda dumps: {})
+    seen = {}
+
+    def measure(python, env, processes, workdir, dumps):
+        k = pythonpath / "cudaq_pulse" / "k.py"
+        seen.update(
+            pythonpath=env["PYTHONPATH"],
+            link=os.readlink(k),
+            source=k.read_text(),
+            native=(pythonpath / "cudaq_pulse" / "_native.so").read_text(),
+            compiled=(pythonpath / "cudaq_pulse" / "__pycache__").exists(),
+        )
+        return {"c": gate.Measured([10.0], [12.0])}, [], True
+
+    monkeypatch.setattr(gate, "measure_instructions", measure)
+    monkeypatch.setattr(gate, "measure_python_work", lambda python, env: ({"c": {}}, ""))
+    work = tmp_path / "work"
+    work.mkdir()
+    native, why = gate.measure_native_base(
+        base, sys.executable, str(pythonpath), work, work / "dumps"
+    )
+    assert why == ""
+    assert native == {"c": (10.0, {}, {})}
+    # The base's package and sources, at the tree's paths.
+    assert seen == {
+        "pythonpath": str(pythonpath),
+        "link": str(root / "core" / "frontend" / "cudaq_pulse" / "k.py"),
+        "source": "x = 1\n",
+        "native": "base",
+        "compiled": False,
+    }
+    # And the tree as it was.
+    assert (pythonpath / "cudaq_pulse" / "_native.so").read_text() == "tree"
+    assert (pythonpath / "cudaq_pulse" / "__pycache__").exists()
+    assert (root / "core" / "frontend" / "cudaq_pulse" / "k.py").read_text() == "x = 2\n"
+    assert not pythonpath.with_name("python" + gate.ASIDE).exists()
+    assert _git(root, "status", "--porcelain", "--", "core") == ""
+    assert not (work / "base-tree").exists()
