@@ -53,6 +53,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `SimulationResult` docstring and the simulation page now say which
   reference `density_matrix` is in: an idle on a moved qudit shows no phase
   there.
+- **A pump at a coupling line's tone.** The coupling line of two qudits
+  whose coupling's operator turns in their references (`operator=`, or the
+  model's exchange) has a tone, `line.tone`, at `|p f_a + q f_b|`;
+  `drive(line, waveform, tone=line.tone)` plays at it (`pulse.drive` on a
+  `!pulse.coupling_line`, at a `pulse.tone` marked `pulse.coupling_tone`),
+  any complex waveform, and `shift_phase` / `shift_frequency` change it. A
+  phase or frequency change of either qudit's drive tone turns the pump,
+  scaled by the level change the operator makes of the qudit (for
+  `a^2 b^dagger`, `2 x` for the storage and `-x` for the buffer), from where
+  the program places the change on the timeline (such a change is not folded
+  into a later pulse); a change placed while a pump pulse plays, and
+  `set_phase` and `set_frequency` on such a drive tone, are refused by name. `drive(line,
+  waveform)` stays at baseband. Such a program compiles; simulating it is
+  not available yet, and export stays refused for coupling lines. A `Table`
+  or `ExchangeControl` given a complex amplitude that is not real gives
+  `t(|A|) e^{i arg A}`; a real one keeps its value.
 - **Drift is a function from time to quantum system.** `Drift(laws, seed=5)`
   (`cudaq_pulse.quantum_systems.drift`) holds laws on named parameters and a
   seed, apart from any system; `drift(qs, age)` is `qs` at that age, which
@@ -610,8 +626,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tuning is its fifth argument (`PhysicalQudit(0, 5.0e9, 50.0, 30.0, f)`)
   and a coupling's control and charge coupling follow its operator
   (`Coupling((0, 1), 4.0e6, {}, None, g)`); the arguments taken by position
-  before keep their places. A coupling given `operator=` takes no control or
-  charge coupling yet. A tuning gives the
+  before keep their places. A coupling given `operator=` takes a control
+  too (`Coupling((0, 1), 0.0, operator=f, control=g)`): a pulse on its
+  coupling line adds `2 pi (g(A) - g(0)) (O + O^dagger)` at baseband, each
+  part of `O` turning in the qudits' references as its static term does; it
+  takes no charge coupling. A tuning gives the
   qudit's 0-1 frequency in Hz, or the frequency and the anharmonicity as a pair; a
   control gives the pair's exchange in Hz, and at amplitude 0 the
   coupling's `strength_hz`, which the system checks when it is built

@@ -293,14 +293,20 @@ def DriveOp : PulseOp<"drive", []> {
     phase. Advances line time by pulse duration. Returns the updated drive
     line and tone. The tone's frame is as the frame changes before the drive
     on that tone left it: a change takes effect at the next pulse.
+
+    On a coupling line (`!pulse.coupling_line`, in a module that holds
+    one) the op plays the waveform at the line's own tone: the `pulse.tone`
+    marked `pulse.coupling_tone` for the line's two qudits, at the frequency
+    the coupling's operator turns at (a pump). `pulse-verify` checks that the
+    tone is that one and that the updated line is a coupling line.
   }];
   let arguments = !con((ins
-    DriveLineType:$line,
+    DrivenLineType:$line,
     WaveformType:$pulse,
     ToneType:$tone
   ),
                        PulseTimingArgs);
-  let results = (outs DriveLineType:$updated_line, ToneType:$updated_tone);
+  let results = (outs DrivenLineType:$updated_line, ToneType:$updated_tone);
   let assemblyFormat = [{
     $line `,` $pulse `,` $tone `` custom<Timing>("getOperationName()", $start_cycles, $duration_cycles, $period_cycles) attr-dict `:` qualified(type($line))
     `,` qualified(type($pulse)) `,` qualified(type($tone))

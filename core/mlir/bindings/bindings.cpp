@@ -236,6 +236,8 @@ constexpr int kOpStandIn = 46;
 constexpr int kOpLeavePoint = 47;
 constexpr int kOpLeaveValues = 48;
 constexpr int kOpExpectation = 49;
+constexpr int kOpCouplingTone = 50;
+constexpr int kOpDriveCouplingToned = 51;
 // A payload length of 0xFF means the length is in the next word.
 constexpr int kExtendedPayload = 0xFF;
 
@@ -369,6 +371,8 @@ struct Unsupported : std::runtime_error {
 /// The module attribute of a program that holds a coupling line, set where
 /// one is made (the packed decoder), so that asking costs nothing per op.
 using pulse::kCouplingLinesAttr;
+using pulse::kCouplingToneAttr;
+using pulse::kFollowedAttr;
 
 /// What a kernel asks that the compiler refuses; CompilationError
 /// (cudaq_pulse) in Python.
@@ -7243,6 +7247,12 @@ private:
               lowered->getOperation()->getAttrOfType<mlir::StringAttr>(
                   pulse::kInvalidValueAttr))
         throw InvalidValue(refused.getValue().str());
+      // The program as written (a change that a drive at a coupling line's
+      // tone follows, made while it plays).
+      if (auto refused =
+              lowered->getOperation()->getAttrOfType<mlir::StringAttr>(
+                  pulse::kRefusalAttr))
+        throw Refused(refused.getValue().str());
       throw;
     }
 
@@ -9392,6 +9402,32 @@ public:
       }
 #endif
 
+      case kOpDriveCouplingToned:
+#if PULSE_BINDINGS_COUPLED
+      {
+        // (line, waveform, tone, result line, result tone, start,
+        // duration): a pulse on a coupling line at the line's tone, the
+        // regular pulse.drive.
+        requirePayload(7);
+        if (!mlir::isa<pulse::CouplingLineType>(look(p[0]).getType()))
+          throw std::invalid_argument("packed: a drive at a coupling line's "
+                                      "tone plays on a coupling line");
+        // -1: not scheduled yet.
+        std::optional<int64_t> start, duration;
+        if (p[5] != -1)
+          start = p[5];
+        if (p[6] != -1)
+          duration = p[6];
+        auto pumped = pulse::DriveOp::create(
+            *builder_, loc, look(p[0]).getType(), toneTy, look(p[0]),
+            look(p[1]), look(p[2]), start, duration, /*period_cycles=*/{});
+        bind(p[3], pumped.getUpdatedLine());
+        bind(p[4], pumped.getUpdatedTone());
+        lengthen(waveformCycles(pumped.getPulse()), cur);
+        break;
+      }
+#endif
+
       case kOpDriveCoupling:
 #if PULSE_BINDINGS_COUPLED
       {
@@ -9408,6 +9444,27 @@ public:
             /*period_cycles=*/{});
         bind(p[2], driveOp.getUpdatedLine());
         lengthen(waveformCycles(driveOp.getPulse()), cur);
+        break;
+      }
+#endif
+
+      case kOpCouplingTone:
+#if PULSE_BINDINGS_COUPLED
+      {
+        // (result, frequency, phase, qudit a, scale a, qudit b, scale b):
+        // the tone of the coupling line of qudits a and b, at the frequency
+        // their coupling's operator turns at, which follows each qudit's
+        // drive tone scaled by the level change the operator makes of it.
+        requirePayload(7);
+        auto fc = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, builder_->getF64Type(), llvm::APFloat(i2f(p[1])));
+        auto pc = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, builder_->getF64Type(), llvm::APFloat(i2f(p[2])));
+        auto t = pulse::ToneOp::create(*builder_, loc, toneTy, fc.getResult(),
+                                       pc.getResult());
+        t->setAttr(kCouplingToneAttr,
+                   builder_->getDenseI64ArrayAttr({p[3], p[4], p[5], p[6]}));
+        bind(p[0], t.getResult());
         break;
       }
 #else
@@ -10912,6 +10969,131 @@ void runCoupled(cudaq_pulse::CoupledFailure &failure, Run &&run) {
 
 #if PULSE_BINDINGS_COUPLED
 
+namespace {
+
+/// The automatic following of a coupling line's tone: the lowering takes the
+/// pump tone's phase and frequency at each pump pulse relative to the drive
+/// tones of the qudits its coupling's operator moves, each change of those
+/// counted from the time it is made (`pulse.coupling_tone`, PulseToQOp.cpp).
+/// What it cannot follow is refused here, by name: an absolute set_phase or
+/// set_frequency on a followed drive tone, and a followed drive tone handed
+/// to a pulse.call.
+class ToneFollowing {
+public:
+  /// Empty, or why the program is refused.
+  std::string run(mlir::func::FuncOp main) {
+    main.walk([&](pulse::ToneOp tone) {
+      auto said = tone->getAttrOfType<mlir::DenseI64ArrayAttr>(
+          pulse::kCouplingToneAttr);
+      if (said && said.size() == 4)
+        pumps.push_back({{said[0], said[2]}, {said[1], said[3]}});
+    });
+    if (pumps.empty())
+      return {};
+    std::string refused;
+    main.walk([&](mlir::Operation *op) {
+      if (!refused.empty())
+        return;
+      if (op->getName().getStringRef() == "pulse.call") {
+        for (mlir::Value operand : op->getOperands())
+          if (mlir::isa<pulse::ToneType>(operand.getType()) &&
+              follower(operand) >= 0)
+            refused = "a pulse.call is handed the drive tone of a qudit the "
+                      "tone of a coupling line follows, which the call's "
+                      "changes would not turn: write the call's ops in the "
+                      "kernel";
+        return;
+      }
+      if (mlir::isa<pulse::ShiftPhaseOp, pulse::ShiftFrequencyOp>(op)) {
+        // Marked for the passes that place it (pulse-fold-phases leaves it,
+        // the tone changes pass places it where its line is): one lookup
+        // each, not a walk of the module.
+        if (follower(op->getOperand(0)) >= 0)
+          op->setAttr(kFollowedAttr, mlir::UnitAttr::get(op->getContext()));
+        return;
+      }
+      bool phase = mlir::isa<pulse::SetPhaseOp>(op);
+      if (!phase && !mlir::isa<pulse::SetFrequencyOp>(op))
+        return;
+      int pump = follower(op->getOperand(0));
+      if (pump < 0)
+        return;
+      refused = std::string(phase ? "set_phase()" : "set_frequency()") +
+                " on the drive tone of qudit " + std::to_string(qudit) +
+                ", which the tone of the coupling line of qudits " +
+                std::to_string(pumps[pump].qudits[0]) + " and " +
+                std::to_string(pumps[pump].qudits[1]) +
+                " follows; write it as " +
+                (phase ? "shift_phase(tone, phase - current)"
+                       : "shift_frequency(tone, frequency - current)");
+    });
+    return refused;
+  }
+
+private:
+  struct Pump {
+    int64_t qudits[2];
+    int64_t scales[2];
+  };
+  llvm::SmallVector<Pump, 2> pumps;
+  /// The qudit of the last followed drive tone found (for a message).
+  int64_t qudit = -1;
+  /// The root each tone value descends from, as found so far.
+  llvm::DenseMap<mlir::Value, mlir::Value> roots;
+
+  /// The first pump that follows the tone `tone` descends from, or -1:
+  /// none unless it is the tone of a drive line of a qudit a pump follows.
+  int follower(mlir::Value tone) {
+    // The root of each value on the way, remembered: a tone threads through
+    // every change on it, so walking back from each would be quadratic.
+    llvm::SmallVector<mlir::Value, 16> chain;
+    mlir::Value root = tone;
+    while (true) {
+      if (auto known = roots.find(root); known != roots.end()) {
+        root = known->second;
+        break;
+      }
+      chain.push_back(root);
+      mlir::Value previous = pulse::coupled::linearPredecessor(root);
+      if (!previous)
+        break;
+      root = previous;
+    }
+    for (mlir::Value value : chain)
+      roots[value] = root;
+    auto line = root.getDefiningOp<pulse::GetDriveLineOp>();
+    if (!line || root != line.getTone())
+      return -1;
+    for (auto [index, pump] : llvm::enumerate(pumps)) {
+      int64_t scale = 0;
+      for (mlir::Value operand : line->getOperands())
+        if (auto alloc = operand.getDefiningOp<pulse::QuditAllocOp>())
+          for (unsigned k = 0; k < 2; ++k)
+            if (pump.qudits[k] == alloc.getQuditAttr().getInt()) {
+              scale += pump.scales[k];
+              qudit = pump.qudits[k];
+            }
+      if (scale != 0)
+        return static_cast<int>(index);
+    }
+    return -1;
+  }
+};
+
+} // namespace
+
+/// The following of the coupling lines' tones in `module`, which the
+/// decoder made (ToneFollowing); a refusal is a KernelRefused.
+static void followCouplingTones(mlir::ModuleOp module) {
+  mlir::func::FuncOp main = module.lookupSymbol<mlir::func::FuncOp>("main");
+  if (!main || main.getBody().empty())
+    return;
+  ToneFollowing following;
+  std::string why = following.run(main);
+  if (!why.empty())
+    throw KernelRefused(why);
+}
+
 cudaq_pulse::DecodedModule cudaq_pulse::decodeCoupled(
     const std::shared_ptr<mlir::MLIRContext> &context,
     const std::vector<int64_t> &lost,
@@ -10933,6 +11115,8 @@ cudaq_pulse::DecodedModule cudaq_pulse::decodeCoupled(
                                      paramNames, paramTypes, name, slotCount,
                                      readoutFreqs)
                   .decoded();
+    if (decoded.module)
+      followCouplingTones(*decoded.module);
   });
   return decoded;
 }

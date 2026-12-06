@@ -61,7 +61,8 @@ Scheduling Operations
    Play a waveform envelope on a drive line, at the line's own tone or, given
    ``tone=``, at another one, such as ``drive(control, cr, tone=target.tone)``
    for a cross-resonance pulse. On a coupling line it plays the waveform
-   itself, at baseband, and takes no tone.
+   itself, at baseband; ``drive(line, waveform, tone=line.tone)`` plays it
+   at the line's own tone (a pump), on a coupling line that has one.
 
 .. function:: readout(line, waveform, *, tone=None)
 
@@ -131,14 +132,41 @@ calibration value does:
 
    lowered = detune.lower(qs.qudits[0], qs.qudits[1], 0.31, 60)
 
-A coupling line has no tone: ``line.tone`` and ``line.tones`` are errors on
-it, ``drive`` on it takes no ``tone=``, and the phase and frequency ops,
-which take a tone, do not apply. The phase a detuned qudit gains is not
-tracked for it: a calibration corrects it with ``shift_phase`` on the
-qudit's drive tone. Its waveform is real: a complex amplitude or a DRAG
-pulse with a nonzero ``beta`` on it is a ``CompilationError``, at the
-kernel's line where the kernel says so and when the program is verified
-otherwise (a ``beta`` that is a kernel argument is not known to be 0). A
+A coupling line plays at baseband: ``drive(line, waveform)`` plays the
+waveform itself. The phase a detuned qudit gains is not tracked for it: a
+calibration corrects it with ``shift_phase`` on the qudit's drive tone. A
+waveform played at baseband is real: a complex amplitude or a DRAG pulse
+with a nonzero ``beta`` on it is a ``CompilationError``, at the kernel's
+line where the kernel says so and when the program is verified otherwise
+(a ``beta`` that is a kernel argument is not known to be 0).
+
+The line of two qudits whose coupling's operator turns in the qudits'
+references also has a tone, ``line.tone``, at the frequency it turns at:
+``|p f_a + q f_b|`` for the operator's level changes ``(p, q)``, so 2 GHz for
+``operator=lambda a, b: a @ a @ b.conj().T`` of qudits at 5 and 8 GHz, and
+``|f_a - f_b|`` for the model's exchange. ``drive(line, waveform,
+tone=line.tone)`` plays the waveform at that tone, a parametric pump: any
+waveform, complex too, which the coupling's ``control`` takes as it is
+(a function of the complex amplitude that gives Hz, complex where the
+rate has a phase; a ``Table`` or an ``ExchangeControl`` gives its value at
+the amplitude's modulus, turned by its phase). The phase and frequency ops change the tone as a drive
+line's, and a phase or frequency change of either qudit's drive tone (a
+virtual Z) turns the pump with it, scaled by the level change the operator
+makes of that qudit (``2 x`` for a ``shift_phase(x)`` of the storage of
+``a^2 b^dagger``, ``-x`` of the buffer), so the pump stays on the axis the
+drives use. Each such change counts from where the program places it on
+the timeline (after the waits and syncs before it on its qudit's line), not
+from where the kernel writes it, and the compiler does not fold it into a
+later pulse. A pump pulse takes the changes placed by its start; one placed
+while it plays is a ``CompilationError`` naming the qudit and the time.
+``set_phase`` and ``set_frequency`` on a qudit's drive tone that a pump
+follows are refused, naming the ``shift_phase`` that says it. A line of
+one qudit, an operator that does not turn, or one that turns at two
+frequencies has no tone (a ``CompilationError`` names why), and a
+coupling line plays at no other tone. ``line.tones`` holds the one tone,
+by the level changes of the operator's part it is at. A program that
+drives a coupling line at its tone compiles; ``simulate`` of it is not
+available yet. A
 calibrated pulse (a ``DragPulse``, a ``ReadoutPulse``, a ``FluxCZ``) does
 not play on it: a coupling line has no calibrated gates yet. ``wait`` and
 ``sync`` take it as any line, and it schedules as a line of its own, so a pulse on

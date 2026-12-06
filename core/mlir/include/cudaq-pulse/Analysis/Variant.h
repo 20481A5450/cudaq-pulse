@@ -64,6 +64,25 @@ inline constexpr char kNoOperatorProgram[] =
 inline constexpr llvm::StringLiteral kCouplingLinesAttr =
     "pulse.coupling_lines";
 
+/// The attribute of the `pulse.tone` of a coupling line of two qudits whose
+/// coupling's operator turns (a pump): `array<i64: a, scale a, b, scale b>`,
+/// the line's qudits and the level change the operator makes of each, signed
+/// so that a phase change x of a qudit's drive tone turns the pump tone by
+/// scale * x from the change's place on the timeline (the lowering to the
+/// simulator counts them, PulseToQOp.cpp).
+inline constexpr llvm::StringLiteral kCouplingToneAttr = "pulse.coupling_tone";
+
+/// The unit attribute of a phase or frequency change of a drive tone that a
+/// coupling line's tone follows, which the decoder sets: the change counts
+/// for the pump from where the program places it, so pulse-fold-phases
+/// leaves it in place and the tone changes pass places it where its line is.
+inline constexpr llvm::StringLiteral kFollowedAttr = "pulse.followed";
+
+/// On such a change in a kept loop that the tone changes pass cannot place
+/// where the loop's rounds written out place it, at one time in each round:
+/// why, which simulating a pump that follows it gives in its refusal.
+inline constexpr llvm::StringLiteral kUnplacedAttr = "pulse.unplaced";
+
 /// Whether a context of the process has registered the type and ops of
 /// coupling lines (PulseDialect::addCouplingLines, CouplingLinesDialect.cpp).
 /// Until one has, no module holds one, and saysCouplingLines asks nothing of
