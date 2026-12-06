@@ -2082,6 +2082,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   inside it, or before it when the loop only changes the tone. The tone
   counts its phase from its own frequency until it is retuned, so both forms
   export the same phases and simulate to the same state.
+- **A tone change in a branch on a readout waits for the feedback latency.**
+  A phase or frequency change of a tone in an arm of a branch on a
+  measurement (a readout's, or one a `pulse.call` returns), or computed from
+  one, was placed at the readout's end, before the controller has the
+  outcome. The export gave the update at a cycle where the controller cannot
+  make it yet, and a frequency changed there ran at its new frequency through
+  the latency, so the simulator played the next drive on the tone with a
+  phase the controller would not give it. Every schedule now makes such a
+  change where it starts an operation in that arm:
+  the readout's end plus the feedback latency (on several controllers, the
+  reader's own latency and the time the outcome takes to reach the controller
+  of the change's line; on a readout line with a fine delay, that delay as
+  well), then the line's next timestep (its controller's, or the one a
+  coupling line states for itself) and the line's delay. Programs without a
+  measured branch and without a coupling line are placed as before. In
+  `cudaq-pulse-opt`, the pass that places tone changes takes the latency as
+  its `readout-latency` option (default 0), as the schedule passes do.
+- **A pump tone's change is now made where its coupling line is free, as a
+  drive tone's is.** A phase or frequency change of a coupling line's pump
+  tone was made where the tone was free, right after its last pump, even
+  when a wait, or a sync with a busy line, kept the coupling line busy past
+  it; the next pump then played with the phase gained at the new frequency
+  in between. The change is now made once the coupling line is free, also in
+  programs without a measurement, so a pump after a wait or a sync starts at
+  its new frequency with no phase gained before it.
 - **A quantum system of one qudit says "1 qudit".** Its `repr`, the `repr`
   of a quantum system with parameter drift and the doctor's "Process quantum
   system" line said `1 qudits`; they now say `1 qudit`, as

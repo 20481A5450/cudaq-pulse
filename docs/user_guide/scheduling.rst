@@ -32,7 +32,9 @@ Every schedule keeps what the hardware and the kernel fix:
   starts after everything before it on all of them has ended;
 - an operation that depends on a readout's outcome starts no sooner than
   the feedback latency of the controller that read it, counted from the
-  end of the readout;
+  end of the readout; a phase or frequency change of a tone in a branch on
+  the outcome takes no time, and is made there too, so a tone runs at a
+  frequency the outcome chose only once the controller has the outcome;
 - under the resource-constrained policies, no more drives and readouts
   play at once than the control system has lanes for.
 
