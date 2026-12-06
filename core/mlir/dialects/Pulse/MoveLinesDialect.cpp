@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// The registration of the ops of move lines. In a file of its own: the
-// models of their ops share the interfaces of the other timed ops, and made
-// beside those (PulseDialect.cpp), they changed what the compiler inlines
-// there, for every program.
+// The registration of the type and ops of move lines, which a context makes
+// beside those of coupling lines (CouplingLinesDialect.cpp), only for a
+// program that holds one. In a file of its own: the models of their ops
+// share the interfaces of the other timed ops, and made beside those
+// (PulseDialect.cpp), they changed what the compiler inlines there, for
+// every program.
 
 #include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/IR/DialectImplementation.h"
@@ -24,7 +26,8 @@
 
 namespace pulse {
 
-[[gnu::noinline]] void PulseDialect::addMoveLines() {
+void PulseDialect::addMoveLines() {
+  addTypes<MoveLineType>();
   addOperations<GetMoveLineOp, MoveOp>();
 }
 

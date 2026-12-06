@@ -3970,6 +3970,16 @@ public:
     return askedCouplingLines();
   }
 
+  /// Whether the module takes a move line (pulse.moves). Only a context
+  /// that registers coupling lines registers move lines, so until one has,
+  /// nothing is asked of the module.
+  [[gnu::always_inline]] bool takesMoveLine() {
+    if (!__atomic_load_n(&pulse::couplingLinesRegistered, __ATOMIC_RELAXED))
+        [[likely]]
+      return false;
+    return (*module_)->hasAttr("pulse.moves");
+  }
+
   [[gnu::noinline, gnu::cold]] bool askedCouplingLines() {
     if (saysCouplingLines_ < 0)
       __atomic_store_n(&saysCouplingLines_,
@@ -4116,9 +4126,10 @@ public:
   std::tuple<std::string, std::string, bool, std::vector<std::string>>
   serialize() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    // A module that holds a coupling line says so in its producer string,
-    // so that load() reads it into a context that registers their ops.
-    const char *producer = saysCouplingLines()
+    // A module that holds a coupling line or a move line says so in its
+    // producer string, so that load() reads it into a context that
+    // registers their ops.
+    const char *producer = saysCouplingLines() || takesMoveLine()
                                ? cudaq_pulse::kCoupledBytecodeProducer
                                : cudaq_pulse::kBytecodeProducer;
     auto write = [producer](mlir::ModuleOp module) {
@@ -4900,7 +4911,7 @@ public:
   /// Whether the module takes a move line (the attribute pulse.moves).
   bool hasMoves() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    return (*module_)->hasAttr("pulse.moves");
+    return takesMoveLine();
   }
 
   nb::tuple site_tree() {
@@ -4930,7 +4941,7 @@ public:
     nb::list lines;
     // A module that takes a move line lists it among its lines: one test
     // for the module, not one per op.
-    bool moves = (*module_)->hasAttr("pulse.moves");
+    bool moves = takesMoveLine();
     module_->walk([&](mlir::Operation *op) {
       if (moves) [[unlikely]]
         if (auto move = mlir::dyn_cast<pulse::GetMoveLineOp>(op)) {
@@ -5433,7 +5444,7 @@ public:
       throw std::invalid_argument("controller_program: a controller's ratio "
                                   "and grid are positive, on a walk of every "
                                   "execution");
-    if (exportable && (*module_)->hasAttr("pulse.moves")) [[unlikely]]
+    if (exportable && takesMoveLine()) [[unlikely]]
       refuseMoves();
     ControllerWalk walk(*module_, rolled ? ControllerWalk::Walk::Rolled
                                          : ControllerWalk::Walk::Every);
@@ -9523,6 +9534,15 @@ public:
 #endif
 
       case kOpAllocMove: {
+#if !PULSE_BINDINGS_COUPLED
+        // A context registers move lines beside coupling lines: a program
+        // that takes one, in a context that does not, is decoded again from
+        // its start by the file's second compilation, in one that does.
+        if (!pulse::holdsCouplingLines(*ctx_)) [[unlikely]]
+          return decodeCoupled(stream, clock_ghz, qudit_count, qubit_freqs,
+                               param_names, param_types, name, slot_count,
+                               readout_freqs);
+#endif
         // [move line index, result]: made before the regions around it, as
         // a qudit is, so that every later use is dominated.
         requirePayload(2);
@@ -10520,14 +10540,15 @@ public:
     return nb::steal(made);
   }
   /// The context another compiler's module is read into: this builder's,
-  /// or for a module that names a coupling line, one that registers their
-  /// ops (pulse/CouplingLines.h).
+  /// or for a module that names a coupling line or a move line, one that
+  /// registers their ops (pulse/CouplingLines.h).
   std::shared_ptr<mlir::MLIRContext> foreignContext(nb::handle module) {
     char *data = nullptr;
     Py_ssize_t size = 0;
     if (PyBytes_Check(module.ptr()) &&
         PyBytes_AsStringAndSize(module.ptr(), &data, &size) == 0 &&
-        llvm::StringRef(data, size).contains("coupling_line")) [[unlikely]]
+        (llvm::StringRef(data, size).contains("coupling_line") ||
+         llvm::StringRef(data, size).contains("move_line"))) [[unlikely]]
       return SharedContextPool::acquireCoupled();
     return ctx_;
   }
@@ -10934,12 +10955,14 @@ JITModule createJITModule(mlir::ModuleOp module,
 // the Python runtime
 // -----------------------------------------------------------------------
 class MLIRPipeline {
-  /// The ops of coupling lines registered in `ctx`, a context of this
-  /// pipeline's own that no other thread reaches, when `text` names one, so
-  /// that it parses and the passes refuse it in their own words.
+  /// The ops of coupling lines and move lines registered in `ctx`, a
+  /// context of this pipeline's own that no other thread reaches, when
+  /// `text` names one, so that it parses and the passes refuse it in their
+  /// own words.
   static void registerCouplingLinesFor(const std::string &text,
                                        mlir::MLIRContext &ctx) {
-    if (text.find("coupling_line") != std::string::npos) [[unlikely]]
+    if (text.find("coupling_line") != std::string::npos ||
+        text.find("move_line") != std::string::npos) [[unlikely]]
       pulse::registerCouplingLines(ctx);
   }
 

@@ -24,6 +24,7 @@
 #include <string>
 
 #include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
+#include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/QOp/QOpDialect.h.inc"
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
@@ -66,6 +67,17 @@ void requireSimulationDialect(llvm::StringRef text,
     throw NeedsSimulationDialect();
 }
 
+namespace {
+/// Registers move lines (with coupling lines, CouplingLines.h) in
+/// `context`, a context the calling thread keeps for its lowerings, when
+/// `module` takes one: no other thread reaches that context.
+[[gnu::noinline, gnu::cold]] void
+registerMoveLinesFor(mlir::ModuleOp module, mlir::MLIRContext &context) {
+  if (module->hasAttr("pulse.moves") && !pulse::holdsCouplingLines(context))
+    pulse::registerCouplingLines(context);
+}
+} // namespace
+
 mlir::OwningOpRef<mlir::ModuleOp>
 copyForLowering(mlir::ModuleOp module,
                 llvm::function_ref<mlir::DialectRegistry()> registry) {
@@ -95,6 +107,11 @@ copyForLowering(mlir::ModuleOp module,
     kept.words = 0;
   }
   kept.words += bytes.size() / 8;
+  // Only a context that registers coupling lines holds a module that takes
+  // a move line (pulse::couplingLinesRegistered, Variant.h).
+  if (__atomic_load_n(&pulse::couplingLinesRegistered, __ATOMIC_RELAXED))
+      [[unlikely]]
+    registerMoveLinesFor(module, *kept.context);
 
   // The module was valid or not where it came from; what runs on the copy
   // verifies it as it would have verified the original.
