@@ -201,7 +201,8 @@ def cat_wigner(page) -> None:
     x = np.linspace(-3.2, 3.2, 65)
     y = np.linspace(-2.4, 2.4, 49)
     values = {name: wigner(np.outer(states[name], states[name].conj()), x, y) for name in names}
-    top = max(float(np.abs(v).max()) for v in values.values())
+    # The two cats' extremes tie at 2/pi; the outermost level must not sit on that tie.
+    top = 1.01 * max(float(np.abs(v).max()) for v in values.values())
     levels = np.linspace(-top, top, 13)
     origin = {name: v[len(y) // 2, len(x) // 2] for name, v in values.items()}
 
