@@ -885,12 +885,99 @@ A call in such a function states no start and is placed by the function it
 runs, on each line: a line that function first uses at its cycle 40 is free
 for the caller until then. The function it runs is scheduled already and
 records its length, takes lines, tones, ``f64`` and ``i64``, returns the
-lines and tones it takes, and holds drives, readouts, waits of a fixed
-length, syncs and changes of a tone's phase or frequency; on a control system of several controllers
+lines and tones it takes and the measurements its readouts make, and holds
+drives, readouts, waits of a fixed length, syncs and changes of a tone's
+phase or frequency; on a control system of several controllers
 a call is refused. The classical functions the entry calls are scheduled as
 a compiled kernel's are, with the latencies, links and controllers of the
 control system. ``schedule=`` is refused for a function that is scheduled
 already.
+
+A readout is a gate like any other: the function a call runs may return
+the measurement its readout makes, and whatever reads it (a branch, a
+classical function's argument, a value a loop carries) waits for it as for
+the readout written in place, its end and then the feedback latency. A
+readout of a qudit takes both lines of the qudit and syncs them before it
+reads out. The sync is the function's own, and it is what orders the
+readout after the qudit's gates: the call waits for the drive line, which
+the gates before it hand on. A function that takes the drive line and does
+nothing with it orders nothing, and its readout starts beside the qudit's
+gates. A second sync after the readout keeps the qudit's next gate until
+the readout ends.
+
+.. code-block:: text
+
+   func.func private @read(%d: !pulse.drive_line, %dt: !pulse.tone,
+                           %r: !pulse.readout_line, %rt: !pulse.tone)
+       -> (!pulse.drive_line, !pulse.tone, !pulse.readout_line, !pulse.tone,
+           !pulse.measurement)
+       attributes {pulse.length_cycles = 100 : i64,
+                   pulse.schedule_state = #pulse.schedule_state<timed>} {
+     ...
+     %s:2 = pulse.sync %d, %r : ...
+     %r1, %rt1, %m = pulse.readout %s#1, %w, %rt, iq
+         <{duration_cycles = 100 : i64, start_cycles = 0 : i64}> : ...
+     return %s#0, %dt, %r1, %rt1, %m : ...
+   }
+
+   // in the entry: the readout follows the gate on the qudit, and the gate
+   // the branch applies starts once the measurement is known
+   %a:2 = pulse.call @x(%d0, %dt0) : ...
+   %b:5 = pulse.call @read(%a#0, %a#1, %r0, %rt0) : ...
+   %bit = pulse.is_set %b#4 : !pulse.measurement -> i1
+   scf.if %bit -> (...) { %c:2 = pulse.call @x(%d1, %dt1) : ... }
+
+A loop whose rounds hold such calls stays rolled, and may carry the
+measurement to the next round or out of the loop.
+
+A call keeps its function's schedule: the function's operations keep their
+places relative to each other wherever the call is placed. Under
+``"alap"`` a readout written in place may float later than its sync, to
+end with the program, while a readout call cannot: when the qudit's drive
+line is needed early, the call starts there and its readout with it (a
+readout call at 74, where the same readout written in place is at 90 and
+its sync at 74). Both schedules keep every gate and branch after the
+measurement at the same cycles.
+
+Under the policies with resource limits (``"rcp"`` and ``"alap_rcp"``) a
+call takes all its lanes at one start, its sync included: it starts where
+every pulse of its function finds a lane free. A readout call therefore
+starts where its readout finds a readout lane, and its sync with it, while
+in the same readout written in place the sync is placed as soon as both
+lines are free and only the readout waits for the lane. So the call can
+start later than in place under ``"rcp"``, and under ``"alap_rcp"`` either
+way. Its readout line is held as in place: the next readout on the line
+starts no earlier than the feedback latency after the call's readout ends.
+Under ``"alap_rcp"`` the program ends with its last readout call's hold, so
+the operations placed against the end (on any qudit) may end up to the
+feedback latency later than with the same readouts written in place. Two
+qudits read out with
+one readout lane, then a 40-cycle gate on the second qudit (``rcp``):
+
+.. list-table::
+   :header-rows: 1
+
+   * - the readouts
+     - first readout
+     - second readout
+     - gate on the second qudit
+   * - as calls
+     - call at 0
+     - call at 64 (its sync at 64)
+     - 64
+   * - written in place
+     - readout at 0
+     - sync at 0, readout at 64
+     - 0
+
+The second readout starts at 64 either way; with the call, the second
+qudit's drive line is held from 64, so the gate after it waits. In three
+rounds of a distance-3 surface code's size (17 qudits, eight readouts a
+round, 4 drive and 2 readout lanes) the same rule starts a drive on one
+ancilla at cycle 292, against 208 with the readouts written in place.
+Under ``"alap_rcp"``, which places from the end, the difference can fall
+the other way (0 against 8 in the same rounds). Whether the call returns
+its measurement changes nothing here: it is placed the same.
 
 A call of another function of the module is a placed ``pulse.call``: it
 states its start and its length (``start_cycles`` and ``duration_cycles``,
