@@ -74,7 +74,10 @@ def check(mode, aux):
 program = check.lower(storage, ancilla)
 row = summary(program)
 
-print(f"{float(program.duration):g} ns, {len(program.schedule)} operations")
+print(
+    f"{float(program.duration):g} ns, "
+    f"{len(program.schedule)} operations"
+)
 print(row["duration_cycles"], "cycles at", row["clock_ghz"], "GHz")
 print(row["pulses"], "pulses on", len(row["lines"]), "lines")
 
@@ -88,7 +91,8 @@ print(row["pulses"], "pulses on", len(row["lines"]), "lines")
 for line in row["lines"]:
     who = f"{names[line['qudit']]} {line['role']}"
     print(
-        f"{who:15} {line['pulses']} pulses, busy {line['busy_cycles']:3}, "
+        f"{who:15} {line['pulses']} pulses, "
+        f"busy {line['busy_cycles']:3}, "
         f"idle {line['idle_cycles']:4}, {line['tones']} tone, "
         f"{line['waveform_samples']} samples"
     )
@@ -112,7 +116,9 @@ print([key for key in row if row[key] != row_two[key]])
 
 for before, after in zip(row["lines"], row_two["lines"]):
     changed = {
-        k: (before[k], after[k]) for k in before if before[k] != after[k]
+        k: (before[k], after[k])
+        for k in before
+        if before[k] != after[k]
     }
     print(names[before["qudit"]], before["role"], changed)
 

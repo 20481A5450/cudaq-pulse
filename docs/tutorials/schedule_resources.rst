@@ -80,7 +80,8 @@ A round to size
              if a == ancilla.index
          ]
          cz_ns = max(
-             c.get_calibration(pulse.gates.CZ).duration_ns for c in system.couplings
+             c.get_calibration(pulse.gates.CZ).duration_ns
+             for c in system.couplings
          )
 
 
@@ -201,7 +202,10 @@ and, per resource, a tuple of small dicts.
          program = check.lower(ancilla, *data)
          row = summary(program)
 
-         print(f"{float(program.duration):g} ns, {len(program.schedule)} operations")
+         print(
+             f"{float(program.duration):g} ns, "
+             f"{len(program.schedule)} operations"
+         )
          print(row["duration_cycles"], "cycles at", row["clock_ghz"], "GHz")
          print(row["pulses"], "pulses on", len(row["lines"]), "lines")
 
@@ -220,7 +224,10 @@ and, per resource, a tuple of small dicts.
          program = check.lower(storage, ancilla)
          row = summary(program)
 
-         print(f"{float(program.duration):g} ns, {len(program.schedule)} operations")
+         print(
+             f"{float(program.duration):g} ns, "
+             f"{len(program.schedule)} operations"
+         )
          print(row["duration_cycles"], "cycles at", row["clock_ghz"], "GHz")
          print(row["pulses"], "pulses on", len(row["lines"]), "lines")
 
@@ -256,7 +263,8 @@ would hold.
          for line in row["lines"]:
              who = f"{names[line['qudit']]} {line['role']}"
              print(
-                 f"{who:11} {line['pulses']} pulses, busy {line['busy_cycles']:3}, "
+                 f"{who:11} {line['pulses']} pulses, "
+                 f"busy {line['busy_cycles']:3}, "
                  f"idle {line['idle_cycles']:4}, {line['tones']} tone, "
                  f"{line['waveform_samples']} samples"
              )
@@ -292,7 +300,8 @@ would hold.
          for line in row["lines"]:
              who = f"{names[line['qudit']]} {line['role']}"
              print(
-                 f"{who:15} {line['pulses']} pulses, busy {line['busy_cycles']:3}, "
+                 f"{who:15} {line['pulses']} pulses, "
+                 f"busy {line['busy_cycles']:3}, "
                  f"idle {line['idle_cycles']:4}, {line['tones']} tone, "
                  f"{line['waveform_samples']} samples"
              )
@@ -385,7 +394,9 @@ say what the limit costs:
 
          for before, after in zip(row["lines"], row_two["lines"]):
              changed = {
-                 k: (before[k], after[k]) for k in before if before[k] != after[k]
+                 k: (before[k], after[k])
+                 for k in before
+                 if before[k] != after[k]
              }
              print(names[before["qudit"]], before["role"], changed)
 
