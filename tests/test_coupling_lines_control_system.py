@@ -566,3 +566,33 @@ def test_an_expectation_beside_a_coupling_line_is_checked_as_without_one():
         "2 drives and readouts, a rolled loop's body counted once; the controller holds at most 1"
     ]
     assert pulse.controller.check(_lower(measured, _box(CouplingLine(0)))) == []
+
+
+@pytest.mark.parametrize("threshold", [0, None])
+@pytest.mark.parametrize("where", ["controller", "drive_line"])
+def test_a_check_for_another_controller_holds_its_drive_lines_analog_limits(where, threshold):
+    """``check(lowered, controller)`` of a program with a coupling line
+    finds what compiling it for that controller finds, the drive lines'
+    slew included, stated by the controller or by a line."""
+
+    @pulse.kernel
+    def rounds(a, b):
+        c = get_coupling_line(a)
+        d = get_drive_line(b)
+        for _ in range(4):
+            drive(d, square(16, 0.1))
+            drive(c, square(16, 0.1))
+
+    def box(slew):
+        if where == "controller":
+            made = pulse.Controller(drive_lines=[0, 1], max_slew_per_ns=slew)
+        else:
+            made = pulse.Controller(drive_lines=[0, DriveLine(1, max_slew_per_ns=slew)])
+        return made.with_coupling_lines([CouplingLine(0)])
+
+    options = {} if threshold is None else {"unroll_threshold": threshold}
+    expected = _refused(rounds, box(0.05), **options)
+    assert expected and all("max_slew_per_ns" in v for v in expected)
+    lowered = _lower(rounds, box(None), **options)
+    assert pulse.controller.check(lowered) == []
+    assert list(pulse.controller.check(lowered, box(0.05))) == expected
