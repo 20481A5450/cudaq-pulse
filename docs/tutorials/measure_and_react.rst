@@ -382,7 +382,10 @@ the controller takes while the shot runs.
 
          print(f"parity readout read 1:  {first:.3f}")
          print(f"second readout read 1:  {second:.3f}")
-         print(f"ancilla in |0> at the end: {result.level_populations(ancilla)[0]:.3f}")
+         print(
+             "ancilla in |0> at the end: "
+             f"{result.level_populations(ancilla)[0]:.3f}"
+         )
 
       .. code-block:: text
          :class: output
@@ -622,7 +625,10 @@ and compile the same kernel again:
 
       .. code-block:: python
 
-         for name, program in (("no control system", scheduled), ("200 ns feedback", delayed)):
+         for name, program in (
+             ("no control system", scheduled),
+             ("200 ns feedback", delayed),
+         ):
              ground = pulse.simulate(program).level_population(0)
              print(f"{name:18} ground state at the end: {ground:.4f}")
 
@@ -650,7 +656,9 @@ and compile the same kernel again:
          controlled = system.replace(control_system=control_system)
 
          compiled = pulse.compile(parity_and_reset, quantum_system=controlled)
-         delayed = compiled.lower(controlled.qudit("storage"), controlled.qudit("ancilla"))
+         delayed = compiled.lower(
+             controlled.qudit("storage"), controlled.qudit("ancilla")
+         )
 
          print(f"{'kind':8} {'qudit':>5} {'start':>6} {'length':>6}")
          for event in delayed.schedule:
@@ -679,7 +687,10 @@ and compile the same kernel again:
 
       .. code-block:: python
 
-         for name, program in (("no control system", scheduled), ("200 ns feedback", delayed)):
+         for name, program in (
+             ("no control system", scheduled),
+             ("200 ns feedback", delayed),
+         ):
              ready = pulse.simulate(program).level_populations(1)[0]
              print(f"{name:18} ancilla in |0> at the end: {ready:.4f}")
 

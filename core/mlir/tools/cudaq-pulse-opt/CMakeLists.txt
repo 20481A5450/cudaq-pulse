@@ -11,6 +11,8 @@ add_llvm_executable(cudaq-pulse-opt
   # The pulse-broadcast-lines pass, which registers itself (transforms/).
   $<TARGET_OBJECTS:CudaqPulseBroadcastLines>
   $<TARGET_OBJECTS:CudaqPulseRunOutLoops>
+  # makeCallee and pulse-make-callees, which registers itself.
+  $<TARGET_OBJECTS:CudaqPulseDefinitions>
 )
 
 # --version prints the package's version (cmake/CudaqPulseVersion.cmake) and

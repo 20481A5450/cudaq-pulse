@@ -47,11 +47,18 @@ Every mean a result gives states its error and the number of trajectories
 that carry it, ``(sum x)**2 / sum x**2`` over the trajectories' values
 ``x`` measured from either end of their range (the smaller of the two): a
 mean that a few trajectories set, as the population of a level only rare
-jumps reach, carries few. Every stated error is a bound at ``_CONFIDENCE``:
-where at least ``_EFFECTIVE`` trajectories carry the mean, four standard
-errors; below, the larger of four standard errors and the empirical
-Bernstein bound at ``_CONFIDENCE`` (Maurer and Pontil 2009, two-sided),
-which holds however skewed the values are.
+jumps reach, carries few; the count is information only. Every stated
+error is a bound at ``_CONFIDENCE`` for any distribution of the values in
+their range: the larger distance from the mean to an end of the betting
+interval (Waudby-Smith and Ramdas, "Estimating means of bounded random
+variables by betting", JRSS-B 2023: the hedged capital with predictable
+plug-in bets for a fixed count of trajectories, taken in their order). For
+``n`` trajectories it is about the larger of 4.5 standard errors and
+``log(2 / (1 - _CONFIDENCE)) / (_BET_CAP * n)`` (13.8 / n) of the range.
+The second sets the error of a mean that a few trajectories set, as a level
+only rare jumps reach: a bound that holds for any distribution states at
+least ``log(1 / (1 - _CONFIDENCE)) / n`` (9.7 / n) there, since a value no
+trajectory drew may be large.
 
 A rare branch that no trajectory takes leaves no spread to see, so before
 it runs a call is checked against the jump rates: one evolution without
@@ -116,9 +123,19 @@ _MAX_CONDITION = 1e8
 # normal mean, two-sided (1 - 6.3e-5).
 _CONFIDENCE = math.erf(4.0 / math.sqrt(2.0))
 
-# A mean carried by at least this many trajectories states its standard
-# error; a branch is resolved when this many take it.
+# A branch is resolved when this many trajectories take it.
 _EFFECTIVE = 30
+
+# A bet of the betting interval risks at most this share of the capital
+# (Waudby-Smith and Ramdas 2023, their c); its ends are found to this
+# fraction of their distance from the mean, in at most this many steps.
+_BET_CAP = 0.75
+_ROOT_TOLERANCE = 1e-4
+_ROOT_STEPS = 100
+
+# The betting interval takes the columns of a result in groups that hold
+# about this many bytes at once.
+_ESTIMATE_BYTES = 1 << 26
 
 # A constant run is exact (one diagonalization of its dim x dim generator,
 # shared by every trajectory and every run of equal coefficients) up to this
@@ -241,24 +258,142 @@ class _TrajectoryResult(SimulationResult):
 
 
 def _estimate(
-    per: npt.NDArray[np.float64], low: float, high: float, floor: float
+    per: npt.NDArray[np.float64],
+    low: float | npt.NDArray[np.float64],
+    high: float | npt.NDArray[np.float64],
+    floor: float | npt.NDArray[np.float64],
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    n = per.shape[0]
+    """Per column of *per* (one row per trajectory, values in [*low*,
+    *high*], each a number or one per column): the mean, its stated error
+    and the number of trajectories that carry it. The error is the larger
+    distance from the mean to an end of the betting interval at
+    ``_CONFIDENCE`` (``_lowest_mean``), plus *floor*; NaN for one
+    trajectory. Columns are taken in groups of about ``_ESTIMATE_BYTES``."""
+    n, cols = per.shape
     means: npt.NDArray[np.float64] = per.mean(axis=0)
-    counts = np.minimum(_carried(per - low), _carried(high - per))
-    if n < 2:
-        return means, np.full(means.shape, math.nan), counts
-    deviation = per.std(axis=0, ddof=1)
-    log = math.log(4.0 / (1.0 - _CONFIDENCE))
-    bound = np.minimum(
-        deviation * math.sqrt(2.0 * log / n) + 7.0 * (high - low) * log / (3.0 * (n - 1)),
-        high - low,
-    )
-    standard = deviation / math.sqrt(n)
-    errors = (
-        np.where(counts >= _EFFECTIVE, 4.0 * standard, np.maximum(4.0 * standard, bound)) + floor
-    )
+    lows = np.broadcast_to(np.asarray(low, dtype=np.float64), (cols,))
+    highs = np.broadcast_to(np.asarray(high, dtype=np.float64), (cols,))
+    floors = np.broadcast_to(np.asarray(floor, dtype=np.float64), (cols,))
+    counts = np.empty(cols)
+    errors = np.full(cols, math.nan)
+    # About eight arrays of n numbers per column are held at once.
+    group = max(1, _ESTIMATE_BYTES // (64 * n))
+    for start in range(0, cols, group):
+        at = slice(start, start + group)
+        part, lo, hi = per[:, at], lows[at], highs[at]
+        counts[at] = np.minimum(_carried(part - lo), _carried(hi - part))
+        if n < 2:
+            continue
+        span = hi - lo
+        y = np.clip((part - lo) / span, 0.0, 1.0)
+        # The upper end of the interval of y is one less the lower end of 1 - y.
+        k = y.shape[1]
+        ends = _lowest_mean(y)
+        centre = y.mean(axis=0)
+        reach = np.maximum(centre - ends[:k], (1.0 - ends[k:]) - centre)
+        errors[at] = np.maximum(reach, 0.0) * span + floors[at]
     return means, errors, counts
+
+
+def _lowest_mean(y: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """Per column of *y* (values in [0, 1], one row per trajectory in the
+    order they were drawn) and then per column of ``1 - y``, the lower end
+    of the betting interval at ``_CONFIDENCE`` (Waudby-Smith and Ramdas
+    2023, the hedged capital with predictable plug-in bets for a fixed
+    count): the least m at which the capital
+    ``prod_t (1 + min(lambda_t, c / m) (y_t - m))`` stays below
+    ``2 / alpha``. The capital falls as m grows, so the end is one root;
+    the value given is the side of it the capital reaches ``2 / alpha``
+    at, never inside the interval. A column and its complement take the
+    same bets, ``lambda_t``, as their spreads are the same."""
+    n, half = y.shape
+    cols = 2 * half
+    target = math.log(2.0 / (1.0 - _CONFIDENCE))
+    t = np.arange(1.0, n + 1.0)
+    # One row per column, y's then 1 - y's: the sums run along contiguous rows.
+    values = np.empty((cols, n))
+    values[:half] = y.T
+    np.subtract(1.0, values[:half], out=values[half:])
+    # The bet on trajectory t takes the spread of those before it.
+    bets = np.cumsum(values[:half], axis=1)
+    bets += 0.5
+    bets /= t + 1.0
+    np.subtract(values[:half], bets, out=bets)
+    bets **= 2
+    bets[:, 1:] = np.cumsum(bets[:, :-1], axis=1)
+    bets[:, 0] = 0.0
+    bets += 0.25
+    bets[:, 1:] /= t[:-1] + 1.0
+    np.divide(2.0 * target / n, bets, out=bets)
+    np.sqrt(bets, out=bets)
+
+    def excess(m: npt.NDArray[np.float64], at: npt.NDArray[np.int64]) -> npt.NDArray[np.float64]:
+        # log capital at m, less log(2 / alpha), for the columns *at*.
+        with np.errstate(divide="ignore"):
+            cap = (_BET_CAP / m)[:, None]
+        work = values[at]
+        work -= m[:, None]
+        bet = bets[at % half]
+        np.minimum(bet, cap, out=bet)
+        work *= bet
+        np.log1p(work, out=work)
+        out: npt.NDArray[np.float64] = work.sum(axis=1) - target
+        return out
+
+    # Two first guesses near the end, from the interval's width where the
+    # values spread (sqrt(2 log(2 / alpha) / n) standard deviations) and
+    # where a few set the mean (log(2 / alpha) / (c n)). Each column's
+    # bracket, excess(a) >= 0 > excess(b), is the closest that the guesses, 0
+    # and 1 give; the capital at 1 is at most 1, so excess(1) <= -log(2 / alpha).
+    centre = values.mean(axis=1)
+    width = np.sqrt(2.0 * target / n * values.var(axis=1)) + target / (_BET_CAP * n)
+    every = np.arange(cols)
+    outer = np.maximum(centre - 0.75 * width, 0.0)
+    inner = np.maximum(centre - 0.55 * width, 0.0)
+    f_outer, f_inner = excess(outer, every), excess(inner, every)
+    a = np.where(f_inner >= 0.0, inner, np.where(f_outer >= 0.0, outer, 0.0))
+    fa = np.where(f_inner >= 0.0, f_inner, np.where(f_outer >= 0.0, f_outer, np.nan))
+    b = np.where(f_outer < 0.0, outer, np.where(f_inner < 0.0, inner, 1.0))
+    fb = np.where(f_outer < 0.0, f_outer, np.where(f_inner < 0.0, f_inner, -target))
+    # Where both guesses are in the interval, the capital at 0 decides.
+    low = np.flatnonzero(np.isnan(fa))
+    if low.size:
+        fa[low] = excess(np.zeros(low.size), low)
+    end = np.zeros(cols)
+    # Where the capital at 0 stays below the target, 0 is in the interval.
+    live = every[fa >= 0.0]
+    a, fa, b, fb, centre = a[live], fa[live], b[live], fb[live], centre[live]
+    # The secant through the last two points taken (the guesses first),
+    # kept inside the bracket; a step that would leave it bisects. A column
+    # is done when its bracket is within the tolerance, or when the secant
+    # puts the end within it of a. Each point is taken half the tolerance
+    # below the secant's, so that a converged one lands on the side of a.
+    p, fp = inner[live], f_inner[live]
+    q, fq = outer[live], f_outer[live]
+    for _ in range(_ROOT_STEPS):
+        if live.size == 0:
+            break
+        with np.errstate(divide="ignore", invalid="ignore"):
+            m = p - fp * (p - q) / (fp - fq)
+        inside = (m >= a) & (m < b)
+        tolerance = _ROOT_TOLERANCE * np.abs(centre - a) + 1e-15
+        done = (b - a <= tolerance) | (inside & (m - a <= tolerance))
+        end[live[done]] = a[done]
+        keep = ~done
+        live, centre, m, inside = live[keep], centre[keep], m[keep], inside[keep]
+        a, fa, b, fb = a[keep], fa[keep], b[keep], fb[keep]
+        p, fp, q, fq = p[keep], fp[keep], q[keep], fq[keep]
+        if live.size == 0:
+            break
+        m = m - 0.5 * _ROOT_TOLERANCE * np.abs(centre - m)
+        m = np.where(inside & (m > a), m, 0.5 * (a + b))
+        fm = excess(m, live)
+        above = fm >= 0.0
+        a, fa = np.where(above, m, a), np.where(above, fm, fa)
+        b, fb = np.where(above, b, m), np.where(above, fb, fm)
+        q, fq, p, fp = p, fp, m, fm
+    end[live] = a
+    return end
 
 
 def _carried(x: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
@@ -350,12 +485,15 @@ def simulate_trajectories(
     latency_branching: bool = False,
     sampled: bool = False,
     taken: dict[str, Any] | None = None,
+    mapping: Any = None,
 ) -> SimulationResult:
     """Simulate *compiled* on *target* with ``shots_count`` trajectories.
 
     *taken*, given by ``runtime._expectations`` for a program that takes
     expectations, receives each trajectory's value of each and what the
-    result states of them."""
+    result states of them. *mapping*, given by ``runtime._coupled`` for a
+    program that holds a coupling line, wraps the module in one that maps
+    the pulses on its coupling lines."""
     if backend != "cpu":
         raise UnsupportedError(
             "this register is simulated by trajectories, which the GPU backend does not "
@@ -389,6 +527,12 @@ def simulate_trajectories(
         module = _placement(compiled) if compiled.arguments else compiled._concrete()
     else:
         module = compiled._module
+    if mapping is not None:
+        if arguments:
+            # A pulse's samples are read from its waveform's values: the
+            # program with its float arguments substituted.
+            module, arguments = compiled._concrete(), []
+        module = mapping(module)
     qudits = compiled.qudits
     if not qudits:
         raise InvalidValueError("the program uses no qudits; there is nothing to simulate")
@@ -440,6 +584,16 @@ def simulate_trajectories(
     with compiled._lock:
         module.set_attributes("{" + base + "}", _interval_attributes([], t_start, t_end, steps))
         _, hamiltonian, collapse, *_ = module.operator_program(arguments)
+        if mapping is not None:
+            from ._coupled import mapped_step
+
+            step = mapped_step(module.fastest, dt_ns, 1.0 / clock_ghz, t_start, t_end)
+            if step != dt_ns:
+                dt_ns, steps = step, max(1, math.ceil((t_end - t_start) / step - 1e-9))
+                module.set_attributes(
+                    "{" + base + "}", _interval_attributes([], t_start, t_end, steps)
+                )
+                _, hamiltonian, collapse, *_ = module.operator_program(arguments)
     operators = _Operators(dims, hamiltonian, collapse, t_start, t_end)
     names = [_jump_name(f, qudits, target) for _, _, _, _, f in collapse]
 

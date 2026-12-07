@@ -118,7 +118,13 @@ createPulseClassicalCheckPass(int64_t readoutLatency);
 /// extension creates the pass above.
 std::unique_ptr<mlir::Pass> createPulseClassicalCheckOptionsPass();
 /// pulse-frame-changes: place the frame changes of a scheduled program on
-/// their tones' timelines and mark those no pulse plays with.
+/// their tones' timelines and mark those no pulse plays with. A change that
+/// a readout's outcome chooses is made no earlier than the outcome is
+/// usable: `readoutLatency` cycles after the readout ends (on several
+/// controllers, the module's table), as the schedule passes wait.
+std::unique_ptr<mlir::Pass> createPulseFrameChangesPass(int64_t readoutLatency);
+/// pulse-frame-changes as cudaq-pulse-opt runs it: the latency from its
+/// options (`readout-latency=<cycles>`, default 0).
 std::unique_ptr<mlir::Pass> createPulseFrameChangesPass();
 /// Whether pulse-frame-changes would change `op`: it holds a frame change,
 /// or a loop or branch the pass marked.
@@ -164,7 +170,8 @@ inline void registerPulsePasses() {
   mlir::registerPass(createPulseInlineScheduleBlocksPass);
   mlir::registerPass(createPulseExpandCallsPass);
   mlir::registerPass(createPulseClassicalCheckOptionsPass);
-  mlir::registerPass(createPulseFrameChangesPass);
+  mlir::registerPass(static_cast<std::unique_ptr<mlir::Pass> (*)()>(
+      createPulseFrameChangesPass));
   mlir::registerPass(createPulseUnrollClassicalLoopsPass);
   mlir::registerPass([] { return createPulseLowerSelectsPass(); });
   mlir::registerPass(createPulseScheduleRcpOptionsPass);

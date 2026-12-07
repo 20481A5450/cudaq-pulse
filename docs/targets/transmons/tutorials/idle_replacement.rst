@@ -46,7 +46,11 @@ and ``READOUT`` calibration, as the readout plays:
    system = pulse.quantum_system("transmon_surface17")
    d5, z2 = system.qudit("D5"), system.qudit("Z2")
    system = system.replace(
-       readout_crosstalk=[ReadoutCrosstalk(resonator_of=z2.index, qudit=d5.index, chi_hz=-20e3)]
+       readout_crosstalk=[
+           ReadoutCrosstalk(
+               resonator_of=z2.index, qudit=d5.index, chi_hz=-20e3
+           )
+       ]
    )
    d5, z2 = system.qudit("D5"), system.qudit("Z2")
    print(system.readout_crosstalk)
@@ -86,7 +90,10 @@ shifts the phase of D5's second turn by 90 degrees:
        drive(data_drive, data_drive.get_calibration(pulse.gates.X90))
        sync(data_drive, ancilla_readout)
        shift_frequency(ancilla_readout.tone, 2.9e6)
-       readout(ancilla_readout, ancilla_readout.get_calibration(pulse.gates.READOUT))
+       readout(
+           ancilla_readout,
+           ancilla_readout.get_calibration(pulse.gates.READOUT),
+       )
        wait(ancilla_readout, 120)
        sync(data_drive, ancilla_readout)
        for _ in range(quarter):
@@ -131,9 +138,14 @@ without a fill only lists that stretch:
 
 .. code-block:: python
 
-   listed = compiled.replace_idle(pulse.IdleReplacement(None, threshold=160 * pulse.ns, qudits=[d5]))
+   listed = compiled.replace_idle(
+       pulse.IdleReplacement(None, threshold=160 * pulse.ns, qudits=[d5])
+   )
    for window in listed.lower(d5, z2, 0, 0).idle_windows or ():
-       print(f"qudit {window.qudit}: cycles {window.start} to {window.end}; {window.result}")
+       print(
+           f"qudit {window.qudit}: cycles {window.start} to {window.end}; "
+           f"{window.result}"
+       )
 
 .. code-block:: text
    :class: output
@@ -163,7 +175,9 @@ so the rule's threshold is 160 ns, four 40 ns pulses:
 .. code-block:: python
 
    flip_cycles = round(
-       system.physical_qudits[d5.index].get_calibration(pulse.gates.X).duration_ns
+       system.physical_qudits[d5.index]
+       .get_calibration(pulse.gates.X)
+       .duration_ns
        * system.clock_ghz
    )
 
@@ -179,13 +193,18 @@ so the rule's threshold is 160 ns, four 40 ns pulses:
                drive(line, flip)
                if i < count - 1:
                    wait(line, gap)
-           wait(line, window - count * flip_cycles - (count - 1) * gap - gap // 2)
+           wait(
+               line,
+               window - count * flip_cycles - (count - 1) * gap - gap // 2,
+           )
 
        return flips
 
 
    for count in (1, 2, 4):
-       rule = pulse.IdleReplacement(evenly_spaced(count), threshold=160 * pulse.ns, qudits=[d5])
+       rule = pulse.IdleReplacement(
+           evenly_spaced(count), threshold=160 * pulse.ns, qudits=[d5]
+       )
        phase = conditional_phase(compiled.replace_idle(rule))
        print(f"{count} flip{'s' if count > 1 else ''}: {phase:+.2f} degrees")
 
