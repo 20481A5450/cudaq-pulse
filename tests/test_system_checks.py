@@ -568,60 +568,85 @@ def test_a_thermal_population_is_a_fraction_below_one(thermal_population):
 
 
 @pytest.mark.parametrize(
-    ("field", "value", "accepted"),
+    ("value", "accepted"),
     [
-        ("efficiency", 2.0, False),
-        ("efficiency", math.nan, False),
-        ("error_1to0", 2.0, False),
-        ("error_0to1", -0.1, False),
-        ("efficiency", 0.0, True),
-        ("efficiency", 1.0, True),
-        ("error_1to0", 0.0, True),
-        ("error_1to0", 1.0, True),
-        ("error_0to1", 0.0, True),
-        ("error_0to1", 1.0, True),
+        (2.0, False),
+        (math.nan, False),
+        (-0.1, False),
+        (0.0, True),
+        (1.0, True),
+        (0, True),
+        (1, True),
     ],
 )
-def test_readout_efficiency_and_assignment_errors_are_fractions_from_0_to_1(field, value, accepted):
-    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=DispersiveReadout(**{field: value}))}
+def test_a_readout_efficiency_is_a_fraction_from_0_to_1(value, accepted):
+    readout = DispersiveReadout(efficiency=value)
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)}
     if accepted:
-        pulse.quantum_system(name="checked", qudits=qudits)
+        target = pulse.quantum_system(name="checked", qudits=qudits)
+        assert target.physical_qudits[0].readout.efficiency == value
     else:
         [problem] = _qudit_problems(qudits)
-        assert problem.startswith(f"qudits[0].readout.{field}: ")
+        assert problem.startswith("qudits[0].readout.efficiency: ")
         assert "is not a finite number in [0, 1]" in problem
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    "matrix",
     [
-        ("efficiency", -0.1),
-        ("error_1to0", -0.1),
-        ("error_1to0", math.nan),
-        ("error_0to1", 2.0),
-        ("error_0to1", math.nan),
+        [[1, 0], [0, 1]],
+        [[0.98, 0.02], [0.1, 0.9]],
+        # A discriminator of two outcomes for three levels.
+        [[0.98, 0.02], [0.1, 0.9], [0.25, 0.75]],
+        # Three outcomes, stated for the first two levels only.
+        [[0.9, 0.05, 0.05], [0.1, 0.8, 0.1]],
+        [[1.0]],
     ],
 )
-def test_each_readout_fraction_is_refused_above_1_below_0_and_as_nan(field, value):
-    readout = DispersiveReadout(**{field: value})
-    [problem] = _qudit_problems({0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)})
-    assert problem.startswith(f"qudits[0].readout.{field}: ")
-
-
-@pytest.mark.parametrize("field", ["efficiency", "error_1to0", "error_0to1"])
-@pytest.mark.parametrize("end", [0, 1])
-def test_a_readout_fraction_given_as_an_int_is_accepted_at_both_ends(field, end):
-    readout = DispersiveReadout(**{field: end})
-    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)}
+def test_a_confusion_matrix_of_any_shape_whose_rows_are_distributions_is_accepted(matrix):
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=DispersiveReadout(confusion=matrix))}
     target = pulse.quantum_system(name="checked", qudits=qudits)
-    assert getattr(target.physical_qudits[0].readout, field) == end
+    held = target.physical_qudits[0].readout.confusion
+    assert held == tuple(tuple(float(x) for x in row) for row in matrix)
 
 
-_NOT_A_FRACTION = "is not a finite number in [0, 1]; give the assignment error as a fraction"
+@pytest.mark.parametrize(
+    ("matrix", "reason"),
+    [
+        ([], "has no rows"),
+        ([[0.9, 0.2], [0.1, 0.9]], "row 0 [0.9, 0.2] sums to"),
+        ([[1.0, 0.0], [0.1, 0.8]], "row 1 [0.1, 0.8] sums to"),
+        ([[1.2, -0.2], [0.0, 1.0]], "row 0 [1.2, -0.2] has an entry that is not a finite number"),
+        ([[math.nan, 1.0]], "has an entry that is not a finite number"),
+        ([[1.0, 0.0], [1.0]], "row 1 has 1 entries and row 0 2"),
+        ([[]], "row 0 has 0 entries"),
+    ],
+)
+def test_each_row_of_a_confusion_matrix_must_be_a_distribution(matrix, reason):
+    readout = DispersiveReadout(confusion=matrix)
+    [problem] = _qudit_problems({0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)})
+    assert problem.startswith("qudits[0].readout.confusion: ")
+    assert reason in problem
 
 
-@pytest.mark.parametrize("value", [math.inf, -math.inf, True, "0.1", None, 1.0000001, -1e-12])
-def test_a_readout_fraction_among_many_qudits_is_reported_at_its_qudit(value):
+@pytest.mark.parametrize("given", ["0.1", [["0.5", "0.5"]], [[True, False]], 3, [[1j, 0]]])
+def test_a_confusion_that_is_not_rows_of_numbers_is_a_type_error(given):
+    with pytest.raises(pulse.InvalidTypeError, match="DispersiveReadout.confusion is a matrix"):
+        DispersiveReadout(confusion=given)
+
+
+def test_a_confusion_holds_rows_of_floats_and_compares_by_value():
+    import numpy as np
+
+    a = DispersiveReadout(confusion=np.array([[0.75, 0.25], [0.5, 0.5]]))
+    b = DispersiveReadout(confusion=((0.75, 0.25), (0.5, 0.5)))
+    assert a == b and hash(a) == hash(b)
+    assert a.confusion == ((0.75, 0.25), (0.5, 0.5))
+    assert all(type(x) is float for row in a.confusion for x in row)
+
+
+@pytest.mark.parametrize("value", [math.inf, 1.0000001, 0.6])
+def test_a_confusion_among_many_qudits_is_reported_at_its_qudit(value):
     # The readouts of all qudits are checked at once before any is checked
     # alone: one that is refused among readouts that are fine and qudits
     # with none is still reported, at its own path, as when it is alone.
@@ -634,14 +659,11 @@ def test_a_readout_fraction_among_many_qudits_is_reported_at_its_qudit(value):
         made[4] = PhysicalQudit(4, 5.04e9, 50.0, 40.0, readout=readout)
         return made
 
-    refused = DispersiveReadout(efficiency=0.25, error_0to1=value)
-    assert _qudit_problems(qudits(refused)) == [
-        f"qudits[4].readout.error_0to1: {value!r} {_NOT_A_FRACTION} from 0 to 1"
-    ]
-    assert _qudit_problems({4: qudits(refused)[4]}) == [
-        f"qudits[4].readout.error_0to1: {value!r} {_NOT_A_FRACTION} from 0 to 1"
-    ]
-    kept = DispersiveReadout(efficiency=1.0, error_1to0=0.0, error_0to1=0.5)
+    refused = DispersiveReadout(efficiency=0.25, confusion=[[1.0, 0.0], [value, 0.5]])
+    [problem] = _qudit_problems(qudits(refused))
+    assert problem.startswith("qudits[4].readout.confusion: row 1 ")
+    assert _qudit_problems({4: qudits(refused)[4]}) == [problem]
+    kept = DispersiveReadout(efficiency=1.0, confusion=[[0.5, 0.5], [0.0, 1.0]])
     built = pulse.quantum_system(name="checked", qudits=qudits(kept))
     assert built.physical_qudits == qudits(kept)
 
@@ -660,12 +682,12 @@ def test_a_readout_of_another_class_builds_beside_checked_ones():
     qudits = {
         0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=Counted()),
         1: PhysicalQudit(1, 5.1e9, 50.0, 40.0, readout=DispersiveReadout(efficiency=0.9)),
-        2: PhysicalQudit(2, 5.2e9, 50.0, 40.0, readout=Tuned(error_1to0=0.01)),
+        2: PhysicalQudit(2, 5.2e9, 50.0, 40.0, readout=Tuned(confusion=[[1, 0], [0.01, 0.99]])),
     }
     assert pulse.quantum_system(name="checked", qudits=qudits).physical_qudits == qudits
-    qudits[2] = PhysicalQudit(2, 5.2e9, 50.0, 40.0, readout=Tuned(error_1to0=1.5))
+    qudits[2] = PhysicalQudit(2, 5.2e9, 50.0, 40.0, readout=Tuned(confusion=[[1, 0], [1.5, 0]]))
     [problem] = _qudit_problems(qudits)
-    assert problem.startswith("qudits[2].readout.error_1to0: 1.5 is not a finite number in [0, 1]")
+    assert problem.startswith("qudits[2].readout.confusion: row 1 [1.5, 0.0] has an entry")
 
 
 @pytest.mark.parametrize("alpha", [math.nan, math.inf, "-2.5e8"])

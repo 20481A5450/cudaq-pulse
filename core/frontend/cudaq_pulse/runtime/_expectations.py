@@ -39,6 +39,7 @@ matrix). Everything else is refused by name.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -234,7 +235,7 @@ def _simulated(
     clock_ghz: float,
     dephasing: str,
     handlers: Any,
-    readout: str,
+    readout: Any,
     branches: Any,
 ) -> SimulationResult:
     """``simulate()`` of *lowered*, a program that takes expectations, on
@@ -244,8 +245,6 @@ def _simulated(
         raise _not_yet("on the GPU (backend='gpu')")
     if tuple(getattr(compiled, "classical", ())):
         raise _not_yet("with classical calls")
-    if readout != "ideal":
-        raise _not_yet(f"with readout={readout!r}")
     if branches != "all":
         raise _not_yet(f"with branches={branches!r}")
     if compiled.runtime_selects:
@@ -328,6 +327,17 @@ def _simulated(
     }
     hermitian = {n: bool(np.allclose(m, m.conj().T)) for n, m in matrices.items()}
     taken_stops = [s for s in stops if s.start / clock_ghz <= t_end]
+    model = None
+    if readout != "ideal":
+        from ._calls import ReadoutModel
+
+        model = ReadoutModel(
+            target,
+            qudits,
+            dims,
+            decay=readout == "model_with_decay",
+            matrices=readout if isinstance(readout, Mapping) else None,
+        )
 
     def value(state: Any, stop: _Stop) -> complex:
         rho = engine.density(state)
@@ -335,16 +345,17 @@ def _simulated(
         trace = complex(np.trace(rho))
         return complex(np.sum(matrices[stop.number] * reduced.T)) / trace
 
-    # A path: (state, time, path entries for the walk, (key, level) per
-    # measurement, the next stop's index, values by statement number).
+    # A path: (state, time, path entries for the walk, (key, reported level)
+    # per measurement, the next stop's index, values by statement number,
+    # the true level by key).
     seen: dict[tuple[int, tuple[int, ...]], Measurement] = {}
-    leaves: list[tuple[Any, list[Any], dict[int, complex]]] = []
+    leaves: list[tuple[Any, list[Any], dict[int, complex], dict[Any, int]]] = []
     norm = engine.weight(state)
-    stack: list[tuple[Any, float, list[list[int]], list[Any], int, dict[int, complex]]] = [
-        (state, t_start, [], [], 0, {})
-    ]
+    stack: list[
+        tuple[Any, float, list[list[int]], list[Any], int, dict[int, complex], dict[Any, int]]
+    ] = [(state, t_start, [], [], 0, {}, {})]
     while stack:
-        state, t, entries, path, i, values = stack.pop()
+        state, t, entries, path, i, values, truth = stack.pop()
         found = module.expectation_stops(entries)
         if found is not None and found[4] > t_end:
             found = None
@@ -363,7 +374,7 @@ def _simulated(
         if found is None:
             if t_end > t:
                 state = engine.evolve(state, entries, t, t_end)
-            leaves.append((state, path, values))
+            leaves.append((state, path, values, truth))
             continue
         index, iteration, qudit, start, end = found
         if end > t:
@@ -377,16 +388,20 @@ def _simulated(
         for k in range(dims[m]):
             branch = engine.project(state, dims, m, k)
             if max(engine.weight(branch), 0.0) > _NEGLIGIBLE * norm:
-                children.append(
-                    (
-                        branch,
-                        t,
-                        [*entries, [index, *iteration, k]],
-                        [*path, (key, k)],
-                        i,
-                        dict(values),
+                # The walk follows the reported level; with a readout model a
+                # true level splits into each it is reported as.
+                for r, p in [(k, 1.0)] if model is None else model.reports(m, k):
+                    children.append(
+                        (
+                            branch if p == 1.0 else branch * p,
+                            t,
+                            [*entries, [index, *iteration, r]],
+                            [*path, (key, r)],
+                            i,
+                            dict(values),
+                            {**truth, key: k},
+                        )
                     )
-                )
         # Depth first, outcomes in increasing order.
         stack.extend(reversed(children))
 
@@ -394,7 +409,8 @@ def _simulated(
     rho = np.zeros((dim, dim), dtype=np.complex128)
     out_branches = []
     weights = []
-    for leaf, path, _ in leaves:
+    true_rows: list[list[int]] | None = None if model is None else []
+    for leaf, path, _, truth in leaves:
         density = engine.density(leaf)
         rho += density
         outcomes = [-1] * len(measurements)
@@ -403,8 +419,13 @@ def _simulated(
         weight = float(np.real(np.trace(density)))
         weights.append(weight)
         out_branches.append(Branch(tuple(outcomes), weight))
+        if true_rows is not None:
+            true = [-1] * len(measurements)
+            for key, _ in path:
+                true[column[key]] = truth[key]
+            true_rows.append(true)
     shots = None
-    records = None
+    records = true_records = None
     if shots_count is not None:
         p = np.maximum(np.array(weights), 0.0)
         rng = np.random.default_rng(seed)
@@ -412,8 +433,18 @@ def _simulated(
         rows = []
         for branch, count in zip(out_branches, shots.tolist(), strict=True):
             rows.extend([list(branch.levels)] * int(count))
-        records = np.array(rows, dtype=np.int64).reshape(len(rows), len(measurements))
-        rng.shuffle(records)
+        width = len(measurements)
+        records = np.array(rows, dtype=np.int64).reshape(len(rows), width)
+        if true_rows is None:
+            rng.shuffle(records)
+            true_records = records
+        else:
+            # One order for both, the one shuffle() would give the records
+            # alone, so each shot's rows stay paired.
+            order = rng.permutation(len(rows))
+            records = records[order]
+            trues = np.array(true_rows, dtype=np.int64).reshape(len(true_rows), width)
+            true_records = np.repeat(trues, shots.astype(np.int64), axis=0)[order]
     result = SimulationResult(
         density_matrix=rho,
         dims=dims,
@@ -422,11 +453,12 @@ def _simulated(
         branches=out_branches,
         records=records,
         times_ns=(t_start, t_end),
-        _states=[leaf for leaf, _, _ in leaves],
+        true_records=true_records,
+        _states=[leaf for leaf, _, _, _ in leaves],
     )
     numbers = sorted({s.number for s in stops})
     table = np.full((len(leaves), len(numbers)), np.nan, dtype=np.complex128)
-    for b, (_, _, values) in enumerate(leaves):
+    for b, (_, _, values, _) in enumerate(leaves):
         for j, number in enumerate(numbers):
             if number in values:
                 table[b, j] = values[number]

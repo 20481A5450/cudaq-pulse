@@ -185,7 +185,7 @@ class IQModel:
                     f"{problem}: IQ points are synthesized from a DispersiveReadout"
                 )
             # DispersiveReadout._fields and ReadoutPulse._fields, in their order.
-            f_r, chi, linewidth, eta, _, _, depletion = r._values
+            f_r, chi, linewidth, eta, _, depletion = r._values
             pulse = q._calibrations.get("readout") or ReadoutPulse()
             _, amp, _, tau, photons = pulse._values
             if chi is None or linewidth is None:

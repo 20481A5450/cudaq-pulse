@@ -164,7 +164,10 @@ class SimulationResult:
     did not measure), its probability and its classical calls.
     ``records`` holds one row of levels per shot, -1 where the shot did not
     take the measurement, and ``returned`` what the kernel returned, for all
-    shots. With
+    shots. The levels are those reported: with a readout model
+    (``simulate(readout=...)``) a level may be reported as another, and
+    ``true_records`` holds, row for row, the level each measured qudit was
+    in (with ``readout="ideal"`` it is ``records``). With
     ``branches="sampled"``, ``branches`` holds the branches the shots took,
     each with the fraction of shots that took it, and the state is their
     average. ``postselect`` gives the result over the branches a test
@@ -181,6 +184,10 @@ class SimulationResult:
     #: The probability of the branches this result keeps: 1.0 unless
     #: ``postselect`` made it.
     acceptance: float = 1.0
+    #: The true level of each measurement of each shot, row for row with
+    #: ``records`` (which holds the reported ones); ``records`` itself
+    #: where every level is reported as it is.
+    true_records: npt.NDArray[np.int64] | None = None
     _states: list[Any] = field(default_factory=list, repr=False)
 
     def __repr__(self) -> str:
@@ -239,13 +246,19 @@ class SimulationResult:
             density = _Backend.density(state)
             rho += density * (branch.probability / float(np.real(np.trace(density))))
         records = self.records
+        true_records = self.true_records
         if records is not None:
             taken = {b.levels for b, k in zip(branches, kept, strict=True) if k}
             if taken.isdisjoint(b.levels for b, k in zip(branches, kept, strict=True) if not k):
                 rows = [tuple(row) in taken for row in records.tolist()]
-                records = records[np.array(rows, dtype=bool)] if rows else records
+                if rows:
+                    chosen = np.array(rows, dtype=bool)
+                    same = true_records is records
+                    records = records[chosen]
+                    if true_records is not None:
+                        true_records = records if same else true_records[chosen]
             else:
-                records = None
+                records = true_records = None
         out = SimulationResult(
             density_matrix=rho / accepted,
             dims=self.dims,
@@ -259,6 +272,7 @@ class SimulationResult:
             records=records,
             times_ns=self.times_ns,
             acceptance=self.acceptance * accepted,
+            true_records=true_records,
             _states=[s for s, k in zip(states, kept, strict=True) if k],
         )
         if "_expected" in self.__dict__:
@@ -363,6 +377,46 @@ def _check_seed(seed: Any) -> None:
         raise InvalidTypeError(f"seed must be a non-negative int, got {seed!r}")
 
 
+# ``simulate(readout=)`` other than one of its names: a mapping from qudits of
+# *lowered* (quantum system indices or handles) to confusion matrices, as a
+# dict by index of each matrix as ``DispersiveReadout`` holds it.
+def _readout_matrices(readout: Any, lowered: ScheduledKernel) -> dict[int, Any]:
+    from ..quantum_systems.base import _confusion_problem, _matrix
+
+    if isinstance(readout, str):
+        raise InvalidValueError(
+            f"unknown readout {readout!r}; choose 'ideal', 'model' or 'model_with_decay', or "
+            "give a confusion matrix by qudit, as readout={q: [[0.98, 0.02], [0.1, 0.9]]}"
+        )
+    if not isinstance(readout, Mapping):
+        raise InvalidTypeError(
+            "readout is 'ideal', 'model', 'model_with_decay' or a mapping from qudits to "
+            f"confusion matrices; got {type(readout).__name__}"
+        )
+    matrices: dict[int, Any] = {}
+    for key, given in readout.items():
+        index = _as_index(key)
+        if index is None:
+            index = _as_index(getattr(key, "index", None))
+        if index is None or index not in lowered.qudits:
+            raise InvalidValueError(
+                f"readout gives a matrix for {key!r}, which is not a qudit the program "
+                f"measures or drives; it uses qudits {list(lowered.qudits)}"
+            )
+        try:
+            matrix = _matrix(given)
+        except InvalidTypeError:
+            raise InvalidTypeError(
+                f"readout[{index}] is a confusion matrix of numbers, one row per true level "
+                f"and one column per reported level; got {given!r}"
+            ) from None
+        wrong = _confusion_problem(matrix)
+        if wrong is not None:
+            raise InvalidValueError(f"readout[{index}]: the confusion matrix {wrong}")
+        matrices[index] = matrix
+    return matrices
+
+
 def simulate(
     program: Kernel[...] | CompiledKernel[...] | ScheduledKernel,
     /,
@@ -377,7 +431,7 @@ def simulate(
     integrator: str = "rk4",
     dephasing: str = "t2_star",
     handlers: Mapping[str, Callable[..., Any]] | None = None,
-    readout: str = "ideal",
+    readout: str | Mapping[Any, Any] = "ideal",
     latency_branching: bool = False,
     quantum_system: Any = None,
     branches: BranchCoverage | str = BranchCoverage.ALL,
@@ -459,10 +513,18 @@ def simulate(
         branches or wait lengths take effect exactly.
     readout:
         ``"ideal"`` (the default) reports the measured level. ``"model"``
-        reports through each qubit's assignment errors (its
-        ``DispersiveReadout``'s ``error_1to0`` and ``error_0to1``) and ``"model_with_decay"`` adds
-        relaxation during the readout window; branches and calls see the
-        reported outcome, and the state is projected on the true one. A
+        reports through each qudit's assignment error, its
+        ``DispersiveReadout``'s ``confusion`` (``confusion[k][r]``: the
+        probability that true level ``k`` is reported ``r``; a level past its
+        last row, or a qudit without one, is reported as itself), and
+        ``"model_with_decay"`` adds relaxation during the readout window. A
+        mapping from qudits (quantum system indices or handles) to confusion
+        matrices, as ``readout={q: [[0.98, 0.02], [0.1, 0.9]]}``, reports
+        those qudits through the matrices given and the others as
+        ``"model"`` does; each row must be a distribution. Branches,
+        measured ifs, calls and ``records`` see the reported level,
+        whatever the matrix's size, the state is projected on the true one,
+        and ``result.true_records`` holds the true levels of each shot. A
         call that takes IQ points (``complex`` or ``list[complex]``) gets
         points synthesized per shot at each readout's true level, from its
         tone's frequency and its pulse's amplitude (``IQModel``; with
@@ -560,7 +622,7 @@ def _simulate_lowered(
     integrator: str = "rk4",
     dephasing: str = "t2_star",
     handlers: Mapping[str, Callable[..., Any]] | None = None,
-    readout: str = "ideal",
+    readout: str | Mapping[Any, Any] = "ideal",
     latency_branching: bool = False,
     quantum_system: Any = None,
     branches: BranchCoverage | str = BranchCoverage.ALL,
@@ -581,10 +643,8 @@ def _simulate_lowered(
         _check_levels(levels)
     if dephasing not in ("t2_star", "t2_echo"):
         raise InvalidValueError(f"unknown dephasing {dephasing!r}; choose 't2_star' or 't2_echo'")
-    if readout not in ("ideal", "model", "model_with_decay"):
-        raise InvalidValueError(
-            f"unknown readout {readout!r}; choose 'ideal', 'model' or 'model_with_decay'"
-        )
+    if readout.__class__ is not str or readout not in ("ideal", "model", "model_with_decay"):
+        readout = _readout_matrices(readout, lowered)
     if t_end is not None:
         t_end = as_nanoseconds(t_end)
         # A float is the common case and needs no look at its class's bases.
@@ -1256,7 +1316,7 @@ def _simulate_compiled(
     clock_ghz: float,
     dephasing: str = "t2_star",
     handlers: Mapping[str, Callable[..., Any]] | None = None,
-    readout: str = "ideal",
+    readout: str | Mapping[Any, Any] = "ideal",
     latency_branching: bool = False,
     sampled: bool = False,
     cpu_backend: Callable[..., _Backend] = _CpuBackend,
@@ -1440,6 +1500,7 @@ def _simulate_compiled(
         branches=branches,
         records=records,
         times_ns=(t_start, t_end),
+        true_records=records,
         _states=[leaf for leaf, _, _ in leaves],
     )
 
@@ -1628,7 +1689,7 @@ def _simulate_tree(
     handlers: Mapping[str, Callable[..., Any]] | None,
     compiled: Any,
     target: Any,
-    readout: str,
+    readout: str | Mapping[int, Any],
     latency_branching: bool,
     clock_ghz: float,
     mode: Mapping[int, int],
@@ -1646,7 +1707,13 @@ def _simulate_tree(
     model = (
         None
         if readout == "ideal"
-        else ReadoutModel(target, compiled.qudits, dims, decay=readout == "model_with_decay")
+        else ReadoutModel(
+            target,
+            compiled.qudits,
+            dims,
+            decay=readout == "model_with_decay",
+            matrices=readout if isinstance(readout, Mapping) else None,
+        )
     )
     leaves, seen_raw = simulate_tree(
         module,
@@ -1679,6 +1746,10 @@ def _simulate_tree(
     rho = np.zeros((dim, dim), dtype=np.complex128)
     branches = []
     rows = []
+    # With a readout model, each leaf's true levels beside its reported ones,
+    # and its shots.
+    true_rows: list[list[int]] | None = None if model is None else []
+    shots: list[int] = []
     for leaf in leaves:
         density = engine.density(leaf.state)
         if sampled:
@@ -1695,10 +1766,28 @@ def _simulate_tree(
             Branch(tuple(outcomes), float(np.real(np.trace(density))), tuple(leaf.calls))
         )
         rows.extend([outcomes] * leaf.count)
-    records = None
+        if true_rows is not None:
+            true = [-1] * len(measurements)
+            truth = leaf.truth or {}
+            for key, k in leaf.path:
+                true[column[key]] = truth.get(key, k)
+            true_rows.append(true)
+            shots.append(leaf.count)
+    records = true_records = None
     if shots_count is not None:
-        records = np.array(rows, dtype=np.int64).reshape(len(rows), len(measurements))
-        rng.shuffle(records)
+        width = len(measurements)
+        records = np.array(rows, dtype=np.int64).reshape(len(rows), width)
+        if true_rows is None:
+            rng.shuffle(records)
+            true_records = records
+        else:
+            # One order for both, the one shuffle() would give the records
+            # alone, so that the rows stay paired and every seed's records are
+            # what they are without the true levels.
+            order = rng.permutation(len(rows))
+            records = records[order]
+            trues = np.array(true_rows, dtype=np.int64).reshape(len(true_rows), width)
+            true_records = np.repeat(trues, shots, axis=0)[order]
     return SimulationResult(
         density_matrix=rho,
         dims=dims,
@@ -1707,6 +1796,7 @@ def _simulate_tree(
         branches=branches,
         records=records,
         times_ns=(t_start, t_end),
+        true_records=true_records,
         _states=[leaf.state for leaf in leaves],
     )
 

@@ -192,7 +192,8 @@ A simulation starts each qudit in its thermal mixture and relaxes it with
 its T1. It dephases with T2*, or with the echo T2 under
 ``simulate(..., dephasing="t2_echo")``. The readout assignment error
 applies under ``simulate(..., readout="model")``; it is the chance that a
-readout reports the wrong one of the two lowest levels.
+readout reports the wrong one of the two lowest levels, the off-diagonal
+entries of the readout's ``confusion``.
 
 Calibrated gates
 ----------------

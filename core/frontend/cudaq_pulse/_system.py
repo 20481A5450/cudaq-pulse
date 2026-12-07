@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from ._move_lines import MoveLine
     from ._op_classes import OpClass
     from ._op_tables import OpCycles
+    from ._shot_time import Shot
     from .compiler import ScheduledKernel, _MachineModel
     from .controller import WaveformMemoryScope
     from .quantum_systems.base import _Description
@@ -1176,6 +1177,12 @@ class Controller:
     takes one with ``get_move_line()``. None by default; names are unique
     among them. A move line's rules are code: ``as_dict()`` and a system file
     cannot hold a controller that has move lines, and no export lists them.
+    ``shot``: what one shot costs the controller beside its program, a
+    ``cudaq_pulse.controller.Shot`` of its overhead between shots, the
+    transfer of each readout's result and the period its shots start on
+    (``None`` by default: nothing). ``ScheduledKernel.shot_duration`` adds
+    them up. ``as_dict()`` and a system file hold it when it is stated, and
+    no export lists it.
     """
 
     clock_ghz: float | None = None
@@ -1214,6 +1221,7 @@ class Controller:
     max_slew_per_ns: float | None = None
     max_frequency_offset_hz: float | None = None
     move_lines: Sequence[MoveLine] = ()
+    shot: Shot | None = None
 
     if TYPE_CHECKING:
         # peer_latency_cycles as an outcome counts it: 0 where none is stated.
@@ -1514,6 +1522,10 @@ class Controller:
             from ._move_lines import move_lines
 
             object.__setattr__(self, "move_lines", move_lines(self.move_lines))
+        if self.shot is not None:
+            from ._shot_time import shot_of
+
+            object.__setattr__(self, "shot", shot_of(self.shot))
 
     def __hash__(self) -> int:
         # The limits of its lines' output only tell equal controllers apart.
@@ -1559,6 +1571,9 @@ class Controller:
             from ._move_lines import file_data as reaching_data
 
             reaching_data(self, data)
+        # What a shot costs it, where stated: in no export.
+        if self.shot is not None:
+            data["shot"] = self.shot.as_dict()
         return data
 
     def _as_limits(self) -> dict[str, Any]:
@@ -3618,7 +3633,10 @@ def _component_data(member: str, component: Any) -> dict[str, Any] | None:
             f"a system file holds a qudit's {member} as one of {', '.join(kinds)}; "
             f"got a {type(component).__name__}"
         )
-    return {"kind": kind, **dict(zip(component._fields, component._values, strict=True))}
+    data = {"kind": kind, **dict(zip(component._fields, component._values, strict=True))}
+    if data.get("confusion") is not None:
+        data["confusion"] = [list(row) for row in data["confusion"]]
+    return data
 
 
 def _calibration_data(calibrations: Mapping[Any, Any]) -> list[dict[str, Any]]:
@@ -3804,6 +3822,37 @@ def _config_systems(
     return target, control
 
 
+def _two_level_confusion(
+    data: Mapping[str, Any], path: str, reader: _Reader
+) -> dict[str, Any] | None:
+    """A readout's *data* as a system file written before ``confusion``
+    holds it, with ``error_1to0`` and ``error_0to1`` (each 0 where left
+    out) read as the matrix ``[[1 - error_0to1, error_0to1], [error_1to0, 1
+    - error_1to0]]``, or ``None`` (both 0). A file that states both forms
+    is refused."""
+    given = dict(data)
+    to0 = given.pop("error_1to0", 0.0)
+    to1 = given.pop("error_0to1", 0.0)
+    if given.get("confusion") is not None:
+        reader.problem(
+            f"{path}.confusion",
+            "is given with error_1to0 or error_0to1, which the matrix replaces",
+            fix="state the assignment error once, as confusion",
+        )
+        return None
+    for name, value in (("error_1to0", to0), ("error_0to1", to1)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            reader.problem(
+                f"{path}.{name}", "is not a number", value, fix="give a fraction from 0 to 1"
+            )
+            return None
+    if to0 or to1:
+        from .quantum_systems.base import _two_state_confusion
+
+        given["confusion"] = _two_state_confusion(to1, to0)
+    return given
+
+
 class _Reader:
     """Builds objects from a system file's data, collecting a ``Problem``
     for everything wrong instead of stopping at the first."""
@@ -3858,6 +3907,12 @@ class _Reader:
             )
             return None
         known = made._fields
+        if member == "readout" and not {"error_1to0", "error_0to1"}.isdisjoint(data):
+            # Written before the readout stated its confusion matrix: its two
+            # assignment errors are that matrix of two levels.
+            data = _two_level_confusion(data, path, self)
+            if data is None:
+                return None
         self.mapping(data, path, ("kind", *known))
         return self.build(path, made, **{k: data[k] for k in known if k in data})
 

@@ -273,7 +273,7 @@ def test_readout_errors_are_reported_and_seen_by_calls():
         seen.append(bits[0])
         return [bits[0]]
 
-    dev = _device(readout=DispersiveReadout(error_1to0=0.1, error_0to1=0.05))
+    dev = _device(readout=DispersiveReadout(confusion=[[0.95, 0.05], [0.1, 0.9]]))
     q = dev.qudits[0]
     low = pulse.compile(decoded_reset, quantum_system=dev).lower(q)
     result = pulse.simulate(
@@ -680,7 +680,7 @@ def test_gpu_simulation_of_calls_matches_the_cpu(case):
 
 
 def test_calls_on_a_high_index_qudit_use_its_mode():
-    dev = _device(n=3, readout=DispersiveReadout(error_1to0=0.1))
+    dev = _device(n=3, readout=DispersiveReadout(confusion=[[1.0, 0.0], [0.1, 0.9]]))
     q = dev.qudits[2]
     a = pulse.simulate(
         pulse.compile(active_reset, quantum_system=dev).lower(q), initial_state=PLUS, levels=2
