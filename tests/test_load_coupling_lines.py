@@ -1,0 +1,535 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""``pulse.load`` of a function that holds a coupling line.
+
+Each coupling line gets what compile gives a line it fetches: from the
+control system the controller that drives it, its delay and its own
+timestep, and for a line driven at its tone, the tone's frequency and its
+following of the qudits' drive tones from the quantum system. The loaded
+program is the kernel compiled on that control system: its schedule, fine
+delays, lines, check, the starts of its pulses and tone changes, and its
+simulation, with ``schedule=`` and as written, in place and with calls,
+in kept loops and measured ifs, on lines with and without delays. What
+compile refuses of a coupling line, ``load`` refuses in the same words.
+"""
+
+from __future__ import annotations
+
+import re
+
+import cudaq_pulse as pulse
+import numpy as np
+import pytest
+from cudaq_pulse import Controller, ControlSystem
+from cudaq_pulse.controller import CouplingLine, DriveLine
+from cudaq_pulse.ops import (
+    drive,
+    get_coupling_line,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    set_phase,
+    shift_frequency,
+    shift_phase,
+    square,
+    sync,
+)
+from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
+
+from tests.test_load_schedule import POLICIES, module_of, unscheduled
+
+
+def _two_photon(a, b):
+    return a @ a @ b.conj().T
+
+
+def _pump(amplitude):
+    return 2.0e6 * amplitude
+
+
+# The control systems: the delays (ns) of the coupling line of qudits 0 and
+# 1 and of qudit 0's drive line, the coupling line's own timestep, and
+# whether the coupling line is on a second controller.
+MACHINES = {
+    "undelayed": {},
+    "coupling_line_delayed": {"coupling_ns": 1.5},
+    "both_delayed": {"coupling_ns": 2.0, "drive_ns": 1.0},
+    "own_timestep": {"coupling_ns": 4.0, "steps": 8},
+    "two_controllers": {"coupling_ns": 1.0, "drive_ns": 0.5, "two": True},
+}
+
+
+def control_system(
+    coupling_ns: float = 0.0, drive_ns: float = 0.0, steps: int | None = None, two: bool = False
+) -> ControlSystem:
+    own = {"cycles_per_timestep": steps} if steps else {}
+    line = CouplingLine((0, 1), delay_ns=coupling_ns, **own)
+    if two:
+        first = Controller(
+            drive_lines=[DriveLine(0, delay_ns=drive_ns)],
+            readout_lines=[0],
+            feedback_latency_cycles=30,
+        )
+        second = Controller(
+            drive_lines=[1], readout_lines=[1], feedback_latency_cycles=30
+        ).with_coupling_lines([line])
+        return ControlSystem(controllers=[first, second], reference_clock_ghz=0.1)
+    return ControlSystem(
+        controllers=[
+            Controller(
+                drive_lines=[DriveLine(0, delay_ns=drive_ns), 1],
+                readout_lines=[0, 1],
+                feedback_latency_cycles=30,
+            ).with_coupling_lines([line])
+        ]
+    )
+
+
+def machines(name: str) -> tuple[ControlSystem, ControlSystem]:
+    """The control system *name* and the same one without delays."""
+    given = MACHINES[name]
+    return control_system(**given), control_system(
+        **{key: value for key, value in given.items() if key in ("steps", "two")}
+    )
+
+
+def quantum_system(machine: ControlSystem):
+    """A storage and a buffer whose coupling a pump at its tone turns."""
+    return pulse.quantum_system(
+        name="pumped_pair",
+        qudits={
+            0: PhysicalQudit(0, 5.0e9, 50.0, 30.0, anharmonicity_hz=None),
+            1: PhysicalQudit(1, 8.0e9, 50.0, 30.0, anharmonicity_hz=None),
+        },
+        couplings=[Coupling((0, 1), 0.0, operator=_two_photon, control=_pump)],
+        model=OscillatorModel(levels={0: 4, 1: 3}),
+        control_system=machine,
+    )
+
+
+@pulse.kernel
+def in_place(a, b):
+    # A virtual Z the pump follows, a pump, a pulse at baseband and a pump
+    # at a retuned tone.
+    c = get_coupling_line(a, b)
+    da = get_drive_line(a)
+    drive(da, square(16, 0.5))
+    sync(c, da)
+    shift_phase(da.tone, 0.3)
+    drive(c, square(16, 0.4), tone=c.tone)
+    sync(c, da)
+    drive(c, square(24, 0.2))
+    shift_frequency(c.tone, 1.0e5)
+    drive(c, square(16, 0.4), tone=c.tone)
+    drive(da, square(16, 0.5))
+
+
+@pulse.kernel
+def measured_if(a, b):
+    c = get_coupling_line(a, b)
+    da = get_drive_line(a)
+    r = get_readout_line(a)
+    drive(da, square(16, 0.5))
+    drive(c, square(16, 0.4), tone=c.tone)
+    sync(c, r, da)
+    if readout(r, square(100, 0.05)):
+        shift_frequency(c.tone, 1.0e5)
+        drive(c, square(16, 0.1), tone=c.tone)
+    drive(da, square(16, 0.5))
+
+
+@pulse.kernel
+def kept_loop(a, b):
+    da = get_drive_line(a)
+    c = get_coupling_line(a, b)
+    t = c.tone
+    for _ in range(3):
+        drive(da, square(16, 0.5))
+        sync(da, c)
+        shift_phase(da.tone, 0.3)
+        drive(c, square(40, 1.0), tone=t)
+        sync(da, c)
+
+
+KERNELS = {"in_place": in_place, "measured_if": measured_if, "kept_loop": kept_loop}
+
+
+def compiled_on(kernel, machine: ControlSystem, policy: str):
+    system = quantum_system(machine)
+    return pulse.compile(
+        kernel, quantum_system=system, control_system=machine, schedule=policy, unroll_threshold=0
+    ).lower(*system.qudits)
+
+
+def as_written(lowered) -> tuple[str, list]:
+    """The module of *lowered* as a function of its qudits, scheduled as it
+    is (``timed``), and the qudits in argument order."""
+    text = lowered.mlir().replace("schedule_state<placed>", "schedule_state<timed>")
+    text, indices = module_of(type("Lowered", (), {"mlir": lambda self: text})(), None)
+    system = quantum_system(control_system())
+    return text, [system.qudits[i] for i in indices]
+
+
+def refused(call) -> tuple[str, str]:
+    with pytest.raises(Exception) as raised:
+        call()
+    return type(raised.value).__name__, str(raised.value)
+
+
+def seen(program) -> list:
+    """What is compared: the schedule, the fine delays, the lines, the
+    refusal of each export, the check, and the start of each timed
+    operation in the module."""
+    return [
+        list(program.schedule),
+        program.fine_delays,
+        list(program.lines),
+        refused(program.export_to_controller),
+        refused(lambda: program.export_to_controller(version=2)),
+        list(pulse.controller.check(program)),
+        re.findall(r"(pulse\.\w+) [^\n]*start_cycles = (\d+)", program.mlir()),
+    ]
+
+
+def simulated(program) -> np.ndarray:
+    psi = np.zeros(12, complex)
+    psi[2] = 1.0
+    return np.asarray(
+        pulse.simulate(program, initial_state=np.outer(psi, psi.conj())).density_matrix
+    )
+
+
+def assert_same(loaded, compiled) -> None:
+    assert "pulse.coupling_lines" in loaded.mlir()
+    assert seen(loaded) == seen(compiled)
+    assert np.abs(simulated(loaded) - simulated(compiled)).max() <= 1e-12
+
+
+@pytest.mark.parametrize("machine", MACHINES)
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_function_scheduled_on_load_is_the_compiled_program(kernel, policy, machine):
+    """Scheduled on load, a function that holds a coupling line is the kernel
+    compiled on that control system: its coupling line on its controller,
+    grid and delay, its pumps at the tone the quantum system gives the line,
+    which follows each virtual Z of the storage's drive tone."""
+    control, _ = machines(machine)
+    compiled = compiled_on(KERNELS[kernel], control, policy)
+    text, qudits = as_written(compiled)
+    loaded = pulse.load(
+        unscheduled(text), entry="main", qudits=qudits, control_system=control, schedule=policy
+    )
+    assert loaded.options.schedule == policy
+    assert ("scf.for" in loaded.mlir()) == (kernel == "kept_loop")
+    assert ("scf.if" in loaded.mlir()) == (kernel == "measured_if")
+    assert_same(loaded, compiled)
+
+
+@pytest.mark.parametrize("machine", MACHINES)
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_scheduled_function_is_given_its_coupling_lines_delays(kernel, policy, machine):
+    """A function scheduled as written (``timed``), here the kernel compiled
+    on the same control system without delays, loads on the delayed one as
+    the kernel compiled there: a pulse on the coupling line starts the
+    coupling line's delay later, a pulse on a drive line its drive line's,
+    and the changes of each tone are placed again."""
+    control, undelayed = machines(machine)
+    text, qudits = as_written(compiled_on(KERNELS[kernel], undelayed, policy))
+    loaded = pulse.load(text, entry="main", qudits=qudits, control_system=control)
+    assert_same(loaded, compiled_on(KERNELS[kernel], control, policy))
+
+
+GATE = """
+  func.func private @x16(%d: !pulse.drive_line, %t: !pulse.tone)
+      -> (!pulse.drive_line, !pulse.tone) attributes {pulse.length_cycles = 16 : i64,
+      pulse.schedule_state = #pulse.schedule_state<timed>} {
+    %n = arith.constant 16 : i64
+    %amp = arith.constant 0.5 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t <{duration_cycles = 16 : i64, start_cycles = 0 : i64}> :
+          !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+    return %d1, %t1 : !pulse.drive_line, !pulse.tone
+  }
+"""
+
+_T = "!pulse.drive_line, !pulse.tone"
+
+
+def with_calls(text: str, timed: bool) -> str:
+    """*text* with each drive on a drive line (a 16-cycle pulse of 0.5) a
+    call of a function that holds it, placed where the drive is when
+    *timed*."""
+    timing = r" (<\{[^}]*\}>)" if timed else ""
+    placed = r" \3" if timed else ""
+    text, found = re.subn(
+        r"= pulse\.drive (%[\w#]+), %[\w#]+, (%[\w#]+)" + timing + " : "
+        r"!pulse\.drive_line, !pulse\.waveform, !pulse\.tone -> !pulse\.drive_line, !pulse\.tone",
+        r"= pulse.call @x16(\1, \2)" + placed + f" : ({_T}) -> ({_T})",
+        text,
+    )
+    assert found >= 2
+    return text.replace("  func.func @main(", GATE + "  func.func @main(", 1)
+
+
+@pytest.mark.parametrize("machine", MACHINES)
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_beside_a_coupling_line_are_written_out_and_delayed(policy, machine):
+    """Placed calls of a gate on the storage's drive line, beside the pumps
+    of its caller: written out, each pulse is delayed with its own line,
+    and the program is the kernel compiled with the pulses in place."""
+    control, undelayed = machines(machine)
+    text, qudits = as_written(compiled_on(in_place, undelayed, policy))
+    loaded = pulse.load(
+        with_calls(text, timed=True), entry="main", qudits=qudits, control_system=control
+    )
+    assert "pulse.call" not in loaded.mlir()
+    assert_same(loaded, compiled_on(in_place, control, policy))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_call_handed_a_tone_the_pump_follows_is_refused_as_compile_refuses_it(policy):
+    """A call kept to be placed by the schedule passes is handed the
+    storage's drive tone, which the pump follows and the call's changes
+    would not turn: refused in the words compile refuses such a call in."""
+    control, _ = machines("coupling_line_delayed")
+    text, qudits = as_written(compiled_on(in_place, control, policy))
+    with pytest.raises(
+        pulse.CompilationError,
+        match=re.escape(
+            "a pulse.call is handed the drive tone of a qudit the tone of a coupling line "
+            "follows, which the call's changes would not turn: write the call's ops in the kernel"
+        ),
+    ):
+        pulse.load(
+            with_calls(unscheduled(text), timed=False),
+            entry="main",
+            qudits=qudits,
+            control_system=control,
+            schedule=policy,
+        )
+
+
+def test_the_tone_and_its_following_come_from_the_quantum_system():
+    """The module's frequency of a coupling line's tone and its marks of
+    the following are not read: the quantum system gives them, as it gives
+    a drive line's tone its frequency."""
+    control, _ = machines("undelayed")
+    compiled = compiled_on(in_place, control, "asap")
+    text, qudits = as_written(compiled)
+    assert "pulse.coupling_tone = array<i64: 0, 2, 1, -1>" in text
+    assert "{pulse.followed}" in text
+    stated = text.replace("arith.constant 2.000000e+09 : f64", "arith.constant 3.0e+09 : f64")
+    stated = stated.replace("array<i64: 0, 2, 1, -1>", "array<i64: 1, 1, 0, 1>")
+    stated = stated.replace(" {pulse.followed}", "")
+    assert stated.count("3.0e+09") == 1
+    loaded = pulse.load(stated, entry="main", qudits=qudits, control_system=control)
+    assert "pulse.coupling_tone = array<i64: 0, 2, 1, -1>" in loaded.mlir()
+    assert "{pulse.followed}" in loaded.mlir()
+    assert_same(loaded, compiled)
+
+
+@pytest.mark.parametrize("schedule", (None, "asap"))
+def test_a_coupling_line_the_control_system_lacks_is_refused_as_compile_refuses_it(schedule):
+    control, _ = machines("undelayed")
+    text, qudits = as_written(compiled_on(in_place, control, "asap"))
+    lacking = ControlSystem(controllers=[Controller(drive_lines=[0, 1], readout_lines=[0, 1])])
+    compiling = refused(lambda: compiled_on(in_place, lacking, "asap"))
+    if schedule is not None:
+        text = unscheduled(text)
+    loading = refused(
+        lambda: pulse.load(
+            text, entry="main", qudits=qudits, control_system=lacking, schedule=schedule
+        )
+    )
+    assert compiling[0] == loading[0] == "CompilationError"
+    assert compiling[1].startswith(
+        "get_coupling_line(): no coupling line of the control system acts on exactly qudits 0 and 1"
+    )
+    assert loading[1] == compiling[1]
+
+
+@pytest.mark.parametrize("schedule", (None, "asap"))
+def test_a_coupling_line_delay_off_its_timestep_is_refused_as_compile_refuses_it(schedule):
+    control, undelayed = control_system(coupling_ns=3.0, steps=8), control_system(steps=8)
+    compiling = refused(lambda: compiled_on(in_place, control, "asap"))
+    text, qudits = as_written(compiled_on(in_place, undelayed, "asap"))
+    if schedule is not None:
+        text = unscheduled(text)
+    loading = refused(
+        lambda: pulse.load(
+            text, entry="main", qudits=qudits, control_system=control, schedule=schedule
+        )
+    )
+    assert compiling[0] == loading[0] == "InvalidValueError"
+    assert "and the controller has no fine delay" in compiling[1]
+    assert loading[1] == compiling[1]
+
+
+@pulse.kernel
+def absolute_phase(a, b):
+    c = get_coupling_line(a, b)
+    da = get_drive_line(a)
+    set_phase(da.tone, 0.3)
+    drive(c, square(16, 0.4), tone=c.tone)
+
+
+def test_a_change_the_pump_cannot_follow_is_refused_as_compile_refuses_it():
+    control, _ = machines("undelayed")
+    compiling = refused(lambda: compiled_on(absolute_phase, control, "asap"))
+    text, qudits = as_written(compiled_on(in_place, control, "asap"))
+    loading = refused(
+        lambda: pulse.load(
+            text.replace("pulse.shift_phase", "pulse.set_phase", 1),
+            entry="main",
+            qudits=qudits,
+            control_system=control,
+        )
+    )
+    assert compiling == loading
+    assert compiling[1] == (
+        "set_phase() on the drive tone of qudit 0, which the tone of the coupling line of "
+        "qudits 0 and 1 follows; write it as shift_phase(tone, phase - current)"
+    )
+
+
+_AT_A_DRIVE_TONE = """
+module attributes {pulse.coupling_lines} {
+  func.func @main(%a: !pulse.qudit, %b: !pulse.qudit)
+      attributes {pulse.schedule_state = #pulse.schedule_state<timed>} {
+    %c = pulse.get_coupling_line %a, %b : (!pulse.qudit, !pulse.qudit) -> !pulse.coupling_line
+    %d, %t = pulse.get_drive_line %a : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+    %n = arith.constant 16 : i64
+    %amp = arith.constant 0.4 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %c1, %t1 = pulse.drive %c, %w, %t <{duration_cycles = 16 : i64, start_cycles = 0 : i64}> :
+          !pulse.coupling_line, !pulse.waveform, !pulse.tone -> !pulse.coupling_line, !pulse.tone
+    return
+  }
+}
+"""
+
+
+def test_a_pulse_on_a_coupling_line_at_another_lines_tone_is_refused():
+    """A coupling line plays at baseband or at its own tone, as compile
+    lets a kernel play it: a pulse at a drive line's tone is refused."""
+    control, _ = machines("undelayed")
+    system = quantum_system(control)
+    with pytest.raises(
+        pulse.CompilationError,
+        match=re.escape(
+            "load: a pulse on the coupling line of qudits 0 and 1 is at the tone of a drive "
+            "line; a coupling line plays at baseband"
+        ),
+    ):
+        pulse.load(_AT_A_DRIVE_TONE, entry="main", qudits=system.qudits, control_system=control)
+
+
+_IN_A_SCHEDULE_BLOCK = """
+module attributes {pulse.coupling_lines} {
+  func.func @main(%a: !pulse.qudit, %b: !pulse.qudit) {
+    %c = pulse.get_coupling_line %a, %b : (!pulse.qudit, !pulse.qudit) -> !pulse.coupling_line
+    %d, %t = pulse.get_drive_line %a : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+    %n = arith.constant 16 : i64
+    %amp = arith.constant 0.4 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %c1 = pulse.drive_baseband %c, %w :
+          !pulse.coupling_line, !pulse.waveform -> !pulse.coupling_line
+    %d1, %t1 = pulse.schedule_block asap (%d, %t) :
+          (!pulse.drive_line, !pulse.tone) -> (!pulse.drive_line, !pulse.tone) {
+    ^bb0(%x: !pulse.drive_line, %y: !pulse.tone):
+      %x1, %y1 = pulse.drive %x, %w, %y :
+            !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+      pulse.yield %x1, %y1 : !pulse.drive_line, !pulse.tone
+    }
+    return
+  }
+}
+"""
+
+
+def test_a_schedule_block_beside_a_coupling_line_is_refused_by_name():
+    """The passes do not schedule a block of its own beside a coupling line
+    yet, as compile refuses a kernel's own schedule beside one."""
+    control, _ = machines("undelayed")
+    system = quantum_system(control)
+    with pytest.raises(
+        pulse.UnsupportedError,
+        match=re.escape(
+            "a program that holds a coupling line cannot hold a schedule block "
+            "(pulse.schedule_block) yet"
+        ),
+    ):
+        pulse.load(
+            _IN_A_SCHEDULE_BLOCK,
+            entry="main",
+            qudits=system.qudits,
+            control_system=control,
+            schedule="asap",
+        )
+
+
+@pytest.mark.parametrize(("kernel", "turned"), (("in_place", 0.3), ("measured_if", 0.0)))
+def test_the_map_of_a_program_that_holds_a_coupling_line_is_its_simulation(kernel, turned):
+    """``simulate_map`` of a program that holds a coupling line, loaded or
+    compiled: the simulation of each state, seen from the tone of the drive
+    line of each qudit as it ends (qudit 0's turned by its virtual Z); the
+    pump's tone is no qudit's reference."""
+    control, _ = machines("coupling_line_delayed")
+    compiled = compiled_on(KERNELS[kernel], control, "asap")
+    text, qudits = as_written(compiled)
+    loaded = pulse.load(
+        unscheduled(text), entry="main", qudits=qudits, control_system=control, schedule="asap"
+    )
+    levels = {0: 3, 1: 2}
+    mapped = pulse.simulate_map(loaded, levels=levels)
+    assert (
+        np.abs(
+            mapped.superoperator - pulse.simulate_map(compiled, levels=levels).superoperator
+        ).max()
+        <= 1e-12
+    )
+    rng = np.random.default_rng(7)
+    psi = rng.normal(size=6) + 1j * rng.normal(size=6)
+    psi /= np.linalg.norm(psi)
+    rho = np.asarray(pulse.simulate(loaded, initial_state=psi, levels=levels).density_matrix)
+    # Qudit 0 is the faster index of the state.
+    seen_from = np.diag(np.exp(1j * turned * (np.arange(6) % 3)))
+    assert (
+        np.abs(mapped(np.outer(psi, psi.conj())) - seen_from @ rho @ seen_from.conj().T).max()
+        <= 1e-9
+    )
+
+
+def test_a_tuning_pulse_at_baseband_loads_and_maps_as_compiled():
+    """A pulse at baseband on the coupling line of one tunable qudit, the
+    line delayed: loaded as written, its schedule, simulation and map are
+    the compiled kernel's."""
+    from tests.test_coupling_lines_control_system import _system, flux
+
+    line = CouplingLine(0, amplitude_per_volt=0.52, max_volts=1.0, delay_ns=2.0)
+    box = Controller(drive_lines=[0, 1], readout_lines=[0, 1]).with_coupling_lines([line])
+    undelayed = Controller(drive_lines=[0, 1], readout_lines=[0, 1]).with_coupling_lines(
+        [CouplingLine(0, amplitude_per_volt=0.52, max_volts=1.0)]
+    )
+    system = _system(box)
+    compiled = pulse.compile(flux, quantum_system=system).lower(*system.qudits)
+    other = _system(undelayed)
+    written = pulse.compile(flux, quantum_system=other).lower(*other.qudits)
+    text, indices = module_of(written, None)
+    loaded = pulse.load(
+        text,
+        entry="main",
+        qudits=[system.qudits[i] for i in indices],
+        control_system=system.control_system,
+    )
+    assert [(e.line, e.start_cycles) for e in loaded.schedule] == [(0, 2), (1, 20)]
+    assert list(loaded.schedule) == list(compiled.schedule)
+    assert list(loaded.lines) == list(compiled.lines)
+    rho = [np.asarray(pulse.simulate(p, levels=2).density_matrix) for p in (loaded, compiled)]
+    assert np.abs(rho[0] - rho[1]).max() <= 1e-12
+    maps = [pulse.simulate_map(p, levels=2).superoperator for p in (loaded, compiled)]
+    assert np.abs(maps[0] - maps[1]).max() <= 1e-12

@@ -62,6 +62,7 @@
 #include "cudaq-pulse/Transforms/Passes.h"
 
 #include "ContextDialects.h"
+#include "LoadedLineDelays.h"
 
 namespace pulse {
 /// The rules a function a pulse.call runs keeps (PulseCallCheck.cpp).
@@ -859,6 +860,11 @@ public:
     mlir::OwningOpRef<mlir::ModuleOp> module(
         mlir::ModuleOp::create(loc, mlir::StringRef(entry)));
     module->getOperation()->setAttr(pulse::kControlSystemAttr, controlSystem);
+    // A module that holds a coupling line says so, as its ops verify only
+    // there.
+    if ((*source)->hasAttr(pulse::kCouplingLinesAttr))
+      module->getOperation()->setAttr(pulse::kCouplingLinesAttr,
+                                      builder_.getUnitAttr());
     // The classical functions the program calls are stated by the module,
     // beside its functions; the links they travel on are the control
     // system's, written by the caller.
@@ -969,6 +975,11 @@ public:
     // a simulation writes on its own copy) are not a module's to state: a
     // loaded program takes every answer while it runs.
     Marked marked{main, entry, std::nullopt};
+    // The marks compile gives the tone of a coupling line and the changes
+    // that tone follows are given again from the quantum system once the
+    // function is bound (loader::placeCouplingLines): the module's are not
+    // read.
+    const bool coupled = (*source)->hasAttr(pulse::kCouplingLinesAttr);
     main.walk([&](mlir::Operation *op) {
       if (op == main.getOperation())
         return;
@@ -980,7 +991,8 @@ public:
       llvm::ArrayRef<mlir::StringAttr> own = op->getName().getAttributeNames();
       mlir::NamedAttrList attributes;
       for (mlir::NamedAttribute attribute : stated)
-        if (attribute.getName().getValue().starts_with("pulse.") ||
+        if ((attribute.getName().getValue().starts_with("pulse.") &&
+             !(coupled && isToneMark(attribute.getName().getValue()))) ||
             (attribute.getName().getValue() == "classical.variable" &&
              isRunTimeWait(op, marked)) ||
             llvm::is_contained(own, attribute.getName()) ||
@@ -1019,16 +1031,24 @@ public:
   }
 
 private:
+  /// Whether `name` is a mark compile gives the tone of a coupling line, or a
+  /// change that tone follows.
+  static bool isToneMark(llvm::StringRef name) {
+    return name == pulse::kCouplingToneAttr || name == pulse::kFollowedAttr ||
+           name == pulse::kUnplacedAttr;
+  }
   /// Whether a value of `type` stands for a physical line, tone or link, or
   /// for the qudit a line is acquired from.
   static bool isHandle(mlir::Type type) {
     return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                     pulse::ToneType, pulse::QuditType, classical::LinkType>(
-        type);
+                     pulse::ToneType, pulse::QuditType, classical::LinkType,
+                     pulse::CouplingLineType>(type);
   }
   static const char *handleName(mlir::Type type) {
     if (mlir::isa<pulse::DriveLineType>(type))
       return "drive line";
+    if (mlir::isa<pulse::CouplingLineType>(type))
+      return "coupling line";
     if (mlir::isa<pulse::ReadoutLineType>(type))
       return "readout line";
     if (mlir::isa<pulse::QuditType>(type))
@@ -1523,6 +1543,17 @@ private:
         return false;
       if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(one))
         return (*this)(one->getOperand(0)) == (*this)(other->getOperand(0));
+      // A coupling line is named by the set of its qudits.
+      if (mlir::isa<pulse::GetCouplingLineOp>(one)) {
+        if (one->getNumOperands() != other->getNumOperands())
+          return false;
+        for (mlir::Value qudit : one->getOperands())
+          if (llvm::none_of(other->getOperands(), [&](mlir::Value given) {
+                return (*this)(given) == (*this)(qudit);
+              }))
+            return false;
+        return true;
+      }
       if (one->getName().getStringRef() != "classical.get_link")
         return false;
       auto id = one->getAttrOfType<mlir::IntegerAttr>("device");
@@ -1551,6 +1582,14 @@ private:
                                                        : "the readout line";
         std::string of = qudit((*this)(made->getOperand(0)));
         return of.empty() ? line : line + " of " + of;
+      }
+      if (mlir::isa<pulse::GetCouplingLineOp>(made)) {
+        std::string line = "the coupling line";
+        for (auto [index, given] : llvm::enumerate(made->getOperands())) {
+          std::string of = qudit((*this)(given));
+          line += (index ? " and " : " of ") + (of.empty() ? "a qudit" : of);
+        }
+        return line;
       }
       if (auto id = made->getAttrOfType<mlir::IntegerAttr>("device");
           id && made->getName().getStringRef() == "classical.get_link")
@@ -1904,44 +1943,153 @@ bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {
 }
 
 bool applyLineDelays(mlir::ModuleOp module) {
-  auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
-  if (!main || pulse::scheduleStateOf(main) != pulse::ScheduleState::Timed)
-    return false;
-  const pulse::ClockAttributes clocks(module);
-  if (!clocks.delayed())
-    return false;
-  pulse::LineDelays lines(clocks);
-  constexpr int64_t longest = int64_t(1) << 60;
-  bool moved = false;
-  main.walk([&](mlir::Operation *op) {
-    std::optional<int64_t> start = pulse::startCycles(op);
-    if (!start)
+  // A pulse on a coupling line is moved by its own line's delay, which the
+  // variant that knows its ops reads (LoaderCoupled.cpp).
+  if (pulse::saysCouplingLines(module)) [[unlikely]]
+    return applyCoupledLineDelays(module);
+  return moveByLineDelays(module);
+}
+
+namespace {
+
+/// The acquisition (pulse.get_coupling_line, pulse.get_drive_line,
+/// pulse.get_readout_line) or the pulse.tone `value` is a version of,
+/// followed back as what reads the program follows it; null for any other.
+mlir::Operation *madeBy(mlir::Value value) {
+  while (value) {
+    mlir::Operation *made = value.getDefiningOp();
+    if (made && mlir::isa<pulse::GetCouplingLineOp, pulse::GetDriveLineOp,
+                          pulse::GetReadoutLineOp, pulse::ToneOp>(made))
+      return made;
+    value = pulse::linearPredecessor(value);
+  }
+  return nullptr;
+}
+
+/// The indices of the qudits the coupling line `fetch` reaches, ascending:
+/// the line's name. -1 for a qudit not bound.
+std::vector<int64_t> lineName(mlir::Operation *fetch) {
+  std::vector<int64_t> qudits;
+  for (mlir::Value qudit : fetch->getOperands()) {
+    auto alloc = qudit.getDefiningOp<pulse::QuditAllocOp>();
+    qudits.push_back(alloc ? alloc.getQuditAttr().getInt() : -1);
+  }
+  std::sort(qudits.begin(), qudits.end());
+  return qudits;
+}
+
+std::string shownLine(const std::vector<int64_t> &qudits) {
+  std::string shown = qudits.size() > 1 ? "qudits " : "qudit ";
+  for (size_t i = 0; i < qudits.size(); ++i)
+    shown += (i == 0                   ? ""
+              : i + 1 == qudits.size() ? " and "
+                                       : ", ") +
+             std::to_string(qudits[i]);
+  return "the coupling line of " + shown;
+}
+
+/// Each pulse at a tone on a coupling line of `main`: the line's name and
+/// the pulse.tone the pulse is at, checked to be the line's own.
+template <typename Each>
+void tonedPulses(mlir::func::FuncOp main, Each &&each) {
+  std::map<std::vector<int64_t>, mlir::Operation *> toneOf;
+  llvm::DenseMap<mlir::Operation *, std::vector<int64_t>> lineOf;
+  main.walk([&](pulse::DriveOp drive) {
+    if (!mlir::isa<pulse::CouplingLineType>(drive.getLine().getType()))
       return;
-    // Tone changes are placed again once the pulses have moved (the
-    // binding runs pulse-frame-changes), as for a compiled program.
-    int64_t shift = lines.of(op);
-    if (shift == 0)
+    mlir::Operation *fetch = madeBy(drive.getLine());
+    if (!fetch || !mlir::isa<pulse::GetCouplingLineOp>(fetch))
       return;
-    llvm::SmallVector<int64_t, 2> last;
-    for (mlir::scf::ForOp loop : pulse::enclosingLoops(op, main))
-      last.push_back(
-          std::max<int64_t>(0, pulse::constantTripCount(loop).value_or(1) - 1));
-    // The loader held every start in the last trip and every duration to
-    // 2^50 cycles, and a delay is at most 2^60: the sum does not overflow.
-    if (pulse::scheduledStart(op, last).value_or(*start) +
-            pulse::durationCycles(op).value_or(0) + shift >
-        longest)
+    std::vector<int64_t> name = lineName(fetch);
+    mlir::Operation *tone = madeBy(drive.getTone());
+    auto refuse = [&](const std::string &why) {
       throw std::invalid_argument(
-          "load: the program lasts more than 2**60 cycles with its lines "
-          "delayed (their delay_ns), more than a schedule counts");
-    pulse::setStartCycles(op, *start + shift);
-    moved = true;
+          "load: a pulse on " + shownLine(name) + " is at " + why +
+          "; a coupling line plays at baseband (pulse.drive_baseband), or at "
+          "its own tone, a pulse.tone driven on that line alone: a coupling "
+          "line takes no other tone");
+    };
+    if (!tone || !mlir::isa<pulse::ToneOp>(tone))
+      refuse(tone && mlir::isa<pulse::GetDriveLineOp>(tone)
+                 ? "the tone of a drive line"
+             : tone ? "the tone of a readout line"
+                    : "a tone the function does not make");
+    auto [line, made] = toneOf.try_emplace(name, tone);
+    if (line->second != tone)
+      refuse("a second pulse.tone of that line");
+    auto [found, first] = lineOf.try_emplace(tone, name);
+    if (found->second != name)
+      refuse("the tone of " + shownLine(found->second));
+    each(name, tone);
   });
-  if (moved)
-    main->setAttr(pulse::kScheduleStateAttr,
-                  pulse::ScheduleStateAttr::get(module.getContext(),
-                                                pulse::ScheduleState::Placed));
-  return moved;
+}
+
+} // namespace
+
+std::vector<LoadedCouplingLine> couplingLines(mlir::ModuleOp module) {
+  std::vector<LoadedCouplingLine> lines;
+  auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+  if (!main || !pulse::saysCouplingLines(module))
+    return lines;
+  std::map<std::vector<int64_t>, bool> named;
+  main.walk([&](pulse::GetCouplingLineOp fetch) {
+    named.try_emplace(lineName(fetch), false);
+  });
+  tonedPulses(main, [&](const std::vector<int64_t> &name, mlir::Operation *) {
+    named[name] = true;
+  });
+  for (const auto &[name, toned] : named)
+    lines.emplace_back(name, toned);
+  return lines;
+}
+
+void placeCouplingLines(mlir::ModuleOp module,
+                        const std::vector<CouplingLineFacts> &facts) {
+  auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+  if (!main)
+    return;
+  std::map<std::vector<int64_t>, const CouplingLineFacts *> of;
+  for (const CouplingLineFacts &given : facts)
+    of[std::get<0>(given)] = &given;
+  mlir::OpBuilder builder(module.getContext());
+  mlir::Type i64 = builder.getI64Type();
+  main.walk([&](pulse::GetCouplingLineOp fetch) {
+    auto found = of.find(lineName(fetch));
+    if (found == of.end())
+      return;
+    auto [qudits, controller, delay, grid, pump] = *found->second;
+    // As compile writes them: each only where it says something.
+    for (auto [name, value, said] :
+         {std::make_tuple("controller", controller, controller >= 0),
+          std::make_tuple("delay_cycles", delay, delay != 0),
+          std::make_tuple("grid_cycles", grid, grid != 0)}) {
+      if (said)
+        fetch->setAttr(name, mlir::IntegerAttr::get(i64, value));
+      else
+        fetch->removeAttr(name);
+    }
+  });
+  llvm::DenseSet<mlir::Operation *> given;
+  tonedPulses(
+      main, [&](const std::vector<int64_t> &name, mlir::Operation *tone) {
+        auto found = of.find(name);
+        if (found == of.end() || !std::get<4>(*found->second) ||
+            !given.insert(tone).second)
+          return;
+        auto [hz, a, scaleA, b, scaleB] = *std::get<4>(*found->second);
+        // The frequency the quantum system gives the line's tone, as a line's
+        // tone gets its qudit's; the phase is the module's.
+        builder.setInsertionPoint(tone);
+        auto frequency = mlir::arith::ConstantFloatOp::create(
+            builder, tone->getLoc(), builder.getF64Type(), llvm::APFloat(hz));
+        mlir::Operation *stated = tone->getOperand(0).getDefiningOp();
+        tone->setOperand(0, frequency.getResult());
+        if (stated && stated->use_empty() &&
+            mlir::isa<mlir::arith::ConstantOp>(stated))
+          stated->erase();
+        tone->setAttr(pulse::kCouplingToneAttr,
+                      builder.getDenseI64ArrayAttr({a, scaleA, b, scaleB}));
+      });
 }
 
 } // namespace cudaq_pulse::loader

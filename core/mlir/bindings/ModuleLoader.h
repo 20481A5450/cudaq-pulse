@@ -20,6 +20,9 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/OwningOpRef.h"
 #include <cstdint>
+#include <optional>
+#include <tuple>
+#include <vector>
 
 namespace cudaq_pulse::loader {
 
@@ -80,6 +83,36 @@ bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module);
 /// std::invalid_argument where the delays take the program past 2^60
 /// cycles.
 bool applyLineDelays(mlir::ModuleOp module);
+
+/// applyLineDelays for a module that holds a coupling line, in the variant
+/// that knows its ops (LoaderCoupled.cpp).
+bool applyCoupledLineDelays(mlir::ModuleOp module);
+
+/// A coupling line of a loaded function bound to its qudits: the indices of
+/// the qudits it reaches, ascending, and whether a pulse on it is at a tone.
+using LoadedCouplingLine = std::tuple<std::vector<int64_t>, bool>;
+
+/// The coupling lines of the main function of `module`, which load() bound
+/// to its qudits, one per set of qudits. A pulse on one is at baseband, or at
+/// the line's own tone: a pulse.tone driven on that line alone. Throws
+/// std::invalid_argument for a pulse at any other tone, or for two tones of
+/// one line.
+std::vector<LoadedCouplingLine> couplingLines(mlir::ModuleOp module);
+
+/// What a coupling line is given (CouplingLineFacts): its qudits as
+/// couplingLines() gives them; the controller that drives it among several
+/// (-1: none named), its delay and its own timestep in program cycles (0:
+/// none), as the control system says; and for a line driven at its tone,
+/// that tone's frequency in Hz and the qudits and scales of its following
+/// (`pulse.coupling_tone`), as the quantum system says.
+using CouplingLineFacts = std::tuple<
+    std::vector<int64_t>, int64_t, int64_t, int64_t,
+    std::optional<std::tuple<double, int64_t, int64_t, int64_t, int64_t>>>;
+
+/// Gives each coupling line of `module`'s main what `facts` says of it, as
+/// compile writes it on a line it fetches and on the line's tone.
+void placeCouplingLines(mlir::ModuleOp module,
+                        const std::vector<CouplingLineFacts> &facts);
 
 } // namespace cudaq_pulse::loader
 

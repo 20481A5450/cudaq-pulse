@@ -362,6 +362,36 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module on delayed lines is), as the entry or as a function a call runs,
   is refused by name: which delays it holds is not known. A fine delay the
   controller does not add is refused as `compile` refuses it.
+- **`pulse.load` of a function that holds a coupling line.** `load` refused
+  any function that fetches a coupling line ("load does not load a function
+  that holds a coupling line yet"). A module that says it holds one
+  (`pulse.coupling_lines`) now loads, and each line gets what `compile`
+  gives a line a kernel fetches: from the control system the controller
+  that drives it, its delay (`CouplingLine.delay_ns`) and its own timestep;
+  for a line driven at its tone (a `pulse.tone` driven on that line alone),
+  the tone's frequency and its following of the qudits' drive tones
+  (`pulse.coupling_tone`) from the quantum system, as a drive line's tone
+  gets its qudit's frequency. What the module states of those, and its marks
+  of the changes the tone follows, are not read. The program is the kernel
+  compiled on that control system: its schedule, lines, check, the starts of
+  its pulses and tone changes, and its simulation, with and without
+  `schedule=` under `asap`, `alap`, `rcp` and `alap_rcp`, in place, in kept
+  loops and in measured ifs, on control systems with and without line
+  delays, a delay of the coupling line itself among them, and on two
+  controllers. Without `schedule=` a pulse on a coupling line starts its own
+  line's delay later, and placed calls are written out first. What `compile`
+  refuses of a coupling line `load` refuses in the same words: a line the
+  control system does not have, a delay off the line's timestep, a
+  `set_phase` or `set_frequency` on a drive tone the line's tone follows,
+  and a call handed such a tone. A pulse on a coupling line at another
+  line's tone, or at a second tone of its line, is refused by name. Its
+  exports are refused as a compiled program's are.
+- **`simulate_map` of a program that holds a coupling line.** It refused
+  such a program, as it read the drive lines' tones from the export, which
+  holds no pulse on a coupling line. It now reads them from the program's
+  lines: the map is the program's simulation of each state, seen from the
+  tone of each qudit's drive line as it ends; a coupling line's tone is no
+  qudit's reference.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`
@@ -963,8 +993,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a coupling line, a classical call, a kernel with its own `schedule=`
   (compile with `flatten_schedules=True`) and a value a measurement
   selects at run time (each an `UnsupportedError` that says so, even
-  when the line is never used). `pulse.load` does not load a function
-  that holds a coupling line yet, and raises `UnsupportedError`. A placed
+  when the line is never used). A placed
   call (`pulse.call`) may stand beside a coupling line of its caller. A
   coupling line does not cross a call (the call's own check refuses it
   as an argument and as a result), and a function that a call runs

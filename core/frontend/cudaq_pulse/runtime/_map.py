@@ -284,14 +284,22 @@ def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, tuple[
     outcomes: the last drive or change on that tone. Refused when that tone
     ends in a way known only at run time, or one way on one path of
     outcomes and another on another."""
-    exported = lowered.export_to_controller()
     # Each drive line: the qudit the walk names it by, the qudits it reaches
     # and the frequency its tone starts at.
     lines: dict[int, tuple[int, tuple[int, ...], float]] = {}
-    for line in exported["lines"]:
-        if line.get("role") == "drive":
-            reached = tuple(line.get("qudits") or (line["qudit"],))
-            lines[line["line"]] = (line["qudit"], reached, float(line["native_frequency_hz"]))
+    try:
+        exported = lowered.export_to_controller()
+    except UnsupportedError as refused:
+        from .._coupling_limits import refused as coupled
+
+        if not coupled(refused):
+            raise
+        lines = _drive_lines(lowered)
+    else:
+        for line in exported["lines"]:
+            if line.get("role") == "drive":
+                reached = tuple(line.get("qudits") or (line["qudit"],))
+                lines[line["line"]] = (line["qudit"], reached, float(line["native_frequency_hz"]))
     by_root: dict[int, int] = {}
     for index, (root, _, _) in lines.items():
         by_root.setdefault(root, index)
@@ -331,6 +339,28 @@ def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, tuple[
         for qudit in reached:
             tones.setdefault(qudit, (native, phase))
     return tones
+
+
+def _drive_lines(lowered: ScheduledKernel) -> dict[int, tuple[int, tuple[int, ...], float]]:
+    """The drive lines of *lowered*, a program that holds a coupling line,
+    which is not exported: from its table of lines, each with the qudit its
+    row names, the qudits its output reaches and the frequency of its own
+    tone, as the export gives them (the quantum system's drive frequency of
+    that qudit). A coupling line's tone is no qudit's reference."""
+    drives = [row for row in lowered.lines if row.role == "drive"]
+    if not drives:
+        return {}
+    _, table, _ = lowered.quantum_system._frequency_tables(
+        max(q for row in drives for q in (*row.qudits, *(row.output_qudits or ()))) + 1
+    )
+    return {
+        row.index: (
+            row.qudits[0],
+            tuple(row.output_qudits or row.qudits),
+            float(table[row.qudits[0]]),
+        )
+        for row in drives
+    }
 
 
 def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: float) -> list[float]:
@@ -386,7 +416,8 @@ def simulate_map(
 
     Each qudit's output is seen from the tone of the drive line that
     reaches it (a broadcast line reaches every qudit it names) as it is at
-    the end of the program. That tone must end one way: a program that
+    the end of the program; the tone of a coupling line is no qudit's
+    reference. That tone must end one way: a program that
     changes it on a branch of a measurement so that it ends differently on
     different paths of outcomes, or sets it from a value known only at run
     time, is refused with ``UnsupportedError``, as is one that changes it on
