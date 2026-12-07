@@ -64,6 +64,10 @@ assert_type(
 assert_type(pulse.QuantumSystem.from_dict(dev.as_dict()), pulse.QuantumSystem)
 assert_type(pulse.QuantumSystem.load("qpu.json"), pulse.QuantumSystem)
 assert_type(dev.mlir_definitions, Mapping[str, str])
+# A quantum system with other calibration definitions, by name.
+assert_type(dev.replace(mlir_definitions={"x": "module {}"}), pulse.QuantumSystem)
+assert_type(dev.replace(mlir_definitions={**dev.mlir_definitions}), pulse.QuantumSystem)
+dev.replace(mlir_definitions=["x"])  # type: ignore[arg-type]
 pulse.quantum_system({"name": "transmon_surface17"})  # type: ignore[arg-type]
 pulse.quantum_system("transmon_surface17", [4, 5])  # type: ignore[call-arg, arg-type]
 assert_type(dev.qudits[0], pulse.Qudit)

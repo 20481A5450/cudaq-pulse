@@ -294,7 +294,9 @@ def load(
                 "max_program_duration yet; load on a control system without them"
             )
     definitions = target.mlir_definitions
-    if definitions:
+    # Only a module that calls a function can call a definition; bytecode
+    # names its ops apart from their dialect, so it is always read.
+    if definitions and (b"pulse.call" in text or text[:4] == b"ML\xefR"):
         from ._calibration_definitions import resolve
 
         text = resolve(text, definitions, entry, carriers, machine)
