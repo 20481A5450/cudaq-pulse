@@ -967,27 +967,13 @@ def acquire_named(tracer: Any, fname: str, call_args: list[Any], kwargs: dict[st
             code="wrong_argument",
         )
     role = _role(fname)
-    if name.__class__ is not str:
-        raise CompilationError(
-            f"{fname}(): line= is the name of a {role} line, a str; got {name!r}",
-            code="wrong_argument",
-        )
     builder = tracer.b
     trace = getattr(builder, "named_lines", None)
-    spec = None if trace is None else trace.table.by_name.get((role, name))
+    spec = None
+    if name.__class__ is str and trace is not None:
+        spec = trace.table.by_name.get((role, name))
     if spec is None:
-        known = sorted(n for r, n in trace.table.by_name if r == role) if trace is not None else []
-        raise CompilationError(
-            f"{fname}(): the control system has no {role} line named {name!r}"
-            + (
-                f"; its {role} lines are named {', '.join(map(repr, known))}"
-                if known
-                else f"; a {role} line is named where it is declared, as "
-                f"{'DriveLine' if role == 'drive' else 'ReadoutLine'}(0, name={name!r}), in "
-                "the quantum system's control system"
-            ),
-            code="control_system",
-        )
+        raise unknown_line(builder, fname, call_args, name, None if trace is None else trace.table)
     qudits = [_qudit_of(builder, value, fname) for value in call_args]
     if spec.broadcast:
         given = set(qudits)
@@ -1019,6 +1005,52 @@ def acquire_named(tracer: Any, fname: str, call_args: list[Any], kwargs: dict[st
             code="control_system",
         )
     return _acquire(tracer, fname, spec, qudits[0])[0]
+
+
+def unknown_line(
+    builder: Any, fname: str, call_args: list[Any], name: Any, found: _Table | None
+) -> CompilationError:
+    """The error of ``line=name`` where the control system (its lines by
+    name: *found*, ``None`` where it names none) has no line of that name:
+    of the one qudit given, the names of its lines of the role or that it
+    has none, and the names the control system has."""
+    role = _role(fname)
+    if name.__class__ is not str:
+        return CompilationError(
+            f"{fname}(): line= is the name of a {role} line, a str; got {name!r}",
+            code="wrong_argument",
+        )
+    from .kernel.ir_builder import IRValue
+
+    qudit = None
+    if len(call_args) == 1 and call_args[0].__class__ is IRValue and builder is not None:
+        qudit = builder._qref_to_qudit.get(call_args[0].vid)
+        if qudit is not None and qudit < 0:
+            qudit = None
+    known = [] if found is None else sorted(n for r, n in found.by_name if r == role)
+    if qudit is None:
+        said = f"{fname}(): the control system has no {role} line named {name!r}"
+        own: list[str] = []
+    else:
+        said = f"{fname}(): qudit {qudit} has no {role} line named {name!r}"
+        specs = () if found is None else found.on.get((role, qudit), ())
+        own = sorted(each.name for each in specs if each.name is not None)
+        if own:
+            said += f"; its {role} lines are named {', '.join(map(repr, own))}"
+        elif known:
+            said += f"; none of its {role} lines has a name ({fname}(q) takes its own)"
+        else:
+            said += f"; the control system names no {role} line ({fname}(q) takes the qudit's own)"
+    if known and known != own:
+        said += f"; the control system's {role} lines are named {', '.join(map(repr, known))}"
+    elif not known:
+        said += (
+            f"; a {role} line is named where it is declared, as "
+            f"{'DriveLine' if role == 'drive' else 'ReadoutLine'}"
+            f"({0 if qudit is None else qudit}, name={name!r}), in the quantum system's "
+            "control system"
+        )
+    return CompilationError(said, code="control_system")
 
 
 # The bit of a line's transition word that says the target's model drives

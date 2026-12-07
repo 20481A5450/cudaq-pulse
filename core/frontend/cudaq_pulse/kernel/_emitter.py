@@ -3668,7 +3668,7 @@ class PulseIREmitter:
                     op_fn = getattr(ops, name, None) if name in _PULSE_OP_NAMES else None
                     if op_fn is None:
                         raise self._unknown_name(name)
-                    call_args = _bind_positional(op_fn, call_args, kwargs)
+                    call_args = _bind_positional(op_fn, call_args, kwargs, self.b)
                 elif name in _PLAYS and len(call_args) > 2:
                     from ._emit_errors import play_arity_error
 
@@ -3702,7 +3702,7 @@ class PulseIREmitter:
             ):
                 call_args = [*call_args, kwargs["tone"]]
             elif kwargs:
-                call_args = _bind_positional(callable_val, call_args, kwargs)
+                call_args = _bind_positional(callable_val, call_args, kwargs, self.b)
             elif op_name in _PLAYS and call_args[2:]:
                 from ._emit_errors import play_arity_error
 
@@ -4805,16 +4805,25 @@ def _bound(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal]) -> inspec
 
 # Bind a keyword call to *fn*'s parameters as a positional list; the
 # keyword-only ``tone`` of drive and readout comes last, when given.
-def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal]) -> list[StackVal]:
+def _bind_positional(
+    fn: Any, args: list[StackVal], kwargs: dict[str, StackVal], builder: Any = None
+) -> list[StackVal]:
     bound = _bound(fn, args, kwargs)
     if bound.kwargs:
         keywords = dict(bound.kwargs)
         tone = keywords.pop("tone", None)
         if keywords:
-            if getattr(fn, "__name__", None) in ("move", "get_move_line"):
+            fname = getattr(fn, "__name__", None)
+            if fname in ("move", "get_move_line"):
                 from ._moves import Keywords
 
                 return [*bound.args, Keywords(keywords)]
+            if fname in _ACQUIRES and "line" in keywords:
+                # line= on a control system that names no line (where one
+                # does, _named_lines takes line= before the call binds here).
+                from .._named_lines import unknown_line
+
+                raise unknown_line(builder, fname, list(bound.args), keywords["line"], None)
             raise CompilationError(
                 f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
                 code="wrong_argument",

@@ -2149,6 +2149,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`get_drive_line(q, line=...)` names the qudit and its lines when no
+  line has that name.** On a control system that names no line, or with
+  no control system, `get_drive_line(q, line="x")` and
+  `get_readout_line(q, line="x")` were refused with only
+  `get_drive_line: keyword-only parameters`. On a system that names some
+  lines, a name that no line has was refused without naming the qudit.
+  Both now say which qudit has no line of that name, the names of its own
+  lines or that it has none (`get_drive_line(q)` then takes its line), and
+  the names the control system has.
 - **`pulse.load` says when `asap` and `alap` keep to the limits.** Its
   docstring said that a function `asap` or `alap` places past a limit on
   how many drives or readouts play at once is scheduled with `rcp` or
