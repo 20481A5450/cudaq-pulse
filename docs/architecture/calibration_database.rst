@@ -128,8 +128,8 @@ of another copy. Four things make one today:
   function the call runs, a copy for grids or limits included, is marked
   ``placed`` (``pulse.schedule_state``), and states ``pulse.line_delays``:
   the delay of the line of each line and tone argument, in program cycles.
-  ``pulse.load`` does not schedule on a control system with line delays
-  yet; the schedule passes run on such a module do.
+  ``pulse.load(..., schedule=)`` schedules the entry on such a control
+  system and writes each call out from its delay copy.
 
 The name of a function a call runs is the name of what it was made of,
 then these parts, in this order:
@@ -208,9 +208,8 @@ program writes the kernels it calls in place, so it holds no
 
 ``pulse.load`` takes a module and the entry function in it, and in order:
 
-#. refuses a control system that it does not handle yet: one with line
-   delays, or a controller with ``max_instructions`` or
-   ``max_program_duration``;
+#. refuses a control system that it does not handle yet: a controller
+   with ``max_instructions`` or ``max_program_duration``;
 #. makes the function of each call of a definition, as above;
 #. reads the module and its classical functions, and puts in the values
    ``values=`` gives: a value that sets a length becomes a constant of
@@ -219,7 +218,9 @@ program writes the kernels it calls in place, so it holds no
    scheduled, with the control system's clocks, placing its calls and
    making their copies, and writes the calls out; without it, the entry
    is scheduled already, each of its calls states its start, and each is
-   written in place;
+   written in place, then each line's delay is applied and the tone
+   changes are placed again where ``compile`` places them; a function
+   that is ``placed`` already is refused;
 #. verifies the schedule, checks its classical calls against their
    latencies and links, and checks the program against what the
    controllers can run.

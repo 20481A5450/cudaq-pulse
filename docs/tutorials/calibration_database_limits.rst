@@ -9,8 +9,8 @@ A definition is written once, for every control system. A controller may
 run fewer drives at once than a gate has, or start operations only on
 every other cycle of the program clock. Where a gate's own schedule
 cannot run, its call runs a copy of the gate scheduled again for the
-controller, and the definition stays as it is. This tutorial loads the same
-shot on three control systems and reads where the copies put each pulse.
+controller, and the definition stays as it is. This tutorial loads two shots
+on four control systems and reads where the copies put each pulse.
 
 What you'll learn:
 

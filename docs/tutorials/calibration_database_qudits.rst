@@ -25,7 +25,7 @@ Two X gates
 -----------
 
 The device keeps two definitions: ``x``, a square drive of 40 cycles,
-and ``x_q1``, the X gate qudit 1 is tuned for, a longer and weaker drive
+and ``x_q1``, the X gate qudit 1 is tuned for, a longer drive
 of 56 cycles. Both take their amplitude as a value.
 
 .. code-block:: python
