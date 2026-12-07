@@ -6,10 +6,11 @@
 //===----------------------------------------------------------------------===//
 //
 // What the extension does with the definitions of a system file's
-// "calibrations" block (QuantumSystem.mlir_definitions): check each as the
-// file is read, and resolve a loaded module's calls of them by name, each
-// through makeCallee (cudaq-pulse/Transforms/Definitions.h). In a unit of
-// its own, so that the rest of the extension is built as it is without it.
+// "calibrations" block (QuantumSystem.mlir_definitions): make one of a
+// kernel's module, check each as the file is read, and resolve a loaded
+// module's calls of them by name, each through makeCallee
+// (cudaq-pulse/Transforms/Definitions.h). In a unit of its own, so that the
+// rest of the extension is built as it is without it.
 //
 //===----------------------------------------------------------------------===//
 
@@ -41,7 +42,8 @@ bool resolveDefinitionsIn(mlir::ModuleOp module,
                           const std::string &entry,
                           const std::vector<std::pair<bool, bool>> &lines);
 
-/// Adds check_definitions and resolve_definitions to the extension `m`.
+/// Adds definition_of_kernel, check_definitions and resolve_definitions to
+/// the extension `m`.
 void registerCalibrationDefinitions(nanobind::module_ &m);
 
 } // namespace cudaq_pulse

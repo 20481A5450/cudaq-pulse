@@ -13,6 +13,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A device's gates written as kernels.** `QuantumSystem.replace(
+  mlir_definitions=...)` takes a `@pulse.kernel` wherever it takes a
+  definition's text: `qs.replace(mlir_definitions={"x": x, "mz": mz})`. The
+  kernel's `float` parameters are the definition's values and its `Qudit`
+  parameters the qudits it acts on, in order; it is scheduled as it
+  compiles on the quantum system, and the measurements it returns, if any,
+  are the definition's results. The system keeps the kernel's Pulse MLIR
+  text, the function named after the gate, which `mlir_definitions` gives
+  and the system file holds as any other definition, and a shot that calls
+  it loads as one that calls the same gate written as text. A kernel that
+  is not a definition (a parameter neither `float` nor `Qudit`, a float it
+  needs while it traces, a return other than measurements, a loop it keeps)
+  is a problem at `calibrations.definitions.<name>`, listed with the
+  others. The file format and its keys are unchanged.
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate
   definitions built in Python.** The keyword gives a quantum system all its
   calibration definitions, each Pulse MLIR text by its name, so adding,
