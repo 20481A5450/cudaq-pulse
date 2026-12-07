@@ -93,8 +93,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `InvalidValueError` naming the kernel, the waveform and the value, where
   it was a `CompilationError` from compiling again. `custom` still compiles
   again for each length, and a length that needs more than arithmetic
-  (`length // 2`) still warns and compiles again. Before, every new length
-  compiled the kernel again, with a warning.
+  (`length // 2`) still warns and compiles again, and so does every waveform
+  length under `replace_idle`, which reads the program's idle windows from
+  a schedule. Before, every new length compiled the kernel again, with a
+  warning.
 - **A function a call runs is timed again for another length.** A gate
   definition in a system file, or a function of a loaded module that a call
   runs, is timed at the numbers it is written with. A call that passes it

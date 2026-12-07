@@ -891,9 +891,9 @@ program again, as a wait's does:
 - A length that needs more than arithmetic (``length // 2``,
   ``int(length)``) still makes the parameter static, with the warning; so
   does the length of ``custom``, whose samples are made while tracing.
-- ``replace_idle`` refuses a program whose waveform length a float sets, as
-  it refuses one whose wait length a float sets: its idle windows differ at
-  every call. Annotate the parameter as ``int`` to compile for each value.
+- Under ``replace_idle``, whose idle windows are read from a schedule, a
+  float that sets a waveform's length is static as before: each new value
+  compiles the kernel again, with the warning.
 
 A float argument of a call is a number: a NaN given to ``k(...)``,
 ``lower(...)`` or ``bind(...)`` raises ``InvalidValueError`` (a

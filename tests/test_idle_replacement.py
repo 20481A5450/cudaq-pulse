@@ -3457,40 +3457,20 @@ def test_a_program_past_the_drive_limit_without_fills_is_filled_as_its_rcp_sched
     ]
 
 
-@pulse.kernel
-def _widths(a, b, width: float):
-    da = get_drive_line(a)
-    db = get_drive_line(b)
-    drive(da, square(width, 0.1))
-    drive(db, square(600, 0.1))
-    sync(da, db)
-    drive(da, square(40, 0.1))
+def test_a_float_parameter_that_sets_a_pulses_length_compiles_at_once():
+    # The kernel is traced again with the parameter static: the record of
+    # the first trace is not the second's.
+    @pulse.kernel
+    def widths(a, b, width: float):
+        da = get_drive_line(a)
+        db = get_drive_line(b)
+        drive(da, square(width, 0.1))
+        drive(db, square(600, 0.1))
+        sync(da, db)
+        drive(da, square(40, 0.1))
 
-
-@pulse.kernel
-def _int_widths(a, b, width: int):
-    da = get_drive_line(a)
-    db = get_drive_line(b)
-    drive(da, square(width, 0.1))
-    drive(db, square(600, 0.1))
-    sync(da, db)
-    drive(da, square(40, 0.1))
-
-
-def test_a_pulse_as_long_as_a_float_is_refused_with_the_way_out():
-    # A float that sets a pulse's length is a value of the module, as a
-    # wait's is: each call schedules it.
-    with pytest.raises(pulse.CompilationError) as raised:
-        _filled(_widths, Q[0], Q[1], 40.0)
-    assert str(raised.value).startswith(
-        "idle replacement: the length of a waveform in _widths() is computed from the float "
-        "parameter 'width', so its idle windows differ at every call; annotate width as int "
-        "to compile for each value, or compile without idle replacement"
-    )
-
-
-def test_an_int_parameter_that_sets_a_pulses_length_compiles_at_once():
-    program = _filled(_int_widths, Q[0], Q[1], 40)
+    with pytest.warns(Warning):
+        program = _filled(widths, Q[0], Q[1], 40.0)
     assert [(w.start, w.end, w.filled) for w in program.idle_windows] == [(40, 600, True)]
 
 

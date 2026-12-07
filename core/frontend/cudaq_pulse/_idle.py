@@ -311,6 +311,10 @@ class _SiteOptions(CompileOptions):
 
             hold(builder, self.max_traced_operations)
         checked = CompileOptions.tracer(self, builder, target) if self.units else None
+        # A waveform length that float arguments set is put in for each
+        # value, as a static parameter, with the warning: the windows are
+        # read from a schedule (_waits.WaveformLengthValue).
+        builder.specializes_lengths = True
         assert self._sites is not None
         return self._sites.attach(builder, checked)
 
@@ -445,21 +449,17 @@ class _LaneGapError(Exception):
 
 
 def _float_wait(kernel: Kernel[...], entry: _Entry) -> CompilationError | None:
-    """The error for a kernel one of whose waits or waveforms has a length
-    that its float parameters set, or None: such a length, and with it every
-    idle window near it, exists only once a call gives the values."""
+    """The error for a kernel one of whose waits has a length that its
+    float parameters set, or None: such a length, and with it every idle
+    window near it, exists only once a call gives the values."""
     waits = entry.lowered.waits
     if waits is None:
         return None
     names: list[str] = []
-    what = "a wait"
-    sources = [wait.source for wait in waits.waits if wait.lowest is not None]
-    # A wait as long as an answer has a run-time length, not a float's.
-    if not sources:
-        what = "a waveform"
-        sources = [f"{shape.source} {shape.width}" for shape in waits.shapes]
-    for source in sources:
-        for index in _ARGUMENT.findall(source or ""):
+    for wait in waits.waits:
+        if wait.lowest is None:
+            continue  # as long as an answer: a run-time length, not a float's
+        for index in _ARGUMENT.findall(wait.source or ""):
             name = kernel._names[entry.runtime[int(index)]]
             if name not in names:
                 names.append(name)
@@ -468,7 +468,7 @@ def _float_wait(kernel: Kernel[...], entry: _Entry) -> CompilationError | None:
     one = len(names) == 1
     which = f"parameter {names[0]!r}" if one else "parameters " + ", ".join(map(repr, names))
     return CompilationError(
-        f"idle replacement: the length of {what} in {kernel.__name__}() is computed from the "
+        f"idle replacement: the length of a wait in {kernel.__name__}() is computed from the "
         f"float {which}, so its idle windows differ at every call",
         fix=(
             f"annotate {names[0] if one else 'them'} as int to compile for each value, or "
@@ -515,12 +515,7 @@ def _traced(
         return kernel._specialize(values, target, options.traced(sites))
     except Exception as error:
         failed = error
-    plain = kernel._specialize(values, target, options.without_rule())
-    # A length a float sets is refused before the trace's own errors: the
-    # trace records the call's values as the numbers they are.
-    refused = _float_wait(kernel, plain)
-    if refused is not None:
-        raise refused from None
+    kernel._specialize(values, target, options.without_rule())
     raise failed
 
 

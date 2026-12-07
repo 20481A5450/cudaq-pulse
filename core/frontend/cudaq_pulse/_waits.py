@@ -154,6 +154,10 @@ class WaveformLengthValue(_SymbolicNumber):
         from .kernel.ir_builder import ParameterExpression, is_arithmetic
 
         value, width = self.duration, self.width
+        if vars(builder).get("specializes_lengths"):
+            # Idle replacement reads a schedule: specialized, as before.
+            value = value if width is None else (value - width) // 2
+            return builder._get_numeric_vid(value, "i64")  # type: ignore[no-any-return]
         if width is None:
             if not is_arithmetic(value):
                 return builder._get_numeric_vid(value, "i64")  # type: ignore[no-any-return]
