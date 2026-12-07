@@ -2140,6 +2140,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.load` says when `asap` and `alap` keep to the limits.** Its
+  docstring said that a function `asap` or `alap` places past a limit on
+  how many drives or readouts play at once is scheduled with `rcp` or
+  `alap_rcp` instead. That holds, for `load` as for `compile`, on a control
+  system with controllers, which also refuses a schedule as written past
+  the limit; on one without controllers nothing checks the limits, and only
+  `rcp` and `alap_rcp` keep to them. The docstring now says so, and tests
+  hold `load` to what `compile` does on both.
 - **A bare `round_duration(...)` in a kernel says to write
   `pulse.round_duration(...)`.** It is not a pulse operation, so the call
   raised `unknown pulse op: round_duration` and named nothing to write

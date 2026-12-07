@@ -664,3 +664,93 @@ def test_asap_or_alap_within_the_limits_loads_as_it_places(policy, calls, clock_
         assert loaded.options.schedule == policy
         assert list(loaded.schedule) == list(compiled.schedule)
         assert exports(loaded) == exports(compiled)
+
+
+# One drive at once (max_concurrent_drives=1), on a control system with a
+# controller and on one with none; as given, and as the quantum system's own.
+LIMITED = {
+    "controller": lambda: _one_drive_at_once(1, 2.0),
+    "no_controllers": lambda: pulse.ControlSystem(max_concurrent_drives=1),
+}
+
+# The policy each policy places two drives at once by, and their starts:
+# with a controller asap and alap fall back to the policies that keep to the
+# limit; without controllers only rcp and alap_rcp keep to it.
+PLACED = {
+    "controller": {
+        "asap": ("rcp", [0, 16]),
+        "alap": ("alap_rcp", [0, 16]),
+        "rcp": ("rcp", [0, 16]),
+        "alap_rcp": ("alap_rcp", [0, 16]),
+    },
+    "no_controllers": {
+        "asap": ("asap", [0, 0]),
+        "alap": ("alap", [0, 0]),
+        "rcp": ("rcp", [0, 16]),
+        "alap_rcp": ("alap_rcp", [0, 16]),
+    },
+}
+
+
+@pytest.mark.parametrize("own", (False, True), ids=("given", "the_systems_own"))
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("limited", LIMITED)
+def test_load_places_past_a_limit_as_compile_does_with_and_without_a_controller(
+    limited, policy, own
+):
+    """Scheduled on load, two drives at once on a control system that plays
+    one are placed as compile places them for that control system: with a
+    controller, asap and alap fall back to rcp and alap_rcp; without
+    controllers nothing holds asap and alap to the limit, for compile and
+    load alike, and rcp and alap_rcp keep to it."""
+    machine = LIMITED[limited]()
+    system = pulse.quantum_system("transmon_surface17")
+    given = {"control_system": machine}
+    if own:
+        system = system.replace(control_system=machine)
+        given = {}
+    compiled = pulse.compile(
+        two_drives_at_once, quantum_system=system, schedule=policy, **given
+    ).lower(system.qudits[0], system.qudits[2])
+    placed, starts = PLACED[limited][policy]
+    assert compiled.options.schedule == placed
+    assert [event.start_cycles for event in compiled.schedule] == starts
+    text, indices = module_of(compiled, None)
+    loaded = pulse.load(
+        unscheduled(text),
+        entry="main",
+        qudits=[system.qudits[i] for i in indices],
+        schedule=policy,
+        **given,
+    )
+    assert loaded.options.schedule == placed
+    assert list(loaded.schedule) == list(compiled.schedule)
+
+
+@pytest.mark.parametrize("limited", LIMITED)
+def test_a_schedule_past_a_limit_is_refused_where_compile_holds_to_it(limited):
+    """Two drives at once, scheduled as written: refused on the control
+    system with a controller, which checks the limit as it checks a compiled
+    program; loaded as written on the one without controllers, as compile
+    places them there under asap."""
+    machine = LIMITED[limited]()
+    system = pulse.quantum_system("transmon_surface17")
+    free = pulse.compile(two_drives_at_once, quantum_system=system, schedule="asap").lower(
+        system.qudits[0], system.qudits[2]
+    )
+    text, indices = module_of(free, None)
+    qudits = [system.qudits[i] for i in indices]
+    if limited == "controller":
+        with pytest.raises(pulse.controller.ControllerLimitError) as refused:
+            pulse.load(text, entry="main", qudits=qudits, control_system=machine)
+        assert (
+            "2 drives play at once from cycle 0; the control system plays at most 1 "
+            "(max_concurrent_drives)" in str(refused.value)
+        )
+        return
+    loaded = pulse.load(text, entry="main", qudits=qudits, control_system=machine)
+    compiled = pulse.compile(
+        two_drives_at_once, quantum_system=system, control_system=machine, schedule="asap"
+    ).lower(system.qudits[0], system.qudits[2])
+    assert list(loaded.schedule) == list(compiled.schedule)
+    assert [event.start_cycles for event in loaded.schedule] == [0, 0]
