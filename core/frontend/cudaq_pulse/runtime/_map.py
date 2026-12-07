@@ -388,15 +388,14 @@ def _drive_lines(lowered: ScheduledKernel) -> dict[int, tuple[int, tuple[int, ..
                 line = broadcast.get(row.qudits[0])
                 if row.role == "drive" and line is not None and len(row.output_qudits or ()) > 1:
                     stated[index] = line[3]
-    return {
-        index: (
-            row.qudits[0],
-            tuple(row.output_qudits or row.qudits),
-            float(table[row.qudits[0]] if stated[index] is None else stated[index]),
-        )
-        for index, row in enumerate(rows)
-        if row.role == "drive"
-    }
+    found_lines: dict[int, tuple[int, tuple[int, ...], float]] = {}
+    for index, row in enumerate(rows):
+        if row.role != "drive":
+            continue
+        hz = stated[index]
+        native = float(table[row.qudits[0]]) if hz is None else float(hz)
+        found_lines[index] = (row.qudits[0], tuple(row.output_qudits or row.qudits), native)
+    return found_lines
 
 
 def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: float) -> list[float]:
