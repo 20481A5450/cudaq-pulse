@@ -966,8 +966,9 @@ class ScheduledKernel:
         order; a mapping, a str or a bytes is an ``InvalidTypeError``.
         Too few or too many values are an ``InvalidTypeError`` naming
         the parameters, and a wait length computed from the values that is not
-        a non-negative number of cycles within the wait's bounds an
-        ``InvalidValueError``. A value that is not a real number (a bool, a numpy
+        a non-negative number of cycles within the wait's bounds, or a
+        waveform length that is not a whole number of cycles from 1 to 2**53,
+        an ``InvalidValueError``. A value that is not a real number (a bool, a numpy
         bool or a str) is an ``InvalidTypeError``, and a NaN an
         ``InvalidValueError``, each raised here and naming the parameter, on
         the first bind of a module and on every later one; an infinity is an
@@ -1508,8 +1509,8 @@ class ScheduledKernel:
         parameters. A module without values (``generic``) takes all of them.
         A name the program does not have is an ``InvalidValueError``.
 
-        A new number for a value that sets a length (a wait's, or a loaded
-        program's waveform length or loop trips) schedules the program
+        A new number for a value that sets a length (a wait's, a waveform's,
+        or a loaded program's loop trips) schedules the program
         again: a compiled kernel's module with the values bound, as
         ``generic.bind(values)`` does, and a program ``load`` scheduled
         (``schedule=``) loaded again with the new number: the first rebind
@@ -1769,8 +1770,9 @@ def build(
     the program can take longer.
     Returns the module and the builder, whose record of readouts and host
     calls the caller needs. Raises ``SymbolicValueError`` naming the float
-    parameters an integer of the program (a waveform duration, a cast to
-    int) was computed from: the module needs their values.
+    parameters an integer of the program (a cast to int, or a waveform
+    length that is not arithmetic of them) was computed from: the module
+    needs their values.
 
     The cyclic collector waits while it runs: what the trace builds is held
     by the builder until it returns, so a collection meanwhile would only
@@ -1958,9 +1960,9 @@ def _build(
             raise refused from None
     metrics.passes_ms = (time.perf_counter() - t0) * 1000
 
-    # Waveform durations never depend on a float parameter (a float that
-    # reaches one is specialized on); a wait whose length does is scheduled at
-    # its lowest length, and again with each call's values.
+    # A wait whose length a float parameter sets is scheduled at its lowest
+    # length, and again with each call's values; a module with a waveform
+    # whose length one sets is scheduled only with each call's values.
     t0 = time.perf_counter()
     try:
         module.schedule(*schedule_args)

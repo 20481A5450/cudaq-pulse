@@ -78,6 +78,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   with the reason. In a compiled kernel, a float that sets a waveform's
   length still compiles the kernel again for each new number, with the
   warning that says so.
+- **A waveform's length is a value of a compiled kernel.** A float that
+  sets the length of `square`, `gaussian`, `drag`, `cosine`, `tanh_ramp` or
+  `gaussian_square` (its length and its flat top) through `+ - * /` stays a
+  runtime parameter: the kernel compiles once, and a new length, from
+  `lower`, `generic.bind` or `rebind({"length": 68.0})`, only schedules the
+  program again, as a wait's length does. The program is the one the kernel
+  with that number written in gives: the same schedule, export and
+  operations, under every schedule policy, with loops kept as loops, pulses
+  in the arms of an `if` on a measurement, line delays, resource limits and
+  coupling lines. Each call checks the length as a compile would (whole
+  cycles, at least 1 and at most 2**53, and gaussian_square's flat top
+  shorter by an even number of cycles), and a length it refuses is an
+  `InvalidValueError` naming the kernel, the waveform and the value, where
+  it was a `CompilationError` from compiling again. `custom` still compiles
+  again for each length, and a length that needs more than arithmetic
+  (`length // 2`) still warns and compiles again. Before, every new length
+  compiled the kernel again, with a warning.
 - **A function a call runs is timed again for another length.** A gate
   definition in a system file, or a function of a loaded module that a call
   runs, is timed at the numbers it is written with. A call that passes it
@@ -1640,6 +1657,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   contexts' threads; a load now runs that work in order on the thread that
   calls it, so that it does the same work in every run. What `load` accepts,
   refuses and returns is unchanged.
+- **`replace_idle` refuses a waveform length a float sets.** Such a length
+  is now a value of the module (see Added), so the program's idle windows
+  differ at every call: `replace_idle` refuses it as it refuses a wait
+  length a float sets, and says to annotate the parameter as `int` to
+  compile for each value, which it used to do with a warning.
+
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.

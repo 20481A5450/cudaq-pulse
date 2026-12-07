@@ -66,9 +66,11 @@ Annotations decide what a compilation depends on:
   qudit parameter to compile once for every placement. A time passed to a
   ``float`` parameter, or in a runtime ``list[float]``, is a ``TypeError``;
   see :ref:`durations`.
-- A ``float`` the program needs while it compiles -- one that sets a
-  waveform duration, goes through ``int()``, decides an ``if`` or bounds a
-  loop -- is specialized on as well. ``kernel.static_parameters`` and
+- A ``float`` the program needs while it compiles -- one that goes through
+  ``int()``, decides an ``if``, bounds a loop or sets the length of a
+  ``custom`` waveform -- is specialized on as well. One that sets the length
+  of a wait or of another waveform stays a runtime parameter
+  (:ref:`waveform-lengths`). ``kernel.static_parameters`` and
   ``kernel.runtime_parameters`` show the split.
 
 Return values
@@ -575,8 +577,8 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    kernel names its float parameters. A name the program does not have is
    refused.
 
-   A new number for a value that sets a length (a wait's, or a loaded
-   program's waveform length or loop trips) schedules the program again,
+   A new number for a value that sets a length (a wait's, a waveform's, or
+   a loaded program's loop trips) schedules the program again,
    from the module it holds: what follows the length moves, and the result
    is the program a fresh ``lower`` or ``load`` with that number gives, under
    every policy and control system. A loop that states no period follows

@@ -769,10 +769,11 @@ Besides the control flow above, a kernel body may use:
 
 A ``float`` argument stays a runtime parameter, compiled once for every
 value, through ``+``, ``-``, ``*``, ``/`` and negation, including as the length
-of a ``wait`` (see :ref:`wait-lengths`). Any other use that needs its value
-while tracing, such as ``abs``, ``min``, ``math.sin``, ``//``, a comparison,
-a ``range`` bound or a waveform duration, makes it static, so each new value
-compiles the kernel again. The first such use warns once per kernel and
+of a ``wait`` or of a waveform (see :ref:`wait-lengths` and
+:ref:`waveform-lengths`). Any other use that needs its value while tracing,
+such as ``abs``, ``min``, ``math.sin``, ``//``, a comparison, a ``range``
+bound or the length of a ``custom`` waveform, makes it static, so each new
+value compiles the kernel again. The first such use warns once per kernel and
 argument with a ``cudaq_pulse.PulseWarning`` (also a ``RuntimeWarning``)
 that names the argument, the operation and the kernel line, and suggests
 computing the value on the host, annotating the argument as ``int``, or
@@ -845,6 +846,54 @@ runtime parameters, so a sweep over a delay compiles once:
   A literal or static length is not rounded: it must be an ``int`` or a
   time that is a whole number of cycles (see :ref:`durations`), and
   ``bounds`` checks it while tracing.
+
+.. _waveform-lengths:
+
+Waveform lengths
+~~~~~~~~~~~~~~~~
+
+A waveform whose length is computed from ``float`` arguments keeps them
+runtime parameters too: ``square``, ``gaussian``, ``drag``, ``cosine``,
+``tanh_ramp`` and ``gaussian_square`` (its length and its flat top). A sweep
+over a pulse's length compiles once, and each new length only schedules the
+program again, as a wait's does:
+
+.. code-block:: python
+
+   @pulse.kernel
+   def flux_step(q, length: float, amplitude: float):
+       d = get_drive_line(q)
+       c = get_coupling_line(q)
+       drive(d, drag(40, 0.3, 10, 0.0))
+       sync(d, c)
+       drive(c, square(length * pulse.ns, amplitude))
+       sync(d, c)
+       drive(d, drag(40, 0.3, 10, 0.0))
+
+   call = pulse.compile(flux_step).lower(q, 60.0, 0.1)
+   longer = call.rebind({"length": 68.0})
+   print([(e.start_cycles, e.duration_cycles) for e in longer.schedule])
+
+.. code-block:: text
+
+   [(0, 40), (40, 136), (176, 40)]
+
+- The call's program is the program of the kernel with that length written
+  in: the same schedule, export and simulation, under every schedule policy,
+  with loops kept as loops, pulses in the arms of an ``if`` on a
+  measurement, line delays and the limits of a control system.
+- Each call checks the length as a compile with it would: a whole number of
+  clock cycles (``60.25 * pulse.ns`` is 120.5 cycles at 2 GHz and is
+  refused), at least 1 cycle and at most 2**53; for ``gaussian_square``, a
+  flat top shorter than the length by an even number of cycles, so that its
+  two edges are equal. A call that breaks one raises ``InvalidValueError``
+  naming the kernel, the waveform and the value, before anything runs.
+- A length that needs more than arithmetic (``length // 2``,
+  ``int(length)``) still makes the parameter static, with the warning; so
+  does the length of ``custom``, whose samples are made while tracing.
+- ``replace_idle`` refuses a program whose waveform length a float sets, as
+  it refuses one whose wait length a float sets: its idle windows differ at
+  every call. Annotate the parameter as ``int`` to compile for each value.
 
 A float argument of a call is a number: a NaN given to ``k(...)``,
 ``lower(...)`` or ``bind(...)`` raises ``InvalidValueError`` (a

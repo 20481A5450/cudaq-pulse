@@ -1,0 +1,440 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""A float that sets a waveform's length in a compiled kernel stays a value
+of the module: a new length is scheduled again, not compiled again.
+
+Each case sweeps lengths under every schedule policy and compares the
+program a call with that length gives (``rebind``, ``lower`` and
+``generic.bind``) with the program a kernel that has the number written in
+gives: the same schedule, export, duration and operations; the module's
+constants and value names may differ. The programs: each waveform whose length is an
+operand of its op, gaussian_square's flat top too, loops kept as loops or
+written out, a pulse in an arm of an if on a measurement, a control system
+with resource limits, one with line delays, and a flux pulse on a coupling
+line.
+"""
+
+from __future__ import annotations
+
+import pickle
+import re
+import warnings
+
+import cudaq_pulse as pulse
+import pytest
+from cudaq_pulse.controller import ControllerLimitError, DriveLine, ReadoutLine
+from cudaq_pulse.ops import (
+    cosine,
+    drag,
+    drive,
+    gaussian,
+    gaussian_square,
+    get_coupling_line,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    square,
+    sync,
+    tanh_ramp,
+)
+
+from tests._handles import Q
+
+POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+# Lengths in ns, on the 2 GHz clock of the systems below: whole cycles.
+LENGTHS = (9.0, 20.0, 32.5, 68.0, 136.0)
+
+
+def _ops(program) -> list[str]:
+    """The module's operations in order, without its constants and with its
+    value names left out: a module with the length a value keeps the
+    constants that substituting the value leaves, in their own order."""
+    return [
+        re.sub(r"%[\w#:]+", "%", line)
+        for line in program.mlir().splitlines()
+        if "arith.constant" not in line
+    ]
+
+
+def assert_same(program, fresh, exported: bool = True) -> None:
+    """*program*, a call with a length, is the program *fresh* (the kernel
+    with that number written in) is."""
+    assert list(program.schedule) == list(fresh.schedule)
+    # A program that holds a coupling line has no export.
+    if exported:
+        assert program.export_to_controller() == fresh.export_to_controller()
+    assert program.duration == fresh.duration
+    assert _ops(program) == _ops(fresh)
+    assert program.arguments == fresh.arguments
+    assert program.generic.parameters == fresh.generic.parameters
+
+
+def _shaped(shape: str, n: float | None = None):
+    """A drive on qudit a whose *shape* waveform lasts ``length`` ns (or *n*
+    ns, written in), synced to a readout of qudit b after it."""
+
+    @pulse.kernel
+    def shot(a, b, length: float, amplitude: float):
+        t = (length if n is None else n) * pulse.ns
+        d = get_drive_line(a)
+        r = get_readout_line(b)
+        drive(d, drag(40, 0.3, 10, 0.0))
+        if shape == "square":
+            drive(d, square(t, amplitude))
+        elif shape == "gaussian":
+            drive(d, gaussian(t, amplitude, 6.0))
+        elif shape == "drag":
+            drive(d, drag(t, amplitude, 6.0, 0.4))
+        elif shape == "cosine":
+            drive(d, cosine(t, amplitude))
+        elif shape == "tanh_ramp":
+            drive(d, tanh_ramp(t, amplitude, 3.0))
+        else:
+            drive(d, gaussian_square(t, amplitude, 3.0, 8 * pulse.ns))
+        sync(d, r)
+        readout(r, square(100, 0.05))
+        drive(d, drag(40, 0.3, 10, 0.0))
+
+    return shot
+
+
+SHAPES = ("square", "gaussian", "drag", "cosine", "tanh_ramp", "gaussian_square")
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_waveform_length_is_scheduled_again_as_a_fresh_compile(policy, shape):
+    a, b = Q[0], Q[1]
+    compiled = pulse.compile(_shaped(shape), schedule=policy)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        call = compiled.lower(a, b, 20.0, 0.25)
+    assert call.generic.parameters == ("length", "amplitude")
+    assert call.rescheduled
+    # gaussian_square's two edges are equal: its length less its flat top
+    # of 16 cycles is even.
+    for n in LENGTHS if shape != "gaussian_square" else (9.0, 20.0, 33.0, 68.0, 136.0):
+        fresh = pulse.compile(_shaped(shape, n), schedule=policy).lower(a, b, n, 0.25)
+        assert_same(call.rebind({"length": n}), fresh)
+        assert_same(compiled.lower(a, b, n, 0.25), fresh)
+        assert_same(call.generic.bind([n, 0.25]), fresh)
+        assert max(e.duration_cycles for e in fresh.schedule) >= 2 * n
+    # One compile for every length.
+    assert compiled.cache_info().compiled == 1
+
+
+@pulse.kernel
+def _flat_top(a, length: float, top: float):
+    d = get_drive_line(a)
+    drive(d, gaussian_square(length * pulse.ns, 0.2, 3.0, top * pulse.ns))
+    drive(d, square(40, 0.1))
+
+
+def _flat_top_fixed(n: float, w: float):
+    @pulse.kernel
+    def _flat_top(a, length: float, top: float):
+        d = get_drive_line(a)
+        drive(d, gaussian_square(n * pulse.ns, 0.2, 3.0, w * pulse.ns))
+        drive(d, square(40, 0.1))
+
+    return _flat_top
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_flat_top_and_its_length_are_both_values(policy):
+    compiled = pulse.compile(_flat_top, schedule=policy)
+    call = compiled.lower(Q[0], 20.0, 4.0)
+    assert call.generic.parameters == ("length", "top")
+    for n, w in ((20.0, 0.0), (20.0, 19.0), (64.0, 8.0), (136.5, 100.5)):
+        fresh = pulse.compile(_flat_top_fixed(n, w), schedule=policy).lower(Q[0], n, w)
+        assert_same(call.rebind({"length": n, "top": w}), fresh)
+    assert compiled.cache_info().compiled == 1
+
+
+@pytest.mark.parametrize(
+    ("length", "top", "message"),
+    [
+        (20.0, 20.0, "is 40 clock cycles and its flat top top \\* 2.0 = 40; the flat top must"),
+        (20.0, 30.0, "is 40 clock cycles and its flat top top \\* 2.0 = 60; the flat top must"),
+        (20.0, 0.5, "is 40 clock cycles and its flat top top \\* 2.0 = 1; their difference"),
+        (20.0, -2.0, "flat top top \\* 2.0 = -4.0 clock cycles; a flat top cannot be negative"),
+        (20.0, 0.25, "flat top top \\* 2.0 = 0.5 clock cycles; a waveform lasts a whole number"),
+    ],
+)
+def test_a_flat_top_a_call_cannot_have_is_refused_naming_it(length, top, message):
+    call = pulse.compile(_flat_top).lower(Q[0], 20.0, 4.0)
+    with pytest.raises(pulse.InvalidValueError, match=message):
+        call.rebind({"length": length, "top": top})
+    # So is it with the number written in, when the kernel compiles.
+    with pytest.raises(pulse.CompilationError):
+        pulse.compile(_flat_top_fixed(length, top)).lower(Q[0], length, top)
+
+
+@pytest.mark.parametrize(
+    ("length", "message"),
+    [
+        (
+            0.0,
+            "_shot\\(\\): the square length length \\* 2.0 = 0.0 clock cycles; a waveform "
+            "lasts at least 1 cycle",
+        ),
+        (-4.0, "= -8.0 clock cycles; a waveform lasts at least 1 cycle"),
+        (20.25, "= 40.5 clock cycles; a waveform lasts a whole number of cycles"),
+        (2.0**60, "clock cycles; a waveform lasts at most 2\\*\\*53 cycles"),
+    ],
+)
+def test_a_length_a_call_cannot_have_is_refused_naming_it(length, message):
+    @pulse.kernel
+    def _shot(a, length: float):
+        d = get_drive_line(a)
+        drive(d, square(length * pulse.ns, 0.1))
+
+    compiled = pulse.compile(_shot)
+    call = compiled.lower(Q[0], 20.0)
+    with pytest.raises(pulse.InvalidValueError, match=message):
+        call.rebind({"length": length})
+    with pytest.raises(pulse.InvalidValueError, match=message):
+        compiled.lower(Q[0], length)
+    # The refused value leaves the call as it was.
+    assert [e.duration_cycles for e in call.schedule] == [40]
+
+
+def _rounds(kept: bool, n: float | None = None):
+    """Three rounds of a flux-like pulse on qudit a and a readout of qudit b
+    after it: kept as a loop (``range``) or written out."""
+    trips = range(3) if kept else tuple(range(3))
+
+    @pulse.kernel
+    def rounds(a, b, length: float, amplitude: float):
+        for _ in trips:
+            d = get_drive_line(a)
+            r = get_readout_line(b)
+            drive(d, square((length if n is None else n) * pulse.ns, amplitude))
+            sync(d, r)
+            readout(r, square(100, 0.05))
+
+    return rounds
+
+
+@pytest.mark.parametrize("kept", (True, False), ids=("kept_loop", "written_out"))
+@pytest.mark.parametrize("policy", POLICIES)
+def test_rounds_follow_a_new_waveform_length(policy, kept):
+    a, b = Q[0], Q[1]
+    compiled = pulse.compile(_rounds(kept), schedule=policy)
+    call = compiled.lower(a, b, 20.0, 0.25)
+    assert ("scf.for" in call.mlir()) == kept
+    for n in (4.0, 60.0, 400.0):
+        fresh = pulse.compile(_rounds(kept, n), schedule=policy).lower(a, b, n, 0.25)
+        assert_same(call.rebind({"length": n}), fresh)
+    assert call.rebind({"length": 400.0}).duration > call.duration
+
+
+def _measured(n: float | None = None):
+    """A readout of qudit b, then on qudit a a pulse of ``length`` ns if it
+    reads 1 and a fixed one if not, then a pulse after the if."""
+
+    @pulse.kernel
+    def measured(a, b, length: float):
+        d = get_drive_line(a)
+        r = get_readout_line(b)
+        m = readout(r, square(100, 0.05))
+        sync(r, d)
+        if m:
+            drive(d, square((length if n is None else n) * pulse.ns, 0.2))
+        else:
+            drive(d, gaussian(40, 0.2, 8.0))
+        drive(d, drag(40, 0.3, 10, 0.0))
+
+    return measured
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_length_in_an_arm_of_a_measured_if_is_scheduled_again(policy):
+    a, b = Q[0], Q[1]
+    call = pulse.compile(_measured(), schedule=policy).lower(a, b, 20.0)
+    assert call.generic.parameters == ("length",)
+    # Shorter and longer than the other arm.
+    for n in (4.0, 20.0, 60.0, 300.0):
+        fresh = pulse.compile(_measured(n), schedule=policy).lower(a, b, n)
+        assert_same(call.rebind({"length": n}), fresh)
+
+
+@pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
+def test_a_program_placed_by_the_limits_is_placed_again_as_a_fresh_compile(policy):
+    """One drive at once, under the policies that keep to the limit."""
+    machine = pulse.ControlSystem(
+        controllers=[pulse.Controller(clock_ghz=2.0)], max_concurrent_drives=1
+    )
+
+    def two(n: float | None = None):
+        @pulse.kernel
+        def two(a, b, length: float):
+            da = get_drive_line(a)
+            db = get_drive_line(b)
+            drive(da, square((length if n is None else n) * pulse.ns, 0.1))
+            drive(db, square(30, 0.1))
+
+        return two
+
+    call = pulse.compile(two(), schedule=policy, control_system=machine).lower(Q[0], Q[2], 20.0)
+    for n in (2.0, 20.0, 48.0):
+        fresh = pulse.compile(two(n), schedule=policy, control_system=machine).lower(Q[0], Q[2], n)
+        rebound = call.rebind({"length": n})
+        assert_same(rebound, fresh)
+        assert rebound.controller_usage == fresh.controller_usage
+
+
+def test_a_length_that_breaks_a_limit_under_asap_is_refused_as_a_wait_length_is():
+    """Under asap each call's schedule is checked against the limit, as for
+    a wait whose length a float sets: a fresh compile of the number places
+    the program as rcp instead."""
+    machine = pulse.ControlSystem(
+        controllers=[pulse.Controller(clock_ghz=2.0)], max_concurrent_drives=1
+    )
+
+    @pulse.kernel
+    def two(a, b, length: float):
+        da = get_drive_line(a)
+        db = get_drive_line(b)
+        drive(da, square(length * pulse.ns, 0.1))
+        drive(db, square(30, 0.1))
+
+    compiled = pulse.compile(two, schedule="asap", control_system=machine)
+    with pytest.raises(ControllerLimitError, match='compile with schedule="rcp"'):
+        compiled.lower(Q[0], Q[2], 20.0)
+
+
+def test_a_limit_a_length_breaks_is_refused_as_a_fresh_compile_refuses_it():
+    machine = pulse.ControlSystem(controllers=[pulse.Controller(waveform_memory_samples=400)])
+    call = pulse.compile(_shaped("square"), control_system=machine).lower(Q[0], Q[1], 20.0, 0.1)
+    fresh = pulse.compile(_shaped("square", 60.0), control_system=machine)
+    assert_same(call.rebind({"length": 60.0}), fresh.lower(Q[0], Q[1], 60.0, 0.1))
+    message = "its waveforms take 440 samples; the controller's waveform memory holds 400"
+    with pytest.raises(ControllerLimitError, match=message):
+        call.rebind({"length": 200.0})
+    with pytest.raises(ControllerLimitError, match=message):
+        pulse.compile(_shaped("square", 200.0), control_system=machine).lower(
+            Q[0], Q[1], 200.0, 0.1
+        )
+
+
+def _delayed():
+    box = pulse.Controller(
+        drive_lines=[DriveLine(q, delay_ns=1.5 if q == 0 else 0.0) for q in range(4)],
+        readout_lines=[ReadoutLine(q, delay_ns=2.0 if q == 1 else 0.0) for q in range(4)],
+    )
+    return pulse.ControlSystem(controllers=[box])
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_lines_with_delays_are_scheduled_again_as_a_fresh_compile(policy):
+    machine = _delayed()
+    call = pulse.compile(_shaped("drag"), schedule=policy, control_system=machine).lower(
+        Q[0], Q[1], 20.0, 0.25
+    )
+    for n in (9.0, 68.0):
+        fresh = pulse.compile(_shaped("drag", n), schedule=policy, control_system=machine)
+        assert_same(call.rebind({"length": n}), fresh.lower(Q[0], Q[1], n, 0.25))
+
+
+def _flux(n: float | None = None):
+    @pulse.kernel
+    def flux(a, length: float, amplitude: float):
+        d = get_drive_line(a)
+        c = get_coupling_line(a)
+        drive(d, gaussian(40, 0.1, 10.0))
+        sync(d, c)
+        drive(c, square((length if n is None else n) * pulse.ns, amplitude))
+        sync(d, c)
+        drive(d, gaussian(40, 0.1, 10.0))
+
+    return flux
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_flux_pulse_length_on_a_coupling_line_is_scheduled_again(policy):
+    from cudaq_pulse import Controller
+    from cudaq_pulse.controller import CouplingLine
+
+    from tests.test_coupling_lines_control_system import _system
+
+    box = Controller(drive_lines=[0, 1], readout_lines=[0, 1]).with_coupling_lines(
+        [CouplingLine(0, amplitude_per_volt=0.52, max_volts=1.0)]
+    )
+    system = _system(box, clock_ghz=2.0)
+    a = system.qudits[0]
+    call = pulse.compile(_flux(), quantum_system=system, schedule=policy).lower(a, 30.0, 0.3)
+    for n in (10.0, 30.0, 32.0, 68.0):
+        fresh = pulse.compile(_flux(n), quantum_system=system, schedule=policy).lower(a, n, 0.3)
+        rebound = call.rebind({"length": n})
+        assert_same(rebound, fresh, exported=False)
+        # The pulse on the drive line after the flux pulse moves with it.
+        assert max(e.start_cycles for e in rebound.schedule) == 40 + int(2 * n)
+
+
+def test_a_float_wait_on_a_coupling_line_is_checked_per_call():
+    """The check of each call's limits walks a coupling line with its own
+    check, as compiling does (it used to raise the export's refusal)."""
+    from cudaq_pulse import Controller
+    from cudaq_pulse.controller import CouplingLine
+    from cudaq_pulse.ops import wait
+
+    from tests.test_coupling_lines_control_system import _system
+
+    box = Controller(drive_lines=[0, 1], readout_lines=[0, 1]).with_coupling_lines(
+        [CouplingLine(0, amplitude_per_volt=0.52, max_volts=1.0)]
+    )
+    system = _system(box, clock_ghz=2.0)
+
+    @pulse.kernel
+    def flux_wait(a, tau: float):
+        d = get_drive_line(a)
+        c = get_coupling_line(a)
+        drive(d, gaussian(40, 0.1, 10.0))
+        sync(d, c)
+        drive(c, square(40, 0.3))
+        wait(c, tau * pulse.ns)
+        sync(d, c)
+        drive(d, gaussian(40, 0.1, 10.0))
+
+    call = pulse.compile(flux_wait, quantum_system=system).lower(system.qudits[0], 30.0)
+    last = [(e.start_cycles, e.duration_cycles) for e in call.schedule][-2:]
+    assert last == [(80, 60), (140, 40)]
+    with pytest.raises(ControllerLimitError, match="max_volts"):
+        pulse.compile(_flux(), quantum_system=system).lower(system.qudits[0], 30.0, 2.0)
+
+
+def test_a_pickled_call_takes_a_new_length():
+    call = pulse.compile(_shaped("cosine")).lower(Q[0], Q[1], 20.0, 0.25)
+    again = pickle.loads(pickle.dumps(call))
+    fresh = pulse.compile(_shaped("cosine", 68.0)).lower(Q[0], Q[1], 68.0, 0.25)
+    assert_same(again.rebind({"length": 68.0}), fresh)
+    with pytest.raises(pulse.InvalidValueError, match="a waveform lasts at least 1 cycle"):
+        again.rebind({"length": 0.0})
+
+
+def _flat(t: float) -> float:
+    return 0.1
+
+
+@pulse.kernel
+def _sampled(a, length: float):
+    d = get_drive_line(a)
+    drive(d, pulse.ops.custom(length * pulse.ns, _flat))
+
+
+@pulse.kernel
+def _sampled_int(a, length: int):
+    d = get_drive_line(a)
+    drive(d, pulse.ops.custom(length * pulse.ns, _flat))
+
+
+def test_a_custom_waveform_takes_its_length_while_tracing_as_before():
+    # Its samples are made while tracing: a float length is refused, and an
+    # int argument compiles the kernel for each value.
+    with pytest.raises(pulse.CompilationError, match="custom\\(\\): the duration must be known"):
+        pulse.compile(_sampled).lower(Q[0], 8.0)
+    compiled = pulse.compile(_sampled_int)
+    compiled.lower(Q[0], 8)
+    assert re.search(r"duration_cycles = 24\b", compiled.lower(Q[0], 12).mlir())
+    assert compiled.cache_info().compiled == 2

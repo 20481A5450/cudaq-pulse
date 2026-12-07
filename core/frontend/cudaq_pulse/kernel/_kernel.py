@@ -722,8 +722,9 @@ class Kernel[**P]:
         """Parameters the kernel is specialized on.
 
         Includes float parameters whose value the program needs while it
-        compiles: one that sets a waveform duration, goes through ``int()``
-        or decides Python control flow. A wait length is not one of them.
+        compiles: one that goes through ``int()``, decides Python control
+        flow or sets the length of a ``custom`` waveform. The length of a
+        wait or of another waveform is not one of them.
         In the order of the signature.
         """
         static = {self._names[i] for i in self._split[0]}
