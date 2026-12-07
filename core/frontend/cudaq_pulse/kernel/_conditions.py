@@ -16,16 +16,19 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 from ._bytecode_normalize import FOR_ITER, LOAD_CONST, POP_TOP
 from ._emitter import (
+    _CHOICE_COMPARE,
     _CHOICE_OPS,
     _REJOIN_MESSAGE,
     _TYPE_WORDS,
     _Choice,
     _choice_kind,
+    _choice_leaves,
     _choice_map,
+    _ChosenOperandError,
     _describe,
+    _find_choice,
     _made_in_if,
     _NotMeasurement,
-    _watch_choices,
 )
 from .ir_builder import (
     COMPARISONS,
@@ -51,6 +54,101 @@ if TYPE_CHECKING:
     from ._emitter import PulseIREmitter
 
     _BOOL_OR_CHOICE: frozenset[Any]
+
+
+# Make *builder* raise ``_ChosenOperandError`` for an op given a choice,
+# before the op has any effect (the tracer's ``_emit_chosen`` emits it
+# then), unless each choice the op is given is between zeros of two signs.
+# Until a trace makes its first choice the builder is left as it is, so
+# other programs pay nothing for this.
+def _watch_choices(builder: Any) -> None:
+    if getattr(builder, "_unwatched_emit", None) is not None:
+        return
+    emit = builder.emit
+
+    def watched(
+        kind: str,
+        operands: tuple[Any, ...] = (),
+        result_types: tuple[str, ...] = (),
+        attrs: dict[str, Any] | None = None,
+    ) -> tuple[IRValue, ...]:
+        for v in operands:
+            if v.__class__ is _Choice:
+                return _one_zero_emit(emit, kind, operands, result_types, attrs)
+        if attrs:
+            for v in attrs.values():
+                if v.__class__ is not float and v.__class__ is not int:
+                    if _find_choice(v) is not None:
+                        return _one_zero_emit(emit, kind, operands, result_types, attrs)
+        return emit(kind, operands, result_types, attrs)  # type: ignore[no-any-return]
+
+    builder._unwatched_emit = emit
+    builder.emit = watched
+
+
+# ``emit`` of the op *kind* given choices, each between zeros of two signs,
+# with the zero of its first arm; else ``_ChosenOperandError``.
+def _one_zero_emit(
+    emit: Any,
+    kind: str,
+    operands: tuple[Any, ...],
+    result_types: tuple[str, ...],
+    attrs: dict[str, Any] | None,
+) -> tuple[IRValue, ...]:
+    operands = tuple(map(_one_zero, operands))
+    if attrs:
+        attrs = {key: _one_zero(v) for key, v in attrs.items()}
+    if _chosen(operands, attrs):
+        raise _ChosenOperandError
+    return emit(kind, operands, result_types, attrs)  # type: ignore[no-any-return]
+
+
+# Whether an op given *operands* and *attrs* is given a choice.
+def _chosen(operands: tuple[Any, ...], attrs: dict[str, Any] | None) -> bool:
+    for v in operands:
+        if v.__class__ is _Choice:
+            return True
+    if attrs:
+        for v in attrs.values():
+            if v.__class__ is not float and v.__class__ is not int:
+                if _find_choice(v) is not None:
+                    return True
+    return False
+
+
+# *value* with each choice in it between zeros of two signs, 0.0 and -0.0,
+# as the zero of its first arm. An op plays the same pulse with either, so
+# an op given one needs no branch: the host's reads of the choice (what a
+# call returns, a test of its sign) keep both.
+def _one_zero(value: Any) -> Any:
+    cls = value.__class__
+    if cls is _Choice:
+        leaves = list(_choice_leaves(value))
+        first = leaves[0]
+        if isinstance(first, float) and all(
+            leaf.__class__ is first.__class__ and leaf == first for leaf in leaves
+        ):
+            return first
+        return value
+    if cls is ParameterExpression or cls is UndecidableComparison:
+        made: dict[int, Any] = {}
+        for node in expression_nodes(value):
+            lhs, rhs = node.lhs, node.rhs
+            lhs = made[id(lhs)] if id(lhs) in made else _one_zero(lhs)
+            rhs = made[id(rhs)] if id(rhs) in made else _one_zero(rhs)
+            if lhs is node.lhs and rhs is node.rhs:
+                made[id(node)] = node
+            elif node.__class__ is ParameterExpression:
+                made[id(node)] = ParameterExpression(node.op, lhs, rhs, dtype=node.dtype)
+            else:
+                made[id(node)] = _CHOICE_COMPARE[node.op](lhs, rhs)
+        return made[id(value)]
+    if cls is list or cls is tuple:
+        items = [_one_zero(item) for item in value]
+        if all(a is b for a, b in zip(items, value, strict=True)):
+            return value
+        return cls(items)
+    return value
 
 
 def negated(value: _NotMeasurement) -> Any:

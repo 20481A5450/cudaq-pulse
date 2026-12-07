@@ -519,7 +519,7 @@ def chain_system(qs, t1_us=18.3, offset_hz=60e3, amplitude_scale=1.015):
         t1_us=t1_us,
         frequency_hz=qudit.frequency_hz + offset_hz,
         drive=qudit.drive.replace(amplitude_scale_rad_per_ns=scale),
-        readout=qudit.readout.replace(error_1to0=0.03, error_0to1=0.02),
+        readout=qudit.readout.replace(confusion=[[0.98, 0.02], [0.03, 0.97]]),
     )
     return qs.replace(qudits={**qs.physical_qudits, 0: true_system})
 
@@ -533,7 +533,7 @@ def search_system(qs, offset_hz):
         t2_star_us=12.0,
         thermal_population=0.0,
         frequency_hz=qudit.frequency_hz + offset_hz,
-        readout=qudit.readout.replace(error_1to0=0.115, error_0to1=0.105),
+        readout=qudit.readout.replace(confusion=[[0.895, 0.105], [0.115, 0.885]]),
     )
     return qs.replace(qudits={**qs.physical_qudits, 0: true_system})
 

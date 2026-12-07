@@ -85,6 +85,17 @@ _PATTERNS = [
         "simulate(plant=)",
         "simulate(quantum_system=)",
     ),
+    # A readout's two assignment errors; the estimators of
+    # classical.calibration still take numbers of these names.
+    (
+        re.compile(
+            r"\breadout\.(?:error_1to0|error_0to1)\b"
+            r"|\bDispersiveReadout\((?:[^()]|\([^()]*\))*\berror_(?:1to0|0to1)="
+            r"|\breadout\.replace\((?:[^()]|\([^()]*\))*\berror_(?:1to0|0to1)="
+        ),
+        "a readout's error_1to0 / error_0to1",
+        "DispersiveReadout(confusion=[[1 - e01, e01], [e10, 1 - e10]])",
+    ),
 ]
 _SUFFIXES = {".py", ".pyi", ".md", ".rst", ".txt", ".ipynb", ".svg"}
 

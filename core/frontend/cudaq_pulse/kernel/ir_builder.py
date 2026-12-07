@@ -9,6 +9,7 @@ and CompilationError.
 
 from __future__ import annotations
 
+import math
 import numbers
 from collections import namedtuple
 from collections.abc import Callable, Iterator
@@ -503,6 +504,19 @@ def contains_answer(value: Any) -> bool:
 def is_symbolic(value: Any) -> bool:
     """Return whether *value* is a symbolic parameter or expression."""
     return isinstance(value, _SymbolicNumber)
+
+
+def same_number(a: Any, b: Any) -> bool:
+    """Whether *a* and *b*, values of one class, are one value: equal, and
+    not 0.0 and -0.0, which are equal and which ``1 / x`` and
+    ``math.copysign`` tell apart, nor complex numbers whose parts are."""
+    if a != b:
+        return False
+    if isinstance(a, float):
+        return a != 0.0 or math.copysign(1.0, a) == math.copysign(1.0, b)
+    if isinstance(a, complex):
+        return same_number(a.real, b.real) and same_number(a.imag, b.imag)
+    return True
 
 
 _ARITHMETIC = {"add": "+", "sub": "-", "mul": "*", "div": "/"}

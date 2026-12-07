@@ -101,6 +101,7 @@ if TYPE_CHECKING:
     from ._op_classes import OpClass as OpClass
     from ._op_tables import OpCounts as OpCounts
     from ._op_tables import OpCycles as OpCycles
+    from ._shot_time import Shot as Shot
     from ._system import Controller, ControlSystem, _Scanned
     from ._system import DriveLine as DriveLine
     from ._system import ReadoutLine as ReadoutLine
@@ -128,6 +129,7 @@ __all__ = [
     "OpCycles",
     "ProcessorUsage",
     "ReadoutLine",
+    "Shot",
     "UpdateBus",
     "UsageReport",
     "WaveformMemoryScope",
@@ -3845,6 +3847,7 @@ class ControllerNames(Protocol):
         DriveLine: type[DriveLine]
         MoveLine: type[MoveLine]
         ReadoutLine: type[ReadoutLine]
+        Shot: type[Shot]
         UpdateBus: type[UpdateBus]
         ExpressionTerm: type[ExpressionTerm]
         OpClass: type[OpClass]
@@ -3917,6 +3920,7 @@ _ELSEWHERE = {
     "DriveLine": "cudaq_pulse._system",
     "MoveLine": "cudaq_pulse._move_lines",
     "ReadoutLine": "cudaq_pulse._system",
+    "Shot": "cudaq_pulse._shot_time",
     "UpdateBus": "cudaq_pulse._system",
     "ExpressionTerm": "cudaq_pulse._op_classes",
     "OpClass": "cudaq_pulse._op_classes",
@@ -3960,6 +3964,7 @@ class _ControllerModule(types.ModuleType):
         DriveLine: Any
         MoveLine: Any
         ReadoutLine: Any
+        Shot: Any
         UpdateBus: Any
 
     FunctionCost = _Loaded("FunctionCost")
@@ -3978,6 +3983,7 @@ class _ControllerModule(types.ModuleType):
     DriveLine = _Loaded("DriveLine")
     MoveLine = _Loaded("MoveLine")
     ReadoutLine = _Loaded("ReadoutLine")
+    Shot = _Loaded("Shot")
     UpdateBus = _Loaded("UpdateBus")
 
 

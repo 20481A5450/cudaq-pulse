@@ -216,7 +216,7 @@ def tables() -> dict[str, str]:
                 f"{q.t2_star_us:g}",
                 f"{q.t2_echo_us:g}",
                 f"{100 * q.thermal_population:.1f}",
-                f"{100 * q.readout.error_1to0:.2f}",
+                f"{100 * q.readout.confusion[1][0] if q.readout.confusion else 0.0:.2f}",
             ]
             for q in QUDITS
         ],

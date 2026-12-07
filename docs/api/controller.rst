@@ -37,6 +37,9 @@ Export and limits
 .. autoclass:: cudaq_pulse.controller.MoveLine
    :members: name, shortest_ns, path
 
+.. autoclass:: cudaq_pulse.controller.Shot
+   :members: as_dict
+
 .. autoclass:: cudaq_pulse.controller.UpdateBus
    :members: as_dict
 

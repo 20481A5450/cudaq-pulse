@@ -623,9 +623,14 @@ def test_the_export_lists_every_field_of_a_controller_but_these():
     import dataclasses
 
     names = [f.name for f in dataclasses.fields(pulse.Controller)]
-    # The analog limits of its lines, and its move lines, whose rules are
-    # code: no export lists them.
-    limits = ("max_slew_per_ns", "max_frequency_offset_hz", "move_lines")
+    # The analog limits of its lines, its move lines, whose rules are code,
+    # and what a shot costs it beside its program: no export lists them.
+    limits = (
+        "max_slew_per_ns",
+        "max_frequency_offset_hz",
+        "move_lines",
+        "shot",
+    )
     assert pulse.Controller._exported == tuple(n for n in names if n not in limits)
 
 

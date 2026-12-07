@@ -382,10 +382,10 @@ it.
 - ``latency_branching=True`` branches a timeout on whether the answer came
   in time, with the probability of the latency model; with ``shots_count`` that
   outcome is sampled.
-- ``readout="model"`` reports outcomes through each qubit's assignment
-  errors, and ``"model_with_decay"`` adds relaxation during the readout.
+- ``readout="model"`` reports outcomes through each qudit's confusion
+  matrix, and ``"model_with_decay"`` adds relaxation during the readout.
   Calls and branches see the reported outcome; the state is projected on the
-  true one.
+  true one, which ``result.true_records`` holds for each shot.
 - A function that takes IQ points (``complex`` or ``list[complex]``) gets
   them synthesized per shot from a
   dispersive readout model, at the true level of each readout, from the

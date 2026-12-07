@@ -48,6 +48,7 @@ from tests._work import (
     bytecodes,
     cpu_seconds_each,
     native_seconds_each,
+    native_shares_each,
     python_work,
     seconds_each,
 )
@@ -2056,13 +2057,133 @@ def test_a_tone_changed_200000_times_compiles_on_the_default_stack_in_linear_tim
     assert seconds[200_000] < seconds[25_000] * 16, seconds
 
 
+_TIMED = "attributes {pulse.schedule_state = #pulse.schedule_state<timed>}"
+
+
+def _definition(i: int, private: bool = False) -> str:
+    """A gate of one drive of 40 + *i* cycles: each *i* its own function."""
+    n = 40 + i
+    return (
+        f"func.func {'private ' if private else ''}@g{i}(%amp: f64, %q: !pulse.qudit) {_TIMED} {{\n"
+        f"  %n = arith.constant {n} : i64\n"
+        "  %zero = arith.constant 0.0 : f64\n"
+        "  %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)\n"
+        "  %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform\n"
+        "  %d1, %t1 = pulse.drive %d, %w, %t"
+        f" <{{duration_cycles = {n} : i64, start_cycles = 0 : i64}}>"
+        " : !pulse.drive_line, !pulse.waveform, !pulse.tone"
+        " -> !pulse.drive_line, !pulse.tone\n"
+        "  return\n}\n"
+    )
+
+
+def _child_cpu_seconds(command: list[str], repeats: int = 3) -> float:
+    """The least CPU time a run of *command* takes, of *repeats*."""
+    import resource
+
+    best = float("inf")
+    for _ in range(repeats):
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        subprocess.run(command, capture_output=True, check=True, timeout=300)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        best = min(best, after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime)
+    return best
+
+
+@pytest.mark.scaling
+def test_callees_of_many_definitions_are_made_in_linear_time(tmp_path):
+    # Each callee is looked up and added in one table of the module: a
+    # lookup that walked the module for each would take the square of the
+    # definitions. The time the pass adds to reading and printing the module,
+    # on one thread, is compared at 2,000 and at 32,000 definitions: 16 times
+    # the definitions, about 17 times the time in one table, and hundreds of
+    # times with a walk for each lookup. On one thread, so that the CPU time
+    # of a pool of threads, which grows with the machine and its load, does
+    # not hide it.
+    opt = shutil.which("cudaq-pulse-opt", path=str(_BUILD_BIN)) or shutil.which("cudaq-pulse-opt")
+    if opt is None:
+        missing("cudaq-pulse-opt", "cudaq-pulse-opt is not built or on PATH")
+    added = {}
+    for n in (2000, 32000):
+        module = tmp_path / f"definitions_{n}.mlir"
+        module.write_text("module {\n" + "".join(_definition(i, True) for i in range(n)) + "}\n")
+        out = tmp_path / f"callees_{n}.mlir"
+        one = [opt, "--mlir-disable-threading", str(module)]
+        made = _child_cpu_seconds([*one, "--pulse-make-callees", "-o", str(out)])
+        assert out.read_text().count("func.func private @g") == 2 * n
+        read = _child_cpu_seconds([*one, "-o", str(tmp_path / f"read_{n}.mlir")])
+        added[n] = max(made - read, 0.0)
+    assert added[32000] < max(added[2000], 0.01) * 32, added
+
+
+def _calls_of_definitions(n: int) -> tuple[str, Any]:
+    """A shot that calls *n* definitions, each once, and the quantum system
+    whose file holds them."""
+    calls = [
+        f"    %d{i + 1}, %t{i + 1} = pulse.call @g{i}(%a, %d{i}, %t{i}) : (f64, "
+        "!pulse.drive_line, !pulse.tone) -> (!pulse.drive_line, !pulse.tone)\n"
+        for i in range(n)
+    ]
+    shot = (
+        'module attributes {pulse.param_names = ["a"]} {\n'
+        "  func.func @shot(%a: f64, %q: !pulse.qudit) {\n"
+        "    %d0, %t0 = pulse.get_drive_line %q : (!pulse.qudit) -> "
+        "(!pulse.drive_line, !pulse.tone)\n" + "".join(calls) + "    return\n  }\n}\n"
+    )
+    plain = pulse.quantum_system("transmon_surface17")
+    system = pulse.QuantumSystem.from_dict(
+        plain.as_dict()
+        | {
+            "format": "cudaq-pulse.system/2",
+            "calibrations": {
+                "format": "cudaq-pulse.calibrations/1",
+                "definitions": {f"g{i}": "module {\n" + _definition(i) + "}" for i in range(n)},
+            },
+        }
+    )
+    return shot, system
+
+
+@pytest.mark.scaling
+def test_the_definitions_a_shot_calls_are_resolved_in_linear_time():
+    # pulse.load makes the callee of each definition a shot calls, before
+    # it reads the module, with the lines the control system lists for each
+    # qudit, which it finds by following each line back to its qudit: in the
+    # time of the definitions, not of their square. (The rest of a load of a
+    # shot of thousands of distinct callees is timed with the schedule
+    # passes, not here.)
+    from cudaq_pulse._calibration_definitions import resolve
+    from cudaq_pulse.compiler import CompileOptions
+
+    # A control system that lists the qudit's lines, so that they are looked up.
+    listed = ControlSystem(controllers=[Controller(drive_lines=[0], readout_lines=[0])])
+    machine = CompileOptions.make(control_system=listed).machine
+
+    def run(n: int) -> Callable[[], object]:
+        shot, system = _calls_of_definitions(n)
+        text = shot.encode()
+        definitions = system.mlir_definitions
+
+        def resolved() -> object:
+            out = resolve(text, definitions, "shot", (0,), machine)
+            assert out.count(b"func.func private @g") == n
+            return out
+
+        return resolved
+
+    _assert_linear("the definitions a shot calls", {n: run(n) for n in (2000, 8000)}, 6)
+
+
 @pytest.mark.scaling
 def test_many_short_kept_loops_in_a_row_are_scheduled_in_linear_time():
     # n kept loops of three rounds in a row. Writing the timing of each op,
     # and the forward start of each op the backward pass placed, looked
     # through what was extrapolated of every loop for that of the loops
-    # around the op: the ops times the loops. Sixteen times the loops: about
-    # 16x the schedule's time when linear, 256x when not.
+    # around the op: the ops times the loops. The schedule's time is taken
+    # as a share of the passes' time over the same module, which grows in
+    # proportion to it: a loaded machine, or the colder caches of the larger
+    # program, stretch both alike. Sixty-four times the loops: the share
+    # about the same when linear (0.9 to 1.1 times), 3.5 times when not.
     from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
 
     system = pulse.quantum_system(
@@ -2084,5 +2205,5 @@ def test_many_short_kept_loops_in_a_row_are_scheduled_in_linear_time():
             system.qudits[0], system.qudits[1]
         )
 
-    seconds = native_seconds_each({n: compiling(n) for n in (1600, 25600)}, repeats=3)
-    assert seconds[25600] < seconds[1600] * 32, seconds
+    shares = native_shares_each({n: compiling(n) for n in (400, 25600)}, repeats=3)
+    assert shares[25600] < shares[400] * 2, shares

@@ -4,10 +4,11 @@
 
 The same program on the same system, once with the density matrix and once
 with trajectories (one per shot): every level population of every qudit
-agrees within its stated error (4 standard errors, or a bound of the same
-confidence where few trajectories carry it), the error falls as one over
-the square root of the number of trajectories, and a seed gives the same
-result every time. The model chooses the stepper by the register's size.
+agrees within its stated error (a bound at the confidence of four standard
+errors, for any distribution of the trajectories' values), the error of a
+spread value falls as one over the square root of the number of
+trajectories, and a seed gives the same result every time. The model
+chooses the stepper by the register's size.
 """
 
 import math
@@ -96,10 +97,10 @@ def _run(qs, kernel, **options):
 
 def _agree(dense, trajectories):
     """Every level population of every qudit of *trajectories* inside its
-    stated error of *dense*, a bound at _CONFIDENCE: 4 standard errors where
-    at least _EFFECTIVE trajectories carry the mean, the larger of that and
-    the Bernstein bound below. Returns the largest ratio to a standard error
-    and the levels checked each way."""
+    stated error of *dense*, a bound at _CONFIDENCE for any distribution of
+    the values. Returns the largest ratio to a quarter of the stated error
+    and the levels checked where at least _EFFECTIVE trajectories carry the
+    mean and where fewer do."""
     worst, by_error, by_bound = 0.0, 0, 0
     for q in dense.qudits:
         expected = dense.level_populations(q)
@@ -155,7 +156,7 @@ def test_two_transmons_equal_the_dense_stepper(trajectories):
     assert _agree(dense, traced)[1] >= 4
 
 
-def test_the_standard_error_falls_as_one_over_the_root_of_the_trajectories():
+def test_the_error_falls_as_one_over_the_root_of_the_trajectories():
     errors = []
     for n in (2000, 20000):
         traced = _run(
@@ -163,7 +164,11 @@ def test_the_standard_error_falls_as_one_over_the_root_of_the_trajectories():
         )
         errors.append(np.array(traced._level_populations_with_errors()[1][:6]))
     ratio = errors[0] / errors[1]
-    assert ratio == pytest.approx(np.full(6, math.sqrt(10.0)), rel=0.1)
+    # The spread levels' errors fall as one over the root of the count; a
+    # level few trajectories reach falls faster, up to one over the count
+    # (its error tends to 13.8 / n, a value none drew may be large).
+    assert ratio[:5] == pytest.approx(np.full(5, math.sqrt(10.0)), rel=0.1)
+    assert np.all((ratio > 0.9 * math.sqrt(10.0)) & (ratio < 11.0))
 
 
 def test_a_program_without_decay_has_no_spread_and_equals_the_dense_stepper():
@@ -371,22 +376,108 @@ def test_each_mean_states_its_error_and_the_trajectories_that_carry_it():
     rare = np.zeros(n)
     rare[:3] = 1.0
     almost_one = 1.0 - rare
-    per = np.stack([spread, rare, almost_one], axis=1)
+    per = np.stack([spread, rare, almost_one, np.zeros(n)], axis=1)
     means, errors, counts = _trajectories._estimate(per, 0.0, 1.0, 0.0)
     standard = per.std(axis=0, ddof=1) / math.sqrt(n)
-    log = math.log(4.0 / (1.0 - _trajectories._CONFIDENCE))
-    bound = per.std(axis=0, ddof=1) * math.sqrt(2 * log / n) + 7 * log / (3 * (n - 1))
-    # Many trajectories carry a spread value: four standard errors.
+    # Many trajectories carry a spread value: about 4.5 standard errors
+    # (the betting interval's sqrt(2 log(2 / alpha)) = 4.55).
     assert counts[0] > 2500
-    assert errors[0] == pytest.approx(4 * standard[0], rel=1e-12)
-    # Three carry the rare value, and three its complement: the bound.
+    assert 4.0 * standard[0] < errors[0] < 5.0 * standard[0]
+    # Three carry the rare value, and three its complement: the same error
+    # either way, larger than four standard errors (a value none drew may be
+    # large).
     assert counts[1] == pytest.approx(3.0)
     assert counts[2] == pytest.approx(3.0)
-    assert errors[1] == pytest.approx(bound[1], rel=1e-12)
-    assert errors[2] == pytest.approx(errors[1], rel=1e-12)
+    assert errors[2] == pytest.approx(errors[1], rel=1e-3)
     assert errors[1] > 4 * standard[1]
-    # The probability of unresolved branches is added to every error.
+    # A value no trajectory moves states about log(2 / alpha) / (c n).
+    least = math.log(2.0 / (1.0 - _trajectories._CONFIDENCE)) / (_trajectories._BET_CAP * n)
+    assert errors[3] == pytest.approx(least, rel=0.05)
+    # The range scales the error; the probability of unresolved branches is
+    # added to every error; the same values give the same errors.
+    assert _trajectories._estimate(3.0 * per - 1.0, -1.0, 2.0, 0.0)[1] == pytest.approx(
+        3.0 * errors, rel=1e-9
+    )
     assert _trajectories._estimate(per, 0.0, 1.0, 1e-3)[1] == pytest.approx(errors + 1e-3)
+    assert np.array_equal(_trajectories._estimate(per, 0.0, 1.0, 0.0)[1], errors)
+
+
+def _lowest_by_definition(y):
+    """The lower end of the betting interval of the values *y* in [0, 1],
+    term by term from Waudby-Smith and Ramdas 2023 (hedged capital, fixed n,
+    predictable plug-in bets, priors 1/2 and 1/4, bets capped at c / m), by
+    bisection: (a, b) with the capital at least 2 / alpha at a and below it
+    at b; (0, 0) where 0 is in the interval."""
+    n, target = len(y), math.log(2.0 / (1.0 - _trajectories._CONFIDENCE))
+    cap = _trajectories._BET_CAP
+
+    def log_capital(m):
+        total, sums, squares = 0.0, 0.0, 0.0
+        for i, x in enumerate(y):
+            spread = (0.25 + squares) / (i + 1)  # of the i values before this one
+            bet = math.sqrt(2.0 * target / (n * spread))
+            if m > 0.0:
+                bet = min(bet, cap / m)
+            total += math.log1p(bet * (x - m))
+            sums += x
+            squares += (x - (0.5 + sums) / (i + 2)) ** 2
+        return total
+
+    if log_capital(0.0) < target:
+        return 0.0, 0.0
+    a, b = 0.0, 1.0
+    for _ in range(60):
+        m = 0.5 * (a + b)
+        a, b = (m, b) if log_capital(m) >= target else (a, m)
+    return a, b
+
+
+@pytest.mark.parametrize("n", [2, 5, 40, 300])
+def test_the_interval_ends_are_those_of_its_definition(n):
+    rng = np.random.default_rng(n)
+    columns = [
+        rng.random(n),
+        rng.random(n) ** 6,
+        (rng.random(n) < 0.05) * 1.0,
+        np.full(n, 0.37),
+        np.where(rng.random(n) < 0.02, rng.random(n), 1e-6),
+    ]
+    y = np.stack(columns, axis=1)
+    ends = _trajectories._lowest_mean(y)
+    for j, column in enumerate([*columns, *(1.0 - c for c in columns)]):
+        a, b = _lowest_by_definition(column)
+        # Never inside the interval, and short of its end by at most the
+        # root's tolerance of the distance from the mean.
+        assert ends[j] <= b
+        assert ends[j] >= a - 2 * _trajectories._ROOT_TOLERANCE * abs(column.mean() - a)
+
+
+def _bulk_and_spikes(seed, n, columns):
+    """A rare level's values per trajectory: a bulk of tiny values (mean
+    1e-5) and, with probability 0.005, a spike of 5e-3 u**4 (u uniform), as
+    a level that only rare jumps reach gives them; and their mean."""
+    rng = np.random.default_rng(seed)
+    bulk = rng.exponential(1e-5, (n, columns))
+    spikes = 5e-3 * rng.random((n, columns)) ** 4
+    per = np.where(rng.random((n, columns)) < 0.005, spikes, bulk)
+    return per, 0.995 * 1e-5 + 0.005 * 5e-3 / 5
+
+
+def test_the_stated_error_holds_at_its_confidence_for_skewed_values():
+    # 20,000 means of 2,000 trajectories each, where about 34 trajectories
+    # carry each mean and four standard errors miss 6 % of them. At
+    # _CONFIDENCE about 1.3 misses are expected; 6 or more has probability
+    # 1e-3 (Poisson).
+    n, columns, misses, standard_misses = 2000, 1000, 0, 0
+    for seed in range(20):
+        per, mean = _bulk_and_spikes(seed, n, columns)
+        means, errors, counts = _trajectories._estimate(per, 0.0, 1.0, 0.0)
+        standard = per.std(axis=0, ddof=1) / math.sqrt(n)
+        misses += int(np.sum(np.abs(means - mean) > errors))
+        standard_misses += int(np.sum(np.abs(means - mean) > 4.0 * standard))
+        assert np.median(counts) >= _trajectories._EFFECTIVE
+    assert standard_misses > 500
+    assert misses <= 5
 
 
 # Trajectories 0 to 7 of 400 of the decaying oscillator, seed 7: their jumps

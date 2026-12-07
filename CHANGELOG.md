@@ -13,6 +13,52 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Readout errors of any shape, and each shot's true levels.** A readout's
+  assignment error is a matrix, `DispersiveReadout(confusion=...)`: one row
+  per true level and one column per reported level, `confusion[k][r]` the
+  chance that level `k` is reported `r`. Each row must be a distribution (a
+  quantum system refuses one that is not, at its path), and the matrix may be
+  rectangular: `[[0.98, 0.02], [0.1, 0.9], [0.25, 0.75]]` reads a third level
+  with a discriminator of two outcomes. A level past the last row is reported
+  as itself. Under `simulate(..., readout="model")` the state is projected on
+  the true level and everything after follows the reported one, as on a
+  device: a measured `if` takes the reported level's arm whatever the
+  matrix's size, a classical call receives it, and `records` and `returned`
+  hold it. `result.true_records` holds, row for row with `records`, the level
+  each qudit was in (with `readout="ideal"` it is `records`); a seed gives
+  the same rows of both. `simulate(..., readout={q: matrix})` gives qudits
+  their matrices for one simulation, by index or handle, checked by name.
+  A program that takes an expectation now simulates under a readout model;
+  its values are those of each branch's true state. The default stays
+  `readout="ideal"`.
+- **How long one shot takes on the device.**
+  `scheduled.shot_duration(reset=...)` gives, as a time, what one shot costs
+  the device beside the program, so that a planner can budget device time:
+  the program to the latest it can end (`timing.latest_end_cycles`, each wait
+  known only when it runs at its highest; a wait with no highest is refused
+  by name), then the reset, then the controller's own time, rounded up to its
+  shot period. `reset` is 0 by default (a program that resets its qudits
+  itself), a time or a number of ns, or `"relax"` with `residual=`: the wait
+  after which every qudit the program uses, left wholly excited, is within
+  `residual` of its thermal population p, the longest of `T1 ln((1 - p) /
+  residual)` from the quantum system's T1 and thermal populations (a qudit
+  that states no T1 is refused by name). A readout resonator still emptying
+  when the program ends (`DispersiveReadout.depletion_ns`) counts where it
+  outlasts the reset. A controller states its own part in one optional
+  value, `Controller(shot=cudaq_pulse.controller.Shot(overhead=...,
+  result_transfer=..., period=...))`, each a time or a number of ns: its time
+  between shots, its time per readout a shot makes (each round of a loop
+  counts, read without walking the rounds), and a clock its shots start on.
+  Of several controllers the slowest counts, and periods that differ meet at
+  their least common multiple, refused by name where that is not a whole
+  number of program-clock cycles. A resonator empties after its readout's
+  latest end, each round of a wait whose length is an answer before it
+  counted at its highest. `as_dict()` and a system file hold the shot, as
+  `"shot"`, only where it is stated; no export lists it, and a controller
+  without one is made, written and exported as before.
+  `print(scheduled.timing)` shows each part of a shot without a reset where a
+  controller states one.
+
 - **Qudits that move between sites.** A controller lists the lines that carry
   qudits from site to site (`Controller(move_lines=[...])`, each a
   `cudaq_pulse.controller.MoveLine` that states its own rules:
@@ -56,6 +102,33 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is taken. The entry may have
   any name.
 
+- **Calibrations as Pulse MLIR.** A system file's `"calibrations"` block
+  (format `cudaq-pulse.calibrations/1`) holds a device's gates as Pulse MLIR:
+  each definition, by name, a scheduled function of the qudits it plays on
+  and of the `f64` and `i64` values it reads. `QuantumSystem.load` and
+  `from_dict` check each and refuse, by its path, one that is not;
+  `QuantumSystem.mlir_definitions` gives their texts by name, and `as_dict()`
+  writes the block back in a file of format `cudaq-pulse.system/2` (a system
+  without it is written as `cudaq-pulse.system/1`, as before; a file that
+  states `/1`, or no format, and holds the block is refused). A `replace`
+  that changes the program clock checks the definitions again.
+  `pulse.load` runs a definition where a module calls it by name and holds no
+  function of that name (a function of that name that is not the one the
+  definition makes is refused). The function a call runs is made by one
+  native step, `pulse::makeCallee` in the public header
+  `cudaq-pulse/Transforms/Definitions.h`, so every host gets the same one:
+  the definition's values, then each line its qudit's controller has with
+  its tone, named after the definition and a digest of the function
+  (`@x.1d093cdc`, the same on every run and platform for one MLIR), its
+  length recorded; a readout definition takes its qudit's drive line too and
+  syncs it with the readout line before the readout, where the qudit has a
+  drive line (on a qudit with none, a drive line it only syncs is left out,
+  keeping the order its syncs gave, and one it drives is refused by name).
+  A host that makes many
+  callees passes the module's `SymbolTable`, built once.
+  `cudaq-pulse-opt --pulse-make-callees` runs the step on a module.
+  The user guide's "Calibrations as Pulse MLIR" page shows the block, the
+  reader and a shot of a device's gates.
 - **Calls on several controllers and grids.** The schedule passes place a
   `pulse.call` on a control system of several controllers, and on lines whose
   controller starts operations less often than every program cycle (a slower
@@ -249,8 +322,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `simulation.expectation`, in a dialect of its own that is loaded only for a
   program that holds one, so programs without it compile, schedule, simulate
   and export as before. A statement in a loop or an arm of an if, the GPU
-  backend, `readout="model"`, `branches="sampled"` and classical calls are
-  refused by name for now. The name is not yet in `ops.__all__`: a kernel
+  backend, `branches="sampled"` and classical calls are refused by name for
+  now. The name is not yet in `ops.__all__`: a kernel
   imports it (`from cudaq_pulse.ops import expectation`). The T-state
   injection tutorial's helper that reads `<Z>` from the branches is now named
   `bloch_component`.
@@ -1206,6 +1279,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`DispersiveReadout(confusion=...)` replaces `error_1to0` and
+  `error_0to1`.** The two assignment errors of a qubit are the matrix
+  `[[1 - error_0to1, error_0to1], [error_1to0, 1 - error_1to0]]`; the
+  shipped `transmon_surface17` states its calibrated errors so, and a qudit
+  with no assignment error has no matrix (`None`). A system file written
+  with the two errors reads them as that matrix, with no new format; one
+  that states both forms is refused. A system with a `DispersiveReadout`
+  takes a new fingerprint, of its matrix. The estimators of
+  `cudaq_pulse.classical.calibration` still take the two errors as numbers.
+  `model_with_decay` reads a `|1>` that decays during the window as 0, as
+  before, now as a mixture of row 1 and a certain 0.
+
 - **A `transmon_lattice` name with a qudit count that is not a whole number
   says what it got.** `pulse.quantum_system("transmon_lattice:-1")`, `:4.0`
   or `:four` said the system needs a qudit count; it now says
@@ -2042,6 +2127,38 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   delay late: a change is made where its line reaches it on that timeline
   (after a sync, the sync's delay on that line; before any op, the line's
   delay), and never later than the drive or readout that plays with it.
+- **Measured arms that leave 0.0 and -0.0 give each its own.** The arms of
+  a measurement-conditioned if that set a name to `0.0` and `-0.0`, or
+  return them (`if result: return 0.0`, then `return -0.0`), gave the first
+  arm's zero whichever arm ran, as `0.0 == -0.0`: a call and every shot of
+  `result.returned` read `0.0`, where the program means `-0.0` when the
+  result is 0 (`math.copysign` and `math.atan2` tell them apart). The same held
+  in nested arms, for arithmetic on a number the measurement chose
+  (`x * 0.0` with `x = 1.0 if result else -1.0`), and for an if on a number
+  several results chose. The if now chooses between the two zeros, as
+  between any two numbers, wherever the host reads the value (a return,
+  a name read in Python, a classical function's argument); an op that
+  reads such a name plays the same pulse with either zero, so it reads one,
+  with no branch, and its program and schedule are as with one zero. Equal numbers
+  of one sign are still one value, and NaN, ints and floats are chosen as
+  before. Arms that leave `1+0j` and `1-0j` (or `0j` and `-0+0j`) are
+  refused, as two other complex numbers are, where the first was kept; so
+  is returning a zero that a measurement inside a kept loop chose, as for
+  any two numbers, where `0.0` was returned whichever zero the last round
+  chose.
+- **The error a trajectory simulation states is a bound at the stated
+  confidence for any distribution of the trajectories' values.** Where at
+  least 30 trajectories carried a mean, its error was four standard errors.
+  A level that only rare jumps reach has a bulk of tiny values and a few
+  large ones, and a seed that drew few large ones stated too small an
+  error: against the density matrix, 0.2 to 0.9 % of such levels fell outside
+  it, where 6.3e-5 is promised. Every mean of trajectories (level
+  populations, `result.errors`) now states the betting confidence interval
+  for a bounded mean (Waudby-Smith and Ramdas 2023) at the same confidence,
+  whatever the count. For n trajectories it is about the larger of 4.5
+  standard errors (was 4) and 14 / n of the value's range; the second sets
+  the error of a level that only rare jumps reach, where no bound that holds
+  for every distribution can state less than 9.7 / n.
 - **A kept loop with a measured arm simulates beside a coupling line with
   float arguments (Fixed #650).** Simulating such a program stopped with
   "no outcome on pulse.path for this measurement" when the values, put in,

@@ -16,6 +16,9 @@ if TYPE_CHECKING:
 
 __all__ = ["ReservedAnswer", "Timing", "TimingBreak"]
 
+# Whether any controller has stated a shot time; set by _shot_time.stated.
+_SHOTS_STATED = False
+
 
 @dataclass(frozen=True)
 class TimingBreak:
@@ -196,6 +199,12 @@ class Timing:
             for row in self.reserved:
                 times = f" x {row.calls}" if row.calls > 1 else ""
                 out.append(f"  {row.function}{times}: {row.cycles} cycles from submit to answer")
+        # Only once a controller has stated a shot time (_shot_time.stated).
+        if _SHOTS_STATED:
+            from ._shot_time import lines, states_shots
+
+            if states_shots(self._program):
+                out.extend(lines(self._program))
         return "\n".join(out)
 
 

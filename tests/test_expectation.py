@@ -386,8 +386,10 @@ def test_a_program_with_an_expectation_runs_only_in_a_simulation():
     assert _exported(lowered) == _exported(pulse.compile(plain).lower(q))
     with pytest.raises(pulse.CompilationError, match="only a simulation has"):
         k(q)
-    with pytest.raises(pulse.UnsupportedError, match="readout='model'"):
-        pulse.simulate(lowered, readout="model")
+    # A readout model is taken; this qubit has none, so it reports as is.
+    assert pulse.simulate(lowered, readout="model", levels=2).returned == pytest.approx(
+        pulse.simulate(lowered, levels=2).returned
+    )
     # A pickle drops what holds a lambda; one of a module-level function
     # keeps it.
     again = pickle.loads(pickle.dumps(lowered))
