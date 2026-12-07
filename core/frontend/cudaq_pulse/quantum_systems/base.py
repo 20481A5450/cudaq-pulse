@@ -115,6 +115,79 @@ class _Component:
     __replace__ = replace
 
 
+# A readout's ``confusion`` as a tuple of rows, each a tuple of floats: what
+# ``DispersiveReadout`` holds and compares. Anything that is not rows of
+# numbers is an ``InvalidTypeError``; whether each row is a distribution is
+# the quantum system's check (``_confusion_problem``).
+def _matrix(given: Any) -> tuple[tuple[float, ...], ...]:
+    try:
+        if isinstance(given, (str, bytes)):
+            raise TypeError
+        rows = []
+        for row in given:
+            if isinstance(row, (str, bytes)):
+                raise TypeError
+            items = []
+            for x in row:
+                if isinstance(x, (str, bytes, bool)) or not isinstance(x, numbers.Real):
+                    raise TypeError
+                items.append(float(x))
+            rows.append(tuple(items))
+    except TypeError:
+        raise InvalidTypeError(
+            "DispersiveReadout.confusion is a matrix of numbers, one row per true level and "
+            f"one column per reported level, or None; got {given!r}"
+        ) from None
+    return tuple(rows)
+
+
+def _complement(error: float) -> float:
+    """``1 - error`` to the decimal places *error* is written with: 0.93 for
+    0.07, which is what a matrix typed by hand holds, where the float ``1.0 -
+    0.07`` is 0.9299999999999999."""
+    mantissa, _, exponent = repr(float(error)).partition("e")
+    places = len(mantissa.partition(".")[2]) - int(exponent or 0)
+    return round(1.0 - error, places)
+
+
+def _two_state_confusion(
+    error_0to1: float, error_1to0: float
+) -> tuple[tuple[float, ...], ...] | None:
+    """The confusion of a readout that reports ``|0>`` as 1 with probability
+    *error_0to1* and ``|1>`` as 0 with *error_1to0*, each row's other entry
+    its complement (``_complement``); ``None`` where both are 0."""
+    if not error_0to1 and not error_1to0:
+        return None
+    return (
+        (_complement(error_0to1), float(error_0to1)),
+        (float(error_1to0), _complement(error_1to0)),
+    )
+
+
+def _confusion_problem(matrix: tuple[tuple[float, ...], ...]) -> str | None:
+    """What is wrong with *matrix*, a readout's ``confusion`` (``_matrix``),
+    or ``None``: it has at least one row, its rows are of one length of at
+    least 1, and each row is a distribution."""
+    if not matrix:
+        return "has no rows; give one row per true level, or None"
+    width = len(matrix[0])
+    for k, row in enumerate(matrix):
+        if len(row) != width or not width:
+            return (
+                f"row {k} has {len(row)} entries and row 0 {width}; every row has one entry "
+                "per reported level, at least one"
+            )
+        if not all(math.isfinite(x) and 0.0 <= x <= 1.0 for x in row):
+            return f"row {k} {list(row)} has an entry that is not a finite number from 0 to 1"
+        total = math.fsum(row)
+        if abs(total - 1.0) > 1e-9:
+            return (
+                f"row {k} {list(row)} sums to {total!r}, not 1; each row is the "
+                "distribution of what true level k is reported as"
+            )
+    return None
+
+
 class Readout(_Component):
     """How a qudit is read out: the base of the readout modalities, such as
     ``DispersiveReadout``. Simulation and emulation pick a readout's model by
@@ -175,8 +248,14 @@ class DispersiveReadout(Readout):
     The readout model in simulation and emulation
     (``IQModel``) pulls the resonator by ``(2k - 1) dispersive_shift_hz``
     for level ``k``, with linewidth ``linewidth_hz`` (kappa / 2 pi), and
-    needs both. ``error_1to0`` and ``error_0to1`` are the probabilities of
-    reporting 0 for ``|1>`` and 1 for ``|0>``. The resonator empties in
+    needs both. ``confusion`` is the readout's assignment error, a matrix
+    with one row per true level and one column per reported level:
+    ``confusion[k][r]`` is the probability that level ``k`` is reported
+    ``r``, so each row is a distribution (finite entries from 0 to 1 that sum
+    to 1). It may be rectangular: ``[[0.98, 0.02], [0.1, 0.9], [0.25,
+    0.75]]`` is a discriminator of two outcomes that reports ``|2>`` mostly
+    as 1. A level past its last row is reported as itself, and ``None``
+    (the default) reports every level as itself. The resonator empties in
     ``depletion_ns`` (else ln(100) / kappa) at measurement efficiency
     ``efficiency``.
 
@@ -190,8 +269,7 @@ class DispersiveReadout(Readout):
         "dispersive_shift_hz",
         "linewidth_hz",
         "efficiency",
-        "error_1to0",
-        "error_0to1",
+        "confusion",
         "depletion_ns",
     )
 
@@ -202,8 +280,7 @@ class DispersiveReadout(Readout):
         dispersive_shift_hz: float | None = None,
         linewidth_hz: float | None = None,
         efficiency: float = 0.5,
-        error_1to0: float = 0.0,
-        error_0to1: float = 0.0,
+        confusion: Sequence[Sequence[float]] | None = None,
         depletion_ns: float | None = None,
     ) -> None:
         object.__setattr__(
@@ -214,8 +291,7 @@ class DispersiveReadout(Readout):
                 dispersive_shift_hz,
                 linewidth_hz,
                 efficiency,
-                error_1to0,
-                error_0to1,
+                None if confusion is None else _matrix(confusion),
                 depletion_ns,
             ),
         )
@@ -243,13 +319,10 @@ class DispersiveReadout(Readout):
             ...
 
         @property
-        def error_1to0(self) -> float:
-            """The probability that ``|1>`` is reported 0."""
-            ...
-
-        @property
-        def error_0to1(self) -> float:
-            """The probability that ``|0>`` is reported 1."""
+        def confusion(self) -> tuple[tuple[float, ...], ...] | None:
+            """The assignment error: ``confusion[k][r]`` is the probability
+            that true level ``k`` is reported ``r`` (``None``: every level is
+            reported as itself)."""
             ...
 
         @property
@@ -264,13 +337,12 @@ class DispersiveReadout(Readout):
             dispersive_shift_hz,
             linewidth_hz,
             efficiency,
-            error_1to0,
-            error_0to1,
+            confusion,
             depletion_ns,
-        ) = map(_Field, range(7))
+        ) = map(_Field, range(6))
 
     def _depletion_ns(self) -> float:
-        depletion, linewidth = self._values[6], self._values[2]
+        depletion, linewidth = self._values[5], self._values[2]
         if depletion is not None:
             return float(depletion)
         if linewidth:
@@ -1222,8 +1294,10 @@ class Coupling:
     Such a coupling does not dress its qudits' tones, a system file cannot
     hold it (``QuantumSystem.as_dict()`` refuses it), and a pickle holds it
     only when ``operator`` is a function defined at the top level of a
-    module. A coupling given ``operator=`` takes no ``control`` or
-    ``charge_coupling_hz`` yet. A coupling is read-only: ``replace`` makes a
+    module. Given ``control=`` too, a pulse on the coupling's coupling line
+    adds ``2 pi (control(A) - control(0)) (O + O^dagger)``, at baseband;
+    such a coupling takes no ``charge_coupling_hz``. A coupling is
+    read-only: ``replace`` makes a
     changed copy, and ``copy.copy`` of a coupling given ``operator=`` gives
     the coupling itself.
 
@@ -2536,8 +2610,7 @@ _READOUT_VALUES = itemgetter(
             "dispersive_shift_hz",
             "linewidth_hz",
             "efficiency",
-            "error_1to0",
-            "error_0to1",
+            "confusion",
         ),
     )
 )
@@ -2559,12 +2632,15 @@ def _readouts_ok(readouts: Sequence[Any]) -> bool:
         return True
     if not kinds <= {_NONE, DispersiveReadout}:
         return False
-    frequencies, shifts, linewidths, efficiencies, errors_1to0, errors_0to1 = zip(
+    frequencies, shifts, linewidths, fractions, confusions = zip(
         *map(_READOUT_VALUES, map(_COMPONENT_VALUES, filter(None, readouts))), strict=True
     )
-    fractions = efficiencies + errors_1to0 + errors_0to1
     return (
-        _finite_floats(fractions)
+        (
+            confusions.count(None) == len(confusions)
+            or all(c is None or _confusion_problem(c) is None for c in confusions)
+        )
+        and _finite_floats(fractions)
         and min(fractions) >= 0.0
         and max(fractions) <= 1.0
         and _finite_floats(frequencies, optional=True)
@@ -2906,21 +2982,30 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
         "None if it is not given",
     )
     if isinstance(readout, DispersiveReadout):
-        for field, fix in (
-            ("efficiency", "give the measurement efficiency as a fraction from 0 to 1"),
-            ("error_1to0", "give the assignment error as a fraction from 0 to 1"),
-            ("error_0to1", "give the assignment error as a fraction from 0 to 1"),
-        ):
-            value = getattr(readout, field)
-            if not (_finite(value) and 0 <= value <= 1):
-                problems.append(
-                    Problem(
-                        f"{value!r} is not a finite number in [0, 1]",
-                        path=f"{where}.readout.{field}",
-                        value=value,
-                        fix=fix,
-                    )
+        value = readout.efficiency
+        if not (_finite(value) and 0 <= value <= 1):
+            problems.append(
+                Problem(
+                    f"{value!r} is not a finite number in [0, 1]",
+                    path=f"{where}.readout.efficiency",
+                    value=value,
+                    fix="give the measurement efficiency as a fraction from 0 to 1",
                 )
+            )
+        confusion = readout.confusion
+        wrong = None if confusion is None else _confusion_problem(confusion)
+        if confusion is not None and wrong is not None:
+            problems.append(
+                Problem(
+                    wrong,
+                    path=f"{where}.readout.confusion",
+                    value=[list(row) for row in confusion],
+                    fix=(
+                        "give confusion[k][r], the probability that true level k is reported "
+                        "r: one row per true level, each a distribution that sums to 1"
+                    ),
+                )
+            )
         freq = readout.frequency_hz
         if (
             freq is not None

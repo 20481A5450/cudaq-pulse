@@ -6,7 +6,7 @@
 // RUN: cudaq-pulse-opt %s --split-input-file "--pulse-schedule-rcp=readout-latency=10 max-drives=1" --pulse-verify | FileCheck %s --check-prefixes=CHECK,RCP
 // RUN: cudaq-pulse-opt %s --split-input-file "--pulse-schedule-rcp=readout-latency=10 max-drives=1 alap" --pulse-verify | FileCheck %s --check-prefixes=CHECK,ALAPRCP
 // RUN: cudaq-pulse-opt %s --split-input-file "--pulse-schedule-asap=readout-latency=10" --pulse-verify --pulse-expand-calls --pulse-verify | FileCheck %s --check-prefix=WRITTEN
-// RUN: cudaq-pulse-opt %s --split-input-file "--pulse-schedule-alap=readout-latency=10" --pulse-frame-changes --pulse-verify | FileCheck %s --check-prefix=TONE
+// RUN: cudaq-pulse-opt %s --split-input-file "--pulse-schedule-alap=readout-latency=10" "--pulse-frame-changes=readout-latency=10" --pulse-verify | FileCheck %s --check-prefix=TONE
 
 // A function a pulse.call runs may return the measurements its readouts
 // make. The schedule passes place the call and keep it, and what reads the
@@ -99,12 +99,13 @@ func.func @after_its_gates(%q0: !pulse.qudit, %q1: !pulse.qudit) {
 }
 
 // A change of a tone in the arm of a branch on a measurement a call
-// returns is placed where it is with the readout written in place: at the
-// readout's end (104), not where the tone was free before the readout (0).
+// returns is placed where it is with the readout written in place: once the
+// outcome is usable, the readout's end plus the latency (104 + 10), not where
+// the tone was free before the readout (0).
 // TONE-LABEL: func.func @a_tone_change_in_the_arm(
 // TONE: pulse.call @read({{.*}}<{duration_cycles = 64 : i64, start_cycles = 40 : i64}>
 // TONE: scf.if
-// TONE: pulse.shift_phase {{.*}}<{duration_cycles = 0 : i64, start_cycles = 104 : i64}>
+// TONE: pulse.shift_phase {{.*}}<{duration_cycles = 0 : i64, start_cycles = 114 : i64}>
 // TONE: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 114 : i64}>
 func.func @a_tone_change_in_the_arm(%q0: !pulse.qudit, %q1: !pulse.qudit) {
   %d0, %dt0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> (!d, !t)
@@ -364,7 +365,8 @@ func.func private @dup(%d: !d, %dt: !t, %r: !r, %rt: !t) -> (!d, !t, !r, !t, !m,
 }
 
 // The branch's tone change is placed with the readout stood in for, as
-// where the measurement is returned once, not before the measurement.
+// where the measurement is returned once, not before the measurement: once
+// the outcome is usable, 104 + the latency 10 + the line's fine delay 3.
 // CHECK-LABEL: func.func @a_measurement_returned_twice(
 // CHECK: pulse.call @dup({{.*}}<{duration_cycles = 64 : i64, start_cycles = 40 : i64}>
 // CHECK: scf.if
@@ -372,7 +374,7 @@ func.func private @dup(%d: !d, %dt: !t, %r: !r, %rt: !t) -> (!d, !t, !r, !t, !m,
 // TONE-LABEL: func.func @a_measurement_returned_twice(
 // TONE: pulse.call @dup({{.*}}<{duration_cycles = 64 : i64, start_cycles = 40 : i64}>
 // TONE: scf.if
-// TONE: pulse.shift_phase {{.*}}<{duration_cycles = 0 : i64, start_cycles = 104 : i64}>
+// TONE: pulse.shift_phase {{.*}}<{duration_cycles = 0 : i64, start_cycles = 117 : i64}>
 // TONE: pulse.call @x({{.*}}<{duration_cycles = 40 : i64, start_cycles = 117 : i64}>
 func.func @a_measurement_returned_twice() {
   %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit

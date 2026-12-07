@@ -160,7 +160,43 @@ or, nested under ``func.func`` in a ``--pass-pipeline``, on one function. A
 ``pulse.call`` that states no start is placed by the pass on the module,
 which reads the function the call runs; the pass on one function refuses a
 function that holds a call. A measurement the call returns is usable where
-its readout's would be with the function's operations in place.
+its readout's would be with the function's operations in place. Under
+resource limits a function with more pulses at once than may run at once is
+scheduled again under them as a private copy beside it
+(``@x.limit<drives>.<readouts>``, with ``.lat<cycles>`` where a readout
+holds its line for a feedback latency, stating ``pulse.scheduled_from`` and
+``pulse.lane_limits``), and its calls run the copy. In C++,
+``pulse::CallOp::getCalledFunction()`` gives the function a call runs and
+``getDefinition()`` the function that one was made of.
+On lines whose controllers start operations on grids, a call starts on
+the least common multiple of its lines' grids, and a call whose function
+does not fit them runs a copy of the function scheduled again for them, the
+same way, named after it and the grid of each line argument
+(``@two.grid4``, ``@cx.grid4.3``; under limits followed by the limits'
+part), and stating ``pulse.line_grids`` too. Under limits on controllers
+whose starts are not known exactly, a copy under the limits is scheduled
+on the controllers of the call's lines, so each of its pulses takes a lane
+another controller held last only as long after it as their starts may be
+apart; it is named after those spreads (``.spread`` and the spread of each
+line argument with itself and each later one) and states
+``pulse.line_spreads``.
+On lines with a delay a call keeps the start it is scheduled at, and once
+its function is scheduled runs a copy of the function it runs, placed,
+whose drives, readouts and waits on each line start that line's delay
+later, as the pass moves those written in place, and whose tone changes are
+placed by pulse-frame-changes' rule within the copy: each falls in the same
+gap of its tone (after the same drives and readouts of the tone, before the
+same next one) as the same change written in place, where a change takes
+effect. A change made before the copy's first pulse of its tone is made at
+the call's start on its line's timeline, which can be later in that gap
+than in place, as for a call on a coarse grid or after a lane gap of
+controllers whose starts are not known exactly. The
+copy is named after the delay of the line of each line and tone argument,
+after the function's own name and any grid and limits part (``@x.delay3.3``,
+``@cx.grid4.3.delay3.3.0.0``; then ``.own`` and the line argument each tone
+argument was fetched with where that is not the one just before it), and
+states ``pulse.line_delays``; the call lasts until the copy's last operation
+ends.
 
 pulse-schedule-asap, pulse-schedule-alap
    Place each operation as early, or as late, as its dependencies allow; a

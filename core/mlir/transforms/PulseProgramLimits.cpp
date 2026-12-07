@@ -55,7 +55,7 @@ namespace {
 /// The ops a schedule times, as the passes have them.
 static bool isTimedOp(mlir::Operation *op) {
   return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                   classical::SubmitOp, classical::WaitOp>(op);
+                   classical::SubmitOp, classical::WaitOp, pulse::MoveOp>(op);
 }
 
 /// How many cycles longer than scheduled one execution of a wait of
@@ -173,7 +173,7 @@ static int64_t timelineIn(mlir::Operation *op, int64_t count,
   } else {
     for (mlir::Value operand : op->getOperands())
       if (mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                    pulse::ToneType>(operand.getType())) {
+                    pulse::ToneType, pulse::MoveLineType>(operand.getType())) {
         if (mlir::Operation *allocation = trace(operand))
           timeline = classical::intAttr(allocation, classical::kTimelineAttr);
         break;

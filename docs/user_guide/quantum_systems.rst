@@ -631,13 +631,15 @@ durations: a pulse replaced with another duration needs its own.
 Tab. I gives each qubit's two-state readout error, the mean of P(1|0) and
 P(0|1) after a preselection readout, but not the two errors apart.
 ``readout.assignment`` keeps the published value and the assignment errors
-of each qubit's ``DispersiveReadout``: one error for both states, fitted so
+of each qubit's ``DispersiveReadout``, its ``confusion`` ``[[1 - e, e], [e,
+1 - e]]``: one error ``e`` for both states, fitted so
 that ``simulate(..., readout="model")`` of the paper's characterization
 (``|0>``, and ``|1>`` from ``X``, then the qubit's ``READOUT``) reproduces
 it. The simulation relaxes the qubit during the readout pulse and takes the
 outcome at its end, so the fitted error is the rest; for D2, D9 and X4 the
 relaxation alone already exceeds the published error (0.51, 0.64 and 0.86 %
-against 0.5, 0.5 and 0.8 %), and their assignment error is 0. Use
+against 0.5, 0.5 and 0.8 %), and their assignment is ideal (no
+``confusion``). Use
 ``readout="model"`` here: ``"model_with_decay"`` adds relaxation over the
 readout again. ``transmon_surface17(calibration=None)``, the published
 values alone, keeps beta 0, no 1-2 pulse and ideal assignment.

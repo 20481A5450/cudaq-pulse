@@ -9,6 +9,7 @@ and CompilationError.
 
 from __future__ import annotations
 
+import math
 import numbers
 from collections import namedtuple
 from collections.abc import Callable, Iterator
@@ -505,6 +506,19 @@ def is_symbolic(value: Any) -> bool:
     return isinstance(value, _SymbolicNumber)
 
 
+def same_number(a: Any, b: Any) -> bool:
+    """Whether *a* and *b*, values of one class, are one value: equal, and
+    not 0.0 and -0.0, which are equal and which ``1 / x`` and
+    ``math.copysign`` tell apart, nor complex numbers whose parts are."""
+    if a != b:
+        return False
+    if isinstance(a, float):
+        return a != 0.0 or math.copysign(1.0, a) == math.copysign(1.0, b)
+    if isinstance(a, complex):
+        return same_number(a.real, b.real) and same_number(a.imag, b.imag)
+    return True
+
+
 _ARITHMETIC = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
 
 
@@ -710,7 +724,7 @@ def _described(value: IRValue) -> str:
     return got(value)
 
 
-LINEAR_TYPES = frozenset({"drive_line", "readout_line", "tone", "coupling_line"})
+LINEAR_TYPES = frozenset({"drive_line", "readout_line", "move_line", "tone", "coupling_line"})
 
 # The vid of a loop-carried value that has no value entering the loop.
 UNDEFINED_VID = -1

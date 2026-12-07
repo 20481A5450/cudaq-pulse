@@ -122,9 +122,10 @@ def operand_error(fname: str, call_args: list[Any]) -> CompilationError:
         if v.__class__ is not IRValue or v.vtype not in want:
             break
     value = call_args[index]
-    # Once a kernel of the process has fetched a coupling line, a wait takes
-    # one too; its message stays the one of the lines every kernel has.
-    if "coupling_line" in want:
+    # Once a kernel of the process has fetched a coupling line or a move
+    # line, a wait takes one too; its message stays the one of the lines
+    # every kernel has.
+    if "coupling_line" in want or "move_line" in want:
         want = _LINE_TYPES
     wanted = " or ".join(_TYPE_WORDS[t] for t in want)
     message = f"{fname}(): argument {index + 1} must be a {wanted}, got {_describe(value)}"
@@ -140,7 +141,11 @@ def operand_error(fname: str, call_args: list[Any]) -> CompilationError:
         fix = f"pass a tone, such as line.tone, not a line: {fname}(line, waveform, tone=tone)"
     elif play and vtype in _LINE_TYPES:
         fix = "drive() takes a drive line and readout() a readout line"
-    elif vtype == "qref" and want in (("drive_line",), ("readout_line",), _LINE_TYPES):
+    elif vtype == "qref" and want in (
+        ("drive_line",),
+        ("readout_line",),
+        _LINE_TYPES,
+    ):
         getter = "get_readout_line" if want == ("readout_line",) else "get_drive_line"
         fix = f"pass a line of the qudit, such as {getter}(q)"
     elif want is _TONE and vtype in _LINE_TYPES:
@@ -351,6 +356,19 @@ def call_error(
     return CompilationError(
         f"failed to evaluate {fname}({quoted(args)}): {said}", code="python_error"
     )
+
+
+def unknown_op(emitter: Any, fname: str, call_args: list[Any]) -> tuple[Any, ...]:
+    """What ``_emit_pulse_call`` does for a name the op table has not:
+    ``"subscript"`` is the read the tracer's loop hands over when Python
+    refused it (a dict keyed by qudit handles read with one of the kernel's
+    qudits gives the handle and its entry, ``_qudit_handles``); any other
+    name is an error."""
+    if fname == "subscript":
+        from ._qudit_handles import subscripted
+
+        return subscripted(emitter, *call_args)
+    raise CompilationError(f"unknown pulse op: {fname}", code="unknown_name")
 
 
 def named_subscript(error: Exception, obj: Any, index: Any) -> CompilationError | None:

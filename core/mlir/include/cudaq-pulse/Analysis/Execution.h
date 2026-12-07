@@ -161,6 +161,10 @@ inline constexpr llvm::StringLiteral kTransitionTonesAttr =
 CUDAQ_PULSE_MESSAGE_TEXT constexpr char kWalkFailureAttr[] =
     "pulse.walk_failure";
 
+/// On a module whose lowering refused the program as written: why (a
+/// CompilationError in Python).
+CUDAQ_PULSE_MESSAGE_TEXT constexpr char kRefusalAttr[] = "pulse.refusal";
+
 /// On a module whose lowering stopped at a value the simulation call gave
 /// that the program cannot run with (its levels, its quantum system): why.
 CUDAQ_PULSE_MESSAGE_TEXT constexpr char kInvalidValueAttr[] =
@@ -247,6 +251,9 @@ public:
 #if PULSE_COUPLED
   /// Called for every occurrence of a pulse on a coupling line.
   std::function<void(const Occurrence &)> onCouplingDrive;
+  /// Called for every execution of a phase or frequency change of a tone,
+  /// before it is applied, with where it is made (ns) and its value.
+  std::function<void(mlir::Operation *, double, const Affine &)> onToneChange;
 #endif
   /// Whether the walk is asked for tone states. One that is not passes over
   /// a phase or frequency change it cannot evaluate, which moves no op in
@@ -437,6 +444,10 @@ private:
           tone.timeNs = changeNs;
         }
       }
+#if PULSE_COUPLED
+      if (onToneChange)
+        onToneChange(op, tone.timeNs, *value);
+#endif
       if (name == "pulse.shift_phase")
         tone.phase += *value;
       else if (name == "pulse.set_phase")

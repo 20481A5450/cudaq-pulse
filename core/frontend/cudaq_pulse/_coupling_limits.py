@@ -365,15 +365,18 @@ def _check(lowered: ScheduledKernel, limits: Controller | None) -> Sequence[str]
         over = _over_concurrency(_plain_view(lowered, _owners(lowered)))[0]
     if limits is None:
         return over if type(over) is not list else list(over)
-    if not other:
-        found = _found(lowered, limits, machine._system)[0]
-    else:
-        found = _found(lowered, limits, None, (limits,))[0]
     seen = _plain_view(lowered, _owners(lowered))
+    shared: Sequence[str] = []
     if any(len(line) > 2 for line in limits._all_lines):
         from ._shared_lines import against
 
-        found = _joined(found, against(seen, limits))
+        shared = against(seen, limits)
+    # The shared lines' violations first, before the plain and the coupling
+    # lines', as compiling for *limits* lists them.
+    if not other:
+        found = _found(lowered, limits, machine._system, shared=shared)[0]
+    else:
+        found = _found(lowered, limits, None, (limits,), shared=shared)[0]
     if other and limits._analog:
         # The limits of the other controller's drive lines' analog output,
         # as the check of a program without a coupling line adds them.
@@ -392,10 +395,13 @@ def _found(
     limits: Controller | None,
     system: Any,
     controllers: tuple[Any, ...] | None = None,
+    shared: Sequence[str] = (),
 ) -> tuple[Sequence[str], bool]:
     """The limits *lowered* exceeds whatever its float values, and whether
     that is exact (``controller._compile_check``): of *limits* (one
-    controller) or of the controllers of *system*."""
+    controller) or of the controllers of *system*; *shared*, a shared
+    line's violations, come first, before the plain lines' and the
+    coupling lines', as compiling lists them."""
     from .controller import _compile_check
 
     owners = _owners(lowered)
@@ -403,6 +409,7 @@ def _found(
         # Checked for a controller it was not compiled for: its lines.
         owners = dict.fromkeys(owners, 0)
     found, exact = _compile_check(_plain_view(lowered, owners), limits, system)
+    found = _joined(shared, found) if shared else found
     unresolved: list[str] = []
     found = _coupling_violations(lowered, found, unresolved, controllers)
     return found, exact and not unresolved

@@ -26,6 +26,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/Compiler.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
@@ -91,7 +92,8 @@ inline bool sameCouplingLine(mlir::Operation *a, mlir::Operation *b) {
 #endif
 
 inline bool isLinearPulseType(mlir::Type type) {
-  return mlir::isa<DriveLineType, ReadoutLineType, ToneType>(type) ||
+  return mlir::isa<DriveLineType, ReadoutLineType, ToneType, MoveLineType>(
+             type) ||
 #if PULSE_COUPLED
          isClassicalType(type) ||
          (kCoupled && mlir::isa<CouplingLineType>(type));
@@ -158,6 +160,19 @@ inline mlir::Value linearPredecessor(mlir::Value value) {
     if (operand.getType() == type && rank-- == 0)
       return operand;
   return {};
+}
+
+/// The `pulse.get_move_line` a move line value is a version of, or null.
+/// AllocationTracer gives none for a move line (it belongs to no qudit):
+/// only a program that moves qudits asks here, where a line traces to none.
+LLVM_ATTRIBUTE_NOINLINE inline mlir::Operation *moveLineOf(mlir::Value value) {
+  while (value) {
+    mlir::Operation *def = value.getDefiningOp();
+    if (def && mlir::isa<GetMoveLineOp>(def))
+      return def;
+    value = linearPredecessor(value);
+  }
+  return nullptr;
 }
 
 /// Whether `a` and `b` lie in different arms of some `scf.if`, so at most
@@ -238,15 +253,29 @@ inline bool runsBefore(mlir::Operation *a, mlir::Operation *b) {
   return false;
 }
 
-/// A qudit has one drive and one readout line, so acquiring one where an
-/// earlier acquisition of it may also have run would make two versions of
-/// the same line, with two timelines.
+/// The number of the line an acquisition takes among the lines of its role
+/// that reach its qudit: its `line` attribute, which a control system whose
+/// lines are named gives a qudit's second line and later ones; else 0.
+inline int64_t lineNumberOf(mlir::Operation *acquisition) {
+  auto number = acquisition->getAttrOfType<mlir::IntegerAttr>("line");
+  return number ? number.getInt() : 0;
+}
+
+/// Whether `a` and `b` acquire the same line: of one role, on one qref,
+/// with one line number.
+inline bool sameLine(mlir::Operation *a, mlir::Operation *b) {
+  return a->getName() == b->getName() && lineNumberOf(a) == lineNumberOf(b);
+}
+
+/// A line is acquired once, so acquiring one where an earlier acquisition
+/// of it may also have run would make two versions of the same line, with
+/// two timelines.
 inline mlir::LogicalResult checkOneAcquisition(mlir::Operation *acquisition) {
 #if PULSE_COUPLED
   bool coupling = kCoupled && mlir::isa<GetCouplingLineOp>(acquisition);
 #endif
   for (mlir::Operation *first : acquisition->getOperand(0).getUsers()) {
-    if (first == acquisition || first->getName() != acquisition->getName() ||
+    if (first == acquisition || !sameLine(first, acquisition) ||
 #if PULSE_COUPLED
         (coupling && !sameCouplingLine(first, acquisition)) ||
 #endif
@@ -322,7 +351,7 @@ private:
   static mlir::Operation *firstAcquisition(mlir::Operation *acquisition) {
     mlir::Operation *first = acquisition;
     for (mlir::Operation *user : acquisition->getOperand(0).getUsers())
-      if (user->getName() == acquisition->getName())
+      if (user == acquisition || sameLine(user, acquisition))
         first = user;
     return first;
   }

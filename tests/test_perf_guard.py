@@ -48,6 +48,7 @@ from tests._work import (
     bytecodes,
     cpu_seconds_each,
     native_seconds_each,
+    native_shares_each,
     python_work,
     seconds_each,
 )
@@ -1778,3 +1779,431 @@ def test_an_adaptive_loop_of_fifty_rounds_simulates_one_path_per_shot():
     )
     # Following all 2^50 paths is out of reach; one path takes about 0.1 s.
     assert seconds < 2.0, seconds
+
+
+def _coupled_rounds(pumped: bool):
+    """Rounds of drives, a sync and two Zs beside a coupling line, unrolled:
+    at baseband, or with the line played at its tone, which follows the Zs."""
+    from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
+    from cudaq_pulse.quantum_systems.tuning import Table
+
+    if pumped:
+        qs = pulse.quantum_system(
+            name="pumped_pair",
+            qudits={
+                0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=None),
+                1: PhysicalQudit(1, 8.0e9, 0.0, 0.0, anharmonicity_hz=None),
+            },
+            couplings=[Coupling((0, 1), 0.0, operator=_two_photon, control=_linear_pump)],
+            model=OscillatorModel(levels={0: 4, 1: 3}),
+        )
+    else:
+        qs = pulse.quantum_system(
+            name="tuned_pair",
+            qudits={
+                0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=-2.0e8),
+                1: PhysicalQudit(1, 5.3e9, 0.0, 0.0, anharmonicity_hz=-2.0e8),
+            },
+            couplings=[Coupling((0, 1), 3.0e6, control=Table((-1.0, 0.0, 1.0), (2e6, 3e6, 4e6)))],
+        )
+
+    @pulse.kernel
+    def rounds(a, b, n: int, toned: int):
+        d0 = get_drive_line(a)
+        d1 = get_drive_line(b)
+        c = get_coupling_line(a, b)
+        for i in range(n):
+            drive(d0, square(16, 0.01 * (i * i % 7)))
+            sync(d0, d1, c)
+            shift_phase(d0.tone, 0.1)
+            shift_phase(d1.tone, 0.2)
+            if toned:
+                drive(c, square(16, 0.1), tone=c.tone)
+            else:
+                drive(c, square(16, 0.1))
+            drive(d1, square(16, 0.1))
+
+    def program(n: int) -> Callable[[], object]:
+        # Compiled anew at each run: a lowered program is kept for its
+        # arguments.
+        return lambda: (
+            pulse.compile(rounds, quantum_system=qs, unroll_threshold=1_000_000)
+            .lower(qs.qudits[0], qs.qudits[1], n, int(pumped))
+            .mlir()
+        )
+
+    return program
+
+
+def _two_photon(a, b):
+    return a @ a @ b.conj().T
+
+
+def _linear_pump(amplitude):
+    return 2.0e6 * amplitude
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("pumped", [False, True])
+def test_phase_changes_beside_a_coupling_line_compile_in_linear_time(pumped):
+    # Each Z beside a coupling line asks whether a coupling line's tone
+    # follows its tone: a walk of the module for each is the square of the
+    # Zs, 64 times the time for 8 times the rounds.
+    program = _coupled_rounds(pumped)
+    _assert_linear("coupled rounds", {n: program(n) for n in (200, 1600)}, 16)
+
+
+@pytest.mark.scaling
+def test_a_pump_tone_compiles_in_the_time_of_a_baseband_coupling_line():
+    # The checks of a drive at a coupling line's tone find where its line
+    # and tone were acquired: walked back once for each value, 1,600 rounds
+    # compile in about the time of the same rounds at baseband; walked back
+    # from each pulse, in twice it, and in four times the time for twice
+    # the rounds.
+    seconds = cpu_seconds_each(
+        {pumped: _coupled_rounds(pumped)(1600) for pumped in (False, True)}, run_s=0.25
+    )
+    assert seconds[True] < 1.3 * seconds[False], seconds
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("program", ["line_tone", "own_tone", "coupling_line", "kept_loops"])
+def test_changes_of_a_tone_no_drive_plays_with_are_scheduled_in_linear_time(program):
+    # Each round changes the phase of a tone no drive plays with: a line's,
+    # a tone of its own, or a line's beside a coupling line; or each of n
+    # kept loops in a row changes a tone of its own, driven only after the
+    # last. Placing each change looked down the rest of the tone's changes
+    # for a drive, and back up them for where they start or the drive
+    # before: the square of the rounds.
+    from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+    from cudaq_pulse.quantum_systems.tuning import Table
+
+    if program == "coupling_line":
+        tuning = Table((-1.0, 0.0, 1.0), (-1e7, 0.0, 1e7))
+        control = Table((-1.0, 0.0, 1.0), (2e6, 3e6, 4e6))
+        system = pulse.quantum_system(
+            name="tuned_pair",
+            qudits={
+                0: PhysicalQudit(0, 5e9, 0, 0, anharmonicity_hz=-2e8, tuning=tuning),
+                1: PhysicalQudit(1, 5.3e9, 0, 0, anharmonicity_hz=-2e8),
+            },
+            couplings=[Coupling((0, 1), 3e6, control=control)],
+        )
+
+        @pulse.kernel
+        def rounds(s, b, n: int):
+            ds = get_drive_line(s)
+            db = get_drive_line(b)
+            p = get_coupling_line(s, b)
+            for i in range(n):
+                drive(ds, square(16, 0.01 * (i * i % 7)))
+                sync(ds, db, p)
+                shift_phase(ds.tone, 0.1)
+                shift_phase(db.tone, 0.2)
+                drive(p, square(16, 0.1))
+                sync(ds, db, p)
+
+    else:
+        system = pulse.quantum_system(
+            name="pair",
+            qudits={
+                i: PhysicalQudit(i, 5e9 + 3e8 * i, 50.0, 30.0, anharmonicity_hz=-2e8)
+                for i in range(2)
+            },
+            couplings=[Coupling((0, 1), 3e6)],
+        )
+
+    if program == "line_tone":
+
+        @pulse.kernel
+        def rounds(s, b, n: int):
+            ds = get_drive_line(s)
+            db = get_drive_line(b)
+            for i in range(n):
+                drive(ds, square(16, 0.01 * (i * i % 7)))
+                sync(ds, db)
+                shift_phase(ds.tone, 0.1)
+                shift_phase(db.tone, 0.2)
+                drive(ds, square(16, 0.1))
+                sync(ds, db)
+
+    elif program == "own_tone":
+
+        @pulse.kernel
+        def rounds(s, b, n: int):
+            ds = get_drive_line(s)
+            db = get_drive_line(b)
+            t = ds.tones[(1, 2)]
+            for i in range(n):
+                drive(ds, square(16, 0.01 * (i * i % 7)))
+                sync(ds, db)
+                shift_phase(t, 0.2)
+                drive(db, square(16, 0.1))
+                sync(ds, db)
+
+    def compiling(n: int):
+        if program != "kept_loops":
+            return lambda: pulse.compile(rounds, quantum_system=system).lower(
+                system.qudits[0], system.qudits[1], n
+            )
+        lines = [
+            "def loops(s, b):",
+            "    ds = get_drive_line(s)",
+            "    db = get_drive_line(b)",
+            "    t = ds.tones[(1, 2)]",
+            "    drive(ds, square(4, 0.1), tone=t)",
+        ]
+        for _ in range(n):
+            lines += [
+                "    for _ in range(3):",
+                "        shift_phase(t, 0.1)",
+                "        drive(ds, square(4, 0.1))",
+            ]
+        lines.append("    drive(db, square(4, 0.1), tone=t)")
+        scope: dict[str, Any] = {}
+        exec("from cudaq_pulse.ops import *\n" + "\n".join(lines), scope)
+        kernel = pulse.kernel(scope["loops"], unroll_threshold=0)
+        return lambda: pulse.compile(kernel, quantum_system=system).lower(
+            system.qudits[0], system.qudits[1]
+        )
+
+    # Eight times the rounds, then four times: about 8x and 4x the time when
+    # linear, 64x and 16x when not.
+    if program != "kept_loops":
+        _assert_linear("schedule", {n: compiling(n) for n in (200, 1600)}, 16)
+    _assert_linear("schedule", {n: compiling(n) for n in (1600, 6400)}, 8)
+
+
+_MANY_CHANGES = """
+import json, sys, time
+import cudaq_pulse as pulse
+from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+
+system = pulse.quantum_system(
+    name="pair",
+    qudits={
+        i: PhysicalQudit(i, 5e9 + 3e8 * i, 50.0, 30.0, anharmonicity_hz=-2e8)
+        for i in range(2)
+    },
+    couplings=[Coupling((0, 1), 3e6)],
+)
+
+
+@pulse.kernel
+def line_tone(s, b, n: int):
+    ds = get_drive_line(s)
+    db = get_drive_line(b)
+    drive(ds, square(16, 0.1))
+    for i in range(n):
+        shift_phase(db.tone, 0.1 + 0.01 * (i % 7))
+    drive(ds, square(16, 0.1))
+
+
+@pulse.kernel
+def own_tone(s, b, n: int):
+    ds = get_drive_line(s)
+    t = ds.tones[(1, 2)]
+    drive(ds, square(16, 0.1))
+    for i in range(n):
+        shift_phase(t, 0.1 + 0.01 * (i % 7))
+    drive(ds, square(16, 0.1))
+
+
+kernel = {"line_tone": line_tone, "own_tone": own_tone}[sys.argv[1]]
+seconds = {}
+for n in json.loads(sys.argv[2]):
+    start = time.process_time()
+    text = pulse.compile(kernel, quantum_system=system).lower(
+        system.qudits[0], system.qudits[1], n
+    ).mlir()
+    seconds[n] = time.process_time() - start
+    assert text.count("pulse.shift_phase") == n, n
+print(json.dumps(seconds))
+"""
+
+
+@pytest.mark.level2
+@pytest.mark.scaling
+@pytest.mark.parametrize("program", ["line_tone", "own_tone"])
+def test_a_tone_changed_200000_times_compiles_on_the_default_stack_in_linear_time(
+    program, tmp_path
+):
+    # Each round's phase differs, so the loop is written out. Placing a
+    # change follows the tone's changes after it to the next drive.
+    # Followed by a call for each change, 200,000 changes took more
+    # than the 8 MB stack a program's main thread gets by default: the
+    # compile crashed. The walks keep their own stack.
+    import resource
+
+    script = tmp_path / "many_changes.py"
+    script.write_text(_MANY_CHANGES)
+    eight_mb = 8 * 2**20
+
+    def default_stack():
+        _, hard = resource.getrlimit(resource.RLIMIT_STACK)
+        if hard == resource.RLIM_INFINITY or hard >= eight_mb:
+            resource.setrlimit(resource.RLIMIT_STACK, (eight_mb, hard))
+
+    out = subprocess.run(
+        [sys.executable, str(script), program, json.dumps([25_000, 200_000])],
+        capture_output=True,
+        text=True,
+        timeout=1800,
+        preexec_fn=default_stack,
+    )
+    assert out.returncode == 0, (out.returncode, out.stderr[-2000:])
+    seconds = {int(n): s for n, s in json.loads(out.stdout).items()}
+    # Eight times the changes: about 8x the time when linear, 64x when not.
+    assert seconds[200_000] < seconds[25_000] * 16, seconds
+
+
+_TIMED = "attributes {pulse.schedule_state = #pulse.schedule_state<timed>}"
+
+
+def _definition(i: int, private: bool = False) -> str:
+    """A gate of one drive of 40 + *i* cycles: each *i* its own function."""
+    n = 40 + i
+    return (
+        f"func.func {'private ' if private else ''}@g{i}(%amp: f64, %q: !pulse.qudit) {_TIMED} {{\n"
+        f"  %n = arith.constant {n} : i64\n"
+        "  %zero = arith.constant 0.0 : f64\n"
+        "  %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)\n"
+        "  %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform\n"
+        "  %d1, %t1 = pulse.drive %d, %w, %t"
+        f" <{{duration_cycles = {n} : i64, start_cycles = 0 : i64}}>"
+        " : !pulse.drive_line, !pulse.waveform, !pulse.tone"
+        " -> !pulse.drive_line, !pulse.tone\n"
+        "  return\n}\n"
+    )
+
+
+def _child_cpu_seconds(command: list[str], repeats: int = 3) -> float:
+    """The least CPU time a run of *command* takes, of *repeats*."""
+    import resource
+
+    best = float("inf")
+    for _ in range(repeats):
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        subprocess.run(command, capture_output=True, check=True, timeout=300)
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        best = min(best, after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime)
+    return best
+
+
+@pytest.mark.scaling
+def test_callees_of_many_definitions_are_made_in_linear_time(tmp_path):
+    # Each callee is looked up and added in one table of the module: a
+    # lookup that walked the module for each would take the square of the
+    # definitions. The time the pass adds to reading and printing the module,
+    # on one thread, is compared at 2,000 and at 32,000 definitions: 16 times
+    # the definitions, about 17 times the time in one table, and hundreds of
+    # times with a walk for each lookup. On one thread, so that the CPU time
+    # of a pool of threads, which grows with the machine and its load, does
+    # not hide it.
+    opt = shutil.which("cudaq-pulse-opt", path=str(_BUILD_BIN)) or shutil.which("cudaq-pulse-opt")
+    if opt is None:
+        missing("cudaq-pulse-opt", "cudaq-pulse-opt is not built or on PATH")
+    added = {}
+    for n in (2000, 32000):
+        module = tmp_path / f"definitions_{n}.mlir"
+        module.write_text("module {\n" + "".join(_definition(i, True) for i in range(n)) + "}\n")
+        out = tmp_path / f"callees_{n}.mlir"
+        one = [opt, "--mlir-disable-threading", str(module)]
+        made = _child_cpu_seconds([*one, "--pulse-make-callees", "-o", str(out)])
+        assert out.read_text().count("func.func private @g") == 2 * n
+        read = _child_cpu_seconds([*one, "-o", str(tmp_path / f"read_{n}.mlir")])
+        added[n] = max(made - read, 0.0)
+    assert added[32000] < max(added[2000], 0.01) * 32, added
+
+
+def _calls_of_definitions(n: int) -> tuple[str, Any]:
+    """A shot that calls *n* definitions, each once, and the quantum system
+    whose file holds them."""
+    calls = [
+        f"    %d{i + 1}, %t{i + 1} = pulse.call @g{i}(%a, %d{i}, %t{i}) : (f64, "
+        "!pulse.drive_line, !pulse.tone) -> (!pulse.drive_line, !pulse.tone)\n"
+        for i in range(n)
+    ]
+    shot = (
+        'module attributes {pulse.param_names = ["a"]} {\n'
+        "  func.func @shot(%a: f64, %q: !pulse.qudit) {\n"
+        "    %d0, %t0 = pulse.get_drive_line %q : (!pulse.qudit) -> "
+        "(!pulse.drive_line, !pulse.tone)\n" + "".join(calls) + "    return\n  }\n}\n"
+    )
+    plain = pulse.quantum_system("transmon_surface17")
+    system = pulse.QuantumSystem.from_dict(
+        plain.as_dict()
+        | {
+            "format": "cudaq-pulse.system/2",
+            "calibrations": {
+                "format": "cudaq-pulse.calibrations/1",
+                "definitions": {f"g{i}": "module {\n" + _definition(i) + "}" for i in range(n)},
+            },
+        }
+    )
+    return shot, system
+
+
+@pytest.mark.scaling
+def test_the_definitions_a_shot_calls_are_resolved_in_linear_time():
+    # pulse.load makes the callee of each definition a shot calls, before
+    # it reads the module, with the lines the control system lists for each
+    # qudit, which it finds by following each line back to its qudit: in the
+    # time of the definitions, not of their square. (The rest of a load of a
+    # shot of thousands of distinct callees is timed with the schedule
+    # passes, not here.)
+    from cudaq_pulse._calibration_definitions import resolve
+    from cudaq_pulse.compiler import CompileOptions
+
+    # A control system that lists the qudit's lines, so that they are looked up.
+    listed = ControlSystem(controllers=[Controller(drive_lines=[0], readout_lines=[0])])
+    machine = CompileOptions.make(control_system=listed).machine
+
+    def run(n: int) -> Callable[[], object]:
+        shot, system = _calls_of_definitions(n)
+        text = shot.encode()
+        definitions = system.mlir_definitions
+
+        def resolved() -> object:
+            out = resolve(text, definitions, "shot", (0,), machine)
+            assert out.count(b"func.func private @g") == n
+            return out
+
+        return resolved
+
+    _assert_linear("the definitions a shot calls", {n: run(n) for n in (2000, 8000)}, 6)
+
+
+@pytest.mark.scaling
+def test_many_short_kept_loops_in_a_row_are_scheduled_in_linear_time():
+    # n kept loops of three rounds in a row. Writing the timing of each op,
+    # and the forward start of each op the backward pass placed, looked
+    # through what was extrapolated of every loop for that of the loops
+    # around the op: the ops times the loops. The schedule's time is taken
+    # as a share of the passes' time over the same module, which grows in
+    # proportion to it: a loaded machine, or the colder caches of the larger
+    # program, stretch both alike. Sixty-four times the loops: the share
+    # about the same when linear (0.9 to 1.1 times), 3.5 times when not.
+    from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
+
+    system = pulse.quantum_system(
+        name="pair",
+        qudits={
+            i: PhysicalQudit(i, 5e9 + 3e8 * i, 50.0, 30.0, anharmonicity_hz=-2e8) for i in range(2)
+        },
+        couplings=[Coupling((0, 1), 3e6)],
+    )
+
+    def compiling(n: int) -> Callable[[], object]:
+        lines = ["def loops(s, b):", "    ds = get_drive_line(s)"]
+        for _ in range(n):
+            lines += ["    for _ in range(3):", "        drive(ds, square(4, 0.1))"]
+        scope: dict[str, Any] = {}
+        exec("from cudaq_pulse.ops import *\n" + "\n".join(lines), scope)
+        kernel = pulse.kernel(scope["loops"], unroll_threshold=0)
+        return lambda: pulse.compile(kernel, quantum_system=system).lower(
+            system.qudits[0], system.qudits[1]
+        )
+
+    shares = native_shares_each({n: compiling(n) for n in (400, 25600)}, repeats=3)
+    assert shares[25600] < shares[400] * 2, shares

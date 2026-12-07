@@ -32,7 +32,8 @@ namespace pulse {
 /// The types AnyTimedType admits: lines, tones, measurements, and the
 /// classical dialect's links and call handles.
 static bool isTimedValueType(Type type) {
-  return isa<DriveLineType, ReadoutLineType, ToneType, MeasurementType>(type) ||
+  return isa<DriveLineType, ReadoutLineType, MoveLineType, ToneType,
+             MeasurementType>(type) ||
          type.getDialect().getNamespace() == "classical";
 }
 
@@ -96,6 +97,18 @@ LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &symbols) {
            << *getDurationCycles() << " cycles, but @" << getCallee() << " is "
            << length.getInt() << " cycles long";
   return success();
+}
+
+Operation *CallOp::getCalledFunction() {
+  return SymbolTable::lookupNearestSymbolFrom(*this, getCalleeAttr());
+}
+
+Operation *CallOp::getDefinition() {
+  Operation *called = getCalledFunction();
+  if (!called)
+    return nullptr;
+  auto from = called->getAttrOfType<FlatSymbolRefAttr>(kScheduledFromAttr);
+  return from ? SymbolTable::lookupNearestSymbolFrom(called, from) : called;
 }
 
 } // namespace pulse

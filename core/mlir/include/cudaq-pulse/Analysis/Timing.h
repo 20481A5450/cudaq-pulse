@@ -144,6 +144,8 @@ inline R withTiming(mlir::Operation *op, R otherwise, Fn &&fn) {
     if (auto timed = mlir::dyn_cast<DriveBasebandOp>(op))
       return fn(timed);
 #endif
+  if (auto timed = mlir::dyn_cast<MoveOp>(op)) [[unlikely]]
+    return fn(timed);
   return otherwise;
 }
 

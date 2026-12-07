@@ -34,6 +34,12 @@ Export and limits
              sample_rate_ghz, cycles_per_timestep, min_idle_cycles, min_pulse_cycles,
              max_pulse_cycles, waveform_memory_samples
 
+.. autoclass:: cudaq_pulse.controller.MoveLine
+   :members: name, shortest_ns, path
+
+.. autoclass:: cudaq_pulse.controller.Shot
+   :members: as_dict
+
 .. autoclass:: cudaq_pulse.controller.UpdateBus
    :members: as_dict
 

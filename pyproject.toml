@@ -285,10 +285,28 @@ extend-exclude = ["build", ".cache", "docs/tutorials/scripts"]
 # bound at module scope.
 builtins = [
   "cosine", "custom", "custom_samples", "drag", "drive", "gaussian",
-  "gaussian_square", "get_coupling_line", "get_drive_line", "get_readout_line",
-  "readout", "set_frequency", "set_phase", "shift_frequency", "shift_phase",
-  "square", "sync", "tanh_ramp", "wait", "wf_add", "wf_mul", "wf_neg",
-  "wf_scale", "wf_sub",
+  "gaussian_square", "get_coupling_line", "get_drive_line", "get_move_line",
+  "get_readout_line", "move", "readout", "set_frequency", "set_phase",
+  "shift_frequency", "shift_phase", "square", "sync", "tanh_ramp", "wait",
+  "wf_add", "wf_mul", "wf_neg", "wf_scale", "wf_sub",
+]
+
+[tool.ruff.format]
+# Shown in tutorials, so formatted to their code column with
+# `ruff format --line-length <width>`: 72 where a page shows the file inside
+# tabs, 76 elsewhere. Each file's width and pages are above it.
+exclude = [
+    # 76: docs/tutorials/control_electronics.rst
+    "examples/controller_backend/sequencer_backend.py",
+    # 72: docs/tutorials/first_pulse_program.rst (tabs), cat qubits' storage_mode.rst
+    "examples/cat/storage_mode_displacement.py",
+    # 72: docs/tutorials/several_qubits.rst (tabs), cat qubits' storage_mode.rst
+    "examples/cat/dispersive_shift.py",
+    # 76: cat qubits' storage_mode.rst
+    "examples/cat/storage_mode_loss.py",
+    "examples/cat/photon_number_parity.py",
+    # 76: transmons' t_state_injection.rst
+    "examples/28_t_state_injection.py",
 ]
 
 [tool.ruff.lint]

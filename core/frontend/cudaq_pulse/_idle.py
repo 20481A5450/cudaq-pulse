@@ -128,7 +128,12 @@ class IdleReplacement:
     ``None`` replaces nothing and only lists the windows
     (``ScheduledKernel.idle_windows``). In this version a fill drives and
     waits on its own qudit's drive line, at that line's tone, and may shift
-    the tone's phase by constants that add up to zero. *threshold* is the
+    the tone's phase by constants that add up to zero. It may do the same on
+    other qudits' drive lines, each at its own tone: every line it plays on
+    starts and ends the window with its own, and the window is left alone
+    when one of those lines is busy in it, when the fills of two windows
+    drive one line in one of its idle stretches, or when it is that line's
+    own window (another window's fill drives it there). *threshold* is the
     shortest idle that is a window, an ``int`` of clock cycles or a time
     (``100 * pulse.ns``); an idle of exactly that length is one. *qudits*
     keeps the rule to those qudits. The idle before a qudit's first
@@ -370,12 +375,52 @@ _TRIALS = 64
 
 
 class _EmptyFillError(Exception):
-    """The fill wrote nothing in the windows *windows* ((qudit, cycles)):
-    they are planned again as left alone."""
+    """The fill wrote nothing in the windows *windows* ((qudit, cycles)),
+    or the windows in *reasons* ((qudit, end)) are left alone for what its
+    fill does to other qudits' lines: they are planned again as left
+    alone."""
 
-    def __init__(self, windows: frozenset[tuple[int, int]]) -> None:
+    def __init__(
+        self,
+        windows: frozenset[tuple[int, int]],
+        reasons: dict[tuple[int, int], str] | None = None,
+    ) -> None:
         super().__init__()
         self.windows = windows
+        self.reasons = reasons or {}
+
+
+def _left_alone(empty: _EmptyFillError, busy: dict[tuple[int, int], str]) -> None:
+    """Note the reasons of *empty* in *busy*; a plan made again with them
+    must leave a window more alone than before."""
+    if empty.reasons and empty.reasons.keys() <= busy.keys():
+        key, reason = next(iter(empty.reasons.items()))
+        raise CompilationError(
+            f"idle replacement: the window of qudit {key[0]} that ends at cycle {key[1]} is "
+            f"{reason.removeprefix('left alone: ')}, and it is planned where it cannot be "
+            "left alone",
+            code="timing",
+        )
+    busy.update(empty.reasons)
+
+
+def _reached_moved(
+    windows: IdleWindows, filling: Sites, rule: IdleReplacement, error: CompilationError
+) -> _EmptyFillError:
+    """The windows to leave alone when the program with fills that drive
+    other qudits' lines failed *error*'s timing check: each window whose
+    fill does, with what moved."""
+    assert rule.fill is not None
+    moved = str(error.args[0]).split(" filled, ", 1)[-1]
+    reasons = {
+        (w.qudit, w.end): (
+            f"left alone: {rule.fill.__name__}() drives another qudit's drive line, and with "
+            f"it filled {moved}"
+        )
+        for w in windows
+        if w.filled and filling.reached.get((w.qudit, w.cycles))
+    }
+    return _EmptyFillError(frozenset(), reasons)
 
 
 class _LaneGapError(Exception):
@@ -414,6 +459,18 @@ def _float_wait(kernel: Kernel[...], entry: _Entry) -> CompilationError | None:
         ),
         code="symbolic_parameter",
     )
+
+
+def _reaching(lines: list[Any], options: _IdleOptions, module: Any) -> frozenset[int]:
+    """The drive lines among *lines*, those of scheduled *module*, that
+    reach qudits while a move carries them, as compile() checks the program
+    with them (``_move_lines.reaching``): none in a program that moves no
+    qudit."""
+    if not any(entry[0] == "move" for entry in lines):
+        return frozenset()
+    from ._move_lines import reaching
+
+    return reaching(lines, options.machine, module)
 
 
 def _cycles(threshold: int | Time, clock_ghz: float) -> int:
@@ -497,15 +554,26 @@ def specialize(
         )
     module = lowered._module
     lines, items = read(module)
-    found = gaps(lines, items)
+    found = gaps(lines, items, _reaching(lines, options, module))
+    from ._system import _Line
+
+    if _Line._named:
+        from ._named_lines import crowded
+
+        # A qudit two drive lines of the program reach idles on neither
+        # alone: its windows are those of one line (gaps), so it has none.
+        for crowded_qudit in crowded(lines, module, options.machine):
+            found.pop(crowded_qudit, None)
     threshold, chosen = _cycles(rule.threshold, target.clock_ghz), _chosen(rule)
     forward = options.schedule in ("asap", "rcp")
     if rule.fill is None:
         windows = report(found, rule, sites.log, threshold, chosen, forward)
     else:
         planned, windows = plan(found, rule, sites.log, threshold, chosen, forward, _PADS)
-        # The windows the fill writes nothing in, found by filling them.
+        # The windows the fill writes nothing in, found by filling them, and
+        # those left alone for what their fills do to other qudits' lines.
         nothing: frozenset[tuple[int, int]] = frozenset()
+        busy: dict[tuple[int, int], str] = {}
         if planned.tiles and base.guard.impure:
             raise UnsupportedError(
                 f"idle replacement: {kernel.__name__}() calls a function whose result can "
@@ -521,8 +589,17 @@ def specialize(
                 break
             except _EmptyFillError as empty:
                 nothing |= empty.windows
+                _left_alone(empty, busy)
                 planned, windows = plan(
-                    found, rule, sites.log, threshold, chosen, forward, _PADS, nothing=nothing
+                    found,
+                    rule,
+                    sites.log,
+                    threshold,
+                    chosen,
+                    forward,
+                    _PADS,
+                    nothing=nothing,
+                    busy=busy,
                 )
             except planned.uncompared:
                 # The comparison that was not made (the plan names its
@@ -549,6 +626,7 @@ def specialize(
                     _PADS,
                     allowed,
                     nothing=nothing,
+                    busy=busy,
                 )
                 try:
                     _filled(
@@ -570,6 +648,7 @@ def specialize(
                     # At a length the full plan did not trace: left alone,
                     # and planned so from here on.
                     nothing |= empty.windows
+                    _left_alone(empty, busy)
                     continue
                 except planned.uncompared as unknown:
                     # Whether its fill moves an operation is not known: it
@@ -609,6 +688,7 @@ def specialize(
                         frozenset(left),
                         earlier,
                         nothing,
+                        busy,
                     )
                     current = True
                     entry = None
@@ -660,6 +740,7 @@ def specialize(
                         left += fills
                     except _EmptyFillError as empty:
                         nothing |= empty.windows
+                        _left_alone(empty, busy)
                     except planned.uncompared as unknown:
                         earlier.update(dict.fromkeys(fills, unknown.args[1]))
                     else:
@@ -682,6 +763,7 @@ def specialize(
                         frozenset(left),
                         earlier,
                         nothing,
+                        busy,
                     )
             else:
                 planned, windows = plan(
@@ -696,6 +778,7 @@ def specialize(
                     frozenset(left),
                     earlier,
                     nothing,
+                    busy,
                 )
             while planned.tiles:
                 try:
@@ -713,6 +796,7 @@ def specialize(
                     )
                 except _EmptyFillError as empty:
                     nothing |= empty.windows
+                    _left_alone(empty, busy)
                     planned, windows = plan(
                         found,
                         rule,
@@ -725,6 +809,7 @@ def specialize(
                         frozenset(left),
                         earlier,
                         nothing,
+                        busy,
                     )
                     continue
                 except _LaneGapError:
@@ -742,6 +827,7 @@ def specialize(
                         frozenset((*ready[:_TRIALS], *kept)),
                         earlier,
                         nothing,
+                        busy,
                     )
                 except planned.uncompared as unknown:
                     # The kept fills together were not compared: none, and
@@ -759,6 +845,7 @@ def specialize(
                         frozenset(left),
                         earlier,
                         nothing,
+                        busy,
                     )
     # Nothing is replaced: the program is the one compiled without the rule.
     module.strip_sites()
@@ -798,6 +885,13 @@ def _filled(
         filling.finish()
         if filling.nothing:
             raise _EmptyFillError(frozenset(filling.nothing))
+        reaches = any(filling.reached.values())
+        if reaches:
+            from ._idle_windows import reaching
+
+            left = reaching(lines, items, windows, filling.reached, f"{rule.fill.__name__}()")
+            if left:
+                raise _EmptyFillError(frozenset(), left)
     except CompilationError as error:
         # The controller's limit error, or one derived from it, is told
         # by the violations it lists, which it sets itself: naming the
@@ -835,8 +929,13 @@ def _filled(
             kernel.__name__,
             options.schedule in ("asap", "rcp"),
             None if planned.pads else planned.runs,
+            _reaching(lines, options, plain._module),
         )
     except CompilationError as error:
+        if error.code == "timing" and reaches:
+            # A fill that drives another qudit's line moved an operation:
+            # the windows whose fills do are left alone, and say why.
+            raise _reached_moved(windows, filling, rule, error) from None
         if error.code == "timing" and options.schedule in ("rcp", "alap_rcp"):
             # Not an error under these policies: specialize() leaves the
             # windows whose fills move another operation unfilled.
@@ -861,13 +960,16 @@ def _filled(
                 planned.release()
         raise
     if lowered.duration != plain.duration:
-        if options.schedule in ("rcp", "alap_rcp"):
-            raise _LaneGapError()
-        raise CompilationError(
+        longer = CompilationError(
             f"idle replacement: with the idle windows of {kernel.__name__}() filled, the "
             f"program lasts {lowered.duration} instead of {plain.duration}",
             code="timing",
         )
+        if reaches:
+            raise _reached_moved(windows, filling, rule, longer)
+        if options.schedule in ("rcp", "alap_rcp"):
+            raise _LaneGapError()
+        raise longer
     if planned.unwritten:
         # The cycles of a loop's last round that nothing is written in
         # are windows of this program. What it fills after them plays

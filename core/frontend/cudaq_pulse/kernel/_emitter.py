@@ -81,6 +81,7 @@ from .ir_builder import (
     _UndecidableComparisons,
     contains_answer,
     is_symbolic,
+    same_number,
 )
 from .packed_ir_builder import MAX_CUSTOM_SAMPLES
 
@@ -106,7 +107,10 @@ _WAVEFORMS = frozenset(
 )
 _WAVEFORM_ARITHMETIC = frozenset({"wf_add", "wf_sub", "wf_mul", "wf_scale", "wf_neg"})
 _MAKES_WAVEFORM = _WAVEFORMS | _WAVEFORM_ARITHMETIC | {"custom_samples"}
-_PULSE_OP_NAMES = frozenset(KERNEL_OPS.keys())
+# The names of the kernel language: KERNEL_OPS's, and get_move_line and
+# move, which kernel/_moves.py traces (cudaq_pulse.ops gives them from
+# ops/_moving.py, loaded at their first use).
+_PULSE_OP_NAMES = frozenset((*KERNEL_OPS, "get_move_line", "move"))
 _OP_NAMES = {name: f"pulse.{name}" for name in OP_TABLE}
 
 # Loops over Python iterables are unrolled; this bounds a runaway iterator.
@@ -758,7 +762,11 @@ def _choose(cond: IRValue, then: Any, other: Any, like: _Choice, scope: tuple[in
     if then is other:
         return then
     cls = then.__class__
-    if cls is other.__class__ and (cls is int or cls is float or cls is bool) and then == other:
+    if (
+        cls is other.__class__
+        and (cls is int or cls is float or cls is bool)
+        and same_number(then, other)
+    ):
         return then
     chosen = _Choice(cond, then, other, like.name, like.line, scope)
     if like.vtype == "condition" and all(
@@ -822,34 +830,6 @@ def _choice_condition(choice: _Choice, emitter: PulseIREmitter) -> Any:
     return _choice_condition(choice, emitter)
 
 
-# Make *builder* raise ``_ChosenOperandError`` for an op given a choice,
-# before the op has any effect. Until a trace makes its first choice the
-# builder is left as it is, so other programs pay nothing for this.
-def _watch_choices(builder: Any) -> None:
-    if getattr(builder, "_unwatched_emit", None) is not None:
-        return
-    emit = builder.emit
-
-    def watched(
-        kind: str,
-        operands: tuple[Any, ...] = (),
-        result_types: tuple[str, ...] = (),
-        attrs: dict[str, Any] | None = None,
-    ) -> tuple[IRValue, ...]:
-        for v in operands:
-            if v.__class__ is _Choice:
-                raise _ChosenOperandError
-        if attrs:
-            for v in attrs.values():
-                if v.__class__ is not float and v.__class__ is not int:
-                    if _find_choice(v) is not None:
-                        raise _ChosenOperandError
-        return emit(kind, operands, result_types, attrs)  # type: ignore[no-any-return]
-
-    builder._unwatched_emit = emit
-    builder.emit = watched
-
-
 class _RegionDone:
     """Returned by ``_loop`` when an if-arm reaches its join point."""
 
@@ -885,6 +865,10 @@ _PLAYS = frozenset({"drive", "readout"})
 _first = operator.itemgetter(0)
 
 _LINE_TYPES = ("drive_line", "readout_line")
+# The kinds of line wait() and sync() take: the two with a tone, and those
+# a module that traces another kind registers when it loads
+# (take_timed_line).
+_TIMED_LINES: tuple[str, ...] = _LINE_TYPES
 _QUDIT = ("qref",)
 _TONE = ("tone",)
 _WAVEFORM = ("waveform",)
@@ -894,7 +878,7 @@ _OPERAND_TYPES = {
     "get_readout_line": (_QUDIT,),
     "drive": (("drive_line",), _WAVEFORM, _TONE),
     "readout": (("readout_line",), _WAVEFORM, _TONE),
-    "wait": (_LINE_TYPES,),
+    "wait": (_TIMED_LINES,),
     "shift_phase": (_TONE,),
     "set_phase": (_TONE,),
     "shift_frequency": (_TONE,),
@@ -920,6 +904,22 @@ _TYPE_WORDS = {
     "waveform": "waveform",
     "measurement": "measurement result",
 }
+
+
+# Make wait() and sync() take lines of *kind* (called "*word*" in messages)
+# as they take the lines with a tone: what kernel/_coupling.py and
+# kernel/_moves.py do when they load. Each table is one assignment, so a
+# tracer in another thread reads a table as it was or as it now is; a kernel
+# without such a line gets the same from either.
+def take_timed_line(kind: str, word: str) -> None:
+    global _TIMED_LINES
+    _TYPE_WORDS[kind] = word
+    if kind in _TIMED_LINES:
+        return
+    timed = (*_TIMED_LINES, kind)
+    _OPERAND_TYPES["wait"] = (timed,)
+    _EMIT_TABLE["wait"] = (*_EMIT_TABLE["wait"][:3], (timed,))
+    _TIMED_LINES = timed
 
 
 # Record where tracing failed: ``pulse_source`` is the innermost
@@ -1057,7 +1057,7 @@ def _describe(value: Any) -> str:
 def _sync_lines(fname: str, call_args: list[Any]) -> list[IRValue]:
     lines: list[IRValue] = []
     for v in call_args:
-        if v.__class__ is not IRValue or v.vtype not in _LINE_TYPES:
+        if v.__class__ is not IRValue or v.vtype not in _TIMED_LINES:
             break
         chan = v.chan
         lines.append(v if chan is None else chan.value)
@@ -1067,7 +1067,7 @@ def _sync_lines(fname: str, call_args: list[Any]) -> list[IRValue]:
     lines = []
 
     def add(value: Any, where: str) -> None:
-        if value.__class__ is IRValue and value.vtype in _LINE_TYPES:
+        if value.__class__ is IRValue and value.vtype in _TIMED_LINES:
             lines.append(_current(value))
         elif value.__class__ in (list, tuple):
             for i, item in enumerate(value):
@@ -2003,11 +2003,11 @@ class PulseIREmitter:
                         value = obj[index]
                     except PulseError:
                         raise
-                    except (TypeError, IndexError, KeyError) as e:
-                        raise CompilationError(
-                            f"subscript failed: {type(obj).__name__}[{index!r}]: {e}",
-                            code="python_error",
-                        ) from e
+                    except (TypeError, IndexError, KeyError):
+                        # The read Python refused: an entry of a dict keyed by
+                        # qudit handles, or the error (_qudit_handles).
+                        self._push_pulse_results("subscript", [obj, index])
+                        index, value = pop()
                     push(value)
                     if (
                         value.__class__ is IRValue
@@ -2807,7 +2807,7 @@ class PulseIREmitter:
                         self._one_arm[name] = (prog, index)
                     except AttributeError:
                         self._one_arm = {name: (prog, index)}
-                elif type(a) is type(b) and isinstance(a, _SCALARS) and a == b:
+                elif type(a) is type(b) and isinstance(a, _SCALARS) and same_number(a, b):
                     merged[name] = a
                 else:
                     try:
@@ -3677,6 +3677,8 @@ class PulseIREmitter:
                     self._push_pulse_results(name, call_args)
                 elif name == "range":
                     self._push_range(call_args)
+                elif name in ("get_move_line", "move"):
+                    self._push_pulse_results(name, call_args)
                 else:
                     raise self._unknown_name(name)
                 return
@@ -4321,7 +4323,14 @@ class PulseIREmitter:
                 from ._coupling import get_coupling_line
 
                 return get_coupling_line(self, call_args)
-            raise CompilationError(f"unknown pulse op: {fname}", code="unknown_name")
+            if fname in ("get_move_line", "move"):
+                # kernel/_moves.py traces them.
+                from ._moves import traced
+
+                return traced(self, fname, call_args)
+            from ._emit_errors import unknown_op
+
+            return unknown_op(self, fname, call_args)
 
         value_count, attr_names, rtypes, operand_types = entry
         line_op = False
@@ -4404,9 +4413,9 @@ class PulseIREmitter:
                 except AttributeError:
                     bad = True
                 if bad:
-                    from ._emit_errors import operand_error
+                    from ._qudit_handles import named_by_handle
 
-                    raise operand_error(fname, call_args)
+                    return named_by_handle(self, fname, call_args)
                 ca = a.chan
                 if ca is not None and ca.value is not a:
                     call_args[0] = ca.value
@@ -4802,6 +4811,10 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
         keywords = dict(bound.kwargs)
         tone = keywords.pop("tone", None)
         if keywords:
+            if getattr(fn, "__name__", None) in ("move", "get_move_line"):
+                from ._moves import Keywords
+
+                return [*bound.args, Keywords(keywords)]
             raise CompilationError(
                 f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
                 code="wrong_argument",

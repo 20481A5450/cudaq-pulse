@@ -11,6 +11,7 @@ that pick passes and a schedule, the native build of one specialization, and
 from __future__ import annotations
 
 import dataclasses
+import gc
 import math
 import sys
 import threading
@@ -1173,6 +1174,11 @@ class ScheduledKernel:
             from ._loops import Schedule
 
             end = Schedule(events[0], ScheduledEvent).latest_end()
+        if end is not None and module.moves:
+            # The moves and the waits on move lines, which no event lists.
+            from ._move_lines import latest_end
+
+            end = max(end, latest_end(module))
         if end is None:
             raise ValueError(
                 "the module is scheduled when it has the values of its float "
@@ -1181,6 +1187,42 @@ class ScheduledKernel:
         if end.__class__ is not int:
             return Time(end / self.quantum_system.clock_ghz)
         return _time(end * denominator, numerator)
+
+    def shot_duration(
+        self, reset: float | Time | str = 0.0, *, residual: float | None = None
+    ) -> Time:
+        """How long one shot of the program takes on the device, as a time
+        (``float()`` is in ns), for a planner to budget device time:
+
+        - the program to the latest it can end (``timing.latest_end_cycles``:
+          each wait whose length is known only when it runs at its highest,
+          so the longest shot; a program with a wait of no highest has none,
+          an ``InvalidValueError`` naming the wait);
+        - then *reset*, the wait the qudits are given before the next shot:
+          0 (the default, for a program that resets them itself), a time or
+          a number of ns, or ``"relax"``, the wait after which every qudit
+          the program uses, left wholly excited, has relaxed to within
+          *residual* of its thermal population ``p``: the longest of ``T1
+          ln((1 - p) / residual)`` over those qudits, from the quantum
+          system's T1 and thermal populations (a qudit that states no T1 is
+          an ``InvalidValueError`` naming it). Where a readout's resonator
+          is still emptying (``DispersiveReadout.depletion_ns``) after the
+          program ends, from the readout's own latest end, the longer of
+          the two counts;
+        - then each controller's ``shot`` (``Controller(shot=Shot(...))``):
+          its ``overhead``, and its ``result_transfer`` for each readout it
+          makes in a shot (a loop's rounds each count, and so do both arms
+          of a measured ``if``), of the controller that takes longest;
+        - rounded up to a whole number of the controllers' ``period``, where
+          they state one (of several that differ, their least common
+          multiple, an ``InvalidValueError`` where that is not a whole
+          number of program-clock cycles).
+
+        ``print(program.timing)`` shows each part, without a reset, where a
+        controller states a ``shot``."""
+        from ._shot_time import shot
+
+        return Time(shot(self, reset, residual).total)
 
     @property
     def schedule(self) -> Sequence[ScheduledEvent]:
@@ -1222,9 +1264,14 @@ class ScheduledKernel:
 
         # The module schedule reads, which numbers the lines of its events.
         module = self._concrete() if self.rescheduled or self.carriers else self._module
+        from ._system import _Line
+
         with self._lock:
             rows = module.lines()
-        return table(rows, self.quantum_system, self.options.machine)
+            # A qudit with two lines of a role has them only on a control
+            # system with named lines: each is told by its place there.
+            places = module.line_places() if _Line._named else None
+        return table(rows, self.quantum_system, self.options.machine, places)
 
     def segments(self) -> list[Segment]:
         """The segments of the program, separated by variable and blocking waits.
@@ -1342,7 +1389,15 @@ class ScheduledKernel:
         """The program for a controller emulator: its schedule by segment, its
         calls and the manifest of its classical functions (see
         ``cudaq_pulse.classical.emulation``). On a control system of several
-        controllers, that of the one *controller* indexes, in its cycles."""
+        controllers, that of the one *controller* indexes, in its cycles.
+        A program that moves qudits has none: no event of it is a move."""
+        if self._module.moves:
+            from ._errors import UnsupportedError
+
+            raise UnsupportedError(
+                "export_to_emulator(): the program moves qudits (move() on a move line), "
+                "and the emulator's program has no event for a move"
+            )
         from .classical.wire import _emulation_export as export
 
         return export(self, controller)
@@ -1652,7 +1707,34 @@ def build(
     calls the caller needs. Raises ``SymbolicValueError`` naming the float
     parameters an integer of the program (a waveform duration, a cast to
     int) was computed from: the module needs their values.
+
+    The cyclic collector waits while it runs: what the trace builds is held
+    by the builder until it returns, so a collection meanwhile would only
+    walk it, and a program of many loops would pay a full walk of a heap
+    that grows with them several times over. The collector is one switch for
+    the process: a build that ends turns it back on, also while one in
+    another thread is still running.
     """
+    collecting = gc.isenabled()
+    try:
+        gc.disable()
+        return _build(fn, trace_args, parameters, target, options, slots, role, max_duration_cycles)
+    finally:
+        if collecting:
+            gc.enable()
+
+
+def _build(
+    fn: Any,
+    trace_args: Sequence[Any],
+    parameters: tuple[str, ...],
+    target: QuantumSystem,
+    options: CompileOptions,
+    slots: int,
+    role: _Role | None,
+    max_duration_cycles: int | None,
+) -> tuple[ScheduledKernel, Any]:
+    """``build``, the cyclic collector aside."""
     from .kernel.bytecode_bridge import _trace_kernel_with_builder
     from .kernel.packed_ir_builder import PackedIRBuilder
 
@@ -1889,6 +1971,14 @@ def build(
         if not plain:
             unspaced = module
             module = _spaced(module, machine, target, schedule_args, builder.variable_waits)
+            # A move line is a control system's: only such a program has one.
+            if vars(builder).get("moves"):
+                # Where the qudits are over time, against the schedule:
+                # nothing reaches a qudit in transit, a site holds one qudit
+                # at a time, and one qudit's moves run as written.
+                from ._move_lines import confirm
+
+                confirm(module, machine, target.clock_ghz, vars(builder)["moves"])
     metrics.schedule_ms = (time.perf_counter() - t0) * 1000
     metrics.total_ms = metrics.trace_ms + metrics.ffi_ms + metrics.passes_ms + metrics.schedule_ms
 
@@ -1932,6 +2022,12 @@ def build(
             scheduled=scheduled,
             waits=waits,
         )
+    if waits is not None and scheduled and not plain and vars(builder).get("moves"):
+        # Each call's values schedule the program again: each schedule is
+        # checked for where the qudits are over time, as the one above.
+        from ._move_lines import checked_waits
+
+        lowered.waits = checked_waits(waits, lowered, vars(builder)["moves"])
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)

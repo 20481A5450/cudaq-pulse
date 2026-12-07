@@ -15,7 +15,18 @@ with the system the program is simulated on:
   change from the qudit's idle frequency, which the simulation turns at;
 - a pulse on the line of a pair adds the change of the pair's exchange,
   ``2 pi (J(a) - J(0)) (a^dagger b + a b^dagger)``, turning at the
-  difference of the two qudits' frequencies as the static exchange does.
+  difference of the two qudits' frequencies as the static exchange does;
+- a pulse on the line of a pair whose coupling states its own operator
+  (``Coupling(..., operator=f, control=c)``) adds
+  ``2 pi (c(a) - c(0)) (O + O^dagger)``, each part of ``O`` turning as its
+  static term turns (``_operator_terms``);
+- a pulse at that line's tone (a pump; also on the exchange's line, whose
+  tone is at the qudits' detuning) is the real modulation ``2 Re(G e^{-i
+  theta})``, ``G = c(a) - c(0)`` at the complex amplitude and ``theta`` the
+  tone's phase, in the rotating-wave form: on each part ``O_w`` that turns at
+  ``w < 0`` it adds ``2 pi (conj(G) e^{i theta} O_w + h.c.)`` (``G e^{-i
+  theta}`` at ``w > 0``), the half that turns at ``|w| - f``; the half at
+  ``|w| + f`` is dropped, and a part that does not turn takes none.
 
 ``simulate`` comes here only after the lowering refused a program for
 holding a coupling line: a program without one is simulated by the code it
@@ -32,6 +43,7 @@ import numpy as np
 
 from .._errors import InvalidValueError, NotFoundError, UnsupportedError
 from . import simulate as _simulate
+from ._attributes import _level_attributes
 
 # How the refusal of a program that holds a coupling line starts
 # (bindings.cpp, refuseSimulatedCouplingLines; PulseToQOp.cpp).
@@ -42,6 +54,11 @@ _SAMPLES = 7
 # A callback that adds callbacks (WaveformCallback.h, kSumKind): the number
 # of them, then each one's kind, size and parameters.
 _SUM = 0x200
+# The first ``what`` of a drive at a coupling line's tone (PulseToQOp.cpp):
+# 4 on a term of the operator a coupling states, 5 on the exchange's. After
+# its qudits come the tone's rate (rad/ns) and its phase at the pulse's
+# start, then the real and imaginary part of each cycle's sample.
+_PUMPED = 4
 _HEADER = 10
 # Hz to rad/ns.
 _RADIANS = 2.0 * math.pi * 1.0e-9
@@ -66,8 +83,11 @@ def simulate_coupled(
     if not str(refused).startswith(_REFUSAL):
         raise refused
     from ..quantum_systems.models import TransmonModel
+    from ._trajectories import _TrajectoryOscillatorModel, simulate_trajectories
 
-    if getattr(type(target.model), "_simulate", None) is not TransmonModel._simulate:
+    simulates = getattr(type(target.model), "_simulate", None)
+    traced = simulates is _TrajectoryOscillatorModel._simulate
+    if simulates is not TransmonModel._simulate and not traced:
         raise refused
     if options["backend"] != "cpu":
         raise UnsupportedError(
@@ -79,6 +99,12 @@ def simulate_coupled(
             "a program with a coupling line and a qudit that a call binds (a parameter "
             "annotated Qudit) is not simulated yet; pass the qudit as a static argument"
         ) from None
+    if traced:
+        dims, _ = _level_attributes(target, lowered.qudits, options["levels"])
+        if math.prod(dims) > target.model._dense_up_to:
+            return simulate_trajectories(
+                lowered, target, mapping=functools.partial(_Mapping, target=system), **options
+            )
     try:
         return _compiled(system, lowered)(lowered, target, **options)
     except _simulate._DivergedError as error:
@@ -94,6 +120,7 @@ def _compiled(system: Any, lowered: Any) -> Any:
     return functools.partial(
         _simulate._simulate_compiled,
         cpu_backend=functools.partial(_MappingBackend, system, lowered),
+        values_put_in=True,
     )
 
 
@@ -115,7 +142,8 @@ class _MappingBackend(_simulate._CpuBackend):
     ) -> None:
         if arguments:
             # A pulse's samples are read from its waveform's values: the
-            # program with its float arguments substituted.
+            # program with its float arguments substituted (simulate() gives
+            # the program with them put in where they set no length).
             module, arguments = compiled._concrete(), []
         super().__init__(module, dims, dt_ns, base, lock, arguments)
         self.module = _Mapping(module, target)
@@ -128,21 +156,25 @@ class _MappingBackend(_simulate._CpuBackend):
                 self.base, _simulate._interval_attributes(entries, t0, t1, 1)
             )
             self.module.operator_program(self.arguments)
-            fastest = self.module.fastest
-        step = self._given
-        if fastest * step > _TURN:
-            # Whole steps per program cycle: a pulse's samples change at the
-            # cycles' edges, which a step must not straddle.
-            cycle = self._cycle_ns
-            step = cycle / math.ceil(cycle * fastest / _TURN)
-            if (t1 - t0) / step > _MOST_STEPS:
-                raise InvalidValueError(
-                    f"simulate(): a pulse on a coupling line turns a level at "
-                    f"{fastest:.3g} rad/ns between {t0:g} and {t1:g} ns, which takes more "
-                    f"than {_MOST_STEPS} steps of the integrator"
-                )
-        self.dt_ns = step
+        self.dt_ns = mapped_step(self.module.fastest, self._given, self._cycle_ns, t0, t1)
         return super().evolve(state, entries, t0, t1)
+
+
+def mapped_step(fastest: float, given: float, cycle: float, t0: float, t1: float) -> float:
+    """The integrator's step from *t0* to *t1* (ns): *given*, shortened to
+    whole steps per program cycle of *cycle* ns where a mapped coefficient
+    turns at *fastest* rad/ns, faster than ``_TURN`` per step. A pulse's
+    samples change at the cycles' edges, which a step must not straddle."""
+    if fastest * given <= _TURN:
+        return given
+    step = cycle / math.ceil(cycle * fastest / _TURN)
+    if (t1 - t0) / step > _MOST_STEPS:
+        raise InvalidValueError(
+            f"simulate(): a pulse on a coupling line turns a level at "
+            f"{fastest:.3g} rad/ns between {t0:g} and {t1:g} ns, which takes more "
+            f"than {_MOST_STEPS} steps of the integrator"
+        )
+    return step
 
 
 class _Mapping:
@@ -177,15 +209,19 @@ class _Mapping:
         for term in program[1]:
             kind = term[2]
             if kind == _UNMAPPED:
-                term = (*term[:2], _SAMPLES, self._mapped(term[3]), term[4])
-            elif kind == _SUM:
+                # A pump gives two terms of one operator: the real and the
+                # imaginary part of its coefficient.
+                for member in self._mapped(term[3]):
+                    hamiltonian.append((*term[:2], _SAMPLES, member, term[4]))
+                continue
+            if kind == _SUM:
                 term = (*term[:3], self._summed(term[3]), term[4])
             hamiltonian.append(term)
         return (program[0], hamiltonian, *program[2:])
 
     def _summed(self, params: Any) -> Any:
         """The parameters of a sum of callbacks with its unmapped ones mapped."""
-        out = [params[0]]
+        members = []
         at = 1
         changed = False
         for _ in range(int(params[0])):
@@ -193,18 +229,24 @@ class _Mapping:
             member = params[at + 2 : at + 2 + size]
             at += 2 + size
             if kind == _UNMAPPED:
-                member = self._mapped(member)
-                kind = _SAMPLES
+                members += [(_SAMPLES, m) for m in self._mapped(member)]
                 changed = True
-            out += [float(kind), float(len(member)), *member]
+            else:
+                members.append((kind, member))
         if not changed:
             return params
+        out = [float(len(members))]
+        for kind, member in members:
+            out += [float(kind), float(len(member)), *member]
         return out if params.__class__ is list else tuple(out)
 
-    def _mapped(self, params: Any) -> Any:
+    def _mapped(self, params: Any) -> list[Any]:
         """The parameters of an unmapped pulse as samples: its header and
-        the coefficient at each cycle."""
+        the coefficient at each cycle; a pump (*what* 4 or 5) gives two, the
+        real and the imaginary part of its complex coefficient."""
         what, sign, count = int(params[_HEADER]), params[_HEADER + 1], int(params[_HEADER + 2])
+        if what >= _PUMPED:
+            return self._pumped(params)
         first = _HEADER + 3 + count
         qudits = tuple(int(q) for q in params[_HEADER + 3 : first])
         amplitudes = np.asarray(params[first:], dtype=float)
@@ -214,21 +256,89 @@ class _Mapping:
             shift = self._kept[key] = self._shift(what, qudits, amplitudes)
         # A callback's value is half its sample (WaveformCallback.h): the
         # number operator's coefficient is the whole shift, the exchange's
-        # half of it on each of X X and Y Y.
-        values = (_RADIANS if what else 2.0 * _RADIANS) * sign * shift
+        # half of it on each of X X and Y Y, and a term of a stated
+        # operator's the whole change, as its static term holds the
+        # coupling's strength (_operator_terms.operator_attributes).
+        values = (_RADIANS if what == 1 or what == 2 else 2.0 * _RADIANS) * sign * shift
         self.fastest = max(self.fastest, float(np.max(np.abs(values), initial=0.0)))
         mapped = [*params[:_HEADER], *values.tolist()]
-        return mapped if params.__class__ is list else tuple(mapped)
+        return [mapped if params.__class__ is list else tuple(mapped)]
+
+    def _pumped(self, params: Any) -> list[Any]:
+        """A pulse at the tone of a coupling line (*what* 4: on one term of
+        the operator its coupling states; 5: on one of the exchange's), in
+        the rotating-wave form. After the header (the term's quadrature, and
+        its rate w and phase w t at the pulse's start, as the static term
+        turns), what, sign, 2 and the qudits come the tone's rate (rad/ns)
+        and its phase at the pulse's start, then the complex samples as
+        (real, imaginary) pairs.
+
+        The pulse's real modulation, ``2 Re(G e^{-i theta(t)})`` with ``G =
+        c(A) - c(0)`` (the coupling's control at the complex sample ``A``)
+        and ``theta`` the tone's phase, multiplies the term: of its two
+        halves, the one that turns at ``|w| - f`` is kept, ``conj(G) e^{i
+        theta}`` on a term that turns at ``w < 0``, ``G e^{-i theta}`` at
+        ``w > 0``; the other, at ``|w| + f``, is dropped. On a term that
+        does not turn (``w = 0``) both halves turn at ``f``, and both are
+        dropped. The kept half is two sample terms: its real part, and its
+        imaginary part a quarter turn on."""
+        what, sign, count = int(params[_HEADER]), params[_HEADER + 1], int(params[_HEADER + 2])
+        first = _HEADER + 3 + count
+        qudits = tuple(int(q) for q in params[_HEADER + 3 : first])
+        tone_rate, tone_phase = float(params[first]), float(params[first + 1])
+        values = np.asarray(params[first + 2 :], dtype=float)
+        amplitudes = values[0::2] + 1j * values[1::2]
+        key = (-1, qudits, amplitudes.tobytes())
+        change = self._kept.get(key)
+        if change is None:
+            change = self._kept[key] = self._pump_change(qudits, amplitudes)
+        rate, phase = float(params[9]), float(params[7])
+        # As at baseband: a callback's value is half its sample, and the
+        # exchange's change is shared by its X X and Y Y.
+        scale = (_RADIANS if what == _PUMPED + 1 else 2.0 * _RADIANS) * sign
+        side = 1.0 if rate < 0.0 else -1.0
+        coefficient = scale * (np.conj(change) if rate < 0.0 else change)
+        if rate == 0.0:
+            coefficient = np.zeros_like(coefficient)
+        self.fastest = max(self.fastest, float(np.max(np.abs(coefficient), initial=0.0)))
+        header = [float(v) for v in params[:_HEADER]]
+        header[2:7] = [0.0] * 5
+        header[9] = rate + side * tone_rate
+        header[7] = phase + side * tone_phase
+        imaginary = list(header)
+        imaginary[7] += 0.5 * math.pi
+        made = [
+            [*header, *coefficient.real.tolist()],
+            [*imaginary, *coefficient.imag.tolist()],
+        ]
+        return made if params.__class__ is list else [tuple(m) for m in made]
+
+    def _pump_change(self, qudits: tuple[int, ...], amplitudes: Any) -> Any:
+        """In Hz, complex: the control of the coupling of *qudits* at each
+        complex amplitude, less its value at 0."""
+        from ..quantum_systems.tuning import evaluated
+
+        target = self._target
+        control = target._description.coupling(*qudits).control
+        if control is None:
+            raise NotFoundError(
+                f"simulate(): the coupling of qudits {qudits[0]} and {qudits[1]} of quantum "
+                f"system {target.name!r} has no control, so nothing says what the pulse at its "
+                "coupling line's tone does there; give it one: Coupling(..., control=...)"
+            )
+        found = np.asarray(evaluated(control, amplitudes), dtype=complex)
+        return found - complex(np.asarray(evaluated(control, np.zeros(1)))[0])
 
     def _shift(self, what: int, qudits: tuple[int, ...], amplitudes: Any) -> Any:
         """In Hz, at each of *amplitudes*: the frequency shift of the qudit
-        (*what* 0), its anharmonicity's (1), or the change of the pair's
-        exchange (2)."""
+        (*what* 0), its anharmonicity's (1), the change of the pair's
+        exchange (2), or of the rate of the operator its coupling states
+        (3)."""
         from ..quantum_systems.tuning import evaluated
 
         target = self._target
         described = target._description
-        if what == 2:
+        if what == 2 or what == 3:
             control = described.coupling(*qudits).control
             if control is None:
                 raise NotFoundError(
@@ -236,7 +346,15 @@ class _Mapping:
                     f"system {target.name!r} has no control, so nothing says what the pulse on "
                     "its coupling line does there; give it one: Coupling(..., control=...)"
                 )
-            return evaluated(control, amplitudes) - evaluated(control, np.zeros(1))[0]
+            change = evaluated(control, amplitudes) - evaluated(control, np.zeros(1))[0]
+            if change.dtype.kind == "c":
+                raise InvalidValueError(
+                    f"simulate(): the control of the coupling of qudits {qudits[0]} and "
+                    f"{qudits[1]} gives a complex rate for a real amplitude played at "
+                    "baseband, whose phase nothing turns; play it at the line's tone, "
+                    "drive(line, waveform, tone=line.tone), or give a real rate"
+                )
+            return change
         (qudit,) = qudits
         tuning = described.qudits[qudit].tuning
         if tuning is None:

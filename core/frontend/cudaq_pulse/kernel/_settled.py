@@ -43,7 +43,7 @@ from ._emitter import (
     _NotRollableError,
     _Unrolled,
 )
-from .ir_builder import IRValue
+from .ir_builder import IRValue, same_number
 
 
 def test_in_arm(
@@ -513,4 +513,4 @@ def _one(a: Any, b: Any) -> bool:
         return False
     if cls is tuple:
         return len(a) == len(b) and all(map(_one, a, b))
-    return cls in (int, float, complex, str, bytes) and bool(a == b)
+    return cls in (int, float, complex, str, bytes) and bool(same_number(a, b))

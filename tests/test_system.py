@@ -1097,7 +1097,9 @@ def test_a_calibration_that_is_not_shipped_is_written_with_its_data(tmp_path):
 
 
 def test_a_qudit_s_drive_and_readout_round_trip_through_the_system_file():
-    readout = DispersiveReadout(frequency_hz=7.1e9, linewidth_hz=1e6, error_1to0=0.02)
+    readout = DispersiveReadout(
+        frequency_hz=7.1e9, linewidth_hz=1e6, confusion=[[1, 0], [0.02, 0.98]]
+    )
     qudits = {
         0: PhysicalQudit(
             0,
@@ -1231,7 +1233,7 @@ def test_a_system_file_reports_every_problem_with_its_line(tmp_path):
 def test_a_newer_system_file_format_is_refused():
     with pytest.raises(QuantumSystemDefinitionError, match="newer than this cudaq-pulse reads"):
         pulse.QuantumSystem.from_dict(
-            {"format": "cudaq-pulse.system/2", "name": TRANSMON_SURFACE17}
+            {"format": "cudaq-pulse.system/3", "name": TRANSMON_SURFACE17}
         )
     with pytest.raises(QuantumSystemDefinitionError, match="not a system file format"):
         pulse.QuantumSystem.from_dict({"format": "something/1", "name": TRANSMON_SURFACE17})

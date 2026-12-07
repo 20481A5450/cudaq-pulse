@@ -243,16 +243,17 @@ def test_a_charge_coupling_is_made_through_its_qudits_tunings(shipped):
 
 def test_the_published_system_and_untuned_systems_are_unchanged():
     published = transmon_surface17(calibration=None)
-    # The shipped system has the fingerprint it always had: its tunings follow
-    # from its calibration, which is in it.
+    # The shipped system's fingerprint: its tunings follow from its
+    # calibration, which is in it; it changed once, when its readouts came to
+    # state their assignment errors as a confusion matrix.
     assert pulse.quantum_system("transmon_surface17").fingerprint == (
-        "c206f28b5e1c7f2351cc47c17f36449b"
+        "27b8d67383fb02d91563be0399c358f9"
     )
     # Fingerprints of systems without tunings, as before tunings existed.
     assert pulse.quantum_system("transmon_lattice:3").fingerprint == (
         "9814de8af8ac7d098baf74228631cfd4"
     )
-    assert published.fingerprint == "acdf23ba20dd32bca283e0e63696d9af"
+    assert published.fingerprint == "4883a0a9567fc7c2b58d1ef919154605"
     assert _pair().fingerprint == "0cc289b040d470cdc776a0bc3d7526ca"
     # A qudit and a coupling without them are of their classes, as they were.
     plain = _pair()
@@ -1806,3 +1807,51 @@ def test_a_coupled_simulation_runs_no_copy_of_the_simulate_code(monkeypatch):
     )
     monkeypatch.undo()
     assert _phase(alone) == phase
+
+
+# A complex amplitude that is not real (a pulse at a coupling line's tone):
+# the table at its modulus, turned by its phase; a real one keeps its value.
+# The REFERENCE is numpy's interp at the modulus, written out here.
+_ODD = Table((-1.0, 0.0, 1.0), (-2.0e6, 0.0, 2.0e6))
+# Not odd: 1 MHz at -0.5, 0 at 0, 3 MHz at 0.5 (2 MHz idle offset aside).
+_BENT = Table((-0.5, 0.0, 0.5), (1.0e6, 0.0, 3.0e6))
+
+
+@pytest.mark.parametrize(
+    ("amplitude", "expected"),
+    [
+        (0.5j, 1.0e6 * 1j),
+        (0.3 + 0.4j, 1.0e6 * (0.3 + 0.4j) / 0.5),
+        (-0.5 + 0j, -1.0e6),
+        (0.5 + 0j, 1.0e6),
+    ],
+)
+def test_a_table_takes_a_complex_amplitude_at_its_modulus_turned_by_its_phase(amplitude, expected):
+    found = _ODD(amplitude)
+    assert found == pytest.approx(expected, abs=1e-6)
+    # An imaginary part of 0 is a real amplitude: a float, as before.
+    assert isinstance(found, float) == (complex(amplitude).imag == 0.0)
+
+
+def test_a_table_that_is_not_odd_keeps_its_real_values_beside_the_real_axis():
+    # On the axis, -0.4 is read at -0.4 (its own value, 0.8 MHz); just off it,
+    # at its modulus 0.4 (2.4 MHz), turned by its phase, close to pi.
+    assert _BENT(-0.4) == pytest.approx(0.8e6)
+    assert _BENT(-0.4 + 0j) == pytest.approx(0.8e6)
+    off = -0.4 + 1e-9j
+    assert _BENT(off) == pytest.approx(2.4e6 * np.exp(1j * np.angle(off)), rel=1e-12)
+    many = _BENT(np.array([-0.4, 0.4j, 0.3 + 0.4j]))
+    assert many == pytest.approx([0.8e6, 2.4e6j, 3.0e6 * (0.3 + 0.4j) / 0.5])
+    with pytest.raises(
+        pulse.InvalidValueError, match=r"0.4\+0.4j\) \(at its modulus\) is outside it"
+    ):
+        _BENT(0.4 + 0.4j)
+
+
+def test_an_exchange_control_takes_a_complex_amplitude_likewise():
+    control = ExchangeControl(
+        unit="volt", amplitudes=(-0.2, 0.0, 0.2), exchange_hz=(1.0e6, 1.0e6, 21.0e6)
+    )
+    assert control(0.1j) == pytest.approx(11.0e6j)
+    assert control(0.06 + 0.08j) == pytest.approx(11.0e6 * (0.6 + 0.8j))
+    assert control(-0.1) == pytest.approx(1.0e6)

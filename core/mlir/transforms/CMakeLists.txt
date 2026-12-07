@@ -18,6 +18,15 @@ add_dependencies(CudaqPulseRunOutLoops CudaqPulsePulseIncGen)
 set_target_properties(CudaqPulseRunOutLoops PROPERTIES POSITION_INDEPENDENT_CODE ON)
 llvm_update_compile_flags(CudaqPulseRunOutLoops)
 
+# Definitions.cpp, the same way: makeCallee (Definitions.h), which a host
+# that resolves calls to calibration definitions links, and
+# pulse-make-callees.
+set(LLVM_OPTIONAL_SOURCES BroadcastLines.cpp RunOutLoops.cpp Definitions.cpp)
+add_library(CudaqPulseDefinitions OBJECT Definitions.cpp)
+add_dependencies(CudaqPulseDefinitions CudaqPulsePulseIncGen CudaqPulseClassicalIncGen)
+set_target_properties(CudaqPulseDefinitions PROPERTIES POSITION_INDEPENDENT_CODE ON)
+llvm_update_compile_flags(CudaqPulseDefinitions)
+
 add_mlir_dialect_library(CudaqPulsePulseTransforms
   PulseVerify.cpp
   PulseCallCheck.cpp
@@ -35,6 +44,7 @@ add_mlir_dialect_library(CudaqPulsePulseTransforms
   ClassicalCheck.cpp
   FrameChanges.cpp
   ToneChangesCoupled.cpp
+  ToneChanges.cpp
   LowerSelects.cpp
 
   DEPENDS

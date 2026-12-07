@@ -106,8 +106,10 @@ one's grid.
   control of one or several qudits). A module that holds a coupling line
   says so with the unit attribute ``pulse.coupling_lines``; the passes ask
   that once and look for a coupling line's ops only then.
-- Playing and timing: ``pulse.drive``, ``pulse.drive_baseband`` (a
-  waveform on a coupling line, with no tone), ``pulse.readout``,
+- Playing and timing: ``pulse.drive`` (on a drive line, or on a coupling
+  line at its own tone, a ``pulse.tone`` marked ``pulse.coupling_tone``),
+  ``pulse.drive_baseband`` (a waveform on a coupling line, with no tone),
+  ``pulse.readout``,
   ``pulse.wait``, ``pulse.sync``, ``pulse.schedule_block``.
 - Frames: ``pulse.shift_phase``, ``pulse.set_phase``,
   ``pulse.shift_frequency``, ``pulse.set_frequency``.

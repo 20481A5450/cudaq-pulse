@@ -83,5 +83,12 @@ inline std::optional<int64_t> waitCycles(WaitOp wait) {
   return std::nullopt;
 }
 
+/// The length of a move in cycles: its constant duration, or none.
+inline std::optional<int64_t> moveCycles(MoveOp move) {
+  if (auto conversion = move.getDuration().getDefiningOp<DurationFromIntOp>())
+    return constantInteger(conversion.getCycles());
+  return std::nullopt;
+}
+
 PULSE_VARIANT_CLOSE
 } // namespace pulse
