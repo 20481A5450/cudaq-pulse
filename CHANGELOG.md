@@ -2189,6 +2189,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`doctor --setup-editor` reads every way of writing a table's header.** A
+  `pyproject.toml` whose `[tool.mypy]` or `[tool.ruff]` header had a comment
+  after it, or spaces inside the brackets, ended in a bare `AssertionError`;
+  it now gets the same change as a plain header. A table with no header of its
+  own (dotted keys) is reported with the line to add by hand, and the command
+  exits 1.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,
