@@ -2465,6 +2465,12 @@ class PulseIREmitter:
                 if error is not None:
                     _note_source(error, prog, pc - 1)
                     raise error from e.__cause__
+            elif hasattr(e, "unknown_line"):
+                # line= of get_drive_line or get_readout_line that names no
+                # line (_bind_positional): worded here, where the qudits are.
+                error = e.unknown_line(self.b)
+                _note_source(error, prog, pc - 1)
+                raise error from None
             _note_source(e, prog, pc - 1)
             raise
 
@@ -4815,6 +4821,13 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
                 from ._moves import Keywords
 
                 return [*bound.args, Keywords(keywords)]
+            if "line" in keywords and getattr(fn, "__name__", None) in _ACQUIRES:
+                # line= where no line has a name, transition or Rabi scale
+                # (_named_lines takes line= before the call binds where one
+                # does); the loop's handler words it with the trace's qudits.
+                from .._named_lines import LineKeywordError
+
+                raise LineKeywordError(fn.__name__, list(bound.args), keywords["line"])
             raise CompilationError(
                 f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
                 code="wrong_argument",

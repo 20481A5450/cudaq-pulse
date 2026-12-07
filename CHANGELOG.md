@@ -2189,6 +2189,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`get_drive_line(q, line=...)` names the qudit and its lines when no
+  line has that name.** On a control system none of whose lines has a
+  name, transition or Rabi scale, or with no control system,
+  `get_drive_line(q, line="x")` and `get_readout_line(q, line="x")` were
+  refused with only `get_drive_line: keyword-only parameters`. Where a
+  line has one of those, a name that no line has was refused with the
+  control system's names but without naming the qudit. Both now say which
+  qudit has no line of that name, and then the names of its own lines;
+  or that its line has no name, which `get_drive_line(q)` takes, and the
+  declaration to add a name to; or that no line of that role reaches the
+  qudit; or that the quantum system has no control system. The names the
+  control system has follow.
 - **`pulse.load` says when `asap` and `alap` keep to the limits.** Its
   docstring said that a function `asap` or `alap` places past a limit on
   how many drives or readouts play at once is scheduled with `rcp` or
