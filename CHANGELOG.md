@@ -1506,6 +1506,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   threads. A forked child runs on a pool of its own. The JIT and the text
   lowerings to QOp and cuDensityMat, whose passes each work on one thread,
   run in a context of the calling thread's own with no threads at all.
+- **`pulse.load` reads its module once, on the thread that loads.** It parsed
+  the module once for its classical functions, once for its link names and
+  once for the function, and a module that calls a calibration database's
+  definitions was first parsed in a context of its own, resolved and printed
+  back to text with its types and locations: it is now parsed once, and its
+  calls of definitions are resolved in place; a rebind of a length loads a
+  copy of that one read. A loaded module holds its entry and the functions its
+  calls run, which MLIR verified and scheduled side by side on the compile
+  contexts' threads; a load now runs that work in order on the thread that
+  calls it, so that it does the same work in every run. What `load` accepts,
+  refuses and returns is unchanged.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
