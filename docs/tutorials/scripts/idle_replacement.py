@@ -17,7 +17,11 @@ from cudaq_pulse.quantum_systems import ReadoutCrosstalk
 system = pulse.quantum_system("transmon_surface17")
 d5, z2 = system.qudit("D5"), system.qudit("Z2")
 system = system.replace(
-    readout_crosstalk=[ReadoutCrosstalk(resonator_of=z2.index, qudit=d5.index, chi_hz=-20e3)]
+    readout_crosstalk=[
+        ReadoutCrosstalk(
+            resonator_of=z2.index, qudit=d5.index, chi_hz=-20e3
+        )
+    ]
 )
 d5, z2 = system.qudit("D5"), system.qudit("Z2")
 print(system.readout_crosstalk)
@@ -38,7 +42,10 @@ def data_beside_readout(data, ancilla, flip: int, quarter: int):
     drive(data_drive, data_drive.get_calibration(pulse.gates.X90))
     sync(data_drive, ancilla_readout)
     shift_frequency(ancilla_readout.tone, 2.9e6)
-    readout(ancilla_readout, ancilla_readout.get_calibration(pulse.gates.READOUT))
+    readout(
+        ancilla_readout,
+        ancilla_readout.get_calibration(pulse.gates.READOUT),
+    )
     wait(ancilla_readout, 120)
     sync(data_drive, ancilla_readout)
     for _ in range(quarter):
@@ -66,9 +73,14 @@ print(f"no fill: {conditional_phase(compiled):+.2f} degrees")
 
 
 # %% D5's idle window
-listed = compiled.replace_idle(pulse.IdleReplacement(None, threshold=160 * pulse.ns, qudits=[d5]))
+listed = compiled.replace_idle(
+    pulse.IdleReplacement(None, threshold=160 * pulse.ns, qudits=[d5])
+)
 for window in listed.lower(d5, z2, 0, 0).idle_windows or ():
-    print(f"qudit {window.qudit}: cycles {window.start} to {window.end}; {window.result}")
+    print(
+        f"qudit {window.qudit}: cycles {window.start} to {window.end}; "
+        f"{window.result}"
+    )
 
 # Prints:
 #   qudit 4: cycles 80 to 600; not filled: the rule has no fill
@@ -76,7 +88,9 @@ for window in listed.lower(d5, z2, 0, 0).idle_windows or ():
 
 # %% Filling it with echoes
 flip_cycles = round(
-    system.physical_qudits[d5.index].get_calibration(pulse.gates.X).duration_ns
+    system.physical_qudits[d5.index]
+    .get_calibration(pulse.gates.X)
+    .duration_ns
     * system.clock_ghz
 )
 
@@ -92,13 +106,18 @@ def evenly_spaced(count):
             drive(line, flip)
             if i < count - 1:
                 wait(line, gap)
-        wait(line, window - count * flip_cycles - (count - 1) * gap - gap // 2)
+        wait(
+            line,
+            window - count * flip_cycles - (count - 1) * gap - gap // 2,
+        )
 
     return flips
 
 
 for count in (1, 2, 4):
-    rule = pulse.IdleReplacement(evenly_spaced(count), threshold=160 * pulse.ns, qudits=[d5])
+    rule = pulse.IdleReplacement(
+        evenly_spaced(count), threshold=160 * pulse.ns, qudits=[d5]
+    )
     phase = conditional_phase(compiled.replace_idle(rule))
     print(f"{count} flip{'s' if count > 1 else ''}: {phase:+.2f} degrees")
 

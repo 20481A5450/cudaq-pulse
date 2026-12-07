@@ -298,7 +298,11 @@ frequency wanders by about 20 kHz over an hour:
 
 .. code-block:: python
 
-   from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck, Telegraph
+   from cudaq_pulse.quantum_systems.drift import (
+       Drift,
+       OrnsteinUhlenbeck,
+       Telegraph,
+   )
 
    hour = 3600 * pulse.s
    drift = Drift(
@@ -314,7 +318,10 @@ frequency wanders by about 20 kHz over an hour:
    for hours in (0, 1, 2, 1):
        true = drift(system, hours * hour).true_qudits[0]
        offset_khz = (true.frequency_hz - calibrated.frequency_hz) / 1e3
-       print(f"{hours} h: T1 {true.t1_us:5.1f} µs, frequency {offset_khz:+5.1f} kHz")
+       print(
+           f"{hours} h: T1 {true.t1_us:5.1f} µs, "
+           f"frequency {offset_khz:+5.1f} kHz"
+       )
 
 .. code-block:: text
    :class: output
@@ -334,7 +341,10 @@ its true values. A program compiled once is played at each age:
 .. code-block:: python
 
    aged = drift(system, 1 * hour)
-   print("compiles as the calibrated system:", aged.fingerprint == system.fingerprint)
+   print(
+       "compiles as the calibrated system:",
+       aged.fingerprint == system.fingerprint,
+   )
 
 
    @pulse.kernel
@@ -347,7 +357,9 @@ its true values. A program compiled once is played at each age:
    program = t1_point.lower(qubit, 20_000.0)
    for hours in (0, 1):
        at_age = drift(system, hours * hour)
-       p1 = pulse.simulate(program, levels=2, quantum_system=at_age).level_population(1)
+       p1 = pulse.simulate(
+           program, levels=2, quantum_system=at_age
+       ).level_population(1)
        print(f"P(1) after 20 µs at {hours} h: {p1:.3f}")
 
 .. code-block:: text

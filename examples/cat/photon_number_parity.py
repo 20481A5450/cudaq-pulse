@@ -31,7 +31,12 @@ import math
 
 import cudaq_pulse as pulse
 import numpy as np
-from cudaq_pulse.quantum_systems import MicrowaveDrive, OscillatorModel, PhysicalQudit, ResidualZZ
+from cudaq_pulse.quantum_systems import (
+    MicrowaveDrive,
+    OscillatorModel,
+    PhysicalQudit,
+    ResidualZZ,
+)
 
 MODE_LEVELS, CHI = 20, 1.0e6
 system = pulse.quantum_system(
@@ -85,7 +90,8 @@ def parity(mode, aux):
 
 
 # [start three states]
-# Three states of the storage: the even cat, the odd cat and a coherent state
+# Three states of the storage: the even cat, the odd cat and a coherent
+# state
 
 
 def coherent_state(beta: float, levels: int) -> np.ndarray:
@@ -97,7 +103,10 @@ def coherent_state(beta: float, levels: int) -> np.ndarray:
 
 
 BETA = 1.5
-plus, minus = coherent_state(BETA, MODE_LEVELS), coherent_state(-BETA, MODE_LEVELS)
+plus, minus = (
+    coherent_state(BETA, MODE_LEVELS),
+    coherent_state(-BETA, MODE_LEVELS),
+)
 states = {
     "even cat": (plus + minus) / np.linalg.norm(plus + minus),
     "odd cat": (plus - minus) / np.linalg.norm(plus - minus),
@@ -108,13 +117,20 @@ read_one = {}
 for name, state in states.items():
     # Digit 0 of the state index is the storage, digit 1 the ancilla.
     result = pulse.simulate(
-        parity, storage, ancilla, initial_state=np.kron(ancilla_ground, state), dt_ns=0.25
+        parity,
+        storage,
+        ancilla,
+        initial_state=np.kron(ancilla_ground, state),
+        dt_ns=0.25,
     )
-    read_one[name] = sum(b.probability for b in result.branches if b.levels[0] == 1)
+    read_one[name] = sum(
+        b.probability for b in result.branches if b.levels[0] == 1
+    )
     print(f"{name:9s}: P(ancilla reads 1) = {read_one[name]:.4f}")
 
-# The pulses take time while the shift acts, so the even cat reads 1 a little
-# less than always; the coherent state reads (1 + e^{-2 beta^2}) / 2 ideally.
+# The pulses take time while the shift acts, so the even cat reads 1 a
+# little less than always; the coherent state reads (1 + e^{-2 beta^2}) / 2
+# ideally.
 assert read_one["even cat"] > 0.99
 assert read_one["odd cat"] < 0.01
 assert abs(read_one["coherent"] - (1 + math.exp(-2 * BETA**2)) / 2) < 0.01
@@ -122,8 +138,9 @@ assert abs(read_one["coherent"] - (1 + math.exp(-2 * BETA**2)) / 2) < 0.01
 
 
 # [start phase change]
-# A phase change of the storage tone by pi: the same pulse that displaced the
-# vacuum by beta now displaces by -beta, and takes the mode back to the vacuum.
+# A phase change of the storage tone by pi: the same pulse that displaced
+# the vacuum by beta now displaces by -beta, and takes the mode back to the
+# vacuum.
 DISPLACE_NS, RATE = 20.0, 2 * BETA / 20.0
 
 
@@ -138,9 +155,13 @@ def there_and_back(mode, turn: float):
 
 number = np.diag(np.arange(40, dtype=float))
 for turn in (0.0, math.pi):
-    rho = pulse.simulate(there_and_back, storage, turn, levels={0: 40}).density_matrix
+    rho = pulse.simulate(
+        there_and_back, storage, turn, levels={0: 40}
+    ).density_matrix
     photons = abs(np.real(np.trace(rho @ number)))
-    print(f"tone turned by {turn:.4f} rad: mean photon number {photons:.6f}")
+    print(
+        f"tone turned by {turn:.4f} rad: mean photon number {photons:.6f}"
+    )
     expected = (2 * BETA) ** 2 if turn == 0.0 else 0.0
     assert abs(photons - expected) < 1e-6
 # [end phase change]
