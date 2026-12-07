@@ -2189,6 +2189,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`python -m cudaq_pulse.doctor --system` says "1 qudit".** The summary line
+  always wrote "qudits", so a system file with one qudit read "with 1 qudits".
+  It now uses the same singular as the process line. The module docstring also
+  described `--system` twice; it now does so once, with the exit rule the code
+  follows.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,
