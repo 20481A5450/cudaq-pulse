@@ -9,10 +9,12 @@ run ``reps`` times. ``tools/perf-gate.py`` runs this file in three modes:
 - ``--structural``: natively, printing each case's program sizes (op count,
   packed program bytes, export bytes) as JSON, with the cases' own
   tolerances. The sizes are the same on every platform.
-- ``--measure LIB``: under Callgrind with instrumentation off. Around each
-  case's repetitions it calls the Callgrind client requests in LIB (built
-  from ``marks.c``), which zero the counters, instrument the repetitions and
-  dump the counts under the case's name.
+- ``--measure LIB [--state S]``: under Callgrind with instrumentation off,
+  from starting state S (``starting_state``). Around each case's
+  repetitions it calls the Callgrind client requests in LIB (built from
+  ``marks.c``), which zero the counters, instrument the repetitions and
+  dump the counts under the case's name. The gate runs it from several
+  states and takes each case's median.
 - ``--python-work``: natively, after the Callgrind runs, printing each
   case's Python-level work per repetition (``PYTHON_WORK``) as JSON. When
   the instructions move but this work does not, the cause is below Python:
@@ -20,8 +22,13 @@ run ``reps`` times. ``tools/perf-gate.py`` runs this file in three modes:
 
 Caches are handled the same way in every run: ``first_compile`` is the first
 compile in the process (the MLIR context, lazy imports and the interpreter's
-specializations are created in it); every other case runs its operation
-``warmup`` times before it is measured, so it measures the steady state.
+specializations are created in it); every other case runs its operation at
+least ``STEADY_WARMUP`` times (and at least its ``warmup``) before it is
+measured, so it measures the steady state: CPython 3.12 specializes an
+instruction again only after 52 misses. So that a case's count does not
+depend on the cases run before it, the package's counters are moved past
+the small ints first (``_steady_counters``) and the allocator's free
+memory is settled before each case (``_settle_heap``).
 The cyclic garbage collector is run before each case and is off while it is
 measured, so where a collection falls does not move counts between cases.
 """
@@ -31,6 +38,7 @@ from __future__ import annotations
 import argparse
 import gc
 import importlib.util
+import itertools
 import json
 import sys
 import types
@@ -42,6 +50,59 @@ from typing import Any
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
+
+
+# Starting states. Below Python, the instructions a case runs also depend on
+# state its own code does not decide: CPython's method cache is indexed by a
+# type's version tag (the next value of a process-wide counter when the type
+# is first looked up; heap types and immutable C types count apart) and by the
+# address of the attribute's name, and dictionaries, sets and MLIR's uniquing
+# tables probe by addresses. Whatever ran before the case sets these, so a
+# change anywhere in the package moved cases it did not touch (with the same
+# Python work and output: export_to_emulator by 0.66%). As Stabilizer does
+# (Curtsinger and Berger, ASPLOS 2013), the gate runs the cases from several
+# starting states and compares each case's median: state S, before anything
+# else is imported, moves both version-tag counters on by amounts of its own
+# (a few probe types, each modified and looked up again, the same few in
+# every state), and allocates blocks of its own, which moves the addresses
+# of what is allocated after them. State 0 changes nothing.
+STATE_HEAP_TAGS = 1229
+STATE_IMMUTABLE_TAGS = 37
+STATE_BLOCKS = 97
+# Python 3.13 gives one type at most 1,000 version tags (3.12 has no such
+# limit): the heap tags are taken by several probe types, each at most
+# PROBE_TAGS times, so that every state moves the counter as far on 3.13
+# as on 3.12.
+PROBE_TAGS = 900
+STATE_PROBES = -(-4095 // PROBE_TAGS)
+
+
+def starting_state(state: int) -> list[bytearray]:
+    """Puts the process in starting state *state*; returns the blocks it
+    allocated, which must stay alive."""
+    if state == 0:
+        return []
+    import array
+    import ctypes
+
+    modified = ctypes.pythonapi.PyType_Modified
+    modified.argtypes = [ctypes.py_object]
+    probes = [type(f"_StateProbe{i}", (), {"x": 0}) for i in range(STATE_PROBES)]
+    for k in range(state * STATE_HEAP_TAGS % 4096):
+        probe = probes[k // PROBE_TAGS]
+        modified(probe)
+        probe.x  # noqa: B018 - a lookup takes the next heap type tag
+    for _ in range(state * STATE_IMMUTABLE_TAGS % 509):
+        modified(array.array)
+        array.array.append  # noqa: B018 - and the next immutable type tag
+    return [bytearray(16 * (1 + i % 32)) for i in range(state * STATE_BLOCKS)]
+
+
+_STATE = (
+    starting_state(int(sys.argv[sys.argv.index("--state") + 1]))
+    if __name__ == "__main__" and "--state" in sys.argv
+    else []
+)
 
 import cudaq_pulse as pulse  # noqa: E402
 from cudaq_pulse import Controller, ControlSystem  # noqa: E402
@@ -464,10 +525,10 @@ CASES: tuple[Case, ...] = (
         _simulate_setup,
         3,
         sizes=_simulation_size,
-        # The one case whose identical Callgrind runs have differed: by up
-        # to 0.0098% (169 instructions per repetition) on CI, where every
-        # other case repeated exactly. Its limit is the default 0.4% plus
-        # four times that difference.
+        # The one case whose Callgrind runs from the same starting state
+        # have differed: by up to 0.0098% (169 instructions per repetition)
+        # on CI, where every other case repeated exactly. Its limit is the
+        # default 0.4% plus four times that difference.
         tolerance=0.0045,
     ),
 )
@@ -500,26 +561,107 @@ def _structural() -> dict[str, dict[str, int]]:
         packed_ir_builder.PackedIRBuilder.get_buffer = get_buffer  # type: ignore[method-assign]
 
 
-def _measure(library: str, only: set[str] | None) -> dict[str, int]:
+# Runs of a warmed case before it is measured: an instruction run once per
+# operation is specialized again only after 52 misses. With 60, the medians
+# of 11 states were within 0.31% of those with 120 (two medians differ that
+# much), where the cases' own warmups left bind_cached 0.6% from 60's.
+STEADY_WARMUP = 60
+
+# The interpreter keeps one int object for each of -5 to 256 and makes a new
+# one for any other: a process-wide counter (an itertools.count, such as the
+# compile cache's ticks) that has passed 256 makes and frees an int on every
+# next(). Every counter of the package is moved past them before the cases,
+# as in a process that has run a while, so that a case does not measure
+# whether the cases before it moved a counter that far.
+SMALL_INTS = 257
+
+
+# What the earlier cases freed stays in the allocator, and a case's
+# allocations then take, merge and sort it (malloc_consolidate walked 1,630
+# free chunks in simulate_setup after the other cases, 108 alone: 5% of its
+# count); and glibc raises its mmap and trim thresholds when a mapped chunk
+# is freed, so whether a large block is mapped depends on what was freed
+# before. Before each case is measured, _settle_heap sets both thresholds to
+# glibc's defaults, fixed; empties its cache of small chunks (it takes as
+# many of each cached size as the cache keeps, and frees them after the
+# case); merges the free chunks and gives back what it can (malloc_trim);
+# and has them sorted into their bins (one request larger than any cached
+# size), so that the case does not pay for what the cases before it freed.
+HEAP_CACHED_SIZES = 64  # glibc's tcache: chunks of 32 to 1040 bytes
+HEAP_CACHED_COUNT = 7  # its default count per size
+HEAP_SORT_REQUEST = 64 << 10  # above the cache, below the mmap threshold
+M_TRIM_THRESHOLD, M_MMAP_THRESHOLD = -1, -3  # mallopt's parameters
+HEAP_THRESHOLD = 128 << 10  # glibc's default for both
+
+
+def _settle_heap() -> Callable[[], None]:
+    import ctypes
+
+    libc = ctypes.CDLL(None)
+    trim = getattr(libc, "malloc_trim", None)
+    if trim is None:
+        return lambda: None
+    libc.malloc.restype = ctypes.c_void_p
+    libc.malloc.argtypes = [ctypes.c_size_t]
+    libc.free.argtypes = [ctypes.c_void_p]
+    libc.mallopt(M_TRIM_THRESHOLD, HEAP_THRESHOLD)
+    libc.mallopt(M_MMAP_THRESHOLD, HEAP_THRESHOLD)
+    # A request of 16 k + 8 bytes takes a chunk of 16 k + 16, cache size k.
+    held = [
+        libc.malloc(16 * k + 8)
+        for k in range(1, HEAP_CACHED_SIZES + 1)
+        for _ in range(HEAP_CACHED_COUNT)
+    ]
+    trim(0)
+    libc.free(libc.malloc(HEAP_SORT_REQUEST))
+
+    def release() -> None:
+        for pointer in held:
+            libc.free(pointer)
+
+    return release
+
+
+def _steady_counters() -> None:
+    for name, module in list(sys.modules.items()):
+        if name == "cudaq_pulse" or name.startswith("cudaq_pulse."):
+            for value in list(vars(module).values()):
+                if isinstance(value, itertools.count):
+                    for _ in range(SMALL_INTS):
+                        next(value)
+
+
+def _ready(case: Case, warmup: int) -> Op:
+    """*case*'s operation, set up and warmed as both measuring modes run it:
+    run at least *warmup* times (and at least its own warmup), with indices
+    past the measured ones, so that a case of new values sees new ones.
+    first_compile, which measures the first compile, is never warmed."""
+    op = case.setup()
+    for i in range(max(case.warmup, warmup) if case.warmup else 0):
+        op(case.reps + i)
+    return op
+
+
+def _measure(library: str, only: set[str] | None, warmup: int = STEADY_WARMUP) -> dict[str, int]:
     import ctypes
 
     marks = ctypes.CDLL(library)
     marks.perf_gate_stop.argtypes = [ctypes.c_char_p]
+    _steady_counters()
     reps = {}
     for case in CASES:
         if only is not None and case.name not in only and case.name != "first_compile":
             continue
-        op = case.setup()
-        # Indices past the measured ones: a case of new values sees new ones.
-        for i in range(case.warmup):
-            op(case.reps + i)
+        op = _ready(case, warmup)
         gc.collect()
+        release = _settle_heap()
         gc.disable()
         marks.perf_gate_start()
         for i in range(case.reps):
             op(i)
         marks.perf_gate_stop(case.name.encode())
         gc.enable()
+        release()
         reps[case.name] = case.reps
     return reps
 
@@ -530,7 +672,7 @@ def _measure(library: str, only: set[str] | None) -> dict[str, int]:
 PYTHON_WORK = ("bytecodes", "python_calls", "c_calls")
 
 
-def _python_work(only: set[str] | None) -> dict[str, dict[str, float]]:
+def _python_work(only: set[str] | None, warmup: int = STEADY_WARMUP) -> dict[str, dict[str, float]]:
     """Each case's Python-level work per repetition, to a thousandth, run
     as ``_measure`` runs the cases (natively: the callbacks would weigh on
     Callgrind's counts), or nothing before Python 3.12."""
@@ -558,14 +700,14 @@ def _python_work(only: set[str] | None) -> dict[str, dict[str, float]]:
     monitoring.register_callback(tool, events.CALL, on_call)
     counted = events.INSTRUCTION | events.PY_START | events.CALL
     work = {}
+    _steady_counters()
     try:
         for case in CASES:
             if only is not None and case.name not in only and case.name != "first_compile":
                 continue
-            op = case.setup()
-            for i in range(case.warmup):
-                op(case.reps + i)
+            op = _ready(case, warmup)
             gc.collect()
+            release = _settle_heap()
             gc.disable()
             counts[:] = [0, 0, 0]
             monitoring.set_events(tool, counted)
@@ -573,6 +715,7 @@ def _python_work(only: set[str] | None) -> dict[str, dict[str, float]]:
                 op(i)
             monitoring.set_events(tool, 0)
             gc.enable()
+            release()
             work[case.name] = {
                 k: round(n / case.reps, 3) for k, n in zip(PYTHON_WORK, counts, strict=True)
             }
@@ -596,6 +739,18 @@ def main() -> int:
     )
     mode.add_argument("--list", action="store_true", help="print the cases")
     parser.add_argument("--only", nargs="+", help="measure only these cases")
+    parser.add_argument(
+        "--warmup",
+        type=int,
+        default=STEADY_WARMUP,
+        help="run each warmed case at least this many times before it is measured",
+    )
+    parser.add_argument(
+        "--state",
+        type=int,
+        default=0,
+        help="the starting state to measure from (applied as the file is loaded)",
+    )
     args = parser.parse_args()
     if args.list:
         for case in CASES:
@@ -608,9 +763,9 @@ def main() -> int:
         return 0
     only = set(args.only) if args.only else None
     if args.python_work:
-        print(json.dumps(_python_work(only)))
+        print(json.dumps(_python_work(only, args.warmup)))
         return 0
-    print(json.dumps(_measure(args.measure, only)))
+    print(json.dumps(_measure(args.measure, only, args.warmup)))
     return 0
 
 
