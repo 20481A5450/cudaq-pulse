@@ -8784,6 +8784,12 @@ public:
     return pool.current;
   }
 
+  /// The current context, or null before the first; not counted as a use.
+  static std::shared_ptr<mlir::MLIRContext> current() {
+    std::lock_guard<std::mutex> guard(lock());
+    return state().current;
+  }
+
 private:
   struct State {
     std::shared_ptr<mlir::MLIRContext> current;
@@ -12631,17 +12637,23 @@ NB_MODULE(_cudaq_pulse_native, m) {
       "_compile_threads",
       [] {
         llvm::ThreadPoolInterface &pool = CompileThreads::pool();
-        std::shared_ptr<mlir::MLIRContext> context =
-            SharedContextPool::current();
-        if (!context)
-          return std::make_tuple(pool.getMaxConcurrency(), 0u, false);
+        // (its threads, whether it runs on the pool) of a current context,
+        // or (0, false) before the first.
+        auto onPool = [&](const std::shared_ptr<mlir::MLIRContext> &context) {
+          if (!context)
+            return std::make_tuple(0u, false);
+          return std::make_tuple(context->getNumThreads(),
+                                 context->isMultithreadingEnabled() &&
+                                     &context->getThreadPool() == &pool);
+        };
         return std::make_tuple(pool.getMaxConcurrency(),
-                               context->getNumThreads(),
-                               &context->getThreadPool() == &pool);
+                               onPool(SharedContextPool::current()),
+                               onPool(SimulationContextPool::current()));
       },
-      "(threads of the process's compile pool, threads of the current "
-      "shared context or 0 before the first, whether that context runs on "
-      "the pool), for the tests");
+      "(threads of the process's compile pool, then for the current shared "
+      "context and the current context of the programs that take "
+      "expectations: (its threads, whether it runs on the pool), (0, False) "
+      "before the first), for the tests");
   m.def(
       "_tone_pulses",
       [](int64_t clock_period_fs, double native_hz,

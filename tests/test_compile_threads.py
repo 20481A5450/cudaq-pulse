@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Every compile context runs its passes on one bounded pool of threads.
+"""Every shared compile context runs its passes on one bounded pool of threads.
 
 A pass manager's first run in a context copies its nested passes once for
 each thread of the context's pool. The pool is the process's, of at most 4
@@ -16,12 +16,12 @@ import sys
 import threading
 import time
 import warnings
-from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse._native import _cudaq_pulse_native as native
 from cudaq_pulse._native._cudaq_pulse_native import MLIRPipeline
+from cudaq_pulse.ops import expectation
 
 from tests._handles import Q
 
@@ -35,10 +35,37 @@ def _pulse(q0):
     drive(d0, square(16, 0.1))
 
 
+def _number(a):
+    return a.conj().T @ a
+
+
+@pulse.kernel
+def _expected(q0):
+    d0 = get_drive_line(q0)
+    drive(d0, square(16, 0.1))
+    return expectation(q0, _number)
+
+
 def _compile():
     # Every call builds a module: a cached specialization would not.
     _pulse.cache_clear()
     return _pulse.lower(Q[0])
+
+
+def _compile_expected():
+    # A program that takes an expectation is built in the other shared
+    # context, the one with the simulation dialect.
+    _expected.cache_clear()
+    return _expected.lower(Q[0])
+
+
+def _on_the_pool() -> int:
+    """The pool's threads, once both shared contexts are checked to run on
+    it with that many threads."""
+    pool, shared, simulation = native._compile_threads()
+    assert shared == (pool, True)
+    assert simulation == (pool, True)
+    return pool
 
 
 def _functions(count: int) -> str:
@@ -75,12 +102,13 @@ def _usable_cpus() -> int | None:
     return None
 
 
-def test_the_shared_context_runs_on_the_bounded_pool():
+def test_the_shared_contexts_run_on_the_bounded_pool():
+    # MLIR locks a context's attribute and type tables only while threading
+    # is on, and Python threads compile in these contexts at once.
     _compile()
-    pool, context, shared = native._compile_threads()
+    _compile_expected()
+    pool = _on_the_pool()
     assert 1 <= pool <= MAX_THREADS
-    assert context == pool
-    assert shared
     cpus = _usable_cpus()
     if cpus is not None:
         assert pool == min(MAX_THREADS, cpus)
@@ -120,13 +148,18 @@ def test_a_module_of_many_functions_schedules_each_of_them():
 def test_replaced_contexts_run_on_the_same_pool(monkeypatch):
     monkeypatch.setenv(MODULES, "2")
     _compile()
+    _compile_expected()
     before = native.shared_context_stats()[0]
     kept = []
     for _ in range(6):
         kept.append(_compile())
-        pool, context, shared = native._compile_threads()
-        assert shared and context == pool
+        _on_the_pool()
     assert native.shared_context_stats()[0] - before == 3
+    # The contexts of programs that take expectations retire at the same
+    # limit.
+    for _ in range(6):
+        kept.append(_compile_expected())
+        _on_the_pool()
     # Modules built in a retired context stay usable.
     assert all("pulse.drive" in compiled.mlir() for compiled in kept)
 
@@ -152,60 +185,6 @@ def test_threads_compiling_at_once_share_the_pool():
     assert not any(thread.is_alive() for thread in threads)
     assert not errors
     assert results == [expected] * len(results) and len(results) == 8 * MAX_THREADS
-
-
-_RACE = """
-import sys, threading
-import cudaq_pulse as pulse
-from tests._handles import Q
-
-
-def make(i):
-    @pulse.kernel
-    def kernel(q0):
-        d0 = get_drive_line(q0)
-        for j in range(20):
-            drive(d0, square(16 + 4 * (j % 5), 0.001 * (i + 1) + 0.0001 * j))
-
-    return kernel
-
-
-failures = []
-
-
-def work(t):
-    try:
-        for r in range({kernels}):
-            assert "pulse.drive" in make(t * 1000 + r).lower(Q[t % 8]).mlir()
-    except BaseException as error:
-        failures.append(repr(error))
-
-
-threads = [threading.Thread(target=work, args=(t,)) for t in range({threads})]
-for thread in threads:
-    thread.start()
-for thread in threads:
-    thread.join()
-print(len(failures), failures[:3])
-sys.exit(1 if failures else 0)
-"""
-
-
-def test_python_threads_compiling_at_once_in_the_shared_context():
-    # Python threads compile at once, without the GIL, in the context they
-    # share: its attribute and type tables must be locked. A context made
-    # without threading lets them race, which crashes the process, so the
-    # compiles run in a child. Such a race crashed about half of the
-    # children of this size, so four run.
-    for _ in range(4):
-        out = subprocess.run(
-            [sys.executable, "-c", _RACE.format(threads=16, kernels=30)],
-            capture_output=True,
-            text=True,
-            timeout=600,
-            cwd=Path(__file__).resolve().parents[1],
-        )
-        assert out.returncode == 0, out.stdout + out.stderr[-2000:]
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
