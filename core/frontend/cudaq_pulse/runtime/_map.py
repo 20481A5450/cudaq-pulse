@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -343,31 +343,60 @@ def _end_tones(lowered: ScheduledKernel, duration_ns: float) -> dict[int, tuple[
 
 def _drive_lines(lowered: ScheduledKernel) -> dict[int, tuple[int, tuple[int, ...], float]]:
     """The drive lines of *lowered*, a program that holds a coupling line,
-    which is not exported: from its table of lines, each with the qudit its
-    row names, the qudits its output reaches and the frequency of its own
-    tone, as the export gives them: the frequency a broadcast line states
-    for its tone, else the quantum system's drive frequency of that qudit.
-    A coupling line's tone is no qudit's reference."""
-    drives = [row for row in lowered.lines if row.role == "drive"]
+    which is not exported, as the export gives them: by the number the
+    export gives each drive and readout line, the qudit the line's row
+    names, the qudits its output reaches and the frequency of its own tone.
+    That frequency is the one the line states (a broadcast line's tone, a
+    line of a transition of its own), found by the line's place among the
+    qudit's lines as the export finds it, else the quantum system's drive
+    frequency of the qudit. A coupling line's tone is no qudit's reference."""
+    rows = [row for row in lowered.lines if row.role != "coupling"]
+    drives = [row for row in rows if row.role == "drive"]
     if not drives:
         return {}
     _, table, _ = lowered.quantum_system._frequency_tables(
         max(q for row in drives for q in (*row.qudits, *(row.output_qudits or ()))) + 1
     )
     system = lowered.options.machine._system
-    broadcast: Mapping[int, Any] = {}
+    stated: list[float | None] = [None] * len(rows)
     if system is not None:
-        from .._broadcast_lines import _lines
+        from .._named_lines import _NamedModel
 
-        broadcast = _lines(system)
-    found: dict[int, tuple[int, tuple[int, ...], float]] = {}
-    for row in drives:
-        qudit = row.qudits[0]
-        reached = tuple(row.output_qudits or row.qudits)
-        line = broadcast.get(qudit)
-        stated = line[3] if line is not None and len(reached) > 1 else None
-        found[row.index] = (qudit, reached, float(table[qudit] if stated is None else stated))
-    return found
+        if isinstance(system._machine, _NamedModel):
+            from .._named_lines import table as named
+
+            # As _named_lines._own_frequencies gives an export's lines theirs.
+            module = lowered._concrete()
+            with lowered._lock:
+                acquired = [row for row in module.lines() if row[0] != "coupling"]
+                found = module.line_frequencies()
+                places = module.line_places()
+            on = named(system).on
+            for index, (role, qudits) in enumerate(acquired):
+                place = places[index] if index < len(places) else 0
+                specs = on.get((role, qudits[0])) if qudits else None
+                spec = specs[place] if specs is not None and place < len(specs) else None
+                if spec is not None and (
+                    spec.broadcast or (role == "drive" and spec.transition is not None)
+                ):
+                    stated[index] = found[index] if index < len(found) else None
+        else:
+            from .._broadcast_lines import _lines
+
+            broadcast = _lines(system)
+            for index, row in enumerate(rows):
+                line = broadcast.get(row.qudits[0])
+                if row.role == "drive" and line is not None and len(row.output_qudits or ()) > 1:
+                    stated[index] = line[3]
+    return {
+        index: (
+            row.qudits[0],
+            tuple(row.output_qudits or row.qudits),
+            float(table[row.qudits[0]] if stated[index] is None else stated[index]),
+        )
+        for index, row in enumerate(rows)
+        if row.role == "drive"
+    }
 
 
 def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: float) -> list[float]:

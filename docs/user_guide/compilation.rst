@@ -755,7 +755,8 @@ a line the control system does not have, a delay off the line's timestep,
 an absolute ``set_phase`` or ``set_frequency`` of a drive tone the line's
 tone follows, a call handed such a tone, and, beside a coupling line, a
 classical call and a value a measurement selects while the program runs.
-A schedule block beside a coupling line is refused by name. Its exports
+A schedule block, and a value a value argument selects while the program
+runs, beside a coupling line are refused by name. Its exports
 are refused as a compiled program's are.
 
 Assembly is the form to pass between different builds: it holds an
