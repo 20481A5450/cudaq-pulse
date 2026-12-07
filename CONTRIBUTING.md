@@ -499,7 +499,11 @@ Without Valgrind (macOS, or Linux on another architecture), the tool
 compares and updates only the program sizes, and where `setarch -R` is
 refused it measures with address randomization on. Both pass at a desk. With
 Valgrind, `--processes 3` measures from fewer starting states, quicker and
-noisier. In CI the job passes `--strict` on every run but the one that takes a baseline:
+noisier. Off CI, pin the run to as many CPUs as the baseline's run saw
+(`environment.visible_cpus`; CI's runner has 4), with
+`docker run --cpuset-cpus=0-3` or `taskset -c 0-3`: the first compile's
+count depends on that number, so the gate refuses a run that sees another,
+and `docker run --cpus` does not change it. In CI the job passes `--strict` on every run but the one that takes a baseline:
 a strict run fails unless it measured instruction counts, with address
 randomization off, against a measured baseline (one with a count for every
 case, its environment and the CI run it came from, and no `bootstrap`
