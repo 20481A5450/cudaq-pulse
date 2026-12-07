@@ -336,6 +336,8 @@ What to notice:
 - a program the backend has no instruction for is refused with
   ``IncompatibleBackendError`` rather than run as something else.
 
+.. _control-electronics-lower:
+
 Lower it to instructions
 ------------------------
 

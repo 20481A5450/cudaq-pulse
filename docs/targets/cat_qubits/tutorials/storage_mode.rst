@@ -97,6 +97,8 @@ outcome of its own, and the simulation follows each, with its probability:
    The photon numbers the readout finds: the probability of each
    outcome, the Poisson distribution, and the shots.
 
+.. _storage-mode-losing-photons:
+
 Losing photons
 --------------
 
@@ -195,6 +197,8 @@ level of the transmon:
 
    The phase the mode gains with the transmon in ``|1>``, against the
    idle time, from the example's ``idle`` kernel at other waits.
+
+.. _storage-mode-parity:
 
 The parity, read through the ancilla
 ------------------------------------
