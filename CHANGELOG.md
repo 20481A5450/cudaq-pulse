@@ -2189,6 +2189,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A time with a NumPy array and `+`, `-` or `/` is a `UnitError`.** With
+  the array on either side, the message names the time and the operation.
+  `+` raised NumPy's "truth value of an array is ambiguous" `ValueError`,
+  and `-` and `/` a `TypeError` that did not mention times.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,
