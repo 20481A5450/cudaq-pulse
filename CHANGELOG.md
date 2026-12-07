@@ -575,9 +575,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   A program with more is a `ControllerLimitError`, like the controller's
   other limits (`12 instructions, a rolled loop's body counted once; the
   controller holds at most 10`), and `summary(...)["exceeded"]` lists it.
-  The count is made on the scheduled program, so tracing no longer stops at
-  the limit: a loop that unrolls a very large number of rounds is traced
-  in full before it is counted.
+  The count is made on the scheduled program; the trace has its own limit,
+  below.
+- **A trace holds at most 100,000,000 operations.** A kernel that traces
+  more, a loop unrolled for a very large number of rounds, is a
+  `CompilationError` that names the loop, about how many operations it
+  unrolls to, and how to keep it rolled: `the loop over
+  range(0, 1000000000000000) traces more than 100,000,000 operations (about
+  1,000,000,000,000,000: ...); keep it rolled (...), or raise
+  compile(max_traced_operations=...)`. A `range()` loop of many rounds
+  whose first rounds each trace as many operations is refused as soon as
+  they are traced, where its rounds would pass the limit; any other kernel
+  when its trace reaches it. It holds whatever the control system;
+  `compile(..., max_traced_operations=n)` sets another limit. A loop that
+  stays rolled traces its body once, whatever its rounds.
 - **A program past its controller's longest program is refused in one set
   of words.** `compile` refused a program whose operations, summed one after
   the other on every line it takes, passed the limit while it built the

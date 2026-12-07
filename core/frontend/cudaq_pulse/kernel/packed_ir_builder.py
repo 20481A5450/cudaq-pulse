@@ -432,7 +432,8 @@ class PackedIRBuilder:
         self._freq_hz = qudit_freq_hz
         # Repeating one zero is twice as fast as converting a zeroed bytes.
         self._buf = array("q", _ZERO) * 8192
-        # Where _ensure next grows the buffer: its end.
+        # Where _ensure next grows the buffer: its end, or sooner when
+        # max_operations bounds the ops still allowed, to check them.
         self._cap = len(self._buf)
         self._cur = 0
         self._next_id = 0
@@ -462,6 +463,14 @@ class PackedIRBuilder:
         self.dict_whole: set[int] = set()
         # The compilation's loop-unroll threshold; None for the default.
         self.unroll_threshold: int | None = None
+        # The most operations the trace may hold (compile's
+        # max_traced_operations), checked as the buffer grows.
+        self.max_operations: int | None = None
+        # Unrolled loop id -> (iterations done, op count) at the last check.
+        self._limit_checks: dict[int, tuple[int, int]] = {}
+        # The operations of each round of a loop whose first rounds, written
+        # out, show it passes max_operations (kernel/_watched.py).
+        self.estimated: int | None = None
         # What the traced kernel returned.
         self.returned: Any = None
         # Float arguments that reached an integer (a duration, a cast to
@@ -486,6 +495,23 @@ class PackedIRBuilder:
             while self._cur + n >= len(self._buf):
                 self._buf.frombytes(bytes(8 * len(self._buf)))
             self._cap = len(self._buf)
+            if self.max_operations is not None:
+                self._check_operations(n, self.max_operations)
+
+    def _check_operations(self, n: int, limit: int) -> None:
+        # Every op writes at least one word after counting itself, so the
+        # op past the limit reaches the cap set here, or an earlier one.
+        if self._op_count > limit or self.estimated is not None:
+            from ._emit_errors import trace_limit_error
+
+            raise trace_limit_error(self._op_count, limit, self._limit_checks, self.estimated)
+        if 2 * self._op_count > limit:
+            # Near the limit, where the error may come: how far the widest
+            # unrolled loop is, for its estimate of the ops per iteration.
+            from ._emitter import note_unrolled_progress
+
+            note_unrolled_progress(self._op_count, self._limit_checks)
+        self._cap = min(self._cap, self._cur + n + limit - self._op_count + 1)
 
     def limit_cycles(self, cycles: int) -> None:
         """Hold a call's wait lengths to *cycles* (the controller's longest

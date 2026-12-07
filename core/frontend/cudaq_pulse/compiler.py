@@ -29,7 +29,12 @@ from ._native import PackedValueError, PulseModuleBuilder
 from ._units import Time, _time
 from .kernel._bytecode_normalize import UnsupportedInterpreterError
 from .kernel._schedule_blocks import check_root_schedule, root_schedule
-from .kernel._unroll import DEFAULT_UNROLL_THRESHOLD, resolve_unroll_threshold
+from .kernel._unroll import (
+    DEFAULT_UNROLL_THRESHOLD,
+    MAX_TRACED_OPERATIONS,
+    resolve_max_traced_operations,
+    resolve_unroll_threshold,
+)
 from .kernel.ir_builder import CompilationError, SymbolicValueError
 
 if TYPE_CHECKING:
@@ -645,15 +650,18 @@ class CompileMetrics:
 
 @dataclass(frozen=True)
 class CompileOptions:
-    """Passes, schedule policy, control system, unroll threshold and unit
-    warnings of a compilation. ``unroll_threshold`` is a non-negative
-    ``int``, 8 by default; 0 never unrolls (see ``cudaq_pulse.compile``)."""
+    """Passes, schedule policy, control system, unroll threshold, the most
+    operations a trace holds and unit warnings of a compilation.
+    ``unroll_threshold`` is a non-negative ``int``, 8 by default; 0 never
+    unrolls. ``max_traced_operations`` is a positive ``int``, 100,000,000
+    by default (see ``cudaq_pulse.compile``)."""
 
     schedule: str = "alap"
     passes: tuple[Pass, ...] = DEFAULT_PASSES
     machine: _MachineModel = _DEFAULT_MACHINE
     flatten_schedules: bool = False
     unroll_threshold: int = DEFAULT_UNROLL_THRESHOLD
+    max_traced_operations: int = MAX_TRACED_OPERATIONS
     # Not a field, so making and comparing options costs no more: a
     # compilation with unit warnings has options of a subclass
     # (kernel/_unit_warnings.py).
@@ -675,6 +683,7 @@ class CompileOptions:
         flatten_schedules: bool = False,
         unroll_threshold: int | None = None,
         unit_warnings: bool = False,
+        max_traced_operations: int | None = None,
     ) -> CompileOptions:
         if not isinstance(schedule, str):
             raise InvalidTypeError(
@@ -725,6 +734,9 @@ class CompileOptions:
             machine,
             bool(flatten_schedules),
             resolve_unroll_threshold(unroll_threshold),
+            MAX_TRACED_OPERATIONS
+            if max_traced_operations is None
+            else resolve_max_traced_operations(max_traced_operations),
         )
         if unit_warnings:
             from .kernel._unit_warnings import with_unit_warnings
@@ -1768,6 +1780,9 @@ def _build(
         flatten_schedules=options.flatten_schedules,
     )
     builder.unroll_threshold = options.unroll_threshold
+    # Checked as the buffer grows, which stops a runaway loop by name, and
+    # once the trace ends.
+    builder.max_operations = most = options.max_traced_operations
     # A coupled system's tones are a Mapping that works higher ones out when
     # read; the emitter only calls .get on it.
     builder.line_tones = target._line_tones  # type: ignore[assignment]
@@ -1784,6 +1799,11 @@ def _build(
             builder.returned = _trace_kernel_with_builder(fn, builder, trace_args, checked)
         else:
             builder.returned = _trace_kernel_with_builder(fn, builder, trace_args)
+        traced = builder._op_count
+        if traced > most:
+            from .kernel._emit_errors import trace_limit_error
+
+            raise trace_limit_error(traced, most, {})
         needed = tuple(sorted(builder.structural & set(parameters)))
         if needed:
             error = SymbolicValueError(
@@ -1822,7 +1842,7 @@ def _build(
         routes = builder.routes
         links = [link for link, _, _ in routes] if routes else []
         metrics.trace_ms = (time.perf_counter() - t0) * 1000
-        metrics.op_count = builder.op_count
+        metrics.op_count = traced
 
         t0 = time.perf_counter()
         if slots:
@@ -2810,6 +2830,7 @@ def compile[**P](
     unroll_threshold: int | None = None,
     unit_warnings: bool = False,
     loop_exit: str | None = None,
+    max_traced_operations: int | None = None,
 ) -> CompiledKernel[P]:
     """Compile a ``@cudaq_pulse.kernel`` without its arguments.
 
@@ -2871,6 +2892,13 @@ def compile[**P](
         ``unroll_threshold=0`` does (any other *unroll_threshold* with it
         is refused), so that a short loop can be left too; the program,
         its schedule and its simulation are the same either way.
+    max_traced_operations:
+        The most operations a trace holds, 100,000,000 by default; a
+        positive ``int``. A kernel that traces more (a loop unrolled for a
+        very large number of rounds) is a ``CompilationError`` naming the
+        loop, about how many operations it unrolls to, and how to keep it
+        rolled. A loop that stays rolled traces its body once, whatever its
+        rounds.
     quantum_system:
         Pin the compiled kernel to one quantum system: a call with handles of
         another raises ``QuantumSystemMismatchError``, and a call without handles
@@ -2892,6 +2920,7 @@ def compile[**P](
         flatten_schedules,
         kernel.unroll_threshold if unroll_threshold is None else unroll_threshold,
         unit_warnings,
+        max_traced_operations,
     )
     if loop_exit is not None:
         from .kernel._loop_exit import compiling

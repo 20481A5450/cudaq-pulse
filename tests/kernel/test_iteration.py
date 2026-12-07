@@ -4,6 +4,7 @@
 
 import itertools
 import re
+import time
 
 import cudaq_pulse as pulse
 import pytest
@@ -405,6 +406,172 @@ def test_without_an_instruction_memory_unrolling_has_no_size_limit():
     assert long.lower(Q[0]).metrics.op_count == 20_001
     machine = ControlSystem(controllers=[Controller()])
     assert pulse.compile(long, control_system=machine).lower(Q[0]).metrics.op_count == 20_001
+
+
+# ── The most operations a trace holds (compile's max_traced_operations) ─────
+
+
+def _growing_waits(d, k):
+    for n in range(k):
+        wait(d, 4 * (n + 1))
+
+
+def test_an_unrolled_range_past_the_trace_limit_names_the_loop_and_its_size():
+    @pulse.kernel
+    def reads_index(q):
+        d = get_drive_line(q)
+        for n in range(10**15):
+            wait(d, 4 + 4 * (n % 2))
+
+    with pytest.raises(CompilationError) as info:
+        pulse.compile(reads_index, max_traced_operations=4096).lower(Q[0])
+    assert info.value.code == "limit_exceeded"
+    assert str(info.value).startswith(
+        "the loop over range(0, 1000000000000000) traces more than 4,096 operations "
+        "(about 1,000,000,000,000,000: 1,000,000,000,000,000 iterations of about 1); keep it "
+        "rolled (a range() loop stays rolled, held once, only when its body does not read the "
+        "loop variable or change Python state), or raise compile(max_traced_operations=...)"
+    )
+    assert "for n in range(10**15):" in "\n".join(info.value.__notes__)
+
+
+def test_a_loop_over_an_iterable_past_the_trace_limit_names_the_loop():
+    @pulse.kernel
+    def over_list(q):
+        d = get_drive_line(q)
+        for n in [4, 8] * 10**4:
+            wait(d, n)
+            wait(d, n)
+
+    with pytest.raises(CompilationError) as info:
+        pulse.compile(over_list, max_traced_operations=4096).lower(Q[0])
+    assert str(info.value).startswith(
+        "the loop over a Python iterable traces more than 4,096 operations (about 40,0"
+    )
+    assert "20,000 iterations of about 2); a loop over a Python iterable is always" in str(
+        info.value
+    )
+    assert "for n in [4, 8] * 10**4:" in "\n".join(info.value.__notes__)
+
+
+def test_the_trace_limit_error_names_the_unrolled_loop_in_a_helper_and_its_caller():
+    @pulse.kernel
+    def calls(q):
+        d = get_drive_line(q)
+        for _ in range(3):
+            _growing_waits(d, 10**9)
+
+    with pytest.raises(CompilationError, match=r"range\(0, 1000000000\) traces more") as info:
+        pulse.compile(calls, max_traced_operations=100).lower(Q[0])
+    note = "\n".join(info.value.__notes__)
+    assert note.index("_growing_waits(d, 10**9)") < note.index("for n in range(k):")
+
+
+def test_a_long_range_past_the_default_limit_is_refused_once_its_first_rounds_are_traced():
+    # Its first rounds trace one operation each: 10**15 of them pass the
+    # 100,000,000 the trace holds, which it says before tracing them.
+    @pulse.kernel
+    def reads_index(q):
+        d = get_drive_line(q)
+        for n in range(10**15):
+            wait(d, 4 + 4 * (n % 2))
+
+    started = time.perf_counter()
+    with pytest.raises(CompilationError) as info:
+        reads_index.lower(Q[0])
+    assert time.perf_counter() - started < 1.0
+    assert str(info.value).startswith(
+        "the loop over range(0, 1000000000000000) traces more than 100,000,000 operations "
+        "(about 1,000,000,000,000,000: 1,000,000,000,000,000 iterations of about 1); keep it "
+        "rolled"
+    )
+    assert "for n in range(10**15):" in "\n".join(info.value.__notes__)
+
+
+def test_a_long_range_within_the_limit_is_traced_in_full():
+    # Two hundred thousand rounds of two operations, written out.
+    @pulse.kernel
+    def reads_index(q):
+        d = get_drive_line(q)
+        for n in range(200_000):
+            wait(d, 4 + 4 * (n % 2))
+            wait(d, 4)
+
+    lowered = pulse.compile(reads_index, max_traced_operations=400_001).lower(Q[0])
+    assert lowered.metrics.op_count == 400_001
+    with pytest.raises(CompilationError, match=r"range\(0, 200000\) traces more than 400,000"):
+        pulse.compile(reads_index, max_traced_operations=400_000).lower(Q[0])
+
+
+def test_a_long_range_whose_first_rounds_differ_is_held_to_the_exact_stop():
+    # The first round traces more than the others: no estimate is made, and
+    # the program within the limit compiles.
+    @pulse.kernel
+    def first_longer(q):
+        d = get_drive_line(q)
+        for n in range(100_000):
+            if n == 0:
+                for w in [8] * 50:
+                    wait(d, w)
+            wait(d, 4 + 4 * (n % 2))
+
+    lowered = pulse.compile(first_longer, max_traced_operations=100_051).lower(Q[0])
+    assert lowered.metrics.op_count == 100_051
+
+
+@pytest.mark.parametrize("carries_state", [False, True])
+def test_a_trace_of_exactly_the_limit_compiles_and_one_more_does_not(carries_state):
+    @pulse.kernel
+    def eleven(q):
+        d = get_drive_line(q)
+        for n in range(10):
+            wait(d, 4 * (n + 1))
+
+    @pulse.kernel
+    def eleven_counted(q):
+        # The loop is traced rolled first and rolled back: it changes count.
+        d = get_drive_line(q)
+        count = 0
+        for _ in range(10):
+            count += 1
+            wait(d, 4)
+
+    kernel = eleven_counted if carries_state else eleven
+    lowered = pulse.compile(kernel, max_traced_operations=11, unroll_threshold=0).lower(Q[0])
+    assert lowered.metrics.op_count == 11
+    with pytest.raises(CompilationError, match=r"traces more than 10 operations"):
+        pulse.compile(kernel, max_traced_operations=10, unroll_threshold=0).lower(Q[0])
+
+
+def test_the_trace_limit_is_100_million_and_a_rolled_loop_traces_its_body_once():
+    @pulse.kernel
+    def rolled(q):
+        d = get_drive_line(q)
+        for _ in range(10**8):
+            drive(d, square(8, 0.1))
+            wait(d, 4)
+
+    from cudaq_pulse.compiler import CompileOptions
+
+    assert CompileOptions().max_traced_operations == 100_000_000
+    assert CompileOptions.make().max_traced_operations == 100_000_000
+    # A hundred million rounds kept rolled: the body traced once.
+    lowered = pulse.compile(rolled, max_traced_operations=8).lower(Q[0])
+    assert lowered.metrics.op_count < 8
+
+
+@pytest.mark.parametrize("wrong", [0, -1, True, 1.5, "8"])
+def test_the_trace_limit_is_a_positive_int(wrong):
+    with pytest.raises(pulse.InvalidValueError, match="max_traced_operations must be a positive"):
+        pulse.compile(_waits_kernel(), max_traced_operations=wrong)
+
+
+def _waits_kernel():
+    @pulse.kernel
+    def waits(q):
+        wait(get_drive_line(q), 4)
+
+    return waits
 
 
 @pytest.mark.parametrize("wrong", [0, -1, True, 1.5, "8"])

@@ -20,7 +20,10 @@ from ._emitter import (
     _WAVEFORM,
     _describe,
     _find_choice,
+    _Loop,
     _parameter_names,
+    _unrolled_loops,
+    _widest,
 )
 from .ir_builder import KERNEL_OPS, CompilationError, IRValue, SymbolicValueError
 
@@ -399,6 +402,55 @@ def named_subscript(error: Exception, obj: Any, index: Any) -> CompilationError 
     assigned = " = ..." if form.startswith("assignment") else ""
     reason = quoted(index) if cause.__class__ is KeyError else str(cause)
     return CompilationError(f"{form}: {written}{assigned}: {reason}", code="python_error")
+
+
+def trace_limit_error(
+    op_count: int,
+    limit: int,
+    checks: dict[int, tuple[int, int]],
+    estimated: int | None = None,
+) -> CompilationError:
+    """The error for a trace grown to *op_count* operations, past *limit* (compile's
+    ``max_traced_operations``), noted at the ``for`` line of the widest loop
+    being unrolled, with about how many operations it unrolls to."""
+    past = f"traces more than {limit:,} operations"
+    raise_it = "raise compile(max_traced_operations=...)"
+    loops = _unrolled_loops()
+    if not loops:
+        return CompilationError(f"the kernel {past}; {raise_it}", code="limit_exceeded")
+    loop, trips, started, frames = _widest(loops)
+    seen = checks.get(id(loop))
+    if estimated is not None:
+        # The rounds traced so far, each of *estimated* operations.
+        per: float = estimated
+    elif seen is not None and started > seen[0]:
+        per = (op_count - seen[1]) / (started - seen[0])
+    else:
+        per = op_count / max(started, 1)
+    each = f"{per:,.0f}" if per >= 10 or abs(per - round(per)) < 0.05 else f"{per:.1f}"
+    if type(loop) is _Loop:
+        what = f"loop over {loop.rng!r}"
+        keep = (
+            "keep it rolled (a range() loop stays rolled, held once, only when its body "
+            "does not read the loop variable or change Python state)"
+        )
+    else:
+        what = "loop over a Python iterable"
+        keep = (
+            "a loop over a Python iterable is always unrolled: a range() loop whose body "
+            "does not read the loop variable stays rolled"
+        )
+    if trips is None:
+        size = f"{started:,} iterations of about {each} so far"
+    else:
+        size = f"about {round(trips * per):,}: {trips:,} iterations of about {each}"
+    error = CompilationError(
+        f"the {what} {past} ({size}); {keep}, or {raise_it}", code="limit_exceeded"
+    )
+    error.pulse_source = frames[0]  # type: ignore[attr-defined]
+    error.pulse_callers = frames[1:]  # type: ignore[attr-defined]
+    add_source_note(error)
+    return error
 
 
 def add_source_note(e: BaseException, heading: str | None = None) -> None:

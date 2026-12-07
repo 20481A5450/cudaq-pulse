@@ -455,8 +455,14 @@ size of 6, even at 8-12, and slower beyond: 1.2-1.4x at 24, 2-3x at 96 and
 more than 20x at 1500, where simulation dominates. The default, 8, is the
 crossover; ``benchmarks/compiler/unroll_threshold.py`` repeats the measurement.
 
-**Unrolled size.** An unrolled loop holds its body once per iteration, so
-its size has no limit of its own. A controller given
+**Unrolled size.** An unrolled loop holds its body once per iteration. A
+trace holds at most 100,000,000 operations
+(``compile(..., max_traced_operations=n)`` sets another limit): past it,
+tracing stops with a ``CompilationError`` at the line of the loop that
+unrolled it, naming the loop, about how many operations it unrolls to and
+how to keep it rolled. A ``range()`` loop of many rounds whose first rounds
+each trace as many operations is refused as soon as those are traced,
+where its rounds would pass the limit. A controller given
 ``Controller(max_instructions=n)`` holds at most ``n`` instructions: the
 events of its export, each drive, readout, wait, change of a tone's phase
 or frequency, sync, submission and answer, every execution of each. A
@@ -504,7 +510,8 @@ vector, or any other finite iterable. These loops are always unrolled, one
 traced iteration per element, with ``break``, ``continue`` and ``else``
 behaving as in Python. An iterator may be endless, and a body that plays
 nothing never fills the controller, so tracing such a loop stops with a
-``CompilationError`` after 1,000,000 iterations. Lines
+``CompilationError`` after 1,000,000 iterations, or sooner at the trace's
+limit. Lines
 held in lists stay threaded through the loop:
 
 .. code-block:: python

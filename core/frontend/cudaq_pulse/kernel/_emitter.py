@@ -1003,6 +1003,20 @@ def _unrolled_loops() -> list[tuple[Any, int | None, int, list[tuple[bc.DecodedC
     return found
 
 
+# Of ``_unrolled_loops()``, the loop with the most iterations.
+def _widest(loops: list[Any]) -> Any:
+    return max(loops, key=lambda entry: entry[2] if entry[1] is None else entry[1])
+
+
+def note_unrolled_progress(op_count: int, checks: dict[int, tuple[int, int]]) -> None:
+    """Remember how far the widest unrolled loop is, at *op_count* ops; the
+    error of a trace past its limit estimates the ops per iteration from it."""
+    loops = _unrolled_loops()
+    if loops:
+        loop, _, started, _ = _widest(loops)
+        checks[id(loop)] = (started, op_count)
+
+
 # The error for ``obj.attr`` when *obj* has no attribute *attr*.
 def _attribute_error(obj: Any, attr: str) -> CompilationError:
     from ._emit_errors import attribute_error
@@ -1694,8 +1708,31 @@ class _Loop:
 
     def __init__(self, rng: range):
         self.rng = rng
-        self.it = iter(rng)
+        # A range that ends past _WATCHED_AFTER has its first rounds written
+        # out watched (_watched), made as cheaply as its own iterator and
+        # without a branch, so that the line runs once either way.
+        self.it = _ITERATORS[rng.stop > _WATCHED_AFTER](rng)
         self.rolled: bool | None = None  # None until the header decides
+
+
+# The end of a range() past which a loop's first rounds written out are
+# watched against the trace's limit (kernel/_watched.py): a loop of fewer
+# rounds reaches it only with thousands of operations a round, where the
+# stop at the limit comes soon enough.
+_WATCHED_AFTER = 1 << 16
+
+
+def _watched(rng: range) -> Any:
+    """The rounds of a range() loop that ends past _WATCHED_AFTER: a
+    generator, made without running a line, whose first round runs
+    kernel/_watched.py. A loop kept rolled never asks it for one."""
+    from ._watched import rounds
+
+    yield from rounds(rng, sys._getframe(1))
+
+
+# The iterator of a range() loop, by whether it ends past _WATCHED_AFTER.
+_ITERATORS = (iter, _watched)
 
 
 class _NotRollableError(Exception):
