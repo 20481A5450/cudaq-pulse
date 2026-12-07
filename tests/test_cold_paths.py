@@ -672,10 +672,15 @@ _LOOP_COUNTS = {
     # One jump more than before a dict keyed by qudit handles could be read
     # with a qudit: the subscript handler's jump back to the read's result,
     # taken only when Python refused the read.
-    (3, 12): ((150, 21, 78), {3, 15, 16}),
-    (3, 13): ((150, 21, 67), {18}),
-    (3, 14): ((150, 21, 83), {10}),
-    (3, 15): ((150, 21, 83), {2}),
+    # Two names, three instructions naming one at 128 or above and, on 3.12
+    # and 3.13, one jump more than before an unknown line= of get_drive_line
+    # or get_readout_line was worded with the trace's qudits: all in the
+    # function's exception handler, which runs only after an op raised. The
+    # code before the handler compiles to the same instructions as before.
+    (3, 12): ((152, 24, 79), {3, 15, 16}),
+    (3, 13): ((152, 24, 68), {18}),
+    (3, 14): ((152, 24, 83), {10}),
+    (3, 15): ((152, 24, 83), {2}),
 }
 
 
