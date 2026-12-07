@@ -780,7 +780,7 @@ clock:
          readout   10375  10000
 
       .. themed-figure:: figures/atom_reset_timeline.svg
-         :alt: Timeline of the atom's active reset on its laser and readout lines. A pi/2 pulse, a 10 microsecond image, then a pi pulse from 10125 to 10375 ns that plays only if the image read 1, and a second image from 10375 ns that starts at the same time either way. The laser pulses are short beside the images.
+         :alt: Timeline of the atom's active reset on its laser and readout lines. A pi/2 pulse, a 10 microsecond image, then a pi pulse from 10125 to 10375 ns that is driven only if the image read 1, and a second image from 10375 ns that starts at the same time either way. The laser pulses are short beside the images.
          :width: 100%
 
          The schedule of the atom's active reset, in nanoseconds, the images cut short. The dashed π pulse is driven only when the first image reads 1.

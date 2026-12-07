@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="479.67pt" height="284.57pt" viewBox="0 0 479.67 284.57" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">One kernel on atoms under two scheduling policies</title>
- <desc id="desc">Two timelines of the uneven kernel on the atoms A1 and A2. A1 plays three pi pulses and A2 one, and both images start at 750 ns, cut at the right edge. As late as possible, A2's pulse plays from 500 ns, right before the images; as early as possible, from 0 ns, and A2 then waits in its Rydberg level until it is imaged.</desc>
+ <desc id="desc">Two timelines of the uneven kernel on the atoms A1 and A2. A1 is driven with three pi pulses and A2 with one, and both images start at 750 ns, cut at the right edge. As late as possible, A2's pulse starts at 500 ns, right before the images; as early as possible, at 0 ns, and A2 then waits in its Rydberg level until it is imaged.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>

@@ -305,7 +305,7 @@ when each pulse is driven:
          drive      2      0
 
       .. themed-figure:: figures/atom_register.svg
-         :alt: Timeline of flip_all on 3 laser lines, A1 drive, A2 drive, A3 drive. Each plays a square pi pulse, all from 0 to 250 ns.
+         :alt: Timeline of flip_all on 3 laser lines, A1 drive, A2 drive, A3 drive. Each drives a square pi pulse, all from 0 to 250 ns.
          :width: 100%
 
          ``flip_all`` on A1, A2 and A3.
@@ -533,7 +533,7 @@ Compile with each and find the second qudit's pulse:
          asap: second atom's pulse at cycle [0]
 
       .. themed-figure:: figures/atom_alap_asap.svg
-         :alt: Two timelines of the uneven kernel on the atoms A1 and A2. A1 plays three pi pulses and A2 one, and both images start at 750 ns, cut at the right edge. As late as possible, A2's pulse plays from 500 ns, right before the images; as early as possible, from 0 ns, and A2 then waits in its Rydberg level until it is imaged.
+         :alt: Two timelines of the uneven kernel on the atoms A1 and A2. A1 is driven with three pi pulses and A2 with one, and both images start at 750 ns, cut at the right edge. As late as possible, A2's pulse starts at 500 ns, right before the images; as early as possible, at 0 ns, and A2 then waits in its Rydberg level until it is imaged.
          :width: 100%
 
          ``uneven`` under both policies, in nanoseconds of the 1 GHz clock, the images cut short.

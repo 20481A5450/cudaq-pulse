@@ -164,9 +164,9 @@ def atom_reset_timeline(page) -> None:
     alt = (
         "Timeline of the atom's active reset on its laser and readout lines. A pi/2 pulse, a "
         f"{(readouts[0].end_ns - readouts[0].start_ns) / 1000:g} microsecond image, then a pi "
-        f"pulse from {flip.start_ns:g} to {flip.end_ns:g} ns that plays only if the image read "
-        f"1, and a second image from {readouts[1].start_ns:g} ns that starts at the same time "
-        "either way. The laser pulses are short beside the images."
+        f"pulse from {flip.start_ns:g} to {flip.end_ns:g} ns that is driven only if the image "
+        f"read 1, and a second image from {readouts[1].start_ns:g} ns that starts at the same "
+        "time either way. The laser pulses are short beside the images."
     )
     save_themed(
         lambda p: draw(timeline, p, pulse_labels=words, syncs="none"),

@@ -360,7 +360,7 @@ Each qudit has two lines:
          :alt: The laser pulse of the rabi kernel at amplitude 1: a square pulse 250 ns long, at one height from its start to its end.
          :width: 100%
 
-         The laser pulse at amplitude 1, as the drive line plays it.
+         The laser pulse at amplitude 1, on the atom's drive line.
 
 Inside a kernel, the operations are used by their bare names. Editors that
 use Pylance or pyright complete and check them with no setup (see

@@ -4,7 +4,7 @@
 -->
 <svg role="img" aria-labelledby="title desc" xmlns:xlink="http://www.w3.org/1999/xlink" width="500.13pt" height="111.40pt" viewBox="0 0 500.13 111.40" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <title id="title">The schedule of the atom's active reset</title>
- <desc id="desc">Timeline of the atom's active reset on its laser and readout lines. A pi/2 pulse, a 10 microsecond image, then a pi pulse from 10125 to 10375 ns that plays only if the image read 1, and a second image from 10375 ns that starts at the same time either way. The laser pulses are short beside the images.</desc>
+ <desc id="desc">Timeline of the atom's active reset on its laser and readout lines. A pi/2 pulse, a 10 microsecond image, then a pi pulse from 10125 to 10375 ns that is driven only if the image read 1, and a second image from 10375 ns that starts at the same time either way. The laser pulses are short beside the images.</desc>
  <defs>
   <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
  </defs>

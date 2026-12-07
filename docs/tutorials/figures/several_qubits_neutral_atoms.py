@@ -34,7 +34,7 @@ def atom_register(page) -> None:
     alt = (
         f"Timeline of flip_all on {len(lanes)} laser lines, "
         + ", ".join(lanes)
-        + ". Each plays a square pi pulse, all from 0 to "
+        + ". Each drives a square pi pulse, all from 0 to "
         f"{max(pl.end_ns for pl in timeline.pulses):g} ns."
     )
     save_themed(
@@ -114,11 +114,11 @@ def atom_alap_asap(page) -> None:
         'schedule="asap": as early as possible',
     ]
     alt = (
-        "Two timelines of the uneven kernel on the atoms A1 and A2. A1 plays three pi pulses "
-        f"and A2 one, and both images start at {readout.start_ns:g} ns, cut at the right edge. "
-        f"As late as possible, A2's pulse plays from {moved[0].start_ns:g} ns, right before the "
-        f"images; as early as possible, from {moved[1].start_ns:g} ns, and A2 then waits in its "
-        "Rydberg level until it is imaged."
+        "Two timelines of the uneven kernel on the atoms A1 and A2. A1 is driven with three pi "
+        f"pulses and A2 with one, and both images start at {readout.start_ns:g} ns, cut at the "
+        f"right edge. As late as possible, A2's pulse starts at {moved[0].start_ns:g} ns, right "
+        f"before the images; as early as possible, at {moved[1].start_ns:g} ns, and A2 then "
+        "waits in its Rydberg level until it is imaged."
     )
     # Back-to-back pulses on one line are drawn as one bar: name how many it holds.
     one = moved[0].end_ns - moved[0].start_ns
