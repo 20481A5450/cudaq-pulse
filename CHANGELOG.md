@@ -1279,6 +1279,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- The bytecode decoder skips source-position records for CPython's inline
+  caches, reducing peak memory while compiling large kernels. Source spans
+  for instructions are preserved.
 - **`DispersiveReadout(confusion=...)` replaces `error_1to0` and
   `error_0to1`.** The two assignment errors of a qubit are the matrix
   `[[1 - error_0to1, error_0to1], [error_1to0, 1 - error_1to0]]`; the
