@@ -2082,12 +2082,12 @@ const char *besideCouplingLines(mlir::ModuleOp module) {
   });
   if (selects.empty())
     return nullptr;
-  // What a measurement reaches: every op that takes a value it reaches, and
-  // what that op gives; a value that leaves a region (scf.yield,
-  // scf.condition) or enters one (a loop's carried values, the arguments of
-  // the function a pulse.call runs) is followed there too. Each value is
-  // followed once.
-  llvm::DenseSet<mlir::Operation *> measured;
+  // What a measurement reaches: what every op that takes a value it reaches
+  // gives; a value that leaves a region (scf.yield, scf.condition) or enters
+  // one (a loop's carried values, the arguments of the function a pulse.call
+  // runs) is followed there too. Each value is followed once. A select is a
+  // measurement's when its condition is reached, not one of the values it
+  // selects between.
   llvm::DenseSet<mlir::Value> seen;
   llvm::SmallVector<mlir::Value> work;
   auto reach = [&](mlir::Value value) {
@@ -2104,7 +2104,6 @@ const char *besideCouplingLines(mlir::ModuleOp module) {
     for (mlir::OpOperand &use : value.getUses()) {
       mlir::Operation *user = use.getOwner();
       unsigned at = use.getOperandNumber();
-      measured.insert(user);
       for (mlir::Value result : user->getResults())
         reach(result);
       mlir::Operation *parent = user->getParentOp();
@@ -2139,7 +2138,8 @@ const char *besideCouplingLines(mlir::ModuleOp module) {
     }
   }
   if (llvm::any_of(selects, [&](mlir::Operation *select) {
-        return measured.contains(select);
+        return seen.contains(
+            mlir::cast<mlir::arith::SelectOp>(select).getCondition());
       }))
     return "a program that holds a coupling line cannot hold a value a "
            "measurement selects while the program runs yet";

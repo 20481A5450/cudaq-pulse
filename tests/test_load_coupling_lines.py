@@ -800,8 +800,8 @@ def test_a_map_beside_a_coupling_line_is_seen_from_each_lines_own_tone(kind):
     assert np.abs(maps[0] - maps[1]).max() <= 1e-9
 
 
-_MEASURED = """module attributes {pulse.coupling_lines} {
-CALLEE  func.func @main(%a: !pulse.qudit, %b: !pulse.qudit) {
+_MEASURED = """module attributes {pulse.coupling_lines, pulse.param_names = ["pv"]} {
+CALLEE  func.func @main(%a: !pulse.qudit, %b: !pulse.qudit, %pv: f64) {
     %c = pulse.get_coupling_line %a, %b : (!pulse.qudit, !pulse.qudit) -> !pulse.coupling_line
     %r, %rt = pulse.get_readout_line %a : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
     %n = arith.constant 100 : i64
@@ -879,27 +879,43 @@ _MEASURED_PATHS = {
 }
 
 
-@pytest.mark.parametrize("path", _MEASURED_PATHS)
-def test_a_measured_select_beside_a_coupling_line_is_refused_in_compiles_words_on_every_path(
-    path,
-):
-    """A select whose condition a measurement gives, through an if's result,
-    a loop's carried value or the argument of a function a call runs, is
-    refused in the words compile refuses it in."""
-    callee, body = _MEASURED_PATHS[path]
+# A select between a measured value and another, on a condition a value
+# argument gives: no measurement selects there.
+_ON_A_VALUE_ARGUMENT = """    %half = arith.constant 0.5 : f64
+    %cond = arith.cmpf ogt, %pv, %half : f64
+    %f = arith.uitofp %bit : i1 to f64
+    %s = arith.select %cond, %f, %y : f64
+"""
+
+_MEASUREMENT_WORDS = (
+    "a program that holds a coupling line cannot hold a value a measurement selects while "
+    "the program runs yet"
+)
+_OWN_WORDS = (
+    "a program that holds a coupling line cannot hold a value selected while the program "
+    "runs (an arith.select whose condition is not a constant) yet"
+)
+
+
+@pytest.mark.parametrize(
+    "path", [*_MEASURED_PATHS, "a_measured_value_on_a_value_arguments_condition"]
+)
+def test_a_select_beside_a_coupling_line_is_refused_in_the_words_of_its_condition(path):
+    """A select whose condition a measurement gives, directly or through an
+    if's result, a loop's carried value or the argument of a function a call
+    runs, is refused in the words compile refuses it in. One whose condition
+    a value argument gives is refused by name, though a value it selects
+    between is measured: only the condition selects."""
+    callee, body = _MEASURED_PATHS.get(path, ("", _ON_A_VALUE_ARGUMENT))
+    words = _MEASUREMENT_WORDS if path in _MEASURED_PATHS else _OWN_WORDS
     control, _ = machines("undelayed")
     system = quantum_system(control)
-    with pytest.raises(
-        pulse.UnsupportedError,
-        match=re.escape(
-            "a program that holds a coupling line cannot hold a value a measurement selects "
-            "while the program runs yet"
-        ),
-    ):
+    with pytest.raises(pulse.UnsupportedError, match=re.escape(words)):
         pulse.load(
             _MEASURED.replace("CALLEE", callee).replace("BODY", body),
             entry="main",
             qudits=system.qudits,
             control_system=control,
             schedule="asap",
+            values={"pv": 0.7},
         )
