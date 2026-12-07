@@ -9507,9 +9507,13 @@ public:
     size_t cur = 0;
     // What the program lasts played op after op, in cycles, which no
     // schedule of it exceeds: a loop's body times its trip count, the longer
-    // arm of an if. Past `maxCycles` (the controller's longest program, else
-    // 2**60) it is an error at the record that crosses it.
+    // arm of an if. Past `maxCycles` (2**60) it is an error at the record
+    // that crosses it. Past `mostCycles` (the controller's longest program
+    // times the lines the program takes, else 2**60) the schedule refuses
+    // it, naming the length it lasts; a call's wait lengths are checked
+    // against it (length_).
     int64_t maxCycles = int64_t(1) << 60;
+    int64_t mostCycles = maxCycles;
     bool controllerLimit = false;
     bool loops = false;
     int64_t serialCycles = 0;
@@ -9525,14 +9529,9 @@ public:
     std::vector<int64_t> excess;
     bool waitInIf = false;
     auto tooLong = [&](size_t word) {
-      throw PackedValueError(
-          controllerLimit
-              ? "the program lasts more than " + std::to_string(maxCycles) +
-                    " cycles, the longest program of the controller "
-                    "(Controller.max_program_duration)"
-              : std::string("the program lasts more than 2**60 cycles, more "
-                            "than a schedule counts"),
-          word);
+      throw PackedValueError("the program lasts more than 2**60 cycles, more "
+                             "than a schedule counts",
+                             word);
     };
     auto lengthen = [&](int64_t cycles, size_t word) {
       int64_t &into = regions.empty()           ? serialCycles
@@ -10909,8 +10908,8 @@ public:
         if (p[0] < 1)
           throw std::invalid_argument(
               "packed: longest program must be positive");
-        controllerLimit = p[0] < maxCycles;
-        maxCycles = std::min(maxCycles, p[0]);
+        controllerLimit = p[0] < mostCycles;
+        mostCycles = std::min(mostCycles, p[0]);
         break;
       }
 
@@ -11126,7 +11125,7 @@ public:
     result.saysCouplingLines_ = 0;
 #endif
     if (!waitRepeats.empty())
-      result.length_ = {serialCycles, maxCycles, controllerLimit ? 1 : 0,
+      result.length_ = {serialCycles, mostCycles, controllerLimit ? 1 : 0,
                         std::move(waitRepeats),
                         waitInIf ? std::move(excess) : std::vector<int64_t>{}};
     return result;

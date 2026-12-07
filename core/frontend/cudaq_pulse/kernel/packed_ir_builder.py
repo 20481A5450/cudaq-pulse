@@ -432,8 +432,7 @@ class PackedIRBuilder:
         self._freq_hz = qudit_freq_hz
         # Repeating one zero is twice as fast as converting a zeroed bytes.
         self._buf = array("q", _ZERO) * 8192
-        # Where _ensure next grows the buffer: its end, or sooner when
-        # max_instructions bounds the ops still allowed, to check them.
+        # Where _ensure next grows the buffer: its end.
         self._cap = len(self._buf)
         self._cur = 0
         self._next_id = 0
@@ -463,11 +462,6 @@ class PackedIRBuilder:
         self.dict_whole: set[int] = set()
         # The compilation's loop-unroll threshold; None for the default.
         self.unroll_threshold: int | None = None
-        # The controller's Controller.max_instructions; set it with
-        # limit_instructions().
-        self.max_instructions: int | None = None
-        # Unrolled loop id -> (iterations done, op count) at the last check.
-        self._limit_checks: dict[int, tuple[int, int]] = {}
         # What the traced kernel returned.
         self.returned: Any = None
         # Float arguments that reached an integer (a duration, a cast to
@@ -492,35 +486,15 @@ class PackedIRBuilder:
             while self._cur + n >= len(self._buf):
                 self._buf.frombytes(bytes(8 * len(self._buf)))
             self._cap = len(self._buf)
-            if self.max_instructions is not None:
-                self._check_instructions(n, self.max_instructions)
-
-    def _check_instructions(self, n: int, limit: int) -> None:
-        # Every op writes at least one word after counting itself, so the
-        # op past the limit reaches the cap set here, or an earlier one.
-        if self._op_count > limit:
-            from ._emit_errors import instruction_limit_error
-
-            raise instruction_limit_error(self._op_count, limit, self._limit_checks)
-        from ._emitter import note_unrolled_progress
-
-        note_unrolled_progress(self._op_count, self._limit_checks)
-        self._cap = min(self._cap, self._cur + n + limit - self._op_count + 1)
-
-    def limit_instructions(self, limit: int | None) -> None:
-        """Stop tracing with a ``CompilationError`` once the program holds
-        more than *limit* ops (``None``: no limit)."""
-        self.max_instructions = limit
-        self._cap = 0
-        self._ensure(0)
 
     def limit_cycles(self, cycles: int) -> None:
-        """Make a program that sums, op after op, to more than *cycles* (the
-        controller's longest program) times the lines it takes an error when
-        the module is built: no schedule of it fits, since the operations of
-        one line follow each other. Within that the schedule decides. Only a
-        builder given a limit counts its lines, when its buffer is taken.
-        Of several limits the lowest holds."""
+        """Hold a call's wait lengths to *cycles* (the controller's longest
+        program) times the lines the program takes, summed op after op
+        (``generic.waits``): no schedule of more fits, since the operations of
+        one line follow each other. The module itself is held to the limit by
+        its schedule, which names the length it lasts. Only a builder given a
+        limit counts its lines, when its buffer is taken. Of several limits
+        the lowest holds."""
         import weakref
 
         earlier = vars(self).get("get_buffer")
@@ -548,16 +522,7 @@ class PackedIRBuilder:
             builder._buf[at] = stop()
             return PackedIRBuilder.get_buffer(builder)
 
-        def restated(message: str) -> str:
-            # The module's error gives the sum it stopped at as the longest
-            # program; the controller's is the limit.
-            return message.replace(
-                f"more than {stop()} cycles, the longest program",
-                f"more than {lowest[0]} cycles, the longest program",
-            )
-
         with_stop.lowest = lowest  # type: ignore[attr-defined]
-        with_stop.restated = restated  # type: ignore[attr-defined]
         self.get_buffer = with_stop  # type: ignore[method-assign]
 
     def _w(self, val: int) -> None:
@@ -1276,8 +1241,6 @@ class PackedIRBuilder:
             self._next_scope,
         ) = checkpoint
         self._regions = regions
-        if self.max_instructions is not None:
-            self._cap = 0
         del self.variable_waits[waits:]
         if self.wait_grids is not None:
             del self.wait_grids[waits:]

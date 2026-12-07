@@ -1558,10 +1558,6 @@ def _rejected_literal(
     from .kernel._emit_errors import add_source_note
 
     message, word = error.args
-    limited = vars(traced).get("get_buffer")
-    if limited is not None:
-        # A builder under a controller's longest program says the limit.
-        message = limited.restated(message)
     arms = message.startswith("arms:")
     if arms:
         located = _different_lines(message, None)
@@ -2247,8 +2243,6 @@ def _clocked_builder(
             builder.wait_grids = []
     if controller is not None:
         builder.sample_rate = _clocks.sample_rate(controller, target.clock_ghz)
-        if controller.max_instructions is not None:
-            builder.limit_instructions(controller.max_instructions)
         if controller.max_program_duration is not None:
             builder.limit_cycles(
                 max(1, math.floor(controller.max_program_duration * target.clock_ghz + 1e-9))

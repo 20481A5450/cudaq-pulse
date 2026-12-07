@@ -724,12 +724,11 @@ controller's lines, with the lines' delays, the feedback latency it waits
 after a readout, every round of a loop and the operations of every call;
 a longer one is refused with the error ``compile`` gives for it
 (``kernel 'shot' lasts 1004 cycles, more than controllers[0]'s
-max_program_duration of 500 ns (1000 cycles); ...``). ``compile`` also sums
-a traced kernel op after op and refuses one whose sum passes the limit on
-every line it takes before it schedules it ("the program lasts more than
-1000 cycles"); a loaded function is not traced, and its schedule refuses
-it. A controller with ``max_instructions`` is refused: ``load`` does not
-count a loaded function's instructions yet.
+max_program_duration of 500 ns (1000 cycles); ...``). It is held to each
+controller's ``max_instructions`` as a compiled one is: the events the
+controller's export lists, a rolled loop's body once on a controller that
+runs loops, each call's events written out; a program with more is refused
+(``ControllerLimitError``) with the words ``compile`` gives.
 
 On a control system with line delays (a line's ``delay_ns``, see
 :ref:`line-delays`) the schedule as written is in scheduled time, before

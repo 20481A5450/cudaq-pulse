@@ -552,25 +552,42 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   states for its tone, a broadcast line's or a transition's, found by the
   line itself as the export finds it); a coupling line's tone is no
   qudit's reference.
-- **`pulse.load` on a controller with a longest program.** `load` refused any
-  controller with `max_program_duration` ("load() does not check a
-  controller's max_instructions or max_program_duration yet"). It now holds
-  the loaded program to each controller's longest program as `compile` holds
-  a compiled one: the schedule, as written or as `schedule=` makes it, to the
-  end of its last operation on that controller's lines, with the lines'
-  delays and the feedback latency a measured branch waits, every round of a
-  kept loop, and the operations of every call, placed in the module or by the
-  schedule, calls of the calibration database among them. A wait whose length
-  an answer sets counts at its highest length. A program inside every limit
-  loads as the kernel compiled on that control system; a longer one is
-  refused with the error `compile` gives (`kernel 'shot' lasts 1004 cycles,
-  more than controllers[0]'s max_program_duration of 500 ns (1000 cycles);
-  ...`). `compile` refuses a program whose operations, summed one after the
-  other, already pass the limit on every line it takes while it builds the
-  module, saying "the program lasts more than 1000 cycles"; a loaded function
-  is refused by its schedule, with the length it lasts. A controller with
-  `max_instructions` is still refused: `load` does not count a loaded
-  function's instructions yet.
+- **`pulse.load` on a controller with a longest program or an instruction
+  memory.** `load` refused any controller with `max_program_duration` or
+  `max_instructions` ("load() does not check a controller's max_instructions
+  or max_program_duration yet"). It now holds the loaded program to both as
+  `compile` holds a compiled one, and a program past either is refused with
+  the error `compile` gives for the same program. The longest program is the
+  schedule, as written or as `schedule=` makes it, to the end of its last
+  operation on the controller's lines, with the lines' delays and the
+  feedback latency a measured branch waits, every round of a kept loop, and
+  the operations of every call, placed in the module or by the schedule,
+  calls of the calibration database among them; a wait whose length an
+  answer sets counts at its highest length.
+- **`max_instructions` counts what the controller holds, and `compile`'s
+  count changed.** `compile` counted the operations the kernel traced
+  (line fetches and waveform constructors among them) and stopped tracing
+  past the limit, naming the loop that unrolled it. It now counts, as
+  `load` does, the events the controller's export lists: each drive,
+  readout, wait, change of a tone's phase or frequency, sync, submission and
+  answer the controller takes part in, every execution of each. A controller
+  that runs loops holds a rolled loop's body once, as `max_pulses` counts it.
+  A program with more is a `ControllerLimitError`, like the controller's
+  other limits (`12 instructions, a rolled loop's body counted once; the
+  controller holds at most 10`), and `summary(...)["exceeded"]` lists it.
+  The count is made on the scheduled program, so tracing no longer stops at
+  the limit: a loop that unrolls a very large number of rounds is traced
+  in full before it is counted.
+- **A program past its controller's longest program is refused in one set
+  of words.** `compile` refused a program whose operations, summed one after
+  the other on every line it takes, passed the limit while it built the
+  module, with "the program lasts more than 1000 cycles, the longest program
+  of the controller (Controller.max_program_duration)" and the code
+  `wrong_argument`. Its schedule now refuses it, with the length it lasts
+  and the code `limit_exceeded`, as for any program past the limit:
+  `kernel 'shot' lasts 1004 cycles, more than controllers[0]'s
+  max_program_duration of 500 ns (1000 cycles); ...`. A call's float wait
+  lengths are still summed and refused at the call.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`

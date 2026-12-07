@@ -1175,12 +1175,14 @@ def test_a_function_with_a_qudit_of_its_own_is_refused(system):
         pulse.load(text, entry="round", qudits=system.qudits[:2])
 
 
-def test_instruction_counts_are_not_checked_yet_and_say_so(system):
-    machine = pulse.Controller(max_instructions=1000)
-    with pytest.raises(
-        pulse.UnsupportedError, match="does not check a controller's max_instructions"
-    ):
-        pulse.load(MODULE, entry="round", qudits=system.qudits[:2], control_system=machine)
+def test_a_controllers_instructions_are_counted(system):
+    # The round's export lists three events: two drives and a readout.
+    fits = pulse.Controller(max_instructions=3)
+    loaded = pulse.load(MODULE, entry="round", qudits=system.qudits[:2], control_system=fits)
+    assert events(loaded) == events(pulse.load(MODULE, entry="round", qudits=system.qudits[:2]))
+    fewer = pulse.Controller(max_instructions=2)
+    with pytest.raises(pulse.CompilationError, match=r"3 instructions, a rolled loop's body"):
+        pulse.load(MODULE, entry="round", qudits=system.qudits[:2], control_system=fewer)
 
 
 def test_a_controllers_longest_program_is_checked(system):

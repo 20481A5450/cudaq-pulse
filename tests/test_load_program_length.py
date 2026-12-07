@@ -402,34 +402,33 @@ def one_line(a):
     drive(get_drive_line(a), square(1004, 0.1))
 
 
-def test_one_line_past_the_longest_program_is_refused_by_its_schedule():
-    """Compile sums the traced program op after op and refuses one line past
-    the limit as the module is built; a loaded function is not traced, and
-    its schedule refuses it, with the length it lasts."""
+def test_one_line_past_the_longest_program_is_refused_in_compiles_words():
+    """One line past the limit: compile, load as written and load with
+    ``schedule=`` refuse it with the schedule's words and the length it
+    lasts."""
     machine = _one(500)
-    with pytest.raises(CompilationError, match="the program lasts more than 1000 cycles"):
-        pulse.compile(one_line, control_system=machine).lower(Q[0])
     text, order = as_written(pulse.compile(one_line).lower(Q[0]), "one_line")
-    for form, policy in ((text, None), (unscheduled(text), "asap")):
-        with pytest.raises(CompilationError) as caught:
-            pulse.load(
-                form, entry="one_line", qudits=order, control_system=machine, schedule=policy
+    refusals = [
+        outcome(lambda: pulse.compile(one_line, control_system=machine).lower(Q[0])),
+        outcome(lambda: pulse.load(text, entry="one_line", qudits=order, control_system=machine)),
+        outcome(
+            lambda: pulse.load(
+                unscheduled(text),
+                entry="one_line",
+                qudits=order,
+                control_system=machine,
+                schedule="asap",
             )
-        assert caught.value.code == "limit_exceeded"
-        assert str(caught.value) == (
-            "kernel 'one_line' lasts 1004 cycles, more than controllers[0]'s max_program_duration "
-            "of 500 ns (1000 cycles); let its operations overlap, shorten them or raise "
-            "max_program_duration"
-        )
-
-
-def test_a_controller_that_counts_instructions_is_refused():
-    text, order = as_written(pulse.compile(one_line).lower(Q[0]), "one_line")
-    machine = ControlSystem(controllers=[Controller(max_instructions=1000)])
-    with pytest.raises(
-        pulse.UnsupportedError, match="does not check a controller's max_instructions"
-    ):
-        pulse.load(text, entry="one_line", qudits=order, control_system=machine)
+        ),
+    ]
+    assert refusals == [refusals[0]] * 3
+    assert refusals[0] == (
+        "refused",
+        "limit_exceeded",
+        "kernel 'one_line' lasts 1004 cycles, more than controllers[0]'s max_program_duration "
+        "of 500 ns (1000 cycles); let its operations overlap, shorten them or raise "
+        "max_program_duration",
+    )
 
 
 def _with_limit(machine: ControlSystem, ns: float) -> ControlSystem:

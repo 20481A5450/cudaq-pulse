@@ -1003,20 +1003,6 @@ def _unrolled_loops() -> list[tuple[Any, int | None, int, list[tuple[bc.DecodedC
     return found
 
 
-# Of ``_unrolled_loops()``, the loop with the most iterations.
-def _widest(loops: list[Any]) -> Any:
-    return max(loops, key=lambda entry: entry[2] if entry[1] is None else entry[1])
-
-
-def note_unrolled_progress(op_count: int, checks: dict[int, tuple[int, int]]) -> None:
-    """Remember how far the widest unrolled loop is, at *op_count* ops; the
-    instruction-limit error estimates the ops per iteration from it."""
-    loops = _unrolled_loops()
-    if loops:
-        loop, _, started, _ = _widest(loops)
-        checks[id(loop)] = (started, op_count)
-
-
 # The error for ``obj.attr`` when *obj* has no attribute *attr*.
 def _attribute_error(obj: Any, attr: str) -> CompilationError:
     from ._emit_errors import attribute_error

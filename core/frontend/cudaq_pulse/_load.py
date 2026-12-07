@@ -28,9 +28,6 @@ class _NoTrace:
     sample_rate: Any = None
     sample_rate_of: Any = None
 
-    def limit_instructions(self, count: int) -> None:
-        pass
-
     def limit_cycles(self, count: int) -> None:
         pass
 
@@ -198,10 +195,11 @@ def load(
     waits after a readout, every round of a loop, and the operations of
     every call; a wait whose length an answer sets counts at its highest
     length. A longer program is refused (``CompilationError``) with the
-    error ``compile`` gives for it, naming the length it lasts (``compile``
-    may refuse one long enough sooner, as it builds the module, without
-    that length). A controller with ``max_instructions`` is refused:
-    ``load`` does not count a loaded function's instructions yet.
+    error ``compile`` gives for it, naming the length it lasts. It is held
+    to each controller's ``max_instructions`` as a compiled one is too: the
+    events of the controller's export, a rolled loop's body once on a
+    controller that runs loops, with the events of every call written out;
+    a program with more is refused (``ControllerLimitError``).
 
     On a control system with line delays the program is placed as a
     compiled one is: every drive, readout and wait on a delayed line starts
@@ -263,7 +261,7 @@ def load(
     ``timeline()``, ``export_to_controller()`` and the backends take it.
     """
     from ._device import Qudit
-    from ._errors import CompilationError, InvalidTypeError, InvalidValueError, UnsupportedError
+    from ._errors import CompilationError, InvalidTypeError, InvalidValueError
     from ._native import _cudaq_pulse_native as native
     from .compiler import (
         _LISTED_EVENTS,
@@ -321,11 +319,6 @@ def load(
         if machine.controller is not None
         else (() if machine._system is None else tuple(machine._system.controllers))
     )
-    if any(controller.max_instructions is not None for controller in controllers):
-        raise UnsupportedError(
-            "load() does not check a controller's max_instructions yet; load on a "
-            "control system without it"
-        )
     longest = any(controller.max_program_duration is not None for controller in controllers)
     # A rebind of a length (_Read.again) loads with what its first load
     # read, and with a copy of its read of the module (``held``). The state

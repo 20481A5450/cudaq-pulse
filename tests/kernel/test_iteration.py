@@ -8,6 +8,7 @@ import re
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import Controller, ControlSystem
+from cudaq_pulse.controller import ControllerLimitError
 from cudaq_pulse.kernel import _emitter
 from cudaq_pulse.kernel.ir_builder import CompilationError
 
@@ -315,66 +316,24 @@ def _holding(n):
     return ControlSystem(controllers=[Controller(max_instructions=n)])
 
 
-def _growing_waits(d, k):
-    for n in range(k):
-        wait(d, 4 * (n + 1))
-
-
-def test_an_unrolled_range_past_the_instruction_memory_names_the_loop_and_its_size():
-    @pulse.kernel
-    def reads_index(q):
-        d = get_drive_line(q)
-        for n in range(10**15):
-            wait(d, 4 + 4 * (n % 2))
-
-    with pytest.raises(CompilationError) as info:
-        pulse.compile(reads_index, control_system=_holding(4096)).lower(Q[0])
-    assert str(info.value).startswith(
-        "for loop over range(0, 1000000000000000) unrolls to about "
-        "1,000,000,000,000,000 operations (1,000,000,000,000,000 iterations of about 1), "
-        "more than the 4,096 the controller holds (Controller.max_instructions)"
-    )
-    assert "for n in range(10**15):" in "\n".join(info.value.__notes__)
-
-
-def test_a_loop_over_an_iterable_past_the_instruction_memory_names_the_loop():
-    @pulse.kernel
-    def over_list(q):
-        d = get_drive_line(q)
-        for n in [4, 8] * 10**4:
-            wait(d, n)
-            wait(d, n)
-
-    with pytest.raises(CompilationError) as info:
-        pulse.compile(over_list, control_system=_holding(4096)).lower(Q[0])
-    assert str(info.value).startswith("for loop over a Python iterable unrolls to about 40,0")
-    assert "(20,000 iterations of about 2), more than the 4,096" in str(info.value)
-    assert "for n in [4, 8] * 10**4:" in "\n".join(info.value.__notes__)
-
-
-def test_the_instruction_limit_error_names_the_unrolled_loop_in_a_helper_and_its_caller():
-    @pulse.kernel
-    def calls(q):
-        d = get_drive_line(q)
-        for _ in range(3):
-            _growing_waits(d, 10**9)
-
-    with pytest.raises(CompilationError, match=r"range\(0, 1000000000\) unrolls") as info:
-        pulse.compile(calls, control_system=_holding(100)).lower(Q[0])
-    note = "\n".join(info.value.__notes__)
-    assert note.index("_growing_waits(d, 10**9)") < note.index("for n in range(k):")
+def _instructions_past(n, rolled):
+    """The words of a program of *n* instructions refused by ``_holding``."""
+    once = ", a rolled loop's body counted once" if rolled else ""
+    return f"{n} instructions{once}; the controller holds at most {n - 1}"
 
 
 @pytest.mark.parametrize("carries_state", [False, True])
 def test_a_program_of_exactly_max_instructions_compiles_and_one_more_does_not(carries_state):
+    # A controller holds the events its export lists: here ten waits, the
+    # loop unrolled (it reads its variable, or changes Python state).
     @pulse.kernel
-    def eleven(q):
+    def ten(q):
         d = get_drive_line(q)
         for n in range(10):
             wait(d, 4 * (n + 1))
 
     @pulse.kernel
-    def eleven_counted(q):
+    def ten_counted(q):
         # The loop is traced rolled first and rolled back: it changes count.
         d = get_drive_line(q)
         count = 0
@@ -382,11 +341,12 @@ def test_a_program_of_exactly_max_instructions_compiles_and_one_more_does_not(ca
             count += 1
             wait(d, 4)
 
-    kernel = eleven_counted if carries_state else eleven
-    lowered = pulse.compile(kernel, control_system=_holding(11), unroll_threshold=0).lower(Q[0])
-    assert lowered.metrics.op_count == 11
-    with pytest.raises(CompilationError, match=r"iterations of about 1\), more than the 10 "):
-        pulse.compile(kernel, control_system=_holding(10), unroll_threshold=0).lower(Q[0])
+    kernel = ten_counted if carries_state else ten
+    lowered = pulse.compile(kernel, control_system=_holding(10), unroll_threshold=0).lower(Q[0])
+    assert len(lowered.export_to_controller()["events"]) == 10
+    with pytest.raises(ControllerLimitError) as info:
+        pulse.compile(kernel, control_system=_holding(9), unroll_threshold=0).lower(Q[0])
+    assert _instructions_past(10, True) in str(info.value)
 
 
 def test_a_rolled_loop_holds_its_body_once_against_the_instruction_memory():
@@ -394,11 +354,30 @@ def test_a_rolled_loop_holds_its_body_once_against_the_instruction_memory():
     def rolled(q):
         d = get_drive_line(q)
         for _ in range(1000):
+            drive(d, square(8, 0.1))
             wait(d, 4)
 
-    ops = rolled.lower(Q[0]).metrics.op_count
-    assert ops < 10
-    assert pulse.compile(rolled, control_system=_holding(ops)).lower(Q[0]).metrics.op_count == ops
+    events = rolled.lower(Q[0]).export_to_controller()["events"]
+    assert len(events) == 2000
+    assert sum(1 for e in events if not any(e["iteration"])) == 2
+    assert pulse.compile(rolled, control_system=_holding(2)).lower(Q[0]) is not None
+    with pytest.raises(ControllerLimitError) as info:
+        pulse.compile(rolled, control_system=_holding(1)).lower(Q[0])
+    assert "2 instructions, a rolled loop's body counted once; the controller holds at most 1" in (
+        str(info.value)
+    )
+    # A controller that does not run loops holds every round.
+    unrolled = ControlSystem(
+        controllers=[
+            Controller(
+                max_instructions=1999,
+                supports=[c for c in pulse.Capability if c is not pulse.Capability.LOOP],
+            )
+        ]
+    )
+    with pytest.raises(ControllerLimitError) as info:
+        pulse.compile(rolled, control_system=unrolled).lower(Q[0])
+    assert "2000 instructions; the controller holds at most 1999" in str(info.value)
 
 
 def test_a_program_past_the_instruction_memory_outside_any_loop_says_so():
@@ -406,11 +385,14 @@ def test_a_program_past_the_instruction_memory_outside_any_loop_says_so():
     def straight(q):
         d = get_drive_line(q)
         wait(d, 4)
-        wait(d, 8)
+        drive(d, square(8, 0.1))
         wait(d, 12)
 
-    with pytest.raises(CompilationError, match=r"^the program holds 3 operations, more than the 2"):
+    assert pulse.compile(straight, control_system=_holding(3)).lower(Q[0]) is not None
+    with pytest.raises(ControllerLimitError) as info:
         pulse.compile(straight, control_system=_holding(2)).lower(Q[0])
+    assert info.value.code == "controller_limit"
+    assert _instructions_past(3, True) in str(info.value)
 
 
 def test_without_an_instruction_memory_unrolling_has_no_size_limit():

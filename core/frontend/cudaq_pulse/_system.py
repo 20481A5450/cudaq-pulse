@@ -1079,11 +1079,14 @@ class Controller:
     allowed.
     ``max_pulses``: the drives and readouts of one program; a controller
     that supports ``"loop"`` holds a rolled loop's body once.
-    ``max_instructions``: the operations one program may hold, as the
-    kernel traces them (``None``: no limit). An unrolled loop holds its
-    body once per iteration, a rolled one once; tracing stops when the
-    program grows past the limit, and the error names the loop that
-    unrolled it. Exports list it among the limits only when it is set.
+    ``max_instructions``: the instructions one program may hold
+    (``None``: no limit): the events the controller's export lists, each
+    drive, readout, wait, change of a tone's phase or frequency, sync,
+    submission and answer it takes part in, every execution of each; a
+    controller that supports ``"loop"`` holds a rolled loop's body once.
+    The scheduled program is counted, compiled or loaded alike, and one
+    with more is a ``ControllerLimitError``. Exports list it among the
+    limits only when it is set.
     ``max_program_duration``: the longest program the controller runs, a
     time or a number of ns (``None``: no limit). The scheduled program,
     to the end of its last operation on the controller's lines (line delays
@@ -1094,12 +1097,11 @@ class Controller:
     call). A wait whose length is known only when the program runs counts at
     its highest length for the lines it holds back, and is a compile error
     where it has no highest, as is a blocking classical call that an
-    operation on those lines follows. When the module is built the compiler
-    also sums the
-    traced program op after op, every iteration of its loops, and refuses it
-    where the sum passes the limit times the lines the program takes: no
-    schedule of it fits then. Without the limit, a program may last up to
-    2**60 cycles. Exports list it only when it is set.
+    operation on those lines follows. A call's float wait lengths are also
+    summed op after op, every iteration of its loops, and refused where the
+    sum passes the limit times the lines the program takes: no schedule of
+    it fits then. Without the limit, a program may last up to 2**60 cycles.
+    Exports list it only when it is set.
     ``max_fine_delay_ns``: the longest delay, below one grid step, each line
     can add to its output (0: none), a time or a number of ns; it plays the
     part of a line's calibrated delay (``DriveLine``, ``ReadoutLine``) that

@@ -3598,9 +3598,88 @@ def _compile_check(
 ) -> tuple[Sequence[str], bool]:
     """The limits *lowered* exceeds whatever its float values, and whether
     that is exact: ``False`` when some values may exceed others. With
-    *system*, of its controllers (*limits* is then its only one, or ``None``)."""
+    *system*, of its controllers (*limits* is then its only one, or ``None``).
+    The instructions a controller holds (``max_instructions``) are counted
+    after its other limits are checked (``_instruction_violations``)."""
+    found, exact = _limits_check(lowered, limits, system)
+    counted = _instruction_violations(lowered, limits, system)
+    if not counted:
+        return found, exact
+    if type(found) is list:
+        return [*found, *counted], exact
+    from ._loops import joined
+
+    return joined(found, counted), exact
+
+
+def _instruction_violations(
+    lowered: ScheduledKernel, limits: Controller | None, system: ControlSystem | None
+) -> list[str]:
+    """The violations of ``max_instructions``: a controller holds the events
+    its export lists (each drive, readout, wait, change of a tone's phase or
+    frequency, sync, submission and answer it takes part in, as
+    ``ControlSystem._parts`` gives them), every execution of each, or a
+    rolled loop's body once on a controller that runs loops, as
+    ``max_pulses`` counts drives and readouts. Of *system*'s controllers when
+    it has several, else of *limits*."""
+    several = system is not None and not system._one_box and len(system.controllers) > 1
+    if several:
+        assert system is not None
+        counted = [
+            (index, controller)
+            for index, controller in enumerate(system.controllers)
+            if controller.max_instructions is not None
+        ]
+    else:
+        if limits is None and system is not None and len(system.controllers) == 1:
+            limits = system.controllers[0]
+        if limits is None or limits.max_instructions is None:
+            return []
+        counted = [(0, limits)]
+    if not counted:
+        return []
+    # Every execution of every event, as the export lists them: the walk of
+    # a check leaves the changes of the tones out.
+    lines, events, _, _, _ = _walk(lowered, values=False, waveforms=False)
+    parts: list[list[int]] = []
+    if several:
+        assert system is not None
+        parts = system._parts(events, system._owners(lines)[0])[0]
+    found = []
+    for index, controller in counted:
+        mine = (
+            [e for e, part in zip(events, parts, strict=True) if index in part]
+            if several
+            else events
+        )
+        most = controller.max_instructions
+        assert most is not None
+        if controller._runs_loops:
+            held = sum(1 for e in mine if not any(e["iteration"]))
+            if held <= most:
+                continue
+            text = (
+                f"{held} instructions, a rolled loop's body counted once; the controller "
+                f"holds at most {most}"
+            )
+        else:
+            if len(mine) <= most:
+                continue
+            text = f"{len(mine)} instructions; the controller holds at most {most}"
+        if several:
+            from ._system import _label
+
+            text = f"{_label(index, controller)}: {text}"
+        found.append(text)
+    return found
+
+
+def _limits_check(
+    lowered: ScheduledKernel, limits: Controller | None, system: ControlSystem | None = None
+) -> tuple[Sequence[str], bool]:
+    """``_compile_check`` but ``max_instructions``."""
     if system is not None and system._one_box:
-        found, exact = _compile_check(lowered, limits)
+        found, exact = _limits_check(lowered, limits)
         if not system._placement:
             return found, exact
         if lowered.parameters or (lowered._role is not None and lowered._role.slots > 0):
@@ -3710,6 +3789,15 @@ def _call_violations(lowered: ScheduledKernel) -> Sequence[str]:
     from .compiler import _over_concurrency
 
     found = _system_call_violations(lowered)
+    machine = lowered.options.machine
+    counted = _instruction_violations(lowered, machine.controller, machine._system)
+    if counted:
+        if type(found) is list:
+            found = [*found, *counted]
+        else:
+            from ._loops import joined
+
+            found = joined(found, counted)
     over = _over_concurrency(lowered)[0]
     if over and type(over) is not list:
         from ._loops import joined
