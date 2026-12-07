@@ -407,7 +407,18 @@ class _CheckedPerCall(ScheduledKernel):
         if key not in self._accepted:
             from .controller import _call_violations, _limit_error
 
-            violations = _call_violations(view)
+            try:
+                violations = _call_violations(view)
+            except NotImplementedError as refused:
+                # The walks refuse a program that holds a coupling line: its
+                # own check walks it, as for a program checked when compiled.
+                from ._coupling_limits import _call_violations as coupled
+                from ._coupling_limits import _quiet
+                from ._coupling_limits import refused as walked
+
+                if not walked(refused):
+                    raise
+                violations = _quiet(coupled, view)
             if violations:
                 raise _limit_error(view, violations)
             if len(self._accepted) >= _ACCEPTED_CALLS:

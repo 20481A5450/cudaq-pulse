@@ -2679,6 +2679,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   filled and played past them. The scheduling guide's policy comparison
   shows `"asap"` and `"alap"` on a control system with no lanes for their
   own placement.
+- **A compiled program that holds a coupling line and whose float values
+  set a length is checked per call.** The check of a call's controller
+  limits walked the program as an export does, which refuses a coupling
+  line, so such a call (a wait or a waveform on a coupling line whose length
+  a float sets, under a control system) raised that refusal. It is now
+  checked by the coupling lines' own check, as such a program is when it
+  compiles.
+
+- **`pulse.load` says when `asap` and `alap` keep to the limits.** Its
+  docstring said that a function `asap` or `alap` places past a limit on
+  how many drives or readouts play at once is scheduled with `rcp` or
+  `alap_rcp` instead. That holds, for `load` as for `compile`, on a control
+  system with controllers, which also refuses a schedule as written past
+  the limit; on one without controllers nothing checks the limits, and only
+  `rcp` and `alap_rcp` keep to them. The docstring now says so, and tests
+  hold `load` to what `compile` does on both.
 - **A bare `round_duration(...)` in a kernel says to write
   `pulse.round_duration(...)`.** It is not a pulse operation, so the call
   raised `unknown pulse op: round_duration` and named nothing to write
