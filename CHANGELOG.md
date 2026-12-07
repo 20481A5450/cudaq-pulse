@@ -2023,6 +2023,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A tone change on lines with a delay is made by the drive that plays
+  with it (Fixed #682).** Where a tone was driven on another qudit's line
+  whose delay was larger than its own line's, its change could be placed
+  after the drive that plays with it. Each line's timeline now starts its
+  delay late: a change is made where its line reaches it on that timeline
+  (after a sync, the sync's delay on that line; before any op, the line's
+  delay), and never later than the drive or readout that plays with it.
 - **A kept loop with a measured arm simulates beside a coupling line with
   float arguments (Fixed #650).** Simulating such a program stopped with
   "no outcome on pulse.path for this measurement" when the values, put in,
