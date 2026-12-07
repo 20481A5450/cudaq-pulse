@@ -234,6 +234,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is read-only), a
   coupling named in both orders is refused, and an age far past a law's time
   scale is quick (an hour of a millisecond process in milliseconds).
+- **A reference for the MLIR dialects.** Each dialect has an overview page,
+  Pulse, Classical, and the simulation dialects (`simulation`, `qop`,
+  `cudm`): how its operations work together, the module attributes, timing
+  and tone state, calls and the calibration definitions as `pulse.load` and
+  `pulse.call` see them, and the passes that write and read it. The
+  generated reference pages say what each verifier refuses and give each
+  operation an example, the `simulation` dialect has its generated page, and
+  a step figure on the dialects page follows a program through the dialects
+  and passes. Every MLIR example of the pages and of the ODS descriptions is
+  a whole program that `tests/test_docs_ir_examples.py` parses and verifies
+  with `cudaq-pulse-opt`, and each overview names every operation of its
+  dialect.
 - **Targets in the documentation.** A new "Targets" section of Learn holds
   each kind of device the library is built for, with the same pages for each:
   a target page, a page per shipped system, the target's tutorials and its
