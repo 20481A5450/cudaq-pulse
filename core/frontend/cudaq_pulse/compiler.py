@@ -11,6 +11,7 @@ that pick passes and a schedule, the native build of one specialization, and
 from __future__ import annotations
 
 import dataclasses
+import gc
 import math
 import sys
 import threading
@@ -1227,9 +1228,14 @@ class ScheduledKernel:
 
         # The module schedule reads, which numbers the lines of its events.
         module = self._concrete() if self.rescheduled or self.carriers else self._module
+        from ._system import _Line
+
         with self._lock:
             rows = module.lines()
-        return table(rows, self.quantum_system, self.options.machine)
+            # A qudit with two lines of a role has them only on a control
+            # system with named lines: each is told by its place there.
+            places = module.line_places() if _Line._named else None
+        return table(rows, self.quantum_system, self.options.machine, places)
 
     def segments(self) -> list[Segment]:
         """The segments of the program, separated by variable and blocking waits.
@@ -1665,7 +1671,34 @@ def build(
     calls the caller needs. Raises ``SymbolicValueError`` naming the float
     parameters an integer of the program (a waveform duration, a cast to
     int) was computed from: the module needs their values.
+
+    The cyclic collector waits while it runs: what the trace builds is held
+    by the builder until it returns, so a collection meanwhile would only
+    walk it, and a program of many loops would pay a full walk of a heap
+    that grows with them several times over. The collector is one switch for
+    the process: a build that ends turns it back on, also while one in
+    another thread is still running.
     """
+    collecting = gc.isenabled()
+    try:
+        gc.disable()
+        return _build(fn, trace_args, parameters, target, options, slots, role, max_duration_cycles)
+    finally:
+        if collecting:
+            gc.enable()
+
+
+def _build(
+    fn: Any,
+    trace_args: Sequence[Any],
+    parameters: tuple[str, ...],
+    target: QuantumSystem,
+    options: CompileOptions,
+    slots: int,
+    role: _Role | None,
+    max_duration_cycles: int | None,
+) -> tuple[ScheduledKernel, Any]:
+    """``build``, the cyclic collector aside."""
     from .kernel.bytecode_bridge import _trace_kernel_with_builder
     from .kernel.packed_ir_builder import PackedIRBuilder
 

@@ -347,3 +347,153 @@ def test_the_mapping_backend_is_made_by_the_simulate_function_itself(monkeypatch
     code, names = callers[0]
     assert code is simulate_module._simulate_compiled.__code__
     assert names is vars(simulate_module)
+
+
+@pulse.kernel
+def measured_rounds(a, b, amplitude: float, bend: float):
+    # Two kept rounds: under asap the first is peeled off the loop, and with
+    # the values in place the loop of the one round left folds into its body.
+    da = get_drive_line(a)
+    r = get_readout_line(b)
+    p = get_coupling_line(a, b)
+    drive(da, gaussian(16, bend, 4.0))
+    for _ in range(2):
+        drive(p, square(60, amplitude))
+        if readout(r, square(64, 0.05)):
+            drive(p, square(20, 0.5 * amplitude))
+            drive(da, gaussian(16, bend, 4.0))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+def test_a_kept_loop_with_a_measured_arm_simulates_as_its_rounds_written_out(schedule):
+    qs = _pair(control=_EXCHANGE)
+    psi = np.zeros(9, dtype=complex)
+    psi[[0, 1, 3, 4]] = [0.6, 0.48j, 0.48, 0.42]
+    psi /= np.linalg.norm(psi)
+    results = []
+    for threshold in (0, 1_000_000):
+        lowered = pulse.compile(
+            measured_rounds, quantum_system=qs, schedule=schedule, unroll_threshold=threshold
+        ).lower(*qs.qudits, 0.15, 0.3)
+        results.append(pulse.simulate(lowered, levels=3, initial_state=psi))
+    kept, written = results
+    assert len(kept.measurements) == len(written.measurements) == 2
+    assert [(m.qudit, m.start_ns, m.end_ns) for m in kept.measurements] == [
+        (m.qudit, m.start_ns, m.end_ns) for m in written.measurements
+    ]
+    assert [b.levels for b in kept.branches] == [b.levels for b in written.branches]
+    np.testing.assert_allclose(
+        [b.probability for b in kept.branches],
+        [b.probability for b in written.branches],
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(kept.density_matrix, written.density_matrix, atol=1e-12)
+
+
+@pulse.kernel
+def nested_rounds(a, b, amplitude: float):
+    r = get_readout_line(b)
+    p = get_coupling_line(a, b)
+    for _ in range(1):
+        for _ in range(2):
+            readout(r, square(64, 0.05))
+        drive(p, square(60, amplitude))
+
+
+@pulse.kernel
+def nested_rounds_written_in(a, b):
+    amplitude = 0.15
+    r = get_readout_line(b)
+    p = get_coupling_line(a, b)
+    for _ in range(1):
+        for _ in range(2):
+            readout(r, square(64, 0.05))
+        drive(p, square(60, amplitude))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+def test_a_loop_of_one_round_keeps_its_place_in_the_measurements_iteration(schedule):
+    # With the value put in, the loop of one round folds into its body; the
+    # measurements still carry its iteration, as with the value written in.
+    qs = _pair(control=_EXCHANGE)
+    numbers = []
+    for kernel, args in ((nested_rounds, (0.15,)), (nested_rounds_written_in, ())):
+        lowered = pulse.compile(
+            kernel, quantum_system=qs, schedule=schedule, unroll_threshold=0
+        ).lower(*qs.qudits, *args)
+        result = pulse.simulate(lowered, levels=2)
+        numbers.append([(m.readout, m.iteration) for m in result.measurements])
+    assert numbers[0] == numbers[1] == [(0, (0, 0)), (0, (0, 1))]
+
+
+@pulse.kernel
+def arm_then_round(a, b, amplitude: float, bend: float):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    r = get_readout_line(b)
+    ra = get_readout_line(a)
+    p = get_coupling_line(a, b)
+    if readout(ra, square(32, 0.05)):
+        for _ in range(0):
+            readout(r, square(64, 0.05))
+            drive(p, square(40, amplitude))
+    drive(db, gaussian(16, bend, 4.0))
+    for _ in range(1):
+        drive(p, square(60, amplitude))
+        sync(p, da, db)
+
+
+@pulse.kernel
+def arm_then_round_written_in(a, b):
+    amplitude = 0.15
+    bend = 0.3
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    r = get_readout_line(b)
+    ra = get_readout_line(a)
+    p = get_coupling_line(a, b)
+    if readout(ra, square(32, 0.05)):
+        for _ in range(0):
+            readout(r, square(64, 0.05))
+            drive(p, square(40, amplitude))
+    drive(db, gaussian(16, bend, 4.0))
+    for _ in range(1):
+        drive(p, square(60, amplitude))
+        sync(p, da, db)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "alap_rcp"])
+def test_float_values_play_the_pulses_at_the_times_the_program_was_compiled_with(schedule):
+    # The values fold the loop of one round into its body; the simulation
+    # still plays the program as compiled: its readout where the schedule put
+    # it, its end where the schedule ends, and the state the same program
+    # with the values written in gives.
+    qs = _pair(control=_EXCHANGE)
+    psi = np.array([0.6, 0.48j, 0.48, 0.42], dtype=complex)
+    psi /= np.linalg.norm(psi)
+    compiled = pulse.compile(
+        arm_then_round, quantum_system=qs, schedule=schedule, unroll_threshold=0
+    ).lower(*qs.qudits, 0.15, 0.3)
+    written = pulse.compile(
+        arm_then_round_written_in, quantum_system=qs, schedule=schedule, unroll_threshold=0
+    ).lower(*qs.qudits)
+    floats = pulse.simulate(compiled, levels=2, initial_state=psi)
+    constants = pulse.simulate(written, levels=2, initial_state=psi)
+    readouts = [
+        (e.start_cycles / qs.clock_ghz, (e.start_cycles + e.duration_cycles) / qs.clock_ghz)
+        for e in compiled.schedule
+        if e.kind == "readout"
+    ]
+    end = max(e.start_cycles + e.duration_cycles for e in compiled.schedule) / qs.clock_ghz
+    assert [(m.start_ns, m.end_ns) for m in floats.measurements] == readouts
+    assert floats.times_ns[-1] == pytest.approx(end)
+    assert [(m.readout, m.iteration, m.start_ns) for m in floats.measurements] == [
+        (m.readout, m.iteration, m.start_ns) for m in constants.measurements
+    ]
+    assert floats.times_ns[-1] == pytest.approx(constants.times_ns[-1])
+    np.testing.assert_allclose(
+        [b.probability for b in floats.branches],
+        [b.probability for b in constants.branches],
+        atol=1e-9,
+    )
+    np.testing.assert_allclose(floats.density_matrix, constants.density_matrix, atol=1e-9)

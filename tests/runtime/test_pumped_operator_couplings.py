@@ -24,6 +24,7 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
+from cudaq_pulse.runtime._trajectories import _TrajectoryOscillatorModel, _TrajectoryResult
 
 _DS, _DB = 6, 3
 _FS, _FB = 5.0e9, 8.0e9
@@ -277,3 +278,144 @@ def test_a_virtual_z_on_the_storage_is_followed_in_either_orientation(fb):
     for undone in (-scale * x, -2.0 * scale * x):
         wrong, _ = _simulated(gauged, qs, x, undone, psi0=psi0)
         assert np.abs(wrong - expected).max() > 1e-3
+
+
+def _traced_system(dense_up_to, t1_us=0.0, operator=two_photon, control=pump, fb=_FB):
+    """The pumped pair on the model that simulates a register larger than
+    *dense_up_to* by trajectories; the buffer decays with T1 *t1_us*."""
+    return pulse.quantum_system(
+        name="pumped_pair",
+        qudits={
+            0: PhysicalQudit(0, _FS, 0.0, 0.0, anharmonicity_hz=None),
+            1: PhysicalQudit(1, fb, t1_us, 2.0 * t1_us, anharmonicity_hz=None),
+        },
+        couplings=[Coupling((0, 1), 0.0, operator=operator, control=control)],
+        model=_TrajectoryOscillatorModel(levels={0: _DS, 1: _DB}, dense_up_to=dense_up_to),
+    )
+
+
+@pytest.mark.parametrize("detuning_hz", [0.0, 1.0e6])
+def test_trajectories_of_a_closed_pump_are_the_reference(detuning_hz):
+    # Without decay every trajectory is the reference's state.
+    qs = _traced_system(0)
+    s, b = qs.qudits[0], qs.qudits[1]
+    lowered = pulse.compile(pumped, quantum_system=qs).lower(s, b, 0.2, detuning_hz, 1.0, 400)
+    psi0 = (_fock(2, 0) + _fock(1, 0)) / math.sqrt(2.0)
+    traced = pulse.simulate(lowered, initial_state=psi0, shots_count=4, seed=1)
+    assert type(traced) is _TrajectoryResult
+    psi = _reference([(2.0e6 * np.exp(0.2j), 200.0)], detuning_hz, psi0)
+    assert _close(np.asarray(traced.density_matrix), psi, 1e-8)
+
+
+_MIXED = (_fock(2, 0) + _fock(1, 0)) / math.sqrt(2.0)
+
+# The density-matrix cases above, each as (kernel, system, arguments, start,
+# compile options): a trajectory of each without decay is the state the
+# density matrix holds.
+_CASES = {
+    "resonant": (pumped, {}, (0.3, 0.0, 1.0, 400), _fock(2, 0), {}),
+    "operator turning the other way": (
+        pumped,
+        {"operator": two_photon_up},
+        (0.3, 0.0, 1.0, 400),
+        _fock(0, 1),
+        {},
+    ),
+    "detuned": (pumped, {}, (0.2, -2.5e6, 1.0, 400), _MIXED, {}),
+    "complex amplitude": (pumped, {}, (0.0, 0.0, complex(np.exp(0.3j)), 400), _fock(2, 0), {}),
+    "shaped through a complex control": (
+        shaped,
+        {"control": bent},
+        (0.8, complex(np.exp(0.7j)), 400),
+        _fock(2, 0),
+        {},
+    ),
+    "kept loop": (rounds_of_pumps, {}, (0.25, 1.5e6, 10), _fock(2, 0), {"unroll_threshold": 0}),
+    "storage below half the buffer": (
+        pumped,
+        {"fb": 12.0e9},
+        (0.3, 1.3e6, 1.0, 400),
+        _MIXED,
+        {},
+    ),
+    "storage below half the buffer, resonant": (
+        pumped,
+        {"fb": 12.0e9},
+        (0.3, 0.0, 1.0, 400),
+        _MIXED,
+        {},
+    ),
+    "virtual Z followed, w < 0": (gauged, {}, (0.7, 0.0), _fock(0, 0), {}),
+    "virtual Z followed, w > 0": (gauged, {"fb": 12.0e9}, (0.7, 0.0), _fock(0, 0), {}),
+}
+
+
+def _both(name, t1_us, shots, seed, **simulated):
+    """Case *name* simulated as a density matrix on the dense model and by
+    *shots* trajectories, the buffer's T1 *t1_us*; *simulated* goes to
+    both simulations."""
+    kernel, system, arguments, psi0, options = _CASES[name]
+    results = []
+    for dense_up_to, count in ((10**6, None), (0, shots)):
+        qs = _traced_system(dense_up_to, t1_us=t1_us, **system)
+        s, b = qs.qudits[0], qs.qudits[1]
+        lowered = pulse.compile(kernel, quantum_system=qs, **options).lower(s, b, *arguments)
+        results.append(
+            pulse.simulate(lowered, initial_state=psi0, shots_count=count, seed=seed, **simulated)
+        )
+    dense, traced = results
+    assert type(dense) is pulse.SimulationResult and type(traced) is _TrajectoryResult
+    return dense, traced
+
+
+@pytest.mark.parametrize("name", list(_CASES))
+def test_trajectories_of_each_closed_case_are_the_density_matrix(name):
+    # The two steppers differ by 1.6e-7 on the virtual Z's strong 6 ns
+    # displacements at the default step and agree as the step shrinks
+    # (4e-9 at 0.01 ns): those cases take the shorter step.
+    simulated = {"dt_ns": 0.01} if _CASES[name][0] is gauged else {}
+    dense, traced = _both(name, 0.0, 2, 1, **simulated)
+    rho = np.asarray(dense.density_matrix)
+    assert np.abs(np.asarray(traced.density_matrix) - rho).max() < 1e-8
+
+
+def test_trajectories_follow_a_virtual_z_in_either_orientation():
+    # The trajectory path follows the storage's Z as the density matrix
+    # does: the state is the plain one turned by e^{-i x n_s}.
+    x = 0.7
+    n_s = np.tile(np.arange(_DS), _DB)
+    turn = np.exp(-1j * x * n_s)
+    for fb in (_FB, 12.0e9):
+        states = []
+        for theta in (0.0, x):
+            qs = _traced_system(0, fb=fb)
+            s, b = qs.qudits[0], qs.qudits[1]
+            lowered = pulse.compile(gauged, quantum_system=qs).lower(s, b, theta, 0.0)
+            traced = pulse.simulate(lowered, initial_state=_fock(0, 0), shots_count=2, seed=1)
+            states.append(np.asarray(traced.density_matrix))
+        plain, turned = states
+        assert abs(plain[_DS, _DS]) > 1e-4
+        expected = turn[:, None] * plain * turn.conj()[None, :]
+        assert np.abs(turned - expected).max() < 1e-9
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "resonant",
+        "storage below half the buffer, resonant",
+        pytest.param("storage below half the buffer", marks=pytest.mark.level2),
+        "virtual Z followed, w < 0",
+        "virtual Z followed, w > 0",
+    ],
+)
+def test_trajectories_of_a_pump_on_a_lossy_buffer_agree_with_the_density_matrix(name):
+    # The buffer decays (T1 = 0.1 us): each level population of both qudits
+    # is within its stated error of the density matrix's.
+    dense, traced = _both(name, 0.1, 2000, 3)
+    assert max(dense.level_populations(1)[1:]) > 1e-2
+    for q in dense.qudits:
+        means, errors, _ = traced._level_populations_with_errors(q)
+        for p, m, e in zip(dense.level_populations(q), means, errors, strict=True):
+            # A level no trajectory reaches holds rounding alone.
+            assert abs(m - p) <= e + 1e-12, (q, p, m, e)

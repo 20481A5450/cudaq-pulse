@@ -887,11 +887,43 @@ for the caller until then. The function it runs is scheduled already and
 records its length, takes lines, tones, ``f64`` and ``i64``, returns the
 lines and tones it takes and the measurements its readouts make, and holds
 drives, readouts, waits of a fixed length, syncs and changes of a tone's
-phase or frequency; on a control system of several controllers
-a call is refused. The classical functions the entry calls are scheduled as
+phase or frequency. The classical functions the entry calls are scheduled as
 a compiled kernel's are, with the latencies, links and controllers of the
 control system. ``schedule=`` is refused for a function that is scheduled
 already.
+
+On a control system whose controllers start operations on grids coarser
+than one program cycle (a slower clock, or several cycles per timestep), one
+definition serves every controller:
+
+- A call starts on the grids of the lines it has operations on: on a line of
+  a 1.0 GHz controller and one of a 2.4 GHz controller, on a 12 GHz program
+  clock, at a multiple of 60 program cycles (12 and 5).
+- A definition whose own schedule fits those grids (each of its drives,
+  readouts and waits starts on a multiple of its line's grid) and, with
+  ``"rcp"`` or ``"alap_rcp"``, the limits runs as it is. Otherwise the call
+  runs a copy of it scheduled again for those grids: its operations alone,
+  from cycle 0, each as early as its lines and syncs (and, with ``"rcp"`` or
+  ``"alap_rcp"``, its lanes) allow, named after the definition and the grid
+  of each line argument (``@cx.grid12.5``; the limits' part, below, follows
+  under limits) and stating ``pulse.line_grids``. The copy keeps the order
+  each line gives its operations, but not a gap its writer left without a
+  wait. It is made once per set of grids and shared by every call that
+  needs it, and the definition itself is not changed.
+- A sync of lines on different grids is placed on their common grid, as one
+  written in place is, so a call hands those lines on there.
+- In a branch on readouts a call waits, line by line, until their outcomes
+  reach each line's controller (the feedback and peer latencies), whether a
+  readout written in place or a call that returns its record made them.
+
+A call is one unit: the operations of its definition keep their places
+relative to each other. Where the lines of a gate are on different grids,
+the operations written in place may move apart inside it under ``"alap"``,
+``"rcp"`` or ``"alap_rcp"``, and the two schedules differ there; each line
+plays the same operations in the same order. Calls on lines with a delay,
+in a program with a longest duration, and under ``"rcp"`` or ``"alap_rcp"``
+on controllers whose starts are not known exactly (no shared reference
+clock, or a clock skew), are refused.
 
 A readout is a gate like any other: the function a call runs may return
 the measurement its readout makes, and whatever reads it (a branch, a
@@ -1000,8 +1032,8 @@ limits is run as it is. The function itself is not changed, and it is not a
 program of its own once no call runs it. A function that keeps the limits,
 and every function under ``"asap"`` and ``"alap"``, runs as it is written.
 On lines whose controller starts operations less often than every cycle
-of the program clock no copy is made yet, and such a call is refused,
-naming the controller's step.
+of the program clock the copy is scheduled for their grids as well, and
+named after both (``@layer.grid2.limit4.2``; see the grids above).
 
 A backend sees the copy where it sees the call. The module the schedule
 passes leave keeps its calls, each naming the function it runs, the copy

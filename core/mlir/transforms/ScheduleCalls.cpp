@@ -40,6 +40,17 @@
 // is never changed, and stays a definition when no call runs it any more
 // (calledFunctions).
 //
+// On lines whose controllers start operations on a grid coarser than one
+// cycle, a definition's own schedule need not fit them: its second drive
+// may start at its cycle 10 on a line that starts operations every 4. A
+// call whose definition does not fit the grids of the lines it is called on
+// runs a copy of the definition scheduled again for them (copiesForGrids):
+// a private function beside the definition, named after it and the grid of
+// each of its lines (@two.grid4), made once per set of grids and shared by
+// every call on such lines; under resource limits it is scheduled under
+// them too and named after both (@two.grid4.limit1.2). The definition
+// itself is never changed, and a call it fits runs it as it is.
+//
 // Reached by the schedule pass on a module that holds pulse.call ops
 // (ScheduleAlap.cpp, scheduleWithCalls) and by the pass that places phase
 // and frequency changes (FrameChanges.cpp) on such a module: both run on
@@ -85,6 +96,8 @@
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 
+#include <numeric>
+
 namespace pulse {
 
 /// The attribute of a block that wraps a call for the rounds of a schedule,
@@ -93,6 +106,15 @@ namespace pulse {
 /// local start, cycles) each, in the definition's order.
 extern const char kCallProxyAttr[] = "pulse.call_proxy";
 extern const char kCallPulsesAttr[] = "pulse.call_pulses";
+/// On a call's wrapper: for each result, the wrapper input that is the
+/// readout line whose readout makes it (a measurement the function returns),
+/// else -1. The controller of that line reads the outcome, as a readout
+/// written in place does.
+extern const char kCallReadersAttr[] = "pulse.call_readers";
+
+/// On a wrapper that lasts past its call's definition (syncsOnGrids): the
+/// length of the definition, which the call states once it is placed.
+constexpr llvm::StringLiteral kCallLengthAttr = "pulse.call_length";
 
 /// The definitions of `module`: the functions its pulse.call ops run, the
 /// copies the schedule passes made (pulse.scheduled_from), and the
@@ -533,13 +555,6 @@ copyUnderLimits(CallOp call, mlir::func::FuncOp callee,
            << call.getCallee()
            << ", which has more pulses at once than may run at once, ";
   };
-  // A copy's operations would start where the limits put them, also
-  // between the instants such a controller starts one.
-  if (LineGrid(module).enabled())
-    return refuse() << "on lines whose controller starts operations every "
-                    << LineGrid(module).lcm()
-                    << " cycles; the schedule passes do not schedule a "
-                       "definition again for such lines yet";
   if (auto found = module.lookupSymbol<mlir::func::FuncOp>(name)) {
     auto from =
         found->getAttrOfType<mlir::FlatSymbolRefAttr>(kScheduledFromAttr);
@@ -566,6 +581,31 @@ copyUnderLimits(CallOp call, mlir::func::FuncOp callee,
 
 } // namespace
 
+/// For each result of `runner`, the place among the line and tone
+/// arguments of the readout line whose readout makes it, else -1.
+static mlir::DenseI64ArrayAttr readersOf(mlir::func::FuncOp runner) {
+  llvm::SmallVector<int64_t> places(runner.getNumArguments(), -1);
+  int64_t place = 0;
+  for (auto [index, type] : llvm::enumerate(runner.getArgumentTypes()))
+    if (isLineOrTone(type))
+      places[index] = place++;
+  llvm::SmallVector<int64_t> readers;
+  for (mlir::Value value :
+       runner.getBody().front().getTerminator()->getOperands()) {
+    int64_t reader = -1;
+    if (auto readout = value.getDefiningOp<ReadoutOp>()) {
+      mlir::Value line = readout.getLine();
+      while (mlir::Value before = linearPredecessor(line))
+        line = before;
+      auto argument = mlir::dyn_cast<mlir::BlockArgument>(line);
+      if (argument && argument.getOwner() == &runner.getBody().front())
+        reader = places[argument.getArgNumber()];
+    }
+    readers.push_back(reader);
+  }
+  return mlir::DenseI64ArrayAttr::get(runner.getContext(), readers);
+}
+
 /// Wraps every pulse.call of `function` in a pulse.schedule_block that
 /// states its definition's footprint (measured once per definition with
 /// `writeShape`, the schedule passes' own) and holds the call alone. Under
@@ -573,9 +613,11 @@ copyUnderLimits(CallOp call, mlir::func::FuncOp callee,
 /// whose definition has more pulses at once than may run at once is made
 /// to run the definition's copy under the limits (copyUnderLimits). With
 /// `readoutDelays` (a readout line's record is ready later than its readout
-/// ends, by qudit), the footprint of a function that returns a measurement
-/// is measured at each call, on the call's own lines, on the function the
-/// call runs. Fails, with an error, at a call the passes do not place.
+/// ends, by qudit or by the controller that reads it), the footprint of a
+/// function that returns a measurement is measured at each call, on the
+/// call's own lines, on the function the call runs, and the wrapper states
+/// which of its inputs reads each measurement (kCallReadersAttr). Fails,
+/// with an error, at a call the passes do not place.
 mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
           llvm::function_ref<void(ScheduleBlockOp)> writeShape,
@@ -656,6 +698,8 @@ wrapCalls(mlir::func::FuncOp function,
     block->setAttr("out_source", footprint.source);
     block->setAttr(kCallPulsesAttr, footprint.pulses);
     block->setAttr(kCallProxyAttr, unit);
+    if (readoutDelays && returnsRecord(runner)) [[unlikely]]
+      block->setAttr(kCallReadersAttr, readersOf(runner));
   }
   return mlir::success();
 }
@@ -666,9 +710,11 @@ void unwrapCall(ScheduleBlockOp block) {
   mlir::Block &body = block.getBody().front();
   auto call = mlir::cast<CallOp>(body.front());
   if (std::optional<int64_t> start = startCycles(block)) {
+    auto length = block->getAttrOfType<mlir::IntegerAttr>(kCallLengthAttr);
+    if (!length) [[likely]]
+      length = block->getAttrOfType<mlir::IntegerAttr>("length_cycles");
     call.setStartCycles(*start);
-    call.setDurationCycles(
-        block->getAttrOfType<mlir::IntegerAttr>("length_cycles").getInt());
+    call.setDurationCycles(length.getInt());
     call.setPeriodCycles(periodCycles(block));
   }
   mlir::Operation *yield = body.getTerminator();
@@ -1049,6 +1095,485 @@ mlir::FailureOr<bool> standInForCalls(mlir::ModuleOp standing) {
   for (mlir::Operation *callee : callees)
     callee->erase();
   return true;
+}
+
+namespace {
+
+/// Per line argument of a definition, in their order, the grid of the line
+/// a call gives for it.
+using Grids = llvm::SmallVector<int64_t, 4>;
+
+/// The place of each argument of `callee` among its line arguments; -1 for
+/// an argument that is not a line.
+llvm::SmallVector<int, 8> lineRanks(mlir::func::FuncOp callee) {
+  llvm::SmallVector<int, 8> ranks;
+  int rank = 0;
+  for (mlir::Type type : callee.getArgumentTypes())
+    ranks.push_back(isLine(type) ? rank++ : -1);
+  return ranks;
+}
+
+/// The grid of the line `line` of `callee` is a version of, on lines on
+/// `grids` (by line argument); 0 for a value that continues no line
+/// argument.
+int64_t gridOfLine(mlir::func::FuncOp callee, llvm::ArrayRef<int> ranks,
+                   llvm::ArrayRef<int64_t> grids, mlir::Value line) {
+  int argument = rootArgument(callee, line);
+  if (argument < 0 || ranks[argument] < 0 ||
+      static_cast<size_t>(ranks[argument]) >= grids.size())
+    return 0;
+  return grids[ranks[argument]];
+}
+
+/// The instant of each sync of `callee` on lines on `grids`, in the
+/// function's own time: where the latest of its lines is free, on the least
+/// common multiple of their grids, as a sync written in place is placed.
+/// Also, by sync, the instant without that rounding.
+void syncInstants(
+    mlir::func::FuncOp callee, llvm::ArrayRef<int64_t> grids,
+    llvm::DenseMap<mlir::Operation *, std::pair<int64_t, int64_t>> &instants) {
+  llvm::SmallVector<int, 8> ranks = lineRanks(callee);
+  llvm::DenseMap<mlir::Value, int64_t> free;
+  for (mlir::Operation &op : callee.getBody().front()) {
+    if (mlir::isa<DriveOp, ReadoutOp, WaitOp>(op)) {
+      std::optional<int64_t> start = startCycles(&op);
+      std::optional<int64_t> duration = durationCycles(&op);
+      if (start && duration)
+        free[op.getResult(0)] = *start + *duration;
+    } else if (auto sync = mlir::dyn_cast<SyncOp>(op)) {
+      int64_t at = 0, step = 1;
+      for (mlir::Value line : sync.getLines()) {
+        at = std::max(at, free.lookup(line));
+        if (int64_t each = gridOfLine(callee, ranks, grids, line))
+          step = std::lcm(step, each);
+      }
+      int64_t placed = LineGrid::roundUp(at, step);
+      instants[sync] = {placed, at};
+      for (mlir::Value line : sync.getResults())
+        free[line] = placed;
+    }
+  }
+}
+
+/// Whether the schedule `callee` has fits lines on `grids`: each of its
+/// drives, readouts and waits starts, in the function's own time, on a
+/// multiple of the grid of its line, and each sync that an operation of the
+/// function follows is where it would be on those lines. A call that starts
+/// on the grid of every line it has an operation on then has each
+/// operation on its line's grid.
+bool fitsGrids(mlir::func::FuncOp callee, llvm::ArrayRef<int64_t> grids) {
+  llvm::SmallVector<int, 8> ranks = lineRanks(callee);
+  bool synced = false;
+  for (mlir::Operation &op : callee.getBody().front()) {
+    synced |= mlir::isa<SyncOp>(op);
+    if (!mlir::isa<DriveOp, ReadoutOp, WaitOp>(op))
+      continue;
+    std::optional<int64_t> start = startCycles(&op);
+    int64_t grid = gridOfLine(callee, ranks, grids, op.getOperand(0));
+    if (!start || grid == 0 || *start % grid != 0)
+      return false;
+  }
+  if (!synced)
+    return true;
+  llvm::DenseMap<mlir::Operation *, std::pair<int64_t, int64_t>> instants;
+  syncInstants(callee, grids, instants);
+  mlir::Operation *end = callee.getBody().front().getTerminator();
+  for (auto [sync, instant] : instants)
+    if (instant.first != instant.second)
+      for (mlir::Operation *user : sync->getUsers())
+        if (user != end)
+          return false;
+  return true;
+}
+
+/// The name of the copy of `definition` scheduled for lines on `grids`
+/// under `limits` (none, or as copyName takes them): the definition's name,
+/// then the grid of each of its lines, then the limits' part (@two.grid4,
+/// @cx.grid4.3, @cx.grid4.3.limit2.1).
+std::string gridCopyName(mlir::func::FuncOp definition,
+                         llvm::ArrayRef<int64_t> grids,
+                         llvm::ArrayRef<int64_t> limits) {
+  std::string name = (definition.getSymName() + ".grid").str();
+  for (auto [index, grid] : llvm::enumerate(grids)) {
+    if (index)
+      name += '.';
+    name += std::to_string(grid);
+  }
+  return limits.empty() ? name : copyName(name, limits);
+}
+
+/// The copy of `callee` scheduled for lines on `grids`, named `name`, not in
+/// a module yet. Its operations are scheduled as they would be alone in a
+/// program, from cycle 0, on lines of controllers with those grids, each as
+/// early as its lines allow (and its lanes, under `limits`: none, or
+/// drives, readouts, the switch penalty and the feedback latency a readout
+/// holds its line for); then its phase and frequency changes are placed and
+/// it records where its last operation ends. Null where that fails, with
+/// the errors of the passes.
+mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
+                                llvm::ArrayRef<int64_t> grids,
+                                llvm::StringRef name, mlir::ModuleOp module,
+                                llvm::ArrayRef<int64_t> limits) {
+  mlir::MLIRContext *context = callee.getContext();
+  mlir::Location loc = callee.getLoc();
+  mlir::Block &body = callee.getBody().front();
+  unsigned count = callee.getNumArguments();
+
+  // A tone stands with the line the definition first plays it on.
+  llvm::SmallVector<int, 8> toneOf(count, -1);
+  llvm::SmallVector<bool, 8> paired(count, false);
+  for (mlir::Operation &op : body) {
+    if (!mlir::isa<DriveOp, ReadoutOp>(op))
+      continue;
+    int line = rootArgument(callee, op.getOperand(0));
+    int tone = rootArgument(callee, op.getOperand(2));
+    if (line >= 0 && tone >= 0 && toneOf[line] < 0 && !paired[tone]) {
+      toneOf[line] = tone;
+      paired[tone] = true;
+    }
+  }
+
+  // A program of its own: the definition's operations on lines it
+  // acquires, each line on a controller of its own with its grid.
+  mlir::OwningOpRef<mlir::ModuleOp> scratch(mlir::ModuleOp::create(loc));
+  llvm::SmallVector<mlir::Type, 4> numbers;
+  for (mlir::Type type : callee.getArgumentTypes())
+    if (!isLineOrTone(type))
+      numbers.push_back(type);
+  auto host = mlir::func::FuncOp::create(
+      loc, "host", mlir::FunctionType::get(context, numbers, {}));
+  scratch->push_back(host);
+  mlir::Block *entry = host.addEntryBlock();
+  mlir::OpBuilder builder = mlir::OpBuilder::atBlockEnd(entry);
+  mlir::Type i64 = mlir::IntegerType::get(context, 64);
+  int64_t qudits = 0;
+  auto acquire = [&](bool drive, mlir::Type line) {
+    mlir::OperationState qudit(loc, "pulse.qudit_alloc");
+    qudit.addAttribute("qudit", mlir::IntegerAttr::get(i64, qudits++));
+    qudit.addTypes({QuditType::get(context)});
+    mlir::OperationState acquired(loc, drive ? "pulse.get_drive_line"
+                                             : "pulse.get_readout_line");
+    acquired.addOperands({builder.create(qudit)->getResult(0)});
+    acquired.addTypes({line, ToneType::get(context)});
+    return builder.create(acquired);
+  };
+  ControlSystemAttr system = controlSystemOf(module);
+  bool persistent = persistentFrames(module);
+  llvm::SmallVector<LineAttr, 4> lines;
+  llvm::SmallVector<ControllerAttr, 4> controllers;
+  mlir::IRMapping mapping;
+  unsigned number = 0;
+  for (auto [index, parameter] : llvm::enumerate(body.getArguments())) {
+    mlir::Type type = parameter.getType();
+    if (!isLineOrTone(type)) {
+      mapping.map(parameter, entry->getArgument(number++));
+      continue;
+    }
+    if (!isLine(type))
+      continue;
+    bool drive = mlir::isa<DriveLineType>(type);
+    auto place = static_cast<int64_t>(controllers.size());
+    const int64_t reached[] = {qudits};
+    lines.push_back(LineAttr::get(
+        context, drive ? LineKind::Drive : LineKind::Readout, reached,
+        /*max_concurrent_tones=*/1, /*delay_cycles=*/0, /*controller=*/place,
+        /*fine_cycles=*/0));
+    controllers.push_back(ControllerAttr::get(
+        context, grids[place], /*clock_ratio_numerator=*/1,
+        /*clock_ratio_denominator=*/1, /*feedback_latency_cycles=*/0,
+        /*peer_latency_cycles=*/0,
+        llvm::ArrayRef<std::pair<int64_t, int64_t>>(),
+        /*peer_latency_stated=*/false, /*start_uncertainty_cycles=*/0,
+        persistent, /*blocks_on_calls=*/false, /*max_duration_cycles=*/0));
+    mlir::Operation *acquired = acquire(drive, type);
+    mapping.map(parameter, acquired->getResult(0));
+    if (toneOf[index] >= 0)
+      mapping.map(body.getArgument(toneOf[index]), acquired->getResult(1));
+  }
+  for (auto [index, parameter] : llvm::enumerate(body.getArguments()))
+    if (mlir::isa<ToneType>(parameter.getType()) && !paired[index])
+      mapping.map(
+          parameter,
+          acquire(/*drive=*/true, DriveLineType::get(context))->getResult(1));
+  scratch->getOperation()->setAttr(
+      kControlSystemAttr,
+      ControlSystemAttr::get(
+          context, system ? system.getClockPeriodFsNumerator() : 1000000,
+          system ? system.getClockPeriodFsDenominator() : 1, lines,
+          controllers));
+  size_t prelude = entry->getOperations().size();
+  for (mlir::Operation &op : body.without_terminator()) {
+    mlir::Operation *made = builder.clone(op, mapping);
+    made->removeAttr("pulse.unconsumed");
+    setTiming(made, std::nullopt, std::nullopt, {});
+  }
+  mlir::func::ReturnOp::create(builder, loc);
+
+  mlir::PassManager pm(context);
+  pm.enableVerifier(false);
+  pm.addPass(createPulseScheduleModulePass(
+      /*limits=*/!limits.empty(), limits.empty() ? 0 : limits[0],
+      limits.empty() ? 0 : limits[1],
+      /*readoutLatency=*/limits.empty() ? 0 : limits[3],
+      limits.empty() ? 0 : limits[2], /*isAlap=*/false));
+  pm.addPass(createPulseFrameChangesPass());
+  if (mlir::failed(pm.run(*scratch)))
+    return {};
+
+  // The definition again, each operation with the place it has there.
+  auto made = mlir::cast<mlir::func::FuncOp>(callee->clone());
+  made.setSymName(name);
+  made.setPrivate();
+  auto from = std::next(entry->begin(), static_cast<ptrdiff_t>(prelude));
+  int64_t end = 0;
+  for (mlir::Operation &op : made.getBody().front().without_terminator()) {
+    if (from == entry->end() || from->getName() != op.getName()) {
+      made->destroy();
+      return {};
+    }
+    // An op without properties (a waveform, a constant) has no storage to
+    // copy from: copyProperties would read through a null pointer.
+    if (op.getPropertiesStorageSize() != 0)
+      op.copyProperties(from->getPropertiesStorage());
+    op.setDiscardableAttrs(from->getDiscardableAttrDictionary());
+    if (std::optional<int64_t> start = startCycles(&op))
+      end = std::max(end, *start + durationCycles(&op).value_or(0));
+    ++from;
+  }
+  made->setAttr(kLengthCyclesAttr, mlir::IntegerAttr::get(i64, end));
+  made->setAttr(kScheduleStateAttr, host->getAttr(kScheduleStateAttr));
+  made->setAttr(kScheduledFromAttr,
+                mlir::FlatSymbolRefAttr::get(context, callee.getSymName()));
+  made->setAttr(kLineGridsAttr, mlir::DenseI64ArrayAttr::get(context, grids));
+  if (!limits.empty())
+    made->setAttr(kLaneLimitsAttr,
+                  mlir::DenseI64ArrayAttr::get(context, limits));
+  return made;
+}
+
+/// The drives and readouts of `callee`, as a footprint lists them for the
+/// lanes (fitsLimits): (0 for a drive or 1 for a readout, start, cycles).
+llvm::SmallVector<int64_t> pulsesOf(mlir::func::FuncOp callee) {
+  llvm::SmallVector<int64_t> pulses;
+  for (mlir::Operation &op : callee.getBody().front()) {
+    bool readout = mlir::isa<ReadoutOp>(op);
+    if (!readout && !mlir::isa<DriveOp>(op))
+      continue;
+    std::optional<int64_t> start = startCycles(&op);
+    std::optional<int64_t> cycles = durationCycles(&op);
+    if (start && cycles)
+      pulses.append({readout ? 1 : 0, *start, *cycles});
+  }
+  return pulses;
+}
+
+} // namespace
+
+/// On lines whose controllers start operations on different grids: the
+/// shape each wrapper of a call in `function` states (wrapCalls) for a line
+/// the function it runs takes or hands on at a sync is the sync's instant
+/// on the least common multiple of its lines' grids at this call, as a sync
+/// written in place is placed, not where the latest of its lines is free.
+void syncsOnGrids(mlir::func::FuncOp function) {
+  auto module = function->getParentOfType<mlir::ModuleOp>();
+  if (!module)
+    return;
+  const LineGrid grid(module);
+  if (!grid.perLine())
+    return;
+  AllocationTracer trace;
+  mlir::MLIRContext *context = function.getContext();
+  function.walk([&](ScheduleBlockOp block) {
+    if (!block->hasAttr(kCallProxyAttr))
+      return;
+    auto call = mlir::dyn_cast<CallOp>(block.getBody().front().front());
+    auto callee =
+        call ? module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr())
+             : mlir::func::FuncOp();
+    if (!callee || callee.isExternal())
+      return;
+    Grids grids;
+    for (mlir::Value input : block.getInputs())
+      if (isLine(input.getType()))
+        grids.push_back(grid.of(input, trace));
+    llvm::DenseMap<mlir::Operation *, std::pair<int64_t, int64_t>> instants;
+    syncInstants(callee, grids, instants);
+    auto later = [&](mlir::Operation *op) -> std::optional<int64_t> {
+      auto found = instants.find(op);
+      if (found == instants.end() ||
+          found->second.first == found->second.second)
+        return std::nullopt;
+      return found->second.first;
+    };
+    auto array = [&](llvm::StringRef name) {
+      llvm::SmallVector<int64_t> values;
+      if (auto stated = block->getAttrOfType<mlir::DenseI64ArrayAttr>(name))
+        values.assign(stated.asArrayRef().begin(), stated.asArrayRef().end());
+      return values;
+    };
+    llvm::SmallVector<int64_t> in = array("in_offset_cycles");
+    llvm::SmallVector<int64_t> out = array("out_offset_cycles");
+    bool changed = false;
+    size_t input = 0;
+    for (mlir::BlockArgument parameter : callee.getArguments()) {
+      if (!isLineOrTone(parameter.getType()))
+        continue;
+      size_t place = input++;
+      if (!isLine(parameter.getType()) || place >= in.size() || in[place] < 0)
+        continue;
+      for (mlir::Operation *user : parameter.getUsers())
+        if (std::optional<int64_t> at = later(user); at && *at > in[place]) {
+          in[place] = *at;
+          changed = true;
+        }
+    }
+    for (auto [place, handed] : llvm::enumerate(
+             callee.getBody().front().getTerminator()->getOperands())) {
+      if (place >= out.size() || out[place] < 0 || !isLine(handed.getType()))
+        continue;
+      if (mlir::Operation *made = handed.getDefiningOp())
+        if (std::optional<int64_t> at = later(made); at && *at > out[place]) {
+          out[place] = *at;
+          changed = true;
+        }
+    }
+    if (!changed)
+      return;
+    block->setAttr("in_offset_cycles",
+                   mlir::DenseI64ArrayAttr::get(context, in));
+    block->setAttr("out_offset_cycles",
+                   mlir::DenseI64ArrayAttr::get(context, out));
+    // A sync placed after the function's last operation ends the program no
+    // earlier than its instant, as one written in place does; the call
+    // itself lasts as long as its function.
+    auto length = block->getAttrOfType<mlir::IntegerAttr>("length_cycles");
+    int64_t until = length ? length.getInt() : 0;
+    for (int64_t at : out)
+      until = std::max(until, at);
+    if (length && until > length.getInt()) {
+      block->setAttr(kCallLengthAttr, length);
+      block->setAttr("length_cycles",
+                     mlir::IntegerAttr::get(length.getType(), until));
+    }
+  });
+}
+
+/// Makes each pulse.call of `function` whose definition's schedule does not
+/// fit the grids of the lines it is called on, or under resource limits
+/// `limits` (drives, readouts, switch penalty, feedback latency) has more
+/// pulses at once than may run at once, run a copy of the definition
+/// scheduled for those grids under the limits (scheduledFor): one copy per
+/// definition and set of grids, shared by every call that needs it, found
+/// in the module or made there. Calls the definition fits, and modules
+/// whose lines start operations on every cycle (wrapCalls makes a copy
+/// under the limits there), are left as they are. Fails, with an error at
+/// the call, where a copy cannot be made or the module holds a function of
+/// that name that is not one.
+mlir::LogicalResult copiesForGrids(mlir::func::FuncOp function,
+                                   llvm::ArrayRef<int64_t> limits) {
+  auto module = function->getParentOfType<mlir::ModuleOp>();
+  if (!module)
+    return mlir::success();
+  const LineGrid grid(module);
+  if (!grid.enabled())
+    return mlir::success();
+  llvm::SmallVector<CallOp> calls;
+  function.walk([&](CallOp call) { calls.push_back(call); });
+  // The grids of each call's lines, read before any function is added.
+  llvm::SmallVector<Grids, 0> gridsOf;
+  AllocationTracer trace;
+  for (CallOp call : calls) {
+    Grids &grids = gridsOf.emplace_back();
+    for (mlir::Value argument : call.getArgs())
+      if (isLine(argument.getType()))
+        grids.push_back(grid.of(argument, trace));
+  }
+  // Per definition, what runs for each set of grids met so far.
+  llvm::DenseMap<mlir::Operation *,
+                 llvm::SmallVector<std::pair<Grids, mlir::func::FuncOp>, 2>>
+      runs;
+  llvm::SmallPtrSet<mlir::Operation *, 8> checked;
+  for (auto [nth, call] : llvm::enumerate(calls)) {
+    // wrapCalls refuses a call that states a start or runs no body.
+    if (call.getStartCycles())
+      continue;
+    auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
+    if (!callee || callee.isExternal())
+      continue;
+    if (checked.insert(callee.getOperation()).second &&
+        mlir::failed(checkPlaceable(call, callee)))
+      return mlir::failure();
+    const Grids &grids = gridsOf[nth];
+    auto &known = runs[callee.getOperation()];
+    auto found = llvm::find_if(
+        known, [&](const auto &entry) { return entry.first == grids; });
+    if (found == known.end()) {
+      mlir::func::FuncOp chosen = callee;
+      if (!fitsGrids(callee, grids) ||
+          (!limits.empty() && !fitsLimits(pulsesOf(callee), limits))) {
+        // A copy's copy is made of the definition it was made of.
+        mlir::func::FuncOp definition = callee;
+        if (auto from = callee->getAttrOfType<mlir::FlatSymbolRefAttr>(
+                kScheduledFromAttr))
+          if (auto source = module.lookupSymbol<mlir::func::FuncOp>(from))
+            definition = source;
+        // As copyUnderLimits keys them: in a definition that reads nothing
+        // out the latency changes nothing.
+        int64_t key[4] = {};
+        if (!limits.empty()) {
+          llvm::copy(limits.take_front(4), key);
+          if (!definition
+                   .walk(
+                       [](ReadoutOp) { return mlir::WalkResult::interrupt(); })
+                   .wasInterrupted())
+            key[3] = 0;
+        }
+        llvm::ArrayRef<int64_t> keyed = limits.empty()
+                                            ? llvm::ArrayRef<int64_t>()
+                                            : llvm::ArrayRef<int64_t>(key);
+        std::string name = gridCopyName(definition, grids, keyed);
+        chosen = module.lookupSymbol<mlir::func::FuncOp>(name);
+        if (chosen) {
+          auto from = chosen->getAttrOfType<mlir::FlatSymbolRefAttr>(
+              kScheduledFromAttr);
+          auto stated =
+              chosen->getAttrOfType<mlir::DenseI64ArrayAttr>(kLineGridsAttr);
+          auto lanes =
+              chosen->getAttrOfType<mlir::DenseI64ArrayAttr>(kLaneLimitsAttr);
+          if (chosen.isExternal() || !from ||
+              from.getValue() != definition.getSymName() || !stated ||
+              stated.asArrayRef() != llvm::ArrayRef<int64_t>(grids) ||
+              (lanes ? lanes.asArrayRef() : llvm::ArrayRef<int64_t>()) !=
+                  keyed ||
+              chosen.getFunctionType() != definition.getFunctionType() ||
+              !fitsGrids(chosen, grids))
+            return call.emitError("calls @")
+                   << callee.getSymName()
+                   << " on lines its schedule does not fit, and the module "
+                      "holds a @"
+                   << name << " that is not @" << definition.getSymName()
+                   << " scheduled again for them";
+          if (mlir::failed(checkPlaceable(call, chosen)))
+            return mlir::failure();
+        } else {
+          chosen = scheduledFor(definition, grids, name, module, keyed);
+          if (!chosen)
+            return call.emitError("calls @")
+                   << callee.getSymName()
+                   << ", whose schedule does not fit the grids of the lines "
+                      "of this call and which cannot be scheduled again for "
+                      "them";
+          insertCopy(definition, chosen);
+        }
+      }
+      known.push_back({grids, chosen});
+      found = std::prev(known.end());
+    }
+    if (found->second != callee)
+      call.setCalleeAttr(mlir::FlatSymbolRefAttr::get(
+          function.getContext(), found->second.getSymName()));
+  }
+  return mlir::success();
 }
 
 } // namespace pulse

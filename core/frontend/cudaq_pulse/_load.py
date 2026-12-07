@@ -146,11 +146,13 @@ def load(
     make (whatever reads one waits for it as for the readout written in
     place), and holds drives, readouts, waits
     of a fixed length, syncs and changes of a tone's phase or frequency; a call of any other
-    function, one that is not scheduled among them, is refused, as is every
-    call on a control system of several controllers. Under ``"rcp"`` and
-    ``"alap_rcp"`` a function with more drives or readouts at once than the
-    control system runs at once is run as its copy scheduled again under
-    the limits (see the compilation guide). The classical functions
+    function, one that is not scheduled among them, is refused. Under
+    ``"rcp"`` and ``"alap_rcp"`` a function with more drives or readouts at
+    once than the control system runs at once is run as its copy scheduled
+    again under the limits (see the compilation guide). On lines of
+    controllers that start operations on coarser grids, a call starts on its
+    lines' grids, and runs its function scheduled again for them where the
+    function's own schedule does not fit them. The classical functions
     the entry calls are scheduled as a compiled kernel's are: with the
     latencies, links and controllers of the control system. *schedule* with
     a function that is scheduled already is refused. The function is

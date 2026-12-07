@@ -1224,7 +1224,7 @@ def _export(
             program = _export_structured(lowered, sample_rate_ghz, emulation, role)
             if not system._shares:
                 return program
-            return system._shares.structured(program, system)  # type: ignore[no-any-return]
+            return system._shares.structured(program, system, lowered)  # type: ignore[no-any-return]
         if controller is not None:
             _controller_index(controller, 1)
         return _export_structured(lowered, sample_rate_ghz, emulation, role)
@@ -1254,7 +1254,7 @@ def _export(
             if violations:
                 raise _limit_error(lowered, violations)
         if system._shares:
-            tone_slots = system._shares.flat(system, lines, events)
+            tone_slots = system._shares.flat(system, lines, events, lowered)
     elif limits is not None:
         _check_at_export(lowered, limits, clocks, (lines, events, frames, off, problems))
     if clocks is None:
@@ -2221,7 +2221,7 @@ class _Parts:
             # From the whole program, in program cycles: a shared line is one
             # controller's, and its slots are those of every export of the
             # program.
-            self.tone_slots = system._shares.flat(system, self.lines, events)
+            self.tone_slots = system._shares.flat(system, self.lines, events, lowered)
         role = lowered._role
         if role is not None:
             plan = role.export_plan
@@ -3571,7 +3571,12 @@ def _checked(lowered: ScheduledKernel, machine: Any, limits: Controller | None) 
     if any(len(line) > 2 for line in limits._all_lines):
         from ._shared_lines import against
 
-        found = [*found, *against(lowered, limits)]
+        # A shared line's violations first, as compiling lists them.
+        shared = against(lowered, limits)
+        if shared:
+            from ._loops import joined
+
+            found = [*shared, *found] if type(found) is list else joined(shared, found)
     if limits is not machine.controller and limits._analog:
         # The limits of another controller's lines' analog output.
         from ._line_limits import violations as analog
