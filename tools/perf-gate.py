@@ -102,7 +102,10 @@ sees (first_compile measured +2.3% with 128 CPUs against a baseline taken
 with CI's 4). A run that would gate its counts against a baseline taken
 with another count is refused before it measures anything, with exit
 status 1, the status of every other environment mismatch
-(``cpu_refusal``). Pin the CPUs to match: ``docker run --cpuset-cpus=0-3``
+(``cpu_refusal``). The CI run that takes a baseline (in GitHub Actions,
+without ``--strict``) is not refused: it measures, fails on the
+environment like any other change of pin, and its measurements, with the
+new count, are the new baseline. Pin the CPUs to match: ``docker run --cpuset-cpus=0-3``
 or ``taskset -c 0-3``; ``docker run --cpus`` limits CPU time and does not
 change the count. A baseline taken before the gate recorded the count is
 compared without it, with a warning that names this run's count.
@@ -2126,8 +2129,8 @@ def cpu_refusal(baseline: dict[str, Any], environment: dict[str, Any]) -> str | 
         return None
     return (
         f"Perf gate refused: the baseline was measured with {expected} visible CPUs, this run "
-        f"sees {seen}; run with --cpuset-cpus to match (docker run --cpuset-cpus=0-"
-        f"{int(expected) - 1}, or taskset -c 0-{int(expected) - 1}; docker run --cpus does "
+        f"sees {seen}; pin the run to {expected} CPUs (docker run --cpuset-cpus=0-"
+        f"{int(expected) - 1} or taskset -c 0-{int(expected) - 1}; docker run --cpus does "
         "not change the count)"
     )
 
@@ -2249,11 +2252,12 @@ taking a baseline:
      their Python work (format 2), and has no "bootstrap" field.
   4. The pull request's run of that commit must pass the gate.
 
-  A run off CI is compared with that baseline only when it sees as many
-  CPUs as the baseline's run did (environment.visible_cpus); otherwise it
-  is refused before it measures, with exit status 1. Pin them with
-  docker run --cpuset-cpus=0-3 or taskset -c 0-3 (docker run --cpus does
-  not change the count).
+  A run is compared with that baseline only when it sees as many CPUs as
+  the baseline's run did (environment.visible_cpus); otherwise it is
+  refused before it measures, with exit status 1, except the CI run that
+  takes a baseline (not --strict), which measures the new count. Pin
+  them with docker run --cpuset-cpus=0-3 or taskset -c 0-3 (docker run
+  --cpus does not change the count).
 
 regressions, gains and "layout only":
   Every failure on instructions fails the gate, and says its kind; the
@@ -2463,9 +2467,13 @@ def main() -> int:
         and (platform.system(), platform.machine()) == ("Linux", "x86_64")
     )
     # A run that would gate its counts against a baseline taken with another
-    # number of visible CPUs is refused before it measures; --update takes
-    # this run's counts, with its count, and gates nothing.
-    refused = cpu_refusal(baseline, environment) if gated and counted and not args.update else None
+    # number of visible CPUs is refused before it measures. --update takes
+    # this run's counts, with its count, and gates nothing; so does CI's run
+    # that takes a baseline (the one run there without --strict), which must
+    # measure and upload the new count, failing on the environment as any
+    # change of pin does.
+    taking = args.update or (bool(os.environ.get("GITHUB_ACTIONS")) and not args.strict)
+    refused = cpu_refusal(baseline, environment) if gated and counted and not taking else None
     if refused:
         if os.environ.get("GITHUB_ACTIONS"):
             print(f"::error title=Perf gate::{refused}")
@@ -2474,7 +2482,7 @@ def main() -> int:
             with args.summary.open("a") as f:
                 f.write(f"## Perf gate: instructions and program sizes\n\n**{refused}.**\n")
         return 1
-    cpu_note = cpu_warning(baseline, environment) if gated and counted else None
+    cpu_note = cpu_warning(baseline, environment) if gated and counted and not args.update else None
     # Instruction counts that cannot be right fail the gate in every mode.
     problems: list[str] = []
     differences: list[Difference] = []

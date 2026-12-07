@@ -334,7 +334,8 @@ def test_a_run_that_sees_another_cpu_count_is_refused():
     refused = gate.cpu_refusal(baseline, environment)
     assert refused.startswith(
         "Perf gate refused: the baseline was measured with 4 visible CPUs, this run sees 128; "
-        "run with --cpuset-cpus to match (docker run --cpuset-cpus=0-3"
+        "pin the run to 4 CPUs (docker run --cpuset-cpus=0-3 or taskset -c 0-3; "
+        "docker run --cpus does not change the count)"
     )
     assert "visible_cpus 4 -> 128" in gate.environment_error(baseline, environment)
     assert gate.cpu_warning(baseline, environment) is None
@@ -383,6 +384,34 @@ def test_a_run_that_gates_no_count_is_not_refused(fake_gate, monkeypatch, args):
     monkeypatch.setattr(gate, "visible_cpus", lambda: 128)
     code, log, _, _ = fake_gate(1_000_000, _WORK, edit=_cpus(4), args=args)
     assert code == 0 and "refused" not in log
+
+
+def test_cis_run_that_takes_a_baseline_measures_another_cpu_count(fake_gate, monkeypatch):
+    # The perf_baseline run: in GitHub Actions, without --strict or --update.
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 2)
+    code, log, summary, taken = fake_gate(1_000_000, _WORK, edit=_cpus(4))
+    assert "refused" not in log and fake_gate.states.exists()
+    # It fails on the environment, as any change of pin does, and its
+    # measurements, the new baseline, record the new count.
+    assert code == 1 and "visible_cpus 4 -> 2" in log
+    assert taken["environment"]["visible_cpus"] == 2
+    assert taken["cases"]["c"]["instructions"] == 1_000_000
+
+
+def test_a_strict_ci_run_with_another_cpu_count_is_refused(fake_gate, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 2)
+    monkeypatch.setattr(gate, "_no_aslr", lambda: ["env"])
+    code, log, _, taken = fake_gate(1_000_000, _WORK, edit=_cpus(4), args=["--strict"])
+    assert code == 1 and "::error title=Perf gate::Perf gate refused" in log
+    assert taken is None and not fake_gate.states.exists()
+
+
+def test_an_update_does_not_warn_of_a_baseline_without_a_cpu_count(fake_gate, monkeypatch):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 128)
+    code, log, _, _ = fake_gate(1_000_000, _WORK, edit=_without_cpus, args=["--update"])
+    assert code == 0 and "does not record how many CPUs" not in log
 
 
 def test_the_gate_warns_on_a_baseline_without_a_cpu_count(fake_gate, monkeypatch):
