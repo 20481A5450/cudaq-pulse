@@ -61,10 +61,6 @@ All of this use case: :doc:`../../tutorials/by_use_case/start`.
 
       Drive a register of atoms at their sites, line pulses up with sync, compare two schedules, see the Rydberg blockade of a pair
 
-      .. card-footer::
-
-         Core · A CPU
-
 Run feedback and error correction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -79,10 +75,6 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
       :link-alt: Measure and React
 
       Image an atom, and drive it back to its ground level only if it was found in its Rydberg level
-
-      .. card-footer::
-
-         :bdg-primary:`Read first` First steps · A CPU
 
 Estimate resources
 ~~~~~~~~~~~~~~~~~~
