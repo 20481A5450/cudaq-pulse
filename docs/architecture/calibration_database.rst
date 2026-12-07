@@ -61,7 +61,15 @@ native step makes the function a call runs from a definition,
 - Its name is the definition's and a digest of the function itself:
   ``@x.1d093cdc``, the first 8 hex digits of the SHA-256 of the function
   as printed, without its name. The same definition gives the same name in
-  every process and on every platform, and its calls share one function.
+  every process and on every platform, whatever else the module holds, and
+  its calls share one function. The digest follows MLIR's printer, so a new
+  MLIR (an LLVM update) or a change to the dialect's printed form can
+  rename the functions; the lit tests of the step state the digests, so
+  that such a change shows there.
+
+``cudaq-pulse-opt --pulse-make-callees`` runs the step on each private
+function of qudits in a module, with both lines for each qudit
+(:doc:`mlir_passes`).
 
 ``pulse.load`` takes the module as text, and before it reads the module
 it makes the function of each call of a name that the module does not

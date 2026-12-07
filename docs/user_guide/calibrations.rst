@@ -187,20 +187,8 @@ object library ``CudaqPulseDefinitions``.
 
 The function takes the definition's values, then each line the definition
 gets with its tone, qudit by qudit, and returns the lines and tones,
-followed by what the definition returns. It keeps the definition's schedule
-and records its length. Its name is the definition's and a digest of the
-function itself: the same definition gives the same name in every process
-and on every platform, whatever else the module holds, and calls of one
-definition share one function. The digest follows MLIR's printer, so a new
-MLIR (an LLVM update) or a change to the dialect's printed form can rename
-the functions; the lit tests of the step state the digests, so that such a
-change shows there. Where a definition reads out a qudit whose
-controller has a drive line for it, the function takes the qudit's drive
-line as well and syncs it with the readout line before the first readout;
-the lines each qudit has are an argument of ``makeCallee``, which
-``pulse.load`` takes from the control system. ``cudaq-pulse-opt --pulse-make-callees`` makes
-the function of each private function of qudits in a module. Where the
-function has more pulses at once than a controller may run, the schedule
-passes run its copy under the limits, named after it: ``cx`` drives two
-lines at once, so under one drive at once its calls run
-``@cx.2fddadb8.limit1.1``.
+followed by what the definition returns; its name is the definition's and a
+digest of the function itself. :doc:`../architecture/calibration_database`
+gives the rules of the step, and the copies of the function the schedule
+passes run where it cannot run as written: ``cx`` drives two lines at once,
+so under one drive at once its calls run ``@cx.2fddadb8.limit1.1``.
