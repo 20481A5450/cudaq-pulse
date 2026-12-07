@@ -5,13 +5,13 @@
 Visuals
 =======
 
-Every animated figure in these docs, by the part of the docs it is in. Each
-card leads to the section the figure is in. A figure moves once by itself
-when it comes into view, and its buttons pause it or go through it again. A
-reader who asks for reduced motion sees it still.
-
-Figures that change only when you pick an option, such as the waveform
-explorer of :doc:`user_guide/operations`, are not listed here.
+Every animated and interactive figure in these docs. Each card leads to the
+section the figure is in. An animated figure moves once by itself when it
+comes into view, and its buttons pause it or go through it again; a reader
+who asks for reduced motion sees it still. The animated figures are grouped
+by the part of the docs they are in. An interactive figure changes only when
+you pick an option or move a slider, and those are under
+`Interactive figures`_.
 
 .. contents:: On this page
    :local:
@@ -175,6 +175,8 @@ Control electronics tutorials
       :link-type: ref
       :link-alt: Instruction memory, with and without a loop
 
+      .. themed-thumbnail:: tutorials/figures/controller_memory-train.svg
+
       A train of 1,000 pulses against a controller's instruction memory,
       exported with and without a loop.
 
@@ -182,6 +184,8 @@ Control electronics tutorials
       :link: isa-limits-decoder-across
       :link-type: ref
       :link-alt: A decoder between two controllers
+
+      .. themed-thumbnail:: tutorials/figures/correct_across.svg
 
       A round across two controllers, once with the decoder's answer in
       time and once late.
@@ -191,5 +195,83 @@ Control electronics tutorials
       :link-type: ref
       :link-alt: Waveform memory and tone frequencies
 
+      .. themed-thumbnail:: tutorials/figures/controller_memory-rabi.svg
+
       A Rabi sweep, 30 pulse widths and 3 frequencies on one line against
       a channel's waveform memory and oscillators.
+
+Interactive figures
+-------------------
+
+.. grid:: 1 2 2 3
+   :gutter: 3
+
+   .. grid-item-card:: A wait of run-time length
+      :link: control-electronics-runtime-wait
+      :link-type: ref
+      :link-alt: A wait of run-time length
+
+      .. themed-thumbnail:: tutorials/figures/runtime_wait-choice01.svg
+
+      ``wait_listing`` in clock cycles, for the outcome you pick of
+      ``m0``.
+
+   .. grid-item-card:: Control systems, side by side
+      :link: control-systems-tutorial-side-by-side
+      :link-type: ref
+      :link-alt: Control systems, side by side
+
+      .. themed-thumbnail:: tutorials/figures/control_partition-choice01.svg
+
+      Each control system's controllers over the chip, for the setup you
+      pick.
+
+   .. grid-item-card:: The levels of your own qudits
+      :link: own-quantum-system-run
+      :link-type: ref
+      :link-alt: The levels of your own qudits
+
+      .. themed-thumbnail:: tutorials/figures/excite_levels-choice01.svg
+
+      The populations of a qudit's levels through ``excite``, for the
+      qudit you pick.
+
+   .. grid-item-card:: Filling an idle window with echoes
+      :link: idle-replacement-echoes
+      :link-type: ref
+      :link-alt: Filling an idle window with echoes
+
+      .. themed-thumbnail:: tutorials/figures/echo_fill-choice01.svg
+
+      D5's conditional phase through its idle window, for the number of
+      flips you pick.
+
+   .. grid-item-card:: Extracting a syndrome
+      :link: realtime-decoding-syndrome
+      :link-type: ref
+      :link-alt: Extracting a syndrome
+
+      .. themed-thumbnail:: tutorials/figures/syndrome_turns-choice01.svg
+
+      Each ancilla's Bloch vector through ``extract``, for the data qubit
+      you flip.
+
+   .. grid-item-card:: X as a phase change
+      :link: storage-mode-phase-change
+      :link-type: ref
+      :link-alt: X as a phase change
+
+      .. themed-thumbnail:: tutorials/figures/phase_path-choice03.svg
+
+      A storage mode's mean amplitude through ``there_and_back``, for the
+      turn you pick.
+
+   .. grid-item-card:: Waveform explorer
+      :link: operations-waveform-explorer
+      :link-type: ref
+      :link-alt: Waveform explorer
+
+      .. themed-thumbnail:: user_guide/figures/waveform_envelopes.svg
+
+      Each built-in envelope with sliders for its arguments, and the call
+      that makes it.

@@ -266,6 +266,8 @@ and that sign is their parity: the even cat's Wigner function is
 positive at the origin, the odd cat's negative. The parity readout
 measures exactly that.
 
+.. _storage-mode-phase-change:
+
 ``X`` as a phase change
 -----------------------
 

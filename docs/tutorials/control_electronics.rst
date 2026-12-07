@@ -429,6 +429,8 @@ has done the rest:
   waits the reader's ``peer_latency_cycles``; :doc:`../targets/transmons/tutorials/control_systems` and
   :doc:`isa_limits` show it.
 
+.. _control-electronics-runtime-wait:
+
 A wait of run-time length
 -------------------------
 
