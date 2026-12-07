@@ -99,6 +99,13 @@ using LoadedCouplingLine = std::tuple<std::vector<int64_t>, bool>;
 /// one line.
 std::vector<LoadedCouplingLine> couplingLines(mlir::ModuleOp module);
 
+/// Why `module`, whose main holds a coupling line, is refused for what the
+/// passes do not do beside one yet, in the words compile refuses a kernel
+/// in: a schedule block, or a select taken while the program runs (a
+/// measurement's in compile's words, a value argument's in its own); null
+/// for none.
+const char *besideCouplingLines(mlir::ModuleOp module);
+
 /// What a coupling line is given (CouplingLineFacts): its qudits as
 /// couplingLines() gives them; the controller that drives it among several
 /// (-1: none named), its delay and its own timestep in program cycles (0:

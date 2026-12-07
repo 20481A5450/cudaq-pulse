@@ -2067,6 +2067,45 @@ std::vector<LoadedCouplingLine> couplingLines(mlir::ModuleOp module) {
   return lines;
 }
 
+const char *besideCouplingLines(mlir::ModuleOp module) {
+  if (module
+          ->walk([](pulse::ScheduleBlockOp) {
+            return mlir::WalkResult::interrupt();
+          })
+          .wasInterrupted())
+    return "a program that holds a coupling line cannot hold a schedule "
+           "block (pulse.schedule_block) yet";
+  llvm::SmallVector<mlir::Operation *> selects;
+  module.walk([&](mlir::arith::SelectOp select) {
+    if (!mlir::matchPattern(select.getCondition(), mlir::m_Constant()))
+      selects.push_back(select);
+  });
+  if (selects.empty())
+    return nullptr;
+  // What a measurement reaches: every op that takes one, and what takes what
+  // that gives, each followed once.
+  llvm::DenseSet<mlir::Operation *> measured;
+  llvm::SmallVector<mlir::Value> work;
+  module.walk([&](mlir::Operation *op) {
+    for (mlir::Value result : op->getResults())
+      if (mlir::isa<pulse::MeasurementType>(result.getType()))
+        work.push_back(result);
+  });
+  while (!work.empty())
+    for (mlir::Operation *user : work.pop_back_val().getUsers())
+      if (measured.insert(user).second)
+        llvm::append_range(work, user->getResults());
+  if (llvm::any_of(selects, [&](mlir::Operation *select) {
+        return measured.contains(select);
+      }))
+    return "a program that holds a coupling line cannot hold a value a "
+           "measurement selects while the program runs yet";
+  // Compile puts in a value argument such a select reads, and leaves none.
+  return "a program that holds a coupling line cannot hold a value selected "
+         "while the program runs (an arith.select whose condition is not a "
+         "constant) yet";
+}
+
 void placeCouplingLines(mlir::ModuleOp module,
                         const std::vector<CouplingLineFacts> &facts) {
   auto main = module.lookupSymbol<mlir::func::FuncOp>("main");

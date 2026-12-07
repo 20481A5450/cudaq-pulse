@@ -4128,64 +4128,17 @@ public:
     programs_.clear();
   }
 
-  /// Refuses `selects`, the selects of a loaded function beside a coupling
-  /// line whose condition is not a constant: in compile's words where the
-  /// condition comes from a measurement, which compile refuses beside one;
-  /// by name where it comes from a value argument, which compile never
-  /// leaves in a program (it puts the value in).
-  [[noreturn]] LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) void
-  refuseSelects(llvm::ArrayRef<mlir::Operation *> selects) {
-    // What a measurement reaches: every op that takes one, and what takes
-    // what that gives, each followed once.
-    llvm::DenseSet<mlir::Operation *> measured;
-    llvm::SmallVector<mlir::Value> work;
-    module_->walk([&](mlir::Operation *op) {
-      for (mlir::Value result : op->getResults())
-        if (mlir::isa<pulse::MeasurementType>(result.getType()))
-          work.push_back(result);
-    });
-    while (!work.empty()) {
-      mlir::Value value = work.pop_back_val();
-      for (mlir::Operation *user : value.getUsers())
-        if (measured.insert(user).second)
-          llvm::append_range(work, user->getResults());
-    }
-    for (mlir::Operation *select : selects)
-      if (measured.contains(select))
-        throw Unsupported("a program that holds a coupling line cannot hold "
-                          "a value a measurement selects while the program "
-                          "runs yet");
-    throw Unsupported("a program that holds a coupling line cannot hold a "
-                      "value selected while the program runs (an arith.select "
-                      "whose condition is not a constant) yet");
-  }
-
   /// The coupling lines of a loaded function bound to its qudits
   /// (loader::couplingLines): the qudits of each and whether a pulse on it
   /// is at its tone.
   std::vector<cudaq_pulse::loader::LoadedCouplingLine> coupling_lines() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto lines = cudaq_pulse::loader::couplingLines(*module_);
-    if (lines.empty())
-      return lines;
-    // What the passes do not do beside a coupling line yet, as the decoder
-    // refuses a kernel's schedule blocks and run-time selects beside one: a
-    // select whose condition is not a constant is taken while the program
-    // runs (refuseSelects).
-    if (module_
-            ->walk([](pulse::ScheduleBlockOp) {
-              return mlir::WalkResult::interrupt();
-            })
-            .wasInterrupted())
-      throw Unsupported("a program that holds a coupling line cannot hold a "
-                        "schedule block (pulse.schedule_block) yet");
-    llvm::SmallVector<mlir::Operation *> selects;
-    module_->walk([&](mlir::arith::SelectOp select) {
-      if (!mlir::matchPattern(select.getCondition(), mlir::m_Constant()))
-        selects.push_back(select);
-    });
-    if (!selects.empty())
-      refuseSelects(selects);
+    // What the passes do not do beside a coupling line yet, refused as the
+    // decoder refuses it beside one (loader::besideCouplingLines).
+    if (!lines.empty())
+      if (const char *why = cudaq_pulse::loader::besideCouplingLines(*module_))
+        throw Unsupported(why);
     return lines;
   }
 
