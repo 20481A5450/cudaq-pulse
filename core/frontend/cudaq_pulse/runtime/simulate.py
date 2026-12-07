@@ -1613,7 +1613,11 @@ def _measurement_tree(
 
     def follow(paths: list[list[Any]]) -> None:
         """Walk the paths shots take from *paths*, each to its end."""
-        for path, projection in zip(paths, advance(paths), strict=True):
+        # The paths still to walk are on a stack, the next one last: a path
+        # is as deep as it has measurements, past any recursion limit.
+        pending = list(zip(paths, advance(paths), strict=True))[::-1]
+        while pending:
+            path, projection = pending.pop()
             if projection is None:
                 leaves.append((path[1], path[0], path[3]))
                 continue
@@ -1628,25 +1632,27 @@ def _measurement_tree(
             # still starts at t_start.
             t = max(measurement.end_ns, path[2])
             total = weights.sum()
-            follow(
-                [
-                    [[*path[0], (key, k)], branch / w, t, int(counts[k])]
-                    for k, (branch, w) in enumerate(zip(projected, weights, strict=False))
-                    if counts[k] and w > _NEGLIGIBLE * total
-                ]
-            )
+            children = [
+                [[*path[0], (key, k)], branch / w, t, int(counts[k])]
+                for k, (branch, w) in enumerate(zip(projected, weights, strict=False))
+                if counts[k] and w > _NEGLIGIBLE * total
+            ]
+            pending.extend(list(zip(children, advance(children), strict=True))[::-1])
 
-    def draw(path: list[Any]) -> None:
-        """Give the shots of *path* to its outcomes, as followed in order."""
-        if len(path) == 4:
-            leaves.append((path[1], path[0], path[3]))
-            return
-        measurement, weights, children = path[4:]
-        seen[(measurement.readout, measurement.iteration)] = measurement
-        counts = outcome_counts(path[3], weights)
-        for k, child in children:
-            child[3] = int(counts[k])
-            draw(child)
+    def draw(root: list[Any]) -> None:
+        """Give the shots of *root* to its outcomes, as followed in order."""
+        pending = [root]
+        while pending:
+            path = pending.pop()
+            if len(path) == 4:
+                leaves.append((path[1], path[0], path[3]))
+                continue
+            measurement, weights, children = path[4:]
+            seen[(measurement.readout, measurement.iteration)] = measurement
+            counts = outcome_counts(path[3], weights)
+            for k, child in children:
+                child[3] = int(counts[k])
+            pending.extend(child for _, child in reversed(children))
 
     norm = engine.weight(state)
     root = [[], state, t_start, shots]
