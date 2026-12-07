@@ -4134,15 +4134,30 @@ public:
   std::vector<cudaq_pulse::loader::LoadedCouplingLine> coupling_lines() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto lines = cudaq_pulse::loader::couplingLines(*module_);
+    if (lines.empty())
+      return lines;
     // What the passes do not do beside a coupling line yet, as the decoder
-    // refuses a kernel's schedule blocks beside one.
-    if (!lines.empty() && module_
-                              ->walk([](pulse::ScheduleBlockOp) {
-                                return mlir::WalkResult::interrupt();
-                              })
-                              .wasInterrupted())
+    // refuses a kernel's schedule blocks and run-time selects beside one: a
+    // select whose condition is not a constant is taken while the program
+    // runs, from a measurement.
+    if (module_
+            ->walk([](pulse::ScheduleBlockOp) {
+              return mlir::WalkResult::interrupt();
+            })
+            .wasInterrupted())
       throw Unsupported("a program that holds a coupling line cannot hold a "
                         "schedule block (pulse.schedule_block) yet");
+    if (module_
+            ->walk([](mlir::arith::SelectOp select) {
+              return mlir::matchPattern(select.getCondition(),
+                                        mlir::m_Constant())
+                         ? mlir::WalkResult::advance()
+                         : mlir::WalkResult::interrupt();
+            })
+            .wasInterrupted())
+      throw Unsupported("a program that holds a coupling line cannot hold a "
+                        "value a measurement selects while the program runs "
+                        "yet");
     return lines;
   }
 

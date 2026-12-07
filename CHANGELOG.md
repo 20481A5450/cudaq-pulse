@@ -379,19 +379,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   loops and in measured ifs, on control systems with and without line
   delays, a delay of the coupling line itself among them, and on two
   controllers. Without `schedule=` a pulse on a coupling line starts its own
-  line's delay later, and placed calls are written out first. What `compile`
-  refuses of a coupling line `load` refuses in the same words: a line the
-  control system does not have, a delay off the line's timestep, a
-  `set_phase` or `set_frequency` on a drive tone the line's tone follows,
-  and a call handed such a tone. A pulse on a coupling line at another
-  line's tone, or at a second tone of its line, is refused by name. Its
-  exports are refused as a compiled program's are.
+  line's delay later, and placed calls are written out first; as for any
+  function loaded as written, a branch on a delayed readout keeps the start
+  the schedule gives it where it still verifies. What `compile` refuses of
+  a coupling line `load` refuses in the same words: a line the control
+  system does not have, a delay off the line's timestep, a `set_phase` or
+  `set_frequency` on a drive tone the line's tone follows, a call handed
+  such a tone, and beside a coupling line a classical call and a value a
+  measurement selects while the program runs. A schedule block beside a
+  coupling line, and a pulse on a coupling line at another line's tone or
+  at a second tone of its line, are refused by name. Its exports are
+  refused as a compiled program's are. The lines and tones are followed
+  back once for each value, so a function loads in time linear in its
+  pulses.
 - **`simulate_map` of a program that holds a coupling line.** It refused
   such a program, as it read the drive lines' tones from the export, which
   holds no pulse on a coupling line. It now reads them from the program's
   lines: the map is the program's simulation of each state, seen from the
-  tone of each qudit's drive line as it ends; a coupling line's tone is no
-  qudit's reference.
+  tone of each qudit's drive line as it ends (the frequency a broadcast
+  line states for its tone, as the export gives it); a coupling line's
+  tone is no qudit's reference.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`

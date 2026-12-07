@@ -533,3 +533,128 @@ def test_a_tuning_pulse_at_baseband_loads_and_maps_as_compiled():
     assert np.abs(rho[0] - rho[1]).max() <= 1e-12
     maps = [pulse.simulate_map(p, levels=2).superoperator for p in (loaded, compiled)]
     assert np.abs(maps[0] - maps[1]).max() <= 1e-12
+
+
+_SELECTED = """
+module attributes {pulse.coupling_lines} {
+  func.func @main(%a: !pulse.qudit, %b: !pulse.qudit) {
+    %c = pulse.get_coupling_line %a, %b : (!pulse.qudit, !pulse.qudit) -> !pulse.coupling_line
+    %r, %rt = pulse.get_readout_line %a : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
+    %n = arith.constant 100 : i64
+    %amp = arith.constant 0.05 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %r1, %rt1, %m = pulse.readout %r, %w, %rt, iq :
+          !pulse.readout_line, !pulse.waveform, !pulse.tone
+          -> !pulse.readout_line, !pulse.tone, !pulse.measurement
+    %bit = pulse.is_set %m : !pulse.measurement -> i1
+    %x = arith.constant 0.1 : f64
+    %y = arith.constant 0.2 : f64
+    %s = arith.select %bit, %x, %y : f64
+    %k = arith.constant 40 : i64
+    %v = pulse.square %k, %s, %zero : i64, f64, f64 -> !pulse.waveform
+    %c1 = pulse.drive_baseband %c, %v :
+          !pulse.coupling_line, !pulse.waveform -> !pulse.coupling_line
+    return
+  }
+}
+"""
+
+
+def test_a_value_a_measurement_selects_beside_a_coupling_line_is_refused_as_compile_refuses_it():
+    control, _ = machines("undelayed")
+    system = quantum_system(control)
+    with pytest.raises(
+        pulse.UnsupportedError,
+        match=re.escape(
+            "a program that holds a coupling line cannot hold a value a measurement selects "
+            "while the program runs yet"
+        ),
+    ):
+        pulse.load(
+            _SELECTED, entry="main", qudits=system.qudits, control_system=control, schedule="asap"
+        )
+
+
+@pulse.kernel
+def by_all(a, b, c):
+    drive(get_drive_line(a, b, c), square(40, 0.3))
+
+
+@pulse.kernel
+def each(a, b, c):
+    drive(get_drive_line(a), square(40, 0.3))
+    drive(get_drive_line(b), square(40, 0.3))
+    shift_phase(get_drive_line(c).tone, 0.2)
+    drive(get_drive_line(c), square(40, 0.3))
+
+
+@pytest.mark.parametrize(
+    ("kernel", "line", "apart_hz"),
+    (
+        (each, None, 1.0e7),
+        (by_all, DriveLine([0, 1, 2], broadcast=True), 0.0),
+        (by_all, DriveLine([0, 1, 2], broadcast=True, frequency_hz=5.1e9), 1.0e7),
+    ),
+    ids=("dedicated", "broadcast", "broadcast_at_a_stated_frequency"),
+)
+def test_the_drive_lines_a_map_reads_without_the_export_are_the_exports(kernel, line, apart_hz):
+    """On a program the export takes, the drive lines ``simulate_map`` reads
+    from the program's lines for one that holds a coupling line are the
+    export's: each line's qudit, the qudits it reaches and its tone's
+    frequency, the one a broadcast line states among them."""
+    from cudaq_pulse.runtime._map import _drive_lines
+
+    system = pulse.quantum_system(
+        name="chip",
+        qudits={
+            i: PhysicalQudit(i, 5.0e9 + apart_hz * i, 50.0, 30.0, anharmonicity_hz=-2.5e8)
+            for i in range(3)
+        },
+        clock_ghz=1.0,
+    )
+    lines = [0, 1, 2] if line is None else [line]
+    control = Controller(clock_ghz=1.0, drive_lines=lines, readout_lines=[0, 1, 2])
+    lowered = pulse.compile(kernel, quantum_system=system, control_system=control).lower(
+        *system.qudits
+    )
+    exported = {
+        row["line"]: (
+            row["qudit"],
+            tuple(row.get("qudits") or (row["qudit"],)),
+            float(row["native_frequency_hz"]),
+        )
+        for row in lowered.export_to_controller()["lines"]
+        if row.get("role") == "drive"
+    }
+    assert _drive_lines(lowered) == exported
+
+
+@pytest.mark.parametrize("frequency_hz", (5.0537e9, 5.1e9))
+def test_a_map_beside_a_coupling_line_is_seen_from_a_broadcast_lines_own_tone(frequency_hz):
+    """A pulse of no amplitude on a tuning line changes nothing: the map of
+    a drive on a broadcast line is the same beside it, seen from the tone
+    the line states."""
+    from tests.test_coupling_lines_control_system import _system
+
+    @pulse.kernel
+    def with_line(a, b):
+        drive(get_coupling_line(a), square(37, 0.0))
+        drive(get_drive_line(a), square(40, 0.1))
+
+    @pulse.kernel
+    def without(a, b):
+        drive(get_drive_line(a), square(40, 0.1))
+
+    box = Controller(
+        drive_lines=[DriveLine([0, 1], broadcast=True, frequency_hz=frequency_hz)],
+        readout_lines=[0, 1],
+    ).with_coupling_lines([CouplingLine(0, amplitude_per_volt=0.52, max_volts=1.0)])
+    system = _system(box)
+    maps = [
+        pulse.simulate_map(
+            pulse.compile(kernel, quantum_system=system).lower(*system.qudits), levels=2
+        ).superoperator
+        for kernel in (with_line, without)
+    ]
+    assert np.abs(maps[0] - maps[1]).max() <= 1e-9

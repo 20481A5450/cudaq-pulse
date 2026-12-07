@@ -1953,18 +1953,37 @@ bool applyLineDelays(mlir::ModuleOp module) {
 namespace {
 
 /// The acquisition (pulse.get_coupling_line, pulse.get_drive_line,
-/// pulse.get_readout_line) or the pulse.tone `value` is a version of,
+/// pulse.get_readout_line) or the pulse.tone each value is a version of,
 /// followed back as what reads the program follows it; null for any other.
-mlir::Operation *madeBy(mlir::Value value) {
-  while (value) {
-    mlir::Operation *made = value.getDefiningOp();
-    if (made && mlir::isa<pulse::GetCouplingLineOp, pulse::GetDriveLineOp,
-                          pulse::GetReadoutLineOp, pulse::ToneOp>(made))
-      return made;
-    value = pulse::linearPredecessor(value);
+/// Each value is followed once: every pulse on a line asks for its line and
+/// its tone, which thread through every pulse before it.
+class MadeBy {
+public:
+  mlir::Operation *operator()(mlir::Value value) {
+    llvm::SmallVector<mlir::Value, 16> chain;
+    mlir::Operation *made = nullptr;
+    while (value) {
+      if (auto known = memo.find(value); known != memo.end()) {
+        made = known->second;
+        break;
+      }
+      chain.push_back(value);
+      mlir::Operation *op = value.getDefiningOp();
+      if (op && mlir::isa<pulse::GetCouplingLineOp, pulse::GetDriveLineOp,
+                          pulse::GetReadoutLineOp, pulse::ToneOp>(op)) {
+        made = op;
+        break;
+      }
+      value = pulse::linearPredecessor(value);
+    }
+    for (mlir::Value followed : chain)
+      memo[followed] = made;
+    return made;
   }
-  return nullptr;
-}
+
+private:
+  llvm::DenseMap<mlir::Value, mlir::Operation *> memo;
+};
 
 /// The indices of the qudits the coupling line `fetch` reaches, ascending:
 /// the line's name. -1 for a qudit not bound.
@@ -1994,13 +2013,18 @@ template <typename Each>
 void tonedPulses(mlir::func::FuncOp main, Each &&each) {
   std::map<std::vector<int64_t>, mlir::Operation *> toneOf;
   llvm::DenseMap<mlir::Operation *, std::vector<int64_t>> lineOf;
+  llvm::DenseMap<mlir::Operation *, std::vector<int64_t>> names;
+  MadeBy madeBy;
   main.walk([&](pulse::DriveOp drive) {
     if (!mlir::isa<pulse::CouplingLineType>(drive.getLine().getType()))
       return;
     mlir::Operation *fetch = madeBy(drive.getLine());
     if (!fetch || !mlir::isa<pulse::GetCouplingLineOp>(fetch))
       return;
-    std::vector<int64_t> name = lineName(fetch);
+    auto named = names.find(fetch);
+    if (named == names.end())
+      named = names.try_emplace(fetch, lineName(fetch)).first;
+    const std::vector<int64_t> &name = named->second;
     mlir::Operation *tone = madeBy(drive.getTone());
     auto refuse = [&](const std::string &why) {
       throw std::invalid_argument(

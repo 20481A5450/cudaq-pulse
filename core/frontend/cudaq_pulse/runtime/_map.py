@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -345,22 +345,29 @@ def _drive_lines(lowered: ScheduledKernel) -> dict[int, tuple[int, tuple[int, ..
     """The drive lines of *lowered*, a program that holds a coupling line,
     which is not exported: from its table of lines, each with the qudit its
     row names, the qudits its output reaches and the frequency of its own
-    tone, as the export gives them (the quantum system's drive frequency of
-    that qudit). A coupling line's tone is no qudit's reference."""
+    tone, as the export gives them: the frequency a broadcast line states
+    for its tone, else the quantum system's drive frequency of that qudit.
+    A coupling line's tone is no qudit's reference."""
     drives = [row for row in lowered.lines if row.role == "drive"]
     if not drives:
         return {}
     _, table, _ = lowered.quantum_system._frequency_tables(
         max(q for row in drives for q in (*row.qudits, *(row.output_qudits or ()))) + 1
     )
-    return {
-        row.index: (
-            row.qudits[0],
-            tuple(row.output_qudits or row.qudits),
-            float(table[row.qudits[0]]),
-        )
-        for row in drives
-    }
+    system = lowered.options.machine._system
+    broadcast: Mapping[int, Any] = {}
+    if system is not None:
+        from .._broadcast_lines import _lines
+
+        broadcast = _lines(system)
+    found: dict[int, tuple[int, tuple[int, ...], float]] = {}
+    for row in drives:
+        qudit = row.qudits[0]
+        reached = tuple(row.output_qudits or row.qudits)
+        line = broadcast.get(qudit)
+        stated = line[3] if line is not None and len(reached) > 1 else None
+        found[row.index] = (qudit, reached, float(table[qudit] if stated is None else stated))
+    return found
 
 
 def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: float) -> list[float]:
