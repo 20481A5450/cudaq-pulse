@@ -494,7 +494,7 @@ class _Instr:
 def _instructions(code: CodeType) -> list[_Instr]:
     infos = _OP_INFO
     raw = code.co_code
-    positions = code.co_positions()
+    positions = iter(code.co_positions())
     consts, names, local = code.co_consts, code.co_names, code._varname_from_oparg  # type: ignore[attr-defined]
     compare_shift = _COMPARE_ARG_SHIFT
     out: list[_Instr] = []
