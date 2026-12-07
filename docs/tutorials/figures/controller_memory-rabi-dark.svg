@@ -89,7 +89,7 @@ L 135.53 119.41
     <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="2.88" y="76.79" transform="rotate(-0 2.88 76.79)">30 pulse widths: 1,200 samples, refused</text>
    </g>
    <g id="text_3">
-    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="2.88" y="115.92" transform="rotate(-0 2.88 115.92)">3 frequencies on one line: 40 samples, refused</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="2.88" y="115.92" transform="rotate(-0 2.88 115.92)">3 frequencies on one line: 40 samples</text>
    </g>
    <g id="text_4">
     <text style="font-size: 9.5px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="2.88" y="10.09" transform="rotate(-0 2.88 10.09)">waveform memory: holds 1,024</text>
@@ -163,7 +163,7 @@ L 347.78 119.41
     <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="215.13" y="37.65" transform="rotate(-0 215.13 37.65)">Rabi sweep at 0.2 and 0.4: 1 frequency</text>
    </g>
    <g id="text_6">
-    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="215.13" y="76.79" transform="rotate(-0 215.13 76.79)">30 pulse widths: 1 frequency, refused</text>
+    <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="215.13" y="76.79" transform="rotate(-0 215.13 76.79)">30 pulse widths: 1 frequency</text>
    </g>
    <g id="text_7">
     <text style="font-size: 8px; font-family:NVIDIA, Arial, Helvetica, sans-serif; text-anchor: start; fill: #eeeeee" x="215.13" y="115.92" transform="rotate(-0 215.13 115.92)">3 frequencies on one line: 3 frequencies (cut), refused</text>

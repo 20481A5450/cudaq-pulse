@@ -517,8 +517,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   explain them in full.
 - **Visuals page.** A Visuals page under Reference has a card for every
   animated figure in the documentation, grouped by the part of the docs it
-  is in, and one for every interactive figure (the choose figures and the
-  waveform explorer) under Interactive figures. Each card shows the
+  is in, and one for every interactive figure (the figures where you pick an
+  option, and the waveform explorer) under Interactive figures. Each card shows the
   figure's still in both themes and links the section the figure is in.
   The figure script of the instruction-set limits tutorial now also draws
   the stills of its decoder animation and its two memory gauges. A test

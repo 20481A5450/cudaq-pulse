@@ -671,7 +671,7 @@ def gauge_still(data: dict, first: str) -> None:
                 )
                 text = f"{row['label']}: {amount(row[key], key)}"
                 text += " (cut)" if scaled > 1 else ""
-                text += ", refused" if row["refused"] else ""
+                text += ", refused" if row["refused"] and row[key] > limit else ""
                 ax.text(0, y + 0.3, text, color=p.text, fontsize=8, va="bottom")
                 ax.plot([LIMIT_AT] * 2, [y - 0.26, y + 0.26], color=p.text, linewidth=1.2)
             ax.set_xlim(0, 1.0)
