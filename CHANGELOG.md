@@ -102,6 +102,33 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is taken. The entry may have
   any name.
 
+- **Calibrations as Pulse MLIR.** A system file's `"calibrations"` block
+  (format `cudaq-pulse.calibrations/1`) holds a device's gates as Pulse MLIR:
+  each definition, by name, a scheduled function of the qudits it plays on
+  and of the `f64` and `i64` values it reads. `QuantumSystem.load` and
+  `from_dict` check each and refuse, by its path, one that is not;
+  `QuantumSystem.mlir_definitions` gives their texts by name, and `as_dict()`
+  writes the block back in a file of format `cudaq-pulse.system/2` (a system
+  without it is written as `cudaq-pulse.system/1`, as before; a file that
+  states `/1`, or no format, and holds the block is refused). A `replace`
+  that changes the program clock checks the definitions again.
+  `pulse.load` runs a definition where a module calls it by name and holds no
+  function of that name (a function of that name that is not the one the
+  definition makes is refused). The function a call runs is made by one
+  native step, `pulse::makeCallee` in the public header
+  `cudaq-pulse/Transforms/Definitions.h`, so every host gets the same one:
+  the definition's values, then each line its qudit's controller has with
+  its tone, named after the definition and a digest of the function
+  (`@x.1d093cdc`, the same on every run and platform for one MLIR), its
+  length recorded; a readout definition takes its qudit's drive line too and
+  syncs it with the readout line before the readout, where the qudit has a
+  drive line (on a qudit with none, a drive line it only syncs is left out,
+  keeping the order its syncs gave, and one it drives is refused by name).
+  A host that makes many
+  callees passes the module's `SymbolTable`, built once.
+  `cudaq-pulse-opt --pulse-make-callees` runs the step on a module.
+  The user guide's "Calibrations as Pulse MLIR" page shows the block, the
+  reader and a shot of a device's gates.
 - **Calls on several controllers and grids.** The schedule passes place a
   `pulse.call` on a control system of several controllers, and on lines whose
   controller starts operations less often than every program cycle (a slower
@@ -2076,6 +2103,38 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Measured arms that leave 0.0 and -0.0 give each its own.** The arms of
+  a measurement-conditioned if that set a name to `0.0` and `-0.0`, or
+  return them (`if result: return 0.0`, then `return -0.0`), gave the first
+  arm's zero whichever arm ran, as `0.0 == -0.0`: a call and every shot of
+  `result.returned` read `0.0`, where the program means `-0.0` when the
+  result is 0 (`math.copysign` and `math.atan2` tell them apart). The same held
+  in nested arms, for arithmetic on a number the measurement chose
+  (`x * 0.0` with `x = 1.0 if result else -1.0`), and for an if on a number
+  several results chose. The if now chooses between the two zeros, as
+  between any two numbers, wherever the host reads the value (a return,
+  a name read in Python, a classical function's argument); an op that
+  reads such a name plays the same pulse with either zero, so it reads one,
+  with no branch, and its program and schedule are as with one zero. Equal numbers
+  of one sign are still one value, and NaN, ints and floats are chosen as
+  before. Arms that leave `1+0j` and `1-0j` (or `0j` and `-0+0j`) are
+  refused, as two other complex numbers are, where the first was kept; so
+  is returning a zero that a measurement inside a kept loop chose, as for
+  any two numbers, where `0.0` was returned whichever zero the last round
+  chose.
+- **The error a trajectory simulation states is a bound at the stated
+  confidence for any distribution of the trajectories' values.** Where at
+  least 30 trajectories carried a mean, its error was four standard errors.
+  A level that only rare jumps reach has a bulk of tiny values and a few
+  large ones, and a seed that drew few large ones stated too small an
+  error: against the density matrix, 0.2 to 0.9 % of such levels fell outside
+  it, where 6.3e-5 is promised. Every mean of trajectories (level
+  populations, `result.errors`) now states the betting confidence interval
+  for a bounded mean (Waudby-Smith and Ramdas 2023) at the same confidence,
+  whatever the count. For n trajectories it is about the larger of 4.5
+  standard errors (was 4) and 14 / n of the value's range; the second sets
+  the error of a level that only rare jumps reach, where no bound that holds
+  for every distribution can state less than 9.7 / n.
 - **A kept loop with a measured arm simulates beside a coupling line with
   float arguments (Fixed #650).** Simulating such a program stopped with
   "no outcome on pulse.path for this measurement" when the values, put in,

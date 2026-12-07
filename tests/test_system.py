@@ -1233,7 +1233,7 @@ def test_a_system_file_reports_every_problem_with_its_line(tmp_path):
 def test_a_newer_system_file_format_is_refused():
     with pytest.raises(QuantumSystemDefinitionError, match="newer than this cudaq-pulse reads"):
         pulse.QuantumSystem.from_dict(
-            {"format": "cudaq-pulse.system/2", "name": TRANSMON_SURFACE17}
+            {"format": "cudaq-pulse.system/3", "name": TRANSMON_SURFACE17}
         )
     with pytest.raises(QuantumSystemDefinitionError, match="not a system file format"):
         pulse.QuantumSystem.from_dict({"format": "something/1", "name": TRANSMON_SURFACE17})

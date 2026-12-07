@@ -87,7 +87,9 @@ def fidelity(bloch):
 def prepare_t(q):
     d = get_drive_line(q)
     drive(d, d.get_calibration(pulse.gates.Y90))  # |0> to |+>
-    drive(d, d.get_calibration(pulse.gates.T))  # |+> to |T>: a phase change of the tone
+    drive(
+        d, d.get_calibration(pulse.gates.T)
+    )  # |+> to |T>: a phase change of the tone
 
 
 @pulse.kernel
@@ -103,20 +105,32 @@ def tone_bloch(rho, tone_phase):
     """The Bloch vector the next pulse sees. A pulse acts relative to the
     phase of its tone, so turn the simulated state by the phase the tone has
     gained."""
-    x, y, z = 2 * rho[0, 1].real, -2 * rho[0, 1].imag, (rho[0, 0] - rho[1, 1]).real
+    x, y, z = (
+        2 * rho[0, 1].real,
+        -2 * rho[0, 1].imag,
+        (rho[0, 0] - rho[1, 1]).real,
+    )
     c, s = math.cos(tone_phase), math.sin(tone_phase)
     return np.array([c * x - s * y, s * x + c * y, z])
 
 
 t = D5.get_calibration(pulse.gates.T)
-print(f"T on D5: {t}, {len(prepare_t.lower(D5).schedule)} pulse in the schedule")
+print(
+    f"T on D5: {t}, {len(prepare_t.lower(D5).schedule)} pulse in the schedule"
+)
 virtual = tone_bloch(
-    pulse.simulate(prepare_t, D5, initial_state=ground()).density_matrix, t.phase_rad
+    pulse.simulate(prepare_t, D5, initial_state=ground()).density_matrix,
+    t.phase_rad,
 )
 one_pulse = tone_bloch(
-    pulse.simulate(prepare_t_one_pulse, D5, initial_state=ground()).density_matrix, 0.0
+    pulse.simulate(
+        prepare_t_one_pulse, D5, initial_state=ground()
+    ).density_matrix,
+    0.0,
 )
-print(f"from |0>: F = {fidelity(virtual):.5f} (Y90 + T), {fidelity(one_pulse):.5f} (one X90)")
+print(
+    f"from |0>: F = {fidelity(virtual):.5f} (Y90 + T), {fidelity(one_pulse):.5f} (one X90)"
+)
 assert np.allclose(virtual, one_pulse, atol=1e-4)
 assert fidelity(virtual) > 0.999
 
@@ -150,7 +164,9 @@ def bloch_component(result):
     branches, or from the shots when there are records."""
     if result.records is not None and len(result.records):
         return 1.0 - 2.0 * float(np.mean(result.records[:, -1] > 0))
-    return 1.0 - 2.0 * sum(b.probability for b in result.branches if last_readout(b) > 0)
+    return 1.0 - 2.0 * sum(
+        b.probability for b in result.branches if last_readout(b) > 0
+    )
 
 
 compiled_tomography = pulse.compile(t_tomography, quantum_system=qs)
@@ -188,7 +204,9 @@ sampled = np.array(
         for axis in (X_AXIS, Y_AXIS, Z_AXIS)
     ]
 )
-print(f"tomography from thermal, model readout, 4000 shots: F = {fidelity(sampled):.4f}")
+print(
+    f"tomography from thermal, model readout, 4000 shots: F = {fidelity(sampled):.4f}"
+)
 
 
 # ── 3. Repeat until the herald succeeds ───────────────────────────────────
@@ -244,16 +262,24 @@ def succeeded(branch):
     return branch.answers("herald")[-1]
 
 
-compiled_herald = pulse.compile(heralded_t, quantum_system=qs, control_system=control_system)
+compiled_herald = pulse.compile(
+    heralded_t, quantum_system=qs, control_system=control_system
+)
 heralded = {}
 for readout_mode, most in (("ideal", 3), ("model", 2)):
     for attempts in range(1, most + 1):
         bloch, kept_share, tries = np.zeros(3), 1.0, 0.0
         for axis in (X_AXIS, Y_AXIS, Z_AXIS):
-            result = pulse.simulate(compiled_herald.lower(D5, attempts, axis), readout=readout_mode)
+            result = pulse.simulate(
+                compiled_herald.lower(D5, attempts, axis),
+                readout=readout_mode,
+            )
             kept = result.postselect(succeeded)
             bloch[axis], kept_share = bloch_component(kept), kept.acceptance
-            tries = sum(b.probability * len(b.answers("herald")) for b in result.branches)
+            tries = sum(
+                b.probability * len(b.answers("herald"))
+                for b in result.branches
+            )
         heralded[readout_mode, attempts] = (fidelity(bloch), kept_share)
         print(
             f"herald until success, at most {attempts}, {readout_mode:5} readout: "
@@ -265,7 +291,13 @@ for readout_mode, most in (("ideal", 3), ("model", 2)):
 # succeeds; with the readout model, what is left is the readout's own error.
 assert heralded["ideal", 1][0] > unheralded["thermal", "ideal"] + 0.02
 assert heralded["ideal", 1][0] > 0.9999
-assert 0.9 < heralded["ideal", 1][1] < heralded["ideal", 2][1] <= heralded["ideal", 3][1] < 1.0
+assert (
+    0.9
+    < heralded["ideal", 1][1]
+    < heralded["ideal", 2][1]
+    <= heralded["ideal", 3][1]
+    < 1.0
+)
 assert heralded["model", 2][0] > unheralded["thermal", "model"] + 0.02
 assert abs(heralded["model", 2][0] - unheralded["|0>", "model"]) < 2e-3
 
@@ -277,9 +309,15 @@ length_ns = max(e.end for e in program.schedule) / qs.clock_ghz
 print(f"\nat most 2 attempts: {length_ns:.0f} ns")
 for call in program.classical_report():
     exposed = (
-        "unused" if call.exposed_cycles is None else f"{call.exposed_cycles / qs.clock_ghz:.0f} ns"
+        "unused"
+        if call.exposed_cycles is None
+        else f"{call.exposed_cycles / qs.clock_ghz:.0f} ns"
     )
-    slack = "unused" if call.slack_cycles is None else f"{call.slack_cycles / qs.clock_ghz:.0f} ns"
+    slack = (
+        "unused"
+        if call.slack_cycles is None
+        else f"{call.slack_cycles / qs.clock_ghz:.0f} ns"
+    )
     print(
         f"  {call.function}: submitted at {call.submit_cycles / qs.clock_ghz:.0f} ns, "
         f"due {call.due_cycles / qs.clock_ghz:.0f} ns, "
@@ -303,7 +341,9 @@ def transmon(index, frequency_hz, thermal_population=0.0):
         readout=DispersiveReadout(confusion=[[0.995, 0.005], [0.01, 0.99]]),
         calibrations={
             pulse.gates.X: DragPulse(duration_ns=40.0, sigma_ns=10.0),
-            pulse.gates.READOUT: ReadoutPulse(duration_ns=300.0, amplitude=0.05),
+            pulse.gates.READOUT: ReadoutPulse(
+                duration_ns=300.0, amplitude=0.05
+            ),
         },
     )
 
@@ -340,8 +380,12 @@ def controlled_turn(control, target, amplitude: float):
     control_drive = get_drive_line(control)
     target_drive = get_drive_line(target)
     flip = control_drive.get_calibration(pulse.gates.X)
-    cross = gaussian_square(180 * pulse.ns, amplitude, 10 * pulse.ns, 100 * pulse.ns)
-    back = gaussian_square(180 * pulse.ns, -amplitude, 10 * pulse.ns, 100 * pulse.ns)
+    cross = gaussian_square(
+        180 * pulse.ns, amplitude, 10 * pulse.ns, 100 * pulse.ns
+    )
+    back = gaussian_square(
+        180 * pulse.ns, -amplitude, 10 * pulse.ns, 100 * pulse.ns
+    )
 
     sync(control_drive, target_drive)
     drive(control_drive, cross, tone=target_drive.tone)
@@ -374,7 +418,9 @@ def turn_check(control, target, amplitude: float):
 
 
 @pulse.kernel
-def cnot_check(control, target, excite: int, amplitude: float, axis_rad: float):
+def cnot_check(
+    control, target, excite: int, amplitude: float, axis_rad: float
+):
     control_drive = get_drive_line(control)
     if excite:
         drive(control_drive, control_drive.get_calibration(pulse.gates.X))
@@ -384,7 +430,9 @@ def cnot_check(control, target, excite: int, amplitude: float, axis_rad: float):
 def target_excited(kernel, target, *args):
     pair = np.zeros(4)
     pair[0] = 1.0
-    result = pulse.simulate(kernel, source, target, *args, initial_state=pair, **CHAIN)
+    result = pulse.simulate(
+        kernel, source, target, *args, initial_state=pair, **CHAIN
+    )
     return float(result.level_populations(target)[1])
 
 
@@ -411,7 +459,10 @@ print("\nCNOT from the middle qubit, by cross-resonance")
 for name, target in (("first", first), ("second", second)):
     cnots[name] = calibrate_cnot(target)
     amplitude, axis_rad = cnots[name]
-    flipped = [target_excited(cnot_check, target, excite, *cnots[name]) for excite in (0, 1)]
+    flipped = [
+        target_excited(cnot_check, target, excite, *cnots[name])
+        for excite in (0, 1)
+    ]
     print(
         f"  to the {name:6} qubit: amplitude {amplitude:.4f}, "
         f"axis {math.degrees(axis_rad) % 360:5.1f} deg; "
@@ -437,7 +488,11 @@ def encode_and_measure(
 ):
     source_drive = get_drive_line(source)
     drives = [get_drive_line(first), source_drive, get_drive_line(second)]
-    readouts = [get_readout_line(first), get_readout_line(source), get_readout_line(second)]
+    readouts = [
+        get_readout_line(first),
+        get_readout_line(source),
+        get_readout_line(second),
+    ]
 
     # The state to inject.
     drive(source_drive, source_drive.get_calibration(pulse.gates.Y90))
@@ -456,7 +511,14 @@ def encode_and_measure(
         for line in drives:
             y90 = line.get_calibration(pulse.gates.Y90)
             drive(line, y90.replace(amplitude=-y90.amplitude))
-    sync(drives[0], drives[1], drives[2], readouts[0], readouts[1], readouts[2])
+    sync(
+        drives[0],
+        drives[1],
+        drives[2],
+        readouts[0],
+        readouts[1],
+        readouts[2],
+    )
     for line in readouts:
         readout(line, line.get_calibration(pulse.gates.READOUT))
 
@@ -480,7 +542,9 @@ def injected_t(
     drive_line = get_drive_line(source)
     readout_line = get_readout_line(source)
 
-    outcome = readout(readout_line, readout_line.get_calibration(pulse.gates.READOUT))
+    outcome = readout(
+        readout_line, readout_line.get_calibration(pulse.gates.READOUT)
+    )
     request = herald.submit([outcome])
     accepted = request.result()
     sync(drive_line, readout_line)
@@ -524,12 +588,19 @@ def code_readouts(branch):
 def parity(result):
     """The mean of +1 or -1 by the parity of the three readouts: what a
     product of Paulis on the three qubits reads."""
-    return sum((-1) ** sum(code_readouts(b)) * b.probability for b in result.branches)
+    return sum(
+        (-1) ** sum(code_readouts(b)) * b.probability
+        for b in result.branches
+    )
 
 
 def in_code_space(result):
     """The share of shots whose three readouts agree: 000 or 111."""
-    return sum(b.probability for b in result.branches if len(set(code_readouts(b))) == 1)
+    return sum(
+        b.probability
+        for b in result.branches
+        if len(set(code_readouts(b))) == 1
+    )
 
 
 def encoded_fidelity(z_setting, t_setting):
@@ -544,7 +615,9 @@ def encoded_fidelity(z_setting, t_setting):
 
 first_amplitude, first_axis_rad = cnots["first"]
 second_amplitude, second_axis_rad = cnots["second"]
-compiled_injection = pulse.compile(injected_t, quantum_system=chain, control_system=control_system)
+compiled_injection = pulse.compile(
+    injected_t, quantum_system=chain, control_system=control_system
+)
 # Two settings give the fidelity: Z reads the populations of 000 and 111,
 # and T the coherence between them. One herald here; the tutorial allows a
 # second attempt, which simulates the encoding once more.
@@ -561,7 +634,9 @@ for axis in (Z_AXIS, T_AXIS):
         second_axis_rad,
         axis,
     )
-    settings[axis] = pulse.simulate(scheduled, **CHAIN).postselect(succeeded)
+    settings[axis] = pulse.simulate(scheduled, **CHAIN).postselect(
+        succeeded
+    )
 injected = encoded_fidelity(settings[Z_AXIS], settings[T_AXIS])
 print(
     "\ninjection into the repetition code after one herald, ideal readout:\n"

@@ -445,7 +445,9 @@ An experiment repeats the program over a range of amplitudes:
          amplitudes = np.linspace(0, 0.15, 16)
          photons = []
          for amplitude in amplitudes:
-             levels = pulse.simulate(displace, storage, amplitude).level_populations(storage)
+             levels = pulse.simulate(
+                 displace, storage, amplitude
+             ).level_populations(storage)
              photons.append(np.dot(np.arange(len(levels)), levels))
 
          print("compilations:", displace.cache_info().compiled)

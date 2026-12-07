@@ -16,12 +16,17 @@ VIZ = importlib.util.find_spec("matplotlib") is not None
 
 
 # %% Pick a quantum system
-# A storage mode: a qudit with no anharmonicity, simulated with 30 levels
+# A storage mode: a qudit with no anharmonicity, simulated with 30
+# levels
 import math
 
 import cudaq_pulse as pulse
 import numpy as np
-from cudaq_pulse.quantum_systems import MicrowaveDrive, OscillatorModel, PhysicalQudit
+from cudaq_pulse.quantum_systems import (
+    MicrowaveDrive,
+    OscillatorModel,
+    PhysicalQudit,
+)
 
 LEVELS = 30
 model = OscillatorModel(levels={0: LEVELS})
@@ -41,7 +46,9 @@ system = pulse.quantum_system(
 )
 storage = system.qudit("storage")
 print(model)
-print(model.energies_hz(system.physical_qudits[0], 4))  # evenly spaced: a linear mode
+print(
+    model.energies_hz(system.physical_qudits[0], 4)
+)  # evenly spaced: a linear mode
 
 # Prints:
 #   OscillatorModel(levels={0: 30})
@@ -105,7 +112,9 @@ import numpy as np
 amplitudes = np.linspace(0, 0.15, 16)
 photons = []
 for amplitude in amplitudes:
-    levels = pulse.simulate(displace, storage, amplitude).level_populations(storage)
+    levels = pulse.simulate(
+        displace, storage, amplitude
+    ).level_populations(storage)
     photons.append(np.dot(np.arange(len(levels)), levels))
 
 print("compilations:", displace.cache_info().compiled)

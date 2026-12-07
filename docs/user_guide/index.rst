@@ -118,6 +118,13 @@ From a kernel to a timed program.
 
       Check a schedule in Python, or load your own MLIR passes as a plugin.
 
+   .. grid-item-card:: Calibrations as Pulse MLIR
+      :link: calibrations
+      :link-type: doc
+      :link-alt: Calibrations as Pulse MLIR
+
+      Keep a device's gates in its system file as Pulse MLIR, read them, and load a shot that calls them by name.
+
 Lower to your electronics
 -------------------------
 
@@ -192,5 +199,6 @@ its own.
    compilation
    scheduling
    custom_passes
+   calibrations
    classical_calls
    timing

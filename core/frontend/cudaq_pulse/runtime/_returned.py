@@ -177,9 +177,9 @@ def _without_shots(spec: Any) -> Any:
 def errors(self: SimulationResult) -> Any:
     """The stated error of each expectation value in ``returned``, shaped as
     ``returned``: 0.0 from the density matrix; from trajectories, a bound at
-    the confidence of four standard errors of a normal mean (four standard
-    errors where at least 30 trajectories carry the mean, else the larger
-    of that and the empirical Bernstein bound; NaN for one trajectory).
+    the confidence of four standard errors of a normal mean that holds for
+    any distribution of the trajectories' values (a betting interval; NaN
+    for one trajectory).
     ``None`` in place of a measurement or a number, and for a kernel that
     returns no expectation (``expectation(...)``)."""
     if "_expected" not in vars(self):
