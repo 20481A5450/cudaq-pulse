@@ -780,10 +780,14 @@ with controllers, they are checked under every schedule, counted the same
 way. A program that ``asap`` places past them is placed as ``rcp`` places
 it, and one that ``alap`` places past them as ``alap_rcp`` does; its
 ``options.schedule`` names the policy that placed it. A program that ``asap``
-or ``alap`` places within them keeps its schedule exactly. It fails to compile with a
+or ``alap`` places within them keeps its schedule exactly. A call whose float values set a
+length (a wait's or a waveform's) is placed the same way, call by call: a
+call that ``asap`` or ``alap`` places past the limits is placed as ``rcp``
+or ``alap_rcp`` places it, and is the program a compile with those lengths
+gives, ``options.schedule`` included. It fails to compile with a
 ``ControllerLimitError`` naming the count and the first cycle when that
-placement does not keep to every limit either, or when the values a call
-binds place its pulses past one.
+placement does not keep to every limit either; so does a call whose
+values place its pulses past one that way.
 
 A wait whose length is computed at run time (``wait(line, value,
 bounds=(low, high))``) is scheduled at its lowest length, and what follows

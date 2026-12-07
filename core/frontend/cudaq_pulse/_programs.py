@@ -9,6 +9,7 @@ controller limits each call's values are checked against (``_CheckedPerCall``).
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -405,26 +406,96 @@ class _CheckedPerCall(ScheduledKernel):
                 break
         key = _bits(arguments) + placement
         if key not in self._accepted:
-            from .controller import _call_violations, _limit_error
-
-            try:
-                violations = _call_violations(view)
-            except NotImplementedError as refused:
-                # The walks refuse a program that holds a coupling line: its
-                # own check walks it, as for a program checked when compiled.
-                from ._coupling_limits import _call_violations as coupled
-                from ._coupling_limits import _quiet
-                from ._coupling_limits import refused as walked
-
-                if not walked(refused):
-                    raise
-                violations = _quiet(coupled, view)
-            if violations:
-                raise _limit_error(view, violations)
-            if len(self._accepted) >= _ACCEPTED_CALLS:
-                self._accepted.clear()
-            self._accepted.add(key)
+            return self._checked(view, key)
         return view
+
+    def _checked(self, view: ScheduledKernel, key: bytes) -> ScheduledKernel:
+        """*view*, the first call with its values (*key*), within the limits;
+        or, when asap or alap place it past one, the call placed as the
+        policy that keeps to them places it (rcp or alap_rcp), as compile()
+        places a program with those values. Either is kept for the values."""
+        if key + _PLACED in self._accepted:
+            return _placed(view)
+        from .controller import _limit_error
+
+        violations = self._violations(view)
+        if violations:
+            # Raised here, where the call's view is (schedule_summary reads it).
+            error = _limit_error(view, violations)
+            if not _placeable(view.options):
+                raise error
+            placed = _placed(view)
+            if self._violations(placed):
+                raise error from None
+            view = placed
+            key += _PLACED
+        if len(self._accepted) >= _ACCEPTED_CALLS:
+            self._accepted.clear()
+        self._accepted.add(key)
+        return view
+
+    def _violations(self, view: ScheduledKernel) -> Any:
+        """The limits *view*'s values exceed."""
+        from .controller import _call_violations
+
+        try:
+            return _call_violations(view)
+        except NotImplementedError as refused:
+            # The walks refuse a program that holds a coupling line: its own
+            # check walks it, as for a program checked when compiled.
+            from ._coupling_limits import _call_violations as coupled
+            from ._coupling_limits import _quiet
+            from ._coupling_limits import refused as walked
+
+            if not walked(refused):
+                raise
+            return _quiet(coupled, view)
+
+
+# The end of a key of _CheckedPerCall._accepted whose values asap or alap
+# place past a limit: the call is placed by the limits (_placed).
+_PLACED = b"\x00placed"
+
+
+def _placeable(options: Any) -> bool:
+    """Whether a call that *options* place past a limit is placed by the
+    limits, as compile() places such a program (compiler._limits_policy)."""
+    from .compiler import _PLACED_BY_LIMITS
+
+    machine = options.machine
+    return (
+        options.schedule in _PLACED_BY_LIMITS
+        and not getattr(options, "keeps_schedule", False)
+        and (
+            machine.max_concurrent_drives is not None or machine.max_concurrent_readouts is not None
+        )
+    )
+
+
+def _placed(view: ScheduledKernel) -> ScheduledKernel:
+    """A copy of *view*, a call that asap or alap place past a limit of its
+    control system, placed as rcp or alap_rcp places it: its module is
+    scheduled with that policy when it is used."""
+    from .compiler import _PLACED_BY_LIMITS
+
+    policy = _PLACED_BY_LIMITS.get(view.options.schedule)
+    if policy is None:
+        # Placed already (a first bind checks its call twice).
+        return view
+    made = object.__new__(type(view))
+    for cls in type(view).__mro__:
+        names = getattr(cls, "__slots__", ())
+        for name in (names,) if isinstance(names, str) else names:
+            if name in ("__weakref__", "__dict__", "_export_parts"):
+                continue
+            try:
+                setattr(made, name, getattr(view, name))
+            except AttributeError:
+                pass
+    made._text = None
+    made._concrete_module = None
+    made.options = dataclasses.replace(view.options, schedule=policy)
+    return made
 
 
 class _CheckedPlaced(_CheckedPerCall):

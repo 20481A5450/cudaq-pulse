@@ -106,6 +106,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   of those lengths puts them in. Every call gives the module it gave
   before, the same in text whichever call came first. A call with new
   lengths costs what it did.
+- **A call that asap or alap place past a limit is placed by the limits.**
+  Under `max_concurrent_drives` or `max_concurrent_readouts`, a call whose
+  float values set a length (a wait's or a waveform's) and that asap or alap
+  place past the limit was refused (`ControllerLimitError`); compiling the
+  program with those lengths places it as rcp or alap_rcp do. The call is
+  now placed the same way, and is that program, `options.schedule`
+  included.
 - **A function a call runs is timed again for another length.** A gate
   definition in a system file, or a function of a loaded module that a call
   runs, is timed at the numbers it is written with. A call that passes it

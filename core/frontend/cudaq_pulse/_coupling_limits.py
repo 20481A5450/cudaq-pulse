@@ -425,24 +425,8 @@ class _CoupledPerCall(_CheckedPerCall):
 
     __slots__ = ()
 
-    def _accept(self, view: ScheduledKernel, placement: bytes = b"") -> ScheduledKernel:
-        from ._programs import _ACCEPTED_CALLS, _bits
-        from .controller import _limit_error
-
-        arguments = view.arguments
-        for v in arguments:
-            if v.__class__ is not float and v.__class__ is not int or v - v != 0.0:
-                arguments = tuple(view._checked_arguments())
-                break
-        key = _bits(arguments) + placement
-        if key not in self._accepted:
-            violations = _quiet(_call_violations, view)
-            if violations:
-                raise _limit_error(view, violations)
-            if len(self._accepted) >= _ACCEPTED_CALLS:
-                self._accepted.clear()
-            self._accepted.add(key)
-        return view
+    def _violations(self, view: ScheduledKernel) -> Sequence[str]:
+        return _quiet(_call_violations, view)  # type: ignore[no-any-return]
 
 
 class _LoadedCoupled(_CoupledPerCall):

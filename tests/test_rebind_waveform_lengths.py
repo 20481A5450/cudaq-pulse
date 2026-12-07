@@ -36,6 +36,7 @@ from cudaq_pulse.ops import (
     square,
     sync,
     tanh_ramp,
+    wait,
 )
 
 from tests._handles import Q
@@ -48,9 +49,10 @@ LENGTHS = (9.0, 20.0, 32.5, 68.0, 136.0)
 def _ops(program) -> list[str]:
     """The module's operations in order, without its constants and with its
     value names left out: a module with the length a value keeps the
-    constants that substituting the value leaves, in their own order."""
+    constants that substituting the value leaves, in their own order. A
+    wait whose length a float sets keeps its marks of one."""
     return [
-        re.sub(r"%[\w#:]+", "%", line)
+        re.sub(r"%[\w#:]+", "%", re.sub(r" \{[^{}]*pulse\.variable_wait\}", "", line))
         for line in program.mlir().splitlines()
         if "arith.constant" not in line
     ]
@@ -67,6 +69,7 @@ def assert_same(program, fresh, exported: bool = True) -> None:
     assert _ops(program) == _ops(fresh)
     assert program.arguments == fresh.arguments
     assert program.generic.parameters == fresh.generic.parameters
+    assert program.options.schedule == fresh.options.schedule
 
 
 def _shaped(shape: str, n: float | None = None):
@@ -124,7 +127,6 @@ def test_a_waveform_length_is_scheduled_again_as_a_fresh_compile(policy, shape):
         for amplitude in (0.3, -0.125, 0.3):
             again = pulse.compile(_shaped(shape, n), schedule=policy).lower(a, b, n, amplitude)
             assert_same(rebound.rebind({"amplitude": amplitude}), again)
-        assert max(e.duration_cycles for e in fresh.schedule) >= 2 * n
         assert max(e.duration_cycles for e in fresh.schedule) >= 2 * n
     # One compile for every length.
     assert compiled.cache_info().compiled == 1
@@ -266,49 +268,50 @@ def test_a_length_in_an_arm_of_a_measured_if_is_scheduled_again(policy):
         assert_same(call.rebind({"length": n}), fresh)
 
 
-@pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
-def test_a_program_placed_by_the_limits_is_placed_again_as_a_fresh_compile(policy):
-    """One drive at once, under the policies that keep to the limit."""
-    machine = pulse.ControlSystem(
-        controllers=[pulse.Controller(clock_ghz=2.0)], max_concurrent_drives=1
-    )
-
-    def two(n: float | None = None):
-        @pulse.kernel
-        def two(a, b, length: float):
-            da = get_drive_line(a)
-            db = get_drive_line(b)
-            drive(da, square((length if n is None else n) * pulse.ns, 0.1))
-            drive(db, square(30, 0.1))
-
-        return two
-
-    call = pulse.compile(two(), schedule=policy, control_system=machine).lower(Q[0], Q[2], 20.0)
-    for n in (2.0, 20.0, 48.0):
-        fresh = pulse.compile(two(n), schedule=policy, control_system=machine).lower(Q[0], Q[2], n)
-        rebound = call.rebind({"length": n})
-        assert_same(rebound, fresh)
-        assert rebound.controller_usage == fresh.controller_usage
-
-
-def test_a_length_that_breaks_a_limit_under_asap_is_refused_as_a_wait_length_is():
-    """Under asap each call's schedule is checked against the limit, as for
-    a wait whose length a float sets: a fresh compile of the number places
-    the program as rcp instead."""
-    machine = pulse.ControlSystem(
-        controllers=[pulse.Controller(clock_ghz=2.0)], max_concurrent_drives=1
-    )
+def _two(wait_length: bool, n: float | None = None):
+    """Drives on qudits a and b at once, a's after a waveform or a wait of
+    ``length`` ns (or *n* ns, written in)."""
 
     @pulse.kernel
     def two(a, b, length: float):
+        t = (length if n is None else n) * pulse.ns
         da = get_drive_line(a)
         db = get_drive_line(b)
-        drive(da, square(length * pulse.ns, 0.1))
+        if wait_length:
+            wait(da, t)
+            drive(da, square(20, 0.1))
+        else:
+            drive(da, square(t, 0.1))
         drive(db, square(30, 0.1))
 
-    compiled = pulse.compile(two, schedule="asap", control_system=machine)
-    with pytest.raises(ControllerLimitError, match='compile with schedule="rcp"'):
-        compiled.lower(Q[0], Q[2], 20.0)
+    return two
+
+
+@pytest.mark.parametrize("wait_length", (False, True), ids=("waveform", "wait"))
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_call_past_a_limit_is_placed_by_the_limits_as_a_fresh_compile(policy, wait_length):
+    """One drive at once: a call that asap or alap place past it is placed
+    as rcp or alap_rcp places it, as compile() places the program with that
+    number; one they keep to the limit stays as they place it."""
+    machine = pulse.ControlSystem(
+        controllers=[pulse.Controller(clock_ghz=2.0)], max_concurrent_drives=1
+    )
+    compiled = pulse.compile(_two(wait_length), schedule=policy, control_system=machine)
+    call = compiled.lower(Q[0], Q[2], 20.0)
+    placed = set()
+    for n in (2.0, 20.0, 48.0, 2.0, 60.0):
+        fresh = pulse.compile(_two(wait_length, n), schedule=policy, control_system=machine)
+        fresh = fresh.lower(Q[0], Q[2], n)
+        for rebound in (call.rebind({"length": n}), compiled.lower(Q[0], Q[2], n)):
+            assert_same(rebound, fresh)
+            assert rebound.controller_usage == fresh.controller_usage
+            placed.add(rebound.options.schedule)
+    assert call.generic.options.schedule == policy
+    if policy in ("asap", "alap"):
+        # Some lengths at least take the drives past the limit as asap or
+        # alap place them.
+        assert {"asap": "rcp", "alap": "alap_rcp"}[policy] in placed
+        assert placed <= {policy, {"asap": "rcp", "alap": "alap_rcp"}[policy]}
 
 
 def test_a_limit_a_length_breaks_is_refused_as_a_fresh_compile_refuses_it():
@@ -384,7 +387,6 @@ def test_a_float_wait_on_a_coupling_line_is_checked_per_call():
     check, as compiling does (it used to raise the export's refusal)."""
     from cudaq_pulse import Controller
     from cudaq_pulse.controller import CouplingLine
-    from cudaq_pulse.ops import wait
 
     from tests.test_coupling_lines_control_system import _system
 
