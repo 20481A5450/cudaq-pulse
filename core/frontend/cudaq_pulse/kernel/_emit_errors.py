@@ -32,12 +32,19 @@ def unknown(
     message: str, code: str, name: str, candidates: Any, call: bool = False
 ) -> CompilationError:
     """The error *message* for *name*, with ``did you mean`` the closest of
-    *candidates* when one is close."""
+    *candidates* when one is close. A bare ``round_duration`` call is not one
+    of those names: the fix says to write ``pulse.round_duration(...)``."""
     if name == "expectation" and call:
         # The statement is a name of cudaq_pulse.ops a kernel imports.
         return CompilationError(
             f"{message}: expectation() is imported, as in from cudaq_pulse.ops import expectation",
             code=code,
+        )
+    if call and name == "round_duration":
+        return CompilationError(
+            message,
+            code=code,
+            fix="write pulse.round_duration(...); it is not a bare name in a kernel",
         )
     names = [c for c in dict.fromkeys(candidates) if isinstance(c, str) and not c.startswith("__")]
     close = _closest(name, names)

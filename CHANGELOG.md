@@ -341,10 +341,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   as a compiled kernel's are, with the latencies, links and controllers of
   the control system. `schedule=` for a function that is scheduled already
   is refused, and a `pulse.call` on a control system of several controllers
-  is refused by the schedule passes. On a control system with line delays
-  `schedule=` is refused as `load` is without it, in its own words: "load()
-  does not schedule a function on a control system with line delays yet;
-  load on a control system without line delays".
+  is refused by the schedule passes.
+- **`pulse.load` on a control system with line delays.** `load` refused any
+  control system with line delays ("load() keeps the function's schedule,
+  and this control system has line delays, which move it", and with
+  `schedule=` "load() does not schedule a function on a control system with
+  line delays yet"). With `schedule=` the entry is now scheduled as a
+  compiled kernel is and the passes then start each delayed line's
+  operations its delay later; a call on a delayed line runs the passes' copy
+  moved by the delays (`@x.delay3.3`), which `load` writes out. The program
+  is the kernel compiled on that control system: its schedule, export, fine
+  delays (`program.fine_delays`, `fine_delay_ns`) and simulation, in place
+  and with calls, under `asap`, `alap`, `rcp` and `alap_rcp`. Without
+  `schedule=` the schedule as written is in scheduled time (`timed`): `load`
+  writes its calls out, applies the control system's delays to every drive,
+  readout and wait, places the tone changes again where `compile` places
+  them after the delays, and verifies the program, now `placed`, so
+  a branch that starts before a delayed readout ends is refused. A function
+  whose delays are applied already (`placed`, as a compiled program's
+  module on delayed lines is), as the entry or as a function a call runs,
+  is refused by name: which delays it holds is not known. A fine delay the
+  controller does not add is refused as `compile` refuses it.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`
@@ -1279,6 +1296,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- The bytecode decoder skips source-position records for CPython's inline
+  caches, reducing peak memory while compiling large kernels. Source spans
+  for instructions are preserved.
 - **`DispersiveReadout(confusion=...)` replaces `error_1to0` and
   `error_0to1`.** The two assignment errors of a qubit are the matrix
   `[[1 - error_0to1, error_0to1], [error_1to0, 1 - error_1to0]]`; the
@@ -2120,6 +2140,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A bare `round_duration(...)` in a kernel says to write
+  `pulse.round_duration(...)`.** It is not a pulse operation, so the call
+  raised `unknown pulse op: round_duration` and named nothing to write
+  instead. The error now says to write `pulse.round_duration(...)`, which
+  is not a bare name in a kernel. A misspelled operation still gets the
+  suggestion it got before (#610).
 - **A program with about 1,000 measured rounds simulates (Fixed #674).**
   `simulate` walked the measurement tree with one Python call per measured
   round, and raised `RecursionError` past the interpreter's recursion limit.

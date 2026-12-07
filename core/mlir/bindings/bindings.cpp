@@ -4110,6 +4110,24 @@ public:
     }
   }
 
+  /// Apply the line delays of this module's control system to the schedule
+  /// of a function the loader gave as scheduled (loader::applyLineDelays),
+  /// then place its tone changes again as pulse-frame-changes places a
+  /// compiled program's after the delays (`readoutLatency`: the schedule's).
+  void apply_line_delays(int64_t readoutLatency) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (!cudaq_pulse::loader::applyLineDelays(*module_))
+      return;
+    if (pulse::hasFrameChangeWork(*module_)) {
+      mlir::PassManager pm(module_->getContext());
+      pm.addPass(pulse::createPulseFrameChangesPass(readoutLatency));
+      runPipeline(pm, *module_,
+                  "load: placing the changes of the tones failed");
+    }
+    changed();
+    programs_.clear();
+  }
+
   /// Keep the selects whose uses all set a parameter of a kind in
   /// `runtime`; run every other op that reads one in both arms of an if.
   /// Returns whether a select is kept.
@@ -12081,6 +12099,12 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::call_guard<nb::gil_scoped_release>(),
            "Mark the frame changes no drive or readout takes on some path, "
            "each where the module places it")
+      .def("apply_line_delays", &PulseModule::apply_line_delays,
+           nb::call_guard<nb::gil_scoped_release>(),
+           nb::arg("readout_latency") = 0,
+           "Start each operation of a loaded function's schedule its line's "
+           "delay later, as the schedule passes do after scheduling, and "
+           "place its tone changes again as pulse-frame-changes does")
       .def("lower_selects", &PulseModule::lower_selects,
            nb::call_guard<nb::gil_scoped_release>(), nb::arg("runtime"),
            "Keep the selects of the run-time parameter kinds given; run "
