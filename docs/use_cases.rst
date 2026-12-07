@@ -163,7 +163,8 @@ passes, passes of your own.
 
 Read first: :doc:`architecture/pipeline`.
 
-- Guide: :doc:`user_guide/compilation`, :doc:`user_guide/custom_passes`.
+- Guide: :doc:`user_guide/compilation`, :doc:`user_guide/custom_passes`,
+  :doc:`user_guide/calibrations`.
 - Reference: :doc:`architecture/dialects`, :doc:`architecture/mlir_passes`,
   :doc:`api/compile`.
 - Examples: :example:`09_compilation_pipeline.py`,

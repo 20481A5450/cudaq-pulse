@@ -101,6 +101,7 @@ if TYPE_CHECKING:
     from ._op_classes import OpClass as OpClass
     from ._op_tables import OpCounts as OpCounts
     from ._op_tables import OpCycles as OpCycles
+    from ._shot_time import Shot as Shot
     from ._system import Controller, ControlSystem, _Scanned
     from ._system import DriveLine as DriveLine
     from ._system import ReadoutLine as ReadoutLine
@@ -128,6 +129,7 @@ __all__ = [
     "OpCycles",
     "ProcessorUsage",
     "ReadoutLine",
+    "Shot",
     "UpdateBus",
     "UsageReport",
     "WaveformMemoryScope",
@@ -3571,7 +3573,12 @@ def _checked(lowered: ScheduledKernel, machine: Any, limits: Controller | None) 
     if any(len(line) > 2 for line in limits._all_lines):
         from ._shared_lines import against
 
-        found = [*found, *against(lowered, limits)]
+        # A shared line's violations first, as compiling lists them.
+        shared = against(lowered, limits)
+        if shared:
+            from ._loops import joined
+
+            found = [*shared, *found] if type(found) is list else joined(shared, found)
     if limits is not machine.controller and limits._analog:
         # The limits of another controller's lines' analog output.
         from ._line_limits import violations as analog
@@ -3840,6 +3847,7 @@ class ControllerNames(Protocol):
         DriveLine: type[DriveLine]
         MoveLine: type[MoveLine]
         ReadoutLine: type[ReadoutLine]
+        Shot: type[Shot]
         UpdateBus: type[UpdateBus]
         ExpressionTerm: type[ExpressionTerm]
         OpClass: type[OpClass]
@@ -3912,6 +3920,7 @@ _ELSEWHERE = {
     "DriveLine": "cudaq_pulse._system",
     "MoveLine": "cudaq_pulse._move_lines",
     "ReadoutLine": "cudaq_pulse._system",
+    "Shot": "cudaq_pulse._shot_time",
     "UpdateBus": "cudaq_pulse._system",
     "ExpressionTerm": "cudaq_pulse._op_classes",
     "OpClass": "cudaq_pulse._op_classes",
@@ -3955,6 +3964,7 @@ class _ControllerModule(types.ModuleType):
         DriveLine: Any
         MoveLine: Any
         ReadoutLine: Any
+        Shot: Any
         UpdateBus: Any
 
     FunctionCost = _Loaded("FunctionCost")
@@ -3973,6 +3983,7 @@ class _ControllerModule(types.ModuleType):
     DriveLine = _Loaded("DriveLine")
     MoveLine = _Loaded("MoveLine")
     ReadoutLine = _Loaded("ReadoutLine")
+    Shot = _Loaded("Shot")
     UpdateBus = _Loaded("UpdateBus")
 
 

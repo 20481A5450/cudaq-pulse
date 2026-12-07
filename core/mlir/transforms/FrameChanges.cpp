@@ -12,8 +12,12 @@
 // reaches it on the tone's line (its own line, else the line it last or
 // next plays on), after the waits, pulses and syncs before it there, and
 // after the readouts it depends on (in an arm of a branch on one, or with
-// a value computed from one); never later than the drive or readout that
-// plays with it. So a frequency changed before a wait and changed back
+// a value computed from one) once their outcomes are usable, where the
+// schedule starts an op in such an arm: the feedback latency after the
+// readout ends; never later than the drive or readout that
+// plays with it. On lines with a delay each line's timeline starts its
+// delay late: its first op, and the sync it reaches, that much after the
+// schedule places them. So a frequency changed before a wait and changed back
 // after it runs at the changed frequency through the wait. Where that time
 // is not one pattern over the iterations of a loop (a change before the
 // first pulse of an iteration on a tone the previous iteration played), the
@@ -93,6 +97,7 @@
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
 #include "cudaq-pulse/Analysis/ClassicalTiming.h"
+#include "cudaq-pulse/Analysis/Controllers.h"
 #include "cudaq-pulse/Analysis/Execution.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
@@ -111,8 +116,9 @@ namespace coupled {
 /// The phase and frequency changes of the tones of a module that holds a
 /// coupling line: this file compiled as the variant that knows its ops
 /// (Variant.h). Whether it changed the module. With `place` each change gets
-/// its place; either way the marks are set again from the code.
-bool placeToneChanges(mlir::ModuleOp module, bool place);
+/// its place, an outcome usable `latency` cycles after its readout ends;
+/// either way the marks are set again from the code.
+bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency);
 } // namespace coupled
 } // namespace pulse
 #endif
@@ -227,7 +233,9 @@ firstOnward(mlir::Value tone,
 
 bool isLine(mlir::Value value) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                   pulse::MoveLineType>(value.getType());
+                   pulse::MoveLineType>(value.getType()) ||
+         (pulse::kCoupled &&
+          mlir::isa<pulse::CouplingLineType>(value.getType()));
 }
 
 /// A time in every iteration of the enclosing loops: `base` plus k_l times
@@ -461,6 +469,142 @@ bool passesThrough(mlir::scf::ForOp loop, unsigned index) {
   return value == loop.getRegionIterArg(index);
 }
 
+/// When the outcome of a readout is usable, as the schedule passes start an
+/// op in a branch on it: `latency` cycles after the readout ends, or on
+/// several controllers the reader's own latency and the time the outcome
+/// takes to reach the controller of the line; and on a readout line with a
+/// fine delay, that delay (the line's whole cycles of delay are in the
+/// readout's place already). The module's control system is read at the
+/// first readout a change depends on. An op on the change's line starts
+/// there as the schedule passes place it: on its controller's grid, then
+/// later by the line's delay.
+class Outcomes {
+public:
+  Outcomes(mlir::ModuleOp module, int64_t latency)
+      : module(module), latency(latency) {}
+
+  /// The cycles from the end of `readout` as placed until its outcome is
+  /// usable on the controller of `line` (null: on any), before the line's
+  /// grid and delay (see `onLine`).
+  LLVM_ATTRIBUTE_NOINLINE int64_t after(mlir::Operation *readout,
+                                        mlir::Value line) {
+    load();
+    mlir::Value read = readout->getOperand(0);
+    int64_t wait = latency;
+    if (controllers->enabled()) {
+      int64_t reader = controllers->of(read, trace);
+      wait = controllers->own(reader) +
+             controllers->extra(reader, line ? controllers->of(line, trace)
+                                             : int64_t{-1});
+    }
+    if (clocks->readoutReady.empty())
+      return wait;
+    mlir::Operation *allocation = trace(read);
+    int64_t qudit = allocation ? pulse::quditOf(allocation) : -1;
+    auto of = [qudit](llvm::ArrayRef<int64_t> table) {
+      return qudit >= 0 && qudit < static_cast<int64_t>(table.size())
+                 ? table[qudit]
+                 : 0;
+    };
+    return wait + of(clocks->readoutReady) - of(clocks->readoutDelay);
+  }
+
+  /// Where an op on `line` scheduled no earlier than `floor` starts: the
+  /// first instant of its controller's grid from `floor`, plus the line's
+  /// delay. `floor` itself for a null line.
+  LLVM_ATTRIBUTE_NOINLINE int64_t onLine(mlir::Value line, int64_t floor) {
+    if (!line)
+      return floor;
+    load();
+    if (grid->enabled())
+      floor = pulse::LineGrid::roundUp(floor, grid->of(line, trace));
+    if (!clocks->delayed())
+      return floor;
+    mlir::Operation *allocation = trace(line);
+    if (!allocation)
+      return floor;
+#if PULSE_COUPLED
+    if (mlir::isa<pulse::GetCouplingLineOp>(allocation))
+      return floor + pulse::couplingFact(allocation, "delay_cycles", 0);
+#endif
+    int64_t qudit = pulse::quditOf(allocation);
+    const llvm::SmallVector<int64_t> &delays =
+        mlir::isa<pulse::GetDriveLineOp>(allocation) ? clocks->driveDelay
+                                                     : clocks->readoutDelay;
+    return qudit >= 0 && qudit < static_cast<int64_t>(delays.size())
+               ? floor + delays[qudit]
+               : floor;
+  }
+
+  /// The delay of the line `line` is a version of, in program cycles: 0
+  /// for an undelayed line or a value of no line. A version of a delayed
+  /// line is free on that line's own timeline, which starts that much later
+  /// (an op on it starts its delay after the schedule places it).
+  int64_t delayOf(mlir::Value line) {
+#if !PULSE_COUPLED
+    if (!delayed())
+      return 0;
+#endif
+#if PULSE_COUPLED
+    if (mlir::Operation *allocation = trace(line);
+        allocation && mlir::isa<pulse::GetCouplingLineOp>(allocation))
+      return pulse::couplingFact(allocation, "delay_cycles", 0);
+#endif
+    if (!delayed())
+      return 0;
+    mlir::Operation *allocation = trace(line);
+    if (!mlir::isa_and_nonnull<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(
+            allocation))
+      return 0;
+    int64_t qudit = pulse::quditOf(allocation);
+    const llvm::SmallVector<int64_t> &shifts =
+        mlir::isa<pulse::GetDriveLineOp>(allocation) ? delays->first
+                                                     : delays->second;
+    return qudit >= 0 && qudit < static_cast<int64_t>(shifts.size())
+               ? shifts[qudit]
+               : 0;
+  }
+
+  /// Whether a drive or readout line of the module has a delay (a coupling
+  /// line states its own), read once.
+  bool delayed() {
+    if (!delays) [[unlikely]] {
+      delays.emplace();
+      // The delays are read only where some line states one.
+      pulse::ControlSystemAttr system =
+          module ? pulse::controlSystemOf(module) : pulse::ControlSystemAttr();
+      if (system && llvm::any_of(system.getLines(), [](pulse::LineAttr line) {
+            return line.getDelayCycles() != 0;
+          })) {
+        const pulse::ClockAttributes stated(module);
+        if (stated.delayed())
+          *delays = {stated.driveDelay, stated.readoutDelay};
+      }
+    }
+    return !delays->first.empty() || !delays->second.empty();
+  }
+
+private:
+  void load() {
+    if (clocks)
+      return;
+    clocks.emplace(module);
+    controllers.emplace(*clocks);
+    grid.emplace(*clocks);
+  }
+
+  mlir::ModuleOp module;
+  int64_t latency;
+  std::optional<pulse::ClockAttributes> clocks;
+  std::optional<pulse::Controllers> controllers;
+  std::optional<pulse::LineGrid> grid;
+  /// delayOf's drive and readout delays by qudit, read once.
+  std::optional<
+      std::pair<llvm::SmallVector<int64_t>, llvm::SmallVector<int64_t>>>
+      delays;
+  pulse::AllocationTracer trace;
+};
+
 /// The names of the attributes the pass sets, interned once a run.
 struct Names {
   explicit Names(mlir::MLIRContext *context)
@@ -487,9 +631,10 @@ public:
   /// then is a followed change placed as the rounds written out place it.
   bool pumped = false;
 #endif
-  FramePlacement(mlir::MLIRContext *context, const Names &names)
+  FramePlacement(mlir::MLIRContext *context, const Names &names,
+                 Outcomes &outcomes)
       : i64(mlir::IntegerType::get(context, 64)), context(context),
-        names(names) {}
+        names(names), outcomes(outcomes) {}
 
   /// Places `change`, made where `line` (null if none) is the version of
   /// its tone's line, in the segment `opener` (null in the first) opens.
@@ -512,7 +657,7 @@ public:
         by = sourceOf(line);
       }
       mlir::Operation *readout = nullptr;
-      if (std::optional<Time> known = measured(change, depth, readout);
+      if (std::optional<Time> known = measured(change, line, depth, readout);
           known && later(*known, reached)) {
         reached = std::move(known);
         by = readout;
@@ -526,6 +671,15 @@ public:
           source = by;
         }
       }
+      // On lines of different delays the tone can be free only after the
+      // drive or readout that plays with the change starts (its last pulse
+      // on a line that plays later): the change is made by then.
+      if (pulse::kCoupled || outcomes.delayed()) [[unlikely]]
+        if (std::optional<Time> next = nextPulse(change->getResult(0), depth);
+            next && later(*time, next)) {
+          time = std::move(next);
+          source = change;
+        }
     } else if ((time = nextPulse(change->getResult(0), depth,
                                  /*intoLoops=*/false))) {
       // At the next drive or readout at its own depth: one in a loop
@@ -537,7 +691,7 @@ public:
       // once the measurements it depends on are in, else at the start of
       // each iteration.
       mlir::Operation *readout = nullptr;
-      if ((time = measured(change, depth, readout)))
+      if ((time = measured(change, line, depth, readout)))
         source = readout;
       else
         time = Time{};
@@ -914,7 +1068,7 @@ private:
     }
     mlir::Operation *readout = nullptr;
     if (!why)
-      if (std::optional<Time> known = measured(change, depth, readout)) {
+      if (std::optional<Time> known = measured(change, line, depth, readout)) {
         std::optional<Time> both = latest(reached, *known, loops);
         if (!both)
           why = "after measurements that end before its line is free in "
@@ -971,7 +1125,7 @@ private:
       // the start of each round.
       if (!time) {
         mlir::Operation *readout = nullptr;
-        time = measured(change, depth, readout);
+        time = measured(change, line, depth, readout);
         source = time ? readout : nullptr;
         if (!time)
           time = Time{};
@@ -1031,7 +1185,7 @@ public:
       rounds.push_back(std::move(some));
     }
     mlir::Operation *readout = nullptr;
-    std::optional<Time> known = measured(change, loops.size(), readout);
+    std::optional<Time> known = measured(change, line, loops.size(), readout);
     std::optional<Time> next = nextPulse(change->getResult(0), loops.size());
     auto evaluate = [](const Time &time, llvm::ArrayRef<int64_t> at) {
       int64_t cycles = time.base;
@@ -1305,13 +1459,13 @@ private:
     return !b || (notBefore(a, *b) && !notBefore(*b, a));
   }
 
-  /// Where the measurements end that `change` depends on directly, those
-  /// the branches around it test and those its value is computed from, and
-  /// the `readout` that ends last: a change the measurement chooses, in an
-  /// arm or by its value, is made once it is in, as if its line were synced
-  /// with the readout's.
-  std::optional<Time> measured(mlir::Operation *change, size_t depth,
-                               mlir::Operation *&readout) {
+  /// When the outcomes are usable on the controller of `line` of the
+  /// measurements `change` depends on directly, those the branches around
+  /// it test and those its value is computed from, and the `readout` whose
+  /// outcome is usable last: a change the measurement chooses, in an arm or
+  /// by its value, is made once its outcome is, as an op in the arm starts.
+  std::optional<Time> measured(mlir::Operation *change, mlir::Value line,
+                               size_t depth, mlir::Operation *&readout) {
     std::optional<Time> latest;
     llvm::SmallVector<mlir::Value, 4> work{change->getOperand(1)};
     for (mlir::Operation *op = change->getParentOp();
@@ -1327,7 +1481,9 @@ private:
       if (mlir::isa<pulse::ReadoutOp>(def)) {
         if (!pulse::hasStart(def))
           continue;
-        Time end = timeOf(def, pulse::scheduledDuration(def).value_or(0));
+        Time end = timeOf(def, pulse::scheduledDuration(def).value_or(0) +
+                                   outcomes.after(def, line));
+        end.base = outcomes.onLine(line, end.base);
         end.periods.resize(depth, 0);
         if (later(end, latest)) {
           latest = std::move(end);
@@ -1572,7 +1728,9 @@ private:
       then->base = std::max(then->base, otherwise->base);
       return then;
     }
-    // A sync's lines are all free where the latest of them is.
+    // A sync's lines are all free where the latest of them is, each on its
+    // own timeline: the sync is at the latest of its lines as scheduled,
+    // and each line reaches it its own delay later.
     if (auto sync = mlir::dyn_cast<pulse::SyncOp>(def)) {
       std::optional<Time> latest;
       for (mlir::Value line : sync.getLines()) {
@@ -1580,13 +1738,18 @@ private:
         if (!time)
           return std::nullopt;
         time->periods.resize(depth, 0);
+        time->base -= outcomes.delayOf(line);
         if (latest && latest->periods != time->periods)
           return std::nullopt;
         if (!latest || time->base > latest->base)
           latest = std::move(time);
       }
+      if (latest)
+        latest->base += outcomes.delayOf(tone);
       return latest;
     }
+    // A line is free from the start of its own timeline, its delay late; a
+    // tone from the start of the program.
     if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp,
 #if PULSE_COUPLED
                   pulse::ToneOp>(def) ||
@@ -1594,7 +1757,7 @@ private:
 #else
                   pulse::ToneOp>(def))
 #endif
-      return Time{};
+      return Time{isLine(tone) ? outcomes.delayOf(tone) : 0, {}};
     // A statement gives each line back free where it came in.
     if (mlir::isa<simulation::ExpectationOp>(def))
       return freeAt(def->getOperand(index));
@@ -1637,6 +1800,7 @@ private:
   mlir::IntegerType i64;
   mlir::MLIRContext *context;
   const Names &names;
+  Outcomes &outcomes;
   llvm::DenseMap<mlir::Operation *, std::optional<Time>> firsts;
   llvm::DenseMap<mlir::Value, std::optional<Time>> free;
   llvm::DenseMap<mlir::Value, mlir::Operation *> sources;
@@ -1936,15 +2100,16 @@ private:
 };
 
 /// The work of pulse-frame-changes on `module`: with `Place`, each frame
-/// change gets its place; either way the marks are removed and set again
-/// from the code. Returns whether the module may have changed.
+/// change gets its place, an outcome usable `latency` cycles after its
+/// readout ends; either way the marks are removed and set again from the
+/// code. Returns whether the module may have changed.
 template <bool Place>
-bool placeAndMark(mlir::ModuleOp module) {
+bool placeAndMark(mlir::ModuleOp module, int64_t latency) {
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is placed by the variant of this
   // file that knows its ops (Variant.h).
   if (pulse::saysCouplingLines(module)) [[unlikely]]
-    return pulse::coupled::placeToneChanges(module, Place);
+    return pulse::coupled::placeToneChanges(module, Place, latency);
 #endif
   mlir::MLIRContext *context = module.getContext();
   bool persistent = pulse::persistentFrames(module);
@@ -1952,11 +2117,12 @@ bool placeAndMark(mlir::ModuleOp module) {
   auto i64 = mlir::IntegerType::get(context, 64);
   int64_t nextId = 0;
   const Names names(context);
+  Outcomes outcomes(module, latency);
   bool changed = false;
   // Only a module that declares a classical function has segments.
   std::optional<bool> segments;
   for (auto function : module.getOps<mlir::func::FuncOp>()) {
-    FramePlacement placement(context, names);
+    FramePlacement placement(context, names, outcomes);
 #if PULSE_COUPLED
     if (pulse::kCoupled)
       function.walk([&](pulse::DriveOp drive) {
@@ -1999,7 +2165,7 @@ bool placeAndMark(mlir::ModuleOp module) {
     // round; one placed otherwise is marked unplaced.
     if constexpr (Place)
       if (pulse::kCoupled && placement.pumped && changes && lines) {
-        FramePlacement check(context, names);
+        FramePlacement check(context, names, outcomes);
         function.walk([&](mlir::Operation *op) {
           if (isFrameChange(op) && followedChange(op))
             check.checkFollowed(op, lines->at(op));
@@ -2050,10 +2216,33 @@ struct PulseFrameChangesPass
                                mlir::OperationPass<mlir::ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PulseFrameChangesPass)
 
+  explicit PulseFrameChangesPass(int64_t readoutLatency = 0)
+      : readoutLatency(readoutLatency) {}
+
   llvm::StringRef getArgument() const override { return "pulse-frame-changes"; }
   llvm::StringRef getDescription() const override {
     return "Place the frame changes of a scheduled program on their tones' "
            "timelines, and mark those some path does not play with";
+  }
+
+  /// cudaq-pulse-opt's `readout-latency=<cycles>`, the cycles the schedule
+  /// waited after a readout ends before its outcome is usable (default 0).
+  /// Read here rather than as a pass option, which would cost every process
+  /// that registers the passes a command-line parser.
+  mlir::LogicalResult
+  initializeOptions(llvm::StringRef options,
+                    llvm::function_ref<mlir::LogicalResult(const llvm::Twine &)>
+                        errorHandler) override {
+    for (llvm::StringRef rest = options.trim(); !rest.empty();) {
+      auto [option, after] = rest.split(' ');
+      rest = after.ltrim();
+      auto [key, value] = option.split('=');
+      if (key != "readout-latency" || value.getAsInteger(10, readoutLatency))
+        return errorHandler("pulse-frame-changes takes "
+                            "readout-latency=<cycles>, not '" +
+                            option + "'");
+    }
+    return mlir::success();
   }
 
   void runOnOperation() override {
@@ -2066,7 +2255,7 @@ struct PulseFrameChangesPass
         return;
     }
     // An unchanged module needs no verifying again.
-    if (!placeAndMark<true>(module))
+    if (!placeAndMark<true>(module, readoutLatency))
       markAllAnalysesPreserved();
   }
 
@@ -2085,7 +2274,7 @@ struct PulseFrameChangesPass
     mlir::FailureOr<bool> stood = pulse::standInForCalls(*standing);
     if (mlir::failed(stood) || !*stood)
       return stood;
-    placeAndMark<true>(*standing);
+    placeAndMark<true>(*standing, readoutLatency);
     for (auto copy : standing->getOps<mlir::func::FuncOp>()) {
       auto function =
           module.lookupSymbol<mlir::func::FuncOp>(copy.getSymName());
@@ -2109,6 +2298,8 @@ struct PulseFrameChangesPass
     }
     return true;
   }
+
+  int64_t readoutLatency;
 };
 #endif
 
@@ -2119,9 +2310,14 @@ std::unique_ptr<mlir::Pass> pulse::createPulseFrameChangesPass() {
   return std::make_unique<PulseFrameChangesPass>();
 }
 
+std::unique_ptr<mlir::Pass>
+pulse::createPulseFrameChangesPass(int64_t readoutLatency) {
+  return std::make_unique<PulseFrameChangesPass>(readoutLatency);
+}
+
 bool pulse::markFrameUpdates(mlir::ModuleOp module) {
   // Without a frame change or a mark there is none to remove or to set.
-  return hasFrameChangeWork(module) && placeAndMark<false>(module);
+  return hasFrameChangeWork(module) && placeAndMark<false>(module, 0);
 }
 
 bool pulse::hasFrameChangeWork(mlir::Operation *op) {
@@ -2142,8 +2338,9 @@ bool pulse::hasFrameChangeWork(mlir::Operation *op) {
 #else
 namespace pulse {
 inline namespace coupled {
-bool placeToneChanges(mlir::ModuleOp module, bool place) {
-  return place ? ::placeAndMark<true>(module) : ::placeAndMark<false>(module);
+bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency) {
+  return place ? ::placeAndMark<true>(module, latency)
+               : ::placeAndMark<false>(module, latency);
 }
 } // namespace coupled
 } // namespace pulse

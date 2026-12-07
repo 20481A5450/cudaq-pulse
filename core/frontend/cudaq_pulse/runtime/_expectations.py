@@ -21,9 +21,8 @@ Trajectories (a model that simulates the register by trajectories,
 ``runtime._trajectories``): each trajectory's value is
 ``<psi|O|psi> / <psi|psi>`` at the statement's time; the mean is over the
 trajectories, and its error is a bound at the confidence of every other
-value a result of trajectories states (four standard errors where at least
-30 trajectories carry the mean, else the larger of that and the empirical
-Bernstein bound; ``_trajectories._estimate``), over the range of the
+value a result of trajectories states, for any distribution of the values
+(a betting interval; ``_trajectories._estimate``), over the range of the
 operator's eigenvalues (of its Hermitian and anti-Hermitian parts apart,
 where it is not Hermitian).
 
@@ -40,6 +39,7 @@ matrix). Everything else is refused by name.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -235,7 +235,7 @@ def _simulated(
     clock_ghz: float,
     dephasing: str,
     handlers: Any,
-    readout: str,
+    readout: Any,
     branches: Any,
 ) -> SimulationResult:
     """``simulate()`` of *lowered*, a program that takes expectations, on
@@ -245,8 +245,6 @@ def _simulated(
         raise _not_yet("on the GPU (backend='gpu')")
     if tuple(getattr(compiled, "classical", ())):
         raise _not_yet("with classical calls")
-    if readout != "ideal":
-        raise _not_yet(f"with readout={readout!r}")
     if branches != "all":
         raise _not_yet(f"with branches={branches!r}")
     if compiled.runtime_selects:
@@ -329,6 +327,17 @@ def _simulated(
     }
     hermitian = {n: bool(np.allclose(m, m.conj().T)) for n, m in matrices.items()}
     taken_stops = [s for s in stops if s.start / clock_ghz <= t_end]
+    model = None
+    if readout != "ideal":
+        from ._calls import ReadoutModel
+
+        model = ReadoutModel(
+            target,
+            qudits,
+            dims,
+            decay=readout == "model_with_decay",
+            matrices=readout if isinstance(readout, Mapping) else None,
+        )
 
     def value(state: Any, stop: _Stop) -> complex:
         rho = engine.density(state)
@@ -336,16 +345,17 @@ def _simulated(
         trace = complex(np.trace(rho))
         return complex(np.sum(matrices[stop.number] * reduced.T)) / trace
 
-    # A path: (state, time, path entries for the walk, (key, level) per
-    # measurement, the next stop's index, values by statement number).
+    # A path: (state, time, path entries for the walk, (key, reported level)
+    # per measurement, the next stop's index, values by statement number,
+    # the true level by key).
     seen: dict[tuple[int, tuple[int, ...]], Measurement] = {}
-    leaves: list[tuple[Any, list[Any], dict[int, complex]]] = []
+    leaves: list[tuple[Any, list[Any], dict[int, complex], dict[Any, int]]] = []
     norm = engine.weight(state)
-    stack: list[tuple[Any, float, list[list[int]], list[Any], int, dict[int, complex]]] = [
-        (state, t_start, [], [], 0, {})
-    ]
+    stack: list[
+        tuple[Any, float, list[list[int]], list[Any], int, dict[int, complex], dict[Any, int]]
+    ] = [(state, t_start, [], [], 0, {}, {})]
     while stack:
-        state, t, entries, path, i, values = stack.pop()
+        state, t, entries, path, i, values, truth = stack.pop()
         found = module.expectation_stops(entries)
         if found is not None and found[4] > t_end:
             found = None
@@ -364,7 +374,7 @@ def _simulated(
         if found is None:
             if t_end > t:
                 state = engine.evolve(state, entries, t, t_end)
-            leaves.append((state, path, values))
+            leaves.append((state, path, values, truth))
             continue
         index, iteration, qudit, start, end = found
         if end > t:
@@ -378,16 +388,20 @@ def _simulated(
         for k in range(dims[m]):
             branch = engine.project(state, dims, m, k)
             if max(engine.weight(branch), 0.0) > _NEGLIGIBLE * norm:
-                children.append(
-                    (
-                        branch,
-                        t,
-                        [*entries, [index, *iteration, k]],
-                        [*path, (key, k)],
-                        i,
-                        dict(values),
+                # The walk follows the reported level; with a readout model a
+                # true level splits into each it is reported as.
+                for r, p in [(k, 1.0)] if model is None else model.reports(m, k):
+                    children.append(
+                        (
+                            branch if p == 1.0 else branch * p,
+                            t,
+                            [*entries, [index, *iteration, r]],
+                            [*path, (key, r)],
+                            i,
+                            dict(values),
+                            {**truth, key: k},
+                        )
                     )
-                )
         # Depth first, outcomes in increasing order.
         stack.extend(reversed(children))
 
@@ -395,7 +409,8 @@ def _simulated(
     rho = np.zeros((dim, dim), dtype=np.complex128)
     out_branches = []
     weights = []
-    for leaf, path, _ in leaves:
+    true_rows: list[list[int]] | None = None if model is None else []
+    for leaf, path, _, truth in leaves:
         density = engine.density(leaf)
         rho += density
         outcomes = [-1] * len(measurements)
@@ -404,8 +419,13 @@ def _simulated(
         weight = float(np.real(np.trace(density)))
         weights.append(weight)
         out_branches.append(Branch(tuple(outcomes), weight))
+        if true_rows is not None:
+            true = [-1] * len(measurements)
+            for key, _ in path:
+                true[column[key]] = truth[key]
+            true_rows.append(true)
     shots = None
-    records = None
+    records = true_records = None
     if shots_count is not None:
         p = np.maximum(np.array(weights), 0.0)
         rng = np.random.default_rng(seed)
@@ -413,8 +433,18 @@ def _simulated(
         rows = []
         for branch, count in zip(out_branches, shots.tolist(), strict=True):
             rows.extend([list(branch.levels)] * int(count))
-        records = np.array(rows, dtype=np.int64).reshape(len(rows), len(measurements))
-        rng.shuffle(records)
+        width = len(measurements)
+        records = np.array(rows, dtype=np.int64).reshape(len(rows), width)
+        if true_rows is None:
+            rng.shuffle(records)
+            true_records = records
+        else:
+            # One order for both, the one shuffle() would give the records
+            # alone, so each shot's rows stay paired.
+            order = rng.permutation(len(rows))
+            records = records[order]
+            trues = np.array(true_rows, dtype=np.int64).reshape(len(true_rows), width)
+            true_records = np.repeat(trues, shots.astype(np.int64), axis=0)[order]
     result = SimulationResult(
         density_matrix=rho,
         dims=dims,
@@ -423,11 +453,12 @@ def _simulated(
         branches=out_branches,
         records=records,
         times_ns=(t_start, t_end),
-        _states=[leaf for leaf, _, _ in leaves],
+        true_records=true_records,
+        _states=[leaf for leaf, _, _, _ in leaves],
     )
     numbers = sorted({s.number for s in stops})
     table = np.full((len(leaves), len(numbers)), np.nan, dtype=np.complex128)
-    for b, (_, _, values) in enumerate(leaves):
+    for b, (_, _, values, _) in enumerate(leaves):
         for j, number in enumerate(numbers):
             if number in values:
                 table[b, j] = values[number]
@@ -571,28 +602,44 @@ def trajectory_statistics(
     from ._trajectories import _estimate
 
     n = per.shape[0]
-    out: dict[int, tuple[Any, Any, Any]] = {}
+    # Every part of every statement is one column of one estimate.
+    columns: list[Any] = []
+    lows: list[float] = []
+    highs: list[float] = []
+    # Per statement, each part's (mean, error), or its column in the estimate.
+    parts_of: list[list[tuple[float, float] | int]] = []
     for j, number in enumerate(numbers):
         op = matrices[number]
         parts = [(op + op.conj().T) / 2]
         if not hermitian[number]:
             parts.append((op - op.conj().T) / 2j)
-        means, errors = [], []
+        taken: list[tuple[float, float] | int] = []
         for k, part in enumerate(parts):
             x = per[:, j].real if k == 0 else per[:, j].imag
             eig = np.linalg.eigvalsh(part)
             low, high = float(eig[0]), float(eig[-1])
             if high - low <= 0.0:
-                means.append(float(x.mean()))
-                errors.append(math.nan if n < 2 else floor * 0.0)
+                taken.append((float(x.mean()), math.nan if n < 2 else 0.0))
                 continue
-            mean, error, _ = _estimate(x[:, None], low, high, floor * (high - low))
-            means.append(float(mean[0]))
-            errors.append(float(error[0]))
+            taken.append(len(columns))
+            columns.append(x)
+            lows.append(low)
+            highs.append(high)
+        parts_of.append(taken)
+    if columns:
+        low_, high_ = np.array(lows), np.array(highs)
+        means, errors, _ = _estimate(np.stack(columns, axis=1), low_, high_, floor * (high_ - low_))
+    out: dict[int, tuple[Any, Any, Any]] = {}
+    for number, taken in zip(numbers, parts_of, strict=True):
+        pairs = [t if isinstance(t, tuple) else (float(means[t]), float(errors[t])) for t in taken]
         if hermitian[number]:
-            out[number] = (means[0], errors[0], n)
+            out[number] = (pairs[0][0], pairs[0][1], n)
         else:
-            out[number] = (complex(means[0], means[1]), complex(errors[0], errors[1]), n)
+            out[number] = (
+                complex(pairs[0][0], pairs[1][0]),
+                complex(pairs[0][1], pairs[1][1]),
+                n,
+            )
     return out
 
 
@@ -669,7 +716,8 @@ def _stated(result: SimulationResult, which: int) -> Any:
 def errors(result: SimulationResult) -> Any:
     """The stated error of each expectation the kernel returned, shaped as
     ``returned``: 0.0 from the density matrix; from trajectories, a bound
-    at the confidence of four standard errors (NaN for one trajectory).
+    at the confidence of four standard errors for any distribution of the
+    trajectories' values (NaN for one trajectory).
     ``None`` in place of what is not an expectation, and where the kernel
     returns none."""
     return _stated(result, 1)

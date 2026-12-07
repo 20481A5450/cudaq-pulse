@@ -23,7 +23,11 @@ import math
 
 import cudaq_pulse as pulse
 import numpy as np
-from cudaq_pulse.quantum_systems import MicrowaveDrive, OscillatorModel, PhysicalQudit
+from cudaq_pulse.quantum_systems import (
+    MicrowaveDrive,
+    OscillatorModel,
+    PhysicalQudit,
+)
 
 LEVELS, T1_US = 30, 1.0
 system = pulse.quantum_system(
@@ -76,7 +80,10 @@ def idle_for(wait_ns: float):
 
 for wait_ns in (250.0, 500.0, 1000.0):
     rho = pulse.simulate(
-        idle_for(wait_ns), storage, initial_state=coherent(BETA, LEVELS), dt_ns=1.0
+        idle_for(wait_ns),
+        storage,
+        initial_state=coherent(BETA, LEVELS),
+        dt_ns=1.0,
     ).density_matrix
     mean = np.real(np.trace(rho @ number))
     amplitude = np.trace(rho @ lowering)
@@ -84,7 +91,8 @@ for wait_ns in (250.0, 500.0, 1000.0):
     t_over_t1 = wait_ns / (1000.0 * T1_US)
     print(
         f"t = {wait_ns:6.0f} ns: <n> = {mean:.6f} (closed form "
-        f"{BETA**2 * math.exp(-t_over_t1):.6f}), <a> = {amplitude.real:.6f} (closed form "
+        f"{BETA**2 * math.exp(-t_over_t1):.6f}), "
+        f"<a> = {amplitude.real:.6f} (closed form "
         f"{BETA * math.exp(-t_over_t1 / 2):.6f}), purity {purity:.9f}"
     )
     assert abs(mean - BETA**2 * math.exp(-t_over_t1)) < 1e-6

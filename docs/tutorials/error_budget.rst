@@ -230,7 +230,8 @@ The idle error is one part. Two more come from the same program and the
 system's description:
 
 - **Readout.** A readout reports the wrong level with the probabilities of
-  its ``DispersiveReadout``, ``error_1to0`` and ``error_0to1``.
+  its ``DispersiveReadout``'s ``confusion``: ``confusion[k][r]`` is the
+  chance that level ``k`` is reported ``r``.
 - **Time in pulses.** ``exposure`` leaves out what a pulse costs. A bound,
   labelled as one: treat the qudit as excited and idle for all of its
   driven and read-out cycles too, ``1 - exp(-t / T1)`` of them. The true
@@ -260,10 +261,9 @@ system's description:
                  )
                  pulses = -math.expm1(-busy_us / qudit.t1_us)
                  reads = 0.0
-                 if row.readout_cycles and qudit.readout is not None:
-                     reads = max(
-                         qudit.readout.error_1to0, qudit.readout.error_0to1
-                     )
+                 confusion = getattr(qudit.readout, "confusion", None)
+                 if row.readout_cycles and confusion is not None:
+                     reads = max(1 - confusion[0][0], 1 - confusion[1][1])
                  rows[qudit.label] = (row.decay, row.dephasing, pulses, reads)
              return rows
 
@@ -317,10 +317,9 @@ system's description:
                  )
                  pulses = -math.expm1(-busy_us / qudit.t1_us)
                  reads = 0.0
-                 if row.readout_cycles and qudit.readout is not None:
-                     reads = max(
-                         qudit.readout.error_1to0, qudit.readout.error_0to1
-                     )
+                 confusion = getattr(qudit.readout, "confusion", None)
+                 if row.readout_cycles and confusion is not None:
+                     reads = max(1 - confusion[0][0], 1 - confusion[1][1])
                  rows[qudit.label] = (row.decay, row.dephasing, pulses, reads)
              return rows
 

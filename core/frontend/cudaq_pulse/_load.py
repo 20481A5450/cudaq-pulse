@@ -112,6 +112,23 @@ def load(
     ``program.rebind({"amplitude": 0.3})`` gives the program with another
     number, its schedule as it is.
 
+    A ``pulse.call`` of a function the module does not hold (or only
+    declares) runs the definition of that name in the quantum system's
+    ``mlir_definitions``: the function a call runs is made from it, named
+    after it and a digest of what it is (``@x.1d093cdc``), and put in the
+    module once, as the native callee step makes it for every host
+    (``cudaq-pulse/Transforms/Definitions.h``). The call passes the
+    definition's ``f64`` and ``i64`` values, then for each of its qudits the
+    drive line and tone and the readout line and tone it uses; a readout
+    definition takes its qudit's drive line too where the control system has
+    one, and its readout follows what that line played; where it has none,
+    a drive line the definition only syncs is left out. A definition that
+    drives a qudit the control system has no drive line for is refused. A
+    call that passes other types, and a call of a name that is neither a
+    function of the module nor a definition, are refused; so is a module
+    function of a definition's name that is not the function the definition
+    makes.
+
     The classical functions the function calls are the module's
     ``classical.callable`` declarations: their types, latency, link and
     dispatch key. *classical* gives functions declared here
@@ -146,11 +163,13 @@ def load(
     make (whatever reads one waits for it as for the readout written in
     place), and holds drives, readouts, waits
     of a fixed length, syncs and changes of a tone's phase or frequency; a call of any other
-    function, one that is not scheduled among them, is refused, as is every
-    call on a control system of several controllers. Under ``"rcp"`` and
-    ``"alap_rcp"`` a function with more drives or readouts at once than the
-    control system runs at once is run as its copy scheduled again under
-    the limits (see the compilation guide). The classical functions
+    function, one that is not scheduled among them, is refused. Under
+    ``"rcp"`` and ``"alap_rcp"`` a function with more drives or readouts at
+    once than the control system runs at once is run as its copy scheduled
+    again under the limits (see the compilation guide). On lines of
+    controllers that start operations on coarser grids, a call starts on its
+    lines' grids, and runs its function scheduled again for them where the
+    function's own schedule does not fit them. The classical functions
     the entry calls are scheduled as a compiled kernel's are: with the
     latencies, links and controllers of the control system. *schedule* with
     a function that is scheduled already is refused. The function is
@@ -261,6 +280,11 @@ def load(
                 "load() does not check a controller's max_instructions or "
                 "max_program_duration yet; load on a control system without them"
             )
+    definitions = target.mlir_definitions
+    if definitions:
+        from ._calibration_definitions import resolve
+
+        text = resolve(text, definitions, entry, carriers, machine)
     builder = native.PulseModuleBuilder()
     try:
         declared = cast("list[Any]", builder.load_callables(text))

@@ -96,6 +96,7 @@
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 
 #include "BindingsCoupled.h"
+#include "CalibrationDefinitions.h"
 #include "ContextDialects.h"
 #include "CoupledSites.h"
 #include "DetectorLeases.h"
@@ -4237,7 +4238,8 @@ public:
         policy == "alap" || policy == "alap_rcp"));
     if (classical::declaresClassicalCalls(*module_))
       pm.addPass(pulse::createPulseClassicalCheckPass(readoutLatency));
-    addAfterSchedulePasses(pm, pulse::hasFrameChangeWork(*module_));
+    addAfterSchedulePasses(pm, pulse::hasFrameChangeWork(*module_),
+                           readoutLatency);
     runPipelineVerifyingOnce(pm, *module_, "pulse scheduling failed", true);
   }
 
@@ -4834,8 +4836,13 @@ public:
 
   /// The copies of definitions the schedule passes made in the module, by
   /// name: (the definition each was made of, {"lane_limits": (drives,
-  /// readouts, switch penalty, feedback latency)} with what it was scheduled
-  /// under; the latency is 0 for a definition that reads nothing out).
+  /// readouts, switch penalty, feedback latency), "line_grids": (the grid
+  /// of each line argument), "line_spreads": (how far apart the starts of
+  /// the controllers of each two line arguments may be: each with itself
+  /// and each later one), "line_delays": (the delay of the line of each
+  /// line and tone argument)} with what it was scheduled under or moved by,
+  /// each where it was; the latency is 0 for a definition that reads
+  /// nothing out).
   nb::dict scheduled_definitions() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     nb::dict made;
@@ -4845,13 +4852,19 @@ public:
       if (!from)
         continue;
       nb::dict key;
-      if (auto limits = function->getAttrOfType<mlir::DenseI64ArrayAttr>(
-              pulse::kLaneLimitsAttr)) {
-        nb::list each;
-        for (int64_t limit : limits.asArrayRef())
-          each.append(limit);
-        key["lane_limits"] = nb::tuple(each);
-      }
+      auto state = [&](llvm::StringRef attr, const char *field) {
+        if (auto numbers =
+                function->getAttrOfType<mlir::DenseI64ArrayAttr>(attr)) {
+          nb::list each;
+          for (int64_t number : numbers.asArrayRef())
+            each.append(number);
+          key[field] = nb::tuple(each);
+        }
+      };
+      state(pulse::kLaneLimitsAttr, "lane_limits");
+      state(pulse::kLineGridsAttr, "line_grids");
+      state(pulse::kLineSpreadsAttr, "line_spreads");
+      state(pulse::kLineDelaysAttr, "line_delays");
       made[nb::str(function.getSymName().str().c_str())] =
           nb::make_tuple(nb::str(from.getValue().str().c_str()), key);
     }
@@ -7285,6 +7298,56 @@ public:
     return result;
   }
 
+  /// Folds the float arithmetic (addf, subf, mulf, divf, negf) whose
+  /// operands are constants, as values put in by with_values() leave it,
+  /// in walk order (an op's operands are folded before it): no loop,
+  /// branch or timed op changes, so the schedule stays as it is.
+  void fold_arithmetic() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    llvm::SmallVector<mlir::Operation *> ops;
+    module_->walk([&](mlir::Operation *op) {
+      if (mlir::isa<mlir::arith::AddFOp, mlir::arith::SubFOp,
+                    mlir::arith::MulFOp, mlir::arith::DivFOp,
+                    mlir::arith::NegFOp>(op))
+        ops.push_back(op);
+    });
+    mlir::OpBuilder builder(ctx_.get());
+    bool folded = false;
+    for (mlir::Operation *op : ops) {
+      if (!op->getResult(0).getType().isF64())
+        continue;
+      llvm::APFloat x(0.0), y(0.0);
+      if (!mlir::matchPattern(op->getOperand(0), mlir::m_ConstantFloat(&x)))
+        continue;
+      bool unary = mlir::isa<mlir::arith::NegFOp>(op);
+      if (!unary &&
+          !mlir::matchPattern(op->getOperand(1), mlir::m_ConstantFloat(&y)))
+        continue;
+      double a = x.convertToDouble(), b = unary ? 0.0 : y.convertToDouble();
+      double value = a / b;
+      if (unary)
+        value = -a;
+      else if (mlir::isa<mlir::arith::AddFOp>(op))
+        value = a + b;
+      else if (mlir::isa<mlir::arith::SubFOp>(op))
+        value = a - b;
+      else if (mlir::isa<mlir::arith::MulFOp>(op))
+        value = a * b;
+      builder.setInsertionPoint(op);
+      op->getResult(0).replaceAllUsesWith(mlir::arith::ConstantFloatOp::create(
+          builder, op->getLoc(), builder.getF64Type(), llvm::APFloat(value)));
+      op->erase();
+      folded = true;
+    }
+    if (!folded)
+      return;
+    // A fold keeps a verified module valid: it is not verified again.
+    bool verified = verified_ == version_.load();
+    changed();
+    if (verified)
+      this->verified();
+  }
+
   /// This module with its float arguments replaced by `f64_args`, in order,
   /// and its schedule as it is: a loaded program's values, which set no
   /// length, put in without scheduling it again.
@@ -7713,7 +7776,7 @@ private:
       throw std::invalid_argument("unknown schedule policy: " + policy);
     if (checkCalls)
       pm.addPass(pulse::createPulseClassicalCheckPass(readoutLatency));
-    addAfterSchedulePasses(pm, frameChanges);
+    addAfterSchedulePasses(pm, frameChanges, readoutLatency);
   }
 
   /// Passes that run on every module once it is scheduled and checked, by
@@ -7721,9 +7784,12 @@ private:
   /// pass that needs the times of the ops, or that must see each binding,
   /// goes here. A pass that would leave the module as it is is not added:
   /// a pass manager's run of one costs more than the walk that finds out.
-  static void addAfterSchedulePasses(mlir::PassManager &pm, bool frameChanges) {
+  /// `readoutLatency`: the schedule's, which a change in a branch on a
+  /// readout waits as an op in the branch does.
+  static void addAfterSchedulePasses(mlir::PassManager &pm, bool frameChanges,
+                                     int64_t readoutLatency) {
     if (frameChanges)
-      pm.addPass(pulse::createPulseFrameChangesPass());
+      pm.addPass(pulse::createPulseFrameChangesPass(readoutLatency));
   }
 
   using ToneSeeds = llvm::DenseMap<mlir::Operation *, std::array<double, 4>>;
@@ -12002,6 +12068,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
         }
       });
 
+  cudaq_pulse::registerCalibrationDefinitions(m);
+
   nb::class_<PulseModule>(m, "PulseModule")
       .def("print", &PulseModule::print,
            nb::call_guard<nb::gil_scoped_release>(),
@@ -12077,6 +12145,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "This module with its runtime qudits bound to carriers and its "
            "float arguments kept; with schedule, scheduled again when its "
            "control system lists a line of a carrier")
+      .def("fold_arithmetic", &PulseModule::fold_arithmetic,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "Fold the arithmetic of constants in place; the schedule stays")
       .def("with_values", &PulseModule::with_values, nb::arg("f64_args"),
            "This module with its float arguments replaced by these values, "
            "its schedule as it is")

@@ -276,7 +276,8 @@ def declared_in(
     """The quantum system of a system file whose reading left only notes of
     what it lists after the rest (``_coupling_lines.Declares``) among
     *problems*: its controllers' coupling lines, what a calibration gave its
-    qudits and couplings, its tunings, controls and charge couplings.
+    qudits and couplings, its tunings, controls and charge couplings, and
+    its calibration definitions (``_calibration_definitions``).
     *target* is the description the file builds and *build* builds the
     system from a description and a control system.
     With a real problem among them, the notes are dropped and nothing is
@@ -343,6 +344,14 @@ def declared_in(
         return None
     try:
         made: QuantumSystem = build(target, control)
+        if "calibrations" in config:
+            # Its definitions, checked against the program clock it counts in.
+            from .._calibration_definitions import attach, read
+
+            definitions = read(
+                config["calibrations"], made.clock_ghz, problems, config.get("format")
+            )
+            return None if definitions is None else attach(made, definitions)
         return made
     except QuantumSystemDefinitionError as error:
         found = error.problems

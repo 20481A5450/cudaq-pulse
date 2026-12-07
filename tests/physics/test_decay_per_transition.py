@@ -382,10 +382,11 @@ def test_readers_of_a_t1_number_read_the_stated_transitions():
     numbers = _read_out(30.0, 20.0)
     # Level 1 decays to 0 only; level 2 elsewhere; (0, 1) states the same T2*.
     mapped = _read_out({(1, 0): 30.0, (2, 1): 7.0, (2, 0): 9.0}, {(0, 1): 20.0})
-    matrices = [
-        ReadoutModel(s._description, (0,), (2,), True).matrices[0] for s in (numbers, mapped)
+    reports = [
+        ReadoutModel(s._description, (0,), (2,), True).reports(0, 1) for s in (numbers, mapped)
     ]
-    assert matrices[0][0, 1] > 0.005 and np.array_equal(matrices[0], matrices[1])
+    # A 1 decays during the window and is read as 0.
+    assert dict(reports[0])[0] > 0.005 and reports[0] == reports[1]
     assert IQModel(mapped._description, (0,), decay=True)._params[0]["t1"] == 30e3
     rows = [
         pulse.compile(drive_and_wait, quantum_system=s).lower(s.qudits[0]).exposure

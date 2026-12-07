@@ -81,6 +81,7 @@ from .ir_builder import (
     _UndecidableComparisons,
     contains_answer,
     is_symbolic,
+    same_number,
 )
 from .packed_ir_builder import MAX_CUSTOM_SAMPLES
 
@@ -761,7 +762,11 @@ def _choose(cond: IRValue, then: Any, other: Any, like: _Choice, scope: tuple[in
     if then is other:
         return then
     cls = then.__class__
-    if cls is other.__class__ and (cls is int or cls is float or cls is bool) and then == other:
+    if (
+        cls is other.__class__
+        and (cls is int or cls is float or cls is bool)
+        and same_number(then, other)
+    ):
         return then
     chosen = _Choice(cond, then, other, like.name, like.line, scope)
     if like.vtype == "condition" and all(
@@ -823,34 +828,6 @@ def _choice_condition(choice: _Choice, emitter: PulseIREmitter) -> Any:
     from ._conditions import choice_condition as _choice_condition
 
     return _choice_condition(choice, emitter)
-
-
-# Make *builder* raise ``_ChosenOperandError`` for an op given a choice,
-# before the op has any effect. Until a trace makes its first choice the
-# builder is left as it is, so other programs pay nothing for this.
-def _watch_choices(builder: Any) -> None:
-    if getattr(builder, "_unwatched_emit", None) is not None:
-        return
-    emit = builder.emit
-
-    def watched(
-        kind: str,
-        operands: tuple[Any, ...] = (),
-        result_types: tuple[str, ...] = (),
-        attrs: dict[str, Any] | None = None,
-    ) -> tuple[IRValue, ...]:
-        for v in operands:
-            if v.__class__ is _Choice:
-                raise _ChosenOperandError
-        if attrs:
-            for v in attrs.values():
-                if v.__class__ is not float and v.__class__ is not int:
-                    if _find_choice(v) is not None:
-                        raise _ChosenOperandError
-        return emit(kind, operands, result_types, attrs)  # type: ignore[no-any-return]
-
-    builder._unwatched_emit = emit
-    builder.emit = watched
 
 
 class _RegionDone:
@@ -2830,7 +2807,7 @@ class PulseIREmitter:
                         self._one_arm[name] = (prog, index)
                     except AttributeError:
                         self._one_arm = {name: (prog, index)}
-                elif type(a) is type(b) and isinstance(a, _SCALARS) and a == b:
+                elif type(a) is type(b) and isinstance(a, _SCALARS) and same_number(a, b):
                     merged[name] = a
                 else:
                     try:

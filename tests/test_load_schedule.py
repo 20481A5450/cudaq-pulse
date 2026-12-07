@@ -165,19 +165,46 @@ def test_calls_beside_classical_calls_are_placed_as_their_drives_are(policy):
     assert seen(loaded, controllers) == seen(compiled, controllers)
 
 
-def test_a_call_on_several_controllers_is_refused():
-    _, text, qudits, machine, _ = compiled_and_text(_shared_link, "asap")
-    with pytest.raises(
-        pulse.CompilationError,
-        match="do not place a pulse.call on a control system of several controllers yet",
-    ):
-        pulse.load(
-            with_calls(unscheduled(text)),
-            entry="main",
-            qudits=qudits,
-            control_system=machine,
-            schedule="asap",
-        )
+def with_drives(text: str) -> str:
+    """*text*, not scheduled, with each of its drives a 16-cycle pulse of
+    a fixed amplitude: what ``with_calls`` applies as a call, in place."""
+    shape = (
+        "%n16 = arith.constant 16 : i64\n    %half = arith.constant 0.5 : f64\n"
+        "    %none = arith.constant 0.0 : f64\n"
+        "    %w16 = pulse.square %n16, %half, %none : i64, f64, f64 -> !pulse.waveform\n    "
+    )
+    text, found = re.subn(
+        r"= pulse\.drive (%[\w#]+), %[\w#]+, (%[\w#]+) : ",
+        r"= pulse.drive \1, %w16, \2 : ",
+        text,
+    )
+    assert found
+    head = re.search(r"  func\.func @main\([^\n]*\n    ", text)
+    assert head
+    return text[: head.end()] + shape + text[head.end() :]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "case",
+    (_shared_link, _per_controller_link, _answer_crosses_controllers),
+    ids=lambda case: case.__name__.strip("_"),
+)
+def test_calls_on_several_controllers_are_placed_as_their_drives_are(case, policy):
+    """On several controllers, with a shared link, a link per controller and
+    an answer that crosses controllers: the program whose drives are calls
+    is the program with a drive of the definition's in the place of each.
+    These controllers share no reference clock, so their starts are known to
+    a cycle of their own: under resource limits each drive of a call waits on
+    a lane the other controller held last as a drive in place does."""
+    _, text, qudits, machine, controllers = compiled_and_text(case, policy)
+    bare = unscheduled(text)
+    loaded = [
+        pulse.load(form, entry="main", qudits=qudits, control_system=machine, schedule=policy)
+        for form in (with_calls(bare), with_drives(bare))
+    ]
+    assert "pulse.call" not in loaded[0].mlir()
+    assert seen(loaded[0], controllers) == seen(loaded[1], controllers)
 
 
 def test_a_schedule_for_a_scheduled_function_is_refused_with_classical_calls_too():

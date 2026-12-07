@@ -13,6 +13,52 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Readout errors of any shape, and each shot's true levels.** A readout's
+  assignment error is a matrix, `DispersiveReadout(confusion=...)`: one row
+  per true level and one column per reported level, `confusion[k][r]` the
+  chance that level `k` is reported `r`. Each row must be a distribution (a
+  quantum system refuses one that is not, at its path), and the matrix may be
+  rectangular: `[[0.98, 0.02], [0.1, 0.9], [0.25, 0.75]]` reads a third level
+  with a discriminator of two outcomes. A level past the last row is reported
+  as itself. Under `simulate(..., readout="model")` the state is projected on
+  the true level and everything after follows the reported one, as on a
+  device: a measured `if` takes the reported level's arm whatever the
+  matrix's size, a classical call receives it, and `records` and `returned`
+  hold it. `result.true_records` holds, row for row with `records`, the level
+  each qudit was in (with `readout="ideal"` it is `records`); a seed gives
+  the same rows of both. `simulate(..., readout={q: matrix})` gives qudits
+  their matrices for one simulation, by index or handle, checked by name.
+  A program that takes an expectation now simulates under a readout model;
+  its values are those of each branch's true state. The default stays
+  `readout="ideal"`.
+- **How long one shot takes on the device.**
+  `scheduled.shot_duration(reset=...)` gives, as a time, what one shot costs
+  the device beside the program, so that a planner can budget device time:
+  the program to the latest it can end (`timing.latest_end_cycles`, each wait
+  known only when it runs at its highest; a wait with no highest is refused
+  by name), then the reset, then the controller's own time, rounded up to its
+  shot period. `reset` is 0 by default (a program that resets its qudits
+  itself), a time or a number of ns, or `"relax"` with `residual=`: the wait
+  after which every qudit the program uses, left wholly excited, is within
+  `residual` of its thermal population p, the longest of `T1 ln((1 - p) /
+  residual)` from the quantum system's T1 and thermal populations (a qudit
+  that states no T1 is refused by name). A readout resonator still emptying
+  when the program ends (`DispersiveReadout.depletion_ns`) counts where it
+  outlasts the reset. A controller states its own part in one optional
+  value, `Controller(shot=cudaq_pulse.controller.Shot(overhead=...,
+  result_transfer=..., period=...))`, each a time or a number of ns: its time
+  between shots, its time per readout a shot makes (each round of a loop
+  counts, read without walking the rounds), and a clock its shots start on.
+  Of several controllers the slowest counts, and periods that differ meet at
+  their least common multiple, refused by name where that is not a whole
+  number of program-clock cycles. A resonator empties after its readout's
+  latest end, each round of a wait whose length is an answer before it
+  counted at its highest. `as_dict()` and a system file hold the shot, as
+  `"shot"`, only where it is stated; no export lists it, and a controller
+  without one is made, written and exported as before.
+  `print(scheduled.timing)` shows each part of a shot without a reset where a
+  controller states one.
+
 - **Qudits that move between sites.** A controller lists the lines that carry
   qudits from site to site (`Controller(move_lines=[...])`, each a
   `cudaq_pulse.controller.MoveLine` that states its own rules:
@@ -55,6 +101,68 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   for a value that sets a length is refused, naming it; its unchanged number
   is taken. The entry may have
   any name.
+
+- **Calibrations as Pulse MLIR.** A system file's `"calibrations"` block
+  (format `cudaq-pulse.calibrations/1`) holds a device's gates as Pulse MLIR:
+  each definition, by name, a scheduled function of the qudits it plays on
+  and of the `f64` and `i64` values it reads. `QuantumSystem.load` and
+  `from_dict` check each and refuse, by its path, one that is not;
+  `QuantumSystem.mlir_definitions` gives their texts by name, and `as_dict()`
+  writes the block back in a file of format `cudaq-pulse.system/2` (a system
+  without it is written as `cudaq-pulse.system/1`, as before; a file that
+  states `/1`, or no format, and holds the block is refused). A `replace`
+  that changes the program clock checks the definitions again.
+  `pulse.load` runs a definition where a module calls it by name and holds no
+  function of that name (a function of that name that is not the one the
+  definition makes is refused). The function a call runs is made by one
+  native step, `pulse::makeCallee` in the public header
+  `cudaq-pulse/Transforms/Definitions.h`, so every host gets the same one:
+  the definition's values, then each line its qudit's controller has with
+  its tone, named after the definition and a digest of the function
+  (`@x.1d093cdc`, the same on every run and platform for one MLIR), its
+  length recorded; a readout definition takes its qudit's drive line too and
+  syncs it with the readout line before the readout, where the qudit has a
+  drive line (on a qudit with none, a drive line it only syncs is left out,
+  keeping the order its syncs gave, and one it drives is refused by name).
+  A host that makes many
+  callees passes the module's `SymbolTable`, built once.
+  `cudaq-pulse-opt --pulse-make-callees` runs the step on a module.
+  The user guide's "Calibrations as Pulse MLIR" page shows the block, the
+  reader and a shot of a device's gates.
+- **Calls on several controllers and grids.** The schedule passes place a
+  `pulse.call` on a control system of several controllers, and on lines whose
+  controller starts operations less often than every program cycle (a slower
+  clock or several cycles per timestep), and keep it; `pulse.load(...,
+  schedule=)` was refused there. A call starts on the grids of the lines it
+  has operations on, and in a branch on readouts it waits, line by line, for
+  their outcomes to reach each line's controller. A definition whose own
+  schedule does not fit those grids is scheduled again for them, once per
+  set of grids, as a private copy beside it (`@two.grid4`, `@cx.grid4.3`;
+  `.limit<d>.<r>` follows under resource limits) that states
+  `pulse.scheduled_from` and `pulse.line_grids`; the definition is not
+  changed, and every call that needs the copy runs it. A sync of lines on
+  different grids is placed on their common grid, as in place. On one
+  controller with a coarse grid a call no longer puts its definition's
+  operations off the grid. Under `rcp`/`alap_rcp` on controllers whose
+  starts are not known exactly, each pulse of a call keeps its controller's
+  gap on a lane another controller held last, as a pulse in place does; a
+  copy under the limits is scheduled on the controllers of the call's lines
+  and states how far apart their starts may be (`pulse.line_spreads`,
+  `.spread` in its name; `scheduled_definitions()` gives it as
+  `"line_spreads"`). On lines with a delay a call keeps its scheduled start
+  and runs a placed copy whose drives, readouts and waits on each line start
+  that line's delay later, and whose tone changes each fall in the same gap
+  of their tone as written in place: after the same drives and readouts of
+  the tone, before the same next one, where a change takes effect. A change
+  a call makes before its first pulse of a tone, or one written beside a
+  call, may be made at another time in that gap where the call starts later
+  than its tone and lines are free (a line delay, a lane gap under start
+  uncertainty, as already on a coarse grid); a frequency change so moved
+  changes the phase its tone gathers before that pulse. The copy is named
+  `@x.delay3.3` (one number per line and tone argument) and states
+  `pulse.line_delays`; `scheduled_definitions()` gives it as
+  `"line_delays"`. Still refused: calls in a program with a longest
+  duration.
 
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
@@ -214,8 +322,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `simulation.expectation`, in a dialect of its own that is loaded only for a
   program that holds one, so programs without it compile, schedule, simulate
   and export as before. A statement in a loop or an arm of an if, the GPU
-  backend, `readout="model"`, `branches="sampled"` and classical calls are
-  refused by name for now. The name is not yet in `ops.__all__`: a kernel
+  backend, `branches="sampled"` and classical calls are refused by name for
+  now. The name is not yet in `ops.__all__`: a kernel
   imports it (`from cudaq_pulse.ops import expectation`). The T-state
   injection tutorial's helper that reads `<Z>` from the branches is now named
   `bloch_component`.
@@ -1174,6 +1282,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
+- **`DispersiveReadout(confusion=...)` replaces `error_1to0` and
+  `error_0to1`.** The two assignment errors of a qubit are the matrix
+  `[[1 - error_0to1, error_0to1], [error_1to0, 1 - error_1to0]]`; the
+  shipped `transmon_surface17` states its calibrated errors so, and a qudit
+  with no assignment error has no matrix (`None`). A system file written
+  with the two errors reads them as that matrix, with no new format; one
+  that states both forms is refused. A system with a `DispersiveReadout`
+  takes a new fingerprint, of its matrix. The estimators of
+  `cudaq_pulse.classical.calibration` still take the two errors as numbers.
+  `model_with_decay` reads a `|1>` that decays during the window as 0, as
+  before, now as a mixture of row 1 and a certain 0.
+
 - **A `transmon_lattice` name with a qudit count that is not a whole number
   says what it got.** `pulse.quantum_system("transmon_lattice:-1")`, `:4.0`
   or `:four` said the system needs a qudit count; it now says
@@ -2003,6 +2123,79 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A tone change on lines with a delay is made by the drive that plays
+  with it (Fixed #682).** Where a tone was driven on another qudit's line
+  whose delay was larger than its own line's, its change could be placed
+  after the drive that plays with it. Each line's timeline now starts its
+  delay late: a change is made where its line reaches it on that timeline
+  (after a sync, the sync's delay on that line; before any op, the line's
+  delay), and never later than the drive or readout that plays with it.
+- **Measured arms that leave 0.0 and -0.0 give each its own.** The arms of
+  a measurement-conditioned if that set a name to `0.0` and `-0.0`, or
+  return them (`if result: return 0.0`, then `return -0.0`), gave the first
+  arm's zero whichever arm ran, as `0.0 == -0.0`: a call and every shot of
+  `result.returned` read `0.0`, where the program means `-0.0` when the
+  result is 0 (`math.copysign` and `math.atan2` tell them apart). The same held
+  in nested arms, for arithmetic on a number the measurement chose
+  (`x * 0.0` with `x = 1.0 if result else -1.0`), and for an if on a number
+  several results chose. The if now chooses between the two zeros, as
+  between any two numbers, wherever the host reads the value (a return,
+  a name read in Python, a classical function's argument); an op that
+  reads such a name plays the same pulse with either zero, so it reads one,
+  with no branch, and its program and schedule are as with one zero. Equal numbers
+  of one sign are still one value, and NaN, ints and floats are chosen as
+  before. Arms that leave `1+0j` and `1-0j` (or `0j` and `-0+0j`) are
+  refused, as two other complex numbers are, where the first was kept; so
+  is returning a zero that a measurement inside a kept loop chose, as for
+  any two numbers, where `0.0` was returned whichever zero the last round
+  chose.
+- **The error a trajectory simulation states is a bound at the stated
+  confidence for any distribution of the trajectories' values.** Where at
+  least 30 trajectories carried a mean, its error was four standard errors.
+  A level that only rare jumps reach has a bulk of tiny values and a few
+  large ones, and a seed that drew few large ones stated too small an
+  error: against the density matrix, 0.2 to 0.9 % of such levels fell outside
+  it, where 6.3e-5 is promised. Every mean of trajectories (level
+  populations, `result.errors`) now states the betting confidence interval
+  for a bounded mean (Waudby-Smith and Ramdas 2023) at the same confidence,
+  whatever the count. For n trajectories it is about the larger of 4.5
+  standard errors (was 4) and 14 / n of the value's range; the second sets
+  the error of a level that only rare jumps reach, where no bound that holds
+  for every distribution can state less than 9.7 / n.
+- **A kept loop with a measured arm simulates beside a coupling line with
+  float arguments (Fixed #650).** Simulating such a program stopped with
+  "no outcome on pulse.path for this measurement" when the values, put in,
+  folded a loop of one round into its body: under `asap` a kept loop of two
+  rounds runs its first round before the loop. The simulation of the
+  coupling line's pulses read the program with its values put in and
+  scheduled again, while the outcome paths named its measurements as the
+  compiled program numbers them. It now puts the values into the compiled
+  program as it was scheduled, so the kept loop simulates to the same
+  state, measurements and branches as its rounds written out.
+- **A program with a coupling line and float arguments simulates its
+  pulses at the times it was compiled with.** Its simulation scheduled the
+  program again with the values put in, which could move a pulse or a
+  readout after a loop of one round or none, end the simulation earlier,
+  and give other outcome probabilities than the same program with the
+  values written in. It now gives the same state, probabilities,
+  measurement times and end as that program.
+- **`controller.check(lowered, other)` lists a program's violations in the
+  order compiling for `other` lists them.** Checked for another controller
+  with a shared readout line, a program listed the shared line's violation
+  after its other lines' violations (and, holding a coupling line, after the
+  plain lines' and before the coupling lines'); the violations were the
+  same. It now comes first, as compiling for that controller lists it.
+- **A program of many short kept loops in a row lowers in time linear in
+  their number.** Writing each operation's timing, and finding where the
+  forward schedule started an operation the backward one placed, looked
+  through the rounds extrapolated for every loop of the program to find
+  those of the loops around the operation: lowering took time in the
+  operations times the loops, about 2.2 to 2.7 times as long for each
+  doubling of loops of three rounds. Each loop's extrapolated rounds are now
+  found directly, and Python's cyclic collector waits while a program is
+  traced and built: it walked the growing trace several times over and found
+  nothing to free. The MLIR, schedule and exports are unchanged. Fixed #665.
+
 - **A long program that changes a tone no drive plays with compiles in time
   linear in its length.** Scheduling placed each phase or frequency change by
   looking down the rest of the tone's changes for a drive, and back up them
@@ -2033,6 +2226,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   inside it, or before it when the loop only changes the tone. The tone
   counts its phase from its own frequency until it is retuned, so both forms
   export the same phases and simulate to the same state.
+- **A tone change in a branch on a readout waits for the feedback latency.**
+  A phase or frequency change of a tone in an arm of a branch on a
+  measurement (a readout's, or one a `pulse.call` returns), or computed from
+  one, was placed at the readout's end, before the controller has the
+  outcome. The export gave the update at a cycle where the controller cannot
+  make it yet, and a frequency changed there ran at its new frequency through
+  the latency, so the simulator played the next drive on the tone with a
+  phase the controller would not give it. Every schedule now makes such a
+  change where it starts an operation in that arm:
+  the readout's end plus the feedback latency (on several controllers, the
+  reader's own latency and the time the outcome takes to reach the controller
+  of the change's line; on a readout line with a fine delay, that delay as
+  well), then the line's next timestep (its controller's, or the one a
+  coupling line states for itself) and the line's delay. Programs without a
+  measured branch and without a coupling line are placed as before. In
+  `cudaq-pulse-opt`, the pass that places tone changes takes the latency as
+  its `readout-latency` option (default 0), as the schedule passes do.
+- **A pump tone's change is now made where its coupling line is free, as a
+  drive tone's is.** A phase or frequency change of a coupling line's pump
+  tone was made where the tone was free, right after its last pump, even
+  when a wait, or a sync with a busy line, kept the coupling line busy past
+  it; the next pump then played with the phase gained at the new frequency
+  in between. The change is now made once the coupling line is free, also in
+  programs without a measurement, so a pump after a wait or a sync starts at
+  its new frequency with no phase gained before it.
 - **A quantum system of one qudit says "1 qudit".** Its `repr`, the `repr`
   of a quantum system with parameter drift and the doctor's "Process quantum
   system" line said `1 qudits`; they now say `1 qudit`, as

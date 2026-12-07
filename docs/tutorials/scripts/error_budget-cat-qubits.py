@@ -91,10 +91,9 @@ def budget(program, system):
         )
         pulses = -math.expm1(-busy_us / qudit.t1_us)
         reads = 0.0
-        if row.readout_cycles and qudit.readout is not None:
-            reads = max(
-                qudit.readout.error_1to0, qudit.readout.error_0to1
-            )
+        confusion = getattr(qudit.readout, "confusion", None)
+        if row.readout_cycles and confusion is not None:
+            reads = max(1 - confusion[0][0], 1 - confusion[1][1])
         rows[qudit.label] = (row.decay, row.dephasing, pulses, reads)
     return rows
 

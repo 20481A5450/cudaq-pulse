@@ -14,6 +14,11 @@ frame change and is written where it is applied in every form.
 runs of gates and loops of 2 to 40 rounds, one- and two-qudit gates that
 share lines, another definition of the two-qudit gate for some pairs, and
 sometimes a readout at the end.
+
+``Program.text(form, machine)`` writes the program for a control system of
+several controllers (``Machine``, drawn by ``machines``): the module states
+the control system and the kernel allocates its qudits, so each line is on
+its controller's grid.
 """
 
 from __future__ import annotations
@@ -214,6 +219,57 @@ ANGLES = (0.1, 0.2, 0.3)
 Step = tuple[str, tuple[int, ...], int]
 
 
+@dataclass(frozen=True)
+class Machine:
+    """A control system of several controllers: the cycles between the
+    instants each can start an operation (``grids``), and the controller
+    of each qudit's drive and readout line (``owners``; None for a qudit
+    whose lines no controller lists, which are on every grid), and how
+    many cycles each controller's starts may be off by (``uncertainty``;
+    none by default), and the delay of each listed qudit's lines
+    (``delays``, by qudit; none by default)."""
+
+    grids: tuple[int, ...]
+    owners: tuple[int | None, ...]
+    uncertainty: tuple[int, ...] = ()
+    delays: tuple[int, ...] = ()
+
+    def grid(self, qudit: int) -> int:
+        """The grid of the lines of *qudit*."""
+        owner = self.owners[qudit]
+        return math.lcm(*self.grids) if owner is None else self.grids[owner]
+
+    def delay(self, qudit: int) -> int:
+        """How much later than scheduled the lines of *qudit* play."""
+        if not self.delays or self.owners[qudit] is None:
+            return 0
+        return self.delays[qudit]
+
+    def attribute(self) -> str:
+        lines = ", ".join(
+            f"#pulse.line<{kind}, qudits = [{qudit}]"
+            + (f", delay_cycles = {self.delay(qudit)}" if self.delay(qudit) else "")
+            + f", controller = {owner}>"
+            for qudit, owner in enumerate(self.owners)
+            if owner is not None
+            for kind in ("drive", "readout")
+        )
+        uncertainty = self.uncertainty or (0,) * len(self.grids)
+        controllers = ", ".join(
+            "#pulse.controller<"
+            + ", ".join(
+                ([f"grid_cycles = {grid}"] if grid > 1 else [])
+                + ([f"start_uncertainty_cycles = {off}"] if off else [])
+            )
+            + ">"
+            for grid, off in zip(self.grids, uncertainty, strict=True)
+        )
+        return (
+            "pulse.control_system = #pulse.control_system<clock_period_fs = 1000000,"
+            f" lines = [{lines}], controllers = [{controllers}]>"
+        )
+
+
 @dataclass
 class Program:
     qudits: int
@@ -239,12 +295,16 @@ class Program:
             keys.add("mz")
         return "\n".join(GATES[key].function() for key in sorted(keys))
 
-    def text(self, form: str) -> str:
+    def text(self, form: str, machine: Machine | None = None) -> str:
         """The program's module: its gates as calls (``"kept"``), written
         where they are applied in schedule blocks (``"blocks"``) or with
-        nothing around them (``"in_place"``)."""
+        nothing around them (``"in_place"``). With a *machine* the module
+        states its control system and the kernel allocates its qudits."""
         e = Emitter("    ")
         state: dict[int, Line] = {}
+        if machine is not None:
+            for q in range(self.qudits):
+                e.op(f"%q{q} = pulse.qudit_alloc {{qudit = {q} : i64}} : !pulse.qudit")
         for q in self.used:
             line, tone = e.name(), e.name()
             e.op(f"{line}, {tone} = pulse.get_drive_line %q{q} : (!pulse.qudit) -> ({D}, {T})")
@@ -280,9 +340,13 @@ class Program:
             )
             self._apply(e, form, GATES["mz"], [(line, tone)])
         parameters = ", ".join(f"%q{q}: !pulse.qudit" for q in range(self.qudits))
+        if machine is not None:
+            parameters = ""
         return "\n".join(
             [
-                "module {",
+                "module {"
+                if machine is None
+                else f"module attributes {{{machine.attribute()}}} {{",
                 *([self.definitions()] if form == "kept" else []),
                 f"  func.func @kernel({parameters}) {{",
                 *e.lines,
@@ -363,6 +427,24 @@ def _program(rng: random.Random, qudits: int) -> Program:
 def generate(count: int, seed: int = 1) -> list[Program]:
     rng = random.Random(seed)
     return [_program(rng, rng.choice([2, 3, 4])) for _ in range(count)]
+
+
+def machines(count: int, seed: int = 2) -> list[Machine]:
+    """A machine of two or three controllers for each of *count* programs
+    of up to four qudits: grids that differ, every controller with a qudit
+    where there are qudits enough, and now and then a qudit no controller
+    lists."""
+    rng = random.Random(seed)
+    made = []
+    for _ in range(count):
+        controllers = rng.choice([2, 2, 3])
+        grids = tuple(rng.sample([1, 2, 3, 4, 5, 8], controllers))
+        owners: list[int | None] = [q % controllers for q in range(4)]
+        rng.shuffle(owners)
+        if rng.random() < 0.15:
+            owners[rng.randrange(4)] = None
+        made.append(Machine(grids, tuple(owners)))
+    return made
 
 
 _TIMED = "pulse.schedule_state = #pulse.schedule_state<timed>"

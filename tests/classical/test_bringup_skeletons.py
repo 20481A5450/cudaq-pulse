@@ -45,8 +45,7 @@ def _generic():
             frequency_hz=7.0e9,
             dispersive_shift_hz=-1.5e6,
             linewidth_hz=4e6,
-            error_0to1=0.01,
-            error_1to0=0.03,
+            confusion=[[0.99, 0.01], [0.03, 0.97]],
         ),
         calibrations={pulse.gates.READOUT: ReadoutPulse(integration_ns=400.0)},
     )
@@ -478,7 +477,7 @@ def test_k17_latency_within_depletion_is_hidden(target):
 def test_k18_readout_models_on_the_target(target):
     qudit = target.physical_qudits[0]
     given = qudit.readout
-    params = given.replace(error_0to1=given.error_0to1 or 0.02, error_1to0=given.error_1to0 or 0.05)
+    params = given.replace(confusion=given.confusion or [[0.98, 0.02], [0.05, 0.95]])
     # The qudit's calibrations, read through get_calibration, with a longer readout window.
     calibrations = {}
     for gate, default in ((pulse.gates.X, None), (pulse.gates.READOUT, ReadoutPulse())):
@@ -509,12 +508,11 @@ def test_k18_readout_models_on_the_target(target):
     model = pulse.simulate(lowered, dt_ns=1.0, readout="model", levels=2)
     decay = pulse.simulate(lowered, dt_ns=1.0, readout="model_with_decay", levels=2)
     reported_zero = lambda r: sum(b.probability for b in r.branches if b.levels == (0,))  # noqa: E731
-    # Asymmetric errors: |1> is reported 0 at error_1to0 (plus the little
-    # it decayed before the readout); decay during the window adds more.
+    # Asymmetric errors: |1> is reported 0 at confusion[1][0] (plus the
+    # little it decayed before the readout); decay during the window adds more.
     p1 = ideal.get((1,), 0.0)
-    assert reported_zero(model) == pytest.approx(
-        (1 - p1) * (1 - params.error_0to1) + p1 * params.error_1to0, abs=1e-6
-    )
+    (stay0, _), (to0, _) = params.confusion
+    assert reported_zero(model) == pytest.approx((1 - p1) * stay0 + p1 * to0, abs=1e-6)
     assert reported_zero(decay) > reported_zero(model)
     # The dispersive IQ model separates the states on this target.
     iq = IQModel(modelled._description, (0,), decay=False)

@@ -276,10 +276,12 @@ def transmon(index, frequency_hz, thermal_population=0.0):
         t2_star_us=80.0,
         anharmonicity_hz=-2.2e8,
         thermal_population=thermal_population,
-        readout=DispersiveReadout(error_1to0=0.01, error_0to1=0.005),
+        readout=DispersiveReadout(confusion=[[0.995, 0.005], [0.01, 0.99]]),
         calibrations={
             pulse.gates.X: DragPulse(duration_ns=40.0, sigma_ns=10.0),
-            pulse.gates.READOUT: ReadoutPulse(duration_ns=300.0, amplitude=0.05),
+            pulse.gates.READOUT: ReadoutPulse(
+                duration_ns=300.0, amplitude=0.05
+            ),
         },
     )
 
@@ -318,8 +320,12 @@ def controlled_turn(control, target, amplitude: float):
     control_drive = get_drive_line(control)
     target_drive = get_drive_line(target)
     flip = control_drive.get_calibration(pulse.gates.X)
-    cross = gaussian_square(180 * pulse.ns, amplitude, 10 * pulse.ns, 100 * pulse.ns)
-    back = gaussian_square(180 * pulse.ns, -amplitude, 10 * pulse.ns, 100 * pulse.ns)
+    cross = gaussian_square(
+        180 * pulse.ns, amplitude, 10 * pulse.ns, 100 * pulse.ns
+    )
+    back = gaussian_square(
+        180 * pulse.ns, -amplitude, 10 * pulse.ns, 100 * pulse.ns
+    )
 
     sync(control_drive, target_drive)
     drive(control_drive, cross, tone=target_drive.tone)
@@ -348,7 +354,9 @@ def turn_check(control, target, amplitude: float):
 
 
 @pulse.kernel
-def cnot_check(control, target, excite: int, amplitude: float, axis_rad: float):
+def cnot_check(
+    control, target, excite: int, amplitude: float, axis_rad: float
+):
     control_drive = get_drive_line(control)
     if excite:
         drive(control_drive, control_drive.get_calibration(pulse.gates.X))
@@ -358,7 +366,9 @@ def cnot_check(control, target, excite: int, amplitude: float, axis_rad: float):
 def target_excited(kernel, target, *args):
     pair = np.zeros(4)
     pair[0] = 1.0
-    result = pulse.simulate(kernel, source, target, *args, initial_state=pair, **CHAIN)
+    result = pulse.simulate(
+        kernel, source, target, *args, initial_state=pair, **CHAIN
+    )
     return float(result.level_populations(target)[1])
 
 
@@ -388,7 +398,8 @@ for name, target in (("first", first), ("second", second)):
         share = target_excited(cnot_check, target, excite, *cnots[name])
         flipped.append(share)
     print(
-        f"{name:6}  {amplitude:9.4f}  {math.degrees(axis_rad) % 360:10.1f}  "
+        f"{name:6}  {amplitude:9.4f}  "
+        f"{math.degrees(axis_rad) % 360:10.1f}  "
         f"{flipped[0]:18.3f}  {flipped[1]:9.3f}"
     )
 
@@ -412,7 +423,11 @@ def encode_and_measure(
 ):
     source_drive = get_drive_line(source)
     drives = [get_drive_line(first), source_drive, get_drive_line(second)]
-    readouts = [get_readout_line(first), get_readout_line(source), get_readout_line(second)]
+    readouts = [
+        get_readout_line(first),
+        get_readout_line(source),
+        get_readout_line(second),
+    ]
 
     # The state to inject.
     drive(source_drive, source_drive.get_calibration(pulse.gates.Y90))
@@ -431,7 +446,14 @@ def encode_and_measure(
         for line in drives:
             y90 = line.get_calibration(pulse.gates.Y90)
             drive(line, y90.replace(amplitude=-y90.amplitude))
-    sync(drives[0], drives[1], drives[2], readouts[0], readouts[1], readouts[2])
+    sync(
+        drives[0],
+        drives[1],
+        drives[2],
+        readouts[0],
+        readouts[1],
+        readouts[2],
+    )
     for line in readouts:
         readout(line, line.get_calibration(pulse.gates.READOUT))
 
@@ -444,12 +466,19 @@ def code_readouts(branch):
 def parity(result):
     """The mean of +1 or -1 by the parity of the three readouts: what a
     product of Paulis on the three qubits reads."""
-    return sum((-1) ** sum(code_readouts(b)) * b.probability for b in result.branches)
+    return sum(
+        (-1) ** sum(code_readouts(b)) * b.probability
+        for b in result.branches
+    )
 
 
 def in_code_space(result):
     """The share of shots whose three readouts agree: 000 or 111."""
-    return sum(b.probability for b in result.branches if len(set(code_readouts(b))) == 1)
+    return sum(
+        b.probability
+        for b in result.branches
+        if len(set(code_readouts(b))) == 1
+    )
 
 
 def encoded_fidelity(z_setting, t_setting):
@@ -475,7 +504,9 @@ def injected_t(
     drive_line = get_drive_line(source)
     readout_line = get_readout_line(source)
 
-    outcome = readout(readout_line, readout_line.get_calibration(pulse.gates.READOUT))
+    outcome = readout(
+        readout_line, readout_line.get_calibration(pulse.gates.READOUT)
+    )
     request = herald.submit([outcome])
     accepted = request.result()
     sync(drive_line, readout_line)

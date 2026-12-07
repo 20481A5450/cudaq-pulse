@@ -87,7 +87,11 @@ iterates like a list.
       .. code-block:: python
 
          import cudaq_pulse as pulse
-         from cudaq_pulse.quantum_systems import MicrowaveDrive, OscillatorModel, PhysicalQudit
+         from cudaq_pulse.quantum_systems import (
+             MicrowaveDrive,
+             OscillatorModel,
+             PhysicalQudit,
+         )
 
          system = pulse.quantum_system(
              name="three-storage-modes",

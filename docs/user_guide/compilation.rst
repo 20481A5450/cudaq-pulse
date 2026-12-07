@@ -887,11 +887,71 @@ for the caller until then. The function it runs is scheduled already and
 records its length, takes lines, tones, ``f64`` and ``i64``, returns the
 lines and tones it takes and the measurements its readouts make, and holds
 drives, readouts, waits of a fixed length, syncs and changes of a tone's
-phase or frequency; on a control system of several controllers
-a call is refused. The classical functions the entry calls are scheduled as
+phase or frequency. The classical functions the entry calls are scheduled as
 a compiled kernel's are, with the latencies, links and controllers of the
 control system. ``schedule=`` is refused for a function that is scheduled
 already.
+
+On a control system whose controllers start operations on grids coarser
+than one program cycle (a slower clock, or several cycles per timestep), one
+definition serves every controller:
+
+- A call starts on the grids of the lines it has operations on: on a line of
+  a 1.0 GHz controller and one of a 2.4 GHz controller, on a 12 GHz program
+  clock, at a multiple of 60 program cycles (12 and 5).
+- A definition whose own schedule fits those grids (each of its drives,
+  readouts and waits starts on a multiple of its line's grid) and, with
+  ``"rcp"`` or ``"alap_rcp"``, the limits runs as it is. Otherwise the call
+  runs a copy of it scheduled again for those grids: its operations alone,
+  from cycle 0, each as early as its lines and syncs (and, with ``"rcp"`` or
+  ``"alap_rcp"``, its lanes) allow, named after the definition and the grid
+  of each line argument (``@cx.grid12.5``; the limits' part, below, follows
+  under limits) and stating ``pulse.line_grids``. The copy keeps the order
+  each line gives its operations, but not a gap its writer left without a
+  wait. It is made once per set of grids and shared by every call that
+  needs it, and the definition itself is not changed.
+- A sync of lines on different grids is placed on their common grid, as one
+  written in place is, so a call hands those lines on there.
+- In a branch on readouts a call waits, line by line, until their outcomes
+  reach each line's controller (the feedback and peer latencies), whether a
+  readout written in place or a call that returns its record made them.
+
+A call is one unit: the operations of its definition keep their places
+relative to each other. Where the lines of a gate are on different grids,
+the operations written in place may move apart inside it under ``"alap"``,
+``"rcp"`` or ``"alap_rcp"``, and the two schedules differ there; each line
+plays the same operations in the same order. Under ``"rcp"`` or
+``"alap_rcp"`` on controllers whose starts are not known exactly (no shared
+reference clock, or a clock skew), each drive or readout of a call takes a
+lane another controller's pulse held last only as long after it as the two
+starts may be apart, as a pulse written in place does. A definition with
+more pulses at once than the lanes allow runs a copy scheduled under the
+limits on the controllers of the call's lines, named after how far apart
+the starts of each two of them may be (``@mz2.limit2.1.spread0.2.0``) and
+stating ``pulse.line_spreads``. Calls in a program with a longest duration are
+refused.
+
+On lines with a delay (a line's ``delay_ns``) the schedule passes, run on
+such a module, keep each call at the start they schedule it at and have it
+run a copy of its definition, placed, whose drives, readouts and waits on
+each line start that line's delay later, and whose tone changes each fall
+in the same gap of their tone as the same changes written in place: after
+the same drives and readouts of the tone, before the same next one. A
+change takes effect at the drive or readout that plays with it, so within
+that gap its time is free. Where a call starts later than its tone and its
+lines are free, a change it makes before its first drive or readout of the
+tone may be made at another time in that gap than in place, as may a change
+written beside the call; so do the same changes when a call starts on the
+common grid of its lines' controllers, or after a lane gap under ``"rcp"``
+or ``"alap_rcp"`` on controllers whose starts are not known exactly. A
+frequency change made at another time in its gap changes the phase its
+tone gathers before that next drive or readout. The copy is named after the
+definition, with any grid and limits part, and the delay in program cycles
+of the line of each line and tone argument (``@x.delay3.3`` for a drive
+line and its tone 3 cycles late, ``@cx.grid12.5.delay3.3.0.0``), states
+``pulse.line_delays``, and is shared by every call with those delays.
+``pulse.load`` does not schedule a function on a control system with line
+delays yet.
 
 A readout is a gate like any other: the function a call runs may return
 the measurement its readout makes, and whatever reads it (a branch, a
@@ -1000,8 +1060,8 @@ limits is run as it is. The function itself is not changed, and it is not a
 program of its own once no call runs it. A function that keeps the limits,
 and every function under ``"asap"`` and ``"alap"``, runs as it is written.
 On lines whose controller starts operations less often than every cycle
-of the program clock no copy is made yet, and such a call is refused,
-naming the controller's step.
+of the program clock the copy is scheduled for their grids as well, and
+named after both (``@layer.grid2.limit4.2``; see the grids above).
 
 A backend sees the copy where it sees the call. The module the schedule
 passes leave keeps its calls, each naming the function it runs, the copy

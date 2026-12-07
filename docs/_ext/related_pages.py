@@ -85,6 +85,10 @@ RELATED: dict[str, Entry] = {
         "start": None,
         "see": ["architecture/pipeline", "architecture/mlir_passes"],
     },
+    "user_guide/calibrations": {
+        "start": None,
+        "see": ["user_guide/quantum_systems", "user_guide/compilation", "api/quantum_systems"],
+    },
     "user_guide/editors": {
         "start": None,
         "see": ["user_guide/kernels", "user_guide/operations"],

@@ -1618,6 +1618,11 @@ def test_tuples_of_the_same_items_are_one_value_and_nothing_else_is():
     assert not one((result, 1), (IRValue(4, "measurement"), 1))
     assert not one((result,), [result]) and not one((result,), (result, result))
     assert not one((1,), (True,)) and not one(object(), object())
+    # Zeros of two signs are two numbers, also as parts of a complex number.
+    negative, again = float("-0.0"), float("-0.0")
+    assert one((result, negative), (result, again))
+    assert not one((result, 0.0), (result, negative))
+    assert not one((complex(1.0, 0.0),), (complex(1.0, negative),))
 
 
 def test_a_generator_made_before_the_if_keeps_the_refusal_at_the_if():

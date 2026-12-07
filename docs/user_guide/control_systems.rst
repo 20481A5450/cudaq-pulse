@@ -178,6 +178,13 @@ limit is in its own clock cycles.
      - The farthest, in Hz, a tone may be from the frequency of its drive
        line, on each of its drive lines that states no limit of its own;
        ``None`` is no limit.
+   * - ``shot``
+     - ``None``
+     - What one shot costs the controller beside its program, a
+       ``cudaq_pulse.controller.Shot``: its ``overhead`` between shots, the
+       ``result_transfer`` of each readout's result and the ``period`` its
+       shots start on, each a time or a number of ns. See
+       :ref:`timing-one-shot`.
 
 pulse.ControlSystem
 ~~~~~~~~~~~~~~~~~~~

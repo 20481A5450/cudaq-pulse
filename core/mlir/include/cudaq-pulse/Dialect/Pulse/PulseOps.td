@@ -824,9 +824,8 @@ def CallOp : PulseOp<"call", [
     callee that takes lines, tones, `f64` and `i64`, returns the lines and
     tones it takes and the measurements its readouts make, and holds drives,
     readouts, waits of a fixed length, syncs and changes of a tone's phase
-    or frequency; they refuse any other, and every call on a
-    control system of several controllers, on lines with a delay, or in a
-    program with a longest duration. A function that some call of the
+    or frequency; they refuse any other, and every call in a program with a
+    longest duration. A function that some call of the
     module runs keeps the schedule it has: the passes do not touch it, and
     refuse a call of one that has none. A measurement the call returns is
     usable where its readout's would be with the callee's operations in
@@ -840,7 +839,15 @@ def CallOp : PulseOp<"call", [
     which states
     `pulse.scheduled_from = @x` and `pulse.lane_limits`. The call then runs
     the copy and lasts its length; every call of the callee shares one
-    copy, and the callee itself stays as it is written.
+    copy, and the callee itself stays as it is written. Likewise on lines
+    whose controllers start operations on grids (`@x.grid4.3`, stating
+    `pulse.line_grids`), and on lines with a delay: there the call keeps its
+    start and runs a copy whose drives, readouts and waits on each line
+    start the delay of that line later and whose tone changes fall in the
+    same gap of their tone as those written in place, named after the delay
+    of the line of each
+    line and tone argument (`@x.delay3.3` for one line and its tone 3
+    cycles late), stating `pulse.line_delays` and placed.
 
     ```mlir
     func.func private @x90(%d: !pulse.drive_line, %t: !pulse.tone)
