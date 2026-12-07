@@ -4673,6 +4673,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   ns in examples 19 and 20), where it was the nearest cycle. The Uhrig
   sequence of `examples/13_dynamical_decoupling.py` places its pulses with
   `pulse.round_duration`, which changes nothing on such a line.
+- **`shape_key`, `shape_known` and `sample_waveform` refuse a waveform node
+  with malformed fields by name.** A node with a shape whose fields were not
+  those of an exported waveform failed inside them: a `"scale"` or `"neg"`
+  without an operand under `"of"` with `KeyError` or `IndexError`,
+  parameters that are not a mapping with `AttributeError`, and samples or
+  operands that are not a list with a bare `TypeError`. They now raise
+  `InvalidValueError` for a missing operand and `InvalidTypeError` for a
+  field of the wrong type, the same from each, naming the node and the
+  field. Well-formed nodes give the same keys and samples as before.
 ## [0.1.0] - 2026-11-13
 
 The first public release, a research preview: APIs, dialects and numerical

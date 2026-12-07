@@ -68,6 +68,7 @@ from ._errors import (
     ExecutionError,
     InvalidTypeError,
     InvalidValueError,
+    PulseError,
     UnsupportedError,
 )
 from .kernel.ir_builder import CompilationError
@@ -386,31 +387,42 @@ def shape_key(node: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
     known while the program compiles.
     The operands of a sum keep every number, since their amplitudes are no
     overall factor; those of a product drop theirs.
+
+    A node that is not a mapping with a ``"shape"``, or whose ``"of"``,
+    ``"params"``, ``"samples"`` or ``"values"`` the key cannot read (a
+    ``"scale"`` or ``"neg"`` without an operand, parameters that are not a
+    mapping), raises ``InvalidValueError`` for a missing field and
+    ``InvalidTypeError`` for one of the wrong type, naming the node.
     """
     if node is None:
         return None
     try:
         shape = node["shape"]
-    except (TypeError, LookupError):
-        raise _not_a_node(node) from None
-    if shape in ("scale", "neg"):
-        return shape_key(node["of"][0])
-    if shape == "custom_samples":
-        samples = node.get("samples", [])
-        peak = max((abs(v) for v in samples), default=0.0) or 1.0
-        return (shape, tuple(round(v / peak, 12) for v in samples))
-    params = node.get("params")
-    if params is None:
-        key = shape_key if shape == "mul" else _exact_key
-        children = tuple(key(child) for child in node.get("of", ()))
-        if any(child is None for child in children):
+        if shape in ("scale", "neg"):
+            return shape_key(node["of"][0])
+        if shape == "custom_samples":
+            samples = node.get("samples", [])
+            peak = max((abs(v) for v in samples), default=0.0) or 1.0
+            return (shape, tuple(round(v / peak, 12) for v in samples))
+        params = node.get("params")
+        if params is None:
+            key = shape_key if shape == "mul" else _exact_key
+            children = tuple(key(child) for child in node.get("of", ()))
+            if any(child is None for child in children):
+                return None
+            return (shape, tuple(node.get("values", ())), children)
+        skip = _AMPLITUDE_NAMES.get(shape, frozenset())
+        kept = tuple((k, v) for k, v in params.items() if k not in skip)
+        if any(v is None or isinstance(v, dict) for _, v in kept):
             return None
-        return (shape, tuple(node.get("values", ())), children)
-    skip = _AMPLITUDE_NAMES.get(shape, frozenset())
-    kept = tuple((k, v) for k, v in params.items() if k not in skip)
-    if any(v is None or isinstance(v, dict) for _, v in kept):
-        return None
-    return (shape, node.get("name"), kept)
+        return (shape, node.get("name"), kept)
+    except PulseError:
+        raise
+    except (TypeError, LookupError, AttributeError):
+        error = _first_not_a_node(node)
+        if error is None:
+            raise
+        raise error from None
 
 
 def _exact_key(node: Mapping[str, Any] | None) -> tuple[Any, ...] | None:
@@ -450,38 +462,43 @@ def shape_known(node: Mapping[str, Any] | None) -> bool:
         return False
     try:
         shape = node["shape"]
-    except (TypeError, LookupError):
-        raise _not_a_node(node) from None
-    if shape in ("scale", "neg"):
-        return shape_known(node["of"][0])
-    if shape == "custom_samples":
-        samples = node.get("samples", [])
-        peak = max(map(abs, samples), default=0.0) or 1.0
-        # Floats alone have a quotient by their largest magnitude and a
-        # rounding each: nothing a key would stop at.
-        if samples.__class__ is list and (not samples or {*map(type, samples)} <= {float}):
+        if shape in ("scale", "neg"):
+            return shape_known(node["of"][0])
+        if shape == "custom_samples":
+            samples = node.get("samples", [])
+            peak = max(map(abs, samples), default=0.0) or 1.0
+            # Floats alone have a quotient by their largest magnitude and a
+            # rounding each: nothing a key would stop at.
+            if samples.__class__ is list and (not samples or {*map(type, samples)} <= {float}):
+                return True
+            for v in samples:
+                round(v / peak, 12)
             return True
-        for v in samples:
-            round(v / peak, 12)
-        return True
-    params = node.get("params")
-    if params is None:
+        params = node.get("params")
+        if params is None:
+            known = True
+            test = shape_known if shape == "mul" else _exact_key
+            for child in node.get("of", ()):
+                if not test(child):
+                    known = False
+            if known:
+                tuple(node.get("values", ()))
+            return known
+        skip = _AMPLITUDE_NAMES.get(shape, frozenset())
         known = True
-        test = shape_known if shape == "mul" else _exact_key
-        for child in node.get("of", ()):
-            if not test(child):
+        for k, v in params.items():
+            if k not in skip and known and (v is None or isinstance(v, dict)):
                 known = False
         if known:
-            tuple(node.get("values", ()))
+            node.get("name")
         return known
-    skip = _AMPLITUDE_NAMES.get(shape, frozenset())
-    known = True
-    for k, v in params.items():
-        if k not in skip and known and (v is None or isinstance(v, dict)):
-            known = False
-    if known:
-        node.get("name")
-    return known
+    except PulseError:
+        raise
+    except (TypeError, LookupError, AttributeError):
+        error = _first_not_a_node(node)
+        if error is None:
+            raise
+        raise error from None
 
 
 # The terms of the expressions of run-time values; see evaluate_expression.
@@ -762,7 +779,7 @@ def sample_waveform(
     # samples per cycle divide exactly.
     try:
         return _sample(node, cycles, Fraction(repr(rate)), np.empty)
-    except (TypeError, LookupError):
+    except (TypeError, LookupError, AttributeError):
         error = _first_not_a_node(node)
         if error is None:
             raise
@@ -771,14 +788,42 @@ def sample_waveform(
 
 def _first_not_a_node(node: Any) -> InvalidTypeError | InvalidValueError | None:
     """The error for the first node of the tree *node* that is not a
-    waveform node, if one is not."""
+    waveform node, or whose fields are not well formed, if one is."""
     if not isinstance(node, Mapping) or "shape" not in node:
         return _not_a_node(node)
+    error = _malformed_fields(node)
+    if error is not None:
+        return error
     of = node.get("of", ())
     for child in of if isinstance(of, (list, tuple)) else ():
         error = _first_not_a_node(child)
         if error is not None:
             return error
+    return None
+
+
+def _malformed_fields(node: Mapping[str, Any]) -> InvalidTypeError | InvalidValueError | None:
+    """The error for a waveform node whose ``"of"``, ``"params"``,
+    ``"samples"`` or ``"values"`` cannot be read, if one cannot: a missing
+    or empty operand of ``"scale"`` and ``"neg"`` is ``InvalidValueError``, a
+    field of the wrong type ``InvalidTypeError``."""
+    shape = node["shape"]
+    where = f'a waveform node of shape "{shape}"'
+    for field, what in (("of", "operands"), ("samples", "samples"), ("values", "values")):
+        if field in node and not isinstance(node[field], Iterable):
+            value = node[field]
+            return InvalidTypeError(
+                f'{where} has its {what} as a list under "{field}", '
+                f"got {type(value).__name__} {value!r}"
+            )
+    if shape in ("scale", "neg") and not node.get("of"):
+        return InvalidValueError(f'{where} has one operand under "of", got {dict(node)!r}')
+    params = node.get("params")
+    if params is not None and not isinstance(params, Mapping):
+        return InvalidTypeError(
+            f'{where} has its parameters as a mapping under "params", '
+            f"got {type(params).__name__} {params!r}"
+        )
     return None
 
 
