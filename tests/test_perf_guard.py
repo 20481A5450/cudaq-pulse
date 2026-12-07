@@ -1867,6 +1867,46 @@ def test_a_pump_tone_compiles_in_the_time_of_a_baseband_coupling_line():
 
 
 @pytest.mark.scaling
+def test_a_function_that_holds_a_coupling_line_loads_in_linear_time():
+    # Each pulse on a coupling line asks where its line and its tone were
+    # made, and both thread back through every pulse before it: followed
+    # back from each pulse anew, the square of the pulses, 64 times the time
+    # for 8 times the rounds. Loaded as written on a control system whose
+    # coupling and drive lines are delayed, so that the delays are applied.
+    from cudaq_pulse.ops import shift_phase
+
+    from tests.test_load_coupling_lines import as_written, control_system, quantum_system
+
+    @pulse.kernel
+    def rounds(a, b, n: int):
+        da = get_drive_line(a)
+        c = get_coupling_line(a, b)
+        t = c.tone
+        for _ in range(n):
+            drive(da, square(16, 0.5))
+            sync(da, c)
+            shift_phase(da.tone, 0.1)
+            drive(c, square(16, 0.4), tone=t)
+            drive(c, square(16, 0.2))
+            sync(da, c)
+
+    delayed = control_system(coupling_ns=1.5, drive_ns=0.5)
+
+    def loading(n: int) -> Callable[[], object]:
+        undelayed = control_system()
+        system = quantum_system(undelayed)
+        text, qudits = as_written(
+            pulse.compile(
+                rounds, quantum_system=system, control_system=undelayed, unroll_threshold=10**9
+            ).lower(*system.qudits, n)
+        )
+        assert "scf.for" not in text and text.count("pulse.drive_baseband") == n
+        return lambda: pulse.load(text, entry="main", qudits=qudits, control_system=delayed)
+
+    _assert_linear("load of coupling rounds", {n: loading(n) for n in (250, 2000)}, 16)
+
+
+@pytest.mark.scaling
 @pytest.mark.parametrize("program", ["line_tone", "own_tone", "coupling_line", "kept_loops"])
 def test_changes_of_a_tone_no_drive_plays_with_are_scheduled_in_linear_time(program):
     # Each round changes the phase of a tone no drive plays with: a line's,

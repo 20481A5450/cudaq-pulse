@@ -64,6 +64,7 @@ nanobind_add_module(
   LengthInference.cpp
   Lines.cpp
   ModuleLoader.cpp
+  LoaderCoupled.cpp
   CoupledSites.cpp
   ProgramLimitError.cpp
   SegmentBoundaries.cpp

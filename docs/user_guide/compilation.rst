@@ -731,6 +731,37 @@ runs, is refused: which delays such a schedule holds is not known, and
 entry is scheduled on its delayed lines as a kernel is, and placed by the
 schedule passes.
 
+A function may hold coupling lines (``pulse.get_coupling_line``, see
+:ref:`coupling-lines`) in a module that says so with the unit attribute
+``pulse.coupling_lines``. Each line gets what ``compile`` gives a line a
+kernel fetches: from the control system, the controller that drives it,
+its delay (``CouplingLine.delay_ns``) and its own timestep; for a line
+driven at its tone, the tone's frequency and its following of the drive
+tones of the line's qudits (``pulse.coupling_tone``), from the quantum
+system, as a drive line's tone gets its qudit's frequency. The line's tone
+is the ``pulse.tone`` a pulse on the line is driven at, and it is driven on
+that line alone: a pulse on a coupling line at another line's tone, or at
+a second tone of its line, is refused. What the module states of those,
+and its marks of the tone changes the line's tone follows, are not read.
+The loaded program is then the kernel compiled on that control system,
+with and without ``schedule=``: as written, a pulse on a coupling line
+starts its own line's delay later, and each placed call is written out
+first. One limit is the one above for any function as written: on a
+readout line with a delay, a branch on that readout keeps the start the
+schedule gives it where it still verifies, where ``compile`` places it
+later; with ``schedule=`` it is placed as ``compile`` places it. What
+``compile`` refuses of a coupling line ``load`` refuses in the same words:
+a line the control system does not have, a delay off the line's timestep,
+an absolute ``set_phase`` or ``set_frequency`` of a drive tone the line's
+tone follows, a call handed such a tone, and, beside a coupling line, a
+classical call and a value a measurement selects while the program runs,
+whether the measurement reaches the select directly, through the result of
+an ``scf.if``, a loop's carried value or the argument of a function a
+``pulse.call`` runs. A schedule block, and a select whose condition no
+measurement gives (a value argument compared, say) and is not a constant,
+beside a coupling line are refused by name. Its exports
+are refused as a compiled program's are.
+
 Assembly is the form to pass between different builds: it holds an
 operation's properties by name. Bytecode holds them by position, in the
 shape the writer's copy of the dialects gives them, so it is read only with

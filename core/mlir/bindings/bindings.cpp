@@ -4128,6 +4128,38 @@ public:
     programs_.clear();
   }
 
+  /// The coupling lines of a loaded function bound to its qudits
+  /// (loader::couplingLines): the qudits of each and whether a pulse on it
+  /// is at its tone.
+  std::vector<cudaq_pulse::loader::LoadedCouplingLine> coupling_lines() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    auto lines = cudaq_pulse::loader::couplingLines(*module_);
+    // What the passes do not do beside a coupling line yet, refused as the
+    // decoder refuses it beside one (loader::besideCouplingLines).
+    if (!lines.empty())
+      if (const char *why = cudaq_pulse::loader::besideCouplingLines(*module_))
+        throw Unsupported(why);
+    return lines;
+  }
+
+#if !PULSE_BINDINGS_COUPLED
+  /// Give each coupling line of a loaded function bound to its qudits what
+  /// the control system and the quantum system say of it, as compile writes
+  /// it (loader::placeCouplingLines), then follow its tone as the decoder
+  /// follows a kernel's: a change it cannot follow is refused as compile
+  /// refuses it.
+  void place_coupling_lines(
+      const std::vector<cudaq_pulse::loader::CouplingLineFacts> &facts) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    cudaq_pulse::loader::placeCouplingLines(*module_, facts);
+    cudaq_pulse::CoupledFailure failure;
+    cudaq_pulse::followLoadedCouplingTones(*module_, failure);
+    throwCoupled(failure);
+    changed();
+    programs_.clear();
+  }
+#endif
+
   /// Keep the selects whose uses all set a parameter of a kind in
   /// `runtime`; run every other op that reads one in both arms of an if.
   /// Returns whether a select is kept.
@@ -11580,6 +11612,11 @@ cudaq_pulse::DecodedModule cudaq_pulse::decodeCoupled(
   return decoded;
 }
 
+void cudaq_pulse::followLoadedCouplingTones(mlir::ModuleOp module,
+                                            CoupledFailure &failure) {
+  runCoupled(failure, [&] { followCouplingTones(module); });
+}
+
 std::vector<cudaq_pulse::CoupledEvent>
 cudaq_pulse::coupledEvents(const std::shared_ptr<mlir::MLIRContext> &context,
                            mlir::ModuleOp module, CoupledFailure &failure) {
@@ -12105,6 +12142,15 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "Start each operation of a loaded function's schedule its line's "
            "delay later, as the schedule passes do after scheduling, and "
            "place its tone changes again as pulse-frame-changes does")
+      .def("coupling_lines", &PulseModule::coupling_lines,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "The coupling lines of a loaded function bound to its qudits: "
+           "(qudits, whether a pulse on it is at its tone) for each")
+      .def("place_coupling_lines", &PulseModule::place_coupling_lines,
+           nb::call_guard<nb::gil_scoped_release>(), nb::arg("facts"),
+           "Give each coupling line of a loaded function what the control "
+           "system and the quantum system say of it, as compile writes it, "
+           "and follow its tone")
       .def("lower_selects", &PulseModule::lower_selects,
            nb::call_guard<nb::gil_scoped_release>(), nb::arg("runtime"),
            "Keep the selects of the run-time parameter kinds given; run "

@@ -18,7 +18,8 @@ if TYPE_CHECKING:
 
 class _NoTrace:
     """What the clock plan sets on a tracing builder: a loaded function is
-    already traced, so nothing reads it."""
+    already traced, and only its coupling lines read the plan's grids from
+    it (``kernel._coupling.place_loaded_lines``)."""
 
     line_grid: Any = None
     wait_grid: Any = None
@@ -31,21 +32,6 @@ class _NoTrace:
 
     def limit_cycles(self, count: int) -> None:
         pass
-
-
-def _refuse_coupling_line(error: Exception) -> None:
-    """Where the loader fails on a coupling line's op, say that load() does
-    not take one yet: the loader builds its module without the mark of a
-    module that holds a coupling line, so the op's own check would tell
-    the reader to give the module a mark it may already have. Reached
-    only from a failed load."""
-    text = str(error)
-    if "'pulse.get_coupling_line' op" in text or "'pulse.drive_baseband' op" in text:
-        from ._errors import UnsupportedError
-
-        raise UnsupportedError(
-            "load does not load a function that holds a coupling line yet"
-        ) from None
 
 
 def load(
@@ -202,6 +188,17 @@ def load(
     function a call runs, is refused: which delays such a schedule holds is
     not known.
 
+    A function may hold coupling lines (``pulse.get_coupling_line``) in a
+    module that says so (``pulse.coupling_lines``). Each gets what
+    ``compile`` gives a line a kernel fetches: the controller that drives
+    it, its delay and its own timestep from the control system, and for a
+    line driven at its tone (a ``pulse.tone`` driven on that line alone)
+    the tone's frequency and its following of the qudits' drive tones
+    (``pulse.coupling_tone``) from the quantum system; what the module
+    states of those is not read. The program is the kernel compiled on that
+    control system, and what ``compile`` refuses of a coupling line is
+    refused in its words.
+
     The function and
     the functions it calls play on the qudits the entry takes and allocate
     none. A line, a tone and a link stay one from where they start: a
@@ -238,7 +235,6 @@ def load(
         _LISTED_EVENTS,
         CompileMetrics,
         CompileOptions,
-        _check_controller,
         _ClassicalFunctions,
         _limits_policy,
         _lowered,
@@ -306,7 +302,6 @@ def load(
     try:
         declared = cast("list[Any]", builder.load_callables(text))
     except (RuntimeError, ValueError) as error:
-        _refuse_coupling_line(error)
         # A module that does not parse: the parser's reasons say where.
         raise CompilationError(str(error), code="wrong_argument") from None
     given = _given_functions(classical, declared)
@@ -345,7 +340,6 @@ def load(
         _, frequencies, readouts = target._frequency_tables(max(carriers) + 1)
         bound = generic.place_carriers(carriers, frequencies, readouts)
     except (RuntimeError, ValueError) as error:
-        _refuse_coupling_line(error)
         from ._errors import InvalidValueError
 
         if error.__class__ is InvalidValueError:
@@ -364,7 +358,24 @@ def load(
             if system is None or machine.controller is not None
             else system._links_attribute(machine, used, target.clock_ghz)
         )
-    clocks = machine._clocked_builder(_NoTrace(), target)
+    traced = _NoTrace()
+    clocks = machine._clocked_builder(traced, target)
+    # Whether a coupling line has a delay: the control system's line delays
+    # are of drive and readout lines.
+    delayed = bool(machine._line_delays)
+    if b"coupling_line" in text:
+        # Each coupling line gets what compile gives a line it fetches, from
+        # the control system and the quantum system, and its tone is
+        # followed; what compile refuses of a line is refused in its words.
+        from ._errors import PulseError
+        from .kernel._coupling import place_loaded_lines
+
+        try:
+            delayed |= place_loaded_lines(bound, machine, target, traced, bool(declared))
+        except (RuntimeError, ValueError) as error:
+            if isinstance(error, PulseError):
+                raise
+            raise CompilationError(str(error), code="wrong_argument") from None
     fine_delays = machine._clocked_module(bound, target, clocks, None)
     if schedule is not None:
         # Scheduled where a compiled program is: bound, with the control
@@ -378,7 +389,7 @@ def load(
             if isinstance(error, CompilationError):
                 raise
             raise CompilationError(str(error), code="other") from None
-    elif machine._line_delays:
+    elif delayed:
         # The schedule as written is in scheduled time: each line's delay is
         # applied to it, as the passes apply it after scheduling, and its tone
         # changes are placed again as a compiled program's are.
@@ -426,10 +437,10 @@ def load(
         called.routes = routes
         program.classical = called
     if schedule is None:
-        program = _check_controller(program)
+        program = _checked(program)
     else:
         try:
-            program = _check_controller(program)
+            program = _checked(program)
         except CompilationError as error:
             # Placed past a concurrency limit by asap or alap: loaded again
             # under the policy that keeps to the limits, as compile does.
@@ -461,6 +472,23 @@ def load(
         count = scheduled.event_count(_LISTED_EVENTS)
     program.metrics.op_count = len(program.schedule) if count is None else count
     return program
+
+
+def _checked(program: ScheduledKernel) -> ScheduledKernel:
+    """*program* checked against its controller limits, as compile checks
+    a kernel: the walks of the check refuse a program that holds a coupling
+    line, which its own check walks."""
+    from .compiler import _check_controller
+
+    try:
+        return _check_controller(program)
+    except NotImplementedError as refused:
+        from ._coupling_limits import checked
+        from ._coupling_limits import refused as coupled
+
+        if not coupled(refused):
+            raise
+        return checked(program)
 
 
 # What a writer puts before its dialect source in the producer string of the
