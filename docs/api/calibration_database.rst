@@ -72,19 +72,31 @@ them, state these attributes:
    * - ``pulse.schedule_state``
      - a definition, a callee and a copy
      - that each of its operations states its start and its length;
-       a definition states ``#pulse.schedule_state<timed>``
+       a definition states ``#pulse.schedule_state<timed>``, and a copy
+       for lines with a delay ``#pulse.schedule_state<placed>``
    * - ``pulse.length_cycles``
      - a callee and a copy
      - its length, the end of its last operation, in program cycles
    * - ``pulse.scheduled_from``
      - a copy
-     - the function it was made of
+     - the function it was made of, the first one where it was made of
+       another copy
    * - ``pulse.lane_limits``
      - a copy under limits
      - ``array<i64: drives, readouts, switch penalty, feedback latency>``
    * - ``pulse.line_grids``
      - a copy for grids
      - the grid of each line argument, in program cycles
+   * - ``pulse.line_spreads``
+     - a copy under limits on controllers whose starts are not known
+       exactly
+     - how far apart the starts of the controllers of each two of its
+       line arguments may be, each line with itself and with each later
+       one, in program cycles
+   * - ``pulse.line_delays``
+     - a copy for lines with a delay
+     - the delay of the line of each line and tone argument (a tone's:
+       the line it was fetched with), in program cycles
    * - ``pulse.param_names``
      - the module ``pulse.load`` reads
      - the name of each value argument of the entry, in order

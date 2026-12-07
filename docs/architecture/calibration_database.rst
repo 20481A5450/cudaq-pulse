@@ -94,23 +94,42 @@ Copies of a function
 --------------------
 
 A function whose own schedule cannot run where a call places it runs as a
-copy: a private function directly after it, scheduled again from cycle 0,
-each line keeping its operations in the function's order with only their
-starts moved. The function itself is not changed, every call that needs
-the same copy runs that one copy, and a copy the module already holds is
-run as it is. A copy states the function it was made of in
-``pulse.scheduled_from``. Two things make one today:
+copy: a private function beside it, each line keeping its operations in
+the function's order with only their starts moved. The function itself is
+not changed, every call that needs the same copy runs that one copy, and a
+copy the module already holds is run as it is. A copy names the function
+it was made of in ``pulse.scheduled_from``, the first one where it was made
+of another copy. Four things make one today:
 
 - **Resource limits.** Under ``"rcp"`` and ``"alap_rcp"`` a function with
   more drives or readouts at once than the control system runs at once is
-  scheduled again under the limits. The copy states
+  scheduled again under the limits, from cycle 0. The copy states
   ``pulse.lane_limits``: drives, readouts, the switch penalty and the
   feedback latency a readout holds its line for.
 - **Grids.** On lines whose controllers start operations less often than
   every program cycle, a call starts on the least common multiple of its
   lines' grids, and a function whose operations do not all start on their
-  lines' grids is scheduled again for them. The copy states
+  lines' grids is scheduled again for them, from cycle 0. The copy states
   ``pulse.line_grids``.
+- **Starts not known exactly.** Under ``"rcp"`` and ``"alap_rcp"`` on
+  controllers whose starts are not known exactly (no shared reference
+  clock, or a clock skew), each pulse of a call takes a lane another
+  controller held last only as long after it as their starts may be
+  apart, as a pulse written in place does. A copy under the limits is then
+  scheduled on the controllers of the call's lines, and states
+  ``pulse.line_spreads``: how far apart, in program cycles, the starts of
+  the controllers of each two of its line arguments may be, each line with
+  itself and with each later one.
+- **Line delays.** On lines with a delay, the schedule passes keep each
+  call at the start they schedule it at, and the call runs a copy of the
+  function it runs whose drives, readouts and waits on each line start that
+  line's delay later, and whose tone changes each fall in the same gap of
+  their tone as the same changes written in place. The copy is made of the
+  function the call runs, a copy for grids or limits included, is marked
+  ``placed`` (``pulse.schedule_state``), and states ``pulse.line_delays``:
+  the delay of the line of each line and tone argument, in program cycles.
+  ``pulse.load`` does not schedule on a control system with line delays
+  yet; the schedule passes run on such a module do.
 
 The name of a function a call runs is the name of what it was made of,
 then these parts, in this order:
@@ -135,15 +154,33 @@ then these parts, in this order:
      - after the limits, a switch penalty that is not 0
      - ``@layer.limit4.2.8``
    * - ``.lat<n>``
-     - last, a feedback latency that is not 0, for a function that reads
-       out
+     - after the limits, a feedback latency that is not 0, for a function
+       that reads out
      - ``@measure.limit4.2.lat50``
+   * - ``.spread<s>.<s>...``
+     - after the limits, a copy under limits on controllers whose starts
+       are not known exactly: each spread, in the order
+       ``pulse.line_spreads`` lists them
+     - ``@mz2.limit2.1.spread0.2.0``
+   * - ``.delay<d>.<d>...``
+     - last, a copy for lines with a delay: the delay of the line of each
+       line and tone argument
+     - ``@x.delay3.3``, ``@cx.grid12.5.delay3.3.0.0``
+   * - ``.own<r>.<r>...``
+     - after the delays, where some tone argument was not fetched with
+       the line argument just before it: for each line and tone argument,
+       the place among them of the line argument a tone was fetched with
+       (``n`` for a line, and for a tone fetched with none of them)
+     - \-
 
 So ``@mz.<digest>.grid4.3.limit2.2.lat37`` is the function made of the
 definition ``mz``, scheduled again for a drive line on a grid of 4 and a
 readout line on a grid of 3, under two drives and two readouts at once,
-with a feedback latency of 37 cycles. The name says how the copy was made
-and fixes what it holds, so it is the same in every process. In C++,
+with a feedback latency of 37 cycles. On a drive line 3 cycles late and an
+undelayed readout line, its calls would run
+``@mz.<digest>.grid4.3.limit2.2.lat37.delay3.3.0.0``. The name says how the
+copy was made and fixes what it holds, so it is the same in every process.
+In C++,
 ``pulse::CallOp::getCalledFunction()`` gives the function a call runs, a
 copy included, and ``getDefinition()`` the function that one was made of.
 
