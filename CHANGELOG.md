@@ -2189,6 +2189,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`EstimateLog` checks what it records and what it reads back.**
+  `record` stored an iteration or a name of any type, and failed inside
+  `float()` for a value that is not a number; it now raises
+  `InvalidTypeError` naming the estimate and the argument
+  (`t1_us must be a number, got 'fast'`), as `ParameterStore.set` does, and
+  stores the optional numbers as floats like the value. `from_json` failed
+  inside the dataclass for text it did not expect; it now raises
+  `InvalidValueError` for text that is not a JSON array of objects, or an
+  estimate with a field missing or one an `Estimate` does not have, naming
+  its position (`estimate 0 has no "value"`).
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,
