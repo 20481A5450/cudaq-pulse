@@ -268,7 +268,6 @@ _SIGNED = {
 }
 
 
-@pytest.mark.level0
 def test_zeros_of_two_signs_are_returned_shot_by_shot():
     for name, body in _SIGNED.items():
         program = pulse.compile(pulse.kernel(_kernel(body)), control_system=CS).lower(Q0)
