@@ -253,13 +253,15 @@ choose which.
    :width: 100%
 
    The four policies on one kernel: an X pulse on D1, one on D2 and two on
-   D3, then a ``sync`` of the three lines, for a control system with two
-   drive lanes (``max_concurrent_drives=2``) and no controllers. ``asap``
-   starts each pulse as early as its line allows and ``alap`` as late, and
-   without controllers neither is held to the lanes. ``rcp`` and
-   ``alap_rcp`` place operations in program order and never move a later
-   one ahead of an earlier one, so here D1 and D2 take both lanes first and
-   D3's pulses wait, though an order starting with D3 would end at 80 ns.
+   D3, then a ``sync`` of the three lines. ``asap`` starts each pulse as
+   early as its line allows and ``alap`` as late, drawn for a control
+   system that states no lanes. ``rcp`` and ``alap_rcp`` are drawn for two
+   drive lanes (``max_concurrent_drives=2``); ``asap`` and ``alap`` would
+   be past them, so for those lanes they are placed as ``rcp`` and
+   ``alap_rcp`` place them. ``rcp`` and ``alap_rcp`` place operations in
+   program order and never move a later one ahead of an earlier one, so
+   here D1 and D2 take both lanes first and D3's pulses wait, though an
+   order starting with D3 would end at 80 ns.
    ``alap_rcp`` hands out lanes from the end in reverse program order, so
    D1 here gets the first slot. Dashed blue is a pulse's Q quadrature.
 

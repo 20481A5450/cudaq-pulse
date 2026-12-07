@@ -392,7 +392,7 @@ def _summary(lowered: ScheduledKernel, error: ControllerLimitError | None = None
         for kind in _PLAYED
     }
     # The limits the program is past: those it was refused for, else the
-    # lanes, which nothing holds a schedule to without a controller.
+    # lanes, counted here.
     exceeded: tuple[dict[str, Any], ...] = ()
     if error is not None:
         exceeded, count = error.exceeded, len(error.violations)

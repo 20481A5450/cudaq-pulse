@@ -325,7 +325,10 @@ def _checked(lowered: ScheduledKernel) -> ScheduledKernel:
     machine = lowered.options.machine
     exact = False
     if lowered.scheduled and lowered.waits is None:
-        violations, exact = _found(lowered, machine.controller, machine._system)
+        violations: Sequence[str] = []
+        exact = True
+        if machine.controller is not None or machine._system is not None:
+            violations, exact = _found(lowered, machine.controller, machine._system)
         over, known = _over_concurrency(_plain_view(lowered, _owners(lowered)))
         if over:
             violations = _joined(violations, over)
@@ -361,7 +364,7 @@ def _check(lowered: ScheduledKernel, limits: Controller | None) -> Sequence[str]
     other = limits is not machine.controller
     _refuse_unsupported(lowered, (limits,) if other else None)
     over: Sequence[str] = []
-    if not other and (machine.controller is not None or machine._system is not None):
+    if not other:
         over = _over_concurrency(_plain_view(lowered, _owners(lowered)))[0]
     if limits is None:
         return over if type(over) is not list else list(over)

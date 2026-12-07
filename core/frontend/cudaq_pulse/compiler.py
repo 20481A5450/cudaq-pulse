@@ -359,15 +359,17 @@ class _MachineModel:
                 "ControlSystem.reference_clock_ghz must be positive, "
                 f"got {self.reference_clock_ghz}"
             )
-        # Nothing of clocks to do: no controller, control system, reference
-        # clock or delays.
+        # Nothing of clocks or checks to do: no controller, control system,
+        # reference clock, delays or lanes.
         object.__setattr__(
             self,
             "_plain",
             self.controller is None
             and self._system is None
             and self.reference_clock_ghz is None
-            and not self._line_delays,
+            and not self._line_delays
+            and drives is None
+            and readouts is None,
         )
         if isinstance(self.links, _Links):
             # Another model's links, as dataclasses.replace passes them: by
@@ -2485,15 +2487,16 @@ def _over_concurrency(lowered: ScheduledKernel) -> tuple[Sequence[str], bool]:
     return found, exact
 
 
-# *lowered*, checked against its controller limits: those it exceeds
-# whatever its float values fail now, and when some values may exceed
-# others, each call's values are checked when they are bound.
+# *lowered*, checked against its controller limits and the lanes of its
+# control system: those it exceeds whatever its float values fail now, and
+# when some values may exceed others, each call's values are checked when
+# they are bound.
 def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
     machine = lowered.options.machine
     limits = machine.controller
     system = machine._system
     if limits is None and system is None:
-        return lowered
+        return _check_lanes(lowered)
     from .controller import _compile_check, _limit_error
 
     exact = False
@@ -2512,6 +2515,26 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
         exact = exact and known
         if violations:
             raise _limit_error(lowered, violations)
+    if exact:
+        return lowered
+    from ._programs import _CheckedPerCall, _CheckedPlaced
+
+    return (_CheckedPerCall if lowered._role is None else _CheckedPlaced)(lowered)
+
+
+# ``_check_controller`` of *lowered* on a control system without
+# controllers: against the lanes it states, as on one with them.
+def _check_lanes(lowered: ScheduledKernel) -> ScheduledKernel:
+    machine = lowered.options.machine
+    if machine.max_concurrent_drives is None and machine.max_concurrent_readouts is None:
+        return lowered
+    exact = False
+    if lowered.scheduled and lowered.waits is None:
+        over, exact = _over_concurrency(lowered)
+        if over:
+            from .controller import _limit_error
+
+            raise _limit_error(lowered, over)
     if exact:
         return lowered
     from ._programs import _CheckedPerCall, _CheckedPlaced
