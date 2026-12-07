@@ -27,27 +27,11 @@ A card whose last line names one target leads to a tutorial of that
 target. A
 card that names several leads to a tutorial with a tab for each: pick the
 target at its top.
+A device's gates kept as Pulse MLIR in its system file have a section of
+their own: :doc:`calibration_database`.
 All the groups are on :doc:`../index`.
-
-The calibration database
-------------------------
-
-A device's gates kept as Pulse MLIR in its system file, and the programs
-that call them by name.
-
-.. grid:: 1
-   :gutter: 3
-
-   .. grid-item-card:: Keeping a Device's Gates in Its System File
-      :link: ../calibration_database
-      :link-type: doc
-      :link-alt: Keeping a Device's Gates in Its System File
-      :columns: 12 12 8 8
-
-      Write two gates as definitions, load a shot that calls them, then give a gate a new number and a new shape
 
 .. toctree::
    :hidden:
 
    ../../targets/transmons/tutorials/own_quantum_system
-   ../calibration_database

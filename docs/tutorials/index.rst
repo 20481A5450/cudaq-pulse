@@ -266,19 +266,8 @@ For people with a device of their own. Read first:
 
          Transmons
 
-The calibration database keeps a device's gates as Pulse MLIR in its
-system file, for programs that call them by name:
-
-.. grid:: 1
-   :gutter: 3
-
-   .. grid-item-card:: Keeping a Device's Gates in Its System File
-      :link: calibration_database
-      :link-type: doc
-      :link-alt: Keeping a Device's Gates in Its System File
-      :columns: 12 12 8 8
-
-      Write two gates as definitions, load a shot that calls them, then give a gate a new number and a new shape
+A device's gates kept as Pulse MLIR in its system file are under
+`The calibration database`_ below.
 
 This group has a page of its own: :doc:`by_use_case/describe_a_qpu`.
 
@@ -411,6 +400,26 @@ For people who run programs without control electronics; see also
 
 This group has a page of its own: :doc:`by_use_case/simulate`.
 
+The calibration database
+------------------------
+
+For people who keep a device's gates as Pulse MLIR in its system file, and
+write programs that call them by name. Like "Start", this section is not
+one of the use cases. Read first: :doc:`calibration_database`.
+
+.. grid:: 1
+   :gutter: 3
+
+   .. grid-item-card:: Keeping a Device's Gates in Its System File
+      :link: calibration_database
+      :link-type: doc
+      :link-alt: Keeping a Device's Gates in Its System File
+      :columns: 12 12 8 8
+
+      Write two gates as definitions, load a shot that calls them, then give a gate a new number and a new shape
+
+This section has a page of its own: :doc:`by_use_case/calibration_database`.
+
 .. toctree::
    :hidden:
 
@@ -421,3 +430,4 @@ This group has a page of its own: :doc:`by_use_case/simulate`.
    by_use_case/describe_a_qpu
    by_use_case/estimate_resources
    by_use_case/simulate
+   by_use_case/calibration_database
