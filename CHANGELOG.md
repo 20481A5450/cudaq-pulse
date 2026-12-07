@@ -2045,6 +2045,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Measured arms that leave 0.0 and -0.0 give each its own.** The arms of
+  a measurement-conditioned if that set a name to `0.0` and `-0.0`, or
+  return them (`if result: return 0.0`, then `return -0.0`), gave the first
+  arm's zero whichever arm ran, as `0.0 == -0.0`: a call and every shot of
+  `result.returned` read `0.0`, where the program means `-0.0` when the
+  result is 0 (`math.copysign` and `math.atan2` tell them apart). The same held
+  in nested arms, for arithmetic on a number the measurement chose
+  (`x * 0.0` with `x = 1.0 if result else -1.0`), and for an if on a number
+  several results chose. The if now chooses between the two zeros, as
+  between any two numbers, wherever the host reads the value (a return,
+  a name read in Python, a classical function's argument); an op that
+  reads such a name plays the same pulse with either zero, so it reads one,
+  with no branch, and its program and schedule are as with one zero. Equal numbers
+  of one sign are still one value, and NaN, ints and floats are chosen as
+  before. Arms that leave `1+0j` and `1-0j` (or `0j` and `-0+0j`) are
+  refused, as two other complex numbers are, where the first was kept; so
+  is returning a zero that a measurement inside a kept loop chose, as for
+  any two numbers, where `0.0` was returned whichever zero the last round
+  chose.
 - **The error a trajectory simulation states is a bound at the stated
   confidence for any distribution of the trajectories' values.** Where at
   least 30 trajectories carried a mean, its error was four standard errors.
