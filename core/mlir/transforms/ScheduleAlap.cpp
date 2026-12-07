@@ -124,16 +124,27 @@ extern const char kCallReadersAttr[];
 mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
           llvm::function_ref<void(pulse::ScheduleBlockOp)> writeShape,
-          llvm::ArrayRef<int64_t> laneLimits, bool readoutDelays);
+          llvm::ArrayRef<int64_t> laneLimits, bool readoutDelays,
+          bool uncertain);
 void unwrapCall(pulse::ScheduleBlockOp block);
 llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module);
 /// Makes each call of `function` whose definition does not fit the grids
-/// of its lines run a copy of it scheduled for them, under `limits`.
+/// of its lines run a copy of it scheduled for them, under `limits`; with
+/// `uncertain`, on the controllers of its lines.
 mlir::LogicalResult copiesForGrids(mlir::func::FuncOp function,
-                                   llvm::ArrayRef<int64_t> limits);
+                                   llvm::ArrayRef<int64_t> limits,
+                                   bool uncertain);
 /// On lines of several grids, states a sync's instant on its lines' grids
 /// in the shape of each call's wrapper in `function`.
 void syncsOnGrids(mlir::func::FuncOp function);
+/// The controller of each pulse a call's wrapper states, on each wrapper
+/// in `function`, where lanes are held across controllers.
+extern const char kCallOwnersAttr[];
+void callLaneOwners(mlir::func::FuncOp function);
+/// Once `function` is scheduled, makes each call on lines with a delay run
+/// a copy of its function with its operations moved by those delays.
+/// Whether some call does.
+mlir::FailureOr<bool> copiesForDelays(mlir::func::FuncOp function);
 /// Whether `module` holds a pulse.call (PulseCallCheck.cpp).
 bool moduleHasCalls(mlir::ModuleOp module);
 /// Whether a pulse.call was verified in this process (PulseCallOp.cpp):
@@ -5101,6 +5112,28 @@ private:
     // The lanes a pulse of this call has taken in the trial: they move
     // with the call, so only a lane held from before can come free.
     llvm::SmallVector<bool, 8> own[2];
+    // On controllers whose starts are not known exactly, the controller of
+    // each pulse (callLaneOwners): a lane another controller held last is
+    // free for it only that much later, as for a pulse written in place.
+    // A stated list that does not fit the block (one controller, or -1, for
+    // each pulse) is not taken, as callReaderOf does not take a reader.
+    llvm::ArrayRef<int64_t> owners;
+    if (several()) [[unlikely]]
+      if (auto stated = block->getAttrOfType<mlir::DenseI64ArrayAttr>(
+              pulse::kCallOwnersAttr);
+          stated && static_cast<size_t>(stated.size()) == count &&
+          llvm::all_of(stated.asArrayRef(), [&](int64_t owner) {
+            return owner >= kAnyOwner && owner < controllers.count();
+          }))
+        owners = stated.asArrayRef();
+    auto heldUntil = [&](bool readout, size_t lane, size_t pulse) {
+      int64_t held = trial[readout][lane];
+      if (owners.empty() || own[readout][lane])
+        return held;
+      int64_t gap = laneGap((readout ? readoutOwners : driveOwners)[t][lane],
+                            owners[pulse]);
+      return backward ? held - gap : held + gap;
+    };
     llvm::SmallVector<size_t, 8> taken(count);
     llvm::SmallVector<int64_t, 8> found(count);
     // Only a start on the grid can be taken: each start tried is on it
@@ -5151,7 +5184,8 @@ private:
         bool readout = pulses[3 * i] != 0;
         auto &lanes = trial[readout];
         auto earlier = [&](size_t a, size_t b) {
-          return backward ? lanes[a] > lanes[b] : lanes[a] < lanes[b];
+          int64_t x = heldUntil(readout, a, i), y = heldUntil(readout, b, i);
+          return backward ? x > y : x < y;
         };
         size_t best = 0;
         for (size_t lane = 1; lane < lanes.size(); ++lane)
@@ -5159,7 +5193,8 @@ private:
             best = lane;
         int64_t from = start + pulses[3 * i + 1];
         int64_t to = from + pulses[3 * i + 2];
-        shift = backward ? to - lanes[best] : lanes[best] - from;
+        int64_t held = heldUntil(readout, best, i);
+        shift = backward ? to - held : held - from;
         if (shift > 0) {
           // Not free: the call moves to where the first lane held from
           // before is; its own pulses hold the others wherever it is.
@@ -5170,11 +5205,12 @@ private:
               before = lane;
           if (before == lanes.size())
             return refuse(readout);
-          shift = backward ? to - lanes[before] : lanes[before] - from;
+          held = heldUntil(readout, before, i);
+          shift = backward ? to - held : held - from;
           break;
         }
         taken[i] = best;
-        found[i] = lanes[best];
+        found[i] = held;
         lanes[best] = backward ? from - penalty : to + penalty;
         own[readout][best] = true;
       }
@@ -5191,7 +5227,7 @@ private:
       int64_t from = start + pulses[3 * i + 1];
       setLane(!isDrive, t, taken[i],
               backward ? from - penalty : from + pulses[3 * i + 2] + penalty,
-              kAnyOwner);
+              owners.empty() ? kAnyOwner : owners[i]);
     }
     return start;
   }
@@ -8619,23 +8655,11 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
   if (calls) [[unlikely]] {
     const pulse::Controllers controllers(clocks);
     auto module = function->getParentOfType<mlir::ModuleOp>();
-    // Under resource limits a pulse of another controller frees a lane only
-    // as surely as the two starts are known, which a call's pulses do not
-    // account for.
-    const char *refused =
-        clocks.delayed() ? "on lines with a delay"
-        : module && (pulse::programBudget(module) ||
-                     module->hasAttr(kProgramLimitsAttr))
-            ? "in a program with a longest duration"
-        : resources.enabled && controllers.enabled() &&
-                controllers.spread(-1, -1) > 0
-            ? "under resource limits on controllers whose starts are not "
-              "known exactly (start_uncertainty_cycles)"
-            : nullptr;
-    if (refused)
+    if (module &&
+        (pulse::programBudget(module) || module->hasAttr(kProgramLimitsAttr)))
       return function.emitError(
-                 "the schedule passes do not place a pulse.call ")
-             << refused << " yet";
+          "the schedule passes do not place a pulse.call in a program with a "
+          "longest duration yet");
     Readiness readiness = readinessOf(resources, controllers);
     readiness.holdsLines = resources.enabled;
     readiness.perReader = controllers.enabled();
@@ -8643,9 +8667,16 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
     // the operations in place do.
     const int64_t limits[] = {resources.maxDrives, resources.maxReadouts,
                               resources.switchPenalty, readiness.latency};
-    if (mlir::failed(pulse::copiesForGrids(
-            function, resources.enabled ? llvm::ArrayRef<int64_t>(limits)
-                                        : llvm::ArrayRef<int64_t>())))
+    // Under resource limits a pulse of another controller frees a lane only
+    // as surely as the two starts are known: copies under the limits are
+    // made for the controllers of each call's lines.
+    const bool uncertain = resources.enabled && controllers.enabled() &&
+                           controllers.spread(-1, -1) > 0;
+    if (mlir::failed(pulse::copiesForGrids(function,
+                                           resources.enabled
+                                               ? llvm::ArrayRef<int64_t>(limits)
+                                               : llvm::ArrayRef<int64_t>(),
+                                           uncertain)))
       return mlir::failure();
     if (mlir::failed(pulse::wrapCalls(
             function,
@@ -8654,10 +8685,13 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
             },
             resources.enabled ? llvm::ArrayRef<int64_t>(limits)
                               : llvm::ArrayRef<int64_t>(),
-            !resources.readoutDelays.empty() || controllers.enabled())))
+            !resources.readoutDelays.empty() || controllers.enabled(),
+            uncertain)))
       return mlir::failure();
     if (controllers.enabled())
       pulse::syncsOnGrids(function);
+    if (uncertain) [[unlikely]]
+      pulse::callLaneOwners(function);
   }
   int64_t waited = waitedLatency(
       function, readoutLatencyOf(resources, pulse::Controllers(clocks)));
@@ -8670,6 +8704,12 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
       mlir::failed(checkProgramLimits(function, clocks, waited)))
     return mlir::failure();
   bool placed = pulse::applyLineDelays(function, clocks);
+  if (calls && clocks.delayed()) [[unlikely]] {
+    mlir::FailureOr<bool> copied = pulse::copiesForDelays(function);
+    if (mlir::failed(copied))
+      return mlir::failure();
+    placed |= *copied;
+  }
   function->setAttr(
       pulse::kScheduleStateAttr,
       pulse::ScheduleStateAttr::get(function.getContext(),

@@ -15,7 +15,9 @@
 // a value computed from one) once their outcomes are usable, where the
 // schedule starts an op in such an arm: the feedback latency after the
 // readout ends; never later than the drive or readout that
-// plays with it. So a frequency changed before a wait and changed back
+// plays with it. On lines with a delay each line's timeline starts its
+// delay late: its first op, and the sync it reaches, that much after the
+// schedule places them. So a frequency changed before a wait and changed back
 // after it runs at the changed frequency through the wait. Where that time
 // is not one pattern over the iterations of a loop (a change before the
 // first pulse of an iteration on a tone the previous iteration played), the
@@ -534,6 +536,54 @@ public:
                : floor;
   }
 
+  /// The delay of the line `line` is a version of, in program cycles: 0
+  /// for an undelayed line or a value of no line. A version of a delayed
+  /// line is free on that line's own timeline, which starts that much later
+  /// (an op on it starts its delay after the schedule places it).
+  int64_t delayOf(mlir::Value line) {
+#if !PULSE_COUPLED
+    if (!delayed())
+      return 0;
+#endif
+#if PULSE_COUPLED
+    if (mlir::Operation *allocation = trace(line);
+        allocation && mlir::isa<pulse::GetCouplingLineOp>(allocation))
+      return pulse::couplingFact(allocation, "delay_cycles", 0);
+#endif
+    if (!delayed())
+      return 0;
+    mlir::Operation *allocation = trace(line);
+    if (!mlir::isa_and_nonnull<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(
+            allocation))
+      return 0;
+    int64_t qudit = pulse::quditOf(allocation);
+    const llvm::SmallVector<int64_t> &shifts =
+        mlir::isa<pulse::GetDriveLineOp>(allocation) ? delays->first
+                                                     : delays->second;
+    return qudit >= 0 && qudit < static_cast<int64_t>(shifts.size())
+               ? shifts[qudit]
+               : 0;
+  }
+
+  /// Whether a drive or readout line of the module has a delay (a coupling
+  /// line states its own), read once.
+  bool delayed() {
+    if (!delays) [[unlikely]] {
+      delays.emplace();
+      // The delays are read only where some line states one.
+      pulse::ControlSystemAttr system =
+          module ? pulse::controlSystemOf(module) : pulse::ControlSystemAttr();
+      if (system && llvm::any_of(system.getLines(), [](pulse::LineAttr line) {
+            return line.getDelayCycles() != 0;
+          })) {
+        const pulse::ClockAttributes stated(module);
+        if (stated.delayed())
+          *delays = {stated.driveDelay, stated.readoutDelay};
+      }
+    }
+    return !delays->first.empty() || !delays->second.empty();
+  }
+
 private:
   void load() {
     if (clocks)
@@ -548,6 +598,10 @@ private:
   std::optional<pulse::ClockAttributes> clocks;
   std::optional<pulse::Controllers> controllers;
   std::optional<pulse::LineGrid> grid;
+  /// delayOf's drive and readout delays by qudit, read once.
+  std::optional<
+      std::pair<llvm::SmallVector<int64_t>, llvm::SmallVector<int64_t>>>
+      delays;
   pulse::AllocationTracer trace;
 };
 
@@ -617,6 +671,15 @@ public:
           source = by;
         }
       }
+      // On lines of different delays the tone can be free only after the
+      // drive or readout that plays with the change starts (its last pulse
+      // on a line that plays later): the change is made by then.
+      if (pulse::kCoupled || outcomes.delayed()) [[unlikely]]
+        if (std::optional<Time> next = nextPulse(change->getResult(0), depth);
+            next && later(*time, next)) {
+          time = std::move(next);
+          source = change;
+        }
     } else if ((time = nextPulse(change->getResult(0), depth,
                                  /*intoLoops=*/false))) {
       // At the next drive or readout at its own depth: one in a loop
@@ -1665,7 +1728,9 @@ private:
       then->base = std::max(then->base, otherwise->base);
       return then;
     }
-    // A sync's lines are all free where the latest of them is.
+    // A sync's lines are all free where the latest of them is, each on its
+    // own timeline: the sync is at the latest of its lines as scheduled,
+    // and each line reaches it its own delay later.
     if (auto sync = mlir::dyn_cast<pulse::SyncOp>(def)) {
       std::optional<Time> latest;
       for (mlir::Value line : sync.getLines()) {
@@ -1673,13 +1738,18 @@ private:
         if (!time)
           return std::nullopt;
         time->periods.resize(depth, 0);
+        time->base -= outcomes.delayOf(line);
         if (latest && latest->periods != time->periods)
           return std::nullopt;
         if (!latest || time->base > latest->base)
           latest = std::move(time);
       }
+      if (latest)
+        latest->base += outcomes.delayOf(tone);
       return latest;
     }
+    // A line is free from the start of its own timeline, its delay late; a
+    // tone from the start of the program.
     if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp,
 #if PULSE_COUPLED
                   pulse::ToneOp>(def) ||
@@ -1687,7 +1757,7 @@ private:
 #else
                   pulse::ToneOp>(def))
 #endif
-      return Time{};
+      return Time{isLine(tone) ? outcomes.delayOf(tone) : 0, {}};
     // A statement gives each line back free where it came in.
     if (mlir::isa<simulation::ExpectationOp>(def))
       return freeAt(def->getOperand(index));

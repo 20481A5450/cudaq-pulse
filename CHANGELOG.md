@@ -143,9 +143,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   changed, and every call that needs the copy runs it. A sync of lines on
   different grids is placed on their common grid, as in place. On one
   controller with a coarse grid a call no longer puts its definition's
-  operations off the grid. Still refused: calls on lines with a delay, in a
-  program with a longest duration, and under `rcp`/`alap_rcp` on
-  controllers whose starts are not known exactly.
+  operations off the grid. Under `rcp`/`alap_rcp` on controllers whose
+  starts are not known exactly, each pulse of a call keeps its controller's
+  gap on a lane another controller held last, as a pulse in place does; a
+  copy under the limits is scheduled on the controllers of the call's lines
+  and states how far apart their starts may be (`pulse.line_spreads`,
+  `.spread` in its name; `scheduled_definitions()` gives it as
+  `"line_spreads"`). On lines with a delay a call keeps its scheduled start
+  and runs a placed copy whose drives, readouts and waits on each line start
+  that line's delay later, and whose tone changes each fall in the same gap
+  of their tone as written in place: after the same drives and readouts of
+  the tone, before the same next one, where a change takes effect. A change
+  a call makes before its first pulse of a tone, or one written beside a
+  call, may be made at another time in that gap where the call starts later
+  than its tone and lines are free (a line delay, a lane gap under start
+  uncertainty, as already on a coarse grid); a frequency change so moved
+  changes the phase its tone gathers before that pulse. The copy is named
+  `@x.delay3.3` (one number per line and tone argument) and states
+  `pulse.line_delays`; `scheduled_definitions()` gives it as
+  `"line_delays"`. Still refused: calls in a program with a longest
+  duration.
 
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
@@ -2103,6 +2120,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A tone change on lines with a delay is made by the drive that plays
+  with it (Fixed #682).** Where a tone was driven on another qudit's line
+  whose delay was larger than its own line's, its change could be placed
+  after the drive that plays with it. Each line's timeline now starts its
+  delay late: a change is made where its line reaches it on that timeline
+  (after a sync, the sync's delay on that line; before any op, the line's
+  delay), and never later than the drive or readout that plays with it.
 - **Measured arms that leave 0.0 and -0.0 give each its own.** The arms of
   a measurement-conditioned if that set a name to `0.0` and `-0.0`, or
   return them (`if result: return 0.0`, then `return -0.0`), gave the first
