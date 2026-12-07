@@ -67,6 +67,23 @@ function, with no new calls, keeps every count; the 0.4% limit against
 the base is what catches that. How the base is measured: ``--help``,
 "base comparison" and "native base comparison".
 
+A case's count also depends, below Python, on state its own code does not
+decide: the version tags CPython gives types (by which its method cache is
+indexed), the addresses of names and objects, and what the earlier cases
+left. So that a change elsewhere does not move it, every case is counted in
+STATES Callgrind runs, run k starting from state k (``cases.py``,
+``starting_state``: the type tag counters moved on, blocks allocated, before
+the package is imported, as Stabilizer does), and its count is their
+median; the base is measured the same way. Every case but first_compile
+runs at least ``STEADY_WARMUP`` times before it is counted, so that the
+interpreter's specializations have settled, and starts from an allocator
+whose free memory is merged, sorted and not cached, so that what earlier
+cases freed does not move it.
+The evidence that judges a row against its base (the calls, the
+address-keyed functions, what carried a shift) is compared run by run, each
+run against the base's run from the same state, and decided on most runs or
+their median, never on one run.
+
 The instruction counts repeat exactly only in the environment they were
 measured in, so a baseline is versioned by it: the baseline holds the
 environment CI measured in (``environment``: the MLIR toolchain, Python,
@@ -100,7 +117,7 @@ off, against a measured baseline (``strict_errors``).
 Usage:
     python tools/perf-gate.py                 # compare with the baseline
     python tools/perf-gate.py --update        # rewrite the baseline from this run
-    python tools/perf-gate.py --processes 5   # also show the spread of 5 runs
+    python tools/perf-gate.py --processes 3   # fewer starting states: quicker, noisier
     python tools/perf-gate.py --base-commit SHA   # in CI: compare with the base
     python tools/perf-gate.py --strict        # in CI: fail unless counts were gated
 
@@ -120,6 +137,7 @@ import platform
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -155,6 +173,16 @@ NATIVE_ONLY = (
 
 # Fractions of the baseline's instructions per repetition.
 REGRESSION = 0.004
+# Callgrind runs, each from its own starting state (cases.py, starting_state),
+# whose median is a case's count: with 11, a no-op change of the package (381
+# more classes at import, or 40 more C types looked up) moved no case by more
+# than 0.12%.
+STATES = 11
+# The spread between the starting states above which a case is reported: its
+# count then depends on more than the state the gate varies. The largest
+# spread measured on main's cases is 2.0% (bind_new_value, some 20,000
+# instructions per repetition, where a few hundred make a percent).
+SPREAD_WARNING = 0.03
 IMPROVEMENT = 0.01
 
 # The paths a change may touch and keep its base's measured code: the
@@ -256,13 +284,15 @@ LAYOUT_CLASSES = (
     # Python and C calls) is compared on its own.
     ("interpreter", r"^(python3(\.\d+)?|libpython3[.\d]*\.so.*)$", None),
     # When memory is taken and given back follows when a container grows,
-    # which follows its probes: libc's allocator (and its own steps), C++'s
-    # new and delete, and LLVM's buffers under its containers.
+    # which follows its probes: libc's allocator (and its own steps, among
+    # them growing the heap and trimming it), C++'s new and delete, and
+    # LLVM's buffers under its containers.
     (
         "allocation",
         r"^libc\.so",
         r"^(malloc|free|cfree|calloc|realloc|posix_memalign|aligned_alloc|memalign|valloc"
-        r"|brk|sbrk|__default_morecore|sysmalloc|_int_\w+|\w*_chunk\w*|_mid_memalign\w*"
+        r"|brk|sbrk|__default_morecore|__glibc_morecore|sysmalloc|systrim|_int_\w+"
+        r"|\w*_chunk\w*|_mid_memalign\w*"
         r"|malloc_\w+|alloc_\w+|tcache_\w+|arena_\w+)(\.\w+)*$",
     ),
     (
@@ -323,8 +353,11 @@ CACHE_EVENTS = ("Ir", "Dr", "Dw", "I1mr", "D1mr", "D1mw", "ILmr", "DLmr", "DLmw"
 
 @dataclass
 class Measured:
+    # One count per run, run k from starting state k.
     instructions: list[float] = field(default_factory=list)
     estimated_cycles: list[float] = field(default_factory=list)
+    # The case's repetitions in each run, as cases.py reports them.
+    reps: int = 0
 
 
 def _environment(python: str) -> dict[str, str]:
@@ -514,11 +547,18 @@ Difference = tuple[str, dict[str, int]]
 
 
 def _callgrind(
-    python: str, env: dict[str, str], marks: Path, directory: Path, prefix: list[str]
+    python: str,
+    env: dict[str, str],
+    marks: Path,
+    directory: Path,
+    prefix: list[str],
+    state: int = 0,
+    extra: tuple[str, ...] = (),
 ) -> tuple[dict[str, dict[str, float]], list[Difference]]:
-    """One Callgrind run of every case: its events per repetition, and how
-    far each dump's summary is above its totals. The dumps and Valgrind's
-    log stay in *directory*."""
+    """One Callgrind run of every case from starting state *state* (cases.py,
+    starting_state): its events per repetition, and how far each dump's
+    summary is above its totals. The dumps and Valgrind's log stay in
+    *directory*; *extra* goes to cases.py."""
     directory.mkdir(parents=True)
     command = [
         *prefix,
@@ -532,6 +572,9 @@ def _callgrind(
         str(CASES),
         "--measure",
         str(marks),
+        "--state",
+        str(state),
+        *extra,
     ]
     out = subprocess.run(command, env=env, capture_output=True, text=True, cwd=ROOT)
     (directory / "valgrind.log").write_text(out.stderr)
@@ -551,6 +594,7 @@ def _callgrind(
         results[dump.name] = {
             "instructions": dump.events.get("Ir", 0) / n,
             "estimated_cycles": float("nan") if cycles is None else cycles / n,
+            "reps": n,
         }
         if dump.summary is not None:
             above = {k: dump.summary.get(k, 0) - v for k, v in dump.events.items()}
@@ -607,16 +651,17 @@ def dump_notes(differences: list[Difference]) -> tuple[list[str], str]:
 def measure_instructions(
     python: str, env: dict[str, str], processes: int, workdir: Path, dumps: Path
 ) -> tuple[dict[str, Measured], list[Difference], bool]:
-    """Each case's instructions per repetition in *processes* identical
-    runs, made side by side (their dumps in *dumps*; the marks library in
-    *workdir*, the run folder), how far each dump's summary is above its
-    totals, and whether address randomization was off."""
+    """Each case's instructions per repetition in *processes* runs, made side
+    by side, run k from starting state k (their dumps in *dumps*; the marks
+    library in *workdir*, the run folder), how far each dump's summary is
+    above its totals, and whether address randomization was off. A case's
+    count is the median of its runs' (count)."""
     marks = _build_marks(workdir)
     prefix = _no_aslr()
     with concurrent.futures.ThreadPoolExecutor(processes) as pool:
         runs = list(
             pool.map(
-                lambda k: _callgrind(python, env, marks, dumps / f"run{k}", prefix),
+                lambda k: _callgrind(python, env, marks, dumps / f"run{k}", prefix, state=k),
                 range(processes),
             )
         )
@@ -628,7 +673,14 @@ def measure_instructions(
             m = measured.setdefault(name, Measured())
             m.instructions.append(values["instructions"])
             m.estimated_cycles.append(values["estimated_cycles"])
+            m.reps = int(values["reps"])
     return measured, differences, bool(prefix)
+
+
+def count(values: list[float]) -> float:
+    """A case's count from its runs' counts, one per starting state: their
+    median, which a run from an unlucky state does not move."""
+    return statistics.median(values)
 
 
 PythonWork = dict[str, dict[str, float]]
@@ -723,7 +775,7 @@ def implausible(measured: dict[str, Measured], cases: set[str]) -> list[str]:
             )
     for heavy, light in HEAVIER:
         if heavy in measured and light in measured:
-            h, lo = min(measured[heavy].instructions), min(measured[light].instructions)
+            h, lo = count(measured[heavy].instructions), count(measured[light].instructions)
             if not h >= 2 * lo or lo <= 0:
                 problems.append(
                     f"{heavy} measured {_num(h)} instructions per repetition, not more than "
@@ -742,6 +794,9 @@ class Row:
     sizes: str
     verdict: str
     tolerance: float = REGRESSION
+    # The count of each run, run k from starting state k; *measured* is
+    # their median.
+    runs: list[float] = field(default_factory=list)
     # How the case's Python work compares with the baseline's: None where
     # either has none, else each counter's change (empty if the same).
     work_changes: list[str] | None = None
@@ -791,8 +846,8 @@ def compare(
     base: Base | None = None,
     scope: str | None = None,
     native: NativeBase | None = None,
-    tree_calls: dict[str, Calls] | None = None,
-    base_calls: dict[str, Calls] | None = None,
+    tree_calls: list[dict[str, Calls]] | None = None,
+    base_calls: list[dict[str, Calls]] | None = None,
     base_name: str = "",
 ) -> list[Row]:
     """One row per case of the baseline or of this run, with its verdict:
@@ -802,10 +857,11 @@ def compare(
     is ``bootstrap``, which passes. Where this run and the baseline both
     have the case's Python work, the row has its changes. Against a base
     (*base*, the base's Python sources measured on this build, with its
-    calls *base_calls*; or *native*, a base built in this job), a row is
-    layout only when the base ran the same Python work and every function
-    outside the layout classes was called as many times in this tree
-    (*tree_calls*) as there; a failing layout-only row is ``layout``, which
+    calls *base_calls*, one dict per run; or *native*, a base built in this
+    job), a row is layout only when the base ran the same Python work and,
+    in most runs, every function outside the layout classes was called as
+    many times in this tree's run (*tree_calls*) as in the base's run from
+    the same state (judge_calls); a failing layout-only row is ``layout``, which
     passes, when its count is at most its tolerance above the base's (any
     lower count passes). *base_name* names the base in the reasons."""
     cases = baseline.get("cases", {})
@@ -843,10 +899,11 @@ def compare(
         if instructions is not None:
             m = instructions.get(name)
             if m is not None:
-                low, high = min(m.instructions), max(m.instructions)
-                row.measured = low
-                row.spread = high / low - 1 if low else 0.0
-                row.cycles = min(m.estimated_cycles)
+                low, high, middle = min(m.instructions), max(m.instructions), count(m.instructions)
+                row.measured = middle
+                row.runs = list(m.instructions)
+                row.spread = (high - low) / middle if middle else 0.0
+                row.cycles = count(m.estimated_cycles)
             work = (python_work or {}).get(name)
             if work is not None and "python_work" in expected:
                 row.work_changes = work_changes(expected["python_work"], work)
@@ -864,16 +921,16 @@ def compare(
             row.base_name = base_name
             # Its base: built in this job (a change to native code), else
             # the base's Python sources on this build.
-            judged: tuple[float, Any, Calls | None] | None = None
+            judged: tuple[float, Any, list[Calls] | None] | None = None
             if native is not None and name in native and tree_calls is not None:
                 judged = native[name]
             elif base is not None and name in base:
                 row.base_where = "measured on this build"
-                count, base_work = base[name]
+                base_count, base_work = base[name]
                 judged = (
-                    count,
+                    base_count,
                     base_work,
-                    None if base_calls is None else base_calls.get(name, {}),
+                    None if base_calls is None else [run.get(name, {}) for run in base_calls],
                 )
             # A baseline without Python work (format 1) is not compared with a
             # base, and a gain only with the baseline's work, so that a gain
@@ -885,16 +942,18 @@ def compare(
                 and row.work_changes is not None
                 and (row.verdict != "improved" or row.work_changes == [])
             ):
-                count, base_work, calls = judged
+                base_count, base_work, calls = judged
                 if base_work != work:
                     row.on_base = False
                     if native is not None and name in native:
                         row.scope = "its base, built in this job, ran other Python work"
-                elif count:
-                    row.own = row.measured / count - 1
+                elif base_count:
+                    row.own = row.measured / base_count - 1
+                    row.on_base = True
                     if calls is not None:
-                        row.calls = call_differences((tree_calls or {}).get(name, {}), calls)
-                    row.on_base = row.calls is None or all(cls is not None for _, cls in row.calls)
+                        row.calls, row.on_base = judge_calls(
+                            [run.get(name, {}) for run in tree_calls or []], calls
+                        )
                     # Layout only: judged against its base, at the same limit
                     # above it; lower passes and is not a gain to keep.
                     if (
@@ -949,13 +1008,20 @@ def _by_class(calls: list[tuple[str, str | None]] | None) -> str:
     if calls is None:
         return "calls not compared"
     counted = collections.Counter(cls for _, cls in calls if cls is not None)
-    if not counted:
+    # Outside the classes in fewer than half the runs (judge_calls).
+    few = [what for what, cls in calls if cls is None]
+    if not counted and not few:
         return "no call differs"
-    return (
+    text = (
         "calls differ only in layout classes ("
         + ", ".join(f"{cls} {n}" for cls, n in sorted(counted.items()))
         + ")"
+        if counted
+        else "no call in a layout class differs"
     )
+    if few:
+        text += f"; outside them, in fewer than half the runs: {', '.join(few)}"
+    return text
 
 
 def _base(r: Row) -> str:
@@ -1155,14 +1221,15 @@ def measure_base(
             raise GateError(f"git cannot restore {FRONTEND} after measuring the base")
     if work is None:
         return None, f"on the base, {why}"
-    return {n: (min(m.instructions), work.get(n)) for n, m in measured.items()}, ""
+    return {n: (count(m.instructions), work.get(n)) for n, m in measured.items()}, ""
 
 
 # A native function, as (object file name, function name).
 Function = tuple[str, str]
 Calls = dict[Function, int]
-# Each case's count, Python work and calls on a base built in this job.
-NativeBase = dict[str, tuple[float, dict[str, float] | None, Calls]]
+# Each case's count, Python work and calls (one dict per run) on a base
+# built in this job.
+NativeBase = dict[str, tuple[float, dict[str, float] | None, list[Calls]]]
 
 
 def dump_calls(text: str) -> Calls:
@@ -1224,6 +1291,39 @@ def call_differences(tree: Calls, base: Calls) -> list[tuple[str, str | None]]:
     return differ
 
 
+def judge_calls(tree: list[Calls], base: list[Calls]) -> tuple[list[tuple[str, str | None]], bool]:
+    """Each run's calls in *tree* against the base's run from the same
+    starting state in *base*: every function called a different number of
+    times in any run, as call_differences names it (with "in n of K runs"
+    where not in all), and whether most runs (more than half) differ only
+    in layout classes. One run's layout can move a call that is outside
+    the classes; a change of the code moves it in every run."""
+    if not base or len(tree) != len(base):
+        return [(f"the calls of {len(tree)} runs against {len(base)} on the base", None)], False
+    # Each function that differs: as its first differing run names it, its
+    # class, and in how many runs it differs.
+    seen: dict[str, list[Any]] = {}
+    outside = 0
+    for tree_run, base_run in zip(tree, base, strict=True):
+        differ = call_differences(tree_run, base_run)
+        outside += any(cls is None for _, cls in differ)
+        for what, cls in differ:
+            seen.setdefault(what.rsplit(" (", 1)[0], [what, cls, 0])[2] += 1
+    differences = [
+        (what if n == len(tree) else f"{what} in {n} of {len(tree)} runs", cls)
+        for what, cls, n in (seen[key] for key in sorted(seen))
+    ]
+    return differences, 2 * outside < len(tree)
+
+
+def run_dirs(dumps: Path) -> list[Path]:
+    """The folders of one measurement's runs, run k at index k."""
+    runs: list[Path] = []
+    while (dumps / f"run{len(runs)}").is_dir():
+        runs.append(dumps / f"run{len(runs)}")
+    return runs
+
+
 def case_texts(dumps: Path) -> dict[str, str]:
     """Each case's dump, from the dumps of one Callgrind run."""
     out: dict[str, str] = {}
@@ -1238,6 +1338,11 @@ def case_texts(dumps: Path) -> dict[str, str]:
 def case_calls(dumps: Path) -> dict[str, Calls]:
     """Each case's calls, from the dumps of one Callgrind run."""
     return {name: dump_calls(text) for name, text in case_texts(dumps).items()}
+
+
+def calls_by_run(dumps: Path) -> list[dict[str, Calls]]:
+    """Each case's calls in each run of one measurement, run k at index k."""
+    return [case_calls(run) for run in run_dirs(dumps)]
 
 
 def dump_costs(text: str) -> dict[Function, int]:
@@ -1295,6 +1400,20 @@ def _short(name: str, width: int = 90) -> str:
             out.append(ch)
     short = "".join(out)
     return short if len(short) <= width else short[: width - 3] + "..."
+
+
+def median_pair(pairs: list[tuple[str, str]]) -> tuple[str, str]:
+    """Of each run's dumps of a case (this tree's, its base's from the same
+    starting state), the pair whose change of instructions is the median
+    (the lower of the two middle ones): the run that shows how the row's
+    median moved."""
+
+    def change(pair: tuple[str, str]) -> float:
+        tree, base = (sum(dump_costs(text).values()) for text in pair)
+        return tree / base if base else 0.0
+
+    changes = [change(pair) for pair in pairs]
+    return pairs[sorted(range(len(pairs)), key=lambda k: changes[k])[(len(pairs) - 1) // 2]]
 
 
 def shift_detail(tree: str, base: str, top: int = 3) -> str:
@@ -1358,6 +1477,10 @@ class Keyed:
     records: bool = False
     # Whether what was taken out exceeded LAYOUT_SHIFT of the baseline's count.
     too_much: bool = False
+    # The runs judged, each against its own reference: *against_baseline*
+    # and *too_much* are from their medians, the rest from the run with the
+    # median rest.
+    runs: int = 1
 
 
 def address_keyed_judgement(tree: str, base: str) -> Keyed | None:
@@ -1438,50 +1561,100 @@ def judge_address_keyed(
     )
 
 
+# A case's dump: its text, or the file that holds it.
+DumpText = str | Path
+
+
+def _text(dump: DumpText) -> str:
+    return dump.read_text(errors="replace") if isinstance(dump, Path) else dump
+
+
 def apply_address_keyed(
     rows: list[Row],
-    trees: dict[str, str],
-    bases: dict[str, str],
+    trees: list[dict[str, DumpText]],
+    bases: list[dict[str, DumpText]],
     records: dict[str, dict[str, list[float]]] | None = None,
     reps: dict[str, int] | None = None,
 ) -> None:
     """Judge each row that fails as a regression (``slower``) outside its
-    address-keyed functions: against the baseline's *records* of them when
-    it has some, for the case's *reps* repetitions, else against its base's
-    dump in *bases*. Its count less their change, against the stored
-    baseline, passes as ``address-keyed`` when at most its tolerance above
-    it (judge_row)."""
+    address-keyed functions, run by run (*trees*, each case's dump in each
+    run): against the baseline's *records* of them when it has some, for
+    the case's *reps* repetitions, else against its base's dump from the
+    same starting state in *bases*. The median of its runs' counts less
+    their change, against the stored baseline, passes as ``address-keyed``
+    when at most its tolerance above it (judge_row)."""
     for r in rows:
-        if r.verdict != "slower" or r.name not in trees:
+        if r.verdict != "slower" or not trees or any(r.name not in run for run in trees):
             continue
         recorded = (records or {}).get(r.name)
         if recorded and r.measured and r.baseline and r.name in (reps or {}):
             judge_row(
-                r, judge_against_records(trees[r.name], recorded, r.baseline, (reps or {})[r.name])
+                r,
+                [
+                    judge_against_records(
+                        _text(run[r.name]), recorded, r.baseline, (reps or {})[r.name]
+                    )
+                    for run in trees
+                ],
             )
-        elif r.name in bases:
-            judge_row(r, address_keyed_judgement(trees[r.name], bases[r.name]))
+        elif len(bases) == len(trees) and all(r.name in run for run in bases):
+            judge_row(
+                r,
+                [
+                    address_keyed_judgement(_text(tree[r.name]), _text(base[r.name]))
+                    for tree, base in zip(trees, bases, strict=True)
+                ],
+            )
 
 
-def judge_row(r: Row, keyed: Keyed | None) -> None:
-    """Judge a ``slower`` row *r* on *keyed*, its address-keyed functions
-    against the baseline's records or its base: its count less their
-    change, against the stored baseline, passes as ``address-keyed`` when
-    at most its tolerance above it and what was taken out is at most
-    LAYOUT_SHIFT of the baseline's count."""
-    if keyed is None or not r.measured or not r.baseline:
+def judge_row(r: Row, keyed: list[Keyed | None]) -> None:
+    """Judge a ``slower`` row *r* on *keyed*, its address-keyed functions in
+    each run against the baseline's records or its base's run from the same
+    starting state: the median of its runs' counts less their change (none
+    where nothing was taken out), against the stored baseline, passes as
+    ``address-keyed`` when at most its tolerance above it and the median of
+    what was taken out is at most LAYOUT_SHIFT of the baseline's count. The
+    run with the median rest names what was taken out. One run's layout
+    noise moves its listed functions; the median of the runs does not
+    follow it."""
+    if all(k is None for k in keyed) or not r.measured or not r.baseline:
         return
-    taken = keyed.excluded * r.measured
-    against = (r.measured - taken) / r.baseline - 1
-    too_much = abs(taken) > LAYOUT_SHIFT * r.baseline
+    runs = r.runs or [r.measured]
+    if len(runs) != len(keyed):
+        return
+    taken = [0.0 if k is None else k.excluded * n for k, n in zip(keyed, runs, strict=True)]
+    rests = [n - t for n, t in zip(runs, taken, strict=True)]
+    # The run whose rest is the median (the lower of the two middle ones).
+    middle = sorted(range(len(rests)), key=lambda k: rests[k])[(len(rests) - 1) // 2]
+    against = statistics.median(rests) / r.baseline - 1
+    too_much = abs(statistics.median(taken)) > LAYOUT_SHIFT * r.baseline
+    named = keyed[middle] or next(k for k in keyed if k is not None)
     r.keyed = replace(
-        keyed,
+        named,
         against_baseline=against,
         passes=against <= r.tolerance and not too_much,
         too_much=too_much,
+        runs=len(keyed),
     )
     if r.keyed.passes:
         r.verdict = "address-keyed"
+
+
+def address_keyed_records_of_runs(texts: list[str], reps: int) -> dict[str, list[float]]:
+    """address_keyed_records over a case's dump in each run (*texts*): for
+    each function, the median of its entries and the median of its own
+    instructions over the runs (a run that did not enter it counts as 0),
+    for the functions entered in most of them."""
+    each = [address_keyed_records(text, reps) for text in texts]
+    names = sorted({name for run in each for name in run})
+    medians = {
+        name: [
+            round(statistics.median(run.get(name, [0.0, 0.0])[i] for run in each), 3)
+            for i in (0, 1)
+        ]
+        for name in names
+    }
+    return {name: m for name, m in medians.items() if m[0]}
 
 
 def address_keyed_records(text: str, reps: int) -> dict[str, list[float]]:
@@ -1546,11 +1719,13 @@ def keyed_text(k: Keyed, tolerance: float) -> str:
     stored baseline and its limit, its change from the base, and every
     function taken out or left in."""
     where = "the baseline's records" if k.records else "the base"
+    runs = f", the median of {k.runs} runs" if k.runs > 1 else ""
+    median = " in the run with the median rest" if k.runs > 1 else ""
     text = (
         f"outside the address-keyed functions {_pct(k.against_baseline)} against the stored "
-        f"baseline (limit +{100 * tolerance:g}%)"
-        + ("" if k.records else f", {_pct(k.remainder)} from the base")
-        + f"; taken out, against {where}: "
+        f"baseline (limit +{100 * tolerance:g}%{runs})"
+        + ("" if k.records else f", {_pct(k.remainder)} from the base{median}")
+        + f"; taken out{median}, against {where}: "
         + "; ".join(k.taken_out)
     )
     if k.too_much:
@@ -1642,7 +1817,7 @@ def stage_package(built: Path, checkout: Path, root: Path, staged: Path) -> None
 
 
 def measure_native_base(
-    commit: str, python: str, pythonpath: str, workdir: Path, dumps: Path
+    commit: str, python: str, pythonpath: str, processes: int, workdir: Path, dumps: Path
 ) -> tuple[NativeBase | None, str]:
     """Each case's count, Python work and calls on the base, checked out
     beside the tree, built as the job builds it, and run from the tree's
@@ -1695,7 +1870,7 @@ def measure_native_base(
                     raise GateError(f"the base's package links into its checkout: {stray[0]}")
                 env = _run_env(pythonpath, str(run_dir() / "home"))
                 _byte_compile(python, env, pythonpath)
-                measured, _, _ = measure_instructions(python, env, 1, run_dir(), dumps)
+                measured, _, _ = measure_instructions(python, env, processes, run_dir(), dumps)
                 work, why = measure_python_work(python, env)
             except (GateError, OSError, subprocess.CalledProcessError) as e:
                 return None, f"the base could not be measured: {str(e).splitlines()[0]}"
@@ -1713,9 +1888,10 @@ def measure_native_base(
                 raise GateError(f"git cannot restore {FRONTEND} after measuring the base")
         if work is None:
             return None, f"on the base, {why}"
-        calls = case_calls(dumps / "run0")
+        calls = calls_by_run(dumps)
         return {
-            n: (min(m.instructions), work.get(n), calls.get(n, {})) for n, m in measured.items()
+            n: (count(m.instructions), work.get(n), [run.get(n, {}) for run in calls])
+            for n, m in measured.items()
         }, ""
     finally:
         _git("worktree", "remove", "--force", str(source))
@@ -1832,7 +2008,6 @@ def _pct(x: float | None) -> str:
 
 
 def _spread(x: float) -> str:
-    # Any difference at all shows: identical runs should not differ.
     return "0" if x == 0 else f"{100 * x:.3g}%"
 
 
@@ -1945,8 +2120,8 @@ def as_baseline(
         entry: dict[str, Any] = dict(sorted(sizes[name].items()))
         if instructions is not None and name in instructions:
             m = instructions[name]
-            entry["instructions"] = round(min(m.instructions))
-            cycles = min(m.estimated_cycles)
+            entry["instructions"] = round(count(m.instructions))
+            cycles = count(m.estimated_cycles)
             if cycles == cycles:
                 entry["estimated_cycles"] = round(cycles)
             if python_work and name in python_work:
@@ -1996,14 +2171,12 @@ taking a baseline:
   then:
 
   1. Once the change is on its pull request's branch in this repository,
-     run only the perf gate there, with 5 identical Callgrind runs, and
-     find the run:
+     run only the perf gate there, and find the run:
        gh workflow run ci.yml --ref BRANCH -f perf_baseline=true
        gh run list -w ci.yml -b BRANCH -e workflow_dispatch -L 1
   2. In the run's job summary, check that the counts are valid (no "not
-     valid" banner) and that no case's identical runs differed by more
-     than its tolerance allows (the spread column; no "Identical runs
-     differed" banner).
+     valid" banner) and that no case is reported for its spread between
+     the starting states (the spread column).
   3. Take its measurements as the baseline and commit them, with no other
      change, on top of the branch, which must still be the commit the run
      measured (the file's source.commit; if the branch has moved, take the
@@ -2027,8 +2200,9 @@ regressions, gains and "layout only":
     compared with its base, and a change of at most 2% either way. The
     case ran the same bytecodes and calls, so its count moved below
     Python, most likely in the layout of the interpreter's caches and
-    memory, which a change elsewhere can shift (one new class at import
-    renumbers the type version tags of the types made after it). Judge it
+    memory. The gate counts each case from several starting states and
+    compares their median (--processes, below), so that a change elsewhere
+    moves it little; judge it
     before taking a new baseline: compare its Callgrind dumps (the
     perf-gate-callgrind-dumps artifact, with callgrind_annotate) with
     those of the baseline's run, and look for the functions whose counts
@@ -2038,8 +2212,8 @@ regressions, gains and "layout only":
   with the same work but more than 2%, it says the change is in native
   code.
 
-  A case whose identical runs differ declares its own tolerance in
-  benchmarks/perf_gate/cases.py, and the next baseline records it. To
+  A case declares its own tolerance in benchmarks/perf_gate/cases.py,
+  and the next baseline records it. To
   compare with an earlier baseline, such as the last one of the previous
   LLVM version:
        git show COMMIT:benchmarks/baselines/perf_gate.json > old.json
@@ -2165,7 +2339,11 @@ def main() -> int:
     parser.add_argument("--out", type=Path, help="write this run in the baseline's format")
     parser.add_argument("--summary", type=Path, help="append a Markdown report to this file")
     parser.add_argument(
-        "--processes", type=int, default=2, help="identical Callgrind runs, made side by side"
+        "--processes",
+        type=int,
+        default=STATES,
+        help="Callgrind runs, made side by side, run k from starting state k; a case's count "
+        "is their median",
     )
     parser.add_argument("--pythonpath", default="build/dev/python")
     parser.add_argument("--python", default=sys.executable)
@@ -2227,8 +2405,8 @@ def main() -> int:
         python_work: PythonWork | None = None
         base: Base | None = None
         native: NativeBase | None = None
-        tree_calls: dict[str, Calls] | None = None
-        base_calls: dict[str, Calls] | None = None
+        tree_calls: list[dict[str, Calls]] | None = None
+        base_calls: list[dict[str, Calls]] | None = None
         scope = None
         no_aslr = False
         note = work_note = ""
@@ -2279,8 +2457,8 @@ def main() -> int:
                             dumps / "base",
                         )
                         if base is not None:
-                            base_calls = case_calls(dumps / "base" / "run0")
-                            tree_calls = case_calls(dumps / "run0")
+                            base_calls = calls_by_run(dumps / "base")
+                            tree_calls = calls_by_run(dumps)
                     elif scope.startswith("the change touches measured code"):
                         # A change to native code: judged on its base built
                         # here, by the calls its native functions made.
@@ -2292,32 +2470,25 @@ def main() -> int:
                                 args.base_commit,
                                 args.python,
                                 pythonpath,
+                                args.processes,
                                 workdir,
                                 dumps / "native-base",
                             )
-                            tree_calls = case_calls(dumps / "run0")
+                            tree_calls = calls_by_run(dumps)
                         if why:
                             scope += f"; and not against its base built here: {why}"
-        # The dumps the judgements below read, while they exist: without
-        # --dumps they go with the work directory.
-        tree_texts: dict[str, str] = {}
-        base_texts: dict[str, str] = {}
+        # The dumps the judgements below read, each case's in each run,
+        # while they exist: without --dumps they go with the work directory.
+        tree_texts: list[dict[str, str]] = []
+        base_texts: list[dict[str, str]] = []
         if instructions is not None:
-            tree_texts = case_texts(dumps / "run0")
+            tree_texts = [case_texts(run) for run in run_dirs(dumps)]
             if native is not None or base is not None:
-                where = dumps / ("native-base" if native is not None else "base") / "run0"
-                base_texts = case_texts(where)
+                where = dumps / ("native-base" if native is not None else "base")
+                base_texts = [case_texts(run) for run in run_dirs(where)]
 
-    # Each case's repetitions, from run0's dump and its count (run0's is the
-    # first of a case's counts).
-    reps = {
-        name: max(1, round(sum(dump_costs(text).values()) / instructions[name].instructions[0]))
-        for name, text in tree_texts.items()
-        if instructions is not None
-        and name in instructions
-        and instructions[name].instructions
-        and instructions[name].instructions[0]
-    }
+    # Each case's repetitions, as cases.py ran them.
+    reps = {name: m.reps for name, m in (instructions or {}).items() if m.reps}
     rows = compare(
         baseline,
         sizes,
@@ -2342,8 +2513,13 @@ def main() -> int:
     # A layout-only row that fails against its base: what carried its shift.
     failing = [r for r in rows if r.on_base is True and r.verdict in FAILING]
     for r in failing:
-        if r.name in tree_texts and r.name in base_texts:
-            r.shift = shift_detail(tree_texts[r.name], base_texts[r.name])
+        pairs = [
+            (tree[r.name], base[r.name])
+            for tree, base in zip(tree_texts, base_texts, strict=False)
+            if r.name in tree and r.name in base
+        ]
+        if pairs and len(pairs) == len(tree_texts):
+            r.shift = shift_detail(*median_pair(pairs))
     notes = layout_notes(rows)
     keyed = keyed_notes(rows)
     # Counts that failed the checks are reported but never become a baseline.
@@ -2352,9 +2528,9 @@ def main() -> int:
     recorded: dict[str, dict[str, list[float]]] = {}
     if not problems:
         recorded = {
-            name: address_keyed_records(text, reps[name])
-            for name, text in tree_texts.items()
-            if name in reps
+            name: address_keyed_records_of_runs([run[name] for run in tree_texts], reps[name])
+            for name in reps
+            if tree_texts and all(name in run for run in tree_texts)
         }
     measured = as_baseline(
         environment,
@@ -2380,27 +2556,12 @@ def main() -> int:
     if env_diff and not gated:
         print(f"\nNot gated, but {env_diff.removeprefix('its ')}")
     bootstrapped = [r for r in rows if r.verdict == "bootstrap"]
-    # A case taken into the baseline must repeat exactly, or within what
-    # its own tolerance allows above the default; once gated, a spread of
-    # a quarter of its tolerance is worth a warning.
-    unstable = [
-        r
-        for r in rows
-        if r.spread is not None
-        and (
-            r.spread > max(0.0, r.tolerance - REGRESSION)
-            if r.verdict == "bootstrap"
-            else r.spread > r.tolerance / 4
-        )
-    ]
+    # The runs start from different states, so they differ; a case whose
+    # count depends on the state by more than SPREAD_WARNING is reported.
+    unstable = [r for r in rows if r.spread is not None and r.spread > SPREAD_WARNING]
     spread_lines = [
         f"{r.name} varied by {_spread(r.spread)} ({r.spread * (r.measured or 0):.3g} "
-        f"instructions per repetition) between {args.processes} identical runs"
-        + (
-            f": give it its own tolerance in {CASES.name}, or a larger one, before it blocks"
-            if r.verdict == "bootstrap"
-            else ""
-        )
+        f"instructions per repetition) between {args.processes} starting states"
         for r in unstable
     ]
     dump_warnings, dump_note = dump_notes(differences)
@@ -2505,7 +2666,7 @@ def main() -> int:
             if spread_lines:
                 f.write(
                     "> [!CAUTION]\n"
-                    "> **Identical runs differed.** "
+                    "> **A case's runs from the starting states differed widely.** "
                     + " ".join(f"{line}." for line in spread_lines)
                     + "\n\n"
                 )
@@ -2552,7 +2713,8 @@ def main() -> int:
                 "the base: it "
                 "passes as address-keyed when that rest is within its tolerance above the "
                 "stored baseline. "
-                f"Spread: largest difference between {args.processes} identical runs. "
+                f"Spread: largest difference between the runs from {args.processes} starting "
+                "states, of their median. "
                 "Python work: the bytecodes, Python calls and C calls of a repetition, "
                 "counted natively, against the baseline's; it labels a failure, and "
                 "does not gate.\n\n"

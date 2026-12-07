@@ -392,6 +392,8 @@ For ``gaussian_square``, ``width`` is the flat-top width;
 ``duration - width`` must be a positive even number of clock cycles so the
 two edges have the same integer duration.
 
+.. _operations-waveform-explorer:
+
 .. rubric:: Waveform explorer
 
 Pick a waveform and move its sliders or type a value; the line under the

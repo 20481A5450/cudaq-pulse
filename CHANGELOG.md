@@ -341,10 +341,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   as a compiled kernel's are, with the latencies, links and controllers of
   the control system. `schedule=` for a function that is scheduled already
   is refused, and a `pulse.call` on a control system of several controllers
-  is refused by the schedule passes. On a control system with line delays
-  `schedule=` is refused as `load` is without it, in its own words: "load()
-  does not schedule a function on a control system with line delays yet;
-  load on a control system without line delays".
+  is refused by the schedule passes.
+- **`pulse.load` on a control system with line delays.** `load` refused any
+  control system with line delays ("load() keeps the function's schedule,
+  and this control system has line delays, which move it", and with
+  `schedule=` "load() does not schedule a function on a control system with
+  line delays yet"). With `schedule=` the entry is now scheduled as a
+  compiled kernel is and the passes then start each delayed line's
+  operations its delay later; a call on a delayed line runs the passes' copy
+  moved by the delays (`@x.delay3.3`), which `load` writes out. The program
+  is the kernel compiled on that control system: its schedule, export, fine
+  delays (`program.fine_delays`, `fine_delay_ns`) and simulation, in place
+  and with calls, under `asap`, `alap`, `rcp` and `alap_rcp`. Without
+  `schedule=` the schedule as written is in scheduled time (`timed`): `load`
+  writes its calls out, applies the control system's delays to every drive,
+  readout and wait, places the tone changes again where `compile` places
+  them after the delays, and verifies the program, now `placed`, so
+  a branch that starts before a delayed readout ends is refused. A function
+  whose delays are applied already (`placed`, as a compiled program's
+  module on delayed lines is), as the entry or as a function a call runs,
+  is refused by name: which delays it holds is not known. A fine delay the
+  controller does not add is refused as `compile` refuses it.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`
@@ -498,6 +515,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Glossary page.** A glossary page in the documentation lists words with a
   specific meaning in CUDA-Q Pulse and links to the user guide pages that
   explain them in full.
+- **Visuals page.** A Visuals page under Reference has a card for every
+  animated figure in the documentation, grouped by the part of the docs it
+  is in, and one for every interactive figure (the figures where you pick an
+  option, and the waveform explorer) under Interactive figures. Each card shows the
+  figure's still in both themes and links the section the figure is in.
+  The figure script of the instruction-set limits tutorial now also draws
+  the stills of its decoder animation and its two memory gauges. A test
+  fails when a figure has no card in its group, or a card links a section
+  without its figure or shows another figure's still.
 - **An `if` tests a number that several measurement results chose.** A number the arms of measurement-conditioned ifs or conditional expressions set (`lo = 1 if s0 else 0`, `hi = 2 if s1 else 0`) already took part in arithmetic and in pulse ops, and an `if` on it compiled where one result alone decided it; a test that depends on two or more results, such as `if lo + hi == 2:`, raised `CompilationError` ("would depend on more than one measurement"). It now compiles: the test is evaluated while the kernel traces for each combination of outcomes, and the `if` is traced as the nested ifs on the results that the same condition written on them gives (`if not s0 and s1:`), with the same IR, schedule and export for a single test. A result is not tested where the test comes out the same whichever way it went, given the results tested before it (`lo + hi >= 2` tests `s1` alone). An `if` / `elif` chain or a `match` on such a number tests each result once on the way to an arm: eight arms on a register of three results are eight conditional arms of three tests each. The controller export gains no term: every condition is `is_set` of one readout, as before. What such a number takes is what Python computes on each of its values: `+`, `-`, `*`, `/`, `//`, `%`, `**`, unary minus, `abs`, `min`, `max`, `int`, `float`, `round`, `divmod`, `str`, `isinstance`, pure functions such as `math.sqrt`, methods of the values, the six comparisons and `is`, on ints and floats; `&`, `|`, `^`, `~`, `<<` and `>>` on ints and bools (`if (lo + hi) & 2:`), which raised `CompilationError` or a `TypeError`; `in` and `not in` against a tuple, list, set, frozenset, dict or range of numbers known when the kernel traces (`if lo + hi in (1, 2):`), which raised a `CompilationError` that printed internal names; `and`, `or` and conditional expressions of such numbers; and a test kept in a name, negated, or combined with `and`, `or` and `not`. What Python raises for, for any combination of outcomes, is a `CompilationError` that names the kernel line and the combination by the readouts' numbers, where a bare `ZeroDivisionError`, `OverflowError` or `ValueError` escaped: a division by zero, an overflow, `int()` of a NaN; so are a float in a bitwise operation, a negative shift count, `~` of a bool, and an integer of more than 4,194,304 bits from `**`, `pow()` or `<<`. Such a number has no hash and no text while the kernel traces: as a member of a set or a key of a dict, in a lookup in one, in an f-string or under `%s`, and under `type()`, it gave a constant answer about the tracer's own value (`1 in {lo, hi}` and `str(n) == "2"` were always false) and is now a `CompilationError`, except `str(n)` and `format(n)`, which are the text of each value. The limit of 64 combinations of outcomes per number is unchanged (six results where every combination counts), one operation on three or more such numbers is evaluated for at most 4,096 combinations of their values, and a test that also depends on the answer of a classical call is refused as before. Numbers chosen in two loops that are not one inside the other do not combine, also where a tuple, a list or a conditional expression holds them: that is a `CompilationError`, where an amplitude made from both failed in lowering with a `RuntimeError`.
 - **`summary(program)` and `summary(compiled, *args)`: what a schedule
   takes of each resource, as plain data.** `from cudaq_pulse.summary import
@@ -1279,6 +1305,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- The bytecode decoder skips source-position records for CPython's inline
+  caches, reducing peak memory while compiling large kernels. Source spans
+  for instructions are preserved.
 - **`DispersiveReadout(confusion=...)` replaces `error_1to0` and
   `error_0to1`.** The two assignment errors of a qubit are the matrix
   `[[1 - error_0to1, error_0to1], [error_1to0, 1 - error_1to0]]`; the
@@ -2120,6 +2149,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.load` says when `asap` and `alap` keep to the limits.** Its
+  docstring said that a function `asap` or `alap` places past a limit on
+  how many drives or readouts play at once is scheduled with `rcp` or
+  `alap_rcp` instead. That holds, for `load` as for `compile`, on a control
+  system with controllers, which also refuses a schedule as written past
+  the limit; on one without controllers nothing checks the limits, and only
+  `rcp` and `alap_rcp` keep to them. The docstring now says so, and tests
+  hold `load` to what `compile` does on both.
 - **A bare `round_duration(...)` in a kernel says to write
   `pulse.round_duration(...)`.** It is not a pulse operation, so the call
   raised `unknown pulse op: round_duration` and named nothing to write

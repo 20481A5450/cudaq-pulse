@@ -149,11 +149,16 @@ def load(
     function that is not scheduled is refused, unless *schedule* names the
     policy to schedule it with: ``"asap"``, ``"alap"``, ``"rcp"`` or
     ``"alap_rcp"``, as for ``compile`` (the two with resource limits take
-    them from the control system). As for ``compile``, a function that
-    ``"asap"`` or ``"alap"`` places past a limit of the control system on
-    how many drives or readouts play at once is scheduled with ``"rcp"`` or
-    ``"alap_rcp"`` instead, and the program's ``options.schedule`` names the
-    policy used. The entry is then scheduled where a
+    them from the control system). As for ``compile``, on a control system
+    with controllers a function that ``"asap"`` or ``"alap"`` places past a
+    limit of the control system on how many drives or readouts play at once
+    is scheduled with ``"rcp"`` or ``"alap_rcp"`` instead, and the
+    program's ``options.schedule`` names the policy used; a schedule as
+    written that plays more at once is refused (``ControllerLimitError``).
+    On a control system without controllers, as for ``compile``, only
+    ``"rcp"`` and ``"alap_rcp"`` keep to those limits: nothing checks them,
+    and ``"asap"`` and ``"alap"`` place the function as they place it
+    without limits. The entry is then scheduled where a
     compiled program is: on its qudits, with the control system's clocks on
     it. Only the entry is scheduled: a function it calls is kept as it is.
     A call in the entry that states no start is placed by the function it
@@ -175,9 +180,29 @@ def load(
     a function that is scheduled already is refused. The function is
     verified on its qudits and control system as every scheduled
     program is, and checked against what the controllers can play; either
-    raises ``CompilationError``. A control system with line delays, or a
-    controller with ``max_instructions`` or ``max_program_duration``, is
-    refused: ``load`` does not apply or check those yet. The function and
+    raises ``CompilationError``. A controller with ``max_instructions`` or
+    ``max_program_duration`` is refused: ``load`` does not check those yet.
+
+    On a control system with line delays the program is placed as a
+    compiled one is: every drive, readout and wait on a delayed line starts
+    that line's delay later than it is scheduled, and the rest of a delay
+    that is not a whole step of the line's grid is its fine delay
+    (``program.fine_delays``). With *schedule* the passes apply the delays
+    after scheduling, as for ``compile``: a branch on a readout waits for it
+    to end on its delayed line, and a call on a delayed line runs the
+    passes' copy of its function moved by the delays, which ``load`` writes
+    out. Without *schedule* the schedule as written is in scheduled time
+    (``timed``), before the delays: ``load`` writes its calls out, applies
+    the control system's delays to it, places its tone changes again where
+    a compiled program's are placed after the delays, and verifies the
+    result, so a branch that starts before a delayed readout ends is
+    refused. A function whose delays are applied already
+    (``pulse.schedule_state = #pulse.schedule_state<placed>``, as in a
+    compiled program's module on delayed lines), as the entry or as a
+    function a call runs, is refused: which delays such a schedule holds is
+    not known.
+
+    The function and
     the functions it calls play on the qudits the entry takes and allocate
     none. A line, a tone and a link stay one from where they start: a
     branch whose arms give two as one result, a loop that yields another
@@ -261,14 +286,6 @@ def load(
     else:
         options = CompileOptions.make(schedule=schedule, control_system=control_system)
     machine = options.machine
-    if machine._line_delays:
-        raise UnsupportedError(
-            "load() keeps the function's schedule, and this control system has line "
-            "delays, which move it; load on a control system without line delays"
-            if schedule is None
-            else "load() does not schedule a function on a control system with line "
-            "delays yet; load on a control system without line delays"
-        )
     controllers = (
         (machine.controller,)
         if machine.controller is not None
@@ -360,6 +377,16 @@ def load(
         except (RuntimeError, ValueError) as error:
             if isinstance(error, CompilationError):
                 raise
+            raise CompilationError(str(error), code="other") from None
+    elif machine._line_delays:
+        # The schedule as written is in scheduled time: each line's delay is
+        # applied to it, as the passes apply it after scheduling, and its tone
+        # changes are placed again as a compiled program's are.
+        from ._programs import _schedule_args
+
+        try:
+            bound.apply_line_delays(_schedule_args(options, clocks)[3])
+        except (RuntimeError, ValueError) as error:
             raise CompilationError(str(error), code="other") from None
     # The schedule as written is verified on the bound module, as a compiled
     # one is. A module that calls classical functions is also checked against

@@ -225,6 +225,22 @@ pulse-unroll-classical-loops
    Fully unrolls loops that hold classical calls; simulation runs it on its
    copy of the module before scheduling it.
 
+Calls
+-----
+
+pulse-make-callees
+   Makes the function a ``pulse.call`` runs of each private function of the
+   module that takes a qudit, as ``pulse::makeCallee`` makes it of a
+   calibration definition, with both lines for each qudit, and named after
+   that function and a digest (:doc:`calibration_database`). The functions
+   it is made of stay.
+
+pulse-expand-calls
+   Writes each placed ``pulse.call`` out at its start, from the function it
+   runs. Then it removes each function a call ran, each copy the schedule
+   passes made and the function it was made of, once nothing else in the
+   module uses it.
+
 Lowering
 --------
 

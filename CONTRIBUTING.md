@@ -475,7 +475,12 @@ simulation. It compares each case with `benchmarks/baselines/perf_gate.json`
 on two measures:
 
 - **Instructions** executed per repetition, counted by Valgrind's Callgrind
-  on Linux x86-64. A case fails at more than 0.4% above its baseline. It
+  on Linux x86-64: the median of 11 runs, each from a starting state of its
+  own (the type version tag counters moved on and memory allocated before
+  the package is imported, `starting_state` in `cases.py`). Every case but
+  `first_compile` runs at least 60 times first and starts from settled
+  allocator state, so that a change elsewhere in the package does not move
+  a case it does not touch. A case fails at more than 0.4% above its baseline. It
   also fails at more than 1% below, so that a speedup is recorded in the
   baseline instead of hiding a later regression. A failure says whether it
   is a regression, a gain or layout only (below). A failing row that is
@@ -492,8 +497,9 @@ PYTHONPATH=build/dev/python python tools/perf-gate.py --update
 
 Without Valgrind (macOS, or Linux on another architecture), the tool
 compares and updates only the program sizes, and where `setarch -R` is
-refused it measures with address randomization on. Both pass at a desk. In
-CI the job passes `--strict` on every run but the one that takes a baseline:
+refused it measures with address randomization on. Both pass at a desk. With
+Valgrind, `--processes 3` measures from fewer starting states, quicker and
+noisier. In CI the job passes `--strict` on every run but the one that takes a baseline:
 a strict run fails unless it measured instruction counts, with address
 randomization off, against a measured baseline (one with a count for every
 case, its environment and the CI run it came from, and no `bootstrap`
@@ -501,8 +507,8 @@ field), so the job can't pass having gated nothing. The instruction counts depen
 on the toolchain, so they are taken in CI's environment, where the image,
 its packages, uv and Python are pinned. Once a change that moves them on
 purpose is on its pull request's branch in this repository, a manual run of
-CI on that branch with `perf_baseline` runs only the perf gate, with five
-identical runs, and its `perf-gate-baseline` artifact is the new baseline:
+CI on that branch with `perf_baseline` runs only the perf gate, and its
+`perf-gate-baseline` artifact is the new baseline:
 
 ```bash
 gh workflow run ci.yml --ref <branch> -f perf_baseline=true
@@ -510,15 +516,16 @@ gh run list -w ci.yml -b <branch> -e workflow_dispatch -L 1    # its <run-id>
 gh run download <run-id> -R <owner>/<repo> -n perf-gate-baseline -D benchmarks/baselines
 ```
 
-Check the run's summary first (no banner saying the counts aren't valid or
-that identical runs differed). Then commit `perf_gate.json` alone on top of
+Check the run's summary first: no banner saying the counts aren't valid, and
+no case reported for a spread between its starting states above 3% (a few
+tenths of a percent is normal, up to 2% for the smallest cases). Then commit `perf_gate.json` alone on top of
 the branch, which must still be the commit the run measured (the file's
 `source.commit`), and check that the pull request's run passes.
 `python tools/perf-gate.py --help` lists the same steps.
 
 **Bootstrap mode.** A baseline that says `"bootstrap": true` and holds no
 instruction counts is in bootstrap mode. The tool still measures every case
-twice and reports the counts and their spread, but they don't fail the run;
+and reports the counts and their spread, but they don't fail the run;
 program sizes block as always. The summary says so in a banner, together
 with the `gh run download` command for that run. That holds for a run at a
 desk and for the manual `perf_baseline` run; a pull request's run is strict
@@ -544,7 +551,7 @@ holds each run's raw Callgrind dumps and Valgrind log for inspection
 
 The
 summary lists every case with its baseline, its count in this run, the
-change, and the spread between two identical runs made in the same job. A
+change, and the spread between its runs from the starting states. A
 case whose own numbers move more than the default allows declares its own
 `tolerance` (a fraction, below 0.5%) in `benchmarks/perf_gate/cases.py`;
 the baseline records it, and fails if it doesn't match. The baseline also
