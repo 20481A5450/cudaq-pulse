@@ -798,3 +798,108 @@ def test_a_map_beside_a_coupling_line_is_seen_from_each_lines_own_tone(kind):
         for kernel in (tuned, alone)
     ]
     assert np.abs(maps[0] - maps[1]).max() <= 1e-9
+
+
+_MEASURED = """module attributes {pulse.coupling_lines} {
+CALLEE  func.func @main(%a: !pulse.qudit, %b: !pulse.qudit) {
+    %c = pulse.get_coupling_line %a, %b : (!pulse.qudit, !pulse.qudit) -> !pulse.coupling_line
+    %r, %rt = pulse.get_readout_line %a : (!pulse.qudit) -> (!pulse.readout_line, !pulse.tone)
+    %n = arith.constant 100 : i64
+    %amp = arith.constant 0.05 : f64
+    %zero = arith.constant 0.0 : f64
+    %x = arith.constant 0.1 : f64
+    %y = arith.constant 0.2 : f64
+    %k = arith.constant 40 : i64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %r1, %rt1, %m = pulse.readout %r, %w, %rt, iq :
+          !pulse.readout_line, !pulse.waveform, !pulse.tone
+          -> !pulse.readout_line, !pulse.tone, !pulse.measurement
+    %bit = pulse.is_set %m : !pulse.measurement -> i1
+BODY    %v = pulse.square %k, %s, %zero : i64, f64, f64 -> !pulse.waveform
+    %c1 = pulse.drive_baseband %c, %v :
+          !pulse.coupling_line, !pulse.waveform -> !pulse.coupling_line
+    return
+  }
+}
+"""
+
+_PICK = """  func.func private @pick(%d: !pulse.drive_line, %t: !pulse.tone, %m: !pulse.measurement)
+      -> (!pulse.drive_line, !pulse.tone) {
+    %bit = pulse.is_set %m : !pulse.measurement -> i1
+    %x = arith.constant 0.1 : f64
+    %y = arith.constant 0.2 : f64
+    %s = arith.select %bit, %x, %y : f64
+    %k = arith.constant 16 : i64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %k, %s, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t :
+          !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+    return %d1, %t1 : !pulse.drive_line, !pulse.tone
+  }
+"""
+
+# Where the measured bit reaches the select from: each the program's body
+# after the bit, ending in %s, the amplitude of the coupling line's pulse.
+_MEASURED_PATHS = {
+    "directly": ("", "    %s = arith.select %bit, %x, %y : f64\n"),
+    "an_if_result": (
+        "",
+        """    %t = arith.constant true
+    %sel = scf.if %t -> (i1) {
+      scf.yield %bit : i1
+    } else {
+      scf.yield %bit : i1
+    }
+    %s = arith.select %sel, %x, %y : f64
+""",
+    ),
+    "a_loops_carried_value": (
+        "",
+        """    %lo = arith.constant 0 : index
+    %hi = arith.constant 2 : index
+    %one = arith.constant 1 : index
+    %false = arith.constant false
+    %acc:2 = scf.for %i = %lo to %hi step %one iter_args(%cur = %bit, %val = %y)
+        -> (i1, f64) {
+      %inner = arith.select %cur, %x, %val : f64
+      scf.yield %false, %inner : i1, f64
+    }
+    %s = arith.addf %acc#1, %zero : f64
+""",
+    ),
+    "a_call": (
+        _PICK,
+        """    %d, %dt = pulse.get_drive_line %a :
+          (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+    %d1, %dt1 = pulse.call @pick(%d, %dt, %m) :
+          (!pulse.drive_line, !pulse.tone, !pulse.measurement) -> (!pulse.drive_line, !pulse.tone)
+    %s = arith.addf %x, %zero : f64
+""",
+    ),
+}
+
+
+@pytest.mark.parametrize("path", _MEASURED_PATHS)
+def test_a_measured_select_beside_a_coupling_line_is_refused_in_compiles_words_on_every_path(
+    path,
+):
+    """A select whose condition a measurement gives, through an if's result,
+    a loop's carried value or the argument of a function a call runs, is
+    refused in the words compile refuses it in."""
+    callee, body = _MEASURED_PATHS[path]
+    control, _ = machines("undelayed")
+    system = quantum_system(control)
+    with pytest.raises(
+        pulse.UnsupportedError,
+        match=re.escape(
+            "a program that holds a coupling line cannot hold a value a measurement selects "
+            "while the program runs yet"
+        ),
+    ):
+        pulse.load(
+            _MEASURED.replace("CALLEE", callee).replace("BODY", body),
+            entry="main",
+            qudits=system.qudits,
+            control_system=control,
+            schedule="asap",
+        )

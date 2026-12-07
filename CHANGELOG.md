@@ -386,8 +386,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   system does not have, a delay off the line's timestep, a `set_phase` or
   `set_frequency` on a drive tone the line's tone follows, a call handed
   such a tone, and beside a coupling line a classical call and a value a
-  measurement selects while the program runs. A schedule block or a value
-  a value argument selects beside a coupling line, and a pulse on a
+  measurement selects while the program runs (through an `if`'s result, a
+  loop's carried value or a call's argument too). A schedule block or a
+  select whose condition no measurement gives and is not a constant beside
+  a coupling line, and a pulse on a
   coupling line at another line's tone or at a second tone of its line,
   are refused by name. Its exports are
   refused as a compiled program's are. The lines and tones are followed

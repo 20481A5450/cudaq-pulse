@@ -2082,19 +2082,62 @@ const char *besideCouplingLines(mlir::ModuleOp module) {
   });
   if (selects.empty())
     return nullptr;
-  // What a measurement reaches: every op that takes one, and what takes what
-  // that gives, each followed once.
+  // What a measurement reaches: every op that takes a value it reaches, and
+  // what that op gives; a value that leaves a region (scf.yield,
+  // scf.condition) or enters one (a loop's carried values, the arguments of
+  // the function a pulse.call runs) is followed there too. Each value is
+  // followed once.
   llvm::DenseSet<mlir::Operation *> measured;
+  llvm::DenseSet<mlir::Value> seen;
   llvm::SmallVector<mlir::Value> work;
+  auto reach = [&](mlir::Value value) {
+    if (value && seen.insert(value).second)
+      work.push_back(value);
+  };
   module.walk([&](mlir::Operation *op) {
     for (mlir::Value result : op->getResults())
       if (mlir::isa<pulse::MeasurementType>(result.getType()))
-        work.push_back(result);
+        reach(result);
   });
-  while (!work.empty())
-    for (mlir::Operation *user : work.pop_back_val().getUsers())
-      if (measured.insert(user).second)
-        llvm::append_range(work, user->getResults());
+  while (!work.empty()) {
+    mlir::Value value = work.pop_back_val();
+    for (mlir::OpOperand &use : value.getUses()) {
+      mlir::Operation *user = use.getOwner();
+      unsigned at = use.getOperandNumber();
+      measured.insert(user);
+      for (mlir::Value result : user->getResults())
+        reach(result);
+      mlir::Operation *parent = user->getParentOp();
+      if (mlir::isa<mlir::scf::YieldOp>(user)) {
+        // Into the parent's result, and into the next round of a loop.
+        if (at < parent->getNumResults())
+          reach(parent->getResult(at));
+        if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(parent))
+          reach(loop.getRegionIterArgs()[at]);
+        if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(parent))
+          reach(loop.getBeforeArguments()[at]);
+      } else if (auto condition =
+                     mlir::dyn_cast<mlir::scf::ConditionOp>(user)) {
+        // Past the condition, into the loop's results and its after region.
+        if (at > 0) {
+          auto loop = mlir::cast<mlir::scf::WhileOp>(parent);
+          reach(loop.getResult(at - 1));
+          reach(loop.getAfterArguments()[at - 1]);
+        }
+      } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
+        // A carried value: the bounds and the step come first.
+        unsigned first = loop.getNumControlOperands();
+        if (at >= first)
+          reach(loop.getRegionIterArgs()[at - first]);
+      } else if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(user)) {
+        reach(loop.getBeforeArguments()[at]);
+      } else if (auto call = mlir::dyn_cast<pulse::CallOp>(user)) {
+        auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+        if (callee && !callee.isDeclaration() && at < callee.getNumArguments())
+          reach(callee.getArgument(at));
+      }
+    }
+  }
   if (llvm::any_of(selects, [&](mlir::Operation *select) {
         return measured.contains(select);
       }))
