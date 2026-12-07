@@ -1345,6 +1345,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Compiling costs the same on a large machine as on a small one.** Each
+  MLIR context the compiler makes ran its passes on threads of its own, one
+  per hardware thread, and its first compile copied the pass pipeline once
+  per thread: 128 copies on a 128-thread machine, made again each time a
+  context is replaced (every 256 modules by default). Every context now runs
+  its passes on one pool of at most 4 threads, shared by the whole process
+  and kept for the contexts that come after, so the first compile does the
+  same work on any machine with 4 or more hardware threads, and a module of
+  many functions is still scheduled on several threads. A forked child runs
+  on a pool of its own. The JIT and the text lowerings to QOp and
+  cuDensityMat, whose passes each work on one thread, run in a context of
+  the calling thread's own with no threads at all.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
