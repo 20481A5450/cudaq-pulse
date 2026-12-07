@@ -4191,20 +4191,22 @@ def _check_format(config: Mapping[str, Any]) -> list[Problem]:
     if given is None:
         return []
     kind, _, major = str(given).rpartition("/")
-    current = SYSTEM_FORMAT.rpartition("/")
+    # The newest format read: /2 is /1 with a "calibrations" block, which
+    # only a quantum system that has one writes (_calibration_definitions).
+    current = "cudaq-pulse.system/2".rpartition("/")
     if kind != current[0] or not major.isdigit():
         return [
             Problem(
                 "is not a system file format",
                 path="format",
                 value=given,
-                fix=f"this cudaq-pulse reads {SYSTEM_FORMAT}",
+                fix="this cudaq-pulse reads cudaq-pulse.system/2",
             )
         ]
     if int(major) > int(current[2]):
         return [
             Problem(
-                f"is newer than this cudaq-pulse reads ({SYSTEM_FORMAT})",
+                "is newer than this cudaq-pulse reads (cudaq-pulse.system/2)",
                 path="format",
                 value=given,
                 fix="upgrade cudaq-pulse to load it",

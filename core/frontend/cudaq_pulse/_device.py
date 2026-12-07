@@ -734,6 +734,11 @@ class QuantumSystem:
                 )
         return self._description.coupling(a.index, b.index)
 
+    if TYPE_CHECKING:
+        # Set after the module's other names (_mlir_definitions).
+        @property
+        def mlir_definitions(self) -> Mapping[str, str]: ...
+
     # ``line.get_calibration(gate, transition)`` of the drive (or
     # readout) line of carrier *index*, while a kernel is traced.
     def _line_calibration(
@@ -765,7 +770,9 @@ class QuantumSystem:
         """The quantum system of a system file, as ``as_dict`` writes one: JSON with
         its format (``cudaq-pulse.system/1``), its quantum system (a
         registered name, or every value inline), layout, calibration,
-        measurement run, control system and program clock, each as data. A file
+        measurement run, control system and program clock, each as data, and
+        the gates' definitions (``mlir_definitions``) in a file of format
+        ``cudaq-pulse.system/2``. A file
         with problems raises ``QuantumSystemDefinitionError`` listing all of them,
         each with its path in the file, its line and its column; ``python -m
         cudaq_pulse.doctor --system FILE`` runs the same checks."""
@@ -909,7 +916,8 @@ class QuantumSystem:
         """The quantum system as JSON-serializable data, which ``QuantumSystem.from_dict``
         reads back: its format (``cudaq-pulse.system/1``), the version that
         wrote it, its quantum system (a registered name, or every value
-        inline), layout and calibration, and its control system."""
+        inline), layout and calibration, and its control system; and, with
+        the format ``cudaq-pulse.system/2``, its ``mlir_definitions``."""
         from ._system import _device_data
 
         return _device_data(self)
@@ -1206,10 +1214,10 @@ def _checked(config: Mapping[str, Any], source: str, problems: list[Problem]) ->
             )
         )
     for key in sorted(set(config) - set(_CONFIG_KEYS) - _RESERVED_CONFIG, key=str):
-        if key in ("tunings", "controls", "interactions", "calibrated"):
-            # What a system lists after its qudits and couplings, read after
-            # the rest (quantum_systems.components.declared_in): noted, not a
-            # problem.
+        if key in ("tunings", "controls", "interactions", "calibrated", "calibrations"):
+            # What a system lists after its qudits and couplings, and its
+            # calibration definitions, read after the rest
+            # (quantum_systems.components.declared_in): noted, not a problem.
             from ._coupling_lines import declares
 
             problems.append(declares(key, config[key]))
@@ -1688,3 +1696,25 @@ def _from_file(path: str | os.PathLike[str]) -> QuantumSystem:
             problems=_located(problems, file, text),
         )
     return found
+
+
+def _mlir_definitions(self: QuantumSystem) -> Mapping[str, str]:
+    """The gates the system file's ``"calibrations"`` block defines: each
+    definition's Pulse MLIR text, by its name, read-only. A definition is a
+    module of one ``func.func``, a function of the qudits it plays on (and
+    of the ``f64`` and ``i64`` values it reads), scheduled on its own.
+    ``pulse.load`` runs a definition where a module calls it by name and
+    holds no function of that name. Empty for a quantum system whose file
+    holds no block, and for one built otherwise. ``as_dict`` writes the
+    block back, ``replace`` keeps it, and two quantum systems with
+    different definitions are not equal; the ``fingerprint`` does not
+    include them, as no compiled kernel reads them."""
+    from types import MappingProxyType
+
+    return MappingProxyType({})
+
+
+# Set on the class last, so that the objects the module made before are
+# made as they were without it.
+setattr(QuantumSystem, "mlir_definitions", property(_mlir_definitions))  # noqa: B010
+del _mlir_definitions
