@@ -120,6 +120,12 @@ inline constexpr llvm::StringLiteral kLineGridsAttr = "pulse.line_grids";
 /// with: a pulse takes a lane another controller held last that much later.
 inline constexpr llvm::StringLiteral kLineSpreadsAttr = "pulse.line_spreads";
 
+/// On a copy a call runs on lines with a delay: the delay of the line of
+/// each of its line and tone arguments, in their order (program cycles), by
+/// which its drives, readouts and waits on that line are moved (a tone's:
+/// the line it was fetched with, on whose timeline its changes are made).
+inline constexpr llvm::StringLiteral kLineDelaysAttr = "pulse.line_delays";
+
 /// The function attribute that says how far a function is scheduled.
 inline constexpr llvm::StringLiteral kScheduleStateAttr =
     "pulse.schedule_state";

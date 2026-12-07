@@ -4838,8 +4838,10 @@ public:
   /// readouts, switch penalty, feedback latency), "line_grids": (the grid
   /// of each line argument), "line_spreads": (how far apart the starts of
   /// the controllers of each two line arguments may be: each with itself
-  /// and each later one)} with what it was scheduled under, each where it
-  /// was; the latency is 0 for a definition that reads nothing out).
+  /// and each later one), "line_delays": (the delay of the line of each
+  /// line and tone argument)} with what it was scheduled under or moved by,
+  /// each where it was; the latency is 0 for a definition that reads
+  /// nothing out).
   nb::dict scheduled_definitions() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     nb::dict made;
@@ -4861,6 +4863,7 @@ public:
       state(pulse::kLaneLimitsAttr, "lane_limits");
       state(pulse::kLineGridsAttr, "line_grids");
       state(pulse::kLineSpreadsAttr, "line_spreads");
+      state(pulse::kLineDelaysAttr, "line_delays");
       made[nb::str(function.getSymName().str().c_str())] =
           nb::make_tuple(nb::str(from.getValue().str().c_str()), key);
     }

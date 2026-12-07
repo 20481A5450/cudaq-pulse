@@ -141,6 +141,10 @@ void syncsOnGrids(mlir::func::FuncOp function);
 /// in `function`, where lanes are held across controllers.
 extern const char kCallOwnersAttr[];
 void callLaneOwners(mlir::func::FuncOp function);
+/// Once `function` is scheduled, makes each call on lines with a delay run
+/// a copy of its function with its operations moved by those delays.
+/// Whether some call does.
+mlir::FailureOr<bool> copiesForDelays(mlir::func::FuncOp function);
 /// Whether `module` holds a pulse.call (PulseCallCheck.cpp).
 bool moduleHasCalls(mlir::ModuleOp module);
 /// Whether a pulse.call was verified in this process (PulseCallOp.cpp):
@@ -8651,15 +8655,11 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
   if (calls) [[unlikely]] {
     const pulse::Controllers controllers(clocks);
     auto module = function->getParentOfType<mlir::ModuleOp>();
-    const char *refused = clocks.delayed() ? "on lines with a delay"
-                          : module && (pulse::programBudget(module) ||
-                                       module->hasAttr(kProgramLimitsAttr))
-                              ? "in a program with a longest duration"
-                              : nullptr;
-    if (refused)
+    if (module &&
+        (pulse::programBudget(module) || module->hasAttr(kProgramLimitsAttr)))
       return function.emitError(
-                 "the schedule passes do not place a pulse.call ")
-             << refused << " yet";
+          "the schedule passes do not place a pulse.call in a program with a "
+          "longest duration yet");
     Readiness readiness = readinessOf(resources, controllers);
     readiness.holdsLines = resources.enabled;
     readiness.perReader = controllers.enabled();
@@ -8704,6 +8704,12 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
       mlir::failed(checkProgramLimits(function, clocks, waited)))
     return mlir::failure();
   bool placed = pulse::applyLineDelays(function, clocks);
+  if (calls && clocks.delayed()) [[unlikely]] {
+    mlir::FailureOr<bool> copied = pulse::copiesForDelays(function);
+    if (mlir::failed(copied))
+      return mlir::failure();
+    placed |= *copied;
+  }
   function->setAttr(
       pulse::kScheduleStateAttr,
       pulse::ScheduleStateAttr::get(function.getContext(),

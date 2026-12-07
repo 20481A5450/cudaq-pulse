@@ -180,6 +180,23 @@ another controller held last only as long after it as their starts may be
 apart; it is named after those spreads (``.spread`` and the spread of each
 line argument with itself and each later one) and states
 ``pulse.line_spreads``.
+On lines with a delay a call keeps the start it is scheduled at, and once
+its function is scheduled runs a copy of the function it runs, placed,
+whose drives, readouts and waits on each line start that line's delay
+later, as the pass moves those written in place, and whose tone changes are
+placed by pulse-frame-changes' rule within the copy: each falls in the same
+gap of its tone (after the same drives and readouts of the tone, before the
+same next one) as the same change written in place, where a change takes
+effect. A change made before the copy's first pulse of its tone is made at
+the call's start on its line's timeline, which can be later in that gap
+than in place, as for a call on a coarse grid or after a lane gap of
+controllers whose starts are not known exactly. The
+copy is named after the delay of the line of each line and tone argument,
+after the function's own name and any grid and limits part (``@x.delay3.3``,
+``@cx.grid4.3.delay3.3.0.0``; then ``.own`` and the line argument each tone
+argument was fetched with where that is not the one just before it), and
+states ``pulse.line_delays``; the call lasts until the copy's last operation
+ends.
 
 pulse-schedule-asap, pulse-schedule-alap
    Place each operation as early, or as late, as its dependencies allow; a

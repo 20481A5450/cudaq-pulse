@@ -92,6 +92,7 @@
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
 #include "cudaq-pulse/Analysis/Controllers.h"
+#include "cudaq-pulse/Analysis/LineDelay.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
@@ -1764,6 +1765,257 @@ mlir::LogicalResult copiesForGrids(mlir::func::FuncOp function,
                                                       runner.getSymName()));
   }
   return mlir::success();
+}
+
+namespace {
+
+/// A copy of `callee` named `name` whose drives, readouts and waits on each
+/// line argument start later by that line's delay (`delays`, by line and
+/// tone argument; a tone's is the delay of the line it was fetched with), as
+/// applyLineDelays moves the pulses written in place, and whose changes of
+/// a tone are placed by pulse-frame-changes' rule, so each falls in the same
+/// gap of its tone as written in place: no earlier than the tone's last
+/// pulse before it ends and its
+/// own line (`own`, by tone argument: the line argument it was fetched
+/// with, or -1) reaches it on that line's delayed timeline, and no later
+/// than the drive or readout that plays with it starts. What the definition
+/// does not show (the tone and its line before the call) stands where the
+/// call starts, on the tone's line's timeline; a change the definition
+/// places later than all it shows keeps its place, moved by that delay. It
+/// states where its last operation now ends, the definition it was made of
+/// and the delays, and is placed.
+mlir::func::FuncOp delayedCopy(mlir::func::FuncOp callee,
+                               llvm::ArrayRef<int64_t> delays,
+                               llvm::ArrayRef<int> own, llvm::StringRef name) {
+  auto copy = mlir::cast<mlir::func::FuncOp>(callee->clone());
+  copy.setSymName(name);
+  copy.setPrivate();
+  llvm::SmallVector<int, 8> ranks;
+  int rank = 0;
+  for (mlir::Type type : copy.getArgumentTypes())
+    ranks.push_back(isLineOrTone(type) ? rank++ : -1);
+  auto rankOf = [&](mlir::Value value) {
+    int argument = rootArgument(copy, value);
+    return argument < 0 ? -1 : ranks[argument];
+  };
+  int64_t length = 0;
+  if (auto stated = callee->getAttrOfType<mlir::IntegerAttr>(kLengthCyclesAttr))
+    length = stated.getInt();
+  mlir::Block &body = copy.getBody().front();
+  // Each line's or tone's latest end in the definition and in the copy, by
+  // rank: where the tone is free, where a line reaches.
+  struct Mark {
+    int64_t was = 0, now = 0;
+    bool known = false;
+  };
+  llvm::SmallVector<Mark, 8> marks(rank);
+  auto mark = [&](int at, int64_t was, int64_t now) {
+    if (at < 0)
+      return;
+    Mark &m = marks[at];
+    m = {m.known ? std::max(m.was, was) : was,
+         m.known ? std::max(m.now, now) : now, true};
+  };
+  // A pulse's tone operand (a drive's or a readout's third operand).
+  auto toneRankOf = [&](mlir::Operation *op) {
+    return mlir::isa<DriveOp, ReadoutOp>(op) ? rankOf(op->getOperand(2)) : -1;
+  };
+  // The first drive or readout after `from` that plays with tone `tone`.
+  auto nextPulse = [&](mlir::Block::iterator from, int tone) {
+    for (auto it = std::next(from); it != body.end(); ++it)
+      if (toneRankOf(&*it) == tone && startCycles(&*it))
+        return &*it;
+    return static_cast<mlir::Operation *>(nullptr);
+  };
+  // The drives, readouts and waits first, each by its line's delay.
+  for (mlir::Operation &op : body) {
+    std::optional<int64_t> start = startCycles(&op);
+    if (!start || !mlir::isa<DriveOp, ReadoutOp, WaitOp>(op) ||
+        op.hasAttr("classical.variable"))
+      continue;
+    int line = rankOf(op.getOperand(0));
+    if (line < 0 || delays[line] == 0)
+      continue;
+    setStartCycles(&op, *start + delays[line]);
+    length = std::max(length,
+                      *start + delays[line] + durationCycles(&op).value_or(0));
+  }
+  // Then the changes, in the order of the definition, as placed in place.
+  for (auto it = body.begin(); it != body.end(); ++it) {
+    mlir::Operation &op = *it;
+    std::optional<int64_t> start = startCycles(&op);
+    if (auto sync = mlir::dyn_cast<SyncOp>(op)) {
+      // A sync is where its latest line is as scheduled, and each line
+      // reaches it its own delay later.
+      int64_t was = 0, at = 0;
+      for (mlir::Value line : sync.getLines())
+        if (int r = rankOf(line); r >= 0 && marks[r].known) {
+          was = std::max(was, marks[r].was);
+          at = std::max(at, marks[r].now - delays[r]);
+        }
+      for (mlir::Value line : sync.getLines())
+        if (int r = rankOf(line); r >= 0)
+          mark(r, was, at + delays[r]);
+      continue;
+    }
+    if (!start)
+      continue;
+    if (!isFrameChange(&op)) {
+      if (!mlir::isa<DriveOp, ReadoutOp, WaitOp>(op))
+        continue;
+      int64_t cycles = durationCycles(&op).value_or(0);
+      int line = rankOf(op.getOperand(0));
+      int64_t delay = line < 0 ? 0 : delays[line];
+      mark(line, *start - delay + cycles, *start + cycles);
+      mark(toneRankOf(&op), *start - delay + cycles, *start + cycles);
+      continue;
+    }
+    int tone = rankOf(op.getOperand(0));
+    if (tone < 0)
+      continue;
+    int line = static_cast<size_t>(tone) < own.size() ? own[tone] : -1;
+    // Before the call: the tone and its line stand where the call starts,
+    // on the timeline of the line the tone was fetched with.
+    int64_t was = 0, now = delays[tone];
+    for (int r : {tone, line})
+      if (r >= 0 && marks[r].known) {
+        was = std::max(was, marks[r].was);
+        now = std::max(now, marks[r].now);
+      }
+    // Placed where the latest of these was: where the latest of them now
+    // is; placed elsewhere by the definition: as far from there as before.
+    int64_t placed = *start == was ? now : *start + delays[tone];
+    if (mlir::Operation *next = nextPulse(it, tone))
+      placed = std::min(placed, *startCycles(next));
+    setStartCycles(&op, placed);
+    mark(tone, *start, placed);
+    length = std::max(length, placed);
+  }
+  mlir::MLIRContext *context = copy.getContext();
+  auto from =
+      callee->getAttrOfType<mlir::FlatSymbolRefAttr>(kScheduledFromAttr);
+  copy->setAttr(
+      kScheduledFromAttr,
+      from ? from : mlir::FlatSymbolRefAttr::get(context, callee.getSymName()));
+  copy->setAttr(kLineDelaysAttr, mlir::DenseI64ArrayAttr::get(context, delays));
+  copy->setAttr(
+      kLengthCyclesAttr,
+      mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64), length));
+  copy->setAttr(kScheduleStateAttr,
+                ScheduleStateAttr::get(context, ScheduleState::Placed));
+  return copy;
+}
+
+} // namespace
+
+/// After `function` is scheduled, on a control system whose lines have
+/// delays: makes each pulse.call of it on a line with a delay run a copy
+/// of the function it runs whose operations on each line start that line's
+/// delay later and whose tone changes fall in the same gap of their tone as
+/// the same changes written in place (delayedCopy). The call keeps its
+/// start and lasts
+/// until the copy ends. One copy per function and set of delays, named
+/// after the function and the delay of the line of each line and tone
+/// argument (`@x.delay3.3.0.0`; then `.own` and the line argument each tone
+/// argument was fetched with, `n` for none, where that is not the line
+/// argument just before it) and shared by every call that needs it. Whether
+/// some call runs a copy; fails, with an error at the call, on a line with
+/// a delay below 0 or where the module holds a function of that name that
+/// is not such a copy.
+mlir::FailureOr<bool> copiesForDelays(mlir::func::FuncOp function) {
+  auto module = function->getParentOfType<mlir::ModuleOp>();
+  if (!module)
+    return false;
+  const ClockAttributes clocks(module);
+  LineDelays lines(clocks);
+  AllocationTracer trace;
+  llvm::SmallVector<CallOp> calls;
+  function.walk([&](CallOp call) { calls.push_back(call); });
+  bool made = false;
+  for (CallOp call : calls) {
+    auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
+    if (!callee || callee.isExternal() || !call.getStartCycles())
+      continue;
+    llvm::SmallVector<int64_t, 4> delays;
+    bool delayed = false;
+    for (mlir::Value argument : call.getArgs())
+      if (isLineOrTone(argument.getType())) {
+        int64_t delay = lines.ofLine(argument);
+        if (delay < 0)
+          return call.emitError("calls @")
+                 << callee.getSymName() << " on a line with a delay of "
+                 << delay
+                 << " cycles; a call runs on lines whose delays are at "
+                    "least 0";
+        delays.push_back(delay);
+        delayed |= delay != 0;
+      }
+    if (!delayed)
+      continue;
+    // The line argument each tone argument was fetched with, by rank (-1:
+    // none, and for a line); named where it is not the line argument just
+    // before the tone.
+    llvm::SmallVector<int, 4> own, before;
+    llvm::SmallVector<mlir::Operation *, 4> fetched;
+    llvm::SmallVector<bool, 4> lineRank;
+    for (mlir::Value argument : call.getArgs()) {
+      if (!isLineOrTone(argument.getType()))
+        continue;
+      bool line = isLine(argument.getType());
+      mlir::Operation *allocation = trace(argument);
+      int found = -1;
+      if (!line && allocation)
+        for (auto [r, other] : llvm::enumerate(fetched))
+          if (lineRank[r] && other == allocation) {
+            found = static_cast<int>(r);
+            break;
+          }
+      own.push_back(found);
+      before.push_back(!line && !lineRank.empty() && lineRank.back()
+                           ? static_cast<int>(lineRank.size()) - 1
+                           : -1);
+      fetched.push_back(allocation);
+      lineRank.push_back(line);
+    }
+    std::string name = (callee.getSymName() + ".delay").str();
+    for (auto [index, delay] : llvm::enumerate(delays))
+      name += (index ? "." : "") + std::to_string(delay);
+    if (own != before) {
+      name += ".own";
+      for (auto [index, r] : llvm::enumerate(own))
+        name +=
+            (index ? "." : "") + (r < 0 ? std::string("n") : std::to_string(r));
+    }
+    mlir::func::FuncOp copy = module.lookupSymbol<mlir::func::FuncOp>(name);
+    auto source =
+        callee->getAttrOfType<mlir::FlatSymbolRefAttr>(kScheduledFromAttr);
+    llvm::StringRef definition =
+        source ? source.getValue() : callee.getSymName();
+    if (copy) {
+      auto from =
+          copy->getAttrOfType<mlir::FlatSymbolRefAttr>(kScheduledFromAttr);
+      auto stated =
+          copy->getAttrOfType<mlir::DenseI64ArrayAttr>(kLineDelaysAttr);
+      if (copy.isExternal() || !from || from.getValue() != definition ||
+          !stated || stated.asArrayRef() != llvm::ArrayRef<int64_t>(delays) ||
+          copy.getFunctionType() != callee.getFunctionType())
+        return call.emitError("calls @")
+               << callee.getSymName()
+               << " on lines with a delay, and the module holds a @" << name
+               << " that is not @" << callee.getSymName()
+               << " with those delays";
+    } else {
+      copy = delayedCopy(callee, delays, own, name);
+      insertCopy(callee, copy);
+    }
+    call.setCalleeAttr(
+        mlir::FlatSymbolRefAttr::get(function.getContext(), copy.getSymName()));
+    if (auto length = copy->getAttrOfType<mlir::IntegerAttr>(kLengthCyclesAttr))
+      call.setDurationCycles(
+          std::max(*call.getDurationCycles(), length.getInt()));
+    made = true;
+  }
+  return made;
 }
 
 } // namespace pulse

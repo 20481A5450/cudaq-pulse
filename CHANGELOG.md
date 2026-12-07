@@ -76,8 +76,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   copy under the limits is scheduled on the controllers of the call's lines
   and states how far apart their starts may be (`pulse.line_spreads`,
   `.spread` in its name; `scheduled_definitions()` gives it as
-  `"line_spreads"`). Still refused: calls on lines with a delay and in a
-  program with a longest duration.
+  `"line_spreads"`). On lines with a delay a call keeps its scheduled start
+  and runs a placed copy whose drives, readouts and waits on each line start
+  that line's delay later, and whose tone changes each fall in the same gap
+  of their tone as written in place: after the same drives and readouts of
+  the tone, before the same next one, where a change takes effect. A change
+  a call makes before its first pulse of a tone, or one written beside a
+  call, may be made at another time in that gap where the call starts later
+  than its tone and lines are free (a line delay, a lane gap under start
+  uncertainty, as already on a coarse grid); a frequency change so moved
+  changes the phase its tone gathers before that pulse. The copy is named
+  `@x.delay3.3` (one number per line and tone argument) and states
+  `pulse.line_delays`; `scheduled_definitions()` gives it as
+  `"line_delays"`. Still refused: calls in a program with a longest
+  duration.
 
 - **The map of a kernel, seen from the program's tones.**
   `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates

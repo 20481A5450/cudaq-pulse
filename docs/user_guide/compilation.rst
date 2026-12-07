@@ -928,8 +928,30 @@ starts may be apart, as a pulse written in place does. A definition with
 more pulses at once than the lanes allow runs a copy scheduled under the
 limits on the controllers of the call's lines, named after how far apart
 the starts of each two of them may be (``@mz2.limit2.1.spread0.2.0``) and
-stating ``pulse.line_spreads``. Calls on lines with a delay and in a program
-with a longest duration are refused.
+stating ``pulse.line_spreads``. Calls in a program with a longest duration are
+refused.
+
+On lines with a delay (a line's ``delay_ns``) the schedule passes, run on
+such a module, keep each call at the start they schedule it at and have it
+run a copy of its definition, placed, whose drives, readouts and waits on
+each line start that line's delay later, and whose tone changes each fall
+in the same gap of their tone as the same changes written in place: after
+the same drives and readouts of the tone, before the same next one. A
+change takes effect at the drive or readout that plays with it, so within
+that gap its time is free. Where a call starts later than its tone and its
+lines are free, a change it makes before its first drive or readout of the
+tone may be made at another time in that gap than in place, as may a change
+written beside the call; so do the same changes when a call starts on the
+common grid of its lines' controllers, or after a lane gap under ``"rcp"``
+or ``"alap_rcp"`` on controllers whose starts are not known exactly. A
+frequency change made at another time in its gap changes the phase its
+tone gathers before that next drive or readout. The copy is named after the
+definition, with any grid and limits part, and the delay in program cycles
+of the line of each line and tone argument (``@x.delay3.3`` for a drive
+line and its tone 3 cycles late, ``@cx.grid12.5.delay3.3.0.0``), states
+``pulse.line_delays``, and is shared by every call with those delays.
+``pulse.load`` does not schedule a function on a control system with line
+delays yet.
 
 A readout is a gate like any other: the function a call runs may return
 the measurement its readout makes, and whatever reads it (a branch, a

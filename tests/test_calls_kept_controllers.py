@@ -100,6 +100,136 @@ def seen(module) -> tuple[list, list[int]]:
     return sorted(module.events()), tone_changes(module.print())
 
 
+_PULSES = ("pulse.drive", "pulse.readout")
+_CHANGES = ("pulse.shift_phase", "pulse.set_phase", "pulse.shift_frequency", "pulse.set_frequency")
+
+
+def tone_gaps(text: str) -> list[tuple]:
+    """Where each tone change of the kernel of *text*, a module without
+    calls, falls among the drives and readouts of its tone, at every round
+    of the loops around it: (the tone, by its qudit and line, how many of
+    its pulses start before the change, whether the change is inside one of
+    them). A change takes effect at the pulse that plays with it, so two
+    changes with the same entry are in the same gap of their tone."""
+    kernel = text[text.index("func.func @kernel(") :]
+    constants: dict[str, int] = {}
+    qudits: dict[str, int] = {}
+    root: dict[str, object] = {}
+    frames: list[dict] = []  # open loops and branches
+    pulses: dict[object, list[tuple[int, int]]] = {}
+    changes: list[tuple[object, int]] = []
+
+    def of(value: str) -> object:
+        return root.get(value, value)
+
+    def results(names: str) -> list[str]:
+        if counted := re.fullmatch(r"(%[\w]+):(\d+)", names.strip()):
+            return [f"{counted[1]}#{k}" for k in range(int(counted[2]))]
+        return [n.strip() for n in names.split(",")]
+
+    def rounds(line: str) -> list[int]:
+        """The start of *line*'s op at every round of the loops around it."""
+        start = int(re.search(r"start_cycles = (-?\d+)", line)[1])
+        stated = re.search(r"period_cycles = array<i64: ([^>]*)>", line)
+        periods = [int(p) for p in stated[1].split(",")] if stated else []
+        trips = [f["trips"] for f in frames if f["kind"] == "for"]
+        periods += [0] * (len(trips) - len(periods))
+        return [
+            start + sum(k * p for k, p in zip(at, periods, strict=False))
+            for at in itertools.product(*(range(t) for t in trips))
+        ]
+
+    for line in kernel.splitlines():
+        text_ = line.strip()
+        if constant := re.match(r"(%\S+) = arith\.constant (\d+) : index", text_):
+            constants[constant[1]] = int(constant[2])
+        elif alloc := re.match(r"(%\S+) = pulse\.qudit_alloc \{qudit = (\d+)", text_):
+            qudits[alloc[1]] = int(alloc[2])
+        elif fetch := re.match(r"(%\S+), (%\S+) = pulse\.get_(drive|readout)_line (%\S+)", text_):
+            root[fetch[2]] = (fetch[3], qudits.get(fetch[4], fetch[4]))
+        elif loop := re.match(
+            r"(?:(\S+) = )?scf\.for \S+ = (%\S+) to (%\S+) step (%\S+)(?: iter_args\((.*?)\))?",
+            text_,
+        ):
+            low, high, step = (constants[name] for name in loop.group(2, 3, 4))
+            inits = [pair.split(" = ") for pair in loop[5].split(", ")] if loop[5] else []
+            for inner, outer in inits:
+                root[inner] = of(outer)
+            frames.append(
+                {
+                    "kind": "for",
+                    "trips": max(0, -(-(high - low) // step)),
+                    "results": results(loop[1]) if loop[1] else [],
+                    "inits": [of(outer) for _, outer in inits],
+                }
+            )
+        elif branch := re.match(r"(\S+) = scf\.if ", text_):
+            frames.append({"kind": "if", "results": results(branch[1]), "yields": None})
+        elif text_.startswith("scf.yield") and frames and frames[-1]["kind"] == "if":
+            if frames[-1]["yields"] is None:
+                operands = text_[len("scf.yield") :].split(" : ")[0]
+                frames[-1]["yields"] = [of(v.strip()) for v in operands.split(",")]
+        elif text_.startswith("}") and not text_.startswith("} else") and frames:
+            frame = frames.pop()
+            known = frame["inits"] if frame["kind"] == "for" else frame.get("yields") or []
+            for name, value in zip(frame["results"], known, strict=False):
+                root[name] = value
+        elif text_.endswith("{") and not text_.startswith("}"):
+            frames.append({"kind": "other", "results": [], "yields": None})
+        elif op := re.match(r"(.*?) = (pulse\.\w+) (.*)", text_):
+            names, kind, rest = results(op[1]), op[2], op[3]
+            operands = re.findall(r"%[\w#]+", rest.split("<{")[0].split(" : ")[0])
+            if kind in _PULSES and "start_cycles" in rest:
+                tone = of(operands[2])
+                root[names[1]] = tone
+                cycles = int(re.search(r"duration_cycles = (\d+)", rest)[1])
+                pulses.setdefault(tone, []).extend((at, at + cycles) for at in rounds(rest))
+            elif kind in _CHANGES and "start_cycles" in rest:
+                tone = of(operands[0])
+                root[names[0]] = tone
+                changes.extend((tone, at) for at in rounds(rest))
+    return sorted(
+        (
+            str(tone),
+            sum(start < at for start, _ in pulses.get(tone, [])),
+            any(start < at < end for start, end in pulses.get(tone, [])),
+        )
+        for tone, at in changes
+    )
+
+
+def test_a_tone_change_outside_its_gap_is_told_apart():
+    """tone_gaps tells a change in another gap of its tone, or inside one of
+    its pulses, from one in the same gap, also at a later round of a loop."""
+
+    def kernel(at: int, period: int = 0) -> str:
+        p = f", period_cycles = array<i64: {period}>" if period else ""
+        return (
+            "func.func @kernel() {\n"
+            "%c0 = arith.constant 0 : index\n%c1 = arith.constant 1 : index\n"
+            "%c3 = arith.constant 3 : index\n"
+            "%0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit\n"
+            "%line, %tone = pulse.get_drive_line %0 : (!pulse.qudit) -> (!d, !t)\n"
+            "%1:2 = scf.for %i = %c0 to %c3 step %c1"
+            " iter_args(%a = %line, %b = %tone) -> (!d, !t) {\n"
+            "%l, %u = pulse.drive %a, %w, %b <{duration_cycles = 20 : i64,"
+            " period_cycles = array<i64: 50>,"
+            " start_cycles = 10 : i64}> : !d, !w, !t -> !d, !t\n"
+            f"%v = pulse.shift_phase %u, %x <{{duration_cycles = 0 : i64{p},"
+            f" start_cycles = {at} : i64}}>"
+            " : !t, f64 -> !t\n"
+            "scf.yield %l, %v : !d, !t\n"
+            "}\n"
+            "return\n}\n"
+        )
+
+    same = tone_gaps(kernel(30, 50))
+    assert tone_gaps(kernel(45, 50)) == same  # later in the gap before the next round's drive
+    assert tone_gaps(kernel(65, 50)) != same  # past the next round's drive
+    assert tone_gaps(kernel(20, 50)) != same  # inside the drive
+    assert tone_gaps(kernel(30)) != same  # every round at 30: from the second on, too early
+
+
 def one_grid_per_gate(program: Program, machine: Machine) -> bool:
     """Whether the lines of each gate of *program* on two qudits share one
     grid on *machine*: then no sync of a gate leaves room for one of its
@@ -133,14 +263,22 @@ def compare(index: int, policy: str, machine: Machine | None = None) -> str:
     kernel = printed[printed.index("func.func @kernel(") :]
     for op in ("pulse.drive ", "pulse.readout ", "pulse.wait ", "pulse.schedule_block"):
         assert op not in kernel
-    events, changes = seen(written_out(kept))
+    written = written_out(kept)
+    events, changes = seen(written)
     assert events
-    # Every operation starts on its line's grid.
+    # Every operation starts on its line's grid, then its line's delay later.
     for kind, _, qudit, start, _ in events:
-        assert start % machine.grid(qudit) == 0, (index, policy, kind, qudit, start)
+        assert (start - machine.delay(qudit)) % machine.grid(qudit) == 0, (
+            index,
+            policy,
+            kind,
+            qudit,
+            start,
+        )
     if not program.rigid:
         return "not rigid"
-    in_place, changes_in_place = seen(scheduled(program.text("in_place", machine), policy))
+    in_place_module = scheduled(program.text("in_place", machine), policy)
+    in_place, changes_in_place = seen(in_place_module)
     # Each line plays the same operations in the same order.
     assert by_line(events) == by_line(in_place), (index, policy)
     exact = policy == "asap" or one_grid_per_gate(program, machine)
@@ -148,7 +286,17 @@ def compare(index: int, policy: str, machine: Machine | None = None) -> str:
         return "same order" if events != in_place else "equal"
     assert events == in_place, (index, policy)
     assert len(changes) == len(changes_in_place), (index, policy)
-    if index in ROLLED_TONE_CHANGE or policy != "asap":
+    if index in ROLLED_TONE_CHANGE:
+        return "equal"
+    # Each tone change is in the same gap of its tone as written in place:
+    # after the same pulses of the tone, before the same next one. Where a
+    # call starts later than its tone and its line are free (a coarse grid,
+    # a line delay, a lane gap of controllers whose starts are not known
+    # exactly), a change it makes before its first pulse on the tone, or one
+    # written beside it, may be made at another time in that gap; it takes
+    # effect at the pulse that plays with it.
+    assert tone_gaps(written.print()) == tone_gaps(in_place_module.print()), (index, policy)
+    if policy != "asap" or machine.delays or machine.uncertainty:
         return "equal"
     # A change of a tone after a call waits for the call's lines to meet on
     # their common grid; written in place it is placed where the tone's
@@ -312,6 +460,55 @@ def test_a_copy_under_limits_keeps_each_controllers_lane_gap(policy, grids, unce
         assert name.endswith(f".spread0.{spread}.0")
     starts = sorted(e[3] for e in in_place.events())
     assert starts[1] - starts[0] >= 100 + spread
+
+
+def delayed(index: int) -> Machine:
+    """Program *index*'s machine with a delay of 0 to 3 cycles on each
+    qudit's lines."""
+    machine = MACHINES[index]
+    return dataclasses.replace(
+        machine, delays=tuple((index + q) % 4 for q in range(len(machine.owners)))
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_call_on_lines_with_a_delay_runs_its_function_moved_by_them(policy):
+    """On lines with a delay each call runs a copy of its function whose
+    operations on each line start that line's delay later, as those written
+    in place do: the programs schedule as their gates written out, exactly
+    under the policies and gates the comparison says, and one copy serves
+    every call with the same delays."""
+    outcomes = {"equal": 0, "same order": 0, "not rigid": 0}
+    copies = shared = 0
+    for index in range(len(PROGRAMS)):
+        outcomes[compare(index, policy, delayed(index))] += 1
+        program = PROGRAMS[index]
+        if program.rigid:
+            # Where the program schedules as its gates written out on
+            # undelayed lines, it does on delayed lines too: its drives,
+            # readouts and waits, and each tone change in the same gap of
+            # its tone.
+            plain = [
+                seen(written_out(scheduled(program.text("kept", MACHINES[index]), policy))),
+                seen(scheduled(program.text("in_place", MACHINES[index]), policy)),
+            ]
+            if plain[0] == plain[1] and index not in ROLLED_TONE_CHANGE:
+                kept = written_out(scheduled(program.text("kept", delayed(index)), policy))
+                in_place = scheduled(program.text("in_place", delayed(index)), policy)
+                assert sorted(kept.events()) == sorted(in_place.events()), (index, policy)
+                assert tone_gaps(kept.print()) == tone_gaps(in_place.print()), (index, policy)
+        made = scheduled(PROGRAMS[index].text("kept", delayed(index)), policy)
+        printed = made.print()
+        for name, (_, stated) in made.scheduled_definitions().items():
+            if ".delay" not in name:
+                continue
+            copies += 1
+            assert name.endswith(".delay" + ".".join(map(str, stated["line_delays"])))
+            assert any(stated["line_delays"])
+            shared += printed.count(f"pulse.call @{name}(") > 1
+    assert outcomes["equal"] > {"asap": 65, "rcp": 60}.get(policy, 50), outcomes
+    assert copies > 400, copies
+    assert shared > 60, shared
 
 
 def _starts(function: str) -> list[tuple[str, str]]:
