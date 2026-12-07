@@ -14,7 +14,8 @@ bounds it as well times it, in CPU time and the best of several: all of a
 call (cpu_seconds) or the native methods it calls (native_seconds); a test
 that compares sizes or variants times them in turn (seconds_each,
 cpu_seconds_each, native_seconds_each), so that a slow spell of a shared
-machine stretches all.
+machine stretches all; or the share of one native method's time against
+another's that does work in proportion to the program (native_shares_each).
 """
 
 from __future__ import annotations
@@ -222,6 +223,54 @@ def native_seconds_each[K: Hashable](
     finally:
         for name, method in originals.items():
             setattr(PulseModule, name, method)
+
+
+def native_shares_each[K: Hashable](
+    fns: dict[K, Callable[[], object]],
+    method: str = "schedule",
+    reference: str = "run_passes",
+    repeats: int = 5,
+) -> dict[K, float]:
+    """The least CPU time, of *repeats* or more calls of each of *fns*, taken in
+    turn (see _least), that its calls of the PulseModule *method* take, over
+    the least that its calls of *reference* take in the same calls. Where the
+    reference does work in proportion to the program, a cost of *method* that
+    grows faster than the program shows as a share that grows with it, while
+    a loaded machine, or the colder caches of a larger program, stretch both
+    times alike."""
+    spent = dict.fromkeys((method, reference), 0.0)
+    least = dict.fromkeys(fns, float("inf"))
+    originals = {name: getattr(PulseModule, name) for name in spent}
+
+    def timed(name: str, call: Callable[..., object]) -> Callable[..., object]:
+        def timed_call(*args: object, **kwargs: object) -> object:
+            started = time.process_time()
+            try:
+                return call(*args, **kwargs)
+            finally:
+                spent[name] += time.process_time() - started
+
+        return timed_call
+
+    def counted(key: K, fn: Callable[[], object]) -> Callable[[], float]:
+        def run() -> float:
+            for name in spent:
+                spent[name] = 0.0
+            fn()
+            least[key] = min(least[key], spent[reference])
+            return spent[method]
+
+        return run
+
+    try:
+        for name, call in originals.items():
+            setattr(PulseModule, name, timed(name, call))
+        best = _least({key: counted(key, fn) for key, fn in fns.items()}, repeats)
+    finally:
+        for name, call in originals.items():
+            setattr(PulseModule, name, call)
+    assert all(0 < t < float("inf") for t in least.values()), least
+    return {key: best[key] / least[key] for key in fns}
 
 
 def native_seconds(
