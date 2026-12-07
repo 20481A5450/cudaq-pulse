@@ -3273,7 +3273,7 @@ private:
   struct RecentLanes {
     llvm::SmallVector<LaneState, 0> states;
     size_t next = 0;
-    int64_t pushed = 0;
+    int64_t pushed = 0, trips = 0;
     bool started = false, full = false;
 
     void push(LaneState state) {
@@ -4672,19 +4672,34 @@ private:
   /// Whether `loop` may be regrouped on shifts of its own grids alone
   /// (regroupsOwned) in the pass that runs it `sign`: a LaneCycle compares
   /// its lanes with their owners (several controllers whose starts may
-  /// differ, with resources, not classical, not holding, one timeline), and
-  /// its LaneCycles have tries left. Then the pass may keep its lanes beside
-  /// the carried times it notes (RecentLanes).
+  /// differ, with resources, not classical, not holding, one timeline), its
+  /// LaneCycles have tries left, it was neither regrouped nor put back
+  /// before, it is in no loop and, under alap, no loop follows it
+  /// (loopsAfter), and it holds no loop, which a regrouped run would copy,
+  /// no branch, whose arms the backward pass may place apart from round to
+  /// round, and no readout. Then the pass may keep its lanes beside the
+  /// carried times it notes (RecentLanes).
   bool ownedRegroupable(mlir::scf::ForOp loop, int64_t sign) {
-    if constexpr (Gridded)
-      return mayRegroup && resources.enabled && ownedLanes() && !classical &&
-             !holding() && floors.size() == 1 &&
-             !ownedRegroups.refused.contains(loop) &&
-             regroupedBy.lookup(loop) <= 1 &&
-             ownedCounts.tries[sign < 0].lookup(loop) <
-                 kOwnedCycleTries * longestLaneCycle();
-    else
+    if constexpr (Gridded) {
+      if (!mayRegroup || !resources.enabled || !ownedLanes() || classical ||
+          holding() || floors.size() != 1 ||
+          ownedRegroups.refused.contains(loop) ||
+          regroupedBy.lookup(loop) > 1 ||
+          ownedCounts.tries[sign < 0].lookup(loop) >=
+              kOwnedCycleTries * longestLaneCycle() ||
+          loop->getParentOfType<mlir::scf::ForOp>() || loopsAfter(loop))
+        return false;
+      return !loop.getBody()
+                  ->walk([](mlir::Operation *op) {
+                    return mlir::isa<mlir::scf::ForOp, mlir::scf::IfOp,
+                                     pulse::ReadoutOp>(op)
+                               ? mlir::WalkResult::interrupt()
+                               : mlir::WalkResult::advance();
+                  })
+                  .wasInterrupted();
+    } else {
       return false;
+    }
   }
 
   /// Keep the lanes now in `lanes`, as a try of `loop`'s in the pass that
@@ -4704,27 +4719,23 @@ private:
   /// Whether `loop` (ownedRegroupable), whose last two runs of `n`
   /// iterations each moved every carried value by `shift`, whole steps of
   /// the grids its own ops start on (loopGrid), with `left` iterations after
-  /// them, is regrouped by `n`: when it holds no loop, which a regrouped run
-  /// would copy, and no branch, whose arms the backward pass may place apart
-  /// from round to round (a loop regrouped forward is then still walked
-  /// backward, and peeled); when its lanes, with their owners, already
-  /// moved by the runs' shifts over each of its last few runs, or pairs of
-  /// runs (kOwnedRegroupRuns, `lanes`), its carried times too (`recent`),
-  /// so that the regrouped loop's lanes repeat; when iterations enough are
-  /// left for the regrouped loop to reach them (laneTriesPerLoop, then the
-  /// longest cycle); and when no more iterations were simulated in this
-  /// round of scheduling than are left, as regrouping schedules the round
-  /// again.
+  /// them, is regrouped by `n`: when its trips are whole runs; when its
+  /// lanes, with their owners, already moved by the runs' shifts over each
+  /// of its last few runs, or pairs of runs (kOwnedRegroupRuns, `lanes`),
+  /// its carried times too (`recent`), so that the regrouped loop's lanes
+  /// repeat; when iterations enough are left for the regrouped loop to reach
+  /// them (laneTriesPerLoop, then the longest cycle); and when few
+  /// iterations were simulated in this round of scheduling against those
+  /// left, as regrouping schedules the round again.
   bool regroupsOwned(mlir::scf::ForOp loop, int64_t shift, int64_t left,
                      int64_t n, int64_t sign, RecentLanes &lanes,
                      const RecentStates &recent,
                      llvm::ArrayRef<Carried> kinds) {
     if constexpr (Gridded) {
-      if (lanes.full || left < n * (laneTriesPerLoop() + longestLaneCycle()) ||
+      if (lanes.full || lanes.trips % n != 0 ||
+          left < n * (laneTriesPerLoop() + longestLaneCycle()) ||
           ownedCounts.simulated * kOwnedRegroupRuns > left ||
-          shift % loopGrid(loop) != 0 ||
-          *pulse::constantTripCount(loop) % n != 0 ||
-          loop->getParentOfType<mlir::scf::ForOp>() || loopsAfter(loop))
+          shift % loopGrid(loop) != 0)
         return false;
       // The lanes are noted from the first shift that may regroup the loop.
       if (!lanes.started) {
@@ -4757,16 +4768,7 @@ private:
             return false;
         return true;
       };
-      if (lanes.full || (!repeat(1) && !repeat(2)))
-        return false;
-      return !loop.getBody()
-                  ->walk([](mlir::Operation *op) {
-                    return mlir::isa<mlir::scf::ForOp, mlir::scf::IfOp,
-                                     pulse::ReadoutOp>(op)
-                               ? mlir::WalkResult::interrupt()
-                               : mlir::WalkResult::advance();
-                  })
-                  .wasInterrupted();
+      return !lanes.full && (repeat(1) || repeat(2));
     } else {
       return false;
     }
@@ -5894,12 +5896,10 @@ private:
         ++ownedCounts.simulated;
         // Undone where its lanes were compared without repeating, or its
         // other parts never held for them to be compared at all.
-        if ((cycle && cycle->spentTries()) || (!cycle && k == undoAt))
-            [[unlikely]] {
-          if (undoAt >= 0) {
-            ownedRegroups.undo = loop;
-            break;
-          }
+        if (undoAt >= 0 && ((cycle && cycle->spentTries()) ||
+                            (!cycle && k == undoAt))) [[unlikely]] {
+          ownedRegroups.undo = loop;
+          break;
         }
       }
       // Each iteration places its readouts again, so the conditions on them
@@ -6119,7 +6119,7 @@ private:
       // checks above.
       if (k >= 2 && !repeated && !groupsRepeated && mayRegroup) {
         if (recent.pushed == 0 && ownedRegroupable(loop, 1))
-          recentLanes.emplace();
+          recentLanes.emplace().trips = count;
         noteRecent(recent, loop, carried, kinds, count - 1 - k, 1,
                    recentLanes ? &*recentLanes : nullptr);
         if (regroup)
@@ -7031,7 +7031,7 @@ private:
         break;
       if (count - 1 - k >= 2 && !repeated && !groupsRepeated && mayRegroup) {
         if (recent.pushed == 0 && ownedRegroupable(loop, -1))
-          recentLanes.emplace();
+          recentLanes.emplace().trips = count;
         noteRecent(recent, loop, carried, kinds, k, -1,
                    recentLanes ? &*recentLanes : nullptr);
         if (regroup)
