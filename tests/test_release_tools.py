@@ -10,6 +10,7 @@ import importlib.util
 import json
 import re
 import tarfile
+import tomllib
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
@@ -419,6 +420,68 @@ def test_workflow_pins(tmp_path):
     assert len(check(bad)) == 3
     assert check(tmp_path / "missing.yml") == []
     assert check(tmp_path) == []
+
+
+def test_limited_api_from_pyproject():
+    tool = _load("check-limited-api")
+    with (_TOOLS.parent / "pyproject.toml").open("rb") as f:
+        config = tomllib.load(f)
+
+    api = config["tool"]["scikit-build"]["wheel"]["py-api"]
+    minor = int(api[3:])
+    expected = f"0x{((3 << 24) | (minor << 16)):08X}"
+
+    assert tool.limited_api() == expected
+
+
+@pytest.mark.parametrize(
+    "api, expected",
+    [
+        ("cp313", "0x030D0000"),
+        ("abi3", None),
+    ],
+)
+def test_limited_api_from_temporary_config(tmp_path, monkeypatch, api, expected):
+    tool = _load("check-limited-api")
+    (tmp_path / "pyproject.toml").write_text(f'[tool.scikit-build.wheel]\npy-api = "{api}"\n')
+    monkeypatch.setattr(tool, "ROOT", tmp_path)
+
+    if expected is None:
+        with pytest.raises(SystemExit, match="is not cp3XX"):
+            tool.limited_api()
+    else:
+        assert tool.limited_api() == expected
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["-o", "output.o"],
+        ["-ooutput.o"],
+        ["-MF", "output.d"],
+        ["-MFoutput.d"],
+        ["-MT", "target"],
+        ["-MTtarget"],
+        ["-MQ", "target"],
+        ["-MQtarget"],
+        ["-c"],
+        ["-MD"],
+        ["-MMD"],
+        ["-MD", "-MF", "output.d", "-c", "-ooutput.o"],
+    ],
+)
+def test_limited_api_syntax_check(flags):
+    tool = _load("check-limited-api")
+    command = ["c++", "-O2", *flags, "-DFOO", "src.cpp"]
+
+    assert tool.syntax_check(command, "0x030C0000") == [
+        "c++",
+        "-O2",
+        "-DFOO",
+        "src.cpp",
+        "-fsyntax-only",
+        "-DPy_LIMITED_API=0x030C0000",
+    ]
 
 
 def test_release_hygiene(tmp_path):
