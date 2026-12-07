@@ -1175,11 +1175,23 @@ def test_a_function_with_a_qudit_of_its_own_is_refused(system):
         pulse.load(text, entry="round", qudits=system.qudits[:2])
 
 
-@pytest.mark.parametrize("limit", [{"max_instructions": 1000}, {"max_program_duration": 1e6}])
-def test_program_limits_are_not_checked_yet_and_say_so(system, limit):
-    machine = pulse.Controller(**limit)
-    with pytest.raises(pulse.UnsupportedError, match="max_instructions or max_program_duration"):
+def test_instruction_counts_are_not_checked_yet_and_say_so(system):
+    machine = pulse.Controller(max_instructions=1000)
+    with pytest.raises(
+        pulse.UnsupportedError, match="does not check a controller's max_instructions"
+    ):
         pulse.load(MODULE, entry="round", qudits=system.qudits[:2], control_system=machine)
+
+
+def test_a_controllers_longest_program_is_checked(system):
+    # The round lasts 96 cycles.
+    clock = system.clock_ghz
+    fits = pulse.Controller(max_program_duration=96 / clock)
+    loaded = pulse.load(MODULE, entry="round", qudits=system.qudits[:2], control_system=fits)
+    assert events(loaded) == events(pulse.load(MODULE, entry="round", qudits=system.qudits[:2]))
+    shorter = pulse.Controller(max_program_duration=95 / clock)
+    with pytest.raises(pulse.CompilationError, match=r"kernel 'round' lasts 96 cycles, more than"):
+        pulse.load(MODULE, entry="round", qudits=system.qudits[:2], control_system=shorter)
 
 
 def test_a_slower_link_is_refused(system):

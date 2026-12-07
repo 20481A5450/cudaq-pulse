@@ -552,6 +552,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   states for its tone, a broadcast line's or a transition's, found by the
   line itself as the export finds it); a coupling line's tone is no
   qudit's reference.
+- **`pulse.load` on a controller with a longest program.** `load` refused any
+  controller with `max_program_duration` ("load() does not check a
+  controller's max_instructions or max_program_duration yet"). It now holds
+  the loaded program to each controller's longest program as `compile` holds
+  a compiled one: the schedule, as written or as `schedule=` makes it, to the
+  end of its last operation on that controller's lines, with the lines'
+  delays and the feedback latency a measured branch waits, every round of a
+  kept loop, and the operations of every call, placed in the module or by the
+  schedule, calls of the calibration database among them. A wait whose length
+  an answer sets counts at its highest length. A program inside every limit
+  loads as the kernel compiled on that control system; a longer one is
+  refused with the error `compile` gives (`kernel 'shot' lasts 1004 cycles,
+  more than controllers[0]'s max_program_duration of 500 ns (1000 cycles);
+  ...`). `compile` refuses a program whose operations, summed one after the
+  other, already pass the limit on every line it takes while it builds the
+  module, saying "the program lasts more than 1000 cycles"; a loaded function
+  is refused by its schedule, with the length it lasts. A controller with
+  `max_instructions` is still refused: `load` does not count a loaded
+  function's instructions yet.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`

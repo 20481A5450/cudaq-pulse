@@ -4262,6 +4262,18 @@ public:
   }
 #endif
 
+  /// Check the scheduled main function against the controllers' longest
+  /// programs this module lists (pulse.program_limits), as the schedule
+  /// passes check a program they schedule (pulse::checkScheduledLimits):
+  /// for a function the loader gave as scheduled, or whose calls it wrote
+  /// out once they were placed. `readoutLatency`: the schedule's.
+  void check_program_limits(int64_t readoutLatency) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    DiagnosticCollector diagnostics(ctx_.get());
+    if (mlir::failed(pulse::checkScheduledLimits(*module_, readoutLatency)))
+      diagnostics.fail("pulse scheduling failed");
+  }
+
   /// Keep the selects whose uses all set a parameter of a kind in
   /// `runtime`; run every other op that reads one in both arms of an if.
   /// Returns whether a select is kept.
@@ -4357,6 +4369,13 @@ public:
     programs_.clear();
     keepSource();
     if (shape_.calls) [[unlikely]] {
+      // The schedule passes do not place a call under a controller's
+      // longest program: in a function the loader gave, whose calls are
+      // written out below, the program is checked against it once they are.
+      mlir::Attribute limits;
+      if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main");
+          main && main->hasAttr("pulse.loaded_entry"))
+        limits = (*module_)->removeAttr("pulse.program_limits");
       scheduleWithCalls(policy, maxDrives, maxReadouts, readoutLatency,
                         switchPenalty);
       verified();
@@ -4367,6 +4386,10 @@ public:
         changed();
         programs_.clear();
         noteCalls();
+      }
+      if (limits) {
+        (*module_)->setAttr("pulse.program_limits", limits);
+        check_program_limits(readoutLatency);
       }
       return;
     }
@@ -12490,6 +12513,11 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "Give each coupling line of a loaded function what the control "
            "system and the quantum system say of it, as compile writes it, "
            "and follow its tone")
+      .def("check_program_limits", &PulseModule::check_program_limits,
+           nb::call_guard<nb::gil_scoped_release>(),
+           nb::arg("readout_latency") = 0,
+           "Check the scheduled program against the controllers' longest "
+           "programs (pulse.program_limits), as the schedule passes do")
       .def("lower_selects", &PulseModule::lower_selects,
            nb::call_guard<nb::gil_scoped_release>(), nb::arg("runtime"),
            "Keep the selects of the run-time parameter kinds given; run "

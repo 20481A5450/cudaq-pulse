@@ -64,7 +64,8 @@ not in this repository.
        controllers whose starts are not known exactly. Not available yet:
        building the block in Python, a new definition in a loaded program
        without loading it again, and ``pulse.load`` on a control system
-       with ``max_instructions`` or ``max_program_duration``. See
+       with ``max_instructions`` (``max_program_duration`` is checked as
+       for ``compile``). See
        :doc:`tutorials/by_use_case/calibration_database`.
      - Write the block as data (``QuantumSystem.from_dict`` or a JSON
        file), and load the shot again on the system with the new
