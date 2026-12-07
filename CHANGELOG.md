@@ -2120,6 +2120,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A program with about 1,000 measured rounds simulates (Fixed #674).**
+  `simulate` walked the measurement tree with one Python call per measured
+  round, and raised `RecursionError` past the interpreter's recursion limit.
+  The walk is now iterative; a seed draws the same shots as before.
 - **A tone change on lines with a delay is made by the drive that plays
   with it (Fixed #682).** Where a tone was driven on another qudit's line
   whose delay was larger than its own line's, its change could be placed
