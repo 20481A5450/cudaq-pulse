@@ -1214,9 +1214,9 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
 
 /// Where a Scheduler without grids would trace lines: nowhere.
 struct NoLineTrace {};
-/// Where a Scheduler without grids would count a loop's iterations whose
-/// lanes and owners were compared (Scheduler::ownedTries): nowhere.
-struct NoOwnedTries {};
+/// Where a Scheduler without grids would count what it compared of lanes
+/// with their owners (Scheduler::OwnedCounts): nowhere.
+struct NoOwnedCounts {};
 
 /// The most iterations after which a loop's iterations may repeat for the
 /// scheduler to run that many in each (see Scheduler::regroup).
@@ -1229,8 +1229,10 @@ constexpr int64_t kFewestOwnGridSkipped = 4;
 /// How many times the longest cycle a LaneCycle looks for (LaneCycle::
 /// longest) it compares a loop's lanes with their owners, over all the
 /// loop's runs, where they may repeat only with their owners (several
-/// controllers whose starts may differ): lanes that have not repeated by
-/// then are walked without being compared, at no cost.
+/// controllers whose starts may differ), in each direction of each round
+/// of scheduling: lanes that have not repeated by then are walked without
+/// being compared. Regrouping such a loop on its own grids (regroupsOwned)
+/// notes its lanes over as many of its iterations at most.
 constexpr int64_t kOwnedCycleTries = 4;
 
 /// The most iterations of a loop as written regrouping runs in each, over
@@ -3239,6 +3241,33 @@ private:
             readoutOwners, driveUses,    readoutUses};
   }
 
+  /// The lanes after each iteration RecentStates notes, kept beside it for
+  /// regroupsOwned from the first that may regroup the loop (`started`), as
+  /// many of them as it keeps; each counts as a try of the loop's
+  /// (OwnedCounts), and none is kept past them (`full`).
+  struct RecentLanes {
+    llvm::SmallVector<LaneState, 0> states;
+    size_t next = 0;
+    int64_t pushed = 0;
+    bool started = false, full = false;
+
+    void push(LaneState state) {
+      if (states.size() < kSize)
+        states.push_back(std::move(state));
+      else
+        states[next] = std::move(state);
+      next = (next + 1) % kSize;
+      ++pushed;
+    }
+
+    /// The lanes pushed `back` pushes before the last one.
+    const LaneState &before(int64_t back) const {
+      return states[(next + kSize - 1 - static_cast<size_t>(back)) % kSize];
+    }
+
+    static constexpr size_t kSize = 2 * kMostRegrouped + 1;
+  };
+
   /// Whether lanes of equal times are interchangeable for the rest of the
   /// schedule: on one controller, or on several no two of whose starts may
   /// differ (every lane gap is 0, so a lane's owner never counts) while at
@@ -3463,7 +3492,8 @@ private:
       longest = s.longestLaneCycle();
       if constexpr (Gridded)
         if (owned) {
-          tries = kOwnedCycleTries * longest - s.ownedTries.lookup(loop);
+          tries = kOwnedCycleTries * longest -
+                  s.ownedCounts.tries[sign < 0].lookup(loop);
           if (tries <= 0) {
             on = false;
             return;
@@ -3479,7 +3509,7 @@ private:
       llvm::erase(s.picking, &picks);
       if constexpr (Gridded)
         if (owned && compared > 0 && !repeated)
-          s.ownedTries[loop] += compared;
+          s.ownedCounts.tries[sign < 0][loop] += compared;
     }
 
     /// After iteration `k`: whether the loop is steady, or (`skip`) how many
@@ -4503,8 +4533,10 @@ private:
   /// (regroupsOwned), which is skipped only once regrouped.
   void noteRecent(RecentStates &recent, mlir::scf::ForOp loop,
                   llvm::ArrayRef<int64_t> state, llvm::ArrayRef<Carried> kinds,
-                  int64_t left, int64_t sign) {
+                  int64_t left, int64_t sign, RecentLanes *lanes) {
     recent.push(state);
+    if (lanes && lanes->started)
+      noteLanes(loop, sign, *lanes);
     const LoopGroups *groups = nullptr;
     bool grouped = false;
     int64_t most = mostRegrouped(loop);
@@ -4516,7 +4548,7 @@ private:
           uniformShift(recent.before(n), state, kinds, second) &&
           first == second && sign * first > 0 &&
           (!Gridded || first % grid.lcm() == 0 ||
-           regroupsOwned(loop, first, left, n))) {
+           (lanes && regroupsOwned(loop, first, left, n, sign, *lanes)))) {
         regroup = Regroup{loop, n};
         return;
       }
@@ -4539,28 +4571,70 @@ private:
     }
   }
 
-  /// Whether `loop`, whose runs of `n` iterations each moved every carried
-  /// value by `shift`, whole steps of the grids its own ops start on
-  /// (loopGrid), with `left` iterations after the last, is regrouped by
-  /// `n` on several controllers whose starts may differ: where a LaneCycle
-  /// compares its lanes with their owners (no loop in its body, which a
-  /// regrouped run would copy), with the tries left for it, and with
-  /// iterations enough left for the regrouped loop to reach them and find
-  /// its lanes repeat (laneTriesPerLoop, then the longest cycle).
-  bool regroupsOwned(mlir::scf::ForOp loop, int64_t shift, int64_t left,
-                     int64_t n) {
+  /// Whether `loop` may be regrouped on shifts of its own grids alone
+  /// (regroupsOwned) in the pass that runs it `sign`: a LaneCycle compares
+  /// its lanes with their owners (several controllers whose starts may
+  /// differ, with resources, not classical, not holding, one timeline), and
+  /// its LaneCycles have tries left. Then the pass may keep its lanes beside
+  /// the carried times it notes (RecentLanes).
+  bool ownedRegroupable(mlir::scf::ForOp loop, int64_t sign) {
+    if constexpr (Gridded)
+      return mayRegroup && resources.enabled && ownedLanes() && !classical &&
+             !holding() && floors.size() == 1 &&
+             ownedCounts.tries[sign < 0].lookup(loop) <
+                 kOwnedCycleTries * longestLaneCycle();
+    else
+      return false;
+  }
+
+  /// Keep the lanes now in `lanes`, as a try of `loop`'s in the pass that
+  /// runs it `sign` (OwnedCounts), while it has tries left.
+  void noteLanes(mlir::scf::ForOp loop, int64_t sign, RecentLanes &lanes) {
     if constexpr (Gridded) {
-      if (!resources.enabled || !ownedLanes() || classical || holding() ||
-          floors.size() != 1)
+      int64_t &tries = ownedCounts.tries[sign < 0][loop];
+      if (tries >= kOwnedCycleTries * longestLaneCycle()) {
+        lanes.full = true;
+        return;
+      }
+      ++tries;
+      lanes.push(laneState());
+    }
+  }
+
+  /// Whether `loop` (ownedRegroupable), whose last two runs of `n`
+  /// iterations each moved every carried value by `shift`, whole steps of
+  /// the grids its own ops start on (loopGrid), with `left` iterations after
+  /// them, is regrouped by `n`: when it holds no loop, which a regrouped run
+  /// would copy, and no branch, whose arms the backward pass may place apart
+  /// from round to round (a loop regrouped forward is then still walked
+  /// backward, and peeled); when its lanes, with their owners, already
+  /// moved by the runs' shifts over the last run or the last two (`lanes`),
+  /// so that the regrouped loop's lanes repeat; when iterations enough are
+  /// left for the regrouped loop to reach them (laneTriesPerLoop, then the
+  /// longest cycle); and when no more iterations were simulated in this
+  /// round of scheduling than are left, as regrouping schedules the round
+  /// again.
+  bool regroupsOwned(mlir::scf::ForOp loop, int64_t shift, int64_t left,
+                     int64_t n, int64_t sign, RecentLanes &lanes) {
+    if constexpr (Gridded) {
+      if (lanes.full || left < n * (laneTriesPerLoop() + longestLaneCycle()) ||
+          ownedCounts.simulated > left || shift % loopGrid(loop) != 0)
         return false;
-      int64_t longest = longestLaneCycle();
-      if (left < n * (laneTriesPerLoop() + longest) ||
-          ownedTries.lookup(loop) >= kOwnedCycleTries * longest ||
-          shift % loopGrid(loop) != 0)
+      // The lanes are noted from the first shift that may regroup the loop.
+      if (!lanes.started) {
+        lanes.started = true;
+        noteLanes(loop, sign, lanes);
+      }
+      if (lanes.full || lanes.pushed <= 2 * n)
+        return false;
+      if (!lanesMovedBy(lanes.before(n), shift, shift) &&
+          !lanesMovedBy(lanes.before(2 * n), 2 * shift, 2 * shift))
         return false;
       return !loop.getBody()
-                  ->walk([](mlir::scf::ForOp) {
-                    return mlir::WalkResult::interrupt();
+                  ->walk([](mlir::Operation *op) {
+                    return mlir::isa<mlir::scf::ForOp, mlir::scf::IfOp>(op)
+                               ? mlir::WalkResult::interrupt()
+                               : mlir::WalkResult::advance();
                   })
                   .wasInterrupted();
     } else {
@@ -5669,6 +5743,7 @@ private:
     std::optional<Unshifted> unshifted;
     std::optional<GroupShifts> lastGroups;
     RecentStates recent;
+    std::optional<RecentLanes> recentLanes;
     // Lanes that repeat only every few iterations regroup a loop of calls
     // (a loop without is summarized by the controller check as it is).
     bool regroupLanes = resources.enabled && mayRegroup && holdsCalls(loop);
@@ -5676,6 +5751,8 @@ private:
     LoopLinks links = linksOf(loop);
     for (int64_t k = 0; k < count; ++k) {
       iteration.back() = k;
+      if constexpr (Gridded)
+        ++ownedCounts.simulated;
       // Each iteration places its readouts again, so the conditions on them
       // are found again.
       if (!conditionReady.empty())
@@ -5892,7 +5969,10 @@ private:
       // one whose groups or lanes repeat every iteration is left to the
       // checks above.
       if (k >= 2 && !repeated && !groupsRepeated && mayRegroup) {
-        noteRecent(recent, loop, carried, kinds, count - 1 - k, 1);
+        if (recent.pushed == 0 && ownedRegroupable(loop, 1))
+          recentLanes.emplace();
+        noteRecent(recent, loop, carried, kinds, count - 1 - k, 1,
+                   recentLanes ? &*recentLanes : nullptr);
         if (regroup)
           break;
       }
@@ -6510,6 +6590,7 @@ private:
     Track track;
     bool simulatedFirst = false;
     RecentStates recent;
+    std::optional<RecentLanes> recentLanes;
     // Lanes that repeat only every few iterations regroup a loop of calls
     // (a loop without is summarized by the controller check as it is).
     bool regroupLanes = resources.enabled && mayRegroup && holdsCalls(loop);
@@ -6517,6 +6598,8 @@ private:
     LoopLinks links = linksOf(loop);
     for (int64_t k = count - 1; k >= 0; --k) {
       iteration.back() = k;
+      if constexpr (Gridded)
+        ++ownedCounts.simulated;
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
       if (!links.empty() && !lanesBound)
         slotsBefore = heldSlots(links, true);
@@ -6781,7 +6864,10 @@ private:
       if (regroup || headPeel)
         break;
       if (count - 1 - k >= 2 && !repeated && !groupsRepeated && mayRegroup) {
-        noteRecent(recent, loop, carried, kinds, k, -1);
+        if (recent.pushed == 0 && ownedRegroupable(loop, -1))
+          recentLanes.emplace();
+        noteRecent(recent, loop, carried, kinds, k, -1,
+                   recentLanes ? &*recentLanes : nullptr);
         if (regroup)
           break;
       }
@@ -7035,11 +7121,17 @@ private:
   pulse::LineGrid grid;
   /// By loop, the grid every op of its body starts on (loopGrid).
   llvm::DenseMap<mlir::Operation *, int64_t> loopGrids;
-  /// By loop, how many of its iterations LaneCycles compared, lanes with
-  /// their owners, without finding them repeat (see kOwnedCycleTries).
-  [[no_unique_address]] std::conditional_t<
-      Gridded, llvm::DenseMap<mlir::Operation *, int64_t>, NoOwnedTries>
-      ownedTries;
+  /// What lanes compared with their owners count (see kOwnedCycleTries).
+  struct OwnedCounts {
+    /// By loop, how many of its iterations LaneCycles compared without
+    /// finding them repeat, forward ([0]) and backward ([1]).
+    llvm::DenseMap<mlir::Operation *, int64_t> tries[2];
+    /// How many iterations of loops the passes simulated so far: what a
+    /// regroup throws away (regroupsOwned).
+    int64_t simulated = 0;
+  };
+  [[no_unique_address]] std::conditional_t<Gridded, OwnedCounts, NoOwnedCounts>
+      ownedCounts;
   [[no_unique_address]] std::conditional_t<Gridded, pulse::AllocationTracer,
                                            NoLineTrace> lines;
   /// Under rcp on several controllers: which plays each line, and what

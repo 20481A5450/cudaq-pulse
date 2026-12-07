@@ -2389,11 +2389,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same schedule. One whose rounds move by whole steps of its own
   controllers' grids only every few rounds (an `h` on a 4-cycle grid and an
   `x` on a 3-cycle grid among grids 4, 3 and 5, four rounds at a time) is
-  first regrouped into that many rounds, and written so. A loop whose lanes
-  and controllers never repeat (under a `switch_penalty`, for one) is still
-  gone through round by round: its lanes are compared with their controllers
-  over a few dozen rounds at most, then no longer, and it takes as long as
-  before. The backward pass of `alap` and `alap_rcp` no longer bounds its
+  first regrouped into that many rounds, and written so: under `rcp` or
+  `alap_rcp`, where its body holds no loop and no branch, its lanes and
+  their controllers already repeat over the last one or two such runs, and
+  fewer rounds were gone through before it than are left to skip. A loop
+  whose lanes and controllers never repeat (under a `switch_penalty`, for
+  one) is still gone through round by round: its lanes are compared with
+  their controllers over at most 4 × (2(d·r + d + r) + 2) of its rounds,
+  with d drive and r readout lanes (48 rounds for two drive lanes and one
+  readout lane), in each direction of each round of scheduling, then no
+  longer. The backward pass of `alap` and `alap_rcp` no longer bounds its
   operations by the forward schedule's last end only because the forward
   pass skipped a loop's rounds to its end, as it carries their ends: the
   schedule is the same, and the bound made a backward pass that goes through
