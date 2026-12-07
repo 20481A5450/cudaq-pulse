@@ -106,6 +106,8 @@ Read first: :doc:`targets/transmons/tutorials/own_quantum_system`.
   in development).
 - Reference: :doc:`api/quantum_systems`,
   :doc:`api/quantum_system_components`.
+- The device's gates as Pulse MLIR in its system file, called by name, have
+  a section of their own: :doc:`tutorials/by_use_case/calibration_database`.
 - Examples: :example:`22_runtime_qudits.py`,
   :example:`23_define_a_qpu.py`.
 
