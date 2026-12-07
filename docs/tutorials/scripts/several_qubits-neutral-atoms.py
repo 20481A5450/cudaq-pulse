@@ -13,7 +13,10 @@ import math
 
 import cudaq_pulse as pulse
 from cudaq_pulse.quantum_systems import Drive, PhysicalQudit
-from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
+from cudaq_pulse.quantum_systems.neutral_atom import (
+    FluorescenceReadout,
+    NeutralAtomModel,
+)
 
 system = pulse.quantum_system(
     name="three-atoms",
@@ -24,8 +27,12 @@ system = pulse.quantum_system(
             t1_us=150.0,
             t2_star_us=4.0,
             label=f"A{k + 1}",
-            drive=Drive(amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9),
-            readout=FluorescenceReadout(error_1to0=0.02, error_0to1=0.01),
+            drive=Drive(
+                amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9
+            ),
+            readout=FluorescenceReadout(
+                error_1to0=0.02, error_0to1=0.01
+            ),
             site=k,
         )
         for k in range(3)
@@ -121,7 +128,8 @@ model = NeutralAtomModel(c6_hz_um6=C6_HZ_UM6)
 
 
 def pair(distance_um: float):
-    """Two atoms *distance_um* apart, with one drive line that reaches both."""
+    """Two atoms *distance_um* apart, with one drive line that reaches
+    both."""
     return pulse.quantum_system(
         name="atom-pair",
         qudits={
@@ -139,7 +147,10 @@ def pair(distance_um: float):
         model=model,
         control_system=pulse.ControlSystem(
             controllers=[
-                pulse.Controller(clock_ghz=1.0, drive_lines=[DriveLine(range(2), broadcast=True)])
+                pulse.Controller(
+                    clock_ghz=1.0,
+                    drive_lines=[DriveLine(range(2), broadcast=True)],
+                )
             ]
         ),
     )
@@ -150,7 +161,10 @@ def laser(atoms, duration):
     drive(get_drive_line(*atoms), square(duration, 1.0))
 
 
-print(f"blockade radius at {RABI_HZ / 1e6:g} MHz: {model.blockade_radius_um(RABI_HZ):.2f} um")
+print(
+    f"blockade radius at {RABI_HZ / 1e6:g} MHz: "
+    f"{model.blockade_radius_um(RABI_HZ):.2f} um"
+)
 
 # Prints:
 #   blockade radius at 1 MHz: 9.76 um
@@ -158,14 +172,17 @@ print(f"blockade radius at {RABI_HZ / 1e6:g} MHz: {model.blockade_radius_um(RABI
 
 # The same Hamiltonian in numpy, from the positions alone
 def reference(distance_um: float, duration_ns: float) -> np.ndarray:
-    """The populations of |00>, |01>, |10>, |11> (atom 0 the last digit)."""
+    """The populations of |00>, |01>, |10>, |11> (atom 0 the last
+    digit)."""
     w, v = SCALE, 2 * math.pi * C6_HZ_UM6 / distance_um**6 * 1e-9
     h = np.diag([0.0, 0.0, 0.0, v]).astype(complex)
     for index in range(4):
         for k in range(2):
             h[index ^ (1 << k), index] += w / 2
     energies, vectors = np.linalg.eigh(h)
-    psi = vectors @ (np.exp(-1j * energies * duration_ns) * vectors.conj()[0])
+    psi = vectors @ (
+        np.exp(-1j * energies * duration_ns) * vectors.conj()[0]
+    )
     return np.abs(psi) ** 2
 
 
@@ -173,12 +190,19 @@ def reference(distance_um: float, duration_ns: float) -> np.ndarray:
 collective_pi_ns = round(math.pi / (math.sqrt(2) * SCALE))
 for distance in (5.0, 20.0):
     system = pair(distance)
-    result = pulse.simulate(laser, system.qudits[0:2], collective_pi_ns * pulse.ns)
+    result = pulse.simulate(
+        laser, system.qudits[0:2], collective_pi_ns * pulse.ns
+    )
     populations = np.real(np.diag(result.density_matrix))
-    assert np.allclose(populations, reference(distance, collective_pi_ns), atol=1e-9)
+    assert np.allclose(
+        populations, reference(distance, collective_pi_ns), atol=1e-9
+    )
     one, both = populations[1] + populations[2], populations[3]
     v_mhz = model.interaction_hz(distance) / 1e6
-    print(f"{distance:4.1f} um (V = {v_mhz:9.4f} MHz): one excited {one:.3f}, both {both:.4f}")
+    print(
+        f"{distance:4.1f} um (V = {v_mhz:9.4f} MHz): "
+        f"one excited {one:.3f}, both {both:.4f}"
+    )
 
 # Prints:
 #    5.0 um (V =   55.2122 MHz): one excited 1.000, both 0.0002
@@ -191,13 +215,20 @@ system = pair(5.0)
 durations = np.arange(20, 1201, 20)
 one = []
 for t in durations:
-    rho = pulse.simulate(laser, system.qudits[0:2], int(t) * pulse.ns).density_matrix
+    rho = pulse.simulate(
+        laser, system.qudits[0:2], int(t) * pulse.ns
+    ).density_matrix
     one.append(rho[1, 1].real + rho[2, 2].real)
 rates = np.linspace(1.2, 1.6, 4001) * SCALE
-misfit = [np.sum((np.sin(r * durations / 2) ** 2 - one) ** 2) for r in rates]
+misfit = [
+    np.sum((np.sin(r * durations / 2) ** 2 - one) ** 2) for r in rates
+]
 ratio = rates[int(np.argmin(misfit))] / SCALE
 assert abs(ratio - math.sqrt(2)) < 1e-3, ratio
-print(f"collective rate / one atom's rate: {ratio:.4f} (sqrt(2) = {math.sqrt(2):.4f})")
+print(
+    f"collective rate / one atom's rate: {ratio:.4f} "
+    f"(sqrt(2) = {math.sqrt(2):.4f})"
+)
 
 # Prints:
 #   collective rate / one atom's rate: 1.4141 (sqrt(2) = 1.4142)

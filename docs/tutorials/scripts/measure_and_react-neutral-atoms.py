@@ -15,7 +15,10 @@ import numpy as np
 
 import cudaq_pulse as pulse
 from cudaq_pulse.quantum_systems import Drive, PhysicalQudit
-from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
+from cudaq_pulse.quantum_systems.neutral_atom import (
+    FluorescenceReadout,
+    NeutralAtomModel,
+)
 
 system = pulse.quantum_system(
     name="one-atom",
@@ -25,8 +28,12 @@ system = pulse.quantum_system(
             None,
             t1_us=150.0,
             t2_star_us=4.0,
-            drive=Drive(amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9),
-            readout=FluorescenceReadout(error_1to0=0.02, error_0to1=0.01),
+            drive=Drive(
+                amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9
+            ),
+            readout=FluorescenceReadout(
+                error_1to0=0.02, error_0to1=0.01
+            ),
             site=0,
         )
     },
@@ -144,7 +151,10 @@ for event in delayed.schedule:
     length = event.duration_cycles
     print(f"{event.kind:8} {start:>6} {length:>6}")
 
-for name, program in (("no control system", scheduled), ("200 ns feedback", delayed)):
+for name, program in (
+    ("no control system", scheduled),
+    ("200 ns feedback", delayed),
+):
     ground = pulse.simulate(program).level_population(0)
     print(f"{name:18} ground level at the end: {ground:.4f}")
 

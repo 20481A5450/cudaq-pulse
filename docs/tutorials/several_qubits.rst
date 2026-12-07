@@ -141,7 +141,10 @@ iterates like a list.
 
          import cudaq_pulse as pulse
          from cudaq_pulse.quantum_systems import Drive, PhysicalQudit
-         from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
+         from cudaq_pulse.quantum_systems.neutral_atom import (
+             FluorescenceReadout,
+             NeutralAtomModel,
+         )
 
          system = pulse.quantum_system(
              name="three-atoms",
@@ -152,8 +155,12 @@ iterates like a list.
                      t1_us=150.0,
                      t2_star_us=4.0,
                      label=f"A{k + 1}",
-                     drive=Drive(amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9),
-                     readout=FluorescenceReadout(error_1to0=0.02, error_0to1=0.01),
+                     drive=Drive(
+                         amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9
+                     ),
+                     readout=FluorescenceReadout(
+                         error_1to0=0.02, error_0to1=0.01
+                     ),
                      site=k,
                  )
                  for k in range(3)
