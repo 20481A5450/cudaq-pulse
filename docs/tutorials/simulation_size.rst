@@ -232,7 +232,10 @@ numbers of 16 bytes.
 
          import cudaq_pulse as pulse
          from cudaq_pulse.quantum_systems import Drive, PhysicalQudit
-         from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
+         from cudaq_pulse.quantum_systems.neutral_atom import (
+             FluorescenceReadout,
+             NeutralAtomModel,
+         )
 
 
          def atom_row(n, spacing_um=3.0):
@@ -246,8 +249,12 @@ numbers of 16 bytes.
                          t1_us=150.0,
                          t2_star_us=4.0,
                          label=f"A{k + 1}",
-                         drive=Drive(amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9),
-                         readout=FluorescenceReadout(error_1to0=0.02, error_0to1=0.01),
+                         drive=Drive(
+                             amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9
+                         ),
+                         readout=FluorescenceReadout(
+                             error_1to0=0.02, error_0to1=0.01
+                         ),
                          site=k,
                      )
                      for k in range(n)
@@ -335,8 +342,11 @@ program of length ``T`` takes at least ``T / 0.05 ns`` steps:
       .. code-block:: python
 
          def step_ns(system, qudits):
-             """The default step: 0.05 ns, or 20 steps per period of the sum of the pair terms."""
-             sites = [system.sites[system.physical_qudits[q].site] for q in qudits]
+             """The default step: 0.05 ns, or 20 steps per period of the sum
+             of the pair terms."""
+             sites = [
+                 system.sites[system.physical_qudits[q].site] for q in qudits
+             ]
              pairs = sum(
                  system.model.interaction_hz(math.dist(sites[i], sites[j]))
                  for i in range(len(sites))
@@ -347,7 +357,10 @@ program of length ``T`` takes at least ``T / 0.05 ns`` steps:
 
          step = step_ns(system, program.qudits)
          steps = math.ceil(float(program.duration) / step)
-         print(f"{float(program.duration):g} ns at {step:.4f} ns a step: {steps} steps")
+         print(
+             f"{float(program.duration):g} ns at {step:.4f} ns a step: "
+             f"{steps} steps"
+         )
 
       .. code-block:: text
          :class: output

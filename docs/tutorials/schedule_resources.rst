@@ -208,7 +208,10 @@ A round to size
 
          import cudaq_pulse as pulse
          from cudaq_pulse.quantum_systems import Drive, PhysicalQudit
-         from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
+         from cudaq_pulse.quantum_systems.neutral_atom import (
+             FluorescenceReadout,
+             NeutralAtomModel,
+         )
          from cudaq_pulse.summary import summary
 
          system = pulse.quantum_system(
@@ -220,8 +223,12 @@ A round to size
                      t1_us=150.0,
                      t2_star_us=4.0,
                      label=f"A{k + 1}",
-                     drive=Drive(amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9),
-                     readout=FluorescenceReadout(error_1to0=0.02, error_0to1=0.01),
+                     drive=Drive(
+                         amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9
+                     ),
+                     readout=FluorescenceReadout(
+                         error_1to0=0.02, error_0to1=0.01
+                     ),
                      site=k,
                  )
                  for k in range(2)
@@ -308,7 +315,10 @@ and, per resource, a tuple of small dicts.
          program = check.lower(*system.qudits)
          row = summary(program)
 
-         print(f"{float(program.duration):g} ns, {len(program.schedule)} operations")
+         print(
+             f"{float(program.duration):g} ns, "
+             f"{len(program.schedule)} operations"
+         )
          print(row["duration_cycles"], "cycles at", row["clock_ghz"], "GHz")
          print(row["pulses"], "pulses on", len(row["lines"]), "lines")
 
@@ -417,7 +427,8 @@ would hold.
          for line in row["lines"]:
              who = f"{names[line['qudit']]} {line['role']}"
              print(
-                 f"{who:11} {line['pulses']} pulses, busy {line['busy_cycles']:5}, "
+                 f"{who:11} {line['pulses']} pulses, "
+                 f"busy {line['busy_cycles']:5}, "
                  f"idle {line['idle_cycles']:5}, {line['tones']} tone, "
                  f"{line['waveform_samples']} samples"
              )
