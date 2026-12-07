@@ -729,3 +729,75 @@ def test_a_tone_a_call_does_not_play_on_another_controller_waits_for_its_own(gat
     if policy == "asap":
         drives = [e[2] for e in kept if e[0] == "drive" and e[1] == 1]
         assert {100, 140} <= set(drives)
+
+
+# Qudit 1's drive line on a controller of grid 3, qudit 2's readout line on
+# one of grid 8; an outcome takes 45 cycles to reach the other controller.
+GRIDS_3_AND_8 = (
+    "pulse.control_system = #pulse.control_system<clock_period_fs = 1000000, lines = ["
+    "#pulse.line<drive, qudits = [1], controller = 1>, #pulse.line<readout, qudits = [2],"
+    " controller = 0>], controllers = [#pulse.controller<grid_cycles = 8,"
+    " peer_latency_cycles = 45>, #pulse.controller<grid_cycles = 3, peer_latency_cycles = 45>]>"
+)
+
+
+def _arm_on_another_grid(rounds: int, written_out: bool) -> str:
+    """Each round drives qudit 1 for 100 cycles, reads qudit 2 out for 200
+    and, in the arm on its outcome, drives qudit 1 for 24: in a loop of
+    *rounds* rounds, or with the rounds *written_out* one after another."""
+    round_ = (
+        "{i}%e_{k}, %et_{k} = pulse.drive %d_{k}, %w100, %dt_{k} : " + DRIVE + "\n"
+        "{i}%r_{n}, %rt_{n}, %m_{k} = pulse.readout %r_{k}, %w200, %rt_{k}, iq"
+        f" : {R}, !pulse.waveform, {T} -> {R}, {T}, !pulse.measurement\n"
+        "{i}%bit_{k} = pulse.is_set %m_{k} : !pulse.measurement -> i1\n"
+        f"{{i}}%d_{{n}}, %dt_{{n}} = scf.if %bit_{{k}} -> ({D}, {T}) {{{{\n"
+        "{i}  %f_{k}, %ft_{k} = pulse.drive %e_{k}, %w24, %et_{k} : " + DRIVE + "\n"
+        f"{{i}}  scf.yield %f_{{k}}, %ft_{{k}} : {D}, {T}\n"
+        "{i}}} else {{\n"
+        f"{{i}}  scf.yield %e_{{k}}, %et_{{k}} : {D}, {T}\n"
+        "{i}}}\n"
+    )
+    if written_out:
+        body = "".join(round_.format(i="    ", k=k, n=k + 1) for k in range(rounds))
+    else:
+        body = (
+            "    %c0 = arith.constant 0 : index\n    %c1 = arith.constant 1 : index\n"
+            f"    %cn = arith.constant {rounds} : index\n"
+            "    %o:4 = scf.for %i = %c0 to %cn step %c1 iter_args(%d_in = %d_0, %dt_in = %dt_0,"
+            f" %r_in = %r_0, %rt_in = %rt_0) -> ({D}, {T}, {R}, {T}) {{\n"
+            + round_.format(i="      ", k="in", n="out")
+            + f"      scf.yield %d_out, %dt_out, %r_out, %rt_out : {D}, {T}, {R}, {T}\n    }}\n"
+        )
+    waves = "".join(
+        f"    %n{c} = arith.constant {c} : i64\n"
+        f"    %w{c} = pulse.square %n{c}, %a, %z : i64, f64, f64 -> !pulse.waveform\n"
+        for c in (24, 100, 200)
+    )
+    return (
+        f"module attributes {{{GRIDS_3_AND_8}}} {{\n  func.func @kernel() {{\n"
+        "    %q1 = pulse.qudit_alloc {qudit = 1 : i64} : !pulse.qudit\n"
+        "    %q2 = pulse.qudit_alloc {qudit = 2 : i64} : !pulse.qudit\n"
+        f"    %d_0, %dt_0 = pulse.get_drive_line %q1 : (!pulse.qudit) -> ({D}, {T})\n"
+        f"    %r_0, %rt_0 = pulse.get_readout_line %q2 : (!pulse.qudit) -> ({R}, {T})\n"
+        "    %a = arith.constant 0.3 : f64\n    %z = arith.constant 0.0 : f64\n"
+        + waves
+        + body
+        + "    return\n  }\n}\n"
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_loop_whose_arm_waits_for_an_outcome_on_another_grid_is_scheduled_as_written_out(
+    policy,
+):
+    """The readouts move 200 cycles a round, whole steps of their grid of 8
+    but not of qudit 1's of 3; the drive in the arm starts where the outcome
+    reaches qudit 1's controller, rounded up to its grid, so qudit 1's line
+    moves 201, 201 and 198 cycles in turn. Two rounds that move it alike do
+    not make the loop steady: its rounds start where the same rounds written
+    out start (the arm's drive of the sixth round at 1245, not 1248)."""
+    rolled = _native_events(_arm_on_another_grid(60, written_out=False), policy)
+    assert rolled == _native_events(_arm_on_another_grid(60, written_out=True), policy)
+    if policy == "asap":
+        arm = [e[2] for e in rolled if e[0] == "drive" and e[3] == 24]
+        assert arm[:7] == [246, 447, 645, 846, 1047, 1245, 1446]

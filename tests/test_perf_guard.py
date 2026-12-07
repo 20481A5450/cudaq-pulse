@@ -2207,3 +2207,56 @@ def test_many_short_kept_loops_in_a_row_are_scheduled_in_linear_time():
 
     shares = native_shares_each({n: compiling(n) for n in (400, 25600)}, repeats=3)
     assert shares[25600] < shares[400] * 2, shares
+
+
+def _loop_on_grids(steps, form: str, policy: str):
+    """Schedules a loop of *steps* on three controllers whose lines start
+    operations every 4, 3 and 5 cycles, its gates as calls (*form*
+    ``"kept"``) or written in place, for each number of rounds."""
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    from tests._calls_kept_programs import Machine, Program
+
+    machine = Machine((4, 3, 5), (0, 1, 2, 0))
+    limits = {"max_drives": 2, "max_readouts": 1} if "rcp" in policy else {}
+
+    def program(rounds: int):
+        text = Program(3, [(rounds, steps)]).text(form, machine)
+        return lambda: native.MLIRPipeline().parse_to_module(text).schedule(policy, **limits)
+
+    return program
+
+
+_LINES_APART = [("y", (1,), 0), ("cx", (0, 2), 0), ("y", (2,), 0)]
+_TWO_GRIDS = [("y", (1,), 0), ("cx", (0, 1), 0), ("y", (0,), 0)]
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("form", ("kept", "in_place"))
+@pytest.mark.parametrize(
+    ("steps", "policy"),
+    [(_LINES_APART, policy) for policy in ("asap", "alap", "alap_rcp")]
+    + [(_TWO_GRIDS, policy) for policy in ("asap", "alap", "rcp", "alap_rcp")],
+    ids=lambda value: (
+        value if isinstance(value, str) else "lines_apart" if value is _LINES_APART else "two_grids"
+    ),
+)
+def test_a_loop_on_grids_its_rounds_are_not_whole_steps_of_is_scheduled_in_constant_time(
+    steps, policy, form
+):
+    # The rounds move the lines on one grid by 66 cycles and those on the
+    # others by 180 (lines_apart; under rcp its lanes keep the rounds
+    # together), or every line by a period that is whole steps of the
+    # loop's grids, 4 and 3, but not of the three controllers' 60
+    # (two_grids); backward, under resource limits, the two drive lanes
+    # swap at each round. Each repeats from the second round: the schedule
+    # skips the rounds after it, so the Python instructions are the same at
+    # every size and the native schedule takes as long for 10**8 rounds as
+    # for 100. Gone through round by round, 10**5 rounds take over 50 times
+    # as long.
+    program = _loop_on_grids(steps, form, policy)
+    for large in (10**5, 10**8):
+        runs = {100: program(100), large: program(large)}
+        assert bytecodes(runs[large]) == bytecodes(runs[100]), large
+        seconds = native_seconds_each(runs)
+        assert seconds[large] < seconds[100] * FLAT_LOOP_LIMIT, (large, seconds)

@@ -2249,6 +2249,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   value's answer is now found once; 6,400 rounds compile in 0.5 s, with the
   same MLIR, schedule and exports. Fixed #648.
 
+- **Two kinds of loop on controllers of several grids are scheduled in the
+  same time for any number of rounds.** The schedule passes skipped a loop's
+  rounds once they repeated only when each round moved by whole steps of
+  every controller's grid, and compared the lanes of several controllers
+  lane by lane. A loop whose lines moved by whole steps of their own grids
+  only (lines on a 3-cycle grid by 66 cycles a round among controllers of
+  grids 4, 3 and 5), and one whose drive lanes took turns from round to
+  round under `rcp` or `alap_rcp` on controllers whose starts are known
+  exactly (no `start_uncertainty_cycles`), were gone through round by
+  round, kept calls or not, in time that grew with the rounds. Each now
+  takes as long at 10**8 rounds as at 100, with the same schedule. A loop
+  whose lines wait for an outcome read on a controller of another grid is
+  still gone through round by round, and so is one whose lines move by
+  whole steps of their own grids only when fewer than four rounds are left
+  to skip: skipping them takes longer than going through them. Where this
+  change skips rounds, they are written as going through every round
+  writes them; a loop whose drive lanes take turns, which was regrouped,
+  is now written as going through every round writes it, its operations at
+  the same cycles, and so is a loop that was already skipped but written
+  another way.
+
 - **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
   in scalar divide".** Each drive term that plays throughout raised one
   `RuntimeWarning`, while a Python float was silent; the states were already
