@@ -2695,39 +2695,94 @@ private:
   std::optional<Time> measured(mlir::Operation *change, mlir::Value line,
                                size_t depth, mlir::Operation *&readout) {
     std::optional<Time> latest;
-    llvm::SmallVector<mlir::Value, 4> work{change->getOperand(1)};
+    llvm::SmallVector<unsigned, 8> work{readoutsIn(change->getOperand(1))};
     for (mlir::Operation *op = change->getParentOp();
          op && !mlir::isa<mlir::func::FuncOp>(op); op = op->getParentOp())
       if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
-        work.push_back(branch.getCondition());
-    llvm::DenseSet<mlir::Value> seen;
+        work.push_back(readoutsIn(branch.getCondition()));
+    llvm::SmallDenseSet<unsigned, 8> seen;
     while (!work.empty()) {
-      mlir::Value value = work.pop_back_val();
-      mlir::Operation *def = value.getDefiningOp();
-      if (!def || !seen.insert(value).second)
+      unsigned node = work.pop_back_val();
+      if (node == 0 || !seen.insert(node).second)
         continue;
-      if (mlir::isa<pulse::ReadoutOp>(def)) {
-        if (!pulse::hasStart(def))
-          continue;
-        Time end = timeOf(def, pulse::scheduledDuration(def).value_or(0) +
-                                   outcomes.after(def, line));
-        end.base = outcomes.onLine(line, end.base);
-        end.periods.resize(depth, 0);
-        if (later(end, latest)) {
-          latest = std::move(end);
-          readout = def;
-        } else if (!notBefore(*latest, end)) {
-          // Neither is the later in every iteration: once both are in.
-          latest->base = std::max(latest->base, end.base);
-          for (size_t l = 0; l < depth; ++l)
-            latest->periods[l] = std::max(latest->periods[l], end.periods[l]);
-        }
-      } else if (def->getNumRegions() == 0 &&
-                 !mlir::isa<classical::ClassicalDialect>(def->getDialect())) {
-        llvm::append_range(work, def->getOperands());
+      mlir::Operation *def = readoutNodes[node].readout;
+      if (!def) {
+        llvm::append_range(work, readoutNodes[node].from);
+        continue;
+      }
+      if (!pulse::hasStart(def))
+        continue;
+      Time end = timeOf(def, pulse::scheduledDuration(def).value_or(0) +
+                                 outcomes.after(def, line));
+      end.base = outcomes.onLine(line, end.base);
+      end.periods.resize(depth, 0);
+      if (later(end, latest)) {
+        latest = std::move(end);
+        readout = def;
+      } else if (!notBefore(*latest, end)) {
+        // Neither is the later in every iteration: once both are in.
+        latest->base = std::max(latest->base, end.base);
+        for (size_t l = 0; l < depth; ++l)
+          latest->periods[l] = std::max(latest->periods[l], end.periods[l]);
       }
     }
     return latest;
+  }
+
+  /// The readouts `value` is computed from, through ops without regions
+  /// outside the classical dialect, as a node of readoutNodes: 0 for none,
+  /// a readout's own, a value's single operand's that leads to readouts,
+  /// else one that lists its operands' that do, in order. measured walks
+  /// these nodes, which meets the readouts in the order a walk of the values
+  /// would. Each value's is found once: a phase that a loop written out
+  /// adds to round by round would else be followed back to its start from
+  /// the change in every round.
+  unsigned readoutsIn(mlir::Value root) {
+    if (auto found = readouts.find(root); found != readouts.end())
+      return found->second;
+    llvm::SmallVector<mlir::Value, 8> work{root};
+    while (!work.empty()) {
+      mlir::Value value = work.back();
+      if (readouts.contains(value)) {
+        work.pop_back();
+        continue;
+      }
+      mlir::Operation *def = value.getDefiningOp();
+      if (!def || def->getNumRegions() != 0 ||
+          mlir::isa<classical::ClassicalDialect>(def->getDialect())) {
+        work.pop_back();
+        readouts.try_emplace(value, 0);
+        continue;
+      }
+      if (mlir::isa<pulse::ReadoutOp>(def)) {
+        work.pop_back();
+        readouts.try_emplace(value, readoutNodes.size());
+        readoutNodes.push_back({def, {}});
+        continue;
+      }
+      bool ready = true;
+      for (mlir::Value operand : def->getOperands())
+        if (!readouts.contains(operand)) {
+          work.push_back(operand);
+          ready = false;
+        }
+      if (!ready)
+        continue;
+      work.pop_back();
+      llvm::SmallVector<unsigned, 2> from;
+      for (mlir::Value operand : def->getOperands())
+        if (unsigned node = readouts.lookup(operand))
+          from.push_back(node);
+      unsigned node = 0;
+      if (!from.empty() && llvm::all_equal(from)) {
+        node = from.front();
+      } else if (!from.empty()) {
+        node = readoutNodes.size();
+        readoutNodes.push_back({nullptr, std::move(from)});
+      }
+      readouts.try_emplace(value, node);
+    }
+    return readouts.find(root)->second;
   }
 
   Time timeOf(mlir::Operation *op, int64_t offset) const {
@@ -3033,6 +3088,14 @@ private:
   llvm::DenseMap<mlir::Value, std::optional<Time>> free;
   llvm::DenseMap<mlir::Value, mlir::Operation *> sources;
   llvm::DenseMap<mlir::Value, mlir::Operation *> pulses[2];
+  /// readoutsIn's node by value, and the nodes: a readout, or the nodes it
+  /// lists. The first node is the empty one.
+  struct ReadoutNode {
+    mlir::Operation *readout;
+    llvm::SmallVector<unsigned, 2> from;
+  };
+  llvm::DenseMap<mlir::Value, unsigned> readouts;
+  llvm::SmallVector<ReadoutNode> readoutNodes{ReadoutNode{nullptr, {}}};
 };
 
 /// The tone values a drive or readout plays with, later on some path: the

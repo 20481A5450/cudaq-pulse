@@ -2587,3 +2587,107 @@ def test_a_loop_on_grids_its_rounds_are_not_whole_steps_of_is_scheduled_in_const
         assert bytecodes(runs[large]) == bytecodes(runs[100]), large
         seconds = native_seconds_each(runs)
         assert seconds[large] < seconds[100] * FLAT_LOOP_LIMIT, (large, seconds)
+
+
+def _three_loops_carrying_a_phase(rounds: int) -> str:
+    """Three kept loops in a row on controllers of grids 4, 3 and 5 whose
+    starts may be off, each running ``h`` and ``x`` as calls and carrying an
+    f64 phase that it adds to every round and turns a drive tone by; the
+    first also reads a qudit out. The middle loop runs *rounds* rounds."""
+    from tests._calls_kept_programs import GATES
+
+    d, r, t = "!pulse.drive_line", "!pulse.readout_line", "!pulse.tone"
+    system = (
+        "#pulse.control_system<clock_period_fs = 1000000, lines = ["
+        "#pulse.line<drive, qudits = [0], controller = 0>, "
+        "#pulse.line<readout, qudits = [0], controller = 0, delay_cycles = 3>, "
+        "#pulse.line<drive, qudits = [1], controller = 1>, "
+        "#pulse.line<readout, qudits = [1], controller = 1, delay_cycles = 1>, "
+        "#pulse.line<drive, qudits = [2], controller = 2>, "
+        "#pulse.line<readout, qudits = [2], controller = 2, delay_cycles = 7>], controllers = ["
+        "#pulse.controller<grid_cycles = 4, start_uncertainty_cycles = 2>, "
+        "#pulse.controller<grid_cycles = 3, start_uncertainty_cycles = 1,"
+        " peer_latency_cycles = 45>, "
+        "#pulse.controller<grid_cycles = 5, start_uncertainty_cycles = 2>]>"
+    )
+    body = [
+        "%c0 = arith.constant 0 : index",
+        "%c1 = arith.constant 1 : index",
+        "%phase = arith.constant 0.0 : f64",
+    ]
+    held = {"phase": "%phase"}
+    for q in range(3):
+        body += [
+            f"%q{q} = pulse.qudit_alloc {{qudit = {q} : i64}} : !pulse.qudit",
+            f"%d{q}, %dt{q} = pulse.get_drive_line %q{q} : (!pulse.qudit) -> ({d}, {t})",
+        ]
+        held[f"d{q}"], held[f"dt{q}"] = f"%d{q}", f"%dt{q}"
+    body.append(f"%r1, %rt1 = pulse.get_readout_line %q1 : (!pulse.qudit) -> ({r}, {t})")
+    held["r1"], held["rt1"] = "%r1", "%rt1"
+    # (rounds, phase step, the qudit whose tone the phase turns and that h
+    # drives, the qudit x drives, whether qudit 1 is read out)
+    loops = ((600, 0.319, 2, 1, True), (rounds, 0.085, 1, 2, False), (200, 0.092, 1, 2, False))
+    for k, (count, step, turned, other, read) in enumerate(loops):
+        carried = [f"d{turned}", f"dt{turned}", f"d{other}", f"dt{other}"]
+        kinds = [d, t, d, t]
+        if read:
+            carried += ["r1", "rt1"]
+            kinds += [r, t]
+        carried.append("phase")
+        types = ", ".join([*kinds, "f64"])
+        given = ", ".join(f"%{name}_{k} = {held[name]}" for name in carried)
+        a = {name: f"%{name}_{k}" for name in carried}
+        body += [
+            f"%n{k} = arith.constant {count} : index",
+            f"%o{k}:{len(carried)} = scf.for %i{k} = %c0 to %n{k} step %c1 iter_args({given})"
+            f" -> ({types}) {{",
+            f"  %s{k} = pulse.shift_phase {a[f'dt{turned}']}, {a['phase']} : {t}, f64 -> {t}",
+            f"  %step{k} = arith.constant {step} : f64",
+            f"  %next{k} = arith.addf {a['phase']}, %step{k} : f64",
+            f"  %ha{k} = arith.constant {GATES['h'].amplitude} : f64",
+            f"  %h{k}:2 = pulse.call @h(%ha{k}, {a[f'd{turned}']}, %s{k})"
+            f" : (f64, {d}, {t}) -> ({d}, {t})",
+            f"  %xa{k} = arith.constant {GATES['x'].amplitude} : f64",
+            f"  %x{k}:2 = pulse.call @x(%xa{k}, {a[f'd{other}']}, {a[f'dt{other}']})"
+            f" : (f64, {d}, {t}) -> ({d}, {t})",
+        ]
+        yielded = [f"%h{k}#0", f"%h{k}#1", f"%x{k}#0", f"%x{k}#1"]
+        if read:
+            body += [
+                "  %len = arith.constant 40 : i64",
+                "  %amp = arith.constant 0.229 : f64",
+                "  %zero = arith.constant 0.0 : f64",
+                "  %wave = pulse.square %len, %amp, %zero : i64, f64, f64 -> !pulse.waveform",
+                f"  %rl, %rt, %m = pulse.readout {a['r1']}, %wave, {a['rt1']}, iq"
+                f" : {r}, !pulse.waveform, {t} -> {r}, {t}, !pulse.measurement",
+            ]
+            yielded += ["%rl", "%rt"]
+        body += [f"  scf.yield {', '.join(yielded)}, %next{k} : {types}", "}"]
+        for i, name in enumerate(carried):
+            held[name] = f"%o{k}#{i}"
+    gates = "\n".join(GATES[g].function() for g in ("h", "x"))
+    kernel = "\n".join("    " + line for line in body)
+    return (
+        f"module attributes {{pulse.control_system = {system}}} {{\n{gates}\n"
+        f"  func.func @kernel() {{\n{kernel}\n    return\n  }}\n}}\n"
+    )
+
+
+@pytest.mark.scaling
+def test_kept_loops_in_a_row_carrying_a_phase_are_scheduled_in_linear_time():
+    # Under alap_rcp the middle of three kept loops is written out round by
+    # round, and each round adds to the phase it carries. Placing the phase
+    # change of a round looked for the readouts it depends on back through
+    # the additions of every earlier round: the rounds squared. 10**5 rounds
+    # take about 70 times as long as 10**3 when linear, over 5,000 times
+    # when not (16,000 rounds took 25 s).
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    def program(rounds: int) -> Callable[[], object]:
+        text = _three_loops_carrying_a_phase(rounds)
+        return lambda: (
+            native.MLIRPipeline().parse_to_module(text).schedule("alap_rcp", max_drives=3)
+        )
+
+    seconds = native_seconds_each({n: program(n) for n in (10**3, 10**5)}, repeats=3)
+    assert seconds[10**5] < seconds[10**3] * 400, seconds
