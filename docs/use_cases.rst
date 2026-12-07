@@ -100,12 +100,17 @@ and the lines that reach them.
 
 Read first: :doc:`targets/transmons/tutorials/own_quantum_system`.
 
+- Tutorials: :doc:`tutorials/calibration_database` (a device's gates as
+  Pulse MLIR in its system file, called by name).
 - Guide: :doc:`user_guide/quantum_systems`,
   :doc:`targets/transmons/transmon_surface17` (the built-in system, as a worked
   description), :doc:`targets/cat_qubits/target` (a second kind of device,
-  in development).
+  in development), :doc:`user_guide/calibrations` (the calibrations block
+  of a system file).
 - Reference: :doc:`api/quantum_systems`,
-  :doc:`api/quantum_system_components`.
+  :doc:`api/quantum_system_components`, :doc:`api/calibration_database`,
+  :doc:`architecture/calibration_database` (how calls of a definition are
+  placed and copied).
 - Examples: :example:`22_runtime_qudits.py`,
   :example:`23_define_a_qpu.py`.
 

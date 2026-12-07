@@ -1,0 +1,192 @@
+..
+   SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   SPDX-License-Identifier: Apache-2.0
+
+The Calibration Database
+========================
+
+A device's gates are kept once, as definitions in its system file, and a
+program calls them by name. This page follows a definition from the file
+to the operations a controller runs: where it is kept, how a call of it
+becomes a call of a function, how the schedule passes place the call and
+when they run a copy of that function, what the functions are named, and
+how ``pulse.load`` and ``pulse.compile`` relate. The block itself and a
+shot that calls it are in :doc:`../user_guide/calibrations`;
+:doc:`../tutorials/calibration_database` builds one step by step.
+
+Where the definitions are kept
+------------------------------
+
+The ``"calibrations"`` block of a system file holds each definition under
+its name, as the text of a module of one ``func.func``. ``QuantumSystem.load``
+and ``QuantumSystem.from_dict`` read the block and check each definition
+with the native step that makes callees from them (below), with a drive
+line and a readout line for each of its qudits, and against the program
+clock its schedule counts in. A definition that fails is refused by its
+path in the file, ``calibrations.definitions.<name>``.
+
+The quantum system keeps the texts, by name, in ``mlir_definitions``. They
+are part of what the system is: two systems with different definitions are
+not equal, ``as_dict()`` writes them back (as format
+``cudaq-pulse.system/2``), ``replace`` keeps them and checks them again when
+it changes the program clock, and a pickled system carries them. They are
+not part of its ``fingerprint``, which keys what a compiled kernel reads,
+since no compiled kernel reads a definition.
+
+A definition is found by its name alone. It is a function of the qudits it
+plays on, so one ``x`` serves every qudit, and the numbers that differ
+from qudit to qudit are its ``f64`` and ``i64`` values, which the program
+passes. A qudit whose gate differs in shape, not only in its numbers, has
+a definition of its own name (``x_q3``), which its program calls.
+
+From a call to the function it runs
+-----------------------------------
+
+A definition takes qudits; a ``pulse.call`` passes lines and tones. One
+native step makes the function a call runs from a definition,
+``pulse::makeCallee`` (:doc:`../api/calibration_database`), so that
+``pulse.load`` and every C++ host get the same function:
+
+- It takes the definition's ``f64`` and ``i64`` values in their order,
+  then for each qudit, in order, its drive line and tone and its readout
+  line and tone, each where the definition gets that line and the qudit's
+  controller has it.
+- A definition that reads out a qudit whose controller has a drive line
+  for it takes that drive line too, and syncs it with the readout line
+  before the first readout, so the readout follows the qudit's gates.
+- It returns the last version of each line and tone it takes, then the
+  measurements of its readouts.
+- It keeps the definition's schedule and records its length,
+  ``pulse.length_cycles``.
+- Its name is the definition's and a digest of the function itself:
+  ``@x.1d093cdc``, the first 8 hex digits of the SHA-256 of the function
+  as printed, without its name. The same definition gives the same name in
+  every process and on every platform, and its calls share one function.
+
+``pulse.load`` takes the module as text, and before it reads the module
+it makes the function of each call of a name that the module does not
+hold, or only declares, and that the quantum system defines. It renames
+the call to that function, which it adds to the module once. A module
+that holds a function of a definition's name runs it only where it is the
+function the definition makes; another is refused, naming it. A call of a
+name that is neither a function of the module nor a definition is
+refused.
+
+Placing calls
+-------------
+
+A call that states no start is placed by the schedule pass on the module,
+by the function it runs, line by line: a line that
+function first uses at its cycle 40 is free for the caller until then, and
+the function's operations keep their places relative to each other
+wherever the call is placed. The call stays one operation, ``pulse.call``,
+and lasts the function's length. A measurement the call returns is usable
+where its readout's would be with the operations written in place: after
+the readout ends and the feedback latency. A loop whose rounds hold such
+calls stays a loop.
+
+Under the policies with resource limits (``"rcp"`` and ``"alap_rcp"``) a
+call takes a lane for every pulse of its function at one start, its syncs
+included. :doc:`../user_guide/compilation` shows where that places a
+readout call against the same readout written in place.
+
+Copies of a function
+--------------------
+
+A function whose own schedule cannot run where a call places it runs as a
+copy: a private function directly after it, scheduled again from cycle 0,
+each line keeping its operations in the function's order with only their
+starts moved. The function itself is not changed, every call that needs
+the same copy runs that one copy, and a copy the module already holds is
+run as it is. A copy states the function it was made of in
+``pulse.scheduled_from``. Two things make one today:
+
+- **Resource limits.** Under ``"rcp"`` and ``"alap_rcp"`` a function with
+  more drives or readouts at once than the control system runs at once is
+  scheduled again under the limits. The copy states
+  ``pulse.lane_limits``: drives, readouts, the switch penalty and the
+  feedback latency a readout holds its line for.
+- **Grids.** On lines whose controllers start operations less often than
+  every program cycle, a call starts on the least common multiple of its
+  lines' grids, and a function whose operations do not all start on their
+  lines' grids is scheduled again for them. The copy states
+  ``pulse.line_grids``.
+
+The name of a function a call runs is the name of what it was made of,
+then these parts, in this order:
+
+.. list-table::
+   :header-rows: 1
+
+   * - part
+     - where it is
+     - example
+   * - ``.<digest>``
+     - the function ``makeCallee`` made of a definition
+     - ``@x.1d093cdc``
+   * - ``.grid<g>.<g>...``
+     - a copy for grids: the grid of each line argument, in program
+       cycles
+     - ``@cx.grid4.3``
+   * - ``.limit<d>.<r>``
+     - a copy under limits: drives and readouts at once
+     - ``@layer.limit4.2``
+   * - ``.<p>``
+     - after the limits, a switch penalty that is not 0
+     - ``@layer.limit4.2.8``
+   * - ``.lat<n>``
+     - last, a feedback latency that is not 0, for a function that reads
+       out
+     - ``@measure.limit4.2.lat50``
+
+So ``@mz.<digest>.grid4.3.limit2.2.lat37`` is the function made of the
+definition ``mz``, scheduled again for a drive line on a grid of 4 and a
+readout line on a grid of 3, under two drives and two readouts at once,
+with a feedback latency of 37 cycles. The name says how the copy was made
+and fixes what it holds, so it is the same in every process. In C++,
+``pulse::CallOp::getCalledFunction()`` gives the function a call runs, a
+copy included, and ``getDefinition()`` the function that one was made of.
+
+What a backend sees
+-------------------
+
+The module the schedule passes leave keeps its calls, each naming the
+function it runs. ``pulse-expand-calls`` writes each call out at its start
+from that function, and removes the functions the calls ran, the copies
+and the functions they were made of, once nothing else uses them.
+``pulse.load`` writes the calls out the same way once it has
+placed them, so a loaded program, its export and its simulation hold each
+function's operations, each later by its call's start; a backend reads
+them as it reads any program (:doc:`../user_guide/backend_program`).
+
+``pulse.load`` and ``pulse.compile``
+------------------------------------
+
+The definitions are read by ``pulse.load``, and by a C++ host that calls
+``makeCallee`` itself. ``pulse.compile`` does not read them: a kernel's
+gates come from the quantum system's calibrations in Python, by gate of
+``pulse.gates`` (:doc:`../api/quantum_system_components`), and a compiled
+program writes the kernels it calls in place, so it holds no
+``pulse.call``.
+
+``pulse.load`` takes a module and the entry function in it, and in order:
+
+#. refuses a control system that it does not handle yet: one with line
+   delays, or a controller with ``max_instructions`` or
+   ``max_program_duration``;
+#. makes the function of each call of a definition, as above;
+#. reads the module and its classical functions, and puts in the values
+   ``values=`` gives: a value that sets a length becomes a constant of
+   the program, every other one stays a float parameter;
+#. with ``schedule=``, schedules the entry where a compiled program is
+   scheduled, with the control system's clocks, placing its calls and
+   making their copies, and writes the calls out; without it, the entry
+   is scheduled already, each of its calls states its start, and each is
+   written in place;
+#. verifies the schedule, checks its classical calls against their
+   latencies and links, and checks the program against what the
+   controllers can run.
+
+The program it returns is what ``kernel.lower(...)`` returns for a
+compiled kernel. ``rebind`` gives it new numbers for its float values,
+sharing its module: nothing is placed again, so every start stays.

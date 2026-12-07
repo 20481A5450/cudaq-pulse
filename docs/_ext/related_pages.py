@@ -86,8 +86,13 @@ RELATED: dict[str, Entry] = {
         "see": ["architecture/pipeline", "architecture/mlir_passes"],
     },
     "user_guide/calibrations": {
-        "start": None,
-        "see": ["user_guide/quantum_systems", "user_guide/compilation", "api/quantum_systems"],
+        "start": "tutorials/calibration_database",
+        "see": [
+            "user_guide/quantum_systems",
+            "user_guide/compilation",
+            "architecture/calibration_database",
+            "api/calibration_database",
+        ],
     },
     "user_guide/editors": {
         "start": None,
@@ -165,6 +170,11 @@ RELATED: dict[str, Entry] = {
     },
     "api/quantum_systems": {"start": None, "see": ["user_guide/quantum_systems"]},
     "api/quantum_system_components": {"start": None, "see": ["user_guide/quantum_systems"]},
+    # Names its guide and architecture pages in its own text.
+    "api/calibration_database": {
+        "start": "tutorials/calibration_database",
+        "see": ["user_guide/compilation"],
+    },
     "api/kernel": {"start": None, "see": ["user_guide/kernels", "user_guide/compilation"]},
     "api/ops": {"start": None, "see": ["user_guide/operations"]},
     "api/viz": {"start": None, "see": ["user_guide/compilation"]},
@@ -179,6 +189,11 @@ RELATED: dict[str, Entry] = {
     "architecture/mlir_passes": {
         "start": None,
         "see": ["architecture/dialects", "user_guide/compilation", "user_guide/custom_passes"],
+    },
+    # Names its tutorial, guide and API pages in its own text.
+    "architecture/calibration_database": {
+        "start": None,
+        "see": ["architecture/pipeline", "architecture/mlir_passes"],
     },
     # The dialect reference pages, which the build generates.
     "architecture/dialects/pulse": {

@@ -266,6 +266,20 @@ For people with a device of their own. Read first:
 
          Transmons
 
+The calibration database keeps a device's gates as Pulse MLIR in its
+system file, for programs that call them by name:
+
+.. grid:: 1
+   :gutter: 3
+
+   .. grid-item-card:: Keeping a Device's Gates in Its System File
+      :link: calibration_database
+      :link-type: doc
+      :link-alt: Keeping a Device's Gates in Its System File
+      :columns: 12 12 8 8
+
+      Write two gates as definitions, load a shot that calls them, then give a gate a new number and a new shape
+
 This group has a page of its own: :doc:`by_use_case/describe_a_qpu`.
 
 Estimate resources
