@@ -238,6 +238,8 @@ The shot did not change; the device's gate did.
 Where to go next
 ----------------
 
+- :doc:`calibration_database_qudits` gives each qudit its numbers through
+  one definition, and a qudit a gate of its own name.
 - :doc:`../user_guide/calibrations` documents the block, what a
   definition may hold and the function a call of it runs.
 - :doc:`../architecture/calibration_database` follows a definition from
