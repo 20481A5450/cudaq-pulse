@@ -252,28 +252,30 @@ def read_named_x(q):
     drive(get_readout_line(q, line="x"), square(8, 0.1))
 
 
-def _plain_pair(control=True):
-    lines = pulse.ControlSystem(
-        controllers=[pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1])]
+def _three(drive_lines):
+    control = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=list(drive_lines), readout_lines=[0, 1, 2])]
     )
-    return pulse.quantum_system(
-        "transmon_surface17", layout=[0, 1], control_system=lines if control else None
-    )
+    return pulse.quantum_system("transmon_surface17", layout=[0, 1, 2], control_system=control)
 
 
-@pytest.mark.parametrize("control", [True, False], ids=["plain_lines", "no_control_system"])
-def test_line_on_a_system_that_names_no_line_names_the_qudit(control):
-    # Before the fix: "get_drive_line: keyword-only parameters".
-    system = _plain_pair(control)
+def _refused(kernel, system, *qudits):
     with pytest.raises(pulse.CompilationError) as error:
-        pulse.compile(drive_named_x, quantum_system=system).lower(system.qudits[1])
-    assert str(error.value) == (
-        "get_drive_line(): qudit 1 has no drive line named 'x'; the control system names no "
-        "drive line (get_drive_line(q) takes the qudit's own); a drive line is named where it "
-        "is declared, as DriveLine(1, name='x'), in the quantum system's control system"
+        pulse.compile(kernel, quantum_system=system).lower(*qudits)
+    return str(error.value)
+
+
+def test_line_on_a_system_that_names_no_line_names_the_qudit():
+    # Before the fix: "get_drive_line: keyword-only parameters".
+    system = _three([0, 1, 2])
+    assert _refused(drive_named_x, system, system.qudits[1]) == (
+        "get_drive_line(): qudit 1 has no drive line named 'x'; its drive line has no name "
+        "(get_drive_line(q) takes it); a drive line is named where it is declared, as "
+        "DriveLine(1, name='x')"
     )
-    with pytest.raises(pulse.CompilationError, match=r"^get_readout_line\(\): qudit 0 has no "):
-        pulse.compile(read_named_x, quantum_system=system).lower(system.qudits[0])
+    assert _refused(read_named_x, system, system.qudits[0]).startswith(
+        "get_readout_line(): qudit 0 has no readout line named 'x'; its readout line has no name"
+    )
     with pytest.raises(pulse.CompilationError, match="qudit 1 has no drive line named 'x'"):
         pulse.simulate(drive_named_x, system.qudits[1], levels=2, dt_ns=0.5)
 
@@ -281,9 +283,7 @@ def test_line_on_a_system_that_names_no_line_names_the_qudit(control):
     def whole():
         drive(get_drive_line(line="x"), square(8, 0.1))
 
-    with pytest.raises(pulse.CompilationError) as error:
-        pulse.compile(whole, quantum_system=system).lower()
-    assert str(error.value).startswith(
+    assert _refused(whole, system).startswith(
         "get_drive_line(): the control system has no drive line named 'x'; a drive line is named"
     )
 
@@ -295,23 +295,66 @@ def test_line_on_a_system_that_names_no_line_names_the_qudit(control):
         pulse.compile(not_a_name, quantum_system=system).lower(system.qudits[0])
 
 
+def test_line_without_a_control_system_says_there_is_none():
+    system = pulse.quantum_system("transmon_surface17", layout=[0, 1])
+    assert _refused(drive_named_x, system, system.qudits[1]) == (
+        "get_drive_line(): qudit 1 has no drive line named 'x'; the quantum system has no "
+        "control system, so no line has a name (get_drive_line(q) takes the qudit's own); a "
+        "line is named in a control system, as DriveLine(1, name='x')"
+    )
+
+
+@pytest.mark.parametrize(
+    ("lines", "names"),
+    [
+        ([0, 2], ""),
+        ([DriveLine(0, name="ge"), 2], "; the control system's drive lines are named 'ge'"),
+    ],
+    ids=["plain_lines", "named_lines"],
+)
+def test_line_on_a_qudit_without_a_line_of_its_role_says_so(lines, names):
+    # Not "has no name (get_drive_line(q) takes it)": get_drive_line(q) is refused there too.
+    system = _three(lines)
+    assert _refused(drive_named_x, system, system.qudits[1]) == (
+        "get_drive_line(): qudit 1 has no drive line named 'x'; no drive line of the control "
+        "system reaches qudit 1" + names
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "declared"),
+    [
+        (DriveLine([0, 1]), "DriveLine([0, 1], name='x')"),
+        (DriveLine([0, 1, 2], broadcast=True), "DriveLine([0, 1, 2], broadcast=True, name='x')"),
+    ],
+    ids=["shared", "broadcast"],
+)
+def test_line_on_a_shared_or_broadcast_line_points_at_its_declaration(line, declared):
+    system = _three([line] if line.broadcast else [line, 2])
+    assert _refused(drive_named_x, system, system.qudits[1]).endswith(
+        f"a drive line is named where it is declared, as {declared}"
+    )
+
+
 def test_line_on_a_qudit_without_named_lines_beside_named_ones():
-    control = pulse.ControlSystem(
-        controllers=[
-            pulse.Controller(drive_lines=[DriveLine(0, name="ge"), EF, 1], readout_lines=[0, 1])
-        ]
+    system = _three([DriveLine(0, name="ge"), EF, 1, 2])
+    assert _refused(drive_named_x, system, system.qudits[1]) == (
+        "get_drive_line(): qudit 1 has no drive line named 'x'; its drive line has no name "
+        "(get_drive_line(q) takes it); the control system's drive lines are named 'ef', 'ge'"
     )
-    system = pulse.quantum_system("transmon_surface17", layout=[0, 1], control_system=control)
-    with pytest.raises(pulse.CompilationError) as error:
-        pulse.compile(drive_named_x, quantum_system=system).lower(system.qudits[1])
-    assert str(error.value) == (
-        "get_drive_line(): qudit 1 has no drive line named 'x'; none of its drive lines has a "
-        "name (get_drive_line(q) takes its own); the control system's drive lines are named "
-        "'ef', 'ge'"
+    # A line with a Rabi scale and no name: the same words as a plain system.
+    scaled = _three([DriveLine(0, amplitude_scale_rad_per_ns=0.08), 1, 2])
+    plain = _three([0, 1, 2])
+    assert _refused(drive_named_x, scaled, scaled.qudits[1]) == _refused(
+        drive_named_x, plain, plain.qudits[1]
     )
-    # No readout line has a name: as on a system that names none.
-    with pytest.raises(pulse.CompilationError, match="the control system names no readout line"):
-        pulse.compile(read_named_x, quantum_system=system).lower(system.qudits[1])
+
+
+def test_line_in_a_trace_without_a_quantum_system_is_a_compilation_error():
+    from tests._ir import python_ir
+
+    with pytest.raises(pulse.CompilationError, match="no drive line named 'x'"):
+        python_ir(drive_named_x, _three([0, 1, 2]).qudits[0])
 
 
 def test_the_second_line_is_its_own_line_at_its_transitions_tone():

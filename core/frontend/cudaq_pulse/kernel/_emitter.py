@@ -2465,6 +2465,12 @@ class PulseIREmitter:
                 if error is not None:
                     _note_source(error, prog, pc - 1)
                     raise error from e.__cause__
+            elif hasattr(e, "unknown_line"):
+                # line= of get_drive_line or get_readout_line that names no
+                # line (_bind_positional): worded here, where the qudits are.
+                error = e.unknown_line(self.b)
+                _note_source(error, prog, pc - 1)
+                raise error from None
             _note_source(e, prog, pc - 1)
             raise
 
@@ -3668,7 +3674,7 @@ class PulseIREmitter:
                     op_fn = getattr(ops, name, None) if name in _PULSE_OP_NAMES else None
                     if op_fn is None:
                         raise self._unknown_name(name)
-                    call_args = _bind_positional(op_fn, call_args, kwargs, self.b)
+                    call_args = _bind_positional(op_fn, call_args, kwargs)
                 elif name in _PLAYS and len(call_args) > 2:
                     from ._emit_errors import play_arity_error
 
@@ -3702,7 +3708,7 @@ class PulseIREmitter:
             ):
                 call_args = [*call_args, kwargs["tone"]]
             elif kwargs:
-                call_args = _bind_positional(callable_val, call_args, kwargs, self.b)
+                call_args = _bind_positional(callable_val, call_args, kwargs)
             elif op_name in _PLAYS and call_args[2:]:
                 from ._emit_errors import play_arity_error
 
@@ -4805,25 +4811,23 @@ def _bound(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal]) -> inspec
 
 # Bind a keyword call to *fn*'s parameters as a positional list; the
 # keyword-only ``tone`` of drive and readout comes last, when given.
-def _bind_positional(
-    fn: Any, args: list[StackVal], kwargs: dict[str, StackVal], builder: Any = None
-) -> list[StackVal]:
+def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal]) -> list[StackVal]:
     bound = _bound(fn, args, kwargs)
     if bound.kwargs:
         keywords = dict(bound.kwargs)
         tone = keywords.pop("tone", None)
         if keywords:
-            fname = getattr(fn, "__name__", None)
-            if fname in ("move", "get_move_line"):
+            if getattr(fn, "__name__", None) in ("move", "get_move_line"):
                 from ._moves import Keywords
 
                 return [*bound.args, Keywords(keywords)]
-            if fname in _ACQUIRES and "line" in keywords:
-                # line= on a control system that names no line (where one
-                # does, _named_lines takes line= before the call binds here).
-                from .._named_lines import unknown_line
+            if "line" in keywords and getattr(fn, "__name__", None) in _ACQUIRES:
+                # line= where no line has a name, transition or Rabi scale
+                # (_named_lines takes line= before the call binds where one
+                # does); the loop's handler words it with the trace's qudits.
+                from .._named_lines import LineKeywordError
 
-                raise unknown_line(builder, fname, list(bound.args), keywords["line"], None)
+                raise LineKeywordError(fn.__name__, list(bound.args), keywords["line"])
             raise CompilationError(
                 f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
                 code="wrong_argument",
