@@ -17,6 +17,13 @@ them in full.
       values with their provenance alongside the quantum system. See
       :doc:`user_guide/quantum_systems`.
 
+   calibration database
+      A device's gates kept as Pulse MLIR definitions in the
+      ``"calibrations"`` block of its system file
+      (``QuantumSystem.mlir_definitions``), which a module loaded with
+      ``pulse.load`` calls by name. See
+      :doc:`architecture/calibration_database`.
+
    clock cycle
       One period of the quantum system's program clock (``clock_ghz``, 2 GHz
       by default, or 0.5 ns per cycle). A bare ``int`` duration counts clock
@@ -39,6 +46,21 @@ them in full.
       feedback latency and instruction limits), and a controller backend
       lowers a scheduled program to the controller's instructions. See
       :doc:`user_guide/control_systems` and :doc:`user_guide/writing_backends`.
+
+   copy (of a function a call runs)
+      The function a ``pulse.call`` runs, scheduled again where its own
+      schedule cannot run: under a control system's limits on drives or
+      readouts at once (``@cx.2fddadb8.limit1.1``), or for lines on a
+      coarser grid (``@late.5c90b2c8.grid4``). Each line keeps its
+      operations in the function's order, and the function itself stays
+      as written. See :doc:`architecture/calibration_database`.
+
+   definition
+      One gate of a calibration database: a scheduled function of the
+      qudits it plays on and of the numbers it reads, kept as Pulse MLIR
+      text under its name. A call of it runs the function
+      ``pulse::makeCallee`` makes of it, named after it and a digest
+      (``@x.1d093cdc``). See :doc:`user_guide/calibrations`.
 
    kernel
       A Python function decorated with ``@pulse.kernel`` that expresses a
