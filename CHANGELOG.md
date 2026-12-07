@@ -2385,7 +2385,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and such a loop was gone through round by round, kept calls or not, in a
   time that grew with its rounds. Once its lanes and their controllers
   repeat every few rounds, the passes skip the rounds after, as on one
-  controller: 10**8 rounds take as long as 100, with the same schedule.
+  controller: such a loop takes as long at 10**8 rounds as at 100, with the
+  same schedule. One whose rounds move by whole steps of its own
+  controllers' grids only every few rounds (an `h` on a 4-cycle grid and an
+  `x` on a 3-cycle grid among grids 4, 3 and 5, four rounds at a time) is
+  first regrouped into that many rounds, and written so. A loop whose lanes
+  and controllers never repeat (under a `switch_penalty`, for one) is still
+  gone through round by round: its lanes are compared with their controllers
+  over a few dozen rounds at most, then no longer, and it takes as long as
+  before. The backward pass of `alap` and `alap_rcp` no longer bounds its
+  operations by the forward schedule's last end only because the forward
+  pass skipped a loop's rounds to its end, as it carries their ends: the
+  schedule is the same, and the bound made a backward pass that goes through
+  the rounds slower.
 
 - **`simulate` with a NumPy `t_end` no longer warns "overflow encountered
   in scalar divide".** Each drive term that plays throughout raised one
