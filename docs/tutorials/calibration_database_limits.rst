@@ -109,13 +109,13 @@ The shot applies ``both`` to qudits 0 and 1, then ``x`` to qudit 1:
    }}"""
 
 
-   def load(text, control_system=None):
+   def load(text, control_system=None, schedule="asap"):
        return pulse.load(
            text,
            entry="shot",
            qudits=device.qudits[:2],
            control_system=control_system,
-           schedule="asap",
+           schedule=schedule,
            values={"amp": 0.25},
        )
 
@@ -139,28 +139,25 @@ The shot applies ``both`` to qudits 0 and 1, then ``x`` to qudit 1:
 
 On the device's own control system, ``both`` drives its two qudits
 together, as written, and ``x`` follows on qudit 1 at cycle 40. Now take a
-control system that runs one drive at a time:
+control system that runs one drive at a time, and schedule the shot with
+``"rcp"``, the policy that keeps a control system's limits on drives and
+readouts at once:
 
 .. code-block:: python
 
    one_drive = pulse.ControlSystem(
        max_concurrent_drives=1, max_concurrent_readouts=1
    )
-   program = load(SHOT, one_drive)
-   print(program.options.schedule)
-   show(program)
+   show(load(SHOT, one_drive, schedule="rcp"))
 
 .. code-block:: text
    :class: output
 
-   rcp
    drive 0 0 40
    drive 1 40 40
    drive 1 80 40
 
-``"asap"`` would place two drives at once here, so the program is
-scheduled with ``"rcp"``, the policy that keeps the control system's
-limits, and ``options.schedule`` says so. ``both`` cannot run as it is
+``both`` cannot run as it is
 written, so its call runs a copy of it scheduled again under one drive at
 a time: each line keeps its drives in the gate's order, and only their
 starts move. Qudit 1's drive now starts at the copy's cycle 40, the call

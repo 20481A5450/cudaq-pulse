@@ -77,13 +77,13 @@ SHOT = f"""module attributes {{pulse.param_names = ["amp"]}} {{
 }}"""
 
 
-def load(text, control_system=None):
+def load(text, control_system=None, schedule="asap"):
     return pulse.load(
         text,
         entry="shot",
         qudits=device.qudits[:2],
         control_system=control_system,
-        schedule="asap",
+        schedule=schedule,
         values={"amp": 0.25},
     )
 
@@ -107,12 +107,9 @@ show(load(SHOT))
 one_drive = pulse.ControlSystem(
     max_concurrent_drives=1, max_concurrent_readouts=1
 )
-program = load(SHOT, one_drive)
-print(program.options.schedule)
-show(program)
+show(load(SHOT, one_drive, schedule="rcp"))
 
 # Prints:
-#   rcp
 #   drive 0 0 40
 #   drive 1 40 40
 #   drive 1 80 40
