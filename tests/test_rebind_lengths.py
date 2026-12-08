@@ -372,14 +372,19 @@ def test_a_pickled_program_rebinds_a_length(system):
     assert_same(pickle.loads(pickle.dumps(again.rebind({"width": 40}))), loaded(40))
 
 
-def test_a_program_loaded_as_written_keeps_its_lengths(system):
+def test_a_program_loaded_as_written_keeps_the_lengths_its_calls_state(system):
     """Without ``schedule=`` the writer placed every operation: a new length
-    is refused, naming the value, and the number it has is taken."""
+    loads the program again, where each call keeps the start it states and
+    runs its function timed for the new number. A call that states its
+    length too is refused when the number gives it another, naming both;
+    the number it has is taken."""
     program = pulse.load(
         _calls_echo(True), entry="shot", qudits=system.qudits[:1], values={"gap": 8.0, "amp": 0.1}
     )
     with pytest.raises(
-        pulse.InvalidValueError, match="'gap' sets a length, and the program keeps the schedule"
+        pulse.CompilationError,
+        match="shot calls echo, which lasts 56 cycles with the numbers the call passes, "
+        "and the call states duration_cycles = 40",
     ):
         program.rebind({"gap": 24.0})
     assert program.rebind({"gap": 8.0, "amp": 0.2}).arguments == (0.2,)

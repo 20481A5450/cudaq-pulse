@@ -1313,6 +1313,23 @@ class ScheduledKernel:
             places = module.line_places() if _Line._named else None
         return table(rows, self.quantum_system, self.options.machine, places)
 
+    # By index in ``lines``, the name of each drive or readout line that the
+    # control system names (``DriveLine(0, name="ef")``), told apart from
+    # the other lines of its qudit by its place there, as ``lines`` finds
+    # its output. A line without a name is not listed.
+    def _line_names(self) -> dict[int, str]:
+        from ._system import _Line
+
+        if not _Line._named:
+            return {}
+        from ._lines import names
+
+        module = self._concrete() if self.rescheduled or self.carriers else self._module
+        with self._lock:
+            rows = module.lines()
+            places = module.line_places()
+        return names(rows, self.options.machine, places)
+
     def segments(self) -> list[Segment]:
         """The segments of the program, separated by variable and blocking waits.
 
@@ -1471,7 +1488,9 @@ class ScheduledKernel:
     def timeline(
         self, *, figsize: tuple[float, float] = (14, 4), title: str | None = None
     ) -> Figure:
-        """Plot the schedule, one row per line, in a figure of *figsize*
+        """Plot the schedule, one row per drive, readout or coupling line
+        (waits drawn on their line's row), each row labelled with its
+        line's role and qudits, in line order, in a figure of *figsize*
         inches with *title* (needs matplotlib); see ``viz.plot_schedule``."""
         from .viz.timeline import plot_schedule
 
