@@ -428,7 +428,8 @@ def test_an_unrolled_range_past_the_trace_limit_names_the_loop_and_its_size():
     assert info.value.code == "limit_exceeded"
     assert str(info.value).startswith(
         "the loop over range(0, 1000000000000000) traces more than 4,096 operations "
-        "(about 1,000,000,000,000,000: 1,000,000,000,000,000 iterations of about 1); keep it "
+        "(about 1,000,000,000,000,001 in all: 1,000,000,000,000,000 iterations of about 1); "
+        "keep it "
         "rolled (a range() loop stays rolled, held once, only when its body does not read the "
         "loop variable or change Python state), or raise compile(max_traced_operations=...)"
     )
@@ -482,7 +483,8 @@ def test_a_long_range_past_the_default_limit_is_refused_once_its_first_rounds_ar
     assert time.perf_counter() - started < 1.0
     assert str(info.value).startswith(
         "the loop over range(0, 1000000000000000) traces more than 100,000,000 operations "
-        "(about 1,000,000,000,000,000: 1,000,000,000,000,000 iterations of about 1); keep it "
+        "(about 1,000,000,000,000,001 in all: 1,000,000,000,000,000 iterations of about 1); "
+        "keep it "
         "rolled"
     )
     assert "for n in range(10**15):" in "\n".join(info.value.__notes__)
@@ -517,6 +519,80 @@ def test_a_long_range_whose_first_rounds_differ_is_held_to_the_exact_stop():
 
     lowered = pulse.compile(first_longer, max_traced_operations=100_051).lower(Q[0])
     assert lowered.metrics.op_count == 100_051
+
+
+def test_a_long_range_left_at_a_break_is_traced_as_far_as_it_goes():
+    # Its body can leave the loop: no projection, and ten rounds compile.
+    @pulse.kernel
+    def left(q):
+        d = get_drive_line(q)
+        for i in range(200_000_000):
+            if i >= 10:
+                break
+            drive(d, square(16, 0.1))
+
+    started = time.perf_counter()
+    assert left.lower(Q[0]).metrics.op_count == 21
+    assert time.perf_counter() - started < 5.0
+
+
+def _returns_at_ten(d, n):
+    for i in range(n):
+        if i == 10:
+            return
+        drive(d, square(16, 0.1))
+
+
+def test_a_long_range_in_a_helper_that_returns_early_is_traced_as_far_as_it_goes():
+    @pulse.kernel
+    def calls(q):
+        d = get_drive_line(q)
+        _returns_at_ten(d, 10**9)
+
+    assert calls.lower(Q[0]).metrics.op_count == 21
+
+
+def test_a_long_range_whose_first_rounds_are_heavier_is_held_to_the_exact_stop():
+    # Four rounds of thirty waits, then one a round: the first rounds would
+    # project 6,000,000 operations; the trace holds 200,117.
+    @pulse.kernel
+    def heavy_first(q):
+        d = get_drive_line(q)
+        for i in range(200_000):
+            for w in [8] * (30 if i < 4 else 1):
+                wait(d, w)
+
+    lowered = pulse.compile(heavy_first, max_traced_operations=300_000).lower(Q[0])
+    assert lowered.metrics.op_count == 200_117
+
+
+def test_a_long_range_with_a_conditional_body_is_held_to_the_exact_stop():
+    # Its first rounds trace one operation each, the rest none.
+    @pulse.kernel
+    def first_six(q):
+        d = get_drive_line(q)
+        for i in range(200_000):
+            if i < 6:
+                wait(d, 8)
+
+    lowered = pulse.compile(first_six, max_traced_operations=100).lower(Q[0])
+    assert lowered.metrics.op_count == 7
+
+
+def test_nested_long_ranges_give_the_projected_total_of_the_trace():
+    @pulse.kernel
+    def nested(q):
+        d = get_drive_line(q)
+        for _ in range(3):
+            for n in range(70_000):
+                wait(d, 4 + 4 * (n % 2))
+
+    with pytest.raises(CompilationError) as info:
+        pulse.compile(nested, max_traced_operations=100_000).lower(Q[0])
+    # The second round of the outer loop projects 140,001 operations in all.
+    assert "range(0, 70000) traces more than 100,000 operations (about 140,001 in all: " in (
+        str(info.value)
+    )
 
 
 @pytest.mark.parametrize("carries_state", [False, True])

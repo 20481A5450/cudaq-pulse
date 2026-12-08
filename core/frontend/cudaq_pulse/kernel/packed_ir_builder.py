@@ -468,9 +468,10 @@ class PackedIRBuilder:
         self.max_operations: int | None = None
         # Unrolled loop id -> (iterations done, op count) at the last check.
         self._limit_checks: dict[int, tuple[int, int]] = {}
-        # The operations of each round of a loop whose first rounds, written
-        # out, show it passes max_operations (kernel/_watched.py).
-        self.estimated: int | None = None
+        # (loop, operations a round, the trace's projected total) of a loop
+        # whose first rounds, written out, show it passes max_operations
+        # (kernel/_watched.py).
+        self.estimated: tuple[Any, int, int] | None = None
         # What the traced kernel returned.
         self.returned: Any = None
         # Float arguments that reached an integer (a duration, a cast to

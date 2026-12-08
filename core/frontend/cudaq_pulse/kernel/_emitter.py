@@ -1724,11 +1724,16 @@ _WATCHED_AFTER = 1 << 16
 
 def _watched(rng: range) -> Any:
     """The rounds of a range() loop that ends past _WATCHED_AFTER: a
-    generator, made without running a line, whose first round runs
-    kernel/_watched.py. A loop kept rolled never asks it for one."""
+    generator, made without running a line, whose first round, asked by the
+    tracer, runs kernel/_watched.py. A loop kept rolled never asks for one;
+    asked by another (idle replacement's peel), it gives the range's."""
+    frame = sys._getframe(1)
+    if frame.f_code is not PulseIREmitter._loop.__code__:
+        yield from iter(rng)
+        return
     from ._watched import rounds
 
-    yield from rounds(rng, sys._getframe(1))
+    yield from rounds(frame.f_locals["loop"], iter(rng), frame)
 
 
 # The iterator of a range() loop, by whether it ends past _WATCHED_AFTER.

@@ -408,25 +408,33 @@ def trace_limit_error(
     op_count: int,
     limit: int,
     checks: dict[int, tuple[int, int]],
-    estimated: int | None = None,
+    estimated: tuple[Any, int, int] | None = None,
 ) -> CompilationError:
-    """The error for a trace grown to *op_count* operations, past *limit* (compile's
-    ``max_traced_operations``), noted at the ``for`` line of the widest loop
-    being unrolled, with about how many operations it unrolls to."""
+    """The error for a trace grown to *op_count* operations, past *limit*
+    (compile's ``max_traced_operations``), noted at the ``for`` line of the
+    widest loop being unrolled, with about how many operations the trace
+    comes to in all once that loop's rounds are traced. With *estimated*,
+    (loop, operations a round, that total), of the loop whose first rounds
+    were counted (kernel/_watched.py)."""
     past = f"traces more than {limit:,} operations"
     raise_it = "raise compile(max_traced_operations=...)"
     loops = _unrolled_loops()
     if not loops:
         return CompilationError(f"the kernel {past}; {raise_it}", code="limit_exceeded")
-    loop, trips, started, frames = _widest(loops)
-    seen = checks.get(id(loop))
     if estimated is not None:
-        # The rounds traced so far, each of *estimated* operations.
-        per: float = estimated
-    elif seen is not None and started > seen[0]:
-        per = (op_count - seen[1]) / (started - seen[0])
+        watched, per_round, projected = estimated
+        found = [entry for entry in loops if entry[0] is watched]
+        loop, trips, started, frames = found[0] if found else _widest(loops)
+        per: float = per_round
     else:
-        per = op_count / max(started, 1)
+        loop, trips, started, frames = _widest(loops)
+        seen = checks.get(id(loop))
+        if seen is not None and started > seen[0]:
+            per = (op_count - seen[1]) / (started - seen[0])
+        else:
+            per = op_count / max(started, 1)
+        if trips is not None:
+            projected = op_count + round(per * max(trips - started, 0))
     each = f"{per:,.0f}" if per >= 10 or abs(per - round(per)) < 0.05 else f"{per:.1f}"
     if type(loop) is _Loop:
         what = f"loop over {loop.rng!r}"
@@ -443,7 +451,7 @@ def trace_limit_error(
     if trips is None:
         size = f"{started:,} iterations of about {each} so far"
     else:
-        size = f"about {round(trips * per):,}: {trips:,} iterations of about {each}"
+        size = f"about {projected:,} in all: {trips:,} iterations of about {each}"
     error = CompilationError(
         f"the {what} {past} ({size}); {keep}, or {raise_it}", code="limit_exceeded"
     )
