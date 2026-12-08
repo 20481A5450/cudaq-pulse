@@ -1606,6 +1606,9 @@ public:
     mlir::Operation *undo = nullptr;
     llvm::SmallVector<mlir::Operation *, 2> kept;
     bool alap = false;
+    /// The last op of each block looked at that is or holds a loop
+    /// (loopsAfter), found once in a round.
+    llvm::DenseMap<mlir::Block *, mlir::Operation *> lastLoops;
   };
   [[no_unique_address]] std::conditional_t<Gridded, OwnedRegroups,
                                            NoOwnedCounts> ownedRegroups;
@@ -4630,17 +4633,24 @@ private:
 
   /// Under alap, whether a loop follows `loop` in its block: the backward
   /// pass goes through it first, before it can undo a regroup of `loop`
-  /// (OwnedRegroups).
+  /// (OwnedRegroups). The last op of the block that is or holds a loop is
+  /// found once in a round (no op is added or erased within one).
   bool loopsAfter(mlir::scf::ForOp loop) {
     if constexpr (Gridded)
-      if (ownedRegroups.alap)
-        for (mlir::Operation *op = loop->getNextNode(); op;
-             op = op->getNextNode())
-          if (mlir::isa<mlir::scf::ForOp>(op) ||
-              op->walk([](mlir::scf::ForOp) {
-                  return mlir::WalkResult::interrupt();
-                }).wasInterrupted())
-            return true;
+      if (ownedRegroups.alap) {
+        auto [it, fresh] =
+            ownedRegroups.lastLoops.try_emplace(loop->getBlock(), nullptr);
+        if (fresh)
+          for (mlir::Operation &op : llvm::reverse(*loop->getBlock()))
+            if (op.getNumRegions() != 0 &&
+                op.walk([](mlir::scf::ForOp) {
+                    return mlir::WalkResult::interrupt();
+                  }).wasInterrupted()) {
+              it->second = &op;
+              break;
+            }
+        return it->second && loop->isBeforeInBlock(it->second);
+      }
     return false;
   }
 
@@ -4687,7 +4697,7 @@ private:
           regroupedBy.lookup(loop) > 1 ||
           ownedCounts.tries[sign < 0].lookup(loop) >=
               kOwnedCycleTries * longestLaneCycle() ||
-          loop->getParentOfType<mlir::scf::ForOp>() || loopsAfter(loop))
+          loop->getParentOfType<mlir::scf::ForOp>())
         return false;
       return !loop.getBody()
                   ->walk([](mlir::Operation *op) {
@@ -4696,7 +4706,8 @@ private:
                                ? mlir::WalkResult::interrupt()
                                : mlir::WalkResult::advance();
                   })
-                  .wasInterrupted();
+                  .wasInterrupted() &&
+             !loopsAfter(loop);
     } else {
       return false;
     }
