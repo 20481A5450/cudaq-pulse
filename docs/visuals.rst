@@ -200,6 +200,22 @@ Control electronics tutorials
       A Rabi sweep, 30 pulse widths and 3 frequencies on one line against
       a channel's waveform memory and oscillators.
 
+Architecture
+------------
+
+.. grid:: 1 2 2 3
+   :gutter: 3
+
+   .. grid-item-card:: The dialects in the pipeline
+      :link: dialects-in-the-pipeline
+      :link-type: ref
+      :link-alt: The dialects in the pipeline
+
+      .. themed-thumbnail:: architecture/figures/dialect_flow-step06.svg
+
+      Each form a program takes, named by its MLIR dialect, and the pass
+      that leads to the next, one stage at a time.
+
 Interactive figures
 -------------------
 
