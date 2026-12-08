@@ -1345,6 +1345,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Compiling costs the same on any machine from 4 hardware threads up.**
+  Each MLIR context the compiler makes ran its passes on threads of its own,
+  one per hardware thread, and its first compile copied the pass pipeline
+  once per thread: 128 copies on a 128-thread machine, made again each time
+  a context is replaced (every 256 modules by default). Every shared compile
+  context now runs its passes on one pool of at most 4 threads, shared by
+  the whole process and kept for the contexts that come after, so the first
+  compile does the same work on any machine with 4 or more hardware
+  threads, and a module of many functions is still scheduled on several
+  threads. A forked child runs on a pool of its own. The JIT and the text
+  lowerings to QOp and cuDensityMat, whose passes each work on one thread,
+  run in a context of the calling thread's own with no threads at all.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
@@ -2195,6 +2207,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   it now gets the same change as a plain header. A table with no header of its
   own (dotted keys) is reported with the line to add by hand, and the command
   exits 1.
+- **A backend factory may use the registry.** `backends.get` no longer holds
+  the registry's lock while it calls a registered factory, so a factory that
+  calls `backends.available` or `backends.get` returns instead of hanging,
+  and a slow one no longer makes other threads wait. Threads that ask for a
+  new name at once may each call its factory; all get the same backend.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,

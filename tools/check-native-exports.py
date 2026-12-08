@@ -4,7 +4,7 @@
 """Report the native libraries' exported symbols, sizes and import time.
 
 Usage:
-    python tools/check-native-exports.py PACKAGE_ROOT [--max-exports N]
+    python tools/check-native-exports.py PACKAGE_ROOT [--max-exports N] [--samples N]
 
 PACKAGE_ROOT contains the ``cudaq_pulse`` package (``build/dev/python`` or
 ``site-packages``). For the two Python extensions (the main one and the
