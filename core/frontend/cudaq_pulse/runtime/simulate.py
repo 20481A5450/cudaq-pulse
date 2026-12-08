@@ -508,7 +508,11 @@ def simulate(
         For a program that calls classical functions, what answers each call,
         by function name: a Python callable taking the call's arguments (bits
         and levels as lists of ints, numbers as floats), by default the
-        function's own body. Each call's answer is bound to its path, and the
+        function's own body. A key that names no function the program calls,
+        nor a function's template name, raises ``NotFoundError`` naming the
+        key and the functions called, before anything is simulated; a program
+        that calls no classical function accepts and ignores any mapping.
+        Each call's answer is bound to its path, and the
         path is scheduled again, so answers that set amplitudes, frequencies,
         branches or wait lengths take effect exactly.
     readout:
