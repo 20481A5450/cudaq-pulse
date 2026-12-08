@@ -10,9 +10,9 @@ PACKAGE_ROOT contains the ``cudaq_pulse`` package (``build/dev/python`` or
 ``site-packages``). For the two Python extensions (the main one and the
 walk's, which a program loads on first use) and every runtime library under
 ``cudaq_pulse/lib`` it prints the file size and the number of exported
-(dynamic, defined) symbols, then the median time of ``import cudaq_pulse`` in
-fresh interpreters. With ``--max-exports``, exits 1 if an extension exports
-more symbols than that.
+(dynamic, defined) symbols, then the median time of ``import cudaq_pulse``
+in ``--samples`` fresh interpreters (default 5). With ``--max-exports``,
+exits 1 if an extension exports more symbols than that.
 """
 
 from __future__ import annotations

@@ -864,3 +864,11 @@ def test_native_exports_main_passes_within_max_exports(tmp_path, monkeypatch, ca
     out = capsys.readouterr().out
     assert "FAIL:" not in out
     assert "import cudaq_pulse: 0.0 ms (median)" in out
+
+
+def test_check_native_exports_refuses_a_tree_without_the_extensions(monkeypatch, tmp_path, capsys):
+    tool = _load("check-native-exports")
+    (tmp_path / "cudaq_pulse").mkdir()
+    monkeypatch.setattr(sys, "argv", ["check-native-exports.py", str(tmp_path)])
+    assert tool.main() == 1
+    assert "expected one _cudaq_pulse_native extension" in capsys.readouterr().out
