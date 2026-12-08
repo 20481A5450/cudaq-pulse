@@ -361,8 +361,8 @@ def test_a_handler_naming_no_function_of_the_program_is_an_error():
         r"'flip', 'remote' \(did you mean 'flip'\?\)",
     ):
         pulse.simulate(low, handlers={**good, "flp": good["flip"]}, levels=2)
-    with pytest.raises(pulse.NotFoundError, match=r"handlers names 'remot'"):
-        pulse.simulate(low, handlers={**good, "remot": good["remote"]}, levels=2)
+    with pytest.raises(pulse.NotFoundError, match=r"handlers names 'remote_typo'"):
+        pulse.simulate(low, handlers={**good, "remote_typo": good["remote"]}, levels=2)
 
 
 def test_an_answer_of_the_wrong_length_is_an_error_every_run():
