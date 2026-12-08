@@ -61,6 +61,7 @@ import threading
 import types
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import StrEnum
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -3616,12 +3617,15 @@ def _instruction_violations(
     lowered: ScheduledKernel, limits: Controller | None, system: ControlSystem | None
 ) -> list[str]:
     """The violations of ``max_instructions``: a controller holds the events
-    its export lists (each drive, readout, wait, change of a tone's phase or
-    frequency, sync, submission and answer it takes part in, as
-    ``ControlSystem._parts`` gives them), every execution of each, or a
-    rolled loop's body once on a controller that runs loops, as
+    its export lists (each drive, readout, wait, sync, submission and answer
+    it takes part in, and the changes of a tone the export lists apart from
+    the drives, as ``ControlSystem._parts`` gives them), every execution of
+    each, or a rolled loop's body once on a controller that runs loops, as
     ``max_pulses`` counts drives and readouts. Of *system*'s controllers when
-    it has several, else of *limits*."""
+    it has several, else of *limits*. One controller's are counted from the
+    walk that keeps loops rolled, a loop's body times its rounds; several
+    controllers' from every execution, which says which of them takes part
+    in each event."""
     several = system is not None and not system._one_box and len(system.controllers) > 1
     if several:
         assert system is not None
@@ -3630,47 +3634,111 @@ def _instruction_violations(
             for index, controller in enumerate(system.controllers)
             if controller.max_instructions is not None
         ]
-    else:
-        if limits is None and system is not None and len(system.controllers) == 1:
-            limits = system.controllers[0]
-        if limits is None or limits.max_instructions is None:
+        if not counted:
             return []
-        counted = [(0, limits)]
-    if not counted:
+        return _instructions_of_each(lowered, system, counted)
+    if limits is None and system is not None and len(system.controllers) == 1:
+        limits = system.controllers[0]
+    if limits is None or limits.max_instructions is None:
         return []
-    # Every execution of every event, as the export lists them: the walk of
-    # a check leaves the changes of the tones out.
+    module = lowered._concrete()
+    try:
+        with lowered._lock:
+            _, items, _ = module.controller_program(
+                _PARAMETERS, _AMPLITUDES, lowered.classical != (), True, None, exportable=False
+            )
+    except UnsupportedError:
+        # A program that holds a coupling line, which its check's view
+        # walks execution by execution only.
+        _, events, _, _, _ = _walk(lowered, values=False, waveforms=False)
+        held = sum(1 for e in events if not any(e["iteration"]))
+        text = _instructions_text(limits, len(events), held, partial(_rolled_loops, events))
+        return [] if text is None else [text]
+    total, held = _rolled_counts(items, True)
+    text = _instructions_text(limits, total, held, lambda: _rolled_loop_rounds(items))
+    return [] if text is None else [text]
+
+
+def _rolled_counts(items: Sequence[Mapping[str, Any]], first: bool) -> tuple[int, int]:
+    """The events of the walk *items* that keeps loops rolled: every
+    execution of each, and those of the first round of every loop around
+    them (*first*: of the rounds around *items*), as format /1 lists them
+    with an iteration of zeros."""
+    total = held = 0
+    for item in items:
+        if item["kind"] == "loop":
+            body = _rolled_counts(
+                item["body"],
+                first and not item.get("first_iteration", 0) and not any(item.get("iteration", ())),
+            )
+            total += item["trips"] * body[0]
+            held += body[1]
+        else:
+            total += 1
+            held += first and not any(item.get("iteration", ()))
+    return total, held
+
+
+def _rolled_loop_rounds(items: Sequence[Mapping[str, Any]]) -> list[tuple[int, int, int]]:
+    """Each outermost loop of the walk *items* that keeps loops rolled: its
+    rounds, its first start cycle and the events past its first round, as
+    ``_rolled_loops`` gives them from format /1."""
+    found = []
+    for item in items:
+        if item["kind"] == "loop" and item["trips"] > 1:
+            body = _rolled_counts(item["body"], False)[0]
+            starts = [e["start_cycles"] for e in item["body"] if e.get("start_cycles") is not None]
+            found.append((item["trips"], min(starts, default=0), (item["trips"] - 1) * body))
+    return found
+
+
+def _instructions_text(
+    controller: Controller,
+    total: int,
+    held: int,
+    loops: Callable[[], list[tuple[int, int, int]]],
+) -> str | None:
+    """The violation of *controller*'s ``max_instructions`` by a program of
+    *total* events, *held* of them in the first rounds of its loops; on a
+    controller that does not run loops, the rolled loops it unrolls, from
+    *loops*, as ``max_pulses`` names them."""
+    most = controller.max_instructions
+    assert most is not None
+    if controller._runs_loops:
+        if held <= most:
+            return None
+        return (
+            f"{held} instructions, a rolled loop's body counted once; the controller "
+            f"holds at most {most}"
+        )
+    if total <= most:
+        return None
+    text = f"{total} instructions; the controller holds at most {most}"
+    grown = loops()
+    if grown:
+        each = "; ".join(
+            f"the loop of {trips} iterations from cycle {start} holds {extra} more"
+            for trips, start, extra in grown
+        )
+        text += f". It does not support 'loop', so rolled loops are unrolled for it: {each}"
+    return text
+
+
+def _instructions_of_each(
+    lowered: ScheduledKernel, system: ControlSystem, counted: list[tuple[int, Controller]]
+) -> list[str]:
+    """``_instruction_violations`` of several controllers, *counted*."""
+    from ._system import _label
+
     lines, events, _, _, _ = _walk(lowered, values=False, waveforms=False)
-    parts: list[list[int]] = []
-    if several:
-        assert system is not None
-        parts = system._parts(events, system._owners(lines)[0])[0]
+    parts = system._parts(events, system._owners(lines)[0])[0]
     found = []
     for index, controller in counted:
-        mine = (
-            [e for e, part in zip(events, parts, strict=True) if index in part]
-            if several
-            else events
-        )
-        most = controller.max_instructions
-        assert most is not None
-        if controller._runs_loops:
-            held = sum(1 for e in mine if not any(e["iteration"]))
-            if held <= most:
-                continue
-            text = (
-                f"{held} instructions, a rolled loop's body counted once; the controller "
-                f"holds at most {most}"
-            )
-        else:
-            if len(mine) <= most:
-                continue
-            text = f"{len(mine)} instructions; the controller holds at most {most}"
-        if several:
-            from ._system import _label
-
-            text = f"{_label(index, controller)}: {text}"
-        found.append(text)
+        mine = [e for e, part in zip(events, parts, strict=True) if index in part]
+        held = sum(1 for e in mine if not any(e["iteration"]))
+        text = _instructions_text(controller, len(mine), held, partial(_rolled_loops, mine))
+        if text is not None:
+            found.append(f"{_label(index, controller)}: {text}")
     return found
 
 

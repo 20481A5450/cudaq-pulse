@@ -569,8 +569,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (line fetches and waveform constructors among them) and stopped tracing
   past the limit, naming the loop that unrolled it. It now counts, as
   `load` does, the events the controller's export lists: each drive,
-  readout, wait, change of a tone's phase or frequency, sync, submission and
-  answer the controller takes part in, every execution of each. A controller
+  readout, wait, sync, submission and answer the controller takes part in,
+  and each change of a tone the export lists apart from a drive (it folds
+  most into the next drive), every execution of each. A controller
   that runs loops holds a rolled loop's body once, as `max_pulses` counts it.
   A program with more is a `ControllerLimitError`, like the controller's
   other limits (`12 instructions, a rolled loop's body counted once; the
@@ -579,14 +580,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   below.
 - **A trace holds at most 100,000,000 operations.** A kernel that traces
   more, a loop unrolled for a very large number of rounds, is a
-  `CompilationError` that names the loop, about how many operations it
-  unrolls to, and how to keep it rolled: `the loop over
+  `CompilationError` that names the loop, about how many operations the
+  trace comes to in all, and how to keep it rolled: `the loop over
   range(0, 1000000000000000) traces more than 100,000,000 operations (about
-  1,000,000,000,000,000: ...); keep it rolled (...), or raise
-  compile(max_traced_operations=...)`. A `range()` loop of many rounds
-  whose first rounds each trace as many operations is refused as soon as
-  they are traced, where its rounds would pass the limit; any other kernel
-  when its trace reaches it. It holds whatever the control system;
+  1,000,000,000,000,001 in all: ...); keep it rolled (...), or raise
+  compile(max_traced_operations=...)`. A `range()` loop of many rounds whose body is
+  plain (no `break` or `return`, no Python-level `if`, no attribute or
+  method, no call into a function of the kernel's own) and whose first
+  rounds each trace as many operations is refused as soon as those are
+  traced, where its rounds would pass the limit; any other kernel when its
+  trace reaches it. It holds whatever the control system;
   `compile(..., max_traced_operations=n)` sets another limit. A loop that
   stays rolled traces its body once, whatever its rounds.
 - **A program past its controller's longest program is refused in one set
@@ -597,8 +600,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `wrong_argument`. Its schedule now refuses it, with the length it lasts
   and the code `limit_exceeded`, as for any program past the limit:
   `kernel 'shot' lasts 1004 cycles, more than controllers[0]'s
-  max_program_duration of 500 ns (1000 cycles); ...`. A call's float wait
-  lengths are still summed and refused at the call.
+  max_program_duration of 500 ns (1000 cycles); ...`. So is a call whose
+  float wait lengths take it past the limit (a `ValueError` at the call, in
+  the same words), where it said "with these wait lengths the program lasts
+  more than ... op after op". A program past 2**60 cycles, which no schedule
+  counts, names the controller's longest program as well.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`

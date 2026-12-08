@@ -173,7 +173,7 @@ def test_a_call_fits_exactly_when_its_lengths_written_in_fit(trips, bounds):
             if fits:
                 assert compiled.lower(Q[0], x, y) is not None, (x, y)
             else:
-                with pytest.raises(ValueError, match=r"Controller\.max_program_duration"):
+                with pytest.raises(ValueError, match=r"more than controllers\[0\]'s max_program"):
                     compiled.lower(Q[0], x, y)
     assert outcomes == {True, False}
     waits = compiled.lower(Q[0], float(lowest), float(lowest)).generic.waits
@@ -230,8 +230,10 @@ def test_a_call_checks_twenty_thousand_waits_of_one_float(shape):
     assert again.ok.__code__.co_code == waits.ok.__code__.co_code
     for checked in (waits, again):
         checked.check([k + 0.49])
-        with pytest.raises(ValueError, match=r"Controller\.max_program_duration"):
-            checked.check([k + 0.5])
+        # Past the sum no schedule fits: the check leaves the call to its
+        # schedule, which refuses it in the words of every program past the
+        # limit (below).
+        checked.check([k + 0.5])
     # The kernel takes two lines, so op after op it may last twice the
     # longest program; its schedule may not, and decides.
     assert waits.length[1:3] == (4_000_000, 1)
@@ -240,7 +242,7 @@ def test_a_call_checks_twenty_thousand_waits_of_one_float(shape):
     # One half more rounds every wait up a cycle.
     with pytest.raises(ValueError, match=r"lasts \d+ cycles, more than controllers\[0\]'s"):
         compiled.lower(Q[0], fits + 0.5)
-    with pytest.raises(ValueError, match=r"Controller\.max_program_duration"):
+    with pytest.raises(ValueError, match=r"lasts \d+ cycles, more than controllers\[0\]'s"):
         compiled.lower(Q[0], k + 0.5)
     # One length for the waits of one float, and one test of their bounds.
     assert len({id(w.length) for w in waits.waits}) == len({id(w.length) for w in again.waits}) == 1
@@ -951,8 +953,8 @@ def test_a_second_limit_keeps_the_module_under_the_lowest(monkeypatch, other, or
     waits = pulse.compile(one_float, control_system=machine).lower(Q[0], 4.0).generic.waits
     lowest = min(other, 1000)
     assert waits.length[1:3] == (lowest, 1)
-    with pytest.raises(ValueError, match=r"Controller\.max_program_duration"):
-        waits.check([float(lowest)])
+    # Past the sum the check leaves the call to its schedule.
+    waits.check([float(lowest)])
 
 
 # ── Such a wait with no highest length has nothing to hold to the limit ────

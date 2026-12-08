@@ -9529,9 +9529,15 @@ public:
     std::vector<int64_t> excess;
     bool waitInIf = false;
     auto tooLong = [&](size_t word) {
-      throw PackedValueError("the program lasts more than 2**60 cycles, more "
-                             "than a schedule counts",
-                             word);
+      throw PackedValueError(
+          controllerLimit
+              ? std::string("the program lasts more than 2**60 cycles, more "
+                            "than a schedule counts and than the longest "
+                            "program of the controller "
+                            "(Controller.max_program_duration)")
+              : std::string("the program lasts more than 2**60 cycles, more "
+                            "than a schedule counts"),
+          word);
     };
     auto lengthen = [&](int64_t cycles, size_t word) {
       int64_t &into = regions.empty()           ? serialCycles

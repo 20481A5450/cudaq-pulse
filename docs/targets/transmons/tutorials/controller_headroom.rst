@@ -115,8 +115,9 @@ How much of each limit
 Compiling for the control system checks every limit: a program that
 lowers is within all of them. ``summary(program)`` says how much of each it
 uses, and the export lists the instructions the controller holds: one
-event for each drive, readout, wait, sync and change of a tone, a kept
-loop's body once. Read them against the controller's fields:
+event for each drive, readout, wait and sync, and for each change of a tone
+the export lists apart from a drive (it folds most into the next drive), a
+kept loop's body once. Read them against the controller's fields:
 
 .. code-block:: python
 

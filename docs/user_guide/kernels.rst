@@ -460,12 +460,16 @@ trace holds at most 100,000,000 operations
 (``compile(..., max_traced_operations=n)`` sets another limit): past it,
 tracing stops with a ``CompilationError`` at the line of the loop that
 unrolled it, naming the loop, about how many operations it unrolls to and
-how to keep it rolled. A ``range()`` loop of many rounds whose first rounds
-each trace as many operations is refused as soon as those are traced,
-where its rounds would pass the limit. A controller given
+how to keep it rolled. A ``range()`` loop of many rounds whose body is
+plain (no ``break`` or ``return``, no Python-level ``if``, no attribute or
+method, no call into a function of the kernel's own) and whose first
+rounds each trace as many operations is refused as soon as those are
+traced, where its rounds would pass the limit. A controller given
 ``Controller(max_instructions=n)`` holds at most ``n`` instructions: the
-events of its export, each drive, readout, wait, change of a tone's phase
-or frequency, sync, submission and answer, every execution of each. A
+events of its export, each drive, readout, wait, sync, submission and
+answer, and each change of a tone's phase or frequency the export lists
+apart from a drive (most are folded into the next drive), every execution
+of each. A
 controller that runs loops holds a rolled loop's body once. The scheduled
 program is counted, as ``max_pulses`` counts its drives and readouts, and
 a program with more is a ``ControllerLimitError``
@@ -496,11 +500,12 @@ operation of such a controller comes after its answer.
 Building the module from the traced kernel also sums the program op after
 op, every iteration of its loops (the longer arm of an ``if``). The
 operations of one line follow each other, so a program on ``n`` lines that
-fits sums to at most ``n`` times the limit: a call whose float wait lengths
-take the sum past that is a ``ValueError``, and a program whose schedule is
-longer than the limit is refused by its schedule, with the length it lasts,
-whatever its sum. Past 2**60 cycles the sum is a ``CompilationError`` at
-the op or loop that passes them. A line's ``delay_ns``
+fits sums to at most ``n`` times the limit. A program, or a call with its
+float wait lengths, whose schedule is longer than the limit is refused by
+its schedule, with the length it lasts (a ``ValueError`` at the call).
+Past 2**60 cycles the sum is a ``CompilationError`` at the op or loop that
+passes them, which names the controller's longest program where there is
+one. A line's ``delay_ns``
 counts too: a delay longer than 2**60 cycles, or one that takes the
 scheduled program past them, is a ``CompilationError``.
 

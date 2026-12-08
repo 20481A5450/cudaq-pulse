@@ -141,10 +141,13 @@ def test_an_unpickled_module_checks_waits_in_ifs_as_compiled():
     assert again.length == waits.length and len(waits.length) == 5
     assert again.ok.__code__.co_code == waits.ok.__code__.co_code
     again.check([5000.0, 4.0])
-    # Within twice the longest program the sum passes, and the schedule decides.
+    # Within twice the longest program the sum passes, and the schedule
+    # decides; past it too, in the words of every program past the limit.
     again.check([5000.0, 6000.0])
-    with pytest.raises(ValueError, match=LIMIT):
-        again.check([5000.0, 16_000.0])
+    again.check([5000.0, 16_000.0])
+    compiled = pulse.compile(_kernel("longer other arm"), control_system=MACHINE)
+    with pytest.raises(ValueError, match=r"lasts \d+ cycles, more than controllers\[0\]'s"):
+        compiled.lower(Q[0], 5000.0, 16_000.0)
 
 
 def test_waits_outside_ifs_keep_the_sum():
