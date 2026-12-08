@@ -118,6 +118,13 @@ def test_a_waveform_length_is_scheduled_again_as_a_fresh_compile(policy, shape):
         assert_same(call.rebind({"length": n}), fresh)
         assert_same(compiled.lower(a, b, n, 0.25), fresh)
         assert_same(call.generic.bind([n, 0.25]), fresh)
+        # Other amplitudes at that length: the second takes the schedule the
+        # first made, the third the module kept for that length.
+        rebound = call.rebind({"length": n})
+        for amplitude in (0.3, -0.125, 0.3):
+            again = pulse.compile(_shaped(shape, n), schedule=policy).lower(a, b, n, amplitude)
+            assert_same(rebound.rebind({"amplitude": amplitude}), again)
+        assert max(e.duration_cycles for e in fresh.schedule) >= 2 * n
         assert max(e.duration_cycles for e in fresh.schedule) >= 2 * n
     # One compile for every length.
     assert compiled.cache_info().compiled == 1

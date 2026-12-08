@@ -831,7 +831,10 @@ runtime parameters, so a sweep over a delay compiles once:
   wait. ``lower()`` only binds the values; the schedule, ``mlir()`` and the
   simulation of a call come from the module with them bound and scheduled
   again, which takes tens of microseconds, not a compile: such a call is
-  ``rescheduled``.
+  ``rescheduled``. A call whose values set the same lengths as the call
+  before it (only an amplitude, a phase or a frequency changed) is not
+  scheduled again: the module scheduled for those lengths is kept and
+  takes the call's other values, as a waveform's length does too.
 - ``wait(line, length, bounds=(lowest, highest))`` bounds the length, in
   cycles or as times; ``highest`` may be ``None``, and without ``bounds`` the length
   only has to be non-negative. A call whose length is not finite, is

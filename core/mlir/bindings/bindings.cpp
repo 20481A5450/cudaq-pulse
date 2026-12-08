@@ -30,6 +30,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 
 #include "llvm/ADT/StringMap.h"
@@ -7654,6 +7655,16 @@ public:
       result.verified();
       return result;
     }
+    bool lengths = false;
+    if (!placed && i64_args.empty()) {
+      if (std::optional<PulseModule> timed =
+              withLastLengths(f64_args, schedule, maxDrives, maxReadouts,
+                              readoutLatency, switchPenalty)) {
+        sortConstants(*timed->module_);
+        return std::move(*timed);
+      }
+      lengths = lastLengths_ && lastLengths_->reuses;
+    }
     auto clonedModule = source().clone();
     auto funcOp = clonedModule.lookupSymbol<mlir::func::FuncOp>("main");
     if (!funcOp)
@@ -7714,12 +7725,255 @@ public:
       // are what is wrong: an error of the values.
       pulse::rethrowPastProgramLimit(error);
     }
+    // In the order withLastLengths() leaves them too.
+    if (lengths)
+      sortConstants(*result.module_);
     // Verified, or trusted as the verified module it is rescheduled from.
     result.verified();
     return result;
   }
 
 private:
+  /// specialize() of a module whose schedule depends on some of its float
+  /// arguments (lengths) and not on others (amplitudes and the like), for a
+  /// call whose lengths are the last call's: the module with those lengths
+  /// put in and scheduled (made the second time they come, and kept until
+  /// other lengths come), specialized with the call's other values, as a
+  /// module compiled with those lengths is. Such a call is not scheduled
+  /// again. None for other lengths, which specialize() schedules in one
+  /// step, and for a module whose schedule depends on none of its values or
+  /// on all of them. Both ways give the same module: the same operations,
+  /// and the constants in one order (sortConstants). Called with the lock
+  /// held.
+  [[gnu::noinline]] std::optional<PulseModule>
+  withLastLengths(const std::vector<double> &f64_args,
+                  const std::string &schedule, int64_t maxDrives,
+                  int64_t maxReadouts, int64_t readoutLatency,
+                  int64_t switchPenalty) {
+    if (!lastLengths_) [[unlikely]]
+      lastLengths_ = std::make_unique<LastLengths>();
+    LastLengths &last = *lastLengths_;
+    if (last.version != version_.load()) [[unlikely]]
+      readLengths();
+    if (!last.reuses || f64_args.size() != last.fixed.size())
+      return std::nullopt;
+    llvm::SmallString<128> key;
+    auto put = [&key](const void *data, size_t size) {
+      key.append(static_cast<const char *>(data),
+                 static_cast<const char *>(data) + size);
+    };
+    for (size_t k = 0; k < f64_args.size(); ++k)
+      if (last.fixed[k])
+        put(&f64_args[k], 8);
+    int64_t options[4] = {maxDrives, maxReadouts, readoutLatency,
+                          switchPenalty};
+    put(options, sizeof options);
+    key += schedule;
+    if (key.str() != last.key) {
+      // New lengths are scheduled in one step; once they recur, the
+      // module with them put in is made and kept.
+      last.key.assign(key.data(), key.size());
+      last.timed.reset();
+      return std::nullopt;
+    }
+    if (!last.timed)
+      last.timed = std::make_unique<PulseModule>(
+          withLengths(f64_args, schedule, maxDrives, maxReadouts,
+                      readoutLatency, switchPenalty));
+    std::vector<double> kept;
+    for (size_t k = 0; k < f64_args.size(); ++k)
+      if (!last.fixed[k])
+        kept.push_back(f64_args[k]);
+    return last.timed->specialize(kept, {}, schedule, maxDrives, maxReadouts,
+                                  readoutLatency, switchPenalty);
+  }
+
+  /// Put the constants of main's body at its start in one order, by type
+  /// and then by value, one of each and none that no op uses. Where they
+  /// stand, and whether a fold left a second of one, depends on the order
+  /// the values were folded in, which differs between a module specialized
+  /// in one step and one specialized in two (withLastLengths()). Constants
+  /// are pure: they may stand anywhere before their uses.
+  static void sortConstants(mlir::ModuleOp module) {
+    // main, found without making its name an attribute.
+    mlir::func::FuncOp main;
+    for (auto function : module.getOps<mlir::func::FuncOp>())
+      if (function.getSymName() == "main") {
+        main = function;
+        break;
+      }
+    if (!main || main.getBody().empty())
+      return;
+    mlir::Block &entry = main.getBody().front();
+    // A constant's place in the order: its kind (index, integer, float or
+    // another, printed in `printed`), its width and its bits.
+    struct Key {
+      unsigned kind, width;
+      uint64_t bits;
+      size_t printed; // in `printed`, for another kind
+      mlir::Operation *op;
+    };
+    llvm::SmallVector<Key, 32> constants;
+    llvm::SmallVector<std::string, 0> printed;
+    for (mlir::Operation &op : llvm::make_early_inc_range(entry)) {
+      auto constant = mlir::dyn_cast<mlir::arith::ConstantOp>(op);
+      if (!constant)
+        continue;
+      if (op.use_empty()) {
+        op.erase();
+        continue;
+      }
+      mlir::Attribute value = constant.getValue();
+      if (auto integer = mlir::dyn_cast<mlir::IntegerAttr>(value);
+          integer && integer.getValue().getBitWidth() <= 64) {
+        const llvm::APInt &bits = integer.getValue();
+        constants.push_back(
+            {mlir::isa<mlir::IndexType>(integer.getType()) ? 0u : 1u,
+             bits.getBitWidth(), bits.getZExtValue(), 0, &op});
+      } else if (auto real = mlir::dyn_cast<mlir::FloatAttr>(value);
+                 real && llvm::APFloat::getSizeInBits(
+                             real.getValue().getSemantics()) <= 64) {
+        // By the bits, so that -0.0 and 0.0 are told apart.
+        llvm::APInt bits = real.getValue().bitcastToAPInt();
+        constants.push_back(
+            {2, bits.getBitWidth(), bits.getZExtValue(), 0, &op});
+      } else {
+        std::string text;
+        llvm::raw_string_ostream os(text);
+        op.getResult(0).getType().print(os);
+        os << ' ';
+        value.print(os);
+        printed.push_back(std::move(text));
+        constants.push_back({3, 0, 0, printed.size() - 1, &op});
+      }
+    }
+    auto less = [&printed](const Key &a, const Key &b) {
+      if (a.kind != b.kind)
+        return a.kind < b.kind;
+      if (a.kind == 3)
+        return printed[a.printed] < printed[b.printed];
+      return std::tie(a.width, a.bits) < std::tie(b.width, b.bits);
+    };
+    // Equal keys keep their order: the first of them is the one kept.
+    if (!std::is_sorted(constants.begin(), constants.end(), less))
+      std::stable_sort(constants.begin(), constants.end(), less);
+    // One of each, in that order at the start of the body.
+    mlir::Operation *previous = nullptr;
+    const Key *kept = nullptr;
+    for (const Key &key : constants) {
+      mlir::Operation *op = key.op;
+      if (kept && !less(*kept, key)) {
+        op->getResult(0).replaceAllUsesWith(previous->getResult(0));
+        op->erase();
+        continue;
+      }
+      if (previous ? op->getPrevNode() != previous : op != &entry.front()) {
+        if (previous)
+          op->moveAfter(previous);
+        else
+          op->moveBefore(&entry.front());
+      }
+      previous = op;
+      kept = &key;
+    }
+  }
+
+  /// Which float arguments of main set something the schedule depends on:
+  /// all but those that reach only amplitudes, phases, frequencies and
+  /// other waveform parameters (parameter_roles()). They are put into the
+  /// module withLastLengths() keeps. No argument of another type is taken.
+  [[gnu::cold]] void readLengths() {
+    LastLengths &last = *lastLengths_;
+    last = LastLengths();
+    last.version = version_.load();
+    auto main = source().lookupSymbol<mlir::func::FuncOp>("main");
+    if (!main || main.getBody().empty())
+      return;
+    for (mlir::Type type : main.getArgumentTypes())
+      if (!mlir::isa<mlir::FloatType, pulse::QuditType>(type))
+        return;
+    static const std::set<std::string> values = {"amplitude", "phase",
+                                                 "frequency", "shape"};
+    bool fixed = false, kept = false;
+    for (const std::vector<std::string> &roles : parameter_roles()) {
+      bool value =
+          !roles.empty() && llvm::all_of(roles, [](const std::string &role) {
+            return values.count(role) != 0;
+          });
+      last.fixed.push_back(!value);
+      fixed |= !value;
+      kept |= value;
+    }
+    last.reuses = fixed && kept;
+  }
+
+  /// This module with the float arguments readLengths() marks put in as
+  /// constants, the others kept, and scheduled.
+  [[gnu::cold]] PulseModule withLengths(const std::vector<double> &f64_args,
+                                        const std::string &schedule,
+                                        int64_t maxDrives, int64_t maxReadouts,
+                                        int64_t readoutLatency,
+                                        int64_t switchPenalty) {
+    auto cloned = source().clone();
+    auto funcOp = cloned.lookupSymbol<mlir::func::FuncOp>("main");
+    mlir::Block &entry = funcOp.getBody().front();
+    mlir::OpBuilder builder(ctx_.get());
+    builder.setInsertionPointToStart(&entry);
+    llvm::BitVector erased(entry.getNumArguments());
+    llvm::SmallVector<mlir::Value> bound;
+    size_t k = 0;
+    for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+      mlir::BlockArgument arg = entry.getArgument(i);
+      if (mlir::isa<pulse::QuditType>(arg.getType())) {
+        erased.set(i);
+        continue;
+      }
+      if (!lastLengths_->fixed[k++])
+        continue;
+      mlir::Value constant = mlir::arith::ConstantFloatOp::create(
+          builder, funcOp.getLoc(), builder.getF64Type(),
+          llvm::APFloat(f64_args[k - 1]));
+      arg.replaceAllUsesWith(constant);
+      bound.push_back(constant);
+      erased.set(i);
+    }
+    (void)funcOp.eraseArguments(erased);
+    foldBinding(cloned, bound, false);
+    PulseModule result(ctx_, mlir::OwningOpRef<mlir::ModuleOp>(cloned));
+    result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
+    result.runTime_ = runTime_;
+    // Its specialize() folds as this module's does.
+    result.rewrites_ = rewrites_;
+    result.keepSource();
+    try {
+      runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
+                  readoutLatency, switchPenalty,
+                  "specialize: pass pipeline failed", specialized_.frameChanges,
+                  verifyEverything());
+    } catch (const std::runtime_error &error) {
+      pulse::rethrowPastProgramLimit(error);
+    }
+    result.verified();
+    return result;
+  }
+
+  struct LastLengths {
+    uint64_t version =
+        UINT64_MAX; // of this module when its arguments were read
+    // By float argument of main: whether it sets something the schedule
+    // depends on; whether some do and some do not.
+    llvm::SmallVector<bool, 8> fixed;
+    bool reuses = false;
+    // The last call's values of those arguments and schedule options, and
+    // the module scheduled with them once they recur.
+    std::string key;
+    std::unique_ptr<PulseModule> timed;
+  };
+  // Made by the first specialize() of the module: a module that is never
+  // specialized, such as each one specialize() makes, holds none.
+  std::unique_ptr<LastLengths> lastLengths_;
+
   struct SymbolicParameter {
     size_t slot;
     size_t argument;

@@ -97,6 +97,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   length under `replace_idle`, which reads the program's idle windows from
   a schedule. Before, every new length compiled the kernel again, with a
   warning.
+- **A call that changes no length is not scheduled again.** A compiled
+  kernel whose float values set a length (a wait's or a waveform's)
+  scheduled its module again on every call with new values, even when only
+  an amplitude changed. The module scheduled for the last call's lengths is
+  now kept, and a call with the same lengths and other amplitudes, phases
+  or frequencies takes it, with those values put in and folded as a compile
+  of those lengths puts them in. Every call gives the module it gave
+  before, the same in text whichever call came first. A call with new
+  lengths costs what it did.
 - **A function a call runs is timed again for another length.** A gate
   definition in a system file, or a function of a loaded module that a call
   runs, is timed at the numbers it is written with. A call that passes it
