@@ -1,0 +1,741 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// pulse-program-window{start=S end=E}: the operations of a scheduled program
+// that start in [S, E), as a program of their own that starts at S.
+//
+// A controller that holds too few instructions for a whole program runs it
+// as several programs, one after another in one shot. Each is one window of
+// the whole schedule, cut where every line is idle and no branch is open
+// (the caller finds such places). Here:
+//
+// 1. A top-level loop that the window's edge runs through is split by its
+//    rounds: the rounds before the edge, each round the edge falls in
+//    written out (its ops at that round's times), and the rounds after it,
+//    each a loop of its own. The rounds of a loop that starts later than
+//    round 0 keep their counter's values (the loop's lower bound moves) and
+//    their times (each op's start moves by the rounds it skipped times its
+//    period). A readout says which round of the kernel it is
+//    (pulse.readout_iteration), so a window's results name the same rounds
+//    as the whole's. A round written out may hold loops of its own: they
+//    are split in turn.
+// 2. Every top-level operation is then before the window, in it, or after
+//    it. One that runs across an edge fails the window.
+// 3. Each operation outside the window is removed and hands its lines and
+//    tones on: what used a line or a tone it gave uses the one it took. A
+//    loop or a branch outside the window is removed whole. An outcome that
+//    an operation in the window reads from outside it fails the window.
+// 4. The window's operations move S cycles earlier.
+// 5. A tone whose allocation states pulse.window_tone starts there: a
+//    pulse.set_frequency and a pulse.set_phase at cycle 0.
+//
+// A sync takes no time and holds no start: it lies where its lines are
+// when it is reached, after the latest operation on each of them.
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/IRMapping.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Transforms/RegionUtils.h"
+
+#include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
+#include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
+
+#define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/CouplingLineType.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseTypes.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
+#include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
+
+#include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
+#define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Classical/ClassicalTypes.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
+
+#include "cudaq-pulse/Analysis/Execution.h"
+#include "cudaq-pulse/Analysis/LineTrace.h"
+#include "cudaq-pulse/Analysis/Timing.h"
+#include "cudaq-pulse/Transforms/ProgramWindow.h"
+
+#include <cmath>
+#include <limits>
+#include <optional>
+
+namespace pulse {
+namespace {
+
+/// On every tone allocation of a module before it is cut: its number, by
+/// which the windows of one module find the same tone.
+constexpr llvm::StringLiteral kWindowRootAttr = "pulse.window_root";
+
+/// What a window does not take, by op name.
+bool refused(mlir::Operation *op) {
+  llvm::StringRef name = op->getName().getStringRef();
+  return name == "pulse.schedule_block" || name == "pulse.call" ||
+         name == "pulse.move" || name == "pulse.drive_baseband" ||
+         name == "pulse.get_coupling_line" || name == "pulse.leave_if" ||
+         name == "pulse.iq_acquire" || name.starts_with("classical.");
+}
+
+/// Where timed ops lie over the rounds of the loops around them: the first
+/// cycle one starts at (`lo`), the last cycle one starts at (`last`), and
+/// the last cycle one ends at (`hi`). A zero-length op at a window's edge
+/// lies in the window that starts there, so an op lies before an edge where
+/// it starts before it (and ends by it), and after it where it starts at it
+/// or later.
+struct Span {
+  int64_t lo = std::numeric_limits<int64_t>::max();
+  int64_t last = std::numeric_limits<int64_t>::min();
+  int64_t hi = std::numeric_limits<int64_t>::min();
+  bool any = false;
+  void add(const Span &other) {
+    lo = std::min(lo, other.lo);
+    last = std::max(last, other.last);
+    hi = std::max(hi, other.hi);
+    any = true;
+  }
+  /// Whether it lies on both sides of `cut`.
+  bool across(int64_t cut) const {
+    return any && lo < cut && (hi > cut || last >= cut);
+  }
+};
+
+/// The span of timed op `op` over the rounds of the loops around it,
+/// skipping the first `skip` of them (they stay at their round 0); none for
+/// an op that is not timed or is in a loop that runs no round.
+std::optional<Span> spanOf(mlir::Operation *op, size_t skip = 0,
+                           mlir::Operation *root = nullptr) {
+  std::optional<int64_t> start = startCycles(op);
+  if (!start)
+    return std::nullopt;
+  Span span;
+  span.lo = span.last = *start;
+  span.hi = *start + durationCycles(op).value_or(0);
+  span.any = true;
+  auto loops = enclosingLoops(op, root);
+  llvm::ArrayRef<int64_t> periods = periodCycles(op);
+  for (size_t l = 0; l < loops.size() && l + skip < periods.size(); ++l) {
+    std::optional<int64_t> trips = constantTripCount(loops[l]);
+    if (!trips || *trips == 0)
+      return std::nullopt;
+    int64_t extent = (*trips - 1) * periods[l + skip];
+    if (extent < 0) {
+      span.lo += extent;
+    } else {
+      span.last += extent;
+      span.hi += extent;
+    }
+  }
+  return span;
+}
+
+/// The kernel round of readout `op` as pulse.readout_iteration states it,
+/// with every loop around it: three numbers per loop of the kernel.
+llvm::SmallVector<int64_t> iterationMap(mlir::Operation *op, size_t loops) {
+  if (auto map =
+          op->getAttrOfType<mlir::DenseI64ArrayAttr>(kReadoutIterationAttr))
+    return llvm::SmallVector<int64_t>(map.asArrayRef());
+  llvm::SmallVector<int64_t> map;
+  for (size_t depth = 0; depth < loops; ++depth)
+    map.append({static_cast<int64_t>(depth), 1, 0});
+  return map;
+}
+
+bool isReadout(mlir::Operation *op) { return mlir::isa<ReadoutOp>(op); }
+
+/// The ops of `scope` (a loop's copy or a round written out of it): the
+/// outermost loop of each, the loop being split, skips `rounds` rounds
+/// (`peeled`: the round is written out, and that loop is no longer around
+/// them).
+void moveRounds(mlir::Operation *scope, int64_t rounds, bool peeled) {
+  scope->walk([&](mlir::Operation *op) {
+    llvm::ArrayRef<int64_t> periods = periodCycles(op);
+    std::optional<int64_t> start = startCycles(op);
+    if (start && !periods.empty()) {
+      if (isReadout(op)) {
+        llvm::SmallVector<int64_t> map = iterationMap(op, periods.size());
+        for (size_t i = 0; i + 2 < map.size(); i += 3) {
+          if (map[i] == 0) {
+            map[i + 2] += map[i + 1] * rounds;
+            if (peeled) {
+              map[i] = -1;
+              map[i + 1] = 0;
+            }
+          } else if (peeled && map[i] > 0) {
+            --map[i];
+          }
+        }
+        op->setAttr(kReadoutIterationAttr,
+                    mlir::DenseI64ArrayAttr::get(op->getContext(), map));
+      }
+      int64_t moved = *start + rounds * periods.front();
+      llvm::SmallVector<int64_t> kept(periods);
+      if (peeled)
+        kept.erase(kept.begin());
+      setStartCycles(op, moved);
+      setPeriodCycles(op, kept);
+    }
+  });
+}
+
+/// A range of rounds [first, last) of a loop that stays a loop, or one
+/// round written out (last == first + 1, written).
+struct Rounds {
+  int64_t first;
+  int64_t last;
+  bool written;
+};
+
+/// `loop`, at the top of the function, as `parts` in order: loops and
+/// rounds written out, each taking what the one before it gives.
+void rebuild(mlir::scf::ForOp loop, llvm::ArrayRef<Rounds> parts) {
+  mlir::OpBuilder b(loop);
+  mlir::Location loc = loop.getLoc();
+  int64_t lb = *constantIndex(loop.getLowerBound());
+  int64_t step = *constantIndex(loop.getStep());
+  auto index = [&](int64_t value) -> mlir::Value {
+    return mlir::arith::ConstantIndexOp::create(b, loc, value);
+  };
+  llvm::SmallVector<mlir::Value> current(loop.getInitArgs());
+  mlir::Block *body = loop.getBody();
+  for (const Rounds &part : parts) {
+    if (part.last <= part.first)
+      continue;
+    if (!part.written) {
+      auto made = mlir::scf::ForOp::create(
+          b, loc, index(lb + part.first * step), index(lb + part.last * step),
+          loop.getStep(), current);
+      for (mlir::NamedAttribute attribute : loop->getAttrs())
+        made->setAttr(attribute.getName(), attribute.getValue());
+      mlir::Block *into = made.getBody();
+      if (!into->empty())
+        into->getTerminator()->erase();
+      mlir::IRMapping map;
+      map.map(loop.getInductionVar(), made.getInductionVar());
+      for (auto [from, to] :
+           llvm::zip(loop.getRegionIterArgs(), made.getRegionIterArgs()))
+        map.map(from, to);
+      mlir::OpBuilder inner = mlir::OpBuilder::atBlockEnd(into);
+      for (mlir::Operation &op : body->getOperations())
+        inner.clone(op, map);
+      moveRounds(made, part.first, false);
+      current.assign(made.getResults().begin(), made.getResults().end());
+      continue;
+    }
+    mlir::IRMapping map;
+    map.map(loop.getInductionVar(), index(lb + part.first * step));
+    for (auto [from, to] : llvm::zip(loop.getRegionIterArgs(), current))
+      map.map(from, to);
+    for (mlir::Operation &op : body->without_terminator()) {
+      mlir::Operation *copy = b.clone(op, map);
+      moveRounds(copy, part.first, true);
+    }
+    llvm::SmallVector<mlir::Value> next;
+    for (mlir::Value yielded : body->getTerminator()->getOperands())
+      next.push_back(map.lookupOrDefault(yielded));
+    current = std::move(next);
+  }
+  for (auto [result, value] : llvm::zip(loop.getResults(), current))
+    result.replaceAllUsesWith(value);
+  loop.erase();
+}
+
+/// The rounds of `loop` (at the top of the function) by where they lie
+/// against the edges `start` and `end`; whether it had to be split.
+/// Fails where its ops repeat at different periods.
+mlir::FailureOr<bool> split(mlir::scf::ForOp loop, int64_t start, int64_t end,
+                            std::string &error) {
+  std::optional<int64_t> trips = constantTripCount(loop);
+  if (!trips) {
+    error = "a loop's bounds are not constants";
+    return mlir::failure();
+  }
+  if (*trips == 0)
+    return false;
+  // Round r of each op lies at its round 0 moved r of its periods (the
+  // ops of different lines may repeat at different periods).
+  struct Repeat {
+    Span span;
+    int64_t period;
+  };
+  llvm::SmallVector<Repeat> repeats;
+  loop.getBody()->walk([&](mlir::Operation *op) {
+    llvm::ArrayRef<int64_t> periods = periodCycles(op);
+    if (periods.empty())
+      return;
+    if (std::optional<Span> span = spanOf(op, 1, loop))
+      repeats.push_back({*span, periods.front()});
+  });
+  if (repeats.empty())
+    return false;
+  const int64_t n = *trips;
+  // The rounds that lie before `cut`: each op starts before it and ends
+  // by it.
+  auto before = [&](int64_t cut) -> int64_t {
+    int64_t count = n;
+    for (const Repeat &repeat : repeats) {
+      int64_t latest =
+          std::min(cut - 1 - repeat.span.last, cut - repeat.span.hi);
+      int64_t k;
+      if (latest < 0)
+        k = 0;
+      else if (repeat.period <= 0)
+        k = n;
+      else
+        k = std::min(n, latest / repeat.period + 1);
+      count = std::min(count, k);
+    }
+    return count;
+  };
+  // The first round that lies after `cut`: each op starts at it or later.
+  auto after = [&](int64_t cut) -> int64_t {
+    int64_t first = 0;
+    for (const Repeat &repeat : repeats) {
+      int64_t missing = cut - repeat.span.lo;
+      int64_t k;
+      if (missing <= 0)
+        k = 0;
+      else if (repeat.period <= 0)
+        k = n;
+      else
+        k = std::min(n, (missing + repeat.period - 1) / repeat.period);
+      first = std::max(first, k);
+    }
+    return first;
+  };
+  int64_t a1 = before(start), b1 = after(start);
+  int64_t a2 = before(end), b2 = after(end);
+  // Each round an edge falls in is written out; lines that repeat at
+  // different periods drift apart, and past this many rounds across one
+  // edge the window is refused rather than the loop written out.
+  constexpr int64_t kMostWritten = 256;
+  if (b1 - a1 > kMostWritten || b2 - a2 > kMostWritten) {
+    error = "the rounds of a loop lie across the cut too far apart (its "
+            "lines repeat at different periods): " +
+            std::to_string(std::max(b1 - a1, b2 - a2)) +
+            " rounds would be written out";
+    return mlir::failure();
+  }
+  llvm::SmallVector<Rounds> parts;
+  if (b1 <= a2) {
+    parts = {{0, a1, false}};
+    for (int64_t r = a1; r < b1; ++r)
+      parts.push_back({r, r + 1, true});
+    parts.push_back({b1, a2, false});
+    for (int64_t r = a2; r < b2; ++r)
+      parts.push_back({r, r + 1, true});
+    parts.push_back({b2, n, false});
+  } else {
+    // The window is shorter than the rounds that lie across it.
+    parts = {{0, a1, false}};
+    for (int64_t r = a1; r < b2; ++r)
+      parts.push_back({r, r + 1, true});
+    parts.push_back({b2, n, false});
+  }
+  int64_t kept = 0;
+  for (const Rounds &part : parts)
+    kept += part.last > part.first;
+  if (kept <= 1 && !llvm::any_of(parts, [](const Rounds &part) {
+        return part.written && part.last > part.first;
+      }))
+    return false;
+  rebuild(loop, parts);
+  return true;
+}
+
+/// The function's body with no top-level loop across an edge.
+mlir::LogicalResult splitLoops(mlir::Block &body, int64_t start, int64_t end,
+                               std::string &error) {
+  bool again = true;
+  while (again) {
+    again = false;
+    for (mlir::Operation &op : body.without_terminator()) {
+      auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op);
+      if (!loop)
+        continue;
+      mlir::FailureOr<bool> changed = split(loop, start, end, error);
+      if (mlir::failed(changed))
+        return mlir::failure();
+      if (*changed) {
+        again = true;
+        break;
+      }
+    }
+  }
+  return mlir::success();
+}
+
+/// Where a top-level op lies: its span of cycles (a sync's time), or none
+/// for an op that takes no time and holds no timed op.
+llvm::DenseMap<mlir::Operation *, Span> placeOps(mlir::Block &body) {
+  llvm::DenseMap<mlir::Operation *, Span> place;
+  AllocationTracer allocation;
+  llvm::DenseMap<mlir::Operation *, int64_t> reached;
+  auto lineOf = [](mlir::Operation *op) -> mlir::Value {
+    for (mlir::Value operand : op->getOperands())
+      if (mlir::isa<DriveLineType, ReadoutLineType>(operand.getType()))
+        return operand;
+    return {};
+  };
+  for (mlir::Operation &op : body.without_terminator()) {
+    if (auto sync = mlir::dyn_cast<SyncOp>(op)) {
+      int64_t time = 0;
+      llvm::SmallVector<mlir::Operation *, 4> roots;
+      for (mlir::Value line : sync.getOperands()) {
+        mlir::Operation *root = allocation(line);
+        roots.push_back(root);
+        if (auto it = reached.find(root); it != reached.end())
+          time = std::max(time, it->second);
+      }
+      for (mlir::Operation *root : roots)
+        reached[root] = time;
+      Span span;
+      span.lo = span.last = span.hi = time;
+      span.any = true;
+      place[&op] = span;
+      continue;
+    }
+    Span span;
+    op.walk([&](mlir::Operation *inner) {
+      std::optional<Span> found = spanOf(inner);
+      if (!found)
+        return;
+      span.add(*found);
+      if (mlir::Value line = lineOf(inner)) {
+        int64_t &end = reached[allocation(line)];
+        end = std::max(end, found->hi);
+      }
+    });
+    if (span.any)
+      place[&op] = span;
+  }
+  return place;
+}
+
+/// The value `value` (a result of top-level `op`, a line or a tone) is a
+/// version of from before `op`: what it continues once `op` and what it
+/// holds are gone. Null where the chain leads nowhere.
+mlir::Value handedOn(mlir::Value value, mlir::Operation *op) {
+  auto inside = [&](mlir::Value v) {
+    return op->isAncestor(v.getParentBlock()->getParentOp());
+  };
+  mlir::Value earlier = linearPredecessor(value);
+  while (earlier && inside(earlier))
+    earlier = linearPredecessor(earlier);
+  return earlier;
+}
+
+/// Whether nothing reads `value`: each of its uses starts a loop's carried
+/// value that each round sets before it is read (the round never reads it,
+/// it only hands it on), and what that loop gives for it is read by nothing
+/// either. A kernel's name rebound in a loop (an outcome a round measures)
+/// is carried so.
+bool unread(mlir::Value value) {
+  for (mlir::OpOperand &use : value.getUses()) {
+    auto loop = mlir::dyn_cast<mlir::scf::ForOp>(use.getOwner());
+    if (!loop || use.getOperandNumber() < loop.getNumControlOperands())
+      return false;
+    unsigned at = use.getOperandNumber() - loop.getNumControlOperands();
+    mlir::BlockArgument carried = loop.getRegionIterArgs()[at];
+    mlir::Operation *yield = loop.getBody()->getTerminator();
+    for (mlir::OpOperand &inner : carried.getUses())
+      if (inner.getOwner() != yield || inner.getOperandNumber() != at)
+        return false;
+    if (!unread(loop.getResult(at)))
+      return false;
+  }
+  return true;
+}
+
+/// Removes top-level `op`, handing its lines and tones on.
+mlir::LogicalResult removeOp(mlir::Operation *op, std::string &error) {
+  for (mlir::OpResult result : op->getResults()) {
+    if (result.use_empty())
+      continue;
+    if (!isLinearPulseType(result.getType()) && unread(result)) {
+      // Nothing reads it: a value no program has stands in.
+      mlir::OpBuilder b(op);
+      result.replaceAllUsesWith(
+          mlir::ub::PoisonOp::create(b, op->getLoc(), result.getType()));
+      continue;
+    }
+    if (!isLinearPulseType(result.getType())) {
+      error = "an operation of one program reads an outcome or a value of "
+              "another (cut between a readout and an operation that depends "
+              "on it): " +
+              op->getName().getStringRef().str() + " gives a value that " +
+              (*result.getUsers().begin())->getName().getStringRef().str() +
+              " reads";
+      return mlir::failure();
+    }
+    mlir::Value earlier = handedOn(result, op);
+    if (!earlier) {
+      error = "a line or a tone could not be followed back across the cut";
+      return mlir::failure();
+    }
+    result.replaceAllUsesWith(earlier);
+  }
+  op->erase();
+  return mlir::success();
+}
+
+/// The tones with kWindowToneAttr, starting at cycle 0 in that state.
+void startTones(mlir::Block &body) {
+  llvm::SmallVector<mlir::Operation *> roots;
+  for (mlir::Operation &op : body)
+    if (op.hasAttr(kWindowToneAttr))
+      roots.push_back(&op);
+  for (mlir::Operation *root : roots) {
+    auto state = root->getAttrOfType<mlir::DenseF64ArrayAttr>(kWindowToneAttr);
+    root->removeAttr(kWindowToneAttr);
+    if (!state || state.size() != 2)
+      continue;
+    mlir::Value tone;
+    for (mlir::Value result : root->getResults())
+      if (mlir::isa<ToneType>(result.getType()))
+        tone = result;
+    if (!tone || tone.use_empty())
+      continue;
+    mlir::OpBuilder b(root->getContext());
+    b.setInsertionPointAfter(root);
+    mlir::Location loc = root->getLoc();
+    mlir::Value current = tone;
+    llvm::SmallPtrSet<mlir::Operation *, 2> made;
+    auto change = [&](llvm::StringRef name, double value) {
+      mlir::Value number =
+          mlir::arith::ConstantOp::create(b, loc, b.getF64FloatAttr(value));
+      mlir::OperationState state(loc, name);
+      state.addOperands({current, number});
+      state.addTypes(current.getType());
+      mlir::Operation *op = b.create(state);
+      setTiming(op, 0, 0, {});
+      made.insert(op);
+      current = op->getResult(0);
+    };
+    if (!std::isnan(state[0]))
+      change(SetFrequencyOp::getOperationName(), state[0]);
+    if (!std::isnan(state[1]))
+      change(SetPhaseOp::getOperationName(), state[1]);
+    if (current != tone)
+      tone.replaceUsesWithIf(current, [&](mlir::OpOperand &use) {
+        return !made.contains(use.getOwner());
+      });
+  }
+}
+
+} // namespace
+
+mlir::LogicalResult windowFunction(mlir::Operation *main, int64_t start,
+                                   int64_t end, std::string &error) {
+  auto function = mlir::cast<mlir::func::FuncOp>(main);
+  mlir::Block &body = function.getBody().front();
+  if (start < 0 || end <= start) {
+    error = "a window ends after it starts, at cycle 0 or later";
+    return mlir::failure();
+  }
+  mlir::WalkResult found = function.walk([&](mlir::Operation *op) {
+    if (refused(op)) {
+      error = "a program with " + op->getName().getStringRef().str() +
+              " is not cut into windows";
+      return mlir::WalkResult::interrupt();
+    }
+    return mlir::WalkResult::advance();
+  });
+  if (found.wasInterrupted())
+    return mlir::failure();
+  if (mlir::failed(splitLoops(body, start, end, error)))
+    return mlir::failure();
+  llvm::DenseMap<mlir::Operation *, Span> place = placeOps(body);
+  llvm::SmallVector<mlir::Operation *> outside;
+  for (mlir::Operation &op : body.without_terminator()) {
+    auto it = place.find(&op);
+    if (it == place.end())
+      continue;
+    const Span &span = it->second;
+    if (span.across(start) || span.across(end)) {
+      error = "an operation runs from cycle " + std::to_string(span.lo) +
+              " to " + std::to_string(span.hi) +
+              ", across the edge of the "
+              "window [" +
+              std::to_string(start) + ", " + std::to_string(end) + ")";
+      return mlir::failure();
+    }
+    if (span.lo < start || span.lo >= end)
+      outside.push_back(&op);
+  }
+  // From the last op back: each outside the window goes, and so does what
+  // only those read (a test of an outcome, a value a removed op takes).
+  llvm::SmallPtrSet<mlir::Operation *, 16> leaving(outside.begin(),
+                                                   outside.end());
+  // (A list, not a reversed iterator: erasing the op a reversed iterator
+  // stands on moves it.)
+  llvm::SmallVector<mlir::Operation *> order;
+  for (mlir::Operation &op : body.without_terminator())
+    order.push_back(&op);
+  for (mlir::Operation *op : llvm::reverse(order)) {
+    if (leaving.contains(op)) {
+      if (mlir::failed(removeOp(op, error)))
+        return mlir::failure();
+    } else if (!place.count(op) && op->use_empty() &&
+               mlir::isOpTriviallyDead(op)) {
+      op->erase();
+    }
+  }
+  function.walk([&](mlir::Operation *op) {
+    if (std::optional<int64_t> at = startCycles(op))
+      setStartCycles(op, *at - start);
+  });
+  startTones(body);
+  return mlir::success();
+}
+
+mlir::OwningOpRef<mlir::ModuleOp> programWindow(mlir::ModuleOp module,
+                                                int64_t start, int64_t end,
+                                                double extraNs, double clockGHz,
+                                                std::string &error) {
+  auto whole = mlir::OwningOpRef<mlir::ModuleOp>(module.clone());
+  auto main = whole->lookupSymbol<mlir::func::FuncOp>("main");
+  if (!main) {
+    error = "the program has no main function";
+    return nullptr;
+  }
+  numberReadouts(main);
+  // Each tone allocation numbered, so that the windows find it.
+  auto i64 = mlir::IntegerType::get(whole->getContext(), 64);
+  int64_t next = 0;
+  main.walk([&](mlir::Operation *op) {
+    if (mlir::isa<GetDriveLineOp, GetReadoutLineOp, ToneOp>(op))
+      op->setAttr(kWindowRootAttr, mlir::IntegerAttr::get(i64, next++));
+  });
+  // Each tone's state at `start`: the end of a walk of the window before it.
+  llvm::DenseMap<int64_t, std::pair<double, double>> seeds;
+  if (start > 0) {
+    auto before = mlir::OwningOpRef<mlir::ModuleOp>(whole->clone());
+    auto first = before->lookupSymbol<mlir::func::FuncOp>("main");
+    if (mlir::failed(windowFunction(first, 0, start, error)))
+      return nullptr;
+    // A tone changed in a measured branch holds a state known only when the
+    // program runs.
+    mlir::WalkResult branched = first.walk([&](mlir::Operation *op) {
+      bool changes =
+          mlir::isa<ShiftPhaseOp, SetPhaseOp, ShiftFrequencyOp, SetFrequencyOp>(
+              op) ||
+          (mlir::isa<DriveOp>(op) && op->hasAttr("frame_phase_offset"));
+      if (changes && op->getParentOfType<mlir::scf::IfOp>())
+        return mlir::WalkResult::interrupt();
+      return mlir::WalkResult::advance();
+    });
+    if (branched.wasInterrupted()) {
+      error = "a tone is changed in a measured branch before the cut, so its "
+              "state there is known only when the program runs";
+      return nullptr;
+    }
+    ExecutionWalker walker(clockGHz, Path{});
+    if (!walker.run(first)) {
+      error = "the tones' state at the cut: " + walker.error;
+      return nullptr;
+    }
+    const double startNs = static_cast<double>(start) / clockGHz;
+    for (auto &[root, tone] : walker.toneStates()) {
+      if (!root)
+        continue;
+      auto id = root->getAttrOfType<mlir::IntegerAttr>(kWindowRootAttr);
+      if (!id)
+        continue;
+      if (!tone.frequencyHz.isConstant() ||
+          !tone.frameFrequencyHz.isConstant() || !tone.phase.isConstant()) {
+        error = "a tone's state at the cut is not a number known when the "
+                "program compiles";
+        return nullptr;
+      }
+      double frequency = tone.frequencyHz.constant;
+      double detuning = frequency - tone.frameFrequencyHz.constant;
+      double phase =
+          tone.phase.constant +
+          detuning * (2.0 * M_PI) * 1.0e-9 * (startNs - tone.timeNs + extraNs);
+      phase = std::remainder(phase, 2.0 * M_PI);
+      seeds[id.getInt()] = {frequency, phase};
+    }
+  }
+  if (mlir::failed(windowFunction(main, start, end, error)))
+    return nullptr;
+  // Where the tone starts in that state already, nothing is written.
+  main.walk([&](mlir::Operation *op) {
+    auto id = op->getAttrOfType<mlir::IntegerAttr>(kWindowRootAttr);
+    if (!id)
+      return;
+    op->removeAttr(kWindowRootAttr);
+    auto seed = seeds.find(id.getInt());
+    if (seed == seeds.end())
+      return;
+    double frequency = std::numeric_limits<double>::quiet_NaN();
+    double phase = frequency;
+    double resetFrequency = 0.0, resetPhase = 0.0;
+    if (auto f = op->getAttrOfType<mlir::FloatAttr>("frequency_hz"))
+      resetFrequency = f.getValueAsDouble();
+    if (auto tone = mlir::dyn_cast<ToneOp>(op)) {
+      resetFrequency = constantNumber(tone.getFrequencyHz()).value_or(0.0);
+      resetPhase = constantNumber(tone.getPhaseRad()).value_or(0.0);
+    }
+    if (seed->second.first != resetFrequency)
+      frequency = seed->second.first;
+    if (std::remainder(seed->second.second - resetPhase, 2.0 * M_PI) != 0.0)
+      phase = seed->second.second;
+    if (std::isnan(frequency) && std::isnan(phase))
+      return;
+    op->setAttr(kWindowToneAttr, mlir::DenseF64ArrayAttr::get(
+                                     op->getContext(), {frequency, phase}));
+  });
+  startTones(main.getBody().front());
+  return whole;
+}
+
+namespace {
+
+struct PulseProgramWindowPass
+    : public mlir::PassWrapper<PulseProgramWindowPass,
+                               mlir::OperationPass<mlir::func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PulseProgramWindowPass)
+
+  PulseProgramWindowPass() = default;
+  PulseProgramWindowPass(const PulseProgramWindowPass &other)
+      : PassWrapper(other) {}
+
+  llvm::StringRef getArgument() const override {
+    return "pulse-program-window";
+  }
+  llvm::StringRef getDescription() const override {
+    return "Keep the operations of a scheduled function that start in "
+           "[start, end), moved to start at cycle 0, as a program of their "
+           "own; a tone with pulse.window_tone starts in that state";
+  }
+  void getDependentDialects(mlir::DialectRegistry &registry) const override {
+    registry.insert<mlir::arith::ArithDialect, mlir::scf::SCFDialect,
+                    mlir::ub::UBDialect>();
+  }
+  void runOnOperation() override {
+    std::string error;
+    if (mlir::failed(windowFunction(getOperation(), start, end, error))) {
+      getOperation().emitError("pulse-program-window: ") << error;
+      signalPassFailure();
+    }
+  }
+
+  Option<int64_t> start{*this, "start",
+                        llvm::cl::desc("The window's first cycle"),
+                        llvm::cl::init(0)};
+  Option<int64_t> end{*this, "end",
+                      llvm::cl::desc("The cycle the window ends before"),
+                      llvm::cl::init(std::numeric_limits<int64_t>::max())};
+};
+
+// Registered where it is defined, as RunOutLoops.cpp is.
+mlir::PassRegistration<PulseProgramWindowPass> registration;
+
+} // namespace
+} // namespace pulse
