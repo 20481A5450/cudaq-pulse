@@ -93,6 +93,21 @@ def test_limited_api_syntax_check_removes_flags(flag, value):
     ]
 
 
+def test_limited_api_names_a_build_directory_without_a_cmake_cache(tmp_path, monkeypatch, capsys):
+    tool = _load("check-limited-api")
+    build = tmp_path / "missing"
+    monkeypatch.setattr(sys, "argv", ["check-limited-api.py", str(build)])
+
+    assert tool.main() == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        f"error: {build} is not a configured CMake build directory "
+        "(no CMakeCache.txt); run cmake --preset dev first\n"
+    )
+
+
 @pytest.mark.parametrize(
     "tag, version, prerelease",
     [
