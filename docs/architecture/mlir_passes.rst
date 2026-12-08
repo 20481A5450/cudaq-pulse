@@ -225,6 +225,22 @@ pulse-unroll-classical-loops
    Fully unrolls loops that hold classical calls; simulation runs it on its
    copy of the module before scheduling it.
 
+pulse-run-out-loops
+   Runs a loop that is left at run time (``pulse.leave_if``) for its whole
+   budget: the op becomes a bit the loop carries, set where the flag is
+   set, and everything the loop does is under it, so the rounds after it is
+   left do nothing and what follows the loop starts at one time, whatever
+   the program measures. ``pulse.compile`` runs it for a control system
+   that cannot leave a counted loop early, the ``loop_exit="run_out"`` of
+   :doc:`../user_guide/kernels`.
+
+pulse-frame-changes
+   Places the tone changes of a scheduled program on their tones'
+   timelines, each where it takes effect, and marks those some path never
+   plays with. The schedule passes' copies of a call's function take the
+   same rule, as the calls on delayed lines above say. Runs after a
+   schedule.
+
 Calls
 -----
 
@@ -243,6 +259,17 @@ pulse-expand-calls
 
 Lowering
 --------
+
+pulse-broadcast-lines
+   Gives each broadcast drive line its qudits and its tone's frequency: a
+   broadcast line, one drive line whose one tone reaches several qudits
+   (:ref:`control-systems-broadcast-lines`), is traced as acquired from its
+   lowest qudit while the module lists the broadcast lines of its control
+   system (``pulse.broadcast_lines``), and the pass gives each
+   ``pulse.get_drive_line`` of a listed line's lowest qudit the line's
+   other qudits and the frequency of its tone, and drops the list.
+   ``pulse.compile`` runs it, before scheduling, only for a control system
+   with a broadcast line.
 
 ``pulse-to-qop``, ``qop-to-cudm`` and ``cudm-to-llvm`` lower a scheduled
 module for GPU simulation; see :doc:`../simulation/index`.

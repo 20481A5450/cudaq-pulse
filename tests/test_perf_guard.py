@@ -1251,6 +1251,36 @@ def test_a_rolled_loop_is_checked_and_exported_rolled_in_constant_time():
 
 
 @pytest.mark.scaling
+@pytest.mark.parametrize("runs_loops", [True, False], ids=["runs_loops", "unrolls_loops"])
+def test_a_kept_loop_is_counted_against_max_instructions_in_constant_time(runs_loops):
+    # A thousand rounds and ten million: the instructions a controller
+    # holds are counted from the walk that keeps the loop rolled, its body
+    # once or times its rounds, as max_pulses counts drives and readouts.
+    supports = (
+        None if runs_loops else [c for c in pulse.Capability if c is not pulse.Capability.LOOP]
+    )
+    most = 100 if runs_loops else 10**8
+    machine = ControlSystem(controllers=[Controller(max_instructions=most, supports=supports)])
+
+    def program(n: int):
+        @pulse.kernel
+        def kernel(q):
+            line = get_drive_line(q)
+            for _ in range(n):
+                drive(line, square(16, 0.1))
+                wait(line, 8)
+
+        return kernel
+
+    compiles = {}
+    for n in (1_000, 10_000_000):
+        kernel = program(n)
+        compiles[n] = lambda k=kernel: pulse.compile(k, control_system=machine).lower(Q[0])
+        compiles[n]()
+    _assert_flat("compile", compiles)
+
+
+@pytest.mark.scaling
 def test_the_segments_of_a_rolled_loop_that_opens_none_are_found_in_constant_time():
     @pulse.classical(max_latency_ns=20, link=0)
     def tune(x: float) -> float:
@@ -1866,6 +1896,293 @@ def test_a_pump_tone_compiles_in_the_time_of_a_baseband_coupling_line():
     assert seconds[True] < 1.3 * seconds[False], seconds
 
 
+def _pumped_kept_loops(synced: bool, loops: int, inner: int = 0):
+    """A program of *loops* kept loops in a row after a pump, each round a
+    storage drive, a Z on the storage and a pump; with *synced*, a sync of
+    the three lines between the drive and the Z (one period on every line),
+    else rounds of other lengths on the storage and the pump; with *inner*,
+    each round is an inner kept loop of that many rounds that also drives
+    the buffer. Returns a run for a number of rounds."""
+    from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
+
+    qs = pulse.quantum_system(
+        name="pumped_pair",
+        qudits={
+            0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=None),
+            1: PhysicalQudit(1, 8.0e9, 0.0, 0.0, anharmonicity_hz=None),
+        },
+        couplings=[Coupling((0, 1), 0.0, operator=_two_photon, control=_linear_pump)],
+        model=OscillatorModel(levels={0: 4, 1: 3}),
+    )
+    body = ["drive(d0, square(16, 0.1))"]
+    body += ["drive(d1, square(48, 0.02))"] if inner else []
+    body += ["sync(d0, d1, c)"] if synced else []
+    body += ["shift_phase(d0.tone, 0.1)", "drive(c, square(40 if inner else 48, 0.1), tone=c.tone)"]
+    if inner:
+        body = [f"for _ in range({inner}):"] + ["    " + line for line in body]
+    lines = [
+        "def loops(a, b, rounds: int):",
+        "    d0 = get_drive_line(a)",
+        "    d1 = get_drive_line(b)",
+        "    c = get_coupling_line(a, b)",
+        "    drive(c, square(16, 0.1), tone=c.tone)",
+    ]
+    for _ in range(loops):
+        lines += ["    for _ in range(rounds):"] + ["        " + line for line in body]
+    scope: dict[str, Any] = {}
+    exec("from cudaq_pulse.ops import *\n" + "\n".join(lines), scope)
+    kernel = pulse.kernel(scope["loops"], unroll_threshold=0)
+
+    def program(rounds: int) -> Callable[[], object]:
+        def run() -> object:
+            text = (
+                pulse.compile(kernel, quantum_system=qs)
+                .lower(qs.qudits[0], qs.qudits[1], rounds)
+                .mlir()
+            )
+            assert text.count("scf.for") == loops * (2 if inner else 1)
+            assert "pulse.unplaced" not in text
+            return text
+
+        return run
+
+    return program
+
+
+_NESTED_PUMPED = """
+import json, resource, sys
+import cudaq_pulse as pulse
+from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
+
+
+def two_photon(a, b):
+    return a @ a @ b.conj().T
+
+
+qs = pulse.quantum_system(
+    name="pumped_pair",
+    qudits={
+        0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=None),
+        1: PhysicalQudit(1, 8.0e9, 0.0, 0.0, anharmonicity_hz=None),
+    },
+    couplings=[Coupling((0, 1), 0.0, operator=two_photon, control=lambda x: 2.0e6 * x)],
+    model=OscillatorModel(levels={0: 4, 1: 3}),
+)
+
+
+@pulse.kernel
+def nested(a, b, rounds: int, inner: int):
+    ds = get_drive_line(a)
+    db = get_drive_line(b)
+    p = get_coupling_line(a, b)
+    t = p.tone
+    drive(p, square(16, 0.1), tone=t)
+    for _ in range(rounds):
+        for _ in range(inner):
+            drive(ds, square(16, 0.1))
+            drive(db, square(48, 0.02))
+            shift_phase(ds.tone, 0.1)
+            drive(p, square(40, 0.1), tone=t)
+
+
+def run(rounds):
+    text = (
+        pulse.compile(nested, quantum_system=qs, unroll_threshold=0)
+        .lower(qs.qudits[0], qs.qudits[1], rounds, int(sys.argv[3]))
+        .mlir()
+    )
+    assert text.count("scf.for") == 2 and "pulse.unplaced" not in text
+
+
+scale = 1 if sys.platform == "darwin" else 1024
+run(int(sys.argv[1]))
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+run(int(sys.argv[2]))
+after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+print(json.dumps((after - before) * scale / 2**20))
+"""
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("inner", [2, 4097])
+def test_a_pumped_kept_loop_around_another_is_checked_in_memory_flat_in_its_rounds(tmp_path, inner):
+    # An outer kept loop whose lines move by other periods each round (16,
+    # 48 and 40 cycles a round of the inner loop) is checked once its
+    # values move by one step a round, not round by round: a million outer
+    # rounds around 2 took 4 s and 550 MB found round by round, and around
+    # 4,097, 34 s and 3.9 GB.
+    script = tmp_path / "nested_pumped.py"
+    script.write_text(_NESTED_PUMPED)
+    out = subprocess.run(
+        [sys.executable, str(script), "1000", "1000000", str(inner)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    grown = json.loads(out.stdout.strip().splitlines()[-1])
+    assert grown < 32, grown
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("inner", [2, 4097])
+def test_a_pumped_kept_loop_around_another_is_checked_in_time_flat_in_its_rounds(inner):
+    program = _pumped_kept_loops(False, 1, inner=inner)
+    _assert_flat("pumped kept loop around another", {n: program(n) for n in (1_000, 1_000_000)})
+
+
+def _pumped_pair():
+    from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
+
+    return pulse.quantum_system(
+        name="pumped_pair",
+        qudits={
+            0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=None),
+            1: PhysicalQudit(1, 8.0e9, 0.0, 0.0, anharmonicity_hz=None),
+        },
+        couplings=[Coupling((0, 1), 0.0, operator=_two_photon, control=_linear_pump)],
+        model=OscillatorModel(levels={0: 4, 1: 3}),
+    )
+
+
+def _outer_rounds(
+    body: list[str], schedule: str, waited: bool = True
+) -> Callable[[int], Callable[[], object]]:
+    """A run, for a number of rounds, of a kept loop of that many rounds
+    around `body` (source lines, the loop's own body), after a pump (and,
+    with *waited*, a long wait on the pump's line before it)."""
+    qs = _pumped_pair()
+    lines = [
+        "def program(a, b, x: float, y: float, rounds: int):",
+        "    ds = get_drive_line(a)",
+        "    db = get_drive_line(b)",
+        "    p = get_coupling_line(a, b)",
+        "    t = p.tone",
+        "    wait(p, 60000)",
+        "    drive(p, square(16, 0.1), tone=t)",
+        "    for _ in range(rounds):",
+    ] + ["        " + line for line in body]
+    if not waited:
+        lines.remove("    wait(p, 60000)")
+    scope: dict[str, Any] = {}
+    exec("from cudaq_pulse.ops import *\n" + "\n".join(lines), scope)
+    kernel = pulse.kernel(scope["program"])
+
+    def program(rounds: int) -> Callable[[], object]:
+        def run() -> object:
+            return (
+                pulse.compile(kernel, quantum_system=qs, schedule=schedule, unroll_threshold=0)
+                .lower(qs.qudits[0], qs.qudits[1], 0.3, -0.25, rounds)
+                .mlir()
+            )
+
+        return run
+
+    return program
+
+
+def _inside(rounds: tuple[int, ...], body: list[str]) -> list[str]:
+    lines, pad = [], ""
+    for count in rounds:
+        lines.append(f"{pad}for _ in range({count}):")
+        pad += "    "
+    return lines + [pad + line for line in body]
+
+
+_STORAGE_ZS_AND_PUMPS = [
+    "shift_phase(ds.tone, x)",
+    "shift_phase(ds.tone, y)",
+    "drive(p, square(60, 1.0), tone=t)",
+    "drive(p, square(20, 0.5), tone=t)",
+]
+
+# A Z on the storage before inner rounds that wait on the buffer and pump:
+# under alap, what the outer loop carries does not move by one step a round
+# (a random program's shape).
+_ROUNDS_OF_OTHER_STEPS = [
+    "shift_phase(ds.tone, x)",
+    "shift_phase(db.tone, 0.2)",
+    "for _ in range(3):",
+    "    wait(db, 40)",
+    "    drive(p, square(40, 0.5), tone=t)",
+    "    for _ in range(3):",
+    "        drive(p, square(16, 1.0), tone=t)",
+    "        wait(db, 40)",
+    "        shift_phase(db.tone, 0.1)",
+    "    wait(p, 20)",
+    "    drive(ds, square(16, 0.05))",
+    "drive(p, square(96, 0.5), tone=t)",
+]
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize(
+    ("body", "schedule"),
+    [
+        (_inside((64, 65), _STORAGE_ZS_AND_PUMPS), "asap"),
+        (_inside((64, 65), _STORAGE_ZS_AND_PUMPS), "alap"),
+        (_inside((5000, 5000), _STORAGE_ZS_AND_PUMPS), "asap"),
+        (_inside((65, 64, 70), _STORAGE_ZS_AND_PUMPS), "asap"),
+        (_ROUNDS_OF_OTHER_STEPS, "alap"),
+    ],
+    ids=["64x65", "64x65-alap", "5000x5000", "65x64x70", "other-steps-alap"],
+)
+def test_the_rounds_of_a_kept_loop_around_others_are_checked_in_flat_time(body, schedule):
+    # Each Z a pump follows is checked over every round of the loops around
+    # it at once, as a set of rounds where the rounds written out would
+    # place it elsewhere: the time depends on the program, not on its
+    # rounds. Found round by round, 10,000 to 100,000 outer rounds took 18
+    # to 44 s and 1.2 to 2.7 GB in these shapes.
+    program = _outer_rounds(body, schedule)
+    _assert_flat("kept loop around others", {n: program(n) for n in (1_000, 1_000_000)})
+
+
+# The issue's pumped round (a storage drive, a sync of the three lines, a
+# Z on the storage, a pump) at the bottom of a chain of kept loops of 2
+# rounds each.
+_SYNCED_PUMPED_ROUND = [
+    "drive(ds, square(16, 0.1))",
+    "sync(ds, db, p)",
+    "shift_phase(ds.tone, 0.1)",
+    "drive(p, square(16, 0.1), tone=t)",
+]
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("depth", [8, 12])
+def test_a_pumped_round_deep_in_kept_loops_is_checked_in_flat_time(depth):
+    # The buffer line, carried only through the syncs, is free where each
+    # level's first round leaves it: kept as one time per level, not one
+    # per way of reaching it. 8 loops deep, a thousand outer rounds took
+    # 2.3 s and 290 MB checked round by round, and a million did not end.
+    program = _outer_rounds(_inside((2,) * (depth - 1), _SYNCED_PUMPED_ROUND), "asap", waited=False)
+    for rounds in (1_000, 1_000_000):
+        text = program(rounds)()
+        assert text.count("scf.for") == depth and "pulse.unplaced" not in text
+    _assert_flat("pumped round deep in kept loops", {n: program(n) for n in (1_000, 1_000_000)})
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("synced", [True, False])
+def test_a_pumped_kept_loop_is_checked_in_time_flat_in_its_rounds(synced):
+    # Each Z a pump follows in a kept loop is checked against where the
+    # rounds written out place it. Found round by round, a million rounds
+    # took 10 to 20 s; found until the values move by one step a round,
+    # then at the rounds where two of them cross, they take no longer than
+    # a thousand.
+    program = _pumped_kept_loops(synced, 2)
+    _assert_flat("pumped kept loops", {n: program(n) for n in (1_000, 1_000_000)})
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize("synced", [True, False])
+def test_pumped_kept_loops_in_a_row_are_checked_in_linear_time(synced):
+    # The second loop's first round finds its line where the first loop's
+    # last round leaves it: found once for each loop, not walked back
+    # through every loop before it.
+    runs = {n: _pumped_kept_loops(synced, n)(1_000_000) for n in (100, 800)}
+    _assert_linear("pumped kept loops in a row", runs, 16)
+
+
 @pytest.mark.scaling
 def test_a_function_that_holds_a_coupling_line_loads_in_linear_time():
     # Each pulse on a coupling line asks where its line and its tone were
@@ -2186,13 +2503,14 @@ def _calls_of_definitions(n: int) -> tuple[str, Any]:
 
 @pytest.mark.scaling
 def test_the_definitions_a_shot_calls_are_resolved_in_linear_time():
-    # pulse.load makes the callee of each definition a shot calls, before
-    # it reads the module, with the lines the control system lists for each
-    # qudit, which it finds by following each line back to its qudit: in the
-    # time of the definitions, not of their square. (The rest of a load of a
-    # shot of thousands of distinct callees is timed with the schedule
-    # passes, not here.)
-    from cudaq_pulse._calibration_definitions import resolve
+    # pulse.load makes the callee of each definition a shot calls, as it
+    # reads the module (read_module), with the lines the control system
+    # lists for each qudit, which it finds by following each line back to its
+    # qudit: in the time of the definitions, not of their square. (The rest
+    # of a load of a shot of thousands of distinct callees is timed with the
+    # schedule passes, not here.)
+    from cudaq_pulse._calibration_definitions import lines_of
+    from cudaq_pulse._native import _cudaq_pulse_native as native
     from cudaq_pulse.compiler import CompileOptions
 
     # A control system that lists the qudit's lines, so that they are looked up.
@@ -2202,12 +2520,16 @@ def test_the_definitions_a_shot_calls_are_resolved_in_linear_time():
     def run(n: int) -> Callable[[], object]:
         shot, system = _calls_of_definitions(n)
         text = shot.encode()
-        definitions = system.mlir_definitions
+        definitions = dict(system.mlir_definitions)
+        lines = lines_of((0,), machine)
+
+        out = native.resolve_definitions(text, definitions, "shot", lines)
+        assert out.count(b"func.func private @g") == n
 
         def resolved() -> object:
-            out = resolve(text, definitions, "shot", (0,), machine)
-            assert out.count(b"func.func private @g") == n
-            return out
+            builder = native.PulseModuleBuilder()
+            builder.read_module(text, definitions, "shot", lines)
+            return builder
 
         return resolved
 
@@ -2300,3 +2622,130 @@ def test_a_loop_on_grids_its_rounds_are_not_whole_steps_of_is_scheduled_in_const
         assert bytecodes(runs[large]) == bytecodes(runs[100]), large
         seconds = native_seconds_each(runs)
         assert seconds[large] < seconds[100] * FLAT_LOOP_LIMIT, (large, seconds)
+
+
+def _three_loops_carrying_a_phase(rounds: int, outcome: bool) -> str:
+    """Three kept loops in a row on controllers of grids 4, 3 and 5 whose
+    starts may be off, each running ``h`` and ``x`` as calls and carrying an
+    f64 phase that it adds to every round and turns a drive tone by; the
+    first reads a qudit out. The middle loop runs *rounds* rounds; with
+    *outcome* it also reads a qudit out and adds the outcome to the phase."""
+    from tests._calls_kept_programs import GATES
+
+    d, r, t = "!pulse.drive_line", "!pulse.readout_line", "!pulse.tone"
+    system = (
+        "#pulse.control_system<clock_period_fs = 1000000, lines = ["
+        "#pulse.line<drive, qudits = [0], controller = 0>, "
+        "#pulse.line<readout, qudits = [0], controller = 0, delay_cycles = 3>, "
+        "#pulse.line<drive, qudits = [1], controller = 1>, "
+        "#pulse.line<readout, qudits = [1], controller = 1, delay_cycles = 1>, "
+        "#pulse.line<drive, qudits = [2], controller = 2>, "
+        "#pulse.line<readout, qudits = [2], controller = 2, delay_cycles = 7>], controllers = ["
+        "#pulse.controller<grid_cycles = 4, start_uncertainty_cycles = 2>, "
+        "#pulse.controller<grid_cycles = 3, start_uncertainty_cycles = 1,"
+        " peer_latency_cycles = 45>, "
+        "#pulse.controller<grid_cycles = 5, start_uncertainty_cycles = 2>]>"
+    )
+    body = [
+        "%c0 = arith.constant 0 : index",
+        "%c1 = arith.constant 1 : index",
+        "%phase = arith.constant 0.0 : f64",
+    ]
+    held = {"phase": "%phase"}
+    for q in range(3):
+        body += [
+            f"%q{q} = pulse.qudit_alloc {{qudit = {q} : i64}} : !pulse.qudit",
+            f"%d{q}, %dt{q} = pulse.get_drive_line %q{q} : (!pulse.qudit) -> ({d}, {t})",
+        ]
+        held[f"d{q}"], held[f"dt{q}"] = f"%d{q}", f"%dt{q}"
+    body.append(f"%r1, %rt1 = pulse.get_readout_line %q1 : (!pulse.qudit) -> ({r}, {t})")
+    held["r1"], held["rt1"] = "%r1", "%rt1"
+    # (rounds, phase step, the qudit whose tone the phase turns and that h
+    # drives, the qudit x drives, whether qudit 1 is read out, whether its
+    # outcome is added to the phase)
+    loops = (
+        (600, 0.319, 2, 1, True, False),
+        (rounds, 0.085, 1, 2, outcome, outcome),
+        (200, 0.092, 1, 2, False, False),
+    )
+    for k, (count, step, turned, other, read, adds) in enumerate(loops):
+        carried = [f"d{turned}", f"dt{turned}", f"d{other}", f"dt{other}"]
+        kinds = [d, t, d, t]
+        if read:
+            carried += ["r1", "rt1"]
+            kinds += [r, t]
+        carried.append("phase")
+        types = ", ".join([*kinds, "f64"])
+        given = ", ".join(f"%{name}_{k} = {held[name]}" for name in carried)
+        a = {name: f"%{name}_{k}" for name in carried}
+        body += [
+            f"%n{k} = arith.constant {count} : index",
+            f"%o{k}:{len(carried)} = scf.for %i{k} = %c0 to %n{k} step %c1 iter_args({given})"
+            f" -> ({types}) {{",
+            f"  %s{k} = pulse.shift_phase {a[f'dt{turned}']}, {a['phase']} : {t}, f64 -> {t}",
+            f"  %step{k} = arith.constant {step} : f64",
+            f"  %next{k} = arith.addf {a['phase']}, %step{k} : f64",
+            f"  %ha{k} = arith.constant {GATES['h'].amplitude} : f64",
+            f"  %h{k}:2 = pulse.call @h(%ha{k}, {a[f'd{turned}']}, %s{k})"
+            f" : (f64, {d}, {t}) -> ({d}, {t})",
+            f"  %xa{k} = arith.constant {GATES['x'].amplitude} : f64",
+            f"  %x{k}:2 = pulse.call @x(%xa{k}, {a[f'd{other}']}, {a[f'dt{other}']})"
+            f" : (f64, {d}, {t}) -> ({d}, {t})",
+        ]
+        yielded = [f"%h{k}#0", f"%h{k}#1", f"%x{k}#0", f"%x{k}#1"]
+        phase = f"%next{k}"
+        if read:
+            body += [
+                f"  %len{k} = arith.constant 40 : i64",
+                f"  %amp{k} = arith.constant 0.229 : f64",
+                f"  %zero{k} = arith.constant 0.0 : f64",
+                f"  %wave{k} = pulse.square %len{k}, %amp{k}, %zero{k}"
+                " : i64, f64, f64 -> !pulse.waveform",
+                f"  %rd{k}, %rdt{k}, %m{k} = pulse.readout {a['r1']}, %wave{k}, {a['rt1']}, iq"
+                f" : {r}, !pulse.waveform, {t} -> {r}, {t}, !pulse.measurement",
+            ]
+            yielded += [f"%rd{k}", f"%rdt{k}"]
+        if adds:
+            body += [
+                f"  %bit{k} = pulse.is_set %m{k} : !pulse.measurement -> i1",
+                f"  %bf{k} = arith.uitofp %bit{k} : i1 to f64",
+                f"  %acc{k} = arith.addf %next{k}, %bf{k} : f64",
+            ]
+            phase = f"%acc{k}"
+        body += [f"  scf.yield {', '.join(yielded)}, {phase} : {types}", "}"]
+        for i, name in enumerate(carried):
+            held[name] = f"%o{k}#{i}"
+    gates = "\n".join(GATES[g].function() for g in ("h", "x"))
+    kernel = "\n".join("    " + line for line in body)
+    return (
+        f"module attributes {{pulse.control_system = {system}}} {{\n{gates}\n"
+        f"  func.func @kernel() {{\n{kernel}\n    return\n  }}\n}}\n"
+    )
+
+
+@pytest.mark.scaling
+@pytest.mark.parametrize(
+    ("outcome", "small"), ((False, 10**3), (True, 250)), ids=("fixed_step", "measured_outcome")
+)
+def test_kept_loops_in_a_row_carrying_a_phase_are_scheduled_in_linear_time(outcome, small):
+    # Under alap_rcp the middle of three kept loops is written out round by
+    # round, and each round adds a fixed step (fixed_step), or that and a
+    # measured outcome (measured_outcome), to the phase it carries. Placing
+    # the phase change of a round looked for the readouts it depends on, and
+    # when their outcomes are in, back through the additions of every
+    # earlier round: the rounds squared. Twenty times the rounds take about
+    # twenty times as long when linear, and some hundreds of times when the
+    # cost grows with their square. The rounds of measured_outcome are
+    # fewer, as each round costs more there, so a regression fails in
+    # seconds.
+    from cudaq_pulse._native import _cudaq_pulse_native as native
+
+    def program(rounds: int) -> Callable[[], object]:
+        text = _three_loops_carrying_a_phase(rounds, outcome)
+        return lambda: (
+            native.MLIRPipeline().parse_to_module(text).schedule("alap_rcp", max_drives=3)
+        )
+
+    large = 20 * small
+    seconds = native_seconds_each({n: program(n) for n in (small, large)}, repeats=3)
+    assert seconds[large] < seconds[small] * 60, seconds

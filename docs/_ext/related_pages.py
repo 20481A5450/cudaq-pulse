@@ -186,6 +186,9 @@ RELATED: dict[str, Entry] = {
         "start": None,
         "see": ["architecture/pipeline", "architecture/mlir_passes"],
     },
+    # Names its guide, tutorial and architecture pages in its own text.
+    "architecture/pulse_dialect": {"start": None, "see": ["user_guide/operations"]},
+    "architecture/classical_dialect": {"start": None, "see": ["api/classical"]},
     "architecture/mlir_passes": {
         "start": None,
         "see": ["architecture/dialects", "user_guide/compilation", "user_guide/custom_passes"],
@@ -198,19 +201,31 @@ RELATED: dict[str, Entry] = {
     # The dialect reference pages, which the build generates.
     "architecture/dialects/pulse": {
         "start": None,
-        "see": ["architecture/dialects", "architecture/mlir_passes", "user_guide/operations"],
+        "see": ["architecture/pulse_dialect", "architecture/mlir_passes", "user_guide/operations"],
     },
     "architecture/dialects/classical": {
         "start": None,
-        "see": ["architecture/dialects", "user_guide/classical_calls"],
+        "see": ["architecture/classical_dialect", "user_guide/classical_calls"],
+    },
+    "architecture/dialects/simulation": {
+        "start": None,
+        "see": ["architecture/simulation_dialects", "simulation/index"],
     },
     "architecture/dialects/qop": {
         "start": None,
-        "see": ["architecture/dialects", "architecture/pipeline", "user_guide/gpu_execution"],
+        "see": [
+            "architecture/simulation_dialects",
+            "architecture/pipeline",
+            "user_guide/gpu_execution",
+        ],
     },
     "architecture/dialects/cudm": {
         "start": None,
-        "see": ["architecture/dialects", "architecture/pipeline", "user_guide/gpu_execution"],
+        "see": [
+            "architecture/simulation_dialects",
+            "architecture/pipeline",
+            "user_guide/gpu_execution",
+        ],
     },
 }
 
