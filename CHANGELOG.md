@@ -2189,6 +2189,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`backends.unregister(name)` refuses a name that is not a `str`.** `register` and
+  `get` raised `InvalidTypeError` for such a name, but `unregister` silently
+  accepted a number, `None` or bytes, and raised a bare `TypeError` for a list
+  once any backend was registered. It now raises the same `InvalidTypeError`
+  before it touches the registry. An unregistered `str` still does nothing.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,
