@@ -8989,6 +8989,17 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       ownedOriginals.erase(it);
     }
   };
+  // A loop about to be erased, and each loop in it, leaves nothing noted of
+  // it behind: a loop made later may take its address, and would be taken
+  // for it (regrouped, or put back, before).
+  auto forget = [&](mlir::Operation *erased) {
+    erased->walk([&](mlir::scf::ForOp loop) {
+      regroupedBy.erase(loop);
+      regroupedOwned.erase(loop);
+      refusedOwned.erase(loop);
+      dropOriginal(loop);
+    });
+  };
   // Schedule the next round without the alap last end (see below).
   bool uncapped = false;
   while (true) {
@@ -9012,6 +9023,9 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       if (scheduler.headPeel) {
         ++headPeels;
         dropOriginal(scheduler.headPeel->loop);
+        if (scheduler.headPeel->iterations >=
+            *pulse::constantTripCount(scheduler.headPeel->loop))
+          forget(scheduler.headPeel->loop);
         for (int64_t i = 0; i < scheduler.headPeel->iterations; ++i)
           peelFront(scheduler.headPeel->loop);
         return true;
@@ -9205,14 +9219,17 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
                kFewestOwnGridSkipped ||
            walked(problem.loop)))
         problem.peelFront = problem.peelBack = 0;
+      // Unrolled, or peeled to no iteration left: the loop is erased.
+      if ((!problem.peelFront && !problem.peelBack) ||
+          problem.peelFront + problem.peelBack >=
+              *pulse::constantTripCount(problem.loop))
+        forget(problem.loop);
       for (int64_t i = 0; i < problem.peelFront; ++i)
         peelFront(problem.loop);
       for (int64_t i = 0; i < problem.peelBack; ++i)
         peelBack(problem.loop);
-      if (!problem.peelFront && !problem.peelBack) {
-        regroupedOwned.erase(problem.loop);
+      if (!problem.peelFront && !problem.peelBack)
         unrollFully(problem.loop);
-      }
     }
   }
 
