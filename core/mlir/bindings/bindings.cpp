@@ -11034,6 +11034,35 @@ public:
           cudaq_pulse::loader::submissions(context.get(), module.ptr()));
     });
   }
+  /// load_function() of `held`, the module parse_foreign() read from
+  /// `module`, in its context: it is copied and loaded, and not parsed
+  /// again.
+  PulseModule load_function_from(PulseModule &held, nb::handle module,
+                                 nb::handle entry, double clock_ghz,
+                                 int64_t qudits, nb::handle latencies,
+                                 nb::handle keys, nb::handle devices) {
+    Py_ssize_t size =
+        PyBytes_Check(module.ptr()) ? PyBytes_Size(module.ptr()) : 0;
+    {
+      SharedContextPool::charge(held.ctx_.get(),
+                                static_cast<int64_t>(size / 8));
+      mlir::OwningOpRef<mlir::ModuleOp> copy;
+      {
+        // Without the GIL while it waits for the module's lock, as every
+        // other use of the lock does.
+        nb::gil_scoped_release release;
+        std::lock_guard<std::recursive_mutex> guard(*held.lock_);
+        copy = mlir::OwningOpRef<mlir::ModuleOp>(held.module_->clone());
+      }
+      PulseModule loaded(held.ctx_,
+                         cudaq_pulse::loader::function(
+                             held.ctx_.get(), module.ptr(), entry.ptr(),
+                             clock_ghz, qudits, latencies.ptr(), keys.ptr(),
+                             devices.ptr(), std::move(copy)));
+      loaded.noteCalls();
+      return loaded;
+    }
+  }
   PulseModule load_function(nb::handle module, nb::handle entry,
                             double clock_ghz, int64_t qudits,
                             nb::handle latencies, nb::handle keys,
@@ -11048,6 +11077,24 @@ public:
                                       keys.ptr(), devices.ptr()));
       loaded.noteCalls();
       return loaded;
+    });
+  }
+  /// `held`, a module parse_foreign() read from `module`, where it is still
+  /// in the context a load of `module` would read it into now; else
+  /// `module` parsed again there, so that its loads use contexts the pool
+  /// retires, as loads do.
+  nb::object held_here(nb::object held, nb::handle module) {
+    std::shared_ptr<mlir::MLIRContext> context = foreignContext(module);
+    if (nb::inst_ptr<PulseModule>(held)->ctx_ == context)
+      return held;
+    return nb::cast(parse_foreign(module), nb::rv_policy::move);
+  }
+  /// A module (assembly or bytecode) parsed as load_function() reads it, for
+  /// load_function(source=) to load again with other values.
+  PulseModule parse_foreign(nb::handle module) {
+    return reading(foreignContext(module), [&](const auto &context) {
+      return PulseModule(
+          context, cudaq_pulse::loader::parsed(context.get(), module.ptr()));
     });
   }
 
@@ -12615,7 +12662,21 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "as a module whose main takes the function's qudits as slots",
            nb::arg("module"), nb::arg("entry"), nb::arg("clock_ghz"),
            nb::arg("qudits"), nb::arg("latencies"), nb::arg("keys"),
-           nb::arg("devices"));
+           nb::arg("devices"))
+      .def("load_function_from", &PulseModuleBuilder::load_function_from,
+           "load_function of a module parse_foreign read, without parsing "
+           "it again",
+           nb::arg("held"), nb::arg("module"), nb::arg("entry"),
+           nb::arg("clock_ghz"), nb::arg("qudits"), nb::arg("latencies"),
+           nb::arg("keys"), nb::arg("devices"))
+      .def("held_here", &PulseModuleBuilder::held_here,
+           "A module parse_foreign read from `module`, or `module` parsed "
+           "again where its context is retired",
+           nb::arg("held"), nb::arg("module"))
+      .def("parse_foreign", &PulseModuleBuilder::parse_foreign,
+           "A module (assembly or bytecode) parsed as load_function reads it: "
+           "load_function_from loads a copy of it without parsing again",
+           nb::arg("module"));
 
   m.def(
       "build_stamp", [] { return std::string(cudaqPulseBuildStamp); },

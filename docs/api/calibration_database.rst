@@ -35,7 +35,8 @@ Each name is documented with its class or module:
   calls of a function that is not scheduled. A call it cannot run is a
   :class:`cudaq_pulse.CompilationError`.
 - :meth:`cudaq_pulse.ScheduledKernel.rebind` gives a loaded program new
-  numbers for its float values, nothing placed again.
+  numbers for its float values, nothing placed again, and new numbers for
+  the values that set a length, scheduled again as a fresh load with them.
 
 The system-file block
 ---------------------

@@ -61,11 +61,18 @@ PyObject *submissions(mlir::MLIRContext *ctx, PyObject *module);
 /// policy or "", values), values a dict of an int or a float by name: those
 /// that set a length are put in as constants, and the others stay f64
 /// arguments of `main`, which its module names in pulse.param_names.
-mlir::OwningOpRef<mlir::ModuleOp> function(mlir::MLIRContext *ctx,
-                                           PyObject *module, PyObject *entry,
-                                           double clockGHz, int64_t qudits,
-                                           PyObject *latencies, PyObject *keys,
-                                           PyObject *devices);
+/// With `source`, a copy of a module parsed() gave, which this takes and
+/// changes, that module is read in place of `module`: it is loaded as
+/// `module` would be, without parsing it again.
+mlir::OwningOpRef<mlir::ModuleOp>
+function(mlir::MLIRContext *ctx, PyObject *module, PyObject *entry,
+         double clockGHz, int64_t qudits, PyObject *latencies, PyObject *keys,
+         PyObject *devices, mlir::OwningOpRef<mlir::ModuleOp> source = {});
+
+/// The module parsed and held to the bounds function() holds it to, for
+/// function() to load again with other values without parsing it again.
+mlir::OwningOpRef<mlir::ModuleOp> parsed(mlir::MLIRContext *ctx,
+                                         PyObject *module);
 
 /// For a `module` whose main function() gave to be scheduled with the
 /// functions its calls run beside it, once it is scheduled: writes every

@@ -1446,12 +1446,19 @@ class ScheduledKernel:
         A program from ``load`` names the values its function takes
         (``pulse.param_names``); a compiled kernel names its float
         parameters. A module without values (``generic``) takes all of them.
-        A name the program does not have is an ``InvalidValueError``, and so
-        is a new number for a value that sets a length (a wait's or a
-        waveform's): a loaded program's lengths were put in when it was
-        loaded, and a compiled kernel whose float values set a wait's length
-        is scheduled again by ``generic.bind(values)``. A number that is not
-        real is an ``InvalidTypeError``, and a NaN or an infinity an
+        A name the program does not have is an ``InvalidValueError``.
+
+        A new number for a value that sets a length (a wait's, or a loaded
+        program's waveform length or loop trips) schedules the program
+        again: a compiled kernel's module with the values bound, as
+        ``generic.bind(values)`` does, and a program ``load`` scheduled
+        (``schedule=``) loaded again with the new number: the first rebind
+        reads the module as ``load`` does and keeps one parse of it, and
+        later ones load a copy of that parse. The result is the program a
+        fresh ``lower`` or ``load`` with that number gives. A loaded program that its writer
+        placed (no ``schedule=``) keeps its lengths: a new number for one is
+        an ``InvalidValueError``. A number that is not real is an
+        ``InvalidTypeError``, and a NaN or an infinity an
         ``InvalidValueError``. A program with list or qudit parameters is an
         ``UnsupportedError``."""
         from ._named_values import rebind
