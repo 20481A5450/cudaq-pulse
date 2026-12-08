@@ -13,6 +13,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate
+  definitions built in Python.** The keyword gives a quantum system all its
+  calibration definitions, each Pulse MLIR text by its name, so adding,
+  replacing and removing one is a dict away:
+  `qs.replace(mlir_definitions={**qs.mlir_definitions, "x": text})`. Each
+  definition is checked as `QuantumSystem.load` checks a system file's
+  `"calibrations"` block, against the program clock, and what that read
+  would refuse is refused now, a `QuantumSystemDefinitionError` listing each
+  problem at the path the file would give it (`calibrations.definitions.x`).
+  Given alone, the quantum system is the same in all else, its calibration
+  and registered name kept: it equals the one `QuantumSystem.from_dict`
+  reads from its `as_dict()` with that block, and `as_dict()` writes the
+  file (`cudaq-pulse.system/2`, as before). An empty mapping gives a system
+  without the block, written as `cudaq-pulse.system/1`. With other changes,
+  the definitions are checked on the variant's program clock. Given alone,
+  the keyword refuses a quantum system at a drift age, which has the
+  definitions of the system it drifts from: give them to that one and drift
+  it. The format and its keys are unchanged.
 - **`rebind` takes new lengths.** `program.rebind({"q0.flux_length": 64})`
   now gives a value that sets a length a new number, where it used to refuse
   it. The program is scheduled again, and is exactly the program a fresh
@@ -2332,6 +2350,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A quantum system at a drift age keeps its calibration definitions.**
+  `drift(qs, age)` of a quantum system with definitions gave one whose
+  `mlir_definitions` was empty and whose `as_dict()` had no
+  `"calibrations"` block, though it equalled `qs`, so `pulse.load` of a
+  call of a definition on its qudits was refused. It now has the
+  definitions of `qs`: `as_dict()` writes them, a call runs them, and
+  drifting it again or pickling it keeps them.
+- **`pulse.load` of a module with a coupling line on a quantum system with
+  calibration definitions.** On a quantum system with definitions, every
+  module that holds a coupling line was refused at parsing
+  (`custom op 'pulse.get_coupling_line' is unknown`), whether or not it
+  called a definition. A module that calls no function is now loaded as on
+  the system without definitions, and one that calls a definition is read
+  with the ops `load` reads it with.
 - **`simulate(handlers=)` and `emulate(handlers=)` refuse a key the program does not
   call.** A misspelled handler name was kept and never read, so the function's
   body answered instead, or the later error said the function "has no handler".
