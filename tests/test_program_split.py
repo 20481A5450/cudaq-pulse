@@ -409,3 +409,87 @@ def test_a_controller_with_a_timestep_splits_on_it():
         assert check(piece) == []
         stitched += rows(piece.export_to_controller(), start, k * 2000.0)
     assert_same(whole, sorted(stitched, key=lambda row: row[:3]))
+
+
+@pulse.kernel(unroll_threshold=0)
+def qec(d0, a0, d1, a1, d2, rounds: int):
+    """A repetition round: ancilla half pulses around CZ marks, both
+    ancillas read out on one line, a measured reset."""
+    d = [get_drive_line(q) for q in (d0, d1, d2)]
+    a = [get_drive_line(q) for q in (a0, a1)]
+    ra = [get_readout_line(q) for q in (a0, a1)]
+    half = square(16, 0.1)
+    cz = square(40, 0.0)
+    for _ in range(rounds):
+        for j in range(2):
+            drive(a[j], half)
+        for j in range(2):
+            for k in (j, j + 1):
+                sync(a[j], d[k])
+                drive(a[j], cz)
+                drive(d[k], cz)
+        for j in range(2):
+            drive(a[j], half)
+        sync(*(a + ra))
+        m = [readout(ra[j], square(400, 0.05)) for j in range(2)]
+        for j in range(2):
+            sync(a[j], ra[j])
+            if m[j]:
+                drive(a[j], square(40, 0.2))
+        sync(*(d + a + ra))
+
+
+def qec_split(cut_at):
+    shot = Shot(
+        programs_per_shot=16, program_gap=2000.0, tones_across_programs="continue", cut_at=cut_at
+    )
+    five = Controller(
+        drive_lines=[0, 1, 2, 3, 4],
+        readout_lines=[ReadoutLine([1, 3], max_concurrent_tones=2)],
+        supports=NO_LOOPS,
+        max_line_instructions={"drive": 9000, "readout": 3000},
+        shot=shot,
+    )
+    return pulse.compile(qec, quantum_system=LADDER, control_system=five).lower(*Q[:5], 3000)
+
+
+def round_of(lowered):
+    """Where the loop's first round starts, and its period."""
+    from cudaq_pulse.controller import _rolled_walk
+
+    (loop,) = [item for item in _rolled_walk(lowered)[1] if item["kind"] == "loop"]
+    return loop["start_cycles"], loop["period_cycles"]
+
+
+def test_inside_a_loop_a_program_is_cut_only_where_a_round_starts():
+    idle, rounds = qec_split("idle"), qec_split("round")
+    first, period = round_of(rounds)
+    # The latest idle cycle lies inside a round: the ancillas are between
+    # their half pulses through the gap.
+    assert any((start - first) % period for start in idle.program_starts[1:])
+    # Cut where a round starts, and as few programs.
+    assert all((start - first) % period == 0 for start in rounds.program_starts)
+    assert len(rounds.programs) == len(idle.programs)
+    for lowered in (idle, rounds):
+        stitched = []
+        for k, (piece, start) in enumerate(
+            zip(lowered.programs, lowered.program_starts, strict=True)
+        ):
+            assert check(piece) == []
+            stitched += rows(piece.export_to_controller(), start, k * 2000.0)
+        whole = rows(lowered.export_to_controller())
+        assert_same(whole, sorted(stitched, key=lambda row: row[:3]))
+
+
+def test_a_round_that_does_not_fit_a_line_is_refused_where_cuts_are_at_rounds():
+    shot = Shot(programs_per_shot=16, program_gap=2000.0, tones_across_programs="continue")
+    small = Controller(
+        drive_lines=[0, 1, 2, 3, 4],
+        readout_lines=[ReadoutLine([1, 3], max_concurrent_tones=2)],
+        supports=NO_LOOPS,
+        max_line_instructions={"drive": 6},
+        shot=shot,
+    )
+    with pytest.raises(ControllerLimitError) as info:
+        pulse.compile(qec, quantum_system=LADDER, control_system=small).lower(*Q[:5], 3)
+    assert "a program is cut only where a round starts (Shot.cut_at is 'round')" in str(info.value)

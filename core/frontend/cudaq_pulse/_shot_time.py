@@ -61,7 +61,11 @@ class Shot:
     cut may have a tone played on both sides. ``outcomes_across_programs``:
     whether an outcome measured in one program can be read in the next; a
     cut never separates a readout from a branch on it in this version
-    either way."""
+    either way. ``cut_at``: where a program may be cut, ``"round"`` (the
+    default: inside a loop only where a round starts, so every value the
+    loop carries from round to round is complete through the gap; elsewhere
+    wherever every line is idle) or ``"idle"`` (wherever every line is idle,
+    inside a round too)."""
 
     overhead: float | Time = 0.0
     result_transfer: float | Time = 0.0
@@ -70,6 +74,7 @@ class Shot:
     program_gap: float | Time | None = None
     tones_across_programs: str | None = None
     outcomes_across_programs: bool = False
+    cut_at: str = "round"
 
     def __post_init__(self) -> None:
         for name in ("overhead", "result_transfer", "period"):
@@ -114,6 +119,8 @@ class Shot:
                 "Shot.tones_across_programs is 'continue', 'restart' or None (not known); got "
                 f"{self.tones_across_programs!r}"
             )
+        if self.cut_at not in ("round", "idle"):
+            raise InvalidValueError(f"Shot.cut_at is 'round' or 'idle'; got {self.cut_at!r}")
         if not isinstance(self.outcomes_across_programs, bool):
             raise InvalidTypeError(
                 "Shot.outcomes_across_programs is True or False; got "
@@ -141,6 +148,8 @@ class Shot:
             data["tones_across_programs"] = self.tones_across_programs
         if self.outcomes_across_programs:
             data["outcomes_across_programs"] = True
+        if self.cut_at != "round":
+            data["cut_at"] = self.cut_at
         return data
 
 

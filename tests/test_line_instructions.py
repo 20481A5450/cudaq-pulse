@@ -323,7 +323,12 @@ def test_the_limits_round_trip_a_system_file_and_stay_out_of_the_export():
         readout_lines=[ReadoutLine([0, 2], max_concurrent_tones=2, name="PL-1"), 1],
         max_condition_readouts=1,
         max_line_instructions={"drive": 32760, "readout": 8184},
-        shot=Shot(programs_per_shot=8, program_gap=2000.0, tones_across_programs="continue"),
+        shot=Shot(
+            programs_per_shot=8,
+            program_gap=2000.0,
+            tones_across_programs="continue",
+            cut_at="idle",
+        ),
     )
     system = ControlSystem(controllers=[controller])
     qs = pulse.quantum_system("transmon_surface17", layout=[0, 1, 2], control_system=system)
@@ -339,6 +344,7 @@ def test_the_limits_round_trip_a_system_file_and_stay_out_of_the_export():
         "programs_per_shot": 8,
         "program_gap": 2000.0,
         "tones_across_programs": "continue",
+        "cut_at": "idle",
     }
     back = pulse.QuantumSystem.from_dict(json.loads(json.dumps(data)))
     assert back.control_system.controllers[0] == controller

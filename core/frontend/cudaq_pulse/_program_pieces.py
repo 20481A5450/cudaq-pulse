@@ -14,8 +14,11 @@ the fact.
 
 Where a program may be cut: at a cycle where no drive, readout or wait runs
 on any line, and no readout lies before it with an operation conditioned on
-it after it. Each cut is the latest such cycle at which the program from
-the cut before it still fits every line (the fewest programs, cut greedily).
+it after it; with ``Shot.cut_at == "round"`` (the default), inside a loop
+only where a round of its outermost loop starts, so each value the loop
+carries from round to round is complete through the gap. Each cut is the
+latest such cycle at which the program from the cut before it still fits
+every line (the fewest programs, cut greedily).
 Each program is the window of the whole schedule between two cuts, moved to
 start at cycle 0, as ``pulse-program-window`` cuts it: a loop the cut falls
 in is split by its rounds, and each tone it plays starts in the state the
@@ -89,6 +92,30 @@ def legal_cuts(events: Sequence[Any], tones_continue: bool) -> tuple[list[int], 
             continue
         found.append(cut)
     return found, gave_up
+
+
+def at_round_starts(lowered: ScheduledKernel, places: Sequence[int]) -> list[int]:
+    """Of *places*, those outside every loop and those where a round of the
+    outermost loop around them starts (``Shot.cut_at == "round"``)."""
+    from .controller import _rolled_walk
+
+    loops = [
+        (
+            item["start_cycles"],
+            item["start_cycles"] + item["duration_cycles"],
+            item["period_cycles"],
+        )
+        for item in _rolled_walk(lowered)[1]
+        if item["kind"] == "loop" and item.get("start_cycles") is not None
+    ]
+    return [
+        place
+        for place in places
+        if all(
+            not start < place < end or (period and (place - start) % period == 0)
+            for start, end, period in loops
+        )
+    ]
 
 
 def window(lowered: ScheduledKernel, start: int, end: int, extra_ns: float) -> ScheduledKernel:
@@ -203,6 +230,8 @@ def split(
             f"{shot.programs_per_shot} (Shot.programs_per_shot)",
         ]
     places, gave_up = legal_cuts(_events(lowered), tones)
+    if shot.cut_at == "round":
+        places = at_round_starts(lowered, places)
     if lowered.clocks is not None:
         # Each program starts on every controller's timestep.
         grid = lowered.clocks.lcm
@@ -214,6 +243,11 @@ def split(
             + ", and a tone plays on both sides of every place the program could be cut"
             if gave_up
             else "there is no cycle at which every line is idle and no branch is open"
+            + (
+                ", inside a loop where a round starts (Shot.cut_at is 'round')"
+                if shot.cut_at == "round"
+                else ""
+            )
         )
         return None, [*found, _NOT_SPLIT + reason]
     gap = shot.program_gap
@@ -244,6 +278,11 @@ def split(
             return None, [
                 *found,
                 _NOT_SPLIT
+                + (
+                    "a program is cut only where a round starts (Shot.cut_at is 'round'); "
+                    if shot.cut_at == "round"
+                    else ""
+                )
                 + f"from cycle {start} to "
                 + ("its end" if stop is None else f"the next place it can be cut ({stop})")
                 + " it holds more than a line holds",

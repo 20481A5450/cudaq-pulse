@@ -1429,7 +1429,12 @@ printed, simulated and loaded as any, that starts at cycle 0. A program is
 cut at the latest cycle at which every line is idle, no readout lies before
 the cut with a branch on it after it, and the program from the cut before
 still fits, so it splits into the fewest programs; a loop the cut falls in
-is split by its rounds. Each tone played on both sides of a cut starts the
+is split by its rounds. Inside a loop a program is cut only where a round
+starts, so every value the loop carries from round to round is complete
+through the gap (``Shot(cut_at="round")``, the default);
+``Shot(cut_at="idle")`` cuts at the latest cycle where every line is idle,
+inside a round too. Where not even one round fits a line, the program is
+refused. Each tone played on both sides of a cut starts the
 next program in the state the whole program leaves it in, by a
 ``set_frequency`` and a ``set_phase`` at its start (counted as instructions
 of its line), and a tone detuned from its line's frequency gains the phase

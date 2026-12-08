@@ -59,8 +59,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   after another in one shot: `ScheduledKernel.programs` and
   `program_starts`, and `summary()`'s `programs`. Each is a program of its
   own, cut by the new `pulse-program-window` pass, its tones started where
-  the whole program leaves them; without a fact a split needs, the program
-  is refused, naming it. No export key changes.
+  the whole program leaves them, and cut inside a loop only where a round
+  starts (`Shot(cut_at="round")`, the default; `"idle"` cuts at any idle
+  cycle); without a fact a split needs, the program is refused, naming it. No export key changes.
 
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate
   definitions built in Python.** The keyword gives a quantum system all its
