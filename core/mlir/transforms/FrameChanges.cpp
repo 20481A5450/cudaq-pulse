@@ -513,11 +513,18 @@ public:
     return wait + of(clocks->readoutReady) - of(clocks->readoutDelay);
   }
 
-  /// What `after` and `onLine` read of `line`: the op it is a version of,
-  /// or null, and whether there is a line at all. Two lines that give the
-  /// same give the same times.
-  std::pair<mlir::Operation *, bool> lineKey(mlir::Value line) {
-    return {line ? trace(line) : nullptr, static_cast<bool>(line)};
+  /// What `after` and `onLine` read of `line`: whether there is a line,
+  /// the controller `after` takes it to be on, the grid `onLine` rounds up
+  /// to, and the delay `onLine` adds after that. Lines of the same class
+  /// give the same times.
+  std::array<int64_t, 4> lineClass(mlir::Value line) {
+    if (!line)
+      return {0, 0, 0, 0};
+    load();
+    int64_t on = controllers->enabled() ? controllers->of(line, trace) : 0;
+    int64_t step = grid->enabled() ? grid->of(line, trace) : 0;
+    // onLine(line, floor) is floor rounded up to the grid, plus this.
+    return {1, on, step, onLine(line, 0)};
   }
 
   /// Where an op on `line` scheduled no earlier than `floor` starts: the
@@ -2703,127 +2710,180 @@ private:
                                size_t depth, mlir::Operation *&readout) {
     // The outermost branch's condition first and the change's value last,
     // as a walk of the values from a stack of them meets them.
-    llvm::SmallVector<mlir::Value, 4> roots;
+    llvm::SmallVector<unsigned, 4> roots;
     for (mlir::Operation *op = change->getParentOp();
          op && !mlir::isa<mlir::func::FuncOp>(op); op = op->getParentOp())
       if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
-        roots.push_back(branch.getCondition());
+        roots.push_back(readoutsIn(branch.getCondition()));
     std::reverse(roots.begin(), roots.end());
-    roots.push_back(change->getOperand(1));
-    Summary all;
-    for (mlir::Value root : roots)
-      if (unsigned node = readoutsIn(root))
-        all = joined(all, summaryOf(node, line, depth));
-    if (all.last >= 0)
-      readout = cells[all.last].readout;
-    return all.latest;
-  }
-
-  /// The readouts of a node as measured meets them, for the line and depth
-  /// of a change: `latest`, when the last outcome is in (the latest of each
-  /// period), and the readouts that were later than all before them in
-  /// order (`last`, a list of cells that runs back to the first). The
-  /// readout measured reports is the last of these that is later than all
-  /// before it, the ones of earlier nodes included.
-  struct Summary {
+    roots.push_back(readoutsIn(change->getOperand(1)));
+    if (llvm::all_of(roots, [](unsigned node) { return node == 0; }))
+      return std::nullopt;
+    Ends ends{*this, line, depth};
     std::optional<Time> latest;
-    int last = -1;
+    for (unsigned node : roots)
+      latest = latestOf(latest, ends.latest(node));
+    if (latest)
+      readout = ends.lastLater(roots);
+    return latest;
+  }
+
+  /// The later of `a` and `b` in each period; either may be none.
+  static std::optional<Time> latestOf(std::optional<Time> a,
+                                      const std::optional<Time> &b) {
+    if (!a || !b)
+      return a ? a : b;
+    a->base = std::max(a->base, b->base);
+    for (size_t l = 0; l < a->periods.size(); ++l)
+      a->periods[l] = std::max(a->periods[l], b->periods[l]);
+    return a;
+  }
+
+  struct Known {
+    std::vector<bool> done;
+    std::vector<std::optional<Time>> latest;
   };
-  struct Cell {
-    Time end;
-    /// The latest of the readouts before it in its node; none for the first.
-    std::optional<Time> before;
-    mlir::Operation *readout;
-    int previous;
+  Known &knownFor(mlir::Value line, size_t depth) {
+    return knowns[{outcomes.lineClass(line), depth}];
+  }
+
+  /// When the outcomes of readout nodes are in, for changes on lines of one
+  /// class in `depth` loops. The walk measured makes of the values meets
+  /// the readouts in an order; the time it returns is the latest of all of
+  /// them (each later one raises it), and the readout it reports is the
+  /// last one later than all before it. The latest of each node's is found
+  /// once; the last later readout is searched for from the end, and a node
+  /// whose latest is not later than all before it is passed over whole.
+  /// No node is searched further than a walk of the values goes, and none
+  /// twice in one search: the second time a node is met, all of it is
+  /// before.
+  struct Ends {
+    FramePlacement &placement;
+    mlir::Value line;
+    size_t depth;
+    /// The latest of each node's for this class and depth, once known.
+    Known &known;
+
+    Ends(FramePlacement &placement, mlir::Value line, size_t depth)
+        : placement(placement), line(line), depth(depth),
+          known(placement.knownFor(line, depth)) {
+      size_t nodes = placement.readoutNodes.size();
+      if (known.done.size() < nodes) {
+        known.done.resize(nodes);
+        known.latest.resize(nodes);
+      }
+    }
+
+    const std::optional<Time> &latest(unsigned root) {
+      if (root == 0 || known.done[root])
+        return known.latest[root];
+      llvm::SmallVector<unsigned, 8> work{root};
+      while (!work.empty()) {
+        unsigned node = work.back();
+        if (known.done[node]) {
+          work.pop_back();
+          continue;
+        }
+        const ReadoutNode &at = placement.readoutNodes[node];
+        if (mlir::Operation *def = at.readout) {
+          work.pop_back();
+          if (pulse::hasStart(def)) {
+            Time end = placement.timeOf(
+                def, pulse::scheduledDuration(def).value_or(0) +
+                         placement.outcomes.after(def, line));
+            end.base = placement.outcomes.onLine(line, end.base);
+            end.periods.resize(depth, 0);
+            known.latest[node] = std::move(end);
+          }
+          known.done[node] = true;
+          continue;
+        }
+        bool ready = true;
+        for (unsigned from : at.from)
+          if (!known.done[from]) {
+            work.push_back(from);
+            ready = false;
+          }
+        if (!ready)
+          continue;
+        work.pop_back();
+        std::optional<Time> all;
+        for (unsigned from : at.from)
+          all = latestOf(std::move(all), known.latest[from]);
+        known.latest[node] = std::move(all);
+        known.done[node] = true;
+      }
+      return known.latest[root];
+    }
+
+    /// The last readout of `roots`, met in order, that is later than all
+    /// met before it.
+    mlir::Operation *lastLater(llvm::ArrayRef<unsigned> roots) {
+      // The search of the nodes a node lists (`roots` for none), from the
+      // last: the latest of all met before the first of them, and of all
+      // met before each, kept only for a node that lists many (else found
+      // again when needed, so a deep search keeps little).
+      constexpr unsigned kRoots = ~0u;
+      constexpr size_t kFew = 8;
+      struct Search {
+        unsigned node;
+        int next;
+        std::optional<Time> before;
+        llvm::SmallVector<std::optional<Time>, 0> befores;
+      };
+      auto count = [&](unsigned node) -> size_t {
+        return node == kRoots ? roots.size()
+                              : placement.readoutNodes[node].from.size();
+      };
+      // The `i`th node `node` lists, as measured meets them.
+      auto at = [&](unsigned node, size_t i) -> unsigned {
+        if (node == kRoots)
+          return roots[i];
+        const auto &from = placement.readoutNodes[node].from;
+        return from[from.size() - 1 - i];
+      };
+      llvm::SmallVector<Search, 8> stack;
+      auto open = [&](unsigned node, std::optional<Time> before) {
+        Search search{
+            node, static_cast<int>(count(node)) - 1, std::move(before), {}};
+        if (count(node) > kFew) {
+          std::optional<Time> all = search.before;
+          for (size_t i = 0; i < count(node); ++i) {
+            search.befores.push_back(all);
+            all = latestOf(std::move(all), latest(at(node, i)));
+          }
+        }
+        stack.push_back(std::move(search));
+      };
+      open(kRoots, std::nullopt);
+      while (!stack.empty()) {
+        Search &search = stack.back();
+        if (search.next < 0) {
+          stack.pop_back();
+          continue;
+        }
+        size_t i = static_cast<size_t>(search.next--);
+        unsigned node = at(search.node, i);
+        const std::optional<Time> &end = latest(node);
+        if (!end)
+          continue;
+        std::optional<Time> before;
+        if (!search.befores.empty()) {
+          before = search.befores[i];
+        } else {
+          before = search.before;
+          for (size_t j = 0; j < i; ++j)
+            before = latestOf(std::move(before), latest(at(search.node, j)));
+        }
+        if (!later(*end, before))
+          continue;
+        if (mlir::Operation *def = placement.readoutNodes[node].readout)
+          return def;
+        open(node, std::move(before));
+      }
+      return nullptr;
+    }
   };
-
-  static Time latestOf(const Time &a, const Time &b) {
-    Time both = a;
-    both.base = std::max(a.base, b.base);
-    for (size_t l = 0; l < both.periods.size(); ++l)
-      both.periods[l] = std::max(both.periods[l], b.periods[l]);
-    return both;
-  }
-
-  /// The readouts of `first` met, then those of `then`: each of `then`'s
-  /// listed readouts that is still later than all before it once `first`'s
-  /// are in. They are listed in increasing order, so the search back stops
-  /// at the first that is not at or after `first`'s latest.
-  Summary joined(const Summary &first, const Summary &then) {
-    if (!first.latest)
-      return then;
-    if (!then.latest)
-      return first;
-    const Time &done = *first.latest;
-    llvm::SmallVector<int, 4> kept;
-    for (int c = then.last; c >= 0; c = cells[c].previous) {
-      if (!notBefore(cells[c].end, done))
-        break;
-      Time before = cells[c].before ? latestOf(done, *cells[c].before) : done;
-      if (later(cells[c].end, before))
-        kept.push_back(c);
-    }
-    Summary both{latestOf(done, *then.latest), first.last};
-    for (int c : llvm::reverse(kept)) {
-      Time before = cells[c].before ? latestOf(done, *cells[c].before) : done;
-      Cell cell{cells[c].end, std::move(before), cells[c].readout, both.last};
-      cells.push_back(std::move(cell));
-      both.last = static_cast<int>(cells.size()) - 1;
-    }
-    return both;
-  }
-
-  /// The Summary of `node` for a change on `line` in `depth` loops. Each is
-  /// found once for the op `line` is a version of: a phase that adds an
-  /// outcome to itself every round written out would else be followed
-  /// through every earlier round's readout from the change in each round.
-  Summary summaryOf(unsigned root, mlir::Value line, size_t depth) {
-    auto [of, some] = outcomes.lineKey(line);
-    auto key = [&, of = of, some = some](unsigned node) {
-      return std::make_tuple(node, of, some, depth);
-    };
-    if (auto found = summaries.find(key(root)); found != summaries.end())
-      return found->second;
-    llvm::SmallVector<unsigned, 8> work{root};
-    while (!work.empty()) {
-      unsigned node = work.back();
-      if (summaries.contains(key(node))) {
-        work.pop_back();
-        continue;
-      }
-      const ReadoutNode &at = readoutNodes[node];
-      if (mlir::Operation *def = at.readout) {
-        work.pop_back();
-        Summary own;
-        if (pulse::hasStart(def)) {
-          Time end = timeOf(def, pulse::scheduledDuration(def).value_or(0) +
-                                     outcomes.after(def, line));
-          end.base = outcomes.onLine(line, end.base);
-          end.periods.resize(depth, 0);
-          cells.push_back(Cell{end, std::nullopt, def, -1});
-          own = Summary{std::move(end), static_cast<int>(cells.size()) - 1};
-        }
-        summaries.try_emplace(key(node), std::move(own));
-        continue;
-      }
-      bool ready = true;
-      for (unsigned from : at.from)
-        if (!summaries.contains(key(from))) {
-          work.push_back(from);
-          ready = false;
-        }
-      if (!ready)
-        continue;
-      work.pop_back();
-      // As measured's stack meets them: the last listed first. A node met
-      // again changes nothing.
-      Summary all;
-      for (unsigned from : llvm::reverse(readoutNodes[node].from))
-        all = joined(all, summaries.find(key(from))->second);
-      summaries.try_emplace(key(node), std::move(all));
-    }
-    return summaries.find(key(root))->second;
-  }
 
   /// The readouts `value` is computed from, through ops without regions
   /// outside the classical dialect, as a node of readoutNodes: 0 for none,
@@ -2835,51 +2895,73 @@ private:
   /// would else be followed back to its start from the change in every
   /// round.
   unsigned readoutsIn(mlir::Value root) {
+    // A value's own node, if it has one before its operands are looked at:
+    // none (0) for no op, one with regions or a classical one; a readout's.
+    auto own = [&](mlir::Operation *def) -> std::optional<unsigned> {
+      if (!def || def->getNumRegions() != 0 ||
+          mlir::isa<classical::ClassicalDialect>(def->getDialect()))
+        return 0u;
+      if (mlir::isa<pulse::ReadoutOp>(def)) {
+        readoutNodes.push_back({def, {}});
+        return static_cast<unsigned>(readoutNodes.size() - 1);
+      }
+      return std::nullopt;
+    };
     if (auto found = readouts.find(root); found != readouts.end())
       return found->second;
-    llvm::SmallVector<mlir::Value, 8> work{root};
-    while (!work.empty()) {
-      mlir::Value value = work.back();
-      if (readouts.contains(value)) {
-        work.pop_back();
-        continue;
-      }
-      mlir::Operation *def = value.getDefiningOp();
-      if (!def || def->getNumRegions() != 0 ||
-          mlir::isa<classical::ClassicalDialect>(def->getDialect())) {
-        work.pop_back();
-        readouts.try_emplace(value, 0);
-        continue;
-      }
-      if (mlir::isa<pulse::ReadoutOp>(def)) {
-        work.pop_back();
-        readouts.try_emplace(value, readoutNodes.size());
-        readoutNodes.push_back({def, {}});
-        continue;
-      }
-      bool ready = true;
-      for (mlir::Value operand : def->getOperands())
-        if (!readouts.contains(operand)) {
-          work.push_back(operand);
-          ready = false;
-        }
-      if (!ready)
-        continue;
-      work.pop_back();
-      llvm::SmallVector<unsigned, 2> from;
-      for (mlir::Value operand : def->getOperands())
-        if (unsigned node = readouts.lookup(operand))
-          from.push_back(node);
-      unsigned node = 0;
-      if (!from.empty() && llvm::all_equal(from)) {
-        node = from.front();
-      } else if (!from.empty()) {
-        node = readoutNodes.size();
-        readoutNodes.push_back({nullptr, std::move(from)});
-      }
-      readouts.try_emplace(value, node);
+    mlir::Operation *rootDef = root.getDefiningOp();
+    if (std::optional<unsigned> node = own(rootDef)) {
+      readouts.try_emplace(root, *node);
+      return *node;
     }
-    return readouts.find(root)->second;
+    // Each value is looked up once from each of its users: a value met
+    // first is entered as it is met, and its node set once its operands'
+    // are known (the values form no cycle).
+    struct Visit {
+      mlir::Value value;
+      mlir::Operation *def;
+      unsigned next;
+      llvm::SmallVector<unsigned, 2> from;
+    };
+    llvm::SmallVector<Visit, 8> stack;
+    readouts.try_emplace(root, 0);
+    stack.push_back({root, rootDef, 0, {}});
+    unsigned result = 0;
+    while (!stack.empty()) {
+      Visit &visit = stack.back();
+      if (visit.next < visit.def->getNumOperands()) {
+        mlir::Value operand = visit.def->getOperand(visit.next++);
+        auto [it, met] = readouts.try_emplace(operand, 0);
+        if (!met) {
+          if (it->second)
+            visit.from.push_back(it->second);
+          continue;
+        }
+        mlir::Operation *def = operand.getDefiningOp();
+        if (std::optional<unsigned> node = own(def)) {
+          it->second = *node;
+          if (*node)
+            visit.from.push_back(*node);
+          continue;
+        }
+        stack.push_back({operand, def, 0, {}});
+        continue;
+      }
+      unsigned node = 0;
+      if (!visit.from.empty() && llvm::all_equal(visit.from)) {
+        node = visit.from.front();
+      } else if (!visit.from.empty()) {
+        node = readoutNodes.size();
+        readoutNodes.push_back({nullptr, std::move(visit.from)});
+      }
+      readouts[visit.value] = node;
+      stack.pop_back();
+      if (stack.empty())
+        result = node;
+      else if (node)
+        stack.back().from.push_back(node);
+    }
+    return result;
   }
 
   Time timeOf(mlir::Operation *op, int64_t offset) const {
@@ -3193,11 +3275,8 @@ private:
   };
   llvm::DenseMap<mlir::Value, unsigned> readouts;
   llvm::SmallVector<ReadoutNode> readoutNodes{ReadoutNode{nullptr, {}}};
-  /// summaryOf's by node, the op of the change's line, whether it has one,
-  /// and depth; and the cells their lists are made of.
-  std::map<std::tuple<unsigned, mlir::Operation *, bool, size_t>, Summary>
-      summaries;
-  std::vector<Cell> cells;
+  /// Ends' latest by node, for each line class and depth.
+  std::map<std::pair<std::array<int64_t, 4>, size_t>, Known> knowns;
 };
 
 /// The tone values a drive or readout plays with, later on some path: the
