@@ -311,6 +311,119 @@ def test_counts_from_another_environment_are_named():
     assert "valgrind None ->" in gate.environment_error(baseline, {**same, "valgrind": "3.22"})
 
 
+def test_the_visible_cpu_count_is_the_affinity_mask_where_there_is_one(monkeypatch):
+    monkeypatch.setattr(gate.os, "sched_getaffinity", lambda pid: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(gate.os, "cpu_count", lambda: 128)
+    assert gate.visible_cpus() == 4
+    monkeypatch.delattr(gate.os, "sched_getaffinity", raising=False)
+    assert gate.visible_cpus() == 128
+    assert gate._environment(sys.executable)[gate.VISIBLE_CPUS] == 128
+
+
+def test_a_run_that_sees_as_many_cpus_as_the_baseline_is_not_refused():
+    baseline = {"environment": {"python": "3.12.15", "visible_cpus": 4}}
+    environment = {"python": "3.12.15", "visible_cpus": 4}
+    assert gate.cpu_refusal(baseline, environment) is None
+    assert gate.cpu_warning(baseline, environment) is None
+    assert gate.environment_error(baseline, environment) is None
+
+
+def test_a_run_that_sees_another_cpu_count_is_refused():
+    baseline = {"environment": {"python": "3.12.15", "visible_cpus": 4}}
+    environment = {"python": "3.12.15", "visible_cpus": 128}
+    refused = gate.cpu_refusal(baseline, environment)
+    assert refused.startswith(
+        "Perf gate refused: the baseline was measured with 4 visible CPUs, this run sees 128; "
+        "pin the run to 4 CPUs (docker run --cpuset-cpus=0-3 or taskset -c 0-3; "
+        "docker run --cpus does not change the count)"
+    )
+    assert "visible_cpus 4 -> 128" in gate.environment_error(baseline, environment)
+    assert gate.cpu_warning(baseline, environment) is None
+
+
+def test_a_baseline_without_a_cpu_count_is_compared_with_a_warning():
+    baseline = {"environment": {"python": "3.12.15"}}
+    environment = {"python": "3.12.15", "visible_cpus": 128}
+    assert gate.cpu_refusal(baseline, environment) is None
+    assert gate.environment_error(baseline, environment) is None
+    warning = gate.cpu_warning(baseline, environment)
+    assert "does not record how many CPUs" in warning and "which sees 128" in warning
+    # Other keys the baseline lacks still differ.
+    assert "valgrind None ->" in gate.environment_error(baseline, {**environment, "valgrind": "x"})
+
+
+def _cpus(count):
+    def edit(baseline):
+        baseline["environment"]["visible_cpus"] = count
+
+    return edit
+
+
+def _without_cpus(baseline):
+    del baseline["environment"]["visible_cpus"]
+
+
+def test_the_gate_refuses_another_cpu_count_before_it_measures(fake_gate, monkeypatch):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 128)
+    code, log, summary, taken = fake_gate(1_000_000, _WORK, edit=_cpus(4))
+    assert code == 1
+    assert "the baseline was measured with 4 visible CPUs, this run sees 128" in log
+    assert "Perf gate refused" in summary
+    assert taken is None and not fake_gate.states.exists()
+
+
+def test_the_gate_measures_with_the_baselines_cpu_count(fake_gate, monkeypatch):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 4)
+    code, log, summary, taken = fake_gate(1_000_000, _WORK, edit=_cpus(4))
+    assert code == 0 and "Perf gate passed." in log and "CPUs" not in log + summary
+    assert taken["environment"]["visible_cpus"] == 4
+
+
+@pytest.mark.parametrize("args", [["--sizes-only"], ["--update"]])
+def test_a_run_that_gates_no_count_is_not_refused(fake_gate, monkeypatch, args):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 128)
+    code, log, _, _ = fake_gate(1_000_000, _WORK, edit=_cpus(4), args=args)
+    assert code == 0 and "refused" not in log
+
+
+def test_cis_run_that_takes_a_baseline_measures_another_cpu_count(fake_gate, monkeypatch):
+    # The perf_baseline run: in GitHub Actions, without --strict or --update.
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 2)
+    code, log, summary, taken = fake_gate(1_000_000, _WORK, edit=_cpus(4))
+    assert "refused" not in log and fake_gate.states.exists()
+    # It fails on the environment, as any change of pin does, and its
+    # measurements, the new baseline, record the new count.
+    assert code == 1 and "visible_cpus 4 -> 2" in log
+    assert taken["environment"]["visible_cpus"] == 2
+    assert taken["cases"]["c"]["instructions"] == 1_000_000
+
+
+def test_a_strict_ci_run_with_another_cpu_count_is_refused(fake_gate, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 2)
+    monkeypatch.setattr(gate, "_no_aslr", lambda: ["env"])
+    code, log, _, taken = fake_gate(1_000_000, _WORK, edit=_cpus(4), args=["--strict"])
+    assert code == 1 and "::error title=Perf gate::Perf gate refused" in log
+    assert taken is None and not fake_gate.states.exists()
+
+
+def test_an_update_does_not_warn_of_a_baseline_without_a_cpu_count(fake_gate, monkeypatch):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 128)
+    code, log, _, _ = fake_gate(1_000_000, _WORK, edit=_without_cpus, args=["--update"])
+    assert code == 0 and "does not record how many CPUs" not in log
+
+
+def test_the_gate_warns_on_a_baseline_without_a_cpu_count(fake_gate, monkeypatch):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 128)
+    code, log, summary, taken = fake_gate(1_000_000, _WORK, edit=_without_cpus)
+    assert code == 0 and "Perf gate passed." in log
+    assert "Warning: the baseline does not record how many CPUs" in log
+    assert "which sees 128" in log and "which sees 128" in summary
+    # This run's measurements, the next baseline, record the count.
+    assert taken["environment"]["visible_cpus"] == 128
+
+
 def _differences(*values):
     return [(f"case{i} (run0/callgrind.out.{i})", v) for i, v in enumerate(values)]
 
@@ -543,9 +656,14 @@ def fake_gate(tmp_path, monkeypatch, capsys):
         argv += args
         monkeypatch.setattr(sys, "argv", argv)
         code = gate.main()
-        return code, capsys.readouterr().out, summary.read_text(), json.loads(out.read_text())
+        # A refused run measures nothing and writes no measurements; --update
+        # writes no summary.
+        taken = json.loads(out.read_text()) if out.exists() else None
+        text = summary.read_text() if summary.exists() else ""
+        return code, capsys.readouterr().out, text, taken
 
     run.varies = tmp_path / "varies"
+    run.states = tmp_path / "bin" / "states"
     return run
 
 

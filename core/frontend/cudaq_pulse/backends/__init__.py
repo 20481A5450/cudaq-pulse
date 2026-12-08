@@ -224,6 +224,10 @@ def get(name: str) -> Backend:
     of the formats this cudaq-pulse exports. An error a registered factory
     raises is passed on as it is.
 
+    A factory may call ``available`` and ``get``. Threads that ask for a
+    name at once may each call its factory, and all get the backend that
+    was kept first.
+
     Example::
 
         backends.register("text", TextBackend)
@@ -232,13 +236,18 @@ def get(name: str) -> Backend:
     """
     if not isinstance(name, str):
         raise InvalidTypeError(f"a backend name is a str, got {name!r}")
+    key = (name, "registered")
     with _lock:
         factory = _registered.get(name)
-        key = (name, "registered")
-        if factory is not None:
-            if key not in _loaded:
-                _loaded[key] = _instance(name, factory)
-            return _loaded[key]
+        backend = _loaded.get(key)
+    if factory is not None:
+        if backend is None:
+            backend = _instance(name, factory)
+            with _lock:
+                # Not kept if register or unregister changed the name meanwhile.
+                if _registered.get(name) is factory:
+                    backend = _loaded.setdefault(key, backend)
+        return backend
     found = _entry_points().get(name)
     if found is None:
         installed = ", ".join(available()) or "none"
