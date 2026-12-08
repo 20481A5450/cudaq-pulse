@@ -50,12 +50,18 @@ native step makes the function a call runs from a definition,
 - It takes the definition's ``f64`` and ``i64`` values in their order,
   then for each qudit, in order, its drive line and tone and its readout
   line and tone, each where the definition gets that line and the qudit's
-  controller has it.
+  controller has it, then each coupling line the definition gets
+  (``pulse.get_coupling_line``), in the order it gets them. It states, in
+  ``pulse.coupling_qudits``, the places among its qudits of the qudits each
+  coupling line reaches. A qudit the definition reaches through coupling
+  lines alone has no line argument of its own. A coupling line is driven
+  at baseband (``pulse.drive_baseband``) in a definition; one driven at a
+  tone is refused, yet.
 - A definition that reads out a qudit whose controller has a drive line
   for it takes that drive line too, and syncs it with the readout line
   before the first readout, so the readout follows the qudit's gates.
-- It returns the last version of each line and tone it takes, then the
-  measurements of its readouts.
+- It returns the last version of each line and tone it takes, a coupling
+  line's included, then the measurements of its readouts.
 - It keeps the definition's schedule and records its length,
   ``pulse.length_cycles``.
 - Its name is the definition's and a digest of the function itself:
@@ -78,7 +84,10 @@ the call to that function, which it adds to the module once. A module
 that holds a function of a definition's name runs it only where it is the
 function the definition makes; another is refused, naming it. A call of a
 name that is neither a function of the module nor a definition is
-refused.
+refused. A call of a definition that gets coupling lines hands it the
+coupling lines of the qudits whose other lines it passes (a CZ called on
+qudits 3 and 4 is handed the line of 3 and 4); one that hands it the line
+of other qudits is refused, naming both.
 
 Placing calls
 -------------
@@ -220,16 +229,19 @@ program writes the kernels it calls in place, so it holds no
 #. reads the module and its classical functions, and puts in the values
    ``values=`` gives: a value that sets a length becomes a constant of
    the program, every other one stays a float parameter;
-#. with ``schedule=``, gives each call that passes a function numbers
-   that set a length in it a copy of the function with those numbers in
-   where a number gives an operation another length than written, or where
+#. gives each call that passes a function numbers that set a length in it
+   a copy of the function with those numbers in where a number gives an
+   operation another length than written, or, with ``schedule=``, where
    the passes schedule the function again (under resource limits, or on a
    coarser grid), which read its lengths from them; re-timed, each
    operation starts as much later (or earlier) as the latest
    end of what it takes moved, a sync joins its lines at the latest of
    their ends, and the copy records its new length. A definition is timed
    at the number it is written with, and one copy is made per function and
-   numbers, named after the function and a digest of the numbers;
+   numbers, named after the function and a digest of the numbers. Without
+   ``schedule=``, a call keeps the start it states and lasts its copy's
+   length: a call may state its start alone, and one that states its
+   length too states the copy's, or is refused naming both;
 #. with ``schedule=``, schedules the entry where a compiled program is
    scheduled, with the control system's clocks, placing its calls and
    making their copies, and writes the calls out; as for ``compile``, on a
@@ -251,19 +263,28 @@ program writes the kernels it calls in place, so it holds no
    controllers, a schedule as written that drives or reads out more at
    once than its limits allow is refused.
 
-The entry may hold coupling lines beside its calls
-(:doc:`../user_guide/compilation`, "Loading a scheduled function"). A
-call that states its start is written out and each of its operations
-moves with its own line's delay, as for any call. A call that
-``schedule=`` places and that is handed the drive tone of a qudit a
-coupling line's tone follows is refused in ``compile``'s words: the call's
-changes of that tone would not turn the coupling line's tone.
+The entry may hold coupling lines beside its calls and hand them to the
+calls (:doc:`../user_guide/compilation`, "Loading a scheduled function").
+A coupling line is a line of the call like any other: ``schedule=`` places
+the call by the function's first use of each of its lines, a delay copy
+starts its pulses on a coupling line that line's delay later, a call on a
+coupling line with a timestep of its own starts on that line's grid, and a
+pulse on a coupling line takes no lane under resource limits. A call that
+states its start is written out and each of its operations moves with its
+own line's delay, as for any call. A call that ``schedule=`` places and
+that is handed the drive tone of a qudit a coupling line's tone follows is
+refused in ``compile``'s words: the call's changes of that tone would not
+turn the coupling line's tone. The program's exports still refuse it; a
+backend reads its pulses on coupling lines through the walk of the
+scheduled program, each with its waveform and amplitude.
 
 The program it returns is what ``kernel.lower(...)`` returns for a
 compiled kernel. ``rebind`` gives it new numbers for its float values,
 sharing its module: nothing is placed again, so every start stays. A new
 number for a value that sets a length runs the steps from the third on
-again (with ``schedule=`` only). The first rebind reads the module as
+again: with ``schedule=`` the program is placed again; as written, each call
+keeps the start it states, and a length that runs a call into what follows
+it, or that a call's stated length does not match, is refused. The first rebind reads the module as
 ``load`` does and keeps one parse of it; every later one, of the program or
 of a program a rebind gave, loads a copy of that parse. The result is the
 program a fresh ``load`` with that number gives.

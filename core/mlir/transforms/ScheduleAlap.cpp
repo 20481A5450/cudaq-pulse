@@ -99,7 +99,8 @@ namespace coupled {
 mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function, bool enabled,
                                      int64_t maxDrives, int64_t maxReadouts,
                                      int64_t readoutLatency,
-                                     int64_t switchPenalty, bool isAlap);
+                                     int64_t switchPenalty, bool isAlap,
+                                     bool withCalls);
 /// pulse::checkScheduledLimits for the main `function` of a module that
 /// holds a coupling line.
 mlir::LogicalResult checkScheduledLimits(mlir::func::FuncOp function,
@@ -113,9 +114,6 @@ namespace pulse {
 /// on alone: calls are placed when it runs on the module
 /// (PulseCallCheck.cpp).
 mlir::LogicalResult refuseCalls(mlir::func::FuncOp function);
-/// Refuses each pulse.call of `function` in a module that holds a coupling
-/// line (PulseCallCheck.cpp).
-mlir::LogicalResult refuseCoupledCalls(mlir::func::FuncOp function);
 /// How a pulse.call is placed and kept (ScheduleCalls.cpp): for the rounds
 /// of a schedule each call of a function is wrapped in a schedule block
 /// that states its definition's footprint, and the wrapper is taken away
@@ -1382,8 +1380,15 @@ public:
     auto module = region.getParentOp()->getParentOfType<mlir::ModuleOp>();
     if (module && pulse::blocksOnCalls(module))
       holdControllers(pulse::controlSystemOf(module), controllers);
-    if constexpr (Gridded)
+    if constexpr (Gridded) {
       callsOnControllers = controllers.enabled() && pulse::callsVerified();
+#if PULSE_COUPLED
+      // A coupling line on a timestep of its own: each call starts on the
+      // grids of its own lines, not on that timestep (lcm() holds it).
+      if (pulse::kCoupled && grid.couplingTimesteps() && pulse::callsVerified())
+        callsOnControllers = true;
+#endif
+    }
     auto count = static_cast<size_t>(isolated() ? lanesPer->count : 1);
     floors.assign(count, 0);
     ends.assign(count, 0);
@@ -10213,11 +10218,11 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
     return mlir::success();
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is scheduled by the variant of this
-  // file that knows its ops (Variant.h), which places no pulse.call.
+  // file that knows its ops (Variant.h), its calls placed as here.
   if (pulse::saysCouplingLines(function)) [[unlikely]]
     return pulse::coupled::scheduleFunction(
         function, resources.enabled, resources.maxDrives, resources.maxReadouts,
-        resources.readoutLatency, resources.switchPenalty, isAlap);
+        resources.readoutLatency, resources.switchPenalty, isAlap, withCalls);
 #endif
   // A pass on one function reads no other function, so it places no
   // pulse.call: the pass on the module does (scheduleModule).
@@ -10799,15 +10804,13 @@ inline namespace coupled {
 mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function, bool enabled,
                                      int64_t maxDrives, int64_t maxReadouts,
                                      int64_t readoutLatency,
-                                     int64_t switchPenalty, bool isAlap) {
-  // Nor do the passes place a pulse.call beside a coupling line yet.
-  if (mlir::failed(pulse::refuseCoupledCalls(function))) [[unlikely]]
-    return mlir::failure();
+                                     int64_t switchPenalty, bool isAlap,
+                                     bool withCalls) {
   return schedule(
       function,
       Resources{
           enabled, maxDrives, maxReadouts, readoutLatency, switchPenalty, {}},
-      isAlap);
+      isAlap, withCalls);
 }
 
 mlir::LogicalResult checkScheduledLimits(mlir::func::FuncOp function,
