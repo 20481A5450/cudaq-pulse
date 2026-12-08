@@ -447,3 +447,46 @@ def test_a_custom_waveform_takes_its_length_while_tracing_as_before():
     compiled.lower(Q[0], 8)
     assert re.search(r"duration_cycles = 24\b", compiled.lower(Q[0], 12).mlir())
     assert compiled.cache_info().compiled == 2
+
+
+@pulse.kernel
+def _scaled(a, b, length: float, amplitude: float):
+    """Amplitudes computed from the value: their folds and the length's
+    interleave in a module specialized in one step."""
+    d = get_drive_line(a)
+    drive(d, gaussian(40, amplitude * 0.5, 10.0))
+    drive(d, square(length * pulse.ns, amplitude))
+    drive(d, gaussian(40, 2.0 * amplitude + 0.1, 10.0))
+
+
+def _reused_cases():
+    """(name, kernel, compile options, the call's leading arguments) of
+    programs whose float values set a length and an amplitude."""
+    from tests.test_rebind_lengths import _echo
+    from tests.test_rebind_lengths import _rounds as _wait_rounds
+
+    pair = (Q[0], Q[1])
+    cases = [(shape, _shaped(shape), {}, pair) for shape in SHAPES]
+    for kept in (True, False):
+        cases.append((f"rounds, kept {kept}", _rounds(kept), {}, pair))
+        cases.append((f"wait rounds, kept {kept}", _wait_rounds(kept), {}, pair))
+    cases.append(("echo", _echo, {}, (Q[0],)))
+    cases.append(("drag, delayed lines", _shaped("drag"), {"control_system": _delayed()}, pair))
+    cases.append(("scaled amplitudes", _scaled, {}, pair))
+    return cases
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("case", range(len(SHAPES) + 7))
+def test_a_call_that_keeps_the_schedule_has_the_text_of_one_that_makes_it(case, policy):
+    """A call with the lengths of the call before it takes the module kept for
+    them; its text is the text of the same call made first, in one step:
+    the same constants, in the same order."""
+    name, kernel, options, lead = _reused_cases()[case]
+    length = 68.0
+    compiled = pulse.compile(kernel, schedule=policy, **options)
+    compiled.lower(*lead, length, 0.25)
+    for amplitude in (0.3, -0.125, 0.3):
+        kept = compiled.lower(*lead, length, amplitude)
+        first = pulse.compile(kernel, schedule=policy, **options).lower(*lead, length, amplitude)
+        assert kept.mlir() == first.mlir(), name
