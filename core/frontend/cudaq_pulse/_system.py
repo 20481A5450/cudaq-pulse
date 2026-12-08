@@ -1099,7 +1099,8 @@ class Controller:
     its highest length for the lines it holds back, and is a compile error
     where it has no highest, as is a blocking classical call that an
     operation on those lines follows. A call whose float wait lengths take
-    the program past it is a ``ValueError`` at the call, in the same words.
+    the program past it is an ``InvalidValueError`` at the call, in the
+    same words.
     Without the limit, a program may last up to 2**60 cycles.
     Exports list it only when it is set.
     ``max_fine_delay_ns``: the longest delay, below one grid step, each line

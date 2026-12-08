@@ -12469,6 +12469,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
           setFrontendError(kExecutionError, PyExc_RuntimeError, e.what());
         } catch (const InvalidValue &e) {
           setFrontendError(kInvalidValueError, PyExc_ValueError, e.what());
+        } catch (const pulse::ValuesPastProgramLimit &e) {
+          setFrontendError(kInvalidValueError, PyExc_ValueError, e.what());
         } catch (const Unsupported &e) {
           cudaq_pulse::raiseUnsupported(e.what());
         } catch (const KernelRefused &e) {

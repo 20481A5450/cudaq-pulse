@@ -573,6 +573,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and each change of a tone the export lists apart from a drive (it folds
   most into the next drive), every execution of each. A controller
   that runs loops holds a rolled loop's body once, as `max_pulses` counts it.
+  The count is made on the walk that keeps loops rolled, a loop's body
+  times its rounds, so a kept loop of any length is counted at once; a
+  program that holds a coupling line, which has no export, counts the
+  pulses, readouts, waits, syncs and calls of its check's walk.
   A program with more is a `ControllerLimitError`, like the controller's
   other limits (`12 instructions, a rolled loop's body counted once; the
   controller holds at most 10`), and `summary(...)["exceeded"]` lists it.
@@ -601,9 +605,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and the code `limit_exceeded`, as for any program past the limit:
   `kernel 'shot' lasts 1004 cycles, more than controllers[0]'s
   max_program_duration of 500 ns (1000 cycles); ...`. So is a call whose
-  float wait lengths take it past the limit (a `ValueError` at the call, in
-  the same words), where it said "with these wait lengths the program lasts
-  more than ... op after op". A program past 2**60 cycles, which no schedule
+  float wait lengths take it past the limit (an `InvalidValueError` at the
+  call, in the same words), where it said "with these wait lengths the
+  program lasts more than ... op after op". A program past 2**60 cycles, which no schedule
   counts, names the controller's longest program as well.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly

@@ -502,7 +502,8 @@ op, every iteration of its loops (the longer arm of an ``if``). The
 operations of one line follow each other, so a program on ``n`` lines that
 fits sums to at most ``n`` times the limit. A program, or a call with its
 float wait lengths, whose schedule is longer than the limit is refused by
-its schedule, with the length it lasts (a ``ValueError`` at the call).
+its schedule, with the length it lasts (an ``InvalidValueError`` at the
+call).
 Past 2**60 cycles the sum is a ``CompilationError`` at the op or loop that
 passes them, which names the controller's longest program where there is
 one. A line's ``delay_ns``

@@ -1095,3 +1095,21 @@ def test_a_blocking_call_whose_answer_nothing_uses_holds_every_line():
         pulse.compile(_blocked(False, True), control_system=_two_controllers(1)(100_000)).lower(
             Q[0], Q[1]
         )
+
+
+def test_a_call_past_the_longest_program_is_an_invalid_value():
+    # Its values are what is wrong, in the words of every program past the
+    # limit: from a call and from a bind alike.
+    @pulse.kernel
+    def param(q, n: float):
+        d = get_drive_line(q)
+        wait(d, n, bounds=(4, 10**6))
+
+    machine = ControlSystem(controllers=[Controller(max_program_duration=1000)])
+    compiled = pulse.compile(param, control_system=machine)
+    words = r"^kernel 'param' lasts 5000 cycles, more than controllers\[0\]'s max_program_duration"
+    with pytest.raises(pulse.InvalidValueError, match=words):
+        compiled.lower(Q[0], 5000.0)
+    generic = compiled.lower(Q[0], 4.0).generic
+    with pytest.raises(pulse.InvalidValueError, match=words):
+        generic.bind([5000.0]).schedule  # noqa: B018

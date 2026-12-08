@@ -61,7 +61,6 @@ import threading
 import types
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import StrEnum
-from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -3622,10 +3621,12 @@ def _instruction_violations(
     the drives, as ``ControlSystem._parts`` gives them), every execution of
     each, or a rolled loop's body once on a controller that runs loops, as
     ``max_pulses`` counts drives and readouts. Of *system*'s controllers when
-    it has several, else of *limits*. One controller's are counted from the
-    walk that keeps loops rolled, a loop's body times its rounds; several
-    controllers' from every execution, which says which of them takes part
-    in each event."""
+    it has several, else of *limits*. They are counted from the walk that
+    keeps loops rolled, a loop's body times its rounds; those of a program
+    that holds a coupling line from the walk that summarizes its long
+    rolled loops, which lists its pulses, readouts, waits, syncs and calls,
+    and no change of a tone apart from them (such a program has no
+    export)."""
     several = system is not None and not system._one_box and len(system.controllers) > 1
     if several:
         assert system is not None
@@ -3648,11 +3649,12 @@ def _instruction_violations(
                 _PARAMETERS, _AMPLITUDES, lowered.classical != (), True, None, exportable=False
             )
     except UnsupportedError:
-        # A program that holds a coupling line, which its check's view
-        # walks execution by execution only.
-        _, events, _, _, _ = _walk(lowered, values=False, waveforms=False)
-        held = sum(1 for e in events if not any(e["iteration"]))
-        text = _instructions_text(limits, len(events), held, partial(_rolled_loops, events))
+        # A program that holds a coupling line, which its check's view walks
+        # summarized: a long rolled loop's round once, its copies counted.
+        _, events, weights = _summarized_weights(lowered)
+        total = sum(times for times, _ in weights)
+        held = sum(first for _, first in weights)
+        text = _instructions_text(limits, total, held, list)
         return [] if text is None else [text]
     total, held = _rolled_counts(items, True)
     text = _instructions_text(limits, total, held, lambda: _rolled_loop_rounds(items))
@@ -3727,19 +3729,124 @@ def _instructions_text(
 def _instructions_of_each(
     lowered: ScheduledKernel, system: ControlSystem, counted: list[tuple[int, Controller]]
 ) -> list[str]:
-    """``_instruction_violations`` of several controllers, *counted*."""
+    """``_instruction_violations`` of several controllers, *counted*: from
+    the walk that keeps loops rolled, each event in format /1's terms (its
+    kind, and its index in pre-order, loops included, which the references
+    give), so that ``ControlSystem._parts`` says which controllers take part
+    in it, counted once for each execution it stands for, or once where it
+    is in the first round of every loop around it. A program that holds a
+    coupling line, which that walk refuses, is counted from the walk that
+    summarizes its long rolled loops (``_summarized_weights``)."""
     from ._system import _label
 
-    lines, events, _, _, _ = _walk(lowered, values=False, waveforms=False)
-    parts = system._parts(events, system._owners(lines)[0])[0]
+    module = lowered._concrete()
+    flat: list[dict[str, Any]] = []
+    weights: list[tuple[int, bool, int]] = []
+    try:
+        with lowered._lock:
+            rolled_lines, items, _ = module.controller_program(
+                _PARAMETERS, _AMPLITUDES, lowered.classical != (), True, None, exportable=False
+            )
+    except UnsupportedError:
+        lines, flat, summarized = _summarized_weights(lowered)
+        weights = [(times, first, -1) for times, first in summarized]
+        rolled = False
+    else:
+        lines = [
+            {"line": index, "role": role, "qudit": qudit}
+            for index, (role, qudit) in enumerate(rolled_lines)
+        ]
+        _flattened(items, 1, True, -1, flat, weights)
+        rolled = True
+    parts = system._parts(flat, system._owners(lines)[0])[0]
     found = []
     for index, controller in counted:
-        mine = [e for e, part in zip(events, parts, strict=True) if index in part]
-        held = sum(1 for e in mine if not any(e["iteration"]))
-        text = _instructions_text(controller, len(mine), held, partial(_rolled_loops, mine))
+        total = held = 0
+        grown: dict[int, list[int]] = {}
+        for event, part, (times, first, outer) in zip(flat, parts, weights, strict=True):
+            if index not in part or event["kind"] == "loop":
+                continue
+            total += times
+            held += first
+            if outer >= 0:
+                loop = flat[outer]
+                row = grown.setdefault(outer, [loop["trips"], event["start_cycles"], 0])
+                row[2] += times - times // loop["trips"]
+        rows = [(row[0], row[1], row[2]) for row in grown.values() if row[2]] if rolled else []
+        text = _instructions_text(controller, total, held, rows.copy)
         if text is not None:
             found.append(f"{_label(index, controller)}: {text}")
     return found
+
+
+def _summarized_weights(
+    lowered: ScheduledKernel,
+) -> tuple[list[Any], list[dict[str, Any]], list[tuple[int, bool]]]:
+    """The lines and the events of the walk that summarizes a program's long
+    rolled loops (the walk of a program that holds a coupling line, which
+    lists no change of a tone apart from the pulses), and for each event the
+    executions it stands for and whether it is in the first round of every
+    loop around it (``_loops``)."""
+    from ._loops import _Rep, _tree
+
+    repeats: list[tuple[int, ...]] = []
+    module = lowered._concrete()
+    with lowered._lock:
+        lines, events = module.controller_events(_PARAMETERS, _AMPLITUDES, None, repeats, None)
+    tree, _ = _tree(events, repeats)
+    weights: list[tuple[int, bool]] = [(1, False)] * len(events)
+
+    def weigh(nodes: list[Any], times: int, top: bool) -> None:
+        for node in nodes:
+            if type(node) is _Rep:
+                weigh(node.body, times * node.copies, False)
+            else:
+                weights[node] = (times, top and not any(events[node]["iteration"]))
+
+    weigh(tree, 1, True)
+    return lines, events, weights
+
+
+def _flattened(
+    items: Sequence[Mapping[str, Any]],
+    times: int,
+    first: bool,
+    outer: int,
+    flat: list[dict[str, Any]],
+    weights: list[tuple[int, bool, int]],
+) -> None:
+    """The events of the walk *items* that keeps loops rolled, in pre-order,
+    loops included, as format /1 has them for ``ControlSystem._parts``, onto
+    *flat*; and onto *weights*, for each, the executions it stands for,
+    whether it is in the first round of every loop around it, and the
+    index in *flat* of the outermost loop around it (-1: none)."""
+    for item in items:
+        kind = item["kind"]
+        at = len(flat)
+        flat.append(
+            {
+                **item,
+                "index": at,
+                "kind": _FLAT_KINDS.get(kind, kind),
+                "line": item.get("line"),
+                "conditions": [
+                    condition if "answers" in condition else {**condition, "answers": []}
+                    for condition in item.get("conditions", ())
+                ],
+            }
+        )
+        if kind == "loop":
+            weights.append((0, False, outer))
+            _flattened(
+                item["body"],
+                times * item["trips"],
+                first and not item.get("first_iteration", 0) and not any(item.get("iteration", ())),
+                at if outer < 0 else outer,
+                flat,
+                weights,
+            )
+        else:
+            weights.append((times, first and not any(item.get("iteration", ())), outer))
 
 
 def _limits_check(
