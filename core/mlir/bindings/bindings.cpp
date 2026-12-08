@@ -67,6 +67,8 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ExecutionEngine/Orc/Mangling.h"
 #include "llvm/Support/TargetSelect.h"
+#include "llvm/Support/ThreadPool.h"
+#include "llvm/Support/Threading.h"
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -945,6 +947,63 @@ struct AttrNames {
   }
 };
 
+/// The threads every context the bindings run passes in runs them on: one
+/// pool for the process, of kMaxThreads threads, or fewer where the process
+/// may run on fewer hardware threads. A pass manager's first run in a
+/// context copies its nested passes once for each thread of the context's
+/// pool; a context with a pool of its own would have one thread for each
+/// hardware thread, so on a 128-thread machine every new context copied
+/// each pass manager 128 times. Threads are started as work first needs
+/// them and kept for the next contexts.
+///
+/// Never destroyed: a context may be freed during static destruction, and
+/// destroying the pool would wait for its threads. A forked child has none
+/// of the parent's threads, so it starts a pool of its own and moves the
+/// contexts it kept onto it (ContextStore::handleForks); the parent's is
+/// abandoned.
+class CompileThreads {
+public:
+  static constexpr unsigned kMaxThreads = 4;
+
+  /// The pool, made on first use.
+  static llvm::ThreadPoolInterface &pool() {
+    std::lock_guard<std::mutex> guard(lock());
+    llvm::ThreadPoolInterface *&current = slot();
+    if (!current) {
+      llvm::ThreadPoolStrategy strategy;
+      strategy.ThreadsRequested = kMaxThreads;
+      strategy.Limit = true;
+      current = new llvm::DefaultThreadPool(strategy);
+    }
+    return *current;
+  }
+
+  /// Run `context`'s passes on the pool. `context` has threading disabled.
+  static void share(mlir::MLIRContext &context) {
+    context.setThreadPool(pool());
+  }
+
+  /// In a forked child, where nothing else runs: the next pool() is a new
+  /// pool. The parent's is left as it is.
+  static void forgetInChild() { slot() = nullptr; }
+
+  /// The lock is held across fork, so that a child inherits it unlocked.
+  static void handleForks() {
+    pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
+                   [] { lock().unlock(); });
+  }
+
+private:
+  static std::mutex &lock() {
+    static auto *mutex = new std::mutex();
+    return *mutex;
+  }
+  static llvm::ThreadPoolInterface *&slot() {
+    static llvm::ThreadPoolInterface *current = nullptr;
+    return current;
+  }
+};
+
 /// What each context made by makeContext keeps for its next modules.
 ///
 /// Its scheduling pass managers, by the options that built them, for modules
@@ -1124,9 +1183,18 @@ public:
   }
 
   /// The lock is held across fork, so that a child inherits it unlocked.
+  /// The child runs every context's passes on a pool of its own: the
+  /// parent's threads are not in it.
   static void handleForks() {
     pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
-                   [] { lock().unlock(); });
+                   [] {
+                     CompileThreads::forgetInChild();
+                     for (auto &entry : contexts()) {
+                       entry.first->disableMultithreading();
+                       CompileThreads::share(*entry.first);
+                     }
+                     lock().unlock();
+                   });
   }
 
 private:
@@ -1349,11 +1417,14 @@ canonicalPatternsFor(mlir::MLIRContext *context, mlir::ModuleOp module) {
 }
 
 /// A new context with `registry`'s dialects and its ContextStore, destroyed
-/// before it.
+/// before it, that runs its passes on CompileThreads' pool.
 std::shared_ptr<mlir::MLIRContext>
 makeContext(const mlir::DialectRegistry &registry) {
   struct Owner {
-    explicit Owner(const mlir::DialectRegistry &registry) : context(registry) {}
+    explicit Owner(const mlir::DialectRegistry &registry)
+        : context(registry, mlir::MLIRContext::Threading::DISABLED) {
+      CompileThreads::share(context);
+    }
     mlir::MLIRContext context;
     ContextStore store{&context};
   };
@@ -8603,6 +8674,12 @@ public:
       pool.words += words;
   }
 
+  /// The current context, or null before the first; not counted as a use.
+  static std::shared_ptr<mlir::MLIRContext> current() {
+    std::lock_guard<std::mutex> guard(lock());
+    return state().current;
+  }
+
   /// (contexts created, builders on the current one, its packed words).
   static std::tuple<int64_t, int64_t, int64_t> stats() {
     std::lock_guard<std::mutex> guard(lock());
@@ -8612,9 +8689,9 @@ public:
 
   /// A forked child has only the forking thread. The pool's lock is held
   /// across fork so the child inherits it unlocked, and the child starts a
-  /// new context: the current one's thread pool has no workers there. That
-  /// context is abandoned rather than destroyed, since destroying it would
-  /// wait for those workers.
+  /// new context: another thread of the parent may have been using the
+  /// current one when it forked. That context is abandoned rather than
+  /// destroyed, for the same reason.
   static void handleForks() {
     pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
                    [] {
@@ -8705,6 +8782,12 @@ public:
     }
     pool.words += words;
     return pool.current;
+  }
+
+  /// The current context, or null before the first; not counted as a use.
+  static std::shared_ptr<mlir::MLIRContext> current() {
+    std::lock_guard<std::mutex> guard(lock());
+    return state().current;
   }
 
 private:
@@ -11324,6 +11407,23 @@ JITModule createJITModule(mlir::ModuleOp module,
 // the Python runtime
 // -----------------------------------------------------------------------
 class MLIRPipeline {
+  /// The context of one call: made, used and destroyed by the calling
+  /// thread. It lives on that thread's stack (it cannot be copied, moved
+  /// or allocated elsewhere), and the call hands it, its modules and its
+  /// pass managers to nothing that outlives the call, so no other thread
+  /// can reach it. So it runs without threads: its attribute and type
+  /// tables need no locks. Every pass these calls run works on the whole
+  /// module on one thread, so a pool would only add cost, whatever the
+  /// number of functions.
+  struct CallContext {
+    CallContext() : context(mlir::MLIRContext::Threading::DISABLED) {}
+    CallContext(const CallContext &) = delete;
+    CallContext &operator=(const CallContext &) = delete;
+    static void *operator new(size_t) = delete;
+    static void *operator new[](size_t) = delete;
+    mlir::MLIRContext context;
+  };
+
   /// The ops of coupling lines and move lines registered in `ctx`, a
   /// context of this pipeline's own that no other thread reaches, when
   /// `text` names one, so that it parses and the passes refuse it in their
@@ -11340,7 +11440,8 @@ public:
 
   JITModule jit_pulse(const std::string &pulse_mlir,
                       const std::vector<std::string> &shared_libs) {
-    mlir::MLIRContext ctx;
+    CallContext call;
+    mlir::MLIRContext &ctx = call.context;
     ctx.appendDialectRegistry(registry_);
     ctx.loadAllAvailableDialects();
     mlir::registerBuiltinDialectTranslation(ctx);
@@ -11356,7 +11457,8 @@ public:
 
   JITModule jit_llvm_dialect(const std::string &mlir_text,
                              const std::vector<std::string> &shared_libs) {
-    mlir::MLIRContext ctx;
+    CallContext call;
+    mlir::MLIRContext &ctx = call.context;
     ctx.appendDialectRegistry(registry_);
     ctx.loadAllAvailableDialects();
     mlir::registerBuiltinDialectTranslation(ctx);
@@ -11367,7 +11469,8 @@ public:
   }
 
   std::string run_pulse_to_qop(const std::string &pulse_mlir) {
-    mlir::MLIRContext ctx;
+    CallContext call;
+    mlir::MLIRContext &ctx = call.context;
     ctx.appendDialectRegistry(registry_);
     ctx.loadAllAvailableDialects();
     registerCouplingLinesFor(pulse_mlir, ctx);
@@ -11383,7 +11486,8 @@ public:
   }
 
   std::string run_qop_to_cudm(const std::string &qop_mlir) {
-    mlir::MLIRContext ctx;
+    CallContext call;
+    mlir::MLIRContext &ctx = call.context;
     ctx.appendDialectRegistry(registry_);
     ctx.loadAllAvailableDialects();
     auto module = parseModule(qop_mlir, &ctx, "Failed to parse qop MLIR text");
@@ -12076,7 +12180,10 @@ void guardedDecoderCall(Call &&call) {
 NB_MODULE(_cudaq_pulse_native, m) {
   m.doc() = "cudaq-pulse native MLIR pipeline bindings";
   // Fork takes the locks in the reverse order of these: the pool's is held
-  // while a context, and its ContextStore, is made or destroyed.
+  // while a context, and its ContextStore, is made or destroyed. A child
+  // runs them in this order: the threads' lock is free again when
+  // ContextStore moves the child's contexts onto a new pool.
+  CompileThreads::handleForks();
   ContextStore::handleForks();
   SharedContextPool::handleForks();
 
@@ -12527,6 +12634,27 @@ NB_MODULE(_cudaq_pulse_native, m) {
         "(contexts created, builders on the current context, its packed "
         "words)");
   m.def(
+      "_compile_threads",
+      [] {
+        llvm::ThreadPoolInterface &pool = CompileThreads::pool();
+        // (its threads, whether it runs on the pool) of a current context,
+        // or (0, false) before the first.
+        auto onPool = [&](const std::shared_ptr<mlir::MLIRContext> &context) {
+          if (!context)
+            return std::make_tuple(0u, false);
+          return std::make_tuple(context->getNumThreads(),
+                                 context->isMultithreadingEnabled() &&
+                                     &context->getThreadPool() == &pool);
+        };
+        return std::make_tuple(pool.getMaxConcurrency(),
+                               onPool(SharedContextPool::current()),
+                               onPool(SimulationContextPool::current()));
+      },
+      "(threads of the process's compile pool, then for the current shared "
+      "context and the current context of the programs that take "
+      "expectations: (its threads, whether it runs on the pool), (0, False) "
+      "before the first), for the tests");
+  m.def(
       "_tone_pulses",
       [](int64_t clock_period_fs, double native_hz,
          const std::vector<std::tuple<std::string, double, int64_t>> &steps) {
@@ -12576,7 +12704,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
       [](std::vector<std::string> held) {
         // Every dialect of the registry loaded, so that every pattern a
         // module can meet is in the set.
-        mlir::MLIRContext context(makeRegistry());
+        mlir::MLIRContext context(makeRegistry(),
+                                  mlir::MLIRContext::Threading::DISABLED);
         context.loadAllAvailableDialects();
         mlir::RewritePatternSet all = allCanonicalPatterns(&context);
         llvm::StringSet<> keys;

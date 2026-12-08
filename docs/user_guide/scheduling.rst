@@ -550,6 +550,11 @@ Times are clock cycles of the program (keys that end in ``_cycles``);
    per line, in the order of ``lines``, the line's own period, the cycles
    it is busy in a round and whether its last pulse ends the round.
 
+``min_feedback_cycles``
+   The fewest clock cycles from the end of a readout to the start of a
+   drive or readout conditioned on that readout's outcome, over the whole
+   program; ``None`` when nothing is conditioned on a readout.
+
 ``exact`` is false where the schedule does not fix the figures: timing
 that can move while the program runs (``program.timing`` says where; the
 figures are those of the schedule as placed), a module that still waits
