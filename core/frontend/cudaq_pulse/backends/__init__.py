@@ -157,8 +157,11 @@ def unregister(name: str) -> None:
     """Remove a backend ``register`` added.
 
     Does nothing when *name* was never registered. An installed backend
-    of the same name is unaffected, and ``get`` finds it again.
+    of the same name is unaffected, and ``get`` finds it again. Raises
+    ``InvalidTypeError`` when *name* is not a ``str``.
     """
+    if not isinstance(name, str):
+        raise InvalidTypeError(f"a backend name is a str, got {name!r}")
     with _lock:
         _registered.pop(name, None)
         _loaded.pop((name, "registered"), None)

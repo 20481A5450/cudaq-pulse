@@ -2201,6 +2201,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`backends.unregister(name)` refuses a name that is not a `str`.** `register` and
+  `get` raised `InvalidTypeError` for such a name, but `unregister` silently
+  accepted a number, `None` or bytes, and raised a bare `TypeError` for a list
+  once any backend was registered. It now raises the same `InvalidTypeError`
+  before it touches the registry. An unregistered `str` still does nothing.
 - **`EstimateLog` checks what it records and what it reads back.**
   `record` stored an iteration or a name of any type, and failed inside
   `float()` for a value that is not a number; it now raises

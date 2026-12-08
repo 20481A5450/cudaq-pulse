@@ -124,6 +124,19 @@ def test_a_registered_backend_takes_precedence_and_can_be_removed(installed):
         backends.register("not a name", Other)
 
 
+@pytest.mark.parametrize("name", [3, None, b"text", ["text"]])
+@pytest.mark.parametrize("registered", [False, True])
+def test_unregistering_a_name_that_is_not_a_str_raises(installed, name, registered):
+    if registered:
+        backends.register("text", object)
+    try:
+        with pytest.raises(pulse.InvalidTypeError, match="a backend name is a str"):
+            backends.unregister(name)
+        assert ("text" in backends.available()) == registered
+    finally:
+        backends.unregister("text")
+
+
 def test_unregistering_a_name_never_registered_does_nothing(installed):
     available_before = backends.available()
 
