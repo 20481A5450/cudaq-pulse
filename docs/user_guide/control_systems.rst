@@ -1329,7 +1329,8 @@ a waveform width takes, is checked when a call supplies the values, once
 per distinct values, so a call that compiles also exports.
 ``cudaq_pulse.controller.check(compiled, limits)`` returns the violations
 without raising. A control system without controllers checks only its
-lanes (``max_concurrent_drives`` and ``max_concurrent_readouts``). A ``ControllerLimitError`` also has each violated limit as data,
+lanes (``max_concurrent_drives`` and ``max_concurrent_readouts``). A
+``ControllerLimitError`` also has each violated limit as data,
 ``error.exceeded``: per limit, place and line, how many violations it has,
 the value furthest past the limit, and the first cycle. ``summary(compiled,
 *args)`` (``cudaq_pulse.summary``) gives the summary of the schedule a

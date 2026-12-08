@@ -2213,14 +2213,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   declaration to add a name to; or that no line of that role reaches the
   qudit; or that the quantum system has no control system. The names the
   control system has follow.
-- **`pulse.load` says when `asap` and `alap` keep to the limits.** Its
-  docstring said that a function `asap` or `alap` places past a limit on
-  how many drives or readouts play at once is scheduled with `rcp` or
-  `alap_rcp` instead. That holds, for `load` as for `compile`, on a control
-  system with controllers, which also refuses a schedule as written past
-  the limit; on one without controllers nothing checks the limits, and only
-  `rcp` and `alap_rcp` keep to them. The docstring now says so, and tests
-  hold `load` to what `compile` does on both.
 - **A control system without controllers holds programs to its
   `max_concurrent_drives` and `max_concurrent_readouts`.** Only a system
   with a controller checked them: on `ControlSystem(max_concurrent_drives=1)`
@@ -2233,10 +2225,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   under `"asap"` and `"alap"` a program placed past them is placed as
   `"rcp"` and `"alap_rcp"` place it (`program.options.schedule` names that
   policy), a schedule kept as it is (`load` of a scheduled function, a call
-  whose values move its pulses) fails with `ControllerLimitError`, and
-  `controller.check(program)` lists them. The scheduling guide's policy
-  comparison shows `"asap"` and `"alap"` on a control system with no lanes
-  for their own placement.
+  whose values move its pulses) fails with `ControllerLimitError`, whose
+  message says the program does not fit the control system, and
+  `controller.check(program)` lists them. An `"asap"` or `"alap"` program
+  whose idle-replacement fill (`replace_idle`) plays past the lanes is
+  refused, as on a control system with one controller, where it was
+  filled and played past them. The scheduling guide's policy comparison
+  shows `"asap"` and `"alap"` on a control system with no lanes for their
+  own placement.
 - **A bare `round_duration(...)` in a kernel says to write
   `pulse.round_duration(...)`.** It is not a pulse operation, so the call
   raised `unknown pulse op: round_duration` and named nothing to write

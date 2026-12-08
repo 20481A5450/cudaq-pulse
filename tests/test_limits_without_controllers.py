@@ -113,13 +113,21 @@ def test_load_places_drives_past_the_lanes_as_rcp_with_or_without_a_controller(s
 
 def test_load_refuses_drives_written_past_the_lanes_with_or_without_a_controller():
     refused = []
+    headers = []
     for system in _systems(max_concurrent_drives=1):
         with pytest.raises(ControllerLimitError) as error:
             _load(system, starts=(0, 0))
         refused.append(
             [(e["limit"], e["value"], e["bound"], e["cycle"]) for e in error.value.exceeded]
         )
+        headers.append(str(error.value).partition("\n")[0])
     assert refused == [[("max_concurrent_drives", 2, 1, 0)]] * 2
+    # Without a controller there is none to name: the program does not fit
+    # the control system.
+    assert headers == [
+        "the program does not fit the control system:",
+        "the program exceeds the controller's limits:",
+    ]
     # Written within them, the schedule loads as written.
     for system in _systems(max_concurrent_drives=1):
         assert [e[2] for e in _events(_load(system, starts=(0, 40)))] == [0, 40]

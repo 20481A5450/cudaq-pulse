@@ -326,6 +326,8 @@ class _MachineModel:
         # given, else _RCP_DRIVES and _RCP_READOUTS. Not fields, as _bare.
         _drive_lanes: int = field(init=False)
         _readout_lanes: int = field(init=False)
+        # Whether max_concurrent_drives or max_concurrent_readouts is given.
+        _lanes: bool = field(init=False)
 
         # The emulator export of a program on one controller or none
         # (classical.wire sets it when it loads).
@@ -359,6 +361,10 @@ class _MachineModel:
                 "ControlSystem.reference_clock_ghz must be positive, "
                 f"got {self.reference_clock_ghz}"
             )
+        # Whether it states a lane: a limit on the drives or readouts that
+        # play at once.
+        lanes = drives is not None or readouts is not None
+        object.__setattr__(self, "_lanes", lanes)
         # Nothing of clocks or checks to do: no controller, control system,
         # reference clock, delays or lanes.
         object.__setattr__(
@@ -368,8 +374,7 @@ class _MachineModel:
             and self._system is None
             and self.reference_clock_ghz is None
             and not self._line_delays
-            and drives is None
-            and readouts is None,
+            and not lanes,
         )
         if isinstance(self.links, _Links):
             # Another model's links, as dataclasses.replace passes them: by
@@ -2496,7 +2501,8 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
     limits = machine.controller
     system = machine._system
     if limits is None and system is None:
-        return _check_lanes(lowered)
+        # Without controllers only the lanes are checked, when it states any.
+        return _check_lanes(lowered) if machine._lanes else lowered
     from .controller import _compile_check, _limit_error
 
     exact = False
@@ -2523,11 +2529,8 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
 
 
 # ``_check_controller`` of *lowered* on a control system without
-# controllers: against the lanes it states, as on one with them.
+# controllers that states lanes: against them, as on one with controllers.
 def _check_lanes(lowered: ScheduledKernel) -> ScheduledKernel:
-    machine = lowered.options.machine
-    if machine.max_concurrent_drives is None and machine.max_concurrent_readouts is None:
-        return lowered
     exact = False
     if lowered.scheduled and lowered.waits is None:
         over, exact = _over_concurrency(lowered)

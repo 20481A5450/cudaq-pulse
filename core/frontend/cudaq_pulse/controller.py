@@ -296,7 +296,10 @@ def _limit_error(lowered: ScheduledKernel, violations: Sequence[str]) -> Control
             from ._controller_cost import usage
 
             report = usage(lowered)
-    return ControllerLimitError(violations, system=system is not None, usage=report)
+    # A control system without controllers has no controller to name: the
+    # program does not fit the control system, as on one with several.
+    whole = system is not None or lowered.options.machine.controller is None
+    return ControllerLimitError(violations, system=whole, usage=report)
 
 
 class WaveformMemoryScope(StrEnum):
