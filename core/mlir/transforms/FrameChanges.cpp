@@ -2892,7 +2892,7 @@ private:
         unsigned node;
         int next;
         std::optional<Time> before;
-        llvm::SmallVector<std::optional<Time>, 0> befores;
+        llvm::SmallVector<std::optional<Time>, 0> earlierEnds;
       };
       auto count = [&](unsigned node) -> size_t {
         return node == kRoots ? roots.size()
@@ -2912,7 +2912,7 @@ private:
         if (count(node) > kFew) {
           std::optional<Time> all = search.before;
           for (size_t i = 0; i < count(node); ++i) {
-            search.befores.push_back(all);
+            search.earlierEnds.push_back(all);
             all = latestOf(std::move(all), latest(at(node, i)));
           }
         }
@@ -2931,8 +2931,8 @@ private:
         if (!end)
           continue;
         std::optional<Time> before;
-        if (!search.befores.empty()) {
-          before = search.befores[i];
+        if (!search.earlierEnds.empty()) {
+          before = search.earlierEnds[i];
         } else {
           before = search.before;
           for (size_t j = 0; j < i; ++j)
