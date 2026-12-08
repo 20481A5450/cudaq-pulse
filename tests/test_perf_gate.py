@@ -228,12 +228,20 @@ def test_any_change_in_program_size_fails():
     assert row.sizes == "op_count 15 -> 16"
 
 
-def test_new_removed_and_unmeasured_cases_fail():
-    rows = gate.compare(_baseline(), {"d": {}}, {"d": gate.Measured([1.0], [1.0])})
+def test_removed_and_unmeasured_cases_fail_and_a_new_one_is_reported_and_passes():
+    runs = gate.Measured([1_000_300.0, 1_000_000.0, 1_000_100.0], [1.0] * 3)
+    rows = gate.compare(_baseline(), {"d": {"op_count": 7}}, {"d": runs})
     assert {r.name: r.verdict for r in rows} == {"c": "removed", "d": "new"}
+    new = rows[1]
+    # Its sizes and counts are reported, with nothing to compare them with.
+    assert new.sizes == "op_count 7"
+    assert (new.baseline, new.measured, new.delta) == (None, 1_000_100, None)
+    assert new.spread == pytest.approx(300 / 1_000_100)
+    assert "| d |  | 1,000,100 |  | 0.03% |" in gate.render(rows, markdown=True)
     row = _verdict([1_000_000], {"cases": {"c": {"op_count": 15}}})
     assert row.verdict == "no baseline"
-    assert set(gate.FAILING) >= {"slower", "improved", "sizes", "new", "removed", "no baseline"}
+    assert set(gate.FAILING) >= {"slower", "improved", "sizes", "removed", "no baseline"}
+    assert "new" not in gate.FAILING
 
 
 def test_without_instruction_counts_only_the_sizes_are_compared():
@@ -298,6 +306,9 @@ def test_the_baseline_must_record_the_tolerances_the_cases_declare():
     assert gate.tolerance_error(baseline, {"c": 0.0045}) is None
     assert "declares" in gate.tolerance_error(baseline, {"c": 0.005})
     assert "declares" in gate.tolerance_error(baseline, {})
+    # A case the baseline does not have yet brings its tolerance with its
+    # first baseline.
+    assert gate.tolerance_error(baseline, {"c": 0.0045, "d": 0.0042}) is None
     assert "declares" in gate.tolerance_error(_baseline(), {"c": 0.0045})
 
 
@@ -309,6 +320,119 @@ def test_counts_from_another_environment_are_named():
     assert "'mlir-toolchain-22.1.8' -> 'mlir-toolchain-23.1.4'" in error
     assert "python" not in error
     assert "valgrind None ->" in gate.environment_error(baseline, {**same, "valgrind": "3.22"})
+
+
+def test_the_visible_cpu_count_is_the_affinity_mask_where_there_is_one(monkeypatch):
+    monkeypatch.setattr(gate.os, "sched_getaffinity", lambda pid: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(gate.os, "cpu_count", lambda: 128)
+    assert gate.visible_cpus() == 4
+    monkeypatch.delattr(gate.os, "sched_getaffinity", raising=False)
+    assert gate.visible_cpus() == 128
+    assert gate._environment(sys.executable)[gate.VISIBLE_CPUS] == 128
+
+
+def test_a_run_that_sees_as_many_cpus_as_the_baseline_is_not_refused():
+    baseline = {"environment": {"python": "3.12.15", "visible_cpus": 4}}
+    environment = {"python": "3.12.15", "visible_cpus": 4}
+    assert gate.cpu_refusal(baseline, environment) is None
+    assert gate.cpu_warning(baseline, environment) is None
+    assert gate.environment_error(baseline, environment) is None
+
+
+def test_a_run_that_sees_another_cpu_count_is_refused():
+    baseline = {"environment": {"python": "3.12.15", "visible_cpus": 4}}
+    environment = {"python": "3.12.15", "visible_cpus": 128}
+    refused = gate.cpu_refusal(baseline, environment)
+    assert refused.startswith(
+        "Perf gate refused: the baseline was measured with 4 visible CPUs, this run sees 128; "
+        "pin the run to 4 CPUs (docker run --cpuset-cpus=0-3 or taskset -c 0-3; "
+        "docker run --cpus does not change the count)"
+    )
+    assert "visible_cpus 4 -> 128" in gate.environment_error(baseline, environment)
+    assert gate.cpu_warning(baseline, environment) is None
+
+
+def test_a_baseline_without_a_cpu_count_is_compared_with_a_warning():
+    baseline = {"environment": {"python": "3.12.15"}}
+    environment = {"python": "3.12.15", "visible_cpus": 128}
+    assert gate.cpu_refusal(baseline, environment) is None
+    assert gate.environment_error(baseline, environment) is None
+    warning = gate.cpu_warning(baseline, environment)
+    assert "does not record how many CPUs" in warning and "which sees 128" in warning
+    # Other keys the baseline lacks still differ.
+    assert "valgrind None ->" in gate.environment_error(baseline, {**environment, "valgrind": "x"})
+
+
+def _cpus(count):
+    def edit(baseline):
+        baseline["environment"]["visible_cpus"] = count
+
+    return edit
+
+
+def _without_cpus(baseline):
+    del baseline["environment"]["visible_cpus"]
+
+
+def test_the_gate_refuses_another_cpu_count_before_it_measures(fake_gate, monkeypatch):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 128)
+    code, log, summary, taken = fake_gate(1_000_000, _WORK, edit=_cpus(4))
+    assert code == 1
+    assert "the baseline was measured with 4 visible CPUs, this run sees 128" in log
+    assert "Perf gate refused" in summary
+    assert taken is None and not fake_gate.states.exists()
+
+
+def test_the_gate_measures_with_the_baselines_cpu_count(fake_gate, monkeypatch):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 4)
+    code, log, summary, taken = fake_gate(1_000_000, _WORK, edit=_cpus(4))
+    assert code == 0 and "Perf gate passed." in log and "CPUs" not in log + summary
+    assert taken["environment"]["visible_cpus"] == 4
+
+
+@pytest.mark.parametrize("args", [["--sizes-only"], ["--update"]])
+def test_a_run_that_gates_no_count_is_not_refused(fake_gate, monkeypatch, args):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 128)
+    code, log, _, _ = fake_gate(1_000_000, _WORK, edit=_cpus(4), args=args)
+    assert code == 0 and "refused" not in log
+
+
+def test_cis_run_that_takes_a_baseline_measures_another_cpu_count(fake_gate, monkeypatch):
+    # The perf_baseline run: in GitHub Actions, without --strict or --update.
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 2)
+    code, log, summary, taken = fake_gate(1_000_000, _WORK, edit=_cpus(4))
+    assert "refused" not in log and fake_gate.states.exists()
+    # It fails on the environment, as any change of pin does, and its
+    # measurements, the new baseline, record the new count.
+    assert code == 1 and "visible_cpus 4 -> 2" in log
+    assert taken["environment"]["visible_cpus"] == 2
+    assert taken["cases"]["c"]["instructions"] == 1_000_000
+
+
+def test_a_strict_ci_run_with_another_cpu_count_is_refused(fake_gate, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 2)
+    monkeypatch.setattr(gate, "_no_aslr", lambda: ["env"])
+    code, log, _, taken = fake_gate(1_000_000, _WORK, edit=_cpus(4), args=["--strict"])
+    assert code == 1 and "::error title=Perf gate::Perf gate refused" in log
+    assert taken is None and not fake_gate.states.exists()
+
+
+def test_an_update_does_not_warn_of_a_baseline_without_a_cpu_count(fake_gate, monkeypatch):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 128)
+    code, log, _, _ = fake_gate(1_000_000, _WORK, edit=_without_cpus, args=["--update"])
+    assert code == 0 and "does not record how many CPUs" not in log
+
+
+def test_the_gate_warns_on_a_baseline_without_a_cpu_count(fake_gate, monkeypatch):
+    monkeypatch.setattr(gate, "visible_cpus", lambda: 128)
+    code, log, summary, taken = fake_gate(1_000_000, _WORK, edit=_without_cpus)
+    assert code == 0 and "Perf gate passed." in log
+    assert "Warning: the baseline does not record how many CPUs" in log
+    assert "which sees 128" in log and "which sees 128" in summary
+    # This run's measurements, the next baseline, record the count.
+    assert taken["environment"]["visible_cpus"] == 128
 
 
 def _differences(*values):
@@ -543,9 +667,14 @@ def fake_gate(tmp_path, monkeypatch, capsys):
         argv += args
         monkeypatch.setattr(sys, "argv", argv)
         code = gate.main()
-        return code, capsys.readouterr().out, summary.read_text(), json.loads(out.read_text())
+        # A refused run measures nothing and writes no measurements; --update
+        # writes no summary.
+        taken = json.loads(out.read_text()) if out.exists() else None
+        text = summary.read_text() if summary.exists() else ""
+        return code, capsys.readouterr().out, text, taken
 
     run.varies = tmp_path / "varies"
+    run.states = tmp_path / "bin" / "states"
     return run
 
 
@@ -643,6 +772,95 @@ def test_a_strict_run_passes_on_measured_counts_without_randomization(strict_gat
         code, log, _, _ = strict_gate(strict)
         assert code == 0 and "Perf gate passed." in log, log
         assert "address randomization off (setarch -R)" in log
+
+
+_NEW_CASE = """\
+import json, pathlib, sys
+here = pathlib.Path(__file__).parent
+if "--structural" in sys.argv:
+    sizes = {"c": {"op_count": 15}, "load_new": {"op_count": 44}}
+    print(json.dumps({"sizes": sizes, "tolerances": {"load_new": 0.0042}}))
+elif "--python-work" in sys.argv:
+    print((here / "python_work.json").read_text())
+"""
+
+
+def _with_new_case(strict_gate, monkeypatch):
+    """The strict fake gate on a tree that has a case, load_new, which the
+    stored baseline (taken from main's CI) does not have yet."""
+    cases = gate.CASES
+    cases.write_text(_NEW_CASE)
+    bin_dir = cases.parent / "bin"
+    original = gate.main
+
+    def measured(*args, **kwargs):
+        (bin_dir / "instructions.json").write_text(
+            json.dumps({"c": 1_000_000, "load_new": 17_500_000})
+        )
+        (cases.parent / "python_work.json").write_text(
+            json.dumps({"c": _WORK, "load_new": {**_WORK, "bytecodes": 900.0}})
+        )
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gate, "main", measured)
+    return strict_gate(True)
+
+
+def test_a_case_the_baseline_does_not_have_is_reported_and_passes_a_strict_run(
+    strict_gate, monkeypatch
+):
+    code, log, summary, taken = _with_new_case(strict_gate, monkeypatch)
+    assert code == 0, log
+    assert "Perf gate passed." in log
+    note = (
+        "1 case(s) not in the baseline yet (load_new): measured and reported, not gated, "
+        "until a baseline taken from main's CI includes them."
+    )
+    assert note in log and note in summary
+    assert "| load_new |  | 17,500,000 |  |" in summary and "| op_count 44 |  | new |" in summary
+    # This run's measurements, the baseline main's CI will give, have it.
+    assert taken["cases"]["load_new"]["instructions"] == 17_500_000
+    assert taken["cases"]["load_new"]["tolerance"] == 0.0042
+
+
+@pytest.mark.parametrize(("ref", "kind"), [("refs/heads/main", "warning"), ("", "notice")])
+def test_a_new_case_is_a_warning_on_main_and_a_notice_elsewhere(
+    strict_gate, monkeypatch, ref, kind
+):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_RUN_ID", "47716396957")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    if ref:
+        monkeypatch.setenv("GITHUB_REF", ref)
+    code, log, _, _ = _with_new_case(strict_gate, monkeypatch)
+    assert code == 0, log
+    line = (
+        f"::{kind} title=Perf gate::load_new is not in the baseline: 17,500,000 instructions "
+        "per repetition, not gated; take the baseline from this run's perf-gate-baseline "
+        "artifact: gh run download 47716396957 -R o/r -n perf-gate-baseline "
+        "-D benchmarks/baselines"
+    )
+    assert line in log.splitlines()
+
+
+def test_a_sizes_only_update_keeps_a_new_case_new():
+    # --update without Valgrind (or the hint of tolerance_error): the sizes
+    # of a case the baseline does not have are not written without a count,
+    # which would make it "no baseline" and fail every strict run.
+    previous = {"environment": {"python": "3.12.15"}, "source": _SOURCE, **_baseline()}
+    sizes = {"c": {"op_count": 16}, "load_new": {"op_count": 44}}
+    kept = gate.as_baseline({}, sizes, None, previous, {"load_new": 0.0042})
+    assert set(kept["cases"]) == {"c"}
+    assert gate.unmeasured_baseline(kept) is None
+    runs = {name: gate.Measured([1_000_000.0], [1.0]) for name in sizes}
+    rows = gate.compare(kept, sizes, runs)
+    assert {r.name: r.verdict for r in rows} == {"c": "ok", "load_new": "new"}
+    # A baseline with no cases yet (a bootstrap's first sizes) takes every one.
+    assert set(gate.as_baseline({}, sizes, None, {}, {})["cases"]) == {"c", "load_new"}
+    # A run with counts takes it.
+    taken = gate.as_baseline({}, sizes, runs, previous, {})
+    assert taken["cases"]["load_new"]["instructions"] == 1_000_000
+    assert taken["cases"]["load_new"]["op_count"] == 44
 
 
 def test_a_strict_run_still_fails_a_regression_as_any_run_does(strict_gate):
@@ -875,7 +1093,38 @@ def test_the_program_sizes_match_the_baseline(tmp_path):
         name: {k: v for k, v in case.items() if k not in gate.NOT_SIZES}
         for name, case in BASELINE["cases"].items()
     }
-    assert sizes == expected, "update with: python tools/perf-gate.py --update"
+    # A case the baseline does not have yet is new: the gate reports it,
+    # and the next baseline taken from main's CI records its sizes.
+    assert set(expected) <= set(sizes), "a case of the baseline is no longer a case"
+    measured = {name: sizes[name] for name in expected}
+    assert measured == expected, "update with: python tools/perf-gate.py --update"
+    assert all(sizes[name] for name in set(sizes) - set(expected))
+
+
+def test_the_load_and_rebind_cases_measure_the_programs_they_say():
+    cases = _cases()
+    by_name = {case.name: case for case in cases.CASES}
+    asap = by_name["load_calls_asap"].setup()(0)
+    rcp = by_name["load_calls_rcp"].setup()(0)
+    # 32 calls of the database's gates, written out where they are placed.
+    assert cases._shot(4, 4).count("pulse.call @") == 32
+    assert asap.options.schedule == "asap" and rcp.options.schedule == "rcp"
+    assert "pulse.call" not in asap.mlir()
+    # One drive at a time: rcp plays the 44 pulses one after another.
+    drives = sorted((e.start_cycles, e.duration_cycles) for e in rcp.schedule if e.kind == "drive")
+    assert all(a + n <= b for (a, n), (b, _) in zip(drives, drives[1:], strict=False))
+
+    def end(program):
+        return max(e.start_cycles + e.duration_cycles for e in program.schedule)
+
+    assert end(rcp) > end(asap)
+    loop = by_name["load_kept_loop"].setup()(0)
+    text = loop.mlir()
+    assert text.count("scf.for") == 1 and text.count("scf.if") == 1
+    rebind = by_name["rebind_amplitude"].setup()
+    first, second = rebind(0), rebind(1)
+    assert list(first.schedule) == list(second.schedule) == list(asap.schedule)
+    assert first.export_to_controller() != second.export_to_controller()
 
 
 def test_the_workload_op_counts_agree_with_compile_time_json():

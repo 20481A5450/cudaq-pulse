@@ -87,18 +87,40 @@ their median, never on one run.
 The instruction counts repeat exactly only in the environment they were
 measured in, so a baseline is versioned by it: the baseline holds the
 environment CI measured in (``environment``: the MLIR toolchain, Python,
-compiler, libc and Valgrind) and the run it was taken from (``source``).
+compiler, libc, Valgrind and the number of CPUs the run sees) and the run it
+was taken from (``source``).
 Counts measured in another environment fail the gate even when they are
 within the limits, so a change of pin is followed by a new baseline, taken
 on its pull request's branch (``--help``, "taking a baseline"); ``git log
 benchmarks/baselines/perf_gate.json`` lists the earlier ones, and
 ``--baseline`` compares with any of them.
 
+The visible CPU count (``visible_cpus``: the CPUs the process may run on,
+``os.sched_getaffinity``) moves the counts by itself: the compile context
+is threaded, so its first compile copies the pass pipeline once per CPU it
+sees (first_compile measured +2.3% with 128 CPUs against a baseline taken
+with CI's 4). A run that would gate its counts against a baseline taken
+with another count is refused before it measures anything, with exit
+status 1, the status of every other environment mismatch
+(``cpu_refusal``). The CI run that takes a baseline (in GitHub Actions,
+without ``--strict``) is not refused: it measures, fails on the
+environment like any other change of pin, and its measurements, with the
+new count, are the new baseline. Pin the CPUs to match: ``docker run --cpuset-cpus=0-3``
+or ``taskset -c 0-3``; ``docker run --cpus`` limits CPU time and does not
+change the count. A baseline taken before the gate recorded the count is
+compared without it, with a warning that names this run's count.
+
 A baseline with ``"bootstrap": true`` and no instruction counts is in
 bootstrap mode: the counts are measured and reported but do not fail the
 run (sizes still do). Its measurements, taken as the baseline, drop the
 field; the field next to any count is an error, so the gate cannot stay in
 bootstrap mode once it has counts.
+
+A case that the baseline does not have yet (a case added since it was
+taken) is ``new``: its program sizes and counts are measured and reported,
+and it passes, so that a pull request that adds a case need not take a
+baseline; the first baseline taken from main's CI after it merges
+includes the case, which is gated from then on.
 
 In every mode, the gate fails if the counts cannot be right: a case without
 one, a count of zero or one too small for its case, or a heavier case not
@@ -360,7 +382,11 @@ class Measured:
     reps: int = 0
 
 
-def _environment(python: str) -> dict[str, str]:
+# The environment's key for the number of CPUs the run sees.
+VISIBLE_CPUS = "visible_cpus"
+
+
+def _environment(python: str) -> dict[str, Any]:
     """What the instruction counts depend on besides the code."""
     probe = (
         "import json, platform; print(json.dumps({'python': platform.python_version(), "
@@ -375,7 +401,18 @@ def _environment(python: str) -> dict[str, str]:
         env["valgrind"] = subprocess.check_output(["valgrind", "--version"], text=True).strip()
     lock = json.loads((ROOT / "tools" / "mlir-toolchain.lock.json").read_text())
     env["mlir_toolchain"] = lock["release_tag"]
+    env[VISIBLE_CPUS] = visible_cpus()
     return env
+
+
+def visible_cpus() -> int:
+    """The CPUs this process may run on, as MLIR's thread pool counts them
+    (its measured children inherit them): the affinity mask where the
+    platform has one, which ``docker run --cpuset-cpus`` and ``taskset``
+    set, else every CPU."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
 
 
 # What a measured process gets as PATH: the same in every run, whatever the
@@ -750,8 +787,8 @@ def work_changes(expected: dict[str, float], measured: dict[str, float]) -> list
 
 
 # Instructions per repetition below which a count is wrong, not fast (a
-# compile is well above a million), and pairs of cases whose first does
-# several times the work of the second.
+# compile or a load is well above a million), and pairs of cases whose first
+# does several times the work of the second.
 MINIMUM = 200
 MINIMUM_COMPILE = 100_000
 HEAVIER = (
@@ -767,7 +804,8 @@ def implausible(measured: dict[str, Measured], cases: set[str]) -> list[str]:
     case measuring less than twice a lighter one. Empty if plausible."""
     problems = [f"{name}: no instruction count measured" for name in sorted(cases - set(measured))]
     for name, m in sorted(measured.items()):
-        least = MINIMUM_COMPILE if name.startswith(("compile_", "first_compile")) else MINIMUM
+        heavy = name.startswith(("compile_", "first_compile", "load_"))
+        least = MINIMUM_COMPILE if heavy else MINIMUM
         if not m.instructions or not all(x >= least for x in m.instructions):
             problems.append(
                 f"{name}: {', '.join(_num(x) for x in m.instructions) or 'no'} instructions "
@@ -851,10 +889,11 @@ def compare(
     base_name: str = "",
 ) -> list[Row]:
     """One row per case of the baseline or of this run, with its verdict:
-    ``ok``, ``faster`` (within ``IMPROVEMENT``) or a failure: ``slower``,
-    ``improved`` (update the baseline), ``sizes``, ``new``, ``removed``,
-    ``no baseline``. In bootstrap mode a case without an instruction count
-    is ``bootstrap``, which passes. Where this run and the baseline both
+    ``ok``, ``faster`` (within ``IMPROVEMENT``), ``new`` (a case the
+    baseline does not have yet, with its sizes and counts, which passes) or
+    a failure: ``slower``, ``improved`` (update the baseline), ``sizes``,
+    ``removed``, ``no baseline``. In bootstrap mode a case without an
+    instruction count is ``bootstrap``, which passes. Where this run and the baseline both
     have the case's Python work, the row has its changes. Against a base
     (*base*, the base's Python sources measured on this build, with its
     calls *base_calls*, one dict per run; or *native*, a base built in this
@@ -872,19 +911,25 @@ def compare(
         if name not in sizes:
             rows.append(Row(name, None, None, None, None, "", "removed"))
             continue
+        new = expected is None
         if expected is None:
-            rows.append(Row(name, None, None, None, None, "", "new"))
-            continue
-        changed = [
-            f"{key} {expected.get(key)} -> {value}"
-            for key, value in sorted(sizes[name].items())
-            if expected.get(key) != value
-        ]
-        changed += [
-            f"{key} {expected[key]} -> none"
-            for key in sorted(expected)
-            if key not in NOT_SIZES and key not in sizes[name]
-        ]
+            # Not in the baseline yet: its sizes and counts are measured and
+            # reported, not gated, until a baseline taken from main's CI
+            # includes it.
+            expected = {}
+            sized = ", ".join(f"{key} {value}" for key, value in sorted(sizes[name].items()))
+        else:
+            changed = [
+                f"{key} {expected.get(key)} -> {value}"
+                for key, value in sorted(sizes[name].items())
+                if expected.get(key) != value
+            ]
+            changed += [
+                f"{key} {expected[key]} -> none"
+                for key in sorted(expected)
+                if key not in NOT_SIZES and key not in sizes[name]
+            ]
+            sized = "; ".join(changed) or "same"
         tolerance = float(expected.get("tolerance", REGRESSION))
         row = Row(
             name,
@@ -892,8 +937,8 @@ def compare(
             None,
             None,
             None,
-            "; ".join(changed) or "same",
-            "sizes" if changed else "ok",
+            sized,
+            "new" if new else "sizes" if sized != "same" else "ok",
             tolerance,
         )
         if instructions is not None:
@@ -966,7 +1011,10 @@ def compare(
     return rows
 
 
-FAILING = {"slower", "improved", "sizes", "new", "removed", "no baseline"}
+# A case not in the baseline yet ("new") is reported and passes: a baseline
+# comes only from a CI run (--help, taking a baseline), and the first one
+# taken from main's CI after the case is added gates it.
+FAILING = {"slower", "improved", "sizes", "removed", "no baseline"}
 
 
 def failure_kind(r: Row) -> str | None:
@@ -1038,7 +1086,6 @@ def failure_reason(r: Row) -> str:
         "slower": f"{_pct(r.delta)} instructions (limit +{100 * r.tolerance:g}%)",
         "improved": f"{_pct(r.delta)} instructions (limit -{100 * IMPROVEMENT:g}%)",
         "sizes": f"program sizes changed: {r.sizes}",
-        "new": "not in the baseline",
         "removed": "in the baseline but no longer a case",
         "no baseline": "no instruction count in the baseline",
     }[r.verdict]
@@ -2057,30 +2104,66 @@ def render(rows: list[Row], markdown: bool) -> str:
 
 def tolerance_error(baseline: dict[str, Any], tolerances: dict[str, float]) -> str | None:
     """Why the baseline's tolerances are not the ones the cases declare, or
-    None."""
-    recorded = {n: c["tolerance"] for n, c in baseline.get("cases", {}).items() if "tolerance" in c}
-    if recorded == tolerances:
+    None. A case the baseline does not have yet is not compared: its
+    tolerance comes with its first baseline."""
+    cases = baseline.get("cases", {})
+    recorded = {n: c["tolerance"] for n, c in cases.items() if "tolerance" in c}
+    declared = {n: t for n, t in tolerances.items() if n in cases}
+    if recorded == declared:
         return None
     return (
-        f"its tolerances {recorded} are not those {CASES.name} declares {tolerances}: "
+        f"its tolerances {recorded} are not those {CASES.name} declares {declared}: "
         "update the baseline (without Valgrind, --update keeps its counts)"
     )
 
 
-def environment_error(baseline: dict[str, Any], environment: dict[str, str]) -> str | None:
+def environment_error(baseline: dict[str, Any], environment: dict[str, Any]) -> str | None:
     """Why counts measured in *environment* cannot be compared with the
-    baseline's, or None: they were measured in another one."""
+    baseline's, or None: they were measured in another one. A baseline
+    taken before the gate recorded the visible CPU count is compared
+    without it (``cpu_warning``)."""
     expected = baseline.get("environment", {})
     differ = [
         f"{key} {expected.get(key)!r} -> {value!r}"
         for key, value in environment.items()
-        if expected.get(key) != value
+        if expected.get(key) != value and (key != VISIBLE_CPUS or key in expected)
     ]
     if not differ:
         return None
     return (
         f"its counts were measured in another environment ({'; '.join(differ)}): "
         "take this run as the baseline (--help, taking a baseline)"
+    )
+
+
+def cpu_refusal(baseline: dict[str, Any], environment: dict[str, Any]) -> str | None:
+    """Why a run that gates its counts against *baseline* is refused before
+    it measures, or None: the baseline was taken with another number of
+    visible CPUs, which moves the counts by itself (the module's
+    docstring). A baseline without the count is not refused
+    (``cpu_warning``)."""
+    expected = baseline.get("environment", {}).get(VISIBLE_CPUS)
+    seen = environment.get(VISIBLE_CPUS)
+    if expected is None or seen is None or expected == seen:
+        return None
+    return (
+        f"Perf gate refused: the baseline was measured with {expected} visible CPUs, this run "
+        f"sees {seen}; pin the run to {expected} CPUs (docker run --cpuset-cpus=0-"
+        f"{int(expected) - 1} or taskset -c 0-{int(expected) - 1}; docker run --cpus does "
+        "not change the count)"
+    )
+
+
+def cpu_warning(baseline: dict[str, Any], environment: dict[str, Any]) -> str | None:
+    """The warning for a baseline that has counts and an environment but
+    no visible CPU count (taken before the gate recorded it), or None."""
+    recorded = baseline.get("environment")
+    if not recorded or VISIBLE_CPUS in recorded or VISIBLE_CPUS not in environment:
+        return None
+    return (
+        "the baseline does not record how many CPUs its run saw (it was taken before the "
+        f"gate recorded them), so this run, which sees {environment[VISIBLE_CPUS]}, is not "
+        "checked against it; the next baseline taken in CI records the count"
     )
 
 
@@ -2101,7 +2184,7 @@ def _source(processes: int) -> dict[str, Any] | None:
 
 
 def as_baseline(
-    environment: dict[str, str],
+    environment: dict[str, Any],
     sizes: dict[str, dict[str, int]],
     instructions: dict[str, Measured] | None,
     previous: dict[str, Any],
@@ -2113,10 +2196,16 @@ def as_baseline(
     """This run in the baseline's format, with the tolerances the cases
     declare, the run it was measured in and the cases' Python work.
     Without instruction counts the previous baseline's are kept, with their
-    Python work, environment and run."""
+    Python work, environment and run, and a case the previous baseline does
+    not have is left out: it stays ``new`` until a run with counts takes
+    it, where its sizes alone would make it ``no baseline``, which fails.
+    A previous baseline with no cases (a bootstrap taking its first sizes)
+    takes every case."""
     old = previous.get("cases", {})
     cases = {}
     for name in sorted(sizes):
+        if instructions is None and old and name not in old:
+            continue
         entry: dict[str, Any] = dict(sorted(sizes[name].items()))
         if instructions is not None and name in instructions:
             m = instructions[name]
@@ -2184,9 +2273,16 @@ taking a baseline:
        gh run download RUN -R OWNER/REPO -n perf-gate-baseline \\
          -D benchmarks/baselines
      The file then records the run, its environment (with the MLIR
-     toolchain), the cases' tolerances and their Python work (format 2),
-     and has no "bootstrap" field.
+     toolchain and the visible CPU count), the cases' tolerances and
+     their Python work (format 2), and has no "bootstrap" field.
   4. The pull request's run of that commit must pass the gate.
+
+  A run is compared with that baseline only when it sees as many CPUs as
+  the baseline's run did (environment.visible_cpus); otherwise it is
+  refused before it measures, with exit status 1, except the CI run that
+  takes a baseline (not --strict), which measures the new count. Pin
+  them with docker run --cpuset-cpus=0-3 or taskset -c 0-3 (docker run
+  --cpus does not change the count).
 
 regressions, gains and "layout only":
   Every failure on instructions fails the gate, and says its kind; the
@@ -2387,6 +2483,31 @@ def main() -> int:
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     baseline = json.loads(args.baseline.read_text()) if args.baseline.exists() else {}
     environment = _environment(args.python)
+    gated = any("instructions" in c for c in baseline.get("cases", {}).values())
+    # Whether this run measures instruction counts (the reasons it would not
+    # are the notes below, where it measures).
+    counted = (
+        not args.sizes_only
+        and shutil.which("valgrind") is not None
+        and (platform.system(), platform.machine()) == ("Linux", "x86_64")
+    )
+    # A run that would gate its counts against a baseline taken with another
+    # number of visible CPUs is refused before it measures. --update takes
+    # this run's counts, with its count, and gates nothing; so does CI's run
+    # that takes a baseline (the one run there without --strict), which must
+    # measure and upload the new count, failing on the environment as any
+    # change of pin does.
+    taking = args.update or (bool(os.environ.get("GITHUB_ACTIONS")) and not args.strict)
+    refused = cpu_refusal(baseline, environment) if gated and counted and not taking else None
+    if refused:
+        if os.environ.get("GITHUB_ACTIONS"):
+            print(f"::error title=Perf gate::{refused}")
+        print(refused)
+        if args.summary:
+            with args.summary.open("a") as f:
+                f.write(f"## Perf gate: instructions and program sizes\n\n**{refused}.**\n")
+        return 1
+    cpu_note = cpu_warning(baseline, environment) if gated and counted and not args.update else None
     # Instruction counts that cannot be right fail the gate in every mode.
     problems: list[str] = []
     differences: list[Difference] = []
@@ -2549,7 +2670,6 @@ def main() -> int:
     print(render(rows, markdown=False))
     if note:
         print(f"\n{note}")
-    gated = any("instructions" in c for c in baseline.get("cases", {}).values())
     env_diff = None
     if instructions is not None and (gated or baseline.get("environment")):
         env_diff = environment_error(baseline, environment)
@@ -2576,7 +2696,9 @@ def main() -> int:
         )
     if work_note:
         print(f"\n{work_note}")
-    for line in spread_lines + dump_warnings:
+    if cpu_note:
+        print(f"\nWarning: {cpu_note}")
+    for line in spread_lines + dump_warnings + ([cpu_note] if cpu_note else []):
         print(f"::warning title=Perf gate::{line}")
     if os.environ.get("GITHUB_ACTIONS"):
         for line in notes:
@@ -2600,6 +2722,33 @@ def main() -> int:
                 "::warning title=Perf gate::bootstrap mode: instruction counts are not gated "
                 "until this run's perf-gate-baseline artifact is committed"
             )
+
+    # Cases the baseline does not have yet: reported, not gated.
+    added = [r.name for r in rows if r.verdict == "new"]
+    new_note = (
+        f"{len(added)} case(s) not in the baseline yet ({', '.join(added)}): measured and "
+        "reported, not gated, until a baseline taken from main's CI includes them"
+        if added
+        else ""
+    )
+    if new_note:
+        print(f"\n{new_note[0].upper()}{new_note[1:]}.")
+        if os.environ.get("GITHUB_ACTIONS"):
+            # On main each is a warning with its count, on the run's page,
+            # until the baseline taken from this run's artifact is committed.
+            on_main = os.environ.get("GITHUB_REF") == "refs/heads/main"
+            for r in rows:
+                if r.verdict == "new":
+                    counted = (
+                        f"{_num(r.measured)} instructions per repetition"
+                        if r.measured
+                        else "no instruction count"
+                    )
+                    line = (
+                        f"{r.name} is not in the baseline: {counted}, not gated; take the "
+                        f"baseline from this run's perf-gate-baseline artifact: {_update_command()}"
+                    )
+                    print(f"::{'warning' if on_main else 'notice'} title=Perf gate::{line}")
 
     failures = [r for r in rows if r.verdict in FAILING]
     if args.update:
@@ -2721,12 +2870,16 @@ def main() -> int:
             )
             if note:
                 f.write(f"{note}\n\n")
+            if new_note:
+                f.write(f"{new_note[0].upper()}{new_note[1:]}.\n\n")
             if work_note:
                 f.write(f"{work_note[0].upper()}{work_note[1:]}.\n\n")
             if dump_note:
                 f.write(f"{dump_note[0].upper()}{dump_note[1:]}.\n\n")
             if env_diff and not gated:
                 f.write(f"Not gated, but {env_diff.removeprefix('its ')}.\n\n")
+            if cpu_note:
+                f.write(f"> [!WARNING]\n> {cpu_note[0].upper()}{cpu_note[1:]}.\n\n")
             if lines:
                 f.write(
                     f"**Failed{f' ({kinds})' if kinds else ''}:**\n\n"

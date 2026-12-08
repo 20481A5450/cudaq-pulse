@@ -253,13 +253,15 @@ choose which.
    :width: 100%
 
    The four policies on one kernel: an X pulse on D1, one on D2 and two on
-   D3, then a ``sync`` of the three lines, for a control system with two
-   drive lanes (``max_concurrent_drives=2``) and no controllers. ``asap``
-   starts each pulse as early as its line allows and ``alap`` as late, and
-   without controllers neither is held to the lanes. ``rcp`` and
-   ``alap_rcp`` place operations in program order and never move a later
-   one ahead of an earlier one, so here D1 and D2 take both lanes first and
-   D3's pulses wait, though an order starting with D3 would end at 80 ns.
+   D3, then a ``sync`` of the three lines. ``asap`` starts each pulse as
+   early as its line allows and ``alap`` as late, drawn for a control
+   system that states no lanes. ``rcp`` and ``alap_rcp`` are drawn for two
+   drive lanes (``max_concurrent_drives=2``); ``asap`` and ``alap`` would
+   be past them, so for those lanes they are placed as ``rcp`` and
+   ``alap_rcp`` place them. ``rcp`` and ``alap_rcp`` place operations in
+   program order and never move a later one ahead of an earlier one, so
+   here D1 and D2 take both lanes first and D3's pulses wait, though an
+   order starting with D3 would end at 80 ns.
    ``alap_rcp`` hands out lanes from the end in reverse program order, so
    D1 here gets the first slot. Dashed blue is a pulse's Q quadrature.
 
@@ -566,14 +568,21 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
 ``.rebind(values)``
    The program with new numbers for some of its float values, by name
    (``generic.parameters``), and the others as they are, sharing its module.
-   Nothing is compiled or scheduled again: every start stays where it is,
-   and the amplitudes, phases and frequencies computed from a value follow
-   it. The program itself does not change. A program ``pulse.load`` read
+   For values that set no length nothing is compiled or scheduled again:
+   every start stays where it is, and the amplitudes, phases and
+   frequencies computed from a value follow it. The program itself does not change. A program ``pulse.load`` read
    names the values its function takes (:ref:`loaded-values`); a compiled
    kernel names its float parameters. A name the program does not have is
-   refused, and so is a new number for a value that sets a length: a
-   compiled kernel whose float values set a wait's length is scheduled again
-   by ``generic.bind(values)`` instead.
+   refused.
+
+   A new number for a value that sets a length (a wait's, or a loaded
+   program's waveform length or loop trips) schedules the program again,
+   from the module it holds: what follows the length moves, and the result
+   is the program a fresh ``lower`` or ``load`` with that number gives, under
+   every policy and control system. A loop that states no period follows
+   the new length. A compiled kernel's float that sets a waveform's length
+   is specialized on, so it is no value of the program: give it to
+   ``lower``, which compiles the kernel again for it.
 
 .. code-block:: python
 
@@ -708,8 +717,18 @@ lines or tones of two qudits, two tones made apart or two links as one
 result is refused, and so is a loop that yields another than it takes in:
 what follows would play on a line that depends on the path. A qudit picked
 by an operation such as ``arith.select``, or passed through a branch or a
-loop, is refused too. A controller with ``max_instructions`` or
-``max_program_duration`` is refused: ``load`` does not check those yet.
+loop, is refused too. The program is held to each controller's
+``max_program_duration`` as a compiled one is: the schedule, as written or
+as ``schedule=`` makes it, to the end of its last operation on that
+controller's lines, with the lines' delays, the feedback latency it waits
+after a readout, every round of a loop and the operations of every call;
+a longer one is refused with the error ``compile`` gives for it
+(``kernel 'shot' lasts 1004 cycles, more than controllers[0]'s
+max_program_duration of 500 ns (1000 cycles); ...``). It is held to each
+controller's ``max_instructions`` as a compiled one is: the events the
+controller's export lists, a rolled loop's body once on a controller that
+runs loops, each call's events written out; a program with more is refused
+(``ControllerLimitError``) with the words ``compile`` gives.
 
 On a control system with line delays (a line's ``delay_ns``, see
 :ref:`line-delays`) the schedule as written is in scheduled time, before
@@ -1191,13 +1210,45 @@ program, as a compiled kernel's do: ``program.generic.parameters`` names
 them and ``program.arguments`` holds their numbers.
 
 ``program.rebind(values)`` gives the program with new numbers for some of
-them, the others kept. Nothing is loaded, compiled or scheduled again: the
-program shares its module, every start stays where it is, and what is
-computed from a value (an amplitude, a phase, a frequency) follows it in
-the schedule, the export and a simulation. A new number for a value that
-sets a length is refused, naming it: load the function again with it. Its
-number as loaded is taken, so ``program.generic.rebind(values)`` with every
-value gives the program again.
+them, the others kept. For values that set no length nothing is loaded,
+compiled or scheduled again: the program shares its module, every start
+stays where it is, and what is computed from a value (an amplitude, a
+phase, a frequency) follows it in the schedule, the export and a
+simulation.
+
+A new number for a value that sets a length is taken too, by name, when the
+function was loaded with ``schedule=``. The first such rebind reads the
+module as ``load`` does and keeps one parse of it, with that value an
+argument of the function; every later one, of the program or of a program
+a rebind gave (``program = program.rebind(...)``), loads a copy of that
+parse with the new number and does not read the module again. Every later
+step of ``load`` runs as for a fresh load. What follows the
+length moves, the calls are placed again, the limits of the control system
+are checked again, and the result is the program ``load`` gives with that
+number: the same text, schedule and export. A loop that states no period
+follows the new length. A function a call runs is timed at the numbers it
+is written with; for another number it is timed again, as a gate
+definition is (:doc:`../architecture/calibration_database`). Without
+``schedule=`` the writer placed every operation, so a new number for a
+value that sets a length is refused, naming it: load the function again
+with it. Its number as loaded is taken, so
+``program.generic.rebind(values)`` with every value gives the program again.
+
+.. code-block:: python
+
+   program = pulse.load(
+       text,
+       entry="shot",
+       qudits=[system.qudits[0]],
+       schedule="asap",
+       values={"width": 16, "amplitude": 0.1, "gap_ns": 8.0},
+   )
+   longer = program.rebind({"width": 40})
+   print([(e.start_cycles, e.duration_cycles) for e in longer.schedule])
+
+.. code-block:: text
+
+   [(0, 40), (40, 8), (48, 40)]
 
 Threads
 -------
