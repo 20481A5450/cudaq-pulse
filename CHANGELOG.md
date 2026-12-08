@@ -2738,6 +2738,45 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the same cycles, and so is a loop that was already skipped but written
   another way.
 
+- **A loop whose drive lanes swap from round to round on controllers whose
+  starts may differ is scheduled in the same time for any number of
+  rounds.** Where the controllers' starts are known only to some cycles
+  (`start_uncertainty_cycles`: a clock skew, or no shared reference clock),
+  a lane another controller held last is free only as long after it as the
+  two starts may be apart, so the schedule passes compare a loop's lanes
+  with the controller that held each. Under `rcp` and `alap_rcp` the two
+  drive lanes of a loop on several controllers often swap at every round,
+  and such a loop was gone through round by round, kept calls or not, in a
+  time that grew with its rounds. Once its lanes and their controllers
+  repeat every few rounds, the passes skip the rounds after, as on one
+  controller: such a loop alone, or two such loops in a row under `rcp`,
+  takes as long at 10**8 rounds as at 100, with the same schedule. Two such
+  loops in a row under `alap_rcp` are still gone through round by round, in
+  a time that grows with their rounds, as before this change. Where a
+  readout line's hold, a sync, or the outcome a branch on a readout waits
+  for ends after the last operation, the backward pass of `alap_rcp`, bounded by that last end,
+  still goes through such a loop round by round. One whose rounds move by
+  whole steps of its own controllers' grids only every few rounds (an `h` on
+  a 4-cycle grid and an `x` on a 3-cycle grid among grids 4, 3 and 5, four
+  rounds at a time) is first regrouped into that many rounds, and written
+  so, under `rcp` or `alap_rcp`: where its body holds no loop, branch or
+  readout, it is in no loop and, under `alap_rcp`, no loop follows it, its
+  rounds are whole runs, its lanes, their controllers and its times already
+  moved alike over its last few runs, rounds enough are left for the
+  regrouped loop to reach its lanes, and few rounds were gone through before
+  it in the round of scheduling against those left; until a pass has skipped
+  the regrouped rounds once, a pass that goes through them instead puts the
+  loop back as it was. A loop whose lanes and controllers never repeat
+  (under a `switch_penalty`, for one) is still gone through round by round:
+  its lanes are compared with their controllers over at most 4 × (2(d·r + d
+  + r) + 2) of its rounds, with d drive and r readout lanes (48 rounds for
+  two drive lanes and one readout lane), in each direction of each round of
+  scheduling, then no longer. The backward pass of `alap` and `alap_rcp` no
+  longer bounds its operations by the forward schedule's last end only
+  because the forward pass skipped a loop's rounds to its end, as it carries
+  their ends: the schedule is the same, and the bound made a backward pass
+  that goes through the rounds slower.
+
 - **`classical.random_index` raises `InvalidTypeError` for non-integer `n`.**
   Passing a string, float, boolean, or `None` previously raised
   `InvalidValueError`; it now raises `InvalidTypeError`, while NumPy integer
