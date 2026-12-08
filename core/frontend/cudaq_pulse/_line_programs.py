@@ -440,19 +440,47 @@ def least_programs(
     controllers: Sequence[tuple[int, Controller]],
     system: ControlSystem | None,
 ) -> int:
-    """The fewest programs *lowered* splits into, by cudaq-pulse's own
-    count: the most times a line's instructions fill what it holds."""
-    lines, counts, _, owners, _ = _context(lowered, controllers, system)
+    """The fewest programs *lowered* splits into: the most times a line's
+    instructions fill what it holds, counted as its check counts them (by
+    the controller's backend where it counts them)."""
+    lines, counts, _, owners, several = _context(lowered, controllers, system)
     least = 1
     for index, controller in controllers:
-        for role, physical, total, held, _ in _per_line(
-            controller, lines, counts, owners, index
-        ).values():
+        per = _per_line(controller, lines, counts, owners, index)
+        if not any(
+            _limit_of(controller, role, line) is not None for role, line, *_ in per.values()
+        ):
+            continue
+        backend, export_lines, _ = _backend_counts(lowered, controller, index if several else None)
+        counted = None if backend is None else _by_line(controller, backend, export_lines)
+        for key, (role, physical, total, held, _) in per.items():
             most = _limit_of(controller, role, physical)
-            if most is not None:
+            if most is None:
+                continue
+            if counted is not None:
+                n = counted.get(key, 0)
+            else:
                 n = held if controller._runs_loops else total
-                least = max(least, -(-n // most))
+            least = max(least, -(-n // most))
     return least
+
+
+def _by_line(
+    controller: Controller, backend: Mapping[int, int], export_lines: Sequence[Mapping[str, Any]]
+) -> dict[int, int]:
+    """A backend's count by line index, by line of *controller* (its
+    identity), a shared line's entries added up."""
+    counted: dict[int, int] = {}
+    for key, value in backend.items():
+        if not 0 <= int(key) < len(export_lines):
+            raise InvalidValueError(
+                f"backend {controller.backend!r}: count_instructions() counts line {key}, "
+                f"and the program has {len(export_lines)} lines"
+            )
+        physical = _export_physical(controller, export_lines[int(key)])
+        if physical is not None:
+            counted[id(physical)] = counted.get(id(physical), 0) + int(value)
+    return counted
 
 
 def _instruction_texts(
@@ -478,17 +506,7 @@ def _instruction_texts(
         _limit_of(controller, role, physical) is not None for role, physical, *_ in per.values()
     ):
         backend, export_lines, why = _backend_counts(lowered, controller, export_index)
-    counted: dict[int, int] = {}
-    if backend is not None:
-        for key, value in backend.items():
-            if not 0 <= int(key) < len(export_lines):
-                raise InvalidValueError(
-                    f"backend {controller.backend!r}: count_instructions() counts line {key}, "
-                    f"and the program has {len(export_lines)} lines"
-                )
-            physical = _export_physical(controller, export_lines[int(key)])
-            if physical is not None:
-                counted[id(physical)] = counted.get(id(physical), 0) + int(value)
+    counted = {} if backend is None else _by_line(controller, backend, export_lines)
     found = []
     for key, (role, physical, total, held, rounds) in per.items():
         most = _limit_of(controller, role, physical)

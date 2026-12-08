@@ -75,6 +75,15 @@ channel as a trigger and its acquisition per readout and per gap plus 4::
                 counts[line["line"]] = len(spans) + 7
         return counts
 
+A program its controller runs as several (``ScheduledKernel.programs``,
+see :ref:`control-systems-line-instructions`) is several programs to
+emit: each one's ``export_to_controller()``, run one after another in one
+shot, ``Shot.program_gap`` apart. Program k plays the readouts of the whole
+program that start from ``program_starts[k]`` to the next program's start,
+in the same order; its export numbers them as its own (its ``iteration``
+counts the rounds it holds), so a backend puts results together program by
+program, each in its readouts' order.
+
 This one emits one line of text per drive and readout:
 
 .. code-block:: python

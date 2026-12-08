@@ -64,6 +64,7 @@
 
 #include <cmath>
 #include <limits>
+#include <map>
 #include <optional>
 
 namespace pulse {
@@ -594,10 +595,13 @@ mlir::LogicalResult windowFunction(mlir::Operation *main, int64_t start,
   return mlir::success();
 }
 
-mlir::OwningOpRef<mlir::ModuleOp> programWindow(mlir::ModuleOp module,
-                                                int64_t start, int64_t end,
-                                                double extraNs, double clockGHz,
-                                                std::string &error) {
+namespace {
+
+/// `module` cloned with its readouts numbered and each tone allocation
+/// numbered (kWindowRootAttr, in walk order), so that every window of one
+/// program finds the same tone; null where it has no main function.
+mlir::OwningOpRef<mlir::ModuleOp> prepared(mlir::ModuleOp module,
+                                           std::string &error) {
   auto whole = mlir::OwningOpRef<mlir::ModuleOp>(module.clone());
   auto main = whole->lookupSymbol<mlir::func::FuncOp>("main");
   if (!main) {
@@ -605,92 +609,204 @@ mlir::OwningOpRef<mlir::ModuleOp> programWindow(mlir::ModuleOp module,
     return nullptr;
   }
   numberReadouts(main);
-  // Each tone allocation numbered, so that the windows find it.
   auto i64 = mlir::IntegerType::get(whole->getContext(), 64);
   int64_t next = 0;
   main.walk([&](mlir::Operation *op) {
     if (mlir::isa<GetDriveLineOp, GetReadoutLineOp, ToneOp>(op))
       op->setAttr(kWindowRootAttr, mlir::IntegerAttr::get(i64, next++));
   });
-  // Each tone's state at `start`: the end of a walk of the window before it.
-  llvm::DenseMap<int64_t, std::pair<double, double>> seeds;
-  if (start > 0) {
-    auto before = mlir::OwningOpRef<mlir::ModuleOp>(whole->clone());
-    auto first = before->lookupSymbol<mlir::func::FuncOp>("main");
-    if (mlir::failed(windowFunction(first, 0, start, error)))
-      return nullptr;
-    // A tone changed in a measured branch holds a state known only when the
-    // program runs.
-    mlir::WalkResult branched = first.walk([&](mlir::Operation *op) {
-      bool changes =
-          mlir::isa<ShiftPhaseOp, SetPhaseOp, ShiftFrequencyOp, SetFrequencyOp>(
-              op) ||
-          (mlir::isa<DriveOp>(op) && op->hasAttr("frame_phase_offset"));
-      if (changes && op->getParentOfType<mlir::scf::IfOp>())
-        return mlir::WalkResult::interrupt();
-      return mlir::WalkResult::advance();
-    });
-    if (branched.wasInterrupted()) {
-      error = "a tone is changed in a measured branch before the cut, so its "
-              "state there is known only when the program runs";
-      return nullptr;
-    }
-    ExecutionWalker walker(clockGHz, Path{});
-    if (!walker.run(first)) {
-      error = "the tones' state at the cut: " + walker.error;
-      return nullptr;
-    }
-    const double startNs = static_cast<double>(start) / clockGHz;
-    for (auto &[root, tone] : walker.toneStates()) {
-      if (!root)
-        continue;
-      auto id = root->getAttrOfType<mlir::IntegerAttr>(kWindowRootAttr);
-      if (!id)
-        continue;
-      if (!tone.frequencyHz.isConstant() ||
-          !tone.frameFrequencyHz.isConstant() || !tone.phase.isConstant()) {
-        error = "a tone's state at the cut is not a number known when the "
-                "program compiles";
-        return nullptr;
-      }
-      double frequency = tone.frequencyHz.constant;
-      double detuning = frequency - tone.frameFrequencyHz.constant;
-      double phase =
-          tone.phase.constant +
-          detuning * (2.0 * M_PI) * 1.0e-9 * (startNs - tone.timeNs + extraNs);
-      phase = std::remainder(phase, 2.0 * M_PI);
-      seeds[id.getInt()] = {frequency, phase};
-    }
+  return whole;
+}
+
+/// A tone where a program is cut: its frequency, its frame's frequency, its
+/// phase there, and the last cycle before the cut a set_phase sets it at
+/// (-1: none).
+struct ToneAt {
+  double frequencyHz;
+  double frameFrequencyHz;
+  double phase;
+  int64_t lastSetPhase = -1;
+};
+
+/// Each tone's state at `start` of the prepared `whole`, by its number: the
+/// end of a walk of the window before it. False, with `error`, where a state
+/// is known only when the program runs.
+bool tonesAt(mlir::ModuleOp whole, int64_t start, double clockGHz,
+             std::map<int64_t, ToneAt> &tones, std::string &error) {
+  if (start <= 0)
+    return true;
+  auto before = mlir::OwningOpRef<mlir::ModuleOp>(whole.clone());
+  auto first = before->lookupSymbol<mlir::func::FuncOp>("main");
+  if (mlir::failed(windowFunction(first, 0, start, error)))
+    return false;
+  // A tone changed in a measured branch holds a state known only when the
+  // program runs.
+  mlir::WalkResult branched = first.walk([&](mlir::Operation *op) {
+    bool changes =
+        mlir::isa<ShiftPhaseOp, SetPhaseOp, ShiftFrequencyOp, SetFrequencyOp>(
+            op) ||
+        (mlir::isa<DriveOp>(op) && op->hasAttr("frame_phase_offset"));
+    if (changes && op->getParentOfType<mlir::scf::IfOp>())
+      return mlir::WalkResult::interrupt();
+    return mlir::WalkResult::advance();
+  });
+  if (branched.wasInterrupted()) {
+    error = "a tone is changed in a measured branch before the cut, so its "
+            "state there is known only when the program runs";
+    return false;
   }
+  ExecutionWalker walker(clockGHz, Path{});
+  if (!walker.run(first)) {
+    error = "the tones' state at the cut: " + walker.error;
+    return false;
+  }
+  const double startNs = static_cast<double>(start) / clockGHz;
+  for (auto &[root, tone] : walker.toneStates()) {
+    if (!root)
+      continue;
+    auto id = root->getAttrOfType<mlir::IntegerAttr>(kWindowRootAttr);
+    if (!id)
+      continue;
+    if (!tone.frequencyHz.isConstant() || !tone.frameFrequencyHz.isConstant() ||
+        !tone.phase.isConstant()) {
+      error = "a tone's state at the cut is not a number known when the "
+              "program compiles";
+      return false;
+    }
+    double detuning =
+        tone.frequencyHz.constant - tone.frameFrequencyHz.constant;
+    double phase = tone.phase.constant +
+                   detuning * (2.0 * M_PI) * 1.0e-9 * (startNs - tone.timeNs);
+    tones[id.getInt()] = {tone.frequencyHz.constant,
+                          tone.frameFrequencyHz.constant,
+                          std::remainder(phase, 2.0 * M_PI)};
+  }
+  // The last set_phase of each tone before the cut: from there the tone's
+  // phase is what it was set to, whatever the gaps before added.
+  ToneRoots roots;
+  first.walk([&](SetPhaseOp op) {
+    mlir::Operation *root = roots(op.getTone());
+    auto id = root ? root->getAttrOfType<mlir::IntegerAttr>(kWindowRootAttr)
+                   : mlir::IntegerAttr();
+    std::optional<Span> span = spanOf(op);
+    if (!id || !span)
+      return;
+    auto found = tones.find(id.getInt());
+    if (found != tones.end())
+      found->second.lastSetPhase =
+          std::max(found->second.lastSetPhase, span->last);
+  });
+  return true;
+}
+
+/// The frequency and phase a tone allocation starts every shot at.
+std::pair<double, double> resetOf(mlir::Operation *root) {
+  double frequency = 0.0, phase = 0.0;
+  if (auto f = root->getAttrOfType<mlir::FloatAttr>("frequency_hz"))
+    frequency = f.getValueAsDouble();
+  if (auto tone = mlir::dyn_cast<ToneOp>(root)) {
+    frequency = constantNumber(tone.getFrequencyHz()).value_or(0.0);
+    phase = constantNumber(tone.getPhaseRad()).value_or(0.0);
+  }
+  return {frequency, phase};
+}
+
+} // namespace
+
+bool toneStatesAt(mlir::ModuleOp module, int64_t start, double clockGHz,
+                  std::map<int64_t, std::pair<double, int64_t>> &states,
+                  std::string &error) {
+  auto whole = prepared(module, error);
+  if (!whole)
+    return false;
+  std::map<int64_t, ToneAt> tones;
+  if (!tonesAt(*whole, start, clockGHz, tones, error))
+    return false;
+  for (auto &[id, tone] : tones)
+    states[id] = {tone.frequencyHz - tone.frameFrequencyHz, tone.lastSetPhase};
+  return true;
+}
+
+mlir::OwningOpRef<mlir::ModuleOp>
+programWindow(mlir::ModuleOp module, int64_t start, int64_t end,
+              const std::map<int64_t, double> &gapPhases, double restartNs,
+              double clockGHz, std::string &error) {
+  auto whole = prepared(module, error);
+  if (!whole)
+    return nullptr;
+  auto main = whole->lookupSymbol<mlir::func::FuncOp>("main");
+  std::map<int64_t, ToneAt> tones;
+  if (!tonesAt(*whole, start, clockGHz, tones, error))
+    return nullptr;
   if (mlir::failed(windowFunction(main, start, end, error)))
     return nullptr;
-  // Where the tone starts in that state already, nothing is written.
+  const bool restarts = !std::isnan(restartNs);
+  // A line's oscillator that restarts at phase 0 where the program starts
+  // lags the one that ran from the shot's start by its turns since then:
+  // every phase the program sets on a tone of that frame moves on by them.
+  auto lag = [&](double frameHz) {
+    return restarts ? std::remainder(2.0 * M_PI * frameHz * restartNs * 1.0e-9,
+                                     2.0 * M_PI)
+                    : 0.0;
+  };
+  llvm::DenseMap<mlir::Operation *, double> lags;
+  bool unknown = false;
   main.walk([&](mlir::Operation *op) {
     auto id = op->getAttrOfType<mlir::IntegerAttr>(kWindowRootAttr);
     if (!id)
       return;
     op->removeAttr(kWindowRootAttr);
-    auto seed = seeds.find(id.getInt());
-    if (seed == seeds.end())
-      return;
-    double frequency = std::numeric_limits<double>::quiet_NaN();
-    double phase = frequency;
-    double resetFrequency = 0.0, resetPhase = 0.0;
-    if (auto f = op->getAttrOfType<mlir::FloatAttr>("frequency_hz"))
-      resetFrequency = f.getValueAsDouble();
-    if (auto tone = mlir::dyn_cast<ToneOp>(op)) {
-      resetFrequency = constantNumber(tone.getFrequencyHz()).value_or(0.0);
-      resetPhase = constantNumber(tone.getPhaseRad()).value_or(0.0);
+    auto [resetFrequency, resetPhase] = resetOf(op);
+    double frequency = resetFrequency, phase = resetPhase;
+    double moved = lag(resetFrequency);
+    auto at = tones.find(id.getInt());
+    if (at != tones.end()) {
+      frequency = at->second.frequencyHz;
+      phase = at->second.phase;
+      moved = lag(at->second.frameFrequencyHz);
     }
-    if (seed->second.first != resetFrequency)
-      frequency = seed->second.first;
-    if (std::remainder(seed->second.second - resetPhase, 2.0 * M_PI) != 0.0)
-      phase = seed->second.second;
-    if (std::isnan(frequency) && std::isnan(phase))
+    if (auto gap = gapPhases.find(id.getInt()); gap != gapPhases.end())
+      phase += gap->second;
+    phase = std::remainder(phase + moved, 2.0 * M_PI);
+    if (restarts)
+      lags[op] = moved;
+    double setFrequency = frequency != resetFrequency
+                              ? frequency
+                              : std::numeric_limits<double>::quiet_NaN();
+    double setPhase = std::remainder(phase - resetPhase, 2.0 * M_PI) != 0.0
+                          ? phase
+                          : std::numeric_limits<double>::quiet_NaN();
+    if (std::isnan(setFrequency) && std::isnan(setPhase))
       return;
-    op->setAttr(kWindowToneAttr, mlir::DenseF64ArrayAttr::get(
-                                     op->getContext(), {frequency, phase}));
+    op->setAttr(kWindowToneAttr,
+                mlir::DenseF64ArrayAttr::get(op->getContext(),
+                                             {setFrequency, setPhase}));
   });
+  if (restarts) {
+    // Each set_phase of the program, on its tone's restarted oscillator.
+    ToneRoots roots;
+    main.walk([&](SetPhaseOp op) {
+      auto found = lags.find(roots(op.getTone()));
+      if (found == lags.end() || found->second == 0.0)
+        return;
+      std::optional<double> value = constantNumber(op.getPhaseRad());
+      if (!value) {
+        unknown = true;
+        return;
+      }
+      mlir::OpBuilder b(op);
+      op->setOperand(1, mlir::arith::ConstantOp::create(
+                            b, op.getLoc(),
+                            b.getF64FloatAttr(std::remainder(
+                                *value + found->second, 2.0 * M_PI))));
+    });
+    if (unknown) {
+      error = "a set_phase's value is known only when the program runs, so it "
+              "cannot be moved onto an oscillator that restarts with the "
+              "program";
+      return nullptr;
+    }
+  }
   startTones(main.getBody().front());
   return whole;
 }

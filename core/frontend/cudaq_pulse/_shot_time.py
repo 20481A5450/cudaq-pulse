@@ -57,8 +57,14 @@ class Shot:
     runs on through the gap, so a tone played before and after a cut keeps
     its frequency and its phase (the next program starts each such tone in
     the state the whole program leaves it in, its phase moved on by the
-    gaps); ``"restart"`` where each program starts its tones afresh, so no
-    cut may have a tone played on both sides. ``outcomes_across_programs``:
+    gaps it ran on through since the tone's last ``set_phase``);
+    ``"restart"`` where each line's oscillator restarts at phase 0 where
+    each program starts, so the split moves every tone a program plays, and
+    every ``set_phase`` in it, on by the turns the line's frequency makes
+    from the start of the shot to the start of that program (a split needs
+    the quantum system's absolute frequencies for that). ``None``: not
+    known, so no cut may have a tone played on both sides.
+    ``outcomes_across_programs``:
     whether an outcome measured in one program can be read in the next; a
     cut never separates a readout from a branch on it in this version
     either way. ``cut_at``: where a program may be cut, ``"round"`` (the

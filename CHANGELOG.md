@@ -61,7 +61,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   own, cut by the new `pulse-program-window` pass, its tones started where
   the whole program leaves them, and cut inside a loop only where a round
   starts (`Shot(cut_at="round")`, the default; `"idle"` cuts at any idle
-  cycle); without a fact a split needs, the program is refused, naming it. No export key changes.
+  cycle). With `tones_across_programs="continue"` each tone gains the phase
+  of the gaps; with `"restart"` (oscillators that restart at phase 0 with
+  each program) every tone and `set_phase` of a program moves on by the
+  turns its line's frequency makes until that program starts. Without a
+  fact a split needs, the program is refused, naming it. No export key changes.
 
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate
   definitions built in Python.** The keyword gives a quantum system all its

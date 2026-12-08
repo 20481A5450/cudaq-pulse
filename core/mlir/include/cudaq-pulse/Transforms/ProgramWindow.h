@@ -12,6 +12,7 @@
 #include "mlir/IR/OwningOpRef.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 
 namespace pulse {
@@ -37,14 +38,27 @@ mlir::LogicalResult windowFunction(mlir::Operation *main, int64_t start,
 
 /// The window [start, end) of `module` (its scheduled `main`) as a module
 /// of its own: windowFunction, with each tone the window plays starting in
-/// the state the program left it in at `start`, its phase `extraNs` further
-/// on (the time between programs before this one, on a controller whose
-/// tones keep running). Fails where windowFunction fails, or where a tone's
-/// state at `start` is not a number known when the program compiles (a tone
-/// changed in a measured branch, or by a value known only at run time).
-mlir::OwningOpRef<mlir::ModuleOp> programWindow(mlir::ModuleOp module,
-                                                int64_t start, int64_t end,
-                                                double extraNs, double clockGHz,
-                                                std::string &error);
+/// the state the program left it in at `start`. Its tones are numbered as
+/// toneStatesAt numbers them (the tone allocations in walk order); a tone
+/// in `gapPhases` starts that much further on (the phase it gained in the
+/// time between programs, on a controller whose oscillators run on). With
+/// `restartNs` (not NaN) every line's oscillator restarts at phase 0 where
+/// the program starts, `restartNs` after the shot's start: each tone the
+/// window plays starts, and each set_phase in it sets, 2 pi f restartNs
+/// further on, f the tone's frame frequency. Fails where windowFunction
+/// fails, or where a tone's state at `start` is not a number known when the
+/// program compiles (a tone changed in a measured branch, or by a value
+/// known only at run time).
+mlir::OwningOpRef<mlir::ModuleOp>
+programWindow(mlir::ModuleOp module, int64_t start, int64_t end,
+              const std::map<int64_t, double> &gapPhases, double restartNs,
+              double clockGHz, std::string &error);
+
+/// Each tone's detuning from its frame where the program is cut at
+/// `start`, and the last cycle before it a set_phase sets the tone at (-1:
+/// none), by the tone's number (programWindow's).
+bool toneStatesAt(mlir::ModuleOp module, int64_t start, double clockGHz,
+                  std::map<int64_t, std::pair<double, int64_t>> &states,
+                  std::string &error);
 
 } // namespace pulse

@@ -3575,6 +3575,9 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
     exceeds whatever their values; a call's values are checked when it is
     made, so a limit never fails first at export. A shared line of *limits*
     is checked as compiling for it checks it (the tones it plays at once).
+    A program split into programs its controller runs one after another
+    (``ScheduledKernel.programs``) is each of them checked, each violation
+    naming its program.
     """
     try:
         machine = lowered.options.machine
@@ -3590,6 +3593,15 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
             raise InvalidTypeError(
                 f"check()'s limits are a pulse.Controller or None, got {type(limits).__name__}"
             )
+    pieces = lowered.programs
+    if len(pieces) > 1:
+        # Split into programs the controller runs one after another: each
+        # is checked, as compiling checked it.
+        return [
+            f"program {k}: {violation}"
+            for k, piece in enumerate(pieces)
+            for violation in check(piece, limits)
+        ]
     try:
         return _checked(lowered, machine, limits)
     except NotImplementedError as refused:

@@ -16,6 +16,7 @@ reaches the whole's state where it ends.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import random
 
@@ -23,7 +24,7 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse import Capability, CompilationError, Controller
-from cudaq_pulse._program_pieces import legal_cuts, window
+from cudaq_pulse._program_pieces import legal_cuts, programs_at, window
 from cudaq_pulse.controller import ControllerLimitError, ReadoutLine, Shot, check
 from cudaq_pulse.ops import (
     drive,
@@ -173,13 +174,14 @@ def stitched_trial(rng):
         return
     cuts = sorted(rng.sample(places, rng.randint(1, min(4, len(places)))))
     gap = rng.choice([0.0, 13.5, 333.25, 2000.0])
-    # A set_phase after a gap sets the phase whatever the gap added.
+    # rows() charges each gap at the event's own detuning: right where every
+    # tone keeps one frequency from before the first cut and no set_phase
+    # follows a gap (test_gaps_add_the_phase_of_real_waits covers the rest).
     if name == "straight" or not gaps_are_seen(whole, cuts[0]):
         gap = 0.0
     bounds = [0, *cuts, END]
     stitched = []
-    for k in range(len(bounds) - 1):
-        piece = window(lowered, bounds[k], bounds[k + 1], k * gap)
+    for k, piece in enumerate(programs_at(lowered, cuts, gap)):
         stitched += rows(piece.export_to_controller(), bounds[k], k * gap)
         # A window is a program of its own.
         piece.export_to_controller(version=2)
@@ -230,18 +232,18 @@ def test_each_window_simulates_to_the_whole_s_state_where_it_ends(schedule):
     places, _ = legal_cuts(lowered.export_to_controller()["events"], True)
     end = round(float(lowered.duration) * clock)
     bounds = [0, places[len(places) // 3], places[2 * len(places) // 3], end]
+    pieces = programs_at(lowered, bounds[1:3], 0.0)
+    # Gaps of 50 ns move the detuned tone on: the state a program starts its
+    # tones in matters.
+    moved = programs_at(lowered, bounds[1:3], 50.0)
     for k in range(3):
         a, b = bounds[k], bounds[k + 1]
         start = pulse.simulate(lowered, levels=2, t_end=a / clock).density_matrix if a else None
         target = pulse.simulate(lowered, levels=2, t_end=b / clock).density_matrix
-        piece = window(lowered, a, b if k < 2 else END, 0.0)
-        got = pulse.simulate(piece, levels=2, initial_state=start, t_end=(b - a) / clock)
+        got = pulse.simulate(pieces[k], levels=2, initial_state=start, t_end=(b - a) / clock)
         assert np.max(np.abs(np.asarray(got.density_matrix) - np.asarray(target))) < 1e-9
         if k:
-            # A window that left its detuned tone where a reset leaves it
-            # would not: the tone state it starts in matters.
-            wrong = window(lowered, a, b if k < 2 else END, 50.0)
-            off = pulse.simulate(wrong, levels=2, initial_state=start, t_end=(b - a) / clock)
+            off = pulse.simulate(moved[k], levels=2, initial_state=start, t_end=(b - a) / clock)
             assert np.max(np.abs(np.asarray(off.density_matrix) - np.asarray(target))) > 1e-6
 
 
@@ -250,7 +252,7 @@ def test_a_window_loads_as_the_program_it_is():
         Q[0], Q[1], Q[2], 5
     )
     places, _ = legal_cuts(lowered.export_to_controller()["events"], True)
-    piece = window(lowered, places[len(places) // 2], END, 0.0)
+    piece = window(lowered, places[len(places) // 2], END)
     text, order = as_written(piece, "piece")
     loaded = pulse.load(text, entry="piece", qudits=order, control_system=THREE)
     assert list(loaded.schedule) == list(piece.schedule)
@@ -264,11 +266,11 @@ def test_a_window_is_refused_where_it_cuts_through_an_operation_or_a_branch():
     drives = [e for e in events if e["kind"] == "drive" and e["duration_cycles"] > 1]
     middle = drives[0]["start_cycles"] + drives[0]["duration_cycles"] // 2
     with pytest.raises(CompilationError, match="across the edge of the window"):
-        window(lowered, middle, END, 0.0)
+        window(lowered, middle, END)
     readouts = [e for e in events if e["kind"] == "readout"]
     after = readouts[0]["end_cycles"]
     with pytest.raises(CompilationError, match="reads an outcome"):
-        window(lowered, after, END, 0.0)
+        window(lowered, after, END)
 
 
 # ── Compiling splits ─────────────────────────────────────────────────────────
@@ -351,10 +353,6 @@ def test_a_program_that_fits_is_one_program():
             Shot(programs_per_shot=16, program_gap=2000.0),
             "whether a line's tone keeps its phase from one program to the next "
             "(Shot.tones_across_programs is not stated)",
-        ),
-        (
-            Shot(programs_per_shot=16, program_gap=2000.0, tones_across_programs="restart"),
-            "(Shot.tones_across_programs is 'restart')",
         ),
         (
             Shot(programs_per_shot=2, program_gap=2000.0, tones_across_programs="continue"),
@@ -493,3 +491,352 @@ def test_a_round_that_does_not_fit_a_line_is_refused_where_cuts_are_at_rounds():
     with pytest.raises(ControllerLimitError) as info:
         pulse.compile(qec, quantum_system=LADDER, control_system=small).lower(*Q[:5], 3)
     assert "a program is cut only where a round starts (Shot.cut_at is 'round')" in str(info.value)
+
+
+# -- What a review found ------------------------------------------------------
+
+
+def gapped_body(da, db, mode, gap):
+    """Three stretches, each ended by a sync; with *gap*, real waits of
+    400 cycles on both lines after the first two."""
+    shift_frequency(db.tone, 3.0e6)
+    drive(db, square(20, 0.03))
+    sync(da, db)
+    drive(da, square(40, 0.03))
+    sync(da, db)
+    if gap:
+        wait(da, 400)
+        wait(db, 400)
+        sync(da, db)
+    wait(db, 2)
+    if mode == "retune":
+        shift_frequency(db.tone, 7.0e6)
+    elif mode == "set":
+        set_phase(db.tone, 0.0)
+    else:
+        shift_frequency(da.tone, 1.0e6)
+    drive(db, square(20, 0.03))
+    sync(da, db)
+    drive(da, square(40, 0.03))
+    sync(da, db)
+    if gap:
+        wait(da, 400)
+        wait(db, 400)
+        sync(da, db)
+    drive(db, square(20, 0.03))
+
+
+@pulse.kernel
+def gaps_plain(a, b):
+    gapped_body(get_drive_line(a), get_drive_line(b), "plain", False)
+
+
+@pulse.kernel
+def gaps_plain_waits(a, b):
+    gapped_body(get_drive_line(a), get_drive_line(b), "plain", True)
+
+
+@pulse.kernel
+def gaps_retune(a, b):
+    gapped_body(get_drive_line(a), get_drive_line(b), "retune", False)
+
+
+@pulse.kernel
+def gaps_retune_waits(a, b):
+    gapped_body(get_drive_line(a), get_drive_line(b), "retune", True)
+
+
+@pulse.kernel
+def gaps_set(a, b):
+    gapped_body(get_drive_line(a), get_drive_line(b), "set", False)
+
+
+@pulse.kernel
+def gaps_set_waits(a, b):
+    gapped_body(get_drive_line(a), get_drive_line(b), "set", True)
+
+
+@pulse.kernel
+def gap_idle(a, b):
+    wait(get_drive_line(a), 400)
+    wait(get_drive_line(b), 400)
+
+
+@pytest.mark.parametrize(
+    "kernel, waits",
+    [
+        (gaps_plain, gaps_plain_waits),
+        (gaps_retune, gaps_retune_waits),
+        (gaps_set, gaps_set_waits),
+    ],
+)
+def test_gaps_add_the_phase_of_real_waits(kernel, waits):
+    """Programs run 400 cycles apart are the program with waits of 400
+    cycles where they were cut: a tone retuned, or its phase set, between
+    two gaps gains each gap at its detuning in that gap."""
+    two = Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=NO_LOOPS)
+    options = {"quantum_system": LADDER, "control_system": two, "schedule": "asap"}
+    whole = pulse.compile(kernel, **options).lower(Q[0], Q[1])
+    gapped = pulse.compile(waits, **options).lower(Q[0], Q[1])
+    events = whole.export_to_controller()["events"]
+    cuts = [e["end_cycles"] for e in events if e["kind"] == "drive" and e["line"] == 0][:2]
+    gap_ns = 400 / LADDER.clock_ghz
+    pieces = programs_at(whole, cuts, gap_ns)
+    stitched = []
+    for k, piece in enumerate(pieces):
+        stitched += rows(piece.export_to_controller(), [0, *cuts][k] + k * 400)
+    reference = [
+        row
+        for row in rows(gapped.export_to_controller())
+        if not (row[2] == "wait" and row[3] == 400)
+    ]
+    assert_same(reference, sorted(stitched, key=lambda row: row[:3]))
+    # And so is the state: the programs simulated one after another, each
+    # gap an idle 400 cycles.
+    idle = pulse.compile(gap_idle, **options).lower(Q[0], Q[1])
+    rho = None
+    bounds = [0, *cuts]
+    for k, piece in enumerate(pieces):
+        end = None if k == 2 else (bounds[k + 1] - bounds[k]) / LADDER.clock_ghz
+        rho = pulse.simulate(piece, levels=2, initial_state=rho, t_end=end).density_matrix
+        if k < 2:
+            rho = pulse.simulate(idle, levels=2, initial_state=rho).density_matrix
+    target = pulse.simulate(gapped, levels=2).density_matrix
+    assert np.max(np.abs(np.asarray(rho) - np.asarray(target))) < 1e-9
+
+
+@pulse.kernel(unroll_threshold=0)
+def conditioned_phase(a, b, rounds: int):
+    db, rb = get_drive_line(b), get_readout_line(b)
+    for _ in range(rounds):
+        drive(db, square(16, 0.1))
+        sync(db, rb)
+        m = readout(rb, square(40, 0.05))
+        sync(db, rb)
+        if m:
+            shift_phase(db.tone, math.pi)
+
+
+def test_no_cut_separates_a_readout_from_a_zero_length_change_on_it():
+    lowered = pulse.compile(conditioned_phase, quantum_system=LADDER, control_system=THREE).lower(
+        Q[0], Q[1], 4
+    )
+    events = lowered.export_to_controller()["events"]
+    places, _ = legal_cuts(events, True)
+    for event in events:
+        for condition in event.get("conditions", ()):
+            for ref in condition["readouts"]:
+                start = events[ref]["start_cycles"]
+                assert not [p for p in places if start < p <= event["start_cycles"]]
+    for place in places:
+        try:
+            window(lowered, place, END)
+        except CompilationError as error:
+            # Refused for the tone the branch changes, never for an outcome
+            # read across the cut.
+            assert "a tone is changed in a measured branch" in str(error)
+
+
+@pulse.kernel(unroll_threshold=0)
+def drifting(a, b, c, rounds: int):
+    """Lines that repeat at different periods."""
+    da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    for _ in range(rounds):
+        drive(dc, square(20, 0.02))
+        drive(da, square(30, 0.02))
+        sync(da, db)
+        drive(db, square(30, 0.02))
+        sync(da, db)
+
+
+def test_a_place_the_window_pass_refuses_is_one_where_the_program_does_not_fit():
+    controller = dataclasses.replace(
+        THREE,
+        max_line_instructions={"drive": 1500},
+        shot=Shot(programs_per_shot=16, program_gap=2000.0, tones_across_programs="continue"),
+    )
+    try:
+        lowered = pulse.compile(drifting, quantum_system=LADDER, control_system=controller).lower(
+            Q[0], Q[1], Q[2], 1200
+        )
+    except ControllerLimitError as error:
+        text = str(error)
+        assert "the program is not split" in text
+        assert str(END) not in text
+    else:
+        assert len(lowered.programs) > 1
+        assert check(lowered) == []
+
+
+class Merging:
+    """A backend that writes each round's two drives as one instruction."""
+
+    name = "merging_rule"
+
+    def control_system(self):
+        return controller()
+
+    def emit(self, program):
+        return program
+
+    def run(self, artifact, *, shots_count=1):
+        return None
+
+    def count_instructions(self, program):
+        drives = {}
+        for event in program["events"]:
+            if event["kind"] == "drive":
+                drives[event["line"]] = drives.get(event["line"], 0) + 1
+        return {line: (n + 1) // 2 for line, n in drives.items()}
+
+
+def test_the_fewest_programs_are_counted_as_the_backend_counts():
+    from cudaq_pulse import backends
+
+    backends.register("merging_rule", Merging)
+    try:
+        held = dataclasses.replace(
+            controller(
+                Shot(programs_per_shot=3, program_gap=2000.0, tones_across_programs="continue")
+            ),
+            backend="merging_rule",
+            max_line_instructions={"drive": 600},
+        )
+        # A round's two drives are fused into one: 1300 drives on the line,
+        # 650 as the backend counts them. Its own count (a drive and a sync
+        # a round) is 2600, past 3 programs of 600. Two programs fit.
+        lowered = pulse.compile(rounds_of, quantum_system=LADDER, control_system=held).lower(
+            Q[0], Q[1], 1300
+        )
+        assert len(lowered.programs) == 2
+    finally:
+        backends.unregister("merging_rule")
+
+
+def test_check_and_summary_agree_with_compile_on_a_split_program():
+    from cudaq_pulse.summary import summary
+
+    lowered = pulse.compile(
+        rounds_of, quantum_system=LADDER, control_system=controller(CONTINUE)
+    ).lower(Q[0], Q[1], 1000)
+    assert len(lowered.programs) > 1
+    assert check(lowered) == []
+    assert summary(lowered)["violation_count"] == 0
+
+
+def test_programs_play_the_whole_program_s_readouts_in_order():
+    lowered = pulse.compile(
+        rounds_of, quantum_system=LADDER, control_system=controller(CONTINUE)
+    ).lower(Q[0], Q[1], 1000)
+    whole = [
+        (e["start_cycles"], e["line"])
+        for e in pulse.compile(
+            rounds_of, quantum_system=LADDER, control_system=controller(None, drive=10**6)
+        )
+        .lower(Q[0], Q[1], 1000)
+        .export_to_controller()["events"]
+        if e["kind"] == "readout"
+    ]
+    played = []
+    for piece, start in zip(lowered.programs, lowered.program_starts, strict=True):
+        played += [
+            (e["start_cycles"] + start, e["line"])
+            for e in piece.export_to_controller()["events"]
+            if e["kind"] == "readout"
+        ]
+    assert played == whole
+
+
+# -- Oscillators that restart with each program ---------------------------------
+
+
+RESTART = Shot(programs_per_shot=16, program_gap=1999.93, tones_across_programs="restart")
+
+
+def test_on_oscillators_that_restart_every_phase_moves_on_by_the_line_s_turns():
+    """Each program's phases are those on oscillators that ran on, moved on
+    by 2 pi f H_k: f the line's frequency, H_k the time from the shot's
+    start to the program's."""
+    lowered = pulse.compile(rep, quantum_system=LADDER, control_system=THREE).lower(
+        Q[0], Q[1], Q[2], 6
+    )
+    places, _ = legal_cuts(lowered.export_to_controller()["events"], True)
+    cuts = [places[len(places) // 3], places[2 * len(places) // 3]]
+    ran_on = programs_at(lowered, cuts, 1999.93)
+    restarted = programs_at(lowered, cuts, 1999.93, restart=True)
+    for k, (a, b) in enumerate(zip(ran_on, restarted, strict=True)):
+        h_ns = [0, *cuts][k] / LADDER.clock_ghz + k * 1999.93
+        ea, eb = a.export_to_controller(), b.export_to_controller()
+        native = {line["line"]: line["native_frequency_hz"] for line in eb["lines"]}
+        pa = [e for e in ea["events"] if e["kind"] in ("drive", "readout")]
+        pb = [e for e in eb["events"] if e["kind"] in ("drive", "readout")]
+        assert len(pa) == len(pb)
+        for x, y in zip(pa, pb, strict=True):
+            turns = 2 * math.pi * native[y["line"]] * h_ns * 1e-9
+            assert abs(math.remainder(y["phase_rad"] - x["phase_rad"] - turns, 2 * math.pi)) < 1e-6
+
+
+@pulse.kernel
+def one_qubit(q):
+    d = get_drive_line(q)
+    shift_frequency(d.tone, 2.0e6)
+    drive(d, gaussian(40, 0.05, 10.0))
+    drive(d, gaussian(40, 0.04, 10.0))
+    set_phase(d.tone, 0.3)
+    drive(d, gaussian(40, 0.05, 10.0))
+    shift_phase(d.tone, 0.7)
+    drive(d, gaussian(40, 0.03, 10.0))
+
+
+def test_one_qubit_on_a_restarted_oscillator_evolves_as_on_one_that_ran_on():
+    """The qubit's state handed to a program whose oscillator restarted is,
+    in that program's frame, turned by the line's turns since the shot's
+    start; the restart's correction turns every pulse to match, so the
+    qubit evolves as it does on an oscillator that ran on."""
+    one = Controller(drive_lines=[0], readout_lines=[0], supports=NO_LOOPS)
+    lowered = pulse.compile(one_qubit, quantum_system=LADDER, control_system=one).lower(Q[0])
+    clock = LADDER.clock_ghz
+    places, _ = legal_cuts(lowered.export_to_controller()["events"], True)
+    cuts = places[:2]
+    end = round(float(lowered.duration) * clock)
+    bounds = [0, *cuts, end]
+    gap = 37.31
+    frequency = 5.0e9  # qudit 0's, its drive line's
+
+    def chain(restart, turned):
+        rho = None
+        for k, piece in enumerate(programs_at(lowered, cuts, gap, restart=restart)):
+            h_ns = bounds[k] / clock + k * gap
+            turn = np.diag([1.0, np.exp(1j * 2 * math.pi * frequency * h_ns * 1e-9)])
+            if not turned:
+                turn = np.eye(2)
+            if rho is not None:
+                rho = turn.conj().T @ rho @ turn
+            rho = np.asarray(
+                pulse.simulate(
+                    piece, levels=2, initial_state=rho, t_end=(bounds[k + 1] - bounds[k]) / clock
+                ).density_matrix
+            )
+            rho = turn @ rho @ turn.conj().T
+        return rho
+
+    ran_on = chain(False, False)
+    assert np.max(np.abs(chain(True, True) - ran_on)) < 1e-9
+    # Without the correction the restarted oscillator turns the pulses away.
+    assert np.max(np.abs(chain(False, True) - ran_on)) > 1e-3
+
+
+def test_restart_needs_the_quantum_system_s_absolute_frequencies():
+    from cudaq_pulse.quantum_systems import PhysicalQudit
+
+    own = pulse.quantum_system(
+        name="own_carriers",
+        qudits={i: PhysicalQudit(i, None, 50.0, 30.0) for i in range(4)},
+        clock_ghz=LADDER.clock_ghz,
+    )
+    assert own.frequency_frame == "own_carrier"
+    with pytest.raises(ControllerLimitError) as info:
+        pulse.compile(rounds_of, quantum_system=own, control_system=controller(RESTART)).lower(
+            own.qudits[0], own.qudits[1], 1000
+        )
+    assert "does not state its absolute frequencies" in str(info.value)

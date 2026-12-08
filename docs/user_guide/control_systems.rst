@@ -1421,11 +1421,26 @@ oscillator runs on through that time::
 
     shot=Shot(programs_per_shot=8, program_gap=2 * pulse.us, tones_across_programs="continue")
 
+A controller whose line oscillators restart at phase 0 where each program
+starts says so instead; an instrument that runs its playlist's segments
+one after another in a shot, with a 2 us delay after each, and restarts
+its carriers with each segment::
+
+    shot=Shot(programs_per_shot=8, program_gap=2000.0, tones_across_programs="restart")
+
 A program then too long for a line is split, as it compiles, into programs
 that each fit, and ``ScheduledKernel.programs`` gives them in order
 (``program_starts`` where each starts in the whole schedule; ``summary``
 lists them as ``programs``). Each is a program of its own, exported,
-printed, simulated and loaded as any, that starts at cycle 0. A program is
+printed, simulated and loaded as any, that starts at cycle 0. Simulated
+alone, a program runs its tones from its own cycle 0: it reaches the whole
+program's state for tones at their qudit's frequency, while a tone at
+another frequency (another transition's, ``line.tones[(1, 2)]``) gains a
+phase against its qudit that the whole program's timing sets, so simulate
+the whole program to follow one. Program k plays the readouts of the whole
+program that start from ``program_starts[k]`` to the next program's start,
+in the same order, so results put together program by program, each in
+its readouts' order, are the whole program's. A program is
 cut at the latest cycle at which every line is idle, no readout lies before
 the cut with a branch on it after it, and the program from the cut before
 still fits, so it splits into the fewest programs; a loop the cut falls in
@@ -1438,7 +1453,13 @@ refused. Each tone played on both sides of a cut starts the
 next program in the state the whole program leaves it in, by a
 ``set_frequency`` and a ``set_phase`` at its start (counted as instructions
 of its line), and a tone detuned from its line's frequency gains the phase
-of the gaps. Without a fact a split needs, or with ``"restart"`` where a
+of each gap since its last ``set_phase``, at its detuning in that gap.
+With ``"restart"``, every tone a program plays starts, and every
+``set_phase`` in it sets, :math:`2\pi f H_k` further on, :math:`f` the
+line's frequency and :math:`H_k` the time from the start of the shot to
+the start of program k (its start in the whole program plus the gaps
+before it); that needs the quantum system's absolute frequencies. Without
+a fact a split needs, or with ``tones_across_programs`` not stated where a
 tone plays on both sides of every cut, the program is refused, the refusal
 naming the fact.
 
