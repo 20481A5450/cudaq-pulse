@@ -123,12 +123,15 @@ private:
   mlir::ScopedDiagnosticHandler handler_;
 };
 
-/// Parse `text`, raising with the parser diagnostics on failure.
+/// Parse `text`, verified unless `verify` is false, raising with the
+/// parser's and the verifier's diagnostics on failure.
 mlir::OwningOpRef<mlir::ModuleOp> parseModule(const std::string &text,
                                               mlir::MLIRContext *ctx,
-                                              const std::string &what) {
+                                              const std::string &what,
+                                              bool verify = true) {
   DiagnosticCollector diagnostics(ctx);
-  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, ctx);
+  mlir::ParserConfig config(ctx, verify);
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config);
   if (!module) {
     // A module that takes an expectation, read again by the caller in a
     // context with the simulation dialect.
@@ -157,9 +160,11 @@ public:
   /// so is any operation with a symbol table of its own below the module,
   /// so every symbol is one of the module's own table.
   static constexpr int kMostNesting = 256;
-  static mlir::OwningOpRef<mlir::ModuleOp>
-  parseForeign(const std::string &text, mlir::MLIRContext *ctx) {
-    auto source = parseModule(text, ctx, "load: cannot read the module");
+  static mlir::OwningOpRef<mlir::ModuleOp> parseForeign(const std::string &text,
+                                                        mlir::MLIRContext *ctx,
+                                                        bool verify = true) {
+    auto source =
+        parseModule(text, ctx, "load: cannot read the module", verify);
     // Depth first with an explicit stack: (operation, depth of its regions).
     llvm::SmallVector<std::pair<mlir::Operation *, int>> open;
     for (mlir::Operation &op : *source->getBody())
@@ -672,11 +677,9 @@ public:
 
   /// The name the module gives each link it states (`classical.links`), by
   /// link id; a link without a name is absent.
-  std::map<int64_t, std::string> load_link_names(const std::string &text) {
-    auto source = parseForeign(text, ctx_);
+  std::map<int64_t, std::string> load_link_names(mlir::ModuleOp source) {
     std::map<int64_t, std::string> out;
-    auto links = source->getOperation()->getAttrOfType<mlir::DictionaryAttr>(
-        "classical.links");
+    auto links = source->getAttrOfType<mlir::DictionaryAttr>("classical.links");
     if (!links)
       return out;
     for (mlir::NamedAttribute entry : links) {
@@ -739,8 +742,7 @@ public:
   /// The classical functions a module declares, in its order: name, dispatch
   /// key, link, argument and result descriptors, (min, nominal, max) latency
   /// in ns, mode, submit policy, timeout, deadline and reaction deadline.
-  std::vector<LoadedCallable> load_callables(const std::string &text) {
-    auto source = parseForeign(text, ctx_);
+  std::vector<LoadedCallable> load_callables(mlir::ModuleOp source) {
     auto strings = [](mlir::ArrayAttr values) {
       std::vector<std::string> out;
       for (mlir::Attribute value : values)
@@ -752,7 +754,7 @@ public:
                    : std::nullopt;
     };
     std::vector<LoadedCallable> out;
-    for (mlir::Operation &op : *source->getBody())
+    for (mlir::Operation &op : *source.getBody())
       if (auto fn = mlir::dyn_cast<classical::CallableOp>(op))
         out.emplace_back(
             fn.getSymName().str(), static_cast<int64_t>(fn.getDispatchKey()),
@@ -766,13 +768,7 @@ public:
     return out;
   }
 
-  /// The module as load_function() reads it: parsed, and held to the
-  /// bounds parseForeign() sets.
-  mlir::OwningOpRef<mlir::ModuleOp> parse(const std::string &text) {
-    return parseForeign(text, ctx_);
-  }
-
-  /// `source` (a module parse() gave, which this takes and changes) loaded
+  /// `source` (a module read() gave, which this takes and changes) loaded
   /// as `entry`: see loader::function().
   mlir::OwningOpRef<mlir::ModuleOp>
   load_function(mlir::OwningOpRef<mlir::ModuleOp> source,
@@ -2161,13 +2157,22 @@ PyObject *tupleOf(std::initializer_list<PyObject *> items) {
 
 } // namespace
 
-PyObject *callables(mlir::MLIRContext *ctx, PyObject *module) {
+mlir::OwningOpRef<mlir::ModuleOp> read(mlir::MLIRContext *ctx, PyObject *module,
+                                       bool verify) {
   std::string text = bytesOf(module);
-  std::vector<Loader::LoadedCallable> rows;
-  {
-    Released released;
-    rows = Loader(ctx).load_callables(text);
-  }
+  Released released;
+  return Loader::parseForeign(text, ctx, verify);
+}
+
+void verify(mlir::ModuleOp module) {
+  DiagnosticCollector diagnostics(module.getContext());
+  if (mlir::failed(mlir::verify(module)))
+    diagnostics.fail("load: cannot read the module");
+}
+
+PyObject *callables(mlir::ModuleOp module) {
+  std::vector<Loader::LoadedCallable> rows =
+      Loader(module.getContext()).load_callables(module);
   Owned list(PyList_New(static_cast<Py_ssize_t>(rows.size())));
   if (!list.object)
     return nullptr;
@@ -2189,13 +2194,9 @@ PyObject *callables(mlir::MLIRContext *ctx, PyObject *module) {
   return list.release();
 }
 
-PyObject *linkNames(mlir::MLIRContext *ctx, PyObject *module) {
-  std::string text = bytesOf(module);
-  std::map<int64_t, std::string> names;
-  {
-    Released released;
-    names = Loader(ctx).load_link_names(text);
-  }
+PyObject *linkNames(mlir::ModuleOp module) {
+  std::map<int64_t, std::string> names =
+      Loader(module.getContext()).load_link_names(module);
   Owned table(PyDict_New());
   if (!table.object)
     return nullptr;
@@ -2274,18 +2275,10 @@ std::string entryOf(PyObject *entry, std::string &schedule, GivenValues &given,
   return textOf(PyTuple_GetItem(entry, 0));
 }
 
-mlir::OwningOpRef<mlir::ModuleOp> parsed(mlir::MLIRContext *ctx,
-                                         PyObject *module) {
-  std::string text = bytesOf(module);
-  Released released;
-  return Loader(ctx).parse(text);
-}
-
 mlir::OwningOpRef<mlir::ModuleOp>
-function(mlir::MLIRContext *ctx, PyObject *module, PyObject *entry,
+function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
          double clockGHz, int64_t qudits, PyObject *latencies, PyObject *keys,
-         PyObject *devices, mlir::OwningOpRef<mlir::ModuleOp> source) {
-  std::string text = source ? std::string() : bytesOf(module);
+         PyObject *devices) {
   std::string schedule;
   GivenValues given;
   bool copies = false;
@@ -2310,12 +2303,10 @@ function(mlir::MLIRContext *ctx, PyObject *module, PyObject *entry,
     links[integerOf(key)] = integerOf(value);
   });
   Released released;
-  Loader loader(ctx);
-  // A module parsed before comes as a copy: the load changes what it reads.
-  mlir::OwningOpRef<mlir::ModuleOp> read =
-      source ? std::move(source) : loader.parse(text);
-  return loader.load_function(std::move(read), name, clockGHz, qudits, stated,
-                              dispatch, links, schedule, given, copies);
+  mlir::MLIRContext *ctx = module->getContext();
+  return Loader(ctx).load_function(std::move(module), name, clockGHz, qudits,
+                                   stated, dispatch, links, schedule, given,
+                                   copies);
 }
 
 bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {

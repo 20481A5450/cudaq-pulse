@@ -544,7 +544,8 @@ def test_a_program_loaded_from_a_buffer_pickles_and_rebinds(system):
 
 def _counting_builders(monkeypatch) -> dict[str, int]:
     """Count the module reads of every builder made from now on: a read of
-    the text (``load_callables``) and a parse kept for rebinds."""
+    its classical functions (``load_callables``) and a parse of the text
+    (``read_module``), which a rebind keeps."""
     from cudaq_pulse._native import _cudaq_pulse_native as native
 
     counts = {"read": 0, "parsed": 0}
@@ -561,9 +562,9 @@ def _counting_builders(monkeypatch) -> dict[str, int]:
             counts["read"] += 1
             return self._real.load_callables(*args)
 
-        def parse_foreign(self, *args):
+        def read_module(self, *args):
             counts["parsed"] += 1
-            return self._real.parse_foreign(*args)
+            return self._real.read_module(*args)
 
     monkeypatch.setattr(native, "PulseModuleBuilder", Counting)
     return counts

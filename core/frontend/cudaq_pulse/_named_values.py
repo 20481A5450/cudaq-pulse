@@ -162,8 +162,14 @@ def loaded(
     it keeps none. *read* is what ``load`` read of the module, when it
     scheduled the function: a rebind loads it again from that."""
     cls: type[ScheduledKernel]
-    if isinstance(program, _CheckedPerCall):
+    if type(program) is _CheckedPerCall:
         cls = _LoadedChecked
+    elif isinstance(program, _CheckedPerCall):
+        # One that holds a coupling line keeps its own check of each call:
+        # the walks of the other check refuse it.
+        from ._coupling_limits import _CoupledPerCall, _LoadedCoupled
+
+        cls = _LoadedCoupled if isinstance(program, _CoupledPerCall) else _LoadedChecked
     elif isinstance(program, _ClockedLowered):
         cls = _LoadedClocked
     else:

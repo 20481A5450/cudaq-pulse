@@ -219,34 +219,12 @@ def _copy(system: QuantumSystem) -> QuantumSystem:
     return _rebuilt(system._description, inputs, state, None)
 
 
-def resolve(
-    text: bytes,
-    definitions: Mapping[str, str],
-    entry: str,
-    carriers: tuple[int, ...],
-    machine: Any,
-) -> bytes:
-    """The module *text* with each call of a definition of *definitions*
-    that it does not hold running that definition's callee, made by the
-    native callee step with the lines each qudit has on the control system
-    of *machine*: the qudits of the function *entry*, in order, are the
-    carriers *carriers*. *text* itself when it calls none."""
-    from ._errors import CompilationError
-    from ._native import _cudaq_pulse_native as native
-
-    try:
-        resolved: bytes = native.resolve_definitions(
-            text, dict(definitions), entry, _lines(carriers, machine)
-        )
-    except ValueError as error:
-        raise CompilationError(str(error), code="wrong_argument") from None
-    return resolved or text
-
-
-def _lines(carriers: tuple[int, ...], machine: Any) -> list[tuple[bool, bool]]:
-    """Per carrier of *carriers*, whether the control system of *machine*
-    has a drive line and a readout line for it; empty where it plays every
-    line."""
+def lines_of(carriers: tuple[int, ...], machine: Any) -> list[tuple[bool, bool]]:
+    """Per carrier of *carriers*, the qudits of a loaded entry in order,
+    whether the control system of *machine* has a drive line and a readout
+    line for it; empty where it plays every line. ``load`` resolves the
+    calls of the definitions with them (the extension's ``read_module``):
+    the callee step makes each definition's callee for those lines."""
     from ._system import _one_controller
 
     system = machine._system

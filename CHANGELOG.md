@@ -552,6 +552,64 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   states for its tone, a broadcast line's or a transition's, found by the
   line itself as the export finds it); a coupling line's tone is no
   qudit's reference.
+- **`pulse.load` on a controller with a longest program or an instruction
+  memory.** `load` refused any controller with `max_program_duration` or
+  `max_instructions` ("load() does not check a controller's max_instructions
+  or max_program_duration yet"). It now holds the loaded program to both as
+  `compile` holds a compiled one, and a program past either is refused with
+  the error `compile` gives for the same program. The longest program is the
+  schedule, as written or as `schedule=` makes it, to the end of its last
+  operation on the controller's lines, with the lines' delays and the
+  feedback latency a measured branch waits, every round of a kept loop, and
+  the operations of every call, placed in the module or by the schedule,
+  calls of the calibration database among them; a wait whose length an
+  answer sets counts at its highest length.
+- **`max_instructions` counts what the controller holds, and `compile`'s
+  count changed.** `compile` counted the operations the kernel traced
+  (line fetches and waveform constructors among them) and stopped tracing
+  past the limit, naming the loop that unrolled it. It now counts, as
+  `load` does, the events the controller's export lists: each drive,
+  readout, wait, sync, submission and answer the controller takes part in,
+  and each change of a tone the export lists apart from a drive (it folds
+  most into the next drive), every execution of each. A controller
+  that runs loops holds a rolled loop's body once, as `max_pulses` counts it.
+  The count is made on the walk that keeps loops rolled, a loop's body
+  times its rounds, so a kept loop of any length is counted at once; a
+  program that holds a coupling line, which has no export, counts the same
+  events of its check's walk, its tone changes included.
+  A program with more is a `ControllerLimitError`, like the controller's
+  other limits (`12 instructions, a rolled loop's body counted once; the
+  controller holds at most 10`), and `summary(...)["exceeded"]` lists it.
+  The count is made on the scheduled program; the trace has its own limit,
+  below.
+- **A trace holds at most 100,000,000 operations.** A kernel that traces
+  more, a loop unrolled for a very large number of rounds, is a
+  `CompilationError` that names the loop, about how many operations the
+  trace comes to in all, and how to keep it rolled: `the loop over
+  range(0, 1000000000000000) traces more than 100,000,000 operations (about
+  1,000,000,000,000,001 in all: ...); keep it rolled (...), or raise
+  compile(max_traced_operations=...)`. A `range()` loop of many rounds whose body is
+  plain (no `break` or `return`, no Python-level `if`, no attribute or
+  method, no call into a function of the kernel's own) and whose rounds,
+  watched a few at a time once the trace has grown to a few thousand
+  operations, each trace as many operations is refused as soon as those
+  are traced, where its rounds would pass the limit; any other kernel when
+  its trace reaches it. A trace that stays small runs none of this. It holds whatever the control system;
+  `compile(..., max_traced_operations=n)` sets another limit. A loop that
+  stays rolled traces its body once, whatever its rounds.
+- **A program past its controller's longest program is refused in one set
+  of words.** `compile` refused a program whose operations, summed one after
+  the other on every line it takes, passed the limit while it built the
+  module, with "the program lasts more than 1000 cycles, the longest program
+  of the controller (Controller.max_program_duration)" and the code
+  `wrong_argument`. Its schedule now refuses it, with the length it lasts
+  and the code `limit_exceeded`, as for any program past the limit:
+  `kernel 'shot' lasts 1004 cycles, more than controllers[0]'s
+  max_program_duration of 500 ns (1000 cycles); ...`. So is a call whose
+  float wait lengths take it past the limit (an `InvalidValueError` at the
+  call, in the same words), where it said "with these wait lengths the
+  program lasts more than ... op after op". A program past 2**60 cycles, which no schedule
+  counts, names the controller's longest program as well.
 - **`OscillatorModel`: a simulation model that is not named for one device.**
   `cudaq_pulse.quantum_systems.OscillatorModel` simulates qudits as weakly
   nonlinear oscillators coupled by exchange, the physics `TransmonModel`
@@ -1506,6 +1564,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   threads. A forked child runs on a pool of its own. The JIT and the text
   lowerings to QOp and cuDensityMat, whose passes each work on one thread,
   run in a context of the calling thread's own with no threads at all.
+- **`pulse.load` reads its module once, on the thread that loads.** It parsed
+  the module once for its classical functions, once for its link names and
+  once for the function, and a module that calls a calibration database's
+  definitions was first parsed in a context of its own, resolved and printed
+  back to text with its types and locations: it is now parsed once, and its
+  calls of definitions are resolved in place; a rebind of a length loads a
+  copy of that one read. A loaded module holds its entry and the functions its
+  calls run, which MLIR verified and scheduled side by side on the compile
+  contexts' threads; a load now runs that work in order on the thread that
+  calls it, so that it does the same work in every run. What `load` accepts,
+  refuses and returns is unchanged.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
@@ -2358,6 +2427,47 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Each function is now looked up in one table of the module, and the uses
   of every function are counted in one walk, so the time grows linearly
   with the number of called functions, with the same program (#671).
+- **alap gives one schedule for a loop, whether its rounds are walked or
+  skipped.** A branch on a readout yields the lines it holds once the
+  outcome reaches their controller, which can be after the program's last
+  operation when its arms hold no pulse. A walked round left that instant
+  out of the makespan, so the backward pass could not fit under it and
+  alap gave the forward schedule; the same loop with its rounds skipped
+  kept the instant and gave an alap schedule that ended a drive after the
+  last operation. The instant now counts as a sync's does, outside a
+  schedule block's body, which keeps its shape: the makespan reaches it,
+  and alap and alap_rcp end no operation after the forward schedule's last
+  one. Two cases still end one after it, by the makespan: a program that
+  holds a schedule block or a call keeps its makespan, as it does for a
+  sync; and where the round under the last operation cannot keep to it,
+  the round scheduled again without it stands, as for a sync, where before
+  the forward schedule stood. Such a program now schedules as alap under
+  both, as its rounds written out do. Under asap and rcp too, a classical
+  barrier after such a branch waits for the outcome: a blocking wait, a
+  variable wait, or a submission on a controller that blocks on calls
+  starts once the branch's lines are there, as it does after a sync.
+  Before, it started before the outcome, except after a loop whose rounds
+  the pass skipped.
+
+- **`pulse.load(..., values=...)` of a function that holds a coupling line,
+  on a controller with limits.** Where the controller stated `supports` or
+  `max_amplitude` and a value the function is given turns a tone (or sets
+  a drive's amplitude) through a call, the load was refused with the
+  export's coupling-line refusal (`this program holds a coupling line,
+  which is not exported ...`). It now loads as the kernel compiles with
+  the same float arguments: each call's values, at load and on
+  `rebind`, are checked by the check of programs that hold a coupling
+  line, and a value past a limit is refused in compile's words.
+- **A condition on answers kept in a name compiles with `not` on the right
+  of `or` or `and`.** `c = x > 0.1 or not n > 3` and then `if c:`, where `n`
+  and `x` are answers of classical calls, crashed Python with a
+  segmentation fault, and so did `and`, a conditional expression and an `if`
+  whose arm sets the name to `not` of a comparison. The `not` made its bit
+  inside the arm of the `or`, and the test after it read that bit where it
+  does not exist. That test now makes the bit itself from the condition the
+  `not` was taken of, so these compile and choose as Python would. A bit
+  made inside an arm from no such condition and tested after it raises a
+  `CompilationError` (#760).
 - **A quantum system at a drift age keeps its calibration definitions.**
   `drift(qs, age)` of a quantum system with definitions gave one whose
   `mlir_definitions` was empty and whose `as_dict()` had no
@@ -2419,6 +2529,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   calls `backends.available` or `backends.get` returns instead of hanging,
   and a slow one no longer makes other threads wait. Threads that ask for a
   new name at once may each call its factory; all get the same backend.
+- **Placing the phase changes of a kept loop takes time in proportion to
+  its rounds.** When a kept loop is written out round by round and each
+  round adds to a phase it carries, by a fixed step or by a measured
+  outcome, placing each round's phase change looked back through the
+  additions of every earlier round for the readouts the phase depends on and
+  when their outcomes are in, so this step took time that grew with the
+  square of the rounds. Each value's readouts, and when their outcomes are
+  in, are now found once, and the schedule is the same.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,

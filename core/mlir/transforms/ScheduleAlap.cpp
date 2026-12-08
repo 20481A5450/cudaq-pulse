@@ -100,6 +100,10 @@ mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function, bool enabled,
                                      int64_t maxDrives, int64_t maxReadouts,
                                      int64_t readoutLatency,
                                      int64_t switchPenalty, bool isAlap);
+/// pulse::checkScheduledLimits for the main `function` of a module that
+/// holds a coupling line.
+mlir::LogicalResult checkScheduledLimits(mlir::func::FuncOp function,
+                                         int64_t readoutLatency);
 } // namespace coupled
 } // namespace pulse
 #endif
@@ -6604,14 +6608,86 @@ private:
     return mlir::success();
   }
 
-  /// Whether what `branch` yields is there only once its condition is: when
-  /// the condition reads a measurement, or comes from a classical call, an
-  /// arm may set a tone or a parameter without a timed op, and the op that
-  /// reads it after the if still waits for the condition.
-  bool yieldsAfterCondition(mlir::scf::IfOp branch) const {
-    if (classical)
-      return true;
-    return !conditionMeasurements(branch.getCondition()).empty();
+  /// What forwardIf and backwardIf read of a branch on every round, found
+  /// once per branch.
+  struct BranchFacts {
+    /// The measurements the condition reads, not through answers
+    /// (conditionMeasurements).
+    llvm::SmallVector<mlir::Value, 2> measurements;
+    /// The results whose times noteYieldTails notes.
+    llvm::SmallVector<unsigned, 8> tails;
+    /// Whether what the branch yields is there only once its condition is:
+    /// when the condition reads a measurement, or comes from a classical
+    /// call, an arm may set a tone or a parameter without a timed op, and
+    /// the op that reads it after the if still waits for the condition.
+    bool yieldsAfterCondition = false;
+  };
+
+  const BranchFacts &factsOf(mlir::scf::IfOp branch) {
+    std::unique_ptr<BranchFacts> &facts = branchFacts[branch];
+    if (facts)
+      return *facts;
+    facts = std::make_unique<BranchFacts>();
+    mlir::Value condition = branch.getCondition();
+    facts->measurements = conditionMeasurements(condition, false);
+    facts->yieldsAfterCondition =
+        classical || !conditionMeasurements(condition).empty();
+    for (auto [index, result] : llvm::enumerate(branch.getResults())) {
+      mlir::Type type = result.getType();
+      if (!mlir::isa<pulse::MeasurementType>(type) &&
+          (!classical || isLineType(type) ||
+           mlir::isa<pulse::ToneType, classical::LinkType>(type)))
+        facts->tails.push_back(static_cast<unsigned>(index));
+    }
+    return *facts;
+  }
+
+  /// What a branch on a condition yields is there once the outcome is, and
+  /// the backward pass (backwardIf) has each result there by the time it
+  /// is needed: the makespan for a line or tone nothing uses after. Each
+  /// result's time is noted as a sync's instant is, an end with no pulse:
+  /// the makespan reaches it, as it does where the loop around skips
+  /// rounds, and the backward pass ends no operation after the forward
+  /// schedule's last one for it (lastEnd). A schedule block's body keeps
+  /// the makespan it had, so the block keeps its shape (blocksAround).
+  /// This runs on every walked round of every such if, so it notes the
+  /// latest time once, or once per timeline the results are on.
+  void noteYieldTails(mlir::scf::IfOp branch, llvm::ArrayRef<unsigned> tails,
+                      llvm::ArrayRef<int64_t> times) {
+    if (tails.empty() ||
+        mlir::isa_and_nonnull<pulse::ScheduleBlockOp>(region->getParentOp()))
+      return;
+    if (isolated())
+      return noteYieldTailsPerTimeline(branch, tails, times);
+    int64_t latest = times[tails.front()];
+    for (unsigned index : tails.drop_front())
+      latest = std::max(latest, times[index]);
+    tailNoted = true;
+    tailsEnd = std::max(tailsEnd, latest);
+    noteEnd(latest, 0);
+  }
+
+  /// noteYieldTails where each timeline ends apart: the latest time of the
+  /// results on each timeline.
+  [[gnu::noinline]] void
+  noteYieldTailsPerTimeline(mlir::scf::IfOp branch,
+                            llvm::ArrayRef<unsigned> tails,
+                            llvm::ArrayRef<int64_t> times) {
+    llvm::SmallVector<std::pair<int64_t, int64_t>, 4> latestOn;
+    for (unsigned index : tails) {
+      int64_t t = timelineOfValue(branch->getResult(index));
+      auto it =
+          llvm::find_if(latestOn, [&](auto &on) { return on.first == t; });
+      if (it == latestOn.end())
+        latestOn.emplace_back(t, times[index]);
+      else
+        it->second = std::max(it->second, times[index]);
+    }
+    for (auto [t, latest] : latestOn) {
+      tailNoted = true;
+      tailsEnd = std::max(tailsEnd, latest);
+      noteEnd(latest, t);
+    }
   }
 
   mlir::LogicalResult forwardIf(mlir::scf::IfOp branch) {
@@ -6621,6 +6697,7 @@ private:
   template <bool InRound>
   [[gnu::always_inline]] inline mlir::LogicalResult
   forwardIfOf(mlir::scf::IfOp branch) {
+    const BranchFacts &facts = factsOf(branch);
     int64_t savedFloor = floor;
     size_t savedArmFloors = armFloors.size();
     // On several controllers each outcome reaches each controller apart,
@@ -6633,8 +6710,7 @@ private:
         armFloors.push_back(at.readers);
       }
     } else {
-      for (mlir::Value measurement :
-           conditionMeasurements(branch.getCondition(), false))
+      for (mlir::Value measurement : facts.measurements)
         floor = std::max(floor, ready(measurement));
     }
     if (classical)
@@ -6666,10 +6742,12 @@ private:
           it->second = std::max(it->second, time);
       }
     }
-    if (yieldsAfterCondition(branch))
+    if (facts.yieldsAfterCondition) {
       for (auto [index, time] : llvm::enumerate(results))
         time = std::max(
             {time, floor, yieldFloorOf(branch, static_cast<unsigned>(index))});
+      noteYieldTails(branch, facts.tails, results);
+    }
     for (auto [result, time] : llvm::zip(branch.getResults(), results))
       readyAt[result] = time;
     floor = savedFloor;
@@ -7572,6 +7650,7 @@ private:
   }
 
   mlir::LogicalResult backwardIf(mlir::scf::IfOp branch) {
+    const BranchFacts &facts = factsOf(branch);
     int64_t savedArmStart = armStart;
     armStart = kNever;
     ArmStarts savedArmStarts = takeArmStarts();
@@ -7618,13 +7697,12 @@ private:
           bound(branch.getCondition(), earliest);
       }
     } else if (armStart != kNever) {
-      for (mlir::Value measurement :
-           conditionMeasurements(branch.getCondition(), false))
+      for (mlir::Value measurement : facts.measurements)
         bound(measurement, armStart);
       if (classical)
         bound(branch.getCondition(), armStart);
     }
-    if (yieldsAfterCondition(branch)) {
+    if (facts.yieldsAfterCondition) {
       int64_t needed = kNever;
       for (mlir::Value result : branch.getResults())
         needed = std::min(needed, late(result));
@@ -7644,8 +7722,7 @@ private:
                   std::min(bounded, at - yieldExtraOf(branch, place, reader));
           }
         } else
-          for (mlir::Value measurement :
-               conditionMeasurements(branch.getCondition(), false))
+          for (mlir::Value measurement : facts.measurements)
             bound(measurement, needed);
         bound(branch.getCondition(), needed);
       }
@@ -7738,6 +7815,8 @@ private:
       groupCache;
   /// Whether each loop asked reads an answer taken before it.
   llvm::DenseMap<mlir::Operation *, bool> answersBefore;
+  /// What each branch asked reads on every round (factsOf).
+  llvm::DenseMap<mlir::Operation *, std::unique_ptr<BranchFacts>> branchFacts;
   /// The loops whose ops `record` notes the earliest start of, innermost
   /// last.
   llvm::SmallVector<Track *, 2> tracks;
@@ -8977,7 +9056,7 @@ private:
           s = join({s, state.lookup(value)});
       }
       // What a branch on a measurement or an answer yields is there only
-      // once its condition is, as in the flat schedule (yieldsAfterCondition).
+      // once its condition is, as in the flat schedule (BranchFacts).
       mlir::Value condition = branch.getCondition();
       llvm::SmallVector<mlir::Value> measured =
           conditionMeasurements(condition);
@@ -9262,13 +9341,14 @@ static bool playsElsewhere(mlir::Operation *op,
 
 /// The end of the last execution of the last op of the scheduled
 /// `function`, with each line delayed as `clocks` (its module's; none when
-/// null) delays it; with `controller`, of the ops on its lines and on lines
-/// of no known controller.
+/// null) delays it, unless its starts hold the delays already (`placed`);
+/// with `controller`, of the ops on its lines and on lines of no known
+/// controller.
 static int64_t programLength(mlir::func::FuncOp function,
                              const pulse::ClockAttributes *clocks = nullptr,
-                             int64_t controller = -1) {
+                             int64_t controller = -1, bool placed = false) {
   std::optional<pulse::LineDelays> lines;
-  if (clocks && clocks->delayed())
+  if (clocks && clocks->delayed() && !placed)
     lines.emplace(*clocks);
   pulse::AllocationTracer trace;
   int64_t length = 0;
@@ -9341,16 +9421,18 @@ inline constexpr llvm::StringLiteral kProgramLimitsAttr =
 static mlir::LogicalResult
 checkListedLimits(mlir::func::FuncOp function, mlir::ModuleOp module,
                   mlir::ArrayAttr limits, const pulse::ClockAttributes &clocks,
-                  int64_t latency);
+                  int64_t latency, bool placed);
 
 /// Fail if the scheduled `function` lasts longer than a controller's
 /// longest program: to the end of its last op on the lines that controller
 /// plays (every line, with one), line delays included. `latency`: the
 /// feedback latency the schedule waits after a readout something depends
-/// on (0: none), which the message names.
+/// on (0: none), which the message names. `placed`: the function's starts
+/// hold its lines' delays already.
 static mlir::LogicalResult
 checkProgramLimits(mlir::func::FuncOp function,
-                   const pulse::ClockAttributes &clocks, int64_t latency) {
+                   const pulse::ClockAttributes &clocks, int64_t latency,
+                   bool placed = false) {
   auto module = function->getParentOfType<mlir::ModuleOp>();
   auto limits = module
                     ? module->getAttrOfType<mlir::ArrayAttr>(kProgramLimitsAttr)
@@ -9359,7 +9441,7 @@ checkProgramLimits(mlir::func::FuncOp function,
     return mlir::success();
   // Several limits: one walk of the function for all of them.
   if (limits.size() > 1)
-    return checkListedLimits(function, module, limits, clocks, latency);
+    return checkListedLimits(function, module, limits, clocks, latency, placed);
   // A wait whose length a call sets counts at its length as scheduled: each
   // call's values are scheduled, and checked, again.
   for (mlir::Attribute entry : limits) {
@@ -9372,7 +9454,8 @@ checkProgramLimits(mlir::func::FuncOp function,
         fields ? fields.getAs<mlir::StringAttr>("duration") : nullptr;
     if (!controller || !cycles || !name || !duration)
       continue;
-    int64_t length = programLength(function, &clocks, controller.getInt());
+    int64_t length =
+        programLength(function, &clocks, controller.getInt(), placed);
     if (length <= cycles.getInt())
       continue;
     auto diagnostic = function->emitError()
@@ -10516,11 +10599,11 @@ struct ControllerLengths {
   }
 };
 
-static ControllerLengths
-controllerLengths(mlir::func::FuncOp function,
-                  const pulse::ClockAttributes &clocks) {
+static ControllerLengths controllerLengths(mlir::func::FuncOp function,
+                                           const pulse::ClockAttributes &clocks,
+                                           bool placed) {
   std::optional<pulse::LineDelays> lines;
-  if (clocks.delayed())
+  if (clocks.delayed() && !placed)
     lines.emplace(clocks);
   pulse::AllocationTracer trace;
   ControllerLengths lengths;
@@ -10589,7 +10672,7 @@ controllerLengths(mlir::func::FuncOp function,
 LLVM_ATTRIBUTE_NOINLINE static mlir::LogicalResult
 checkListedLimits(mlir::func::FuncOp function, mlir::ModuleOp module,
                   mlir::ArrayAttr limits, const pulse::ClockAttributes &clocks,
-                  int64_t latency) {
+                  int64_t latency, bool placed) {
   // A wait whose length a call sets counts at its length as scheduled: each
   // call's values are scheduled, and checked, again. The function is walked
   // once for every controller's length, at the first limit that asks.
@@ -10605,7 +10688,7 @@ checkListedLimits(mlir::func::FuncOp function, mlir::ModuleOp module,
     if (!controller || !cycles || !name || !duration)
       continue;
     if (!lengths)
-      lengths = controllerLengths(function, clocks);
+      lengths = controllerLengths(function, clocks, placed);
     int64_t length = lengths->of(controller.getInt());
     if (length <= cycles.getInt())
       continue;
@@ -10621,6 +10704,23 @@ checkListedLimits(mlir::func::FuncOp function, mlir::ModuleOp module,
     return mlir::failure();
   }
   return mlir::success();
+}
+
+/// checkProgramLimits for a `function` scheduled before it came here (a
+/// loaded one), with the feedback latency `readoutLatency` as the schedule
+/// passes count it; its lines' delays are in its starts where it is
+/// placed.
+static mlir::LogicalResult checkScheduled(mlir::func::FuncOp function,
+                                          int64_t readoutLatency) {
+  const pulse::ClockAttributes clocks(
+      function->getParentOfType<mlir::ModuleOp>());
+  Resources resources;
+  resources.readoutLatency = readoutLatency;
+  int64_t waited = waitedLatency(
+      function, readoutLatencyOf(resources, pulse::Controllers(clocks)));
+  return checkProgramLimits(function, clocks, waited,
+                            pulse::scheduleStateOf(function) ==
+                                pulse::ScheduleState::Placed);
 }
 
 } // namespace
@@ -10679,6 +10779,19 @@ std::unique_ptr<mlir::Pass> createPulseScheduleRcpOptionsPass() {
 std::unique_ptr<mlir::Pass> createPulseInlineScheduleBlocksPass() {
   return std::make_unique<PulseInlineScheduleBlocksPass>();
 }
+
+mlir::LogicalResult checkScheduledLimits(mlir::ModuleOp module,
+                                         int64_t readoutLatency) {
+  auto function = module.lookupSymbol<mlir::func::FuncOp>("main");
+  if (!function || function.isExternal() ||
+      !module->hasAttr(kProgramLimitsAttr))
+    return mlir::success();
+  // A function that holds a coupling line is checked by the variant of this
+  // file that knows its ops, as it is scheduled by it.
+  if (pulse::saysCouplingLines(function)) [[unlikely]]
+    return pulse::coupled::checkScheduledLimits(function, readoutLatency);
+  return checkScheduled(function, readoutLatency);
+}
 } // namespace pulse
 #else
 namespace pulse {
@@ -10695,6 +10808,11 @@ mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function, bool enabled,
       Resources{
           enabled, maxDrives, maxReadouts, readoutLatency, switchPenalty, {}},
       isAlap);
+}
+
+mlir::LogicalResult checkScheduledLimits(mlir::func::FuncOp function,
+                                         int64_t readoutLatency) {
+  return checkScheduled(function, readoutLatency);
 }
 } // namespace coupled
 } // namespace pulse
