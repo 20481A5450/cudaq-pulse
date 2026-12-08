@@ -700,7 +700,18 @@ def _simulate_lowered(
     if step is None:
         step = _step(lowered, target, levels, dt_ns)
     # _step refused a target without a model; a target does not change.
-    model: Callable[..., SimulationResult] = target.model._simulate  # type: ignore[union-attr]
+    simulates: SimulationModel = target.model  # type: ignore[assignment]
+    if simulates._with_terms is not None:
+        # Its own terms, which every path below simulates with.
+        target, step = simulates._with_terms(
+            lowered,
+            target,
+            levels=levels,
+            backend=backend,
+            dt_ns=step,
+            clock_ghz=compiled_for.clock_ghz,
+        )
+    model: Callable[..., SimulationResult] = simulates._simulate
     try:
         return model(
             lowered,
@@ -791,6 +802,7 @@ def _step(
     _simulation_model(target)
     _FOUND.groups = {}
     given = as_nanoseconds(dt_ns)
+    _FOUND.dt_given = given is not None
     step: float
     if given is None:
         step = _default_step(lowered, target, levels)
@@ -877,7 +889,9 @@ _MAX_STEPS = 256
 # thread's latest step found, by coupling and levels, which the terms of the
 # same simulation take (_operator_terms.operator_attributes): the operator is
 # called once per simulation. Emptied at each step; a simulation that takes
-# its step from _STEPS has no coupling operator.
+# its step from _STEPS has no coupling operator. And whether that step's
+# dt_ns was given (dt_given), which a model that shortens the default step
+# reads (NeutralAtomModel, whose steps are never kept in _STEPS).
 _FOUND = threading.local()
 _STEPS: dict[tuple[Any, ...], float] = {}
 # A weak reference to each target with steps in _STEPS, by id.

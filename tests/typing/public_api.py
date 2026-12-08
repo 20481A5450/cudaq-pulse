@@ -44,7 +44,7 @@ from cudaq_pulse.quantum_systems import (
     ResidualZZ,
     VirtualZ,
 )
-from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout
+from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
 from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
 from cudaq_pulse.summary import summary
@@ -338,6 +338,11 @@ assert_type(imaged.error_1to0, float)
 assert_type(imaged.replace(error_0to1=0.0), FluorescenceReadout)
 FluorescenceReadout(0.01)  # type: ignore[call-arg]
 imaged.error_1to0 = 0.0  # type: ignore[misc]
+atoms_model = NeutralAtomModel(c6_hz_um6=862.69e9)
+assert_type(atoms_model.c6_hz_um6, float)
+assert_type(atoms_model.interaction_hz(5.0), float)
+assert_type(atoms_model.blockade_radius_um(1.0e6), float)
+atoms_model.c6_hz_um6 = 1.0  # type: ignore[misc]
 MicrowaveDrive(x_amplitude=0.2)  # type: ignore[call-arg]
 assert_type(Drive(amplitude_scale_rad_per_ns=0.2).amplitude_scale_rad_per_ns, float | None)
 assert_type(MicrowaveDrive().replace(amplitude_scale_rad_per_ns=0.2), MicrowaveDrive)

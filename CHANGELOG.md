@@ -418,6 +418,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   prose they share written once. The QPU picked on one tutorial is kept on the
   others, and `?target=cat-qubits` in a link picks it. Each tab's code runs
   and prints what the page shows, and downloads as a script of its own.
+- **Neutral atoms are simulated.**
+  `cudaq_pulse.quantum_systems.neutral_atom.NeutralAtomModel(c6_hz_um6=...)`
+  simulates atoms of two levels, ground and Rydberg, that interact as
+  C6 / r^6 when both are in the Rydberg level, with r read from the
+  system's sites. A drive on a broadcast line is the global laser and a
+  tone offset its detuning; the pair terms are added only while a program
+  is simulated, an `expectation` it takes and a pulse on a coupling line
+  included, so compiling and exporting are unchanged. It runs on the
+  CPU, refuses more than two levels, the GPU and atoms without sites by
+  name, and is checked against an independent numpy propagation: the
+  blockade and the sqrt(2) faster collective Rabi oscillation.
 - **A qudit read by fluorescence imaging.**
   `cudaq_pulse.quantum_systems.neutral_atom.FluorescenceReadout(error_1to0=...,
   error_0to1=...)` is the readout of an atom whose bright state scatters

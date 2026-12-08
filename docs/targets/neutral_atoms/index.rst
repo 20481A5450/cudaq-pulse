@@ -38,6 +38,9 @@ against closed forms:
   transition by transition.
 - :example:`neutral_atom/rydberg_blockade.py`: two atoms that meet only in
   their Rydberg levels, driven at once.
+- :example:`neutral_atom/van_der_waals_blockade.py`: two atoms at sites
+  under one global laser, simulated by ``NeutralAtomModel``: the blockade
+  and the collective Rabi rate.
 - :example:`neutral_atom/drive_line_slew.py`: a drive line that limits how
   fast its output may change.
 
