@@ -31,6 +31,36 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the keyword refuses a quantum system at a drift age, which has the
   definitions of the system it drifts from: give them to that one and drift
   it. The format and its keys are unchanged.
+- **`rebind` takes new lengths.** `program.rebind({"q0.flux_length": 64})`
+  now gives a value that sets a length a new number, where it used to refuse
+  it. The program is scheduled again, and is exactly the program a fresh
+  `lower` or `load` with that number gives: the same text, schedule and
+  export, under every schedule policy, with resource limits, copies, calls
+  and loops kept as loops. A compiled kernel whose float value sets a wait's
+  length is scheduled again with it, as `generic.bind` does. A program
+  loaded with `schedule=` keeps what `load` was given. Its first length
+  rebind reads the module as `load` does and keeps one parse of it, the
+  length values arguments of its function; every later rebind, of it or of
+  a program a rebind gave, loads a copy of that parse with the new numbers
+  and does not read the module again (after a pickle, the first rebind
+  reads it again). Loading itself takes no longer. A loop that states no
+  period follows the new length. A program loaded without `schedule=` keeps
+  the starts its writer placed, so a new length for it is still refused,
+  with the reason. In a compiled kernel, a float that sets a waveform's
+  length still compiles the kernel again for each new number, with the
+  warning that says so.
+- **A function a call runs is timed again for another length.** A gate
+  definition in a system file, or a function of a loaded module that a call
+  runs, is timed at the numbers it is written with. A call that passes it
+  another number for a value that sets a length (with `load(schedule=)`)
+  now runs a copy of it timed for that number: each operation after that
+  length starts as much later (or earlier) as the latest end of what it
+  takes moved, a sync joins its lines at the latest of their ends, and the
+  copy records its new length. One copy is made per function and numbers.
+  Before, such a call was refused unless it passed the written number, and
+  under resource limits or on a coarser grid even the written number was
+  refused ("cannot determine the duration of this pulse"); it now loads.
+
 - **Readout errors of any shape, and each shot's true levels.** A readout's
   assignment error is a matrix, `DispersiveReadout(confusion=...)`: one row
   per true level and one column per reported level, `confusion[k][r]` the
@@ -114,10 +144,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   do (`program.generic.parameters`, `program.arguments`).
   `program.rebind({"amplitude": 0.3})`, on a loaded or a compiled program,
   gives the program with new numbers for some of its values and the others
-  kept, sharing its module: nothing is compiled or scheduled again, every
-  start stays, and amplitudes, phases and frequencies follow. A new number
-  for a value that sets a length is refused, naming it; its unchanged number
-  is taken. The entry may have
+  kept, sharing its module: for values that set no length nothing is
+  compiled or scheduled again, every start stays, and amplitudes, phases and
+  frequencies follow. A new number for a value that sets a length schedules
+  the program again (see "`rebind` takes new lengths" above). The entry may have
   any name.
 
 - **Calibrations as Pulse MLIR.** A system file's `"calibrations"` block
@@ -2234,6 +2264,46 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the system without definitions, and one that calls a definition is read
   with the ops `load` reads it with.
 
+- **`export_to_controller()` (format `/1`) and `mlir("qop" | "cudm" | "llvm")` raise
+  `InvalidValueError` for unresolved float parameters.** They raised a bare
+  `ValueError`, while `export_to_controller(version=2)` and `simulate` already
+  raised `InvalidValueError` for the same check, with the same message.
+  `InvalidValueError` is a `ValueError`, so `except ValueError` keeps working.
+- **`backends.unregister(name)` refuses a name that is not a `str`.** `register` and
+  `get` raised `InvalidTypeError` for such a name, but `unregister` silently
+  accepted a number, `None` or bytes, and raised a bare `TypeError` for a list
+  once any backend was registered. It now raises the same `InvalidTypeError`
+  before it touches the registry. An unregistered `str` still does nothing.
+- **`EstimateLog` checks what it records and what it reads back.**
+  `record` stored an iteration or a name of any type, and failed inside
+  `float()` for a value that is not a number; it now raises
+  `InvalidTypeError` naming the estimate and the argument
+  (`t1_us must be a number, got 'fast'`), as `ParameterStore.set` does, and
+  stores the optional numbers as floats like the value. `from_json` failed
+  inside the dataclass for text it did not expect; it now raises
+  `InvalidValueError` for text that is not a JSON array of objects, or an
+  estimate with a field missing or one an `Estimate` does not have, naming
+  its position (`estimate 0 has no "value"`).
+- **`python -m cudaq_pulse.doctor --system` says "1 qudit".** The summary line
+  always wrote "qudits", so a system file with one qudit read "with 1 qudits".
+  It now uses the same singular as the process line. The module docstring also
+  described `--system` twice; it now does so once, with the exit rule the code
+  follows.
+- **A time with a NumPy array and `+`, `-` or `/` is a `UnitError`.** With
+  the array on either side, the message names the time and the operation.
+  `+` raised NumPy's "truth value of an array is ambiguous" `ValueError`,
+  and `-` and `/` a `TypeError` that did not mention times.
+- **`doctor --setup-editor` reads every way of writing a table's header.** A
+  `pyproject.toml` whose `[tool.mypy]` or `[tool.ruff]` header had a comment
+  after it, or spaces inside the brackets, ended in a bare `AssertionError`;
+  it now gets the same change as a plain header. A table with no header of its
+  own (dotted keys) is reported with the line to add by hand, and the command
+  exits 1.
+- **A backend factory may use the registry.** `backends.get` no longer holds
+  the registry's lock while it calls a registered factory, so a factory that
+  calls `backends.available` or `backends.get` returns instead of hanging,
+  and a slow one no longer makes other threads wait. Threads that ask for a
+  new name at once may each call its factory; all get the same backend.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,
@@ -2246,14 +2316,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   declaration to add a name to; or that no line of that role reaches the
   qudit; or that the quantum system has no control system. The names the
   control system has follow.
-- **`pulse.load` says when `asap` and `alap` keep to the limits.** Its
-  docstring said that a function `asap` or `alap` places past a limit on
-  how many drives or readouts play at once is scheduled with `rcp` or
-  `alap_rcp` instead. That holds, for `load` as for `compile`, on a control
-  system with controllers, which also refuses a schedule as written past
-  the limit; on one without controllers nothing checks the limits, and only
-  `rcp` and `alap_rcp` keep to them. The docstring now says so, and tests
-  hold `load` to what `compile` does on both.
+- **A control system without controllers holds programs to its
+  `max_concurrent_drives` and `max_concurrent_readouts`.** Only a system
+  with a controller checked them: on `ControlSystem(max_concurrent_drives=1)`
+  alone, given to `compile` or `load` or as the quantum system's own,
+  `schedule="asap"` placed two drives at cycle 0 and gave no error, and a
+  schedule written that way loaded as written, where with a `Controller`
+  the drives were placed as `"rcp"` places them, at 0 and 40, and the
+  written schedule was refused. The limits now hold with controllers or
+  without, for `compile` and `load` alike, as the `load` docstring says:
+  under `"asap"` and `"alap"` a program placed past them is placed as
+  `"rcp"` and `"alap_rcp"` place it (`program.options.schedule` names that
+  policy), a schedule kept as it is (`load` of a scheduled function, a call
+  whose values move its pulses) fails with `ControllerLimitError`, whose
+  message says the program does not fit the control system, and
+  `controller.check(program)` lists them. An `"asap"` or `"alap"` program
+  whose idle-replacement fill (`replace_idle`) plays past the lanes is
+  refused, as on a control system with one controller, where it was
+  filled and played past them. The scheduling guide's policy comparison
+  shows `"asap"` and `"alap"` on a control system with no lanes for their
+  own placement.
 - **A bare `round_duration(...)` in a kernel says to write
   `pulse.round_duration(...)`.** It is not a pulse operation, so the call
   raised `unknown pulse op: round_duration` and named nothing to write
@@ -2336,6 +2418,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   found directly, and Python's cyclic collector waits while a program is
   traced and built: it walked the growing trace several times over and found
   nothing to free. The MLIR, schedule and exports are unchanged. Fixed #665.
+- **A pumped kept loop of any length after another is placed.** A Z that a
+  pump follows in a kept loop is checked against where the loop's rounds
+  written out place it. That check followed a line back through at most 64
+  syncs, so a kept loop of 64 or more rounds after another such loop was
+  marked `pulse.unplaced` ("where the rounds written out place it at other
+  times in some rounds") and refused by `pulse.simulate`, and so was a kept
+  loop of more than 4,096 rounds. The check now finds each time it compares
+  in every round at once, as the latest of affine functions of the loops'
+  rounds (what a kept loop carries in closed form), and places the Z when
+  the set of rounds where the rounds written out place it elsewhere is empty
+  (MLIR's Presburger library). It answers exactly or not at all (below),
+  still refuses a loop whose rounds place the Z at other times, and takes
+  the same time at a million rounds as at a thousand, the issue's round 16
+  loops deep included. With 64 rounds or fewer in all, each round is walked
+  as before. With more, a check the affine functions cannot answer (more
+  than 512 of them in a value, iter args whose walks take more than 4,096
+  steps to repeat, more than 4,096 cells of rounds, a period over 64, or a
+  condition on two loops' rounds) is refused as not known ("where the check
+  does not find where the rounds written out place it") rather than walked
+  round by round. Fixed #664.
 
 - **A long program that changes a tone no drive plays with compiles in time
   linear in its length.** Scheduling placed each phase or frequency change by

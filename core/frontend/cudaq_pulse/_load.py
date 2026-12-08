@@ -6,6 +6,7 @@ another compiler built, as a compiled program."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
 
 from ._dialect_source import DIALECT_SOURCE
@@ -96,7 +97,12 @@ def load(
     ``program.generic.parameters`` names them, ``program.arguments`` holds
     their numbers, and
     ``program.rebind({"amplitude": 0.3})`` gives the program with another
-    number, its schedule as it is.
+    number, its schedule as it is. With *schedule*, ``rebind`` takes a new
+    number for a value that sets a length too: the first such rebind reads
+    the module as ``load`` does and keeps one parse of it (that value an
+    argument of the function), and every later one, of the program or of a
+    program a rebind gave, loads a copy of that parse with the new number;
+    the result is the program this function gives with that number.
 
     A ``pulse.call`` of a function the module does not hold (or only
     declares) runs the definition of that name in the quantum system's
@@ -136,15 +142,13 @@ def load(
     policy to schedule it with: ``"asap"``, ``"alap"``, ``"rcp"`` or
     ``"alap_rcp"``, as for ``compile`` (the two with resource limits take
     them from the control system). As for ``compile``, on a control system
-    with controllers a function that ``"asap"`` or ``"alap"`` places past a
-    limit of the control system on how many drives or readouts play at once
-    is scheduled with ``"rcp"`` or ``"alap_rcp"`` instead, and the
-    program's ``options.schedule`` names the policy used; a schedule as
-    written that plays more at once is refused (``ControllerLimitError``).
-    On a control system without controllers, as for ``compile``, only
-    ``"rcp"`` and ``"alap_rcp"`` keep to those limits: nothing checks them,
-    and ``"asap"`` and ``"alap"`` place the function as they place it
-    without limits. The entry is then scheduled where a
+    with controllers or without, a function that ``"asap"`` or ``"alap"``
+    places past a limit of the control system on how many drives or
+    readouts play at once (``max_concurrent_drives``,
+    ``max_concurrent_readouts``) is scheduled with ``"rcp"`` or
+    ``"alap_rcp"`` instead, and the program's ``options.schedule`` names the
+    policy used; a schedule as written that plays more at once is refused
+    (``ControllerLimitError``). The entry is then scheduled where a
     compiled program is: on its qudits, with the control system's clocks on
     it. Only the entry is scheduled: a function it calls is kept as it is.
     A call in the entry that states no start is placed by the function it
@@ -154,7 +158,13 @@ def load(
     make (whatever reads one waits for it as for the readout written in
     place), and holds drives, readouts, waits
     of a fixed length, syncs and changes of a tone's phase or frequency; a call of any other
-    function, one that is not scheduled among them, is refused. Under
+    function, one that is not scheduled among them, is refused. A function
+    a call runs is timed at the numbers it is written with: a call that
+    passes it numbers that set a length runs its copy with those numbers
+    in, timed for them: each operation starts as much later (or earlier) as
+    the latest end of what it takes moved, a sync joins its lines at the
+    latest of their ends, and the copy records its new length (a function
+    with a branch is refused where a length changes). Under
     ``"rcp"`` and ``"alap_rcp"`` a function with more drives or readouts at
     once than the control system runs at once is run as its copy scheduled
     again under the limits (see the compilation guide). On lines of
@@ -165,9 +175,10 @@ def load(
     latencies, links and controllers of the control system. *schedule* with
     a function that is scheduled already is refused. The function is
     verified on its qudits and control system as every scheduled
-    program is, and checked against what the controllers can play; either
-    raises ``CompilationError``. A controller with ``max_instructions`` or
-    ``max_program_duration`` is refused: ``load`` does not check those yet.
+    program is, and checked against what the controllers can play and the
+    control system's lanes; either raises ``CompilationError``. A controller
+    with ``max_instructions`` or ``max_program_duration`` is refused:
+    ``load`` does not check those yet.
 
     On a control system with line delays the program is placed as a
     compiled one is: every drive, readout and wait on a delayed line starts
@@ -293,57 +304,75 @@ def load(
                 "load() does not check a controller's max_instructions or "
                 "max_program_duration yet; load on a control system without them"
             )
-    definitions = target.mlir_definitions
-    # Only a module that calls a function can call a definition; bytecode
-    # names its ops apart from their dialect, so it is always read.
-    if definitions and (b"pulse.call" in text or text[:4] == b"ML\xefR"):
-        from ._calibration_definitions import resolve
-
-        text = resolve(text, definitions, entry, carriers, machine)
+    # A rebind of a length (_Read.again) loads with what its first load
+    # read, and with a copy of its parse of the module (``held``). The state
+    # is this load's alone: a load nested in it reads its own module.
+    again = _AGAIN.get()
+    if again is not None:
+        _AGAIN.set(None)
+    given_text = text
     builder = native.PulseModuleBuilder()
-    try:
-        declared = cast("list[Any]", builder.load_callables(text))
-    except (RuntimeError, ValueError) as error:
-        # A module that does not parse: the parser's reasons say where.
-        raise CompilationError(str(error), code="wrong_argument") from None
-    given = _given_functions(classical, declared)
-    try:
-        devices = _target_links(
-            sorted({row[2] for row in declared}),
-            cast("dict[int, str]", builder.load_link_names(text)),
-            links,
-            machine,
-        )
-    except RuntimeError as error:
-        if isinstance(error, CompilationError):
-            raise
-        raise CompilationError(_first_line(error), code="wrong_argument") from None
-    declared = [(*row[:2], devices[row[2]], *row[3:]) for row in declared]
-    # The module states the classical functions it calls: their schema and
-    # latency. Their links and dispatch keys are the control system's.
-    stated = [_stated_function(*row, given=given.get(row[0])) for row in declared]
-    routes = _target_keys(stated, machine)
+    if again is not None and again.front is not None:
+        text, given, declared, devices, stated, routes = again.front
+    else:
+        definitions = target.mlir_definitions
+        # Only a module that calls a function can call a definition; bytecode
+        # names its ops apart from their dialect, so it is always read.
+        if definitions and (b"pulse.call" in text or text[:4] == b"ML\xefR"):
+            from ._calibration_definitions import resolve
+
+            text = resolve(text, definitions, entry, carriers, machine)
+        try:
+            declared = cast("list[Any]", builder.load_callables(text))
+        except (RuntimeError, ValueError) as error:
+            # A module that does not parse: the parser's reasons say where.
+            raise CompilationError(str(error), code="wrong_argument") from None
+        given = _given_functions(classical, declared)
+        try:
+            devices = _target_links(
+                sorted({row[2] for row in declared}),
+                cast("dict[int, str]", builder.load_link_names(text)),
+                links,
+                machine,
+            )
+        except RuntimeError as error:
+            if isinstance(error, CompilationError):
+                raise
+            raise CompilationError(_first_line(error), code="wrong_argument") from None
+        declared = [(*row[:2], devices[row[2]], *row[3:]) for row in declared]
+        # The module states the classical functions it calls: their schema and
+        # latency. Their links and dispatch keys are the control system's.
+        stated = [_stated_function(*row, given=given.get(row[0])) for row in declared]
+        routes = _target_keys(stated, machine)
+        if again is not None:
+            again.front = (text, given, declared, devices, stated, routes)
+    held = None
+    if again is not None:
+        held = again.held
+        held = builder.parse_foreign(text) if held is None else builder.held_here(held, text)
+        again.held = held
     named: Any = entry if schedule is None else (entry, options.schedule)
     if numbers:
         named = (entry, "" if schedule is None else options.schedule, numbers)
+    if again is not None and again.copies:
+        named = (entry, options.schedule, numbers, True)
     try:
-        generic: Any = builder.load_function(
-            text,
-            named,
-            target.clock_ghz,
-            len(placed),
-            {
-                name: (fn.min_latency_ns, fn.nominal_latency_ns, fn.max_latency_ns)
-                for name, (fn, _) in given.items()
-            },
-            {function.name: route[1] for function, route in zip(stated, routes, strict=True)},
-            devices,
-        )
+        latencies = {
+            name: (fn.min_latency_ns, fn.nominal_latency_ns, fn.max_latency_ns)
+            for name, (fn, _) in given.items()
+        }
+        keys = {function.name: route[1] for function, route in zip(stated, routes, strict=True)}
+        if held is None:
+            generic: Any = builder.load_function(
+                text, named, target.clock_ghz, len(placed), latencies, keys, devices
+            )
+        else:
+            generic = builder.load_function_from(
+                held, text, named, target.clock_ghz, len(placed), latencies, keys, devices
+            )
         _, frequencies, readouts = target._frequency_tables(max(carriers) + 1)
         bound = generic.place_carriers(carriers, frequencies, readouts)
     except (RuntimeError, ValueError) as error:
-        from ._errors import InvalidValueError
-
         if error.__class__ is InvalidValueError:
             # The quantum system's own: a readout frequency its frequency
             # tables refuse, as a compile for it reports it.
@@ -390,6 +419,34 @@ def load(
         except (RuntimeError, ValueError) as error:
             if isinstance(error, CompilationError):
                 raise
+            if (again is None or not again.copies) and (
+                "cannot determine the duration of this pulse" in str(error)
+            ):
+                # A function the passes schedule again reads its lengths
+                # from the numbers its call passes: loaded again with copies
+                # of the functions the calls run, the numbers in.
+                state = _Again((text, given, declared, devices, stated, routes), held, True)
+                token = _AGAIN.set(state)
+                try:
+                    program = load(
+                        module,
+                        entry=entry,
+                        qudits=placed,
+                        control_system=control_system,
+                        classical=classical,
+                        links=links,
+                        schedule=schedule,
+                        values=values,
+                    )
+                finally:
+                    _AGAIN.reset(token)
+                if numbers and again is not None and not again.copies:
+                    # Its rebinds keep the state of this rebind's load.
+                    kept_args = program.generic._reload  # type: ignore[attr-defined]
+                    program.generic._reload = _Read(  # type: ignore[attr-defined]
+                        kept_args if type(kept_args) is tuple else kept_args.args, again
+                    )
+                return program
             raise CompilationError(str(error), code="other") from None
     elif delayed:
         # The schedule as written is in scheduled time: each line's delay is
@@ -447,8 +504,9 @@ def load(
             # Placed past a concurrency limit by asap or alap: loaded again
             # under the policy that keeps to the limits, as compile does.
             placed_by = _limits_policy(error, options)
+            restore = None if again is None else _AGAIN.set(again)
             try:
-                return load(
+                program = load(
                     module,
                     entry=entry,
                     qudits=placed,
@@ -462,10 +520,47 @@ def load(
                 # Placed by the limits, the program fails otherwise: the
                 # limit it is over is the error to give.
                 raise error from None
+            finally:
+                if restore is not None:
+                    _AGAIN.reset(restore)
+            if numbers:
+                # A rebind loads as this load did: by the policy it was
+                # given, which places by the limits again where it must.
+                program.generic._reload = _Read(  # type: ignore[attr-defined]
+                    (
+                        given_text,
+                        entry,
+                        placed,
+                        control_system,
+                        classical,
+                        links,
+                        schedule,
+                        numbers,
+                    ),
+                    None if again is None or again.copies else again,
+                )
+            return program
     if numbers:
         from ._named_values import loaded
 
-        program = loaded(program, numbers, kept)
+        record: Any = None
+        if schedule is not None:
+            # What a rebind of a length loads again with: the arguments, as
+            # one tuple (_Read made of it by the first rebind); the program a
+            # rebind gives rebinds from the same parse (``again``).
+            record = (
+                given_text,
+                entry,
+                placed,
+                control_system,
+                classical,
+                links,
+                schedule,
+                numbers,
+            )
+            if again is not None and not again.copies:
+                record = _Read(record, again)
+        program = loaded(program, numbers, kept, record)
     # The schedule's length, counted in the module: no event is made for it.
     # A schedule of up to _LISTED_EVENTS events is a list of them, and the
     # count refuses the readout that list would.
@@ -474,6 +569,80 @@ def load(
         count = scheduled.event_count(_LISTED_EVENTS)
     program.metrics.op_count = len(program.schedule) if count is None else count
     return program
+
+
+class _Again:
+    """What the rebinds of one program, and of the programs they give, share
+    (``_AGAIN``): what the first of them read of the module (``front``: the
+    text with definitions resolved, and its classical functions as given,
+    declared, on their links, stated and routed), the parse of the text
+    each loads a copy of (``held``), and whether the functions the calls run
+    are copied with their numbers in (``copies``, for one load)."""
+
+    __slots__ = ("front", "held", "copies")
+
+    def __init__(self, front: Any = None, held: Any = None, copies: bool = False) -> None:
+        self.front = front
+        self.held = held
+        self.copies = copies
+
+
+# The _Again for the next load in this context, set by _Read.again: the load
+# takes it and sets it back to None, so that no load nested in it sees it.
+_AGAIN: ContextVar[_Again | None] = ContextVar("cudaq_pulse_load_again", default=None)
+
+
+class _Read:
+    """What a program ``load`` scheduled keeps to load again with a new
+    number for a value that sets a length: the arguments ``load`` was given
+    (``args``: the module as bytes, the entry, the qudits, the control
+    system, the classical functions, the links, the policy and the values).
+    ``load`` keeps them as a plain tuple, which the first rebind makes one
+    of. The first rebind reads the module as ``load`` does and parses it
+    once more; every later one, of this program or of a program a rebind
+    gave, loads a copy of that parse (``state``, an ``_Again``). It pickles
+    its module compressed, without the state."""
+
+    __slots__ = ("args", "state")
+
+    def __init__(self, args: tuple[Any, ...], state: _Again | None = None) -> None:
+        self.args = args
+        self.state = state
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        import zlib
+
+        return (_pickled_read, (zlib.compress(self.args[0], 6), *self.args[1:]))
+
+    def again(self, numbers: Mapping[str, int | float]) -> ScheduledKernel:
+        """The program ``load`` gives with *numbers*, loaded from a copy of
+        the parse the rebinds of this program share."""
+        state = self.state
+        if state is None:
+            state = self.state = _Again()
+        module, entry, placed, control, classical, links, schedule, _ = self.args
+        token = _AGAIN.set(state)
+        try:
+            return load(
+                module,
+                entry=entry,
+                qudits=placed,
+                control_system=control,
+                classical=classical,
+                links=links,
+                schedule=schedule,
+                values=numbers,
+            )
+        finally:
+            _AGAIN.reset(token)
+
+
+def _pickled_read(module: bytes, *rest: Any) -> _Read:
+    """A pickled ``_Read``: its module (*module*, compressed) and the rest of
+    what ``load`` was given."""
+    import zlib
+
+    return _Read((zlib.decompress(module), *rest))
 
 
 def _checked(program: ScheduledKernel) -> ScheduledKernel:

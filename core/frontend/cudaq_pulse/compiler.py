@@ -326,6 +326,8 @@ class _MachineModel:
         # given, else _RCP_DRIVES and _RCP_READOUTS. Not fields, as _bare.
         _drive_lanes: int = field(init=False)
         _readout_lanes: int = field(init=False)
+        # Whether max_concurrent_drives or max_concurrent_readouts is given.
+        _lanes: bool = field(init=False)
 
         # The emulator export of a program on one controller or none
         # (classical.wire sets it when it loads).
@@ -359,15 +361,20 @@ class _MachineModel:
                 "ControlSystem.reference_clock_ghz must be positive, "
                 f"got {self.reference_clock_ghz}"
             )
-        # Nothing of clocks to do: no controller, control system, reference
-        # clock or delays.
+        # Whether it states a lane: a limit on the drives or readouts that
+        # play at once.
+        lanes = drives is not None or readouts is not None
+        object.__setattr__(self, "_lanes", lanes)
+        # Nothing of clocks or checks to do: no controller, control system,
+        # reference clock, delays or lanes.
         object.__setattr__(
             self,
             "_plain",
             self.controller is None
             and self._system is None
             and self.reference_clock_ghz is None
-            and not self._line_delays,
+            and not self._line_delays
+            and not lanes,
         )
         if isinstance(self.links, _Links):
             # Another model's links, as dataclasses.replace passes them: by
@@ -1121,8 +1128,9 @@ class ScheduledKernel:
         ``"pulse"``, the scheduled Pulse dialect; ``"qop"``, ``"cudm"`` and
         ``"llvm"``, after lowering it that far (pulse -> qop -> cudm ->
         LLVM). Every level but ``"pulse"`` needs the float parameters' values,
-        and a program that measures lowers only along a measurement-outcome
-        path, as ``simulate`` does."""
+        and a module whose parameters are still symbolic raises
+        ``InvalidValueError`` (a ``ValueError``). A program that measures
+        lowers only along a measurement-outcome path, as ``simulate`` does."""
         if level == "pulse":
             if self._text is None:
                 module = self._concrete()
@@ -1132,7 +1140,7 @@ class ScheduledKernel:
         if level not in _LEVELS:
             raise InvalidValueError(f"unknown IR level {level!r}; choose from {', '.join(_LEVELS)}")
         if self.parameters:
-            raise ValueError(
+            raise InvalidValueError(
                 "the module has float parameters "
                 f"({', '.join(self.parameters)}); lower it with their values first"
             )
@@ -1445,12 +1453,19 @@ class ScheduledKernel:
         A program from ``load`` names the values its function takes
         (``pulse.param_names``); a compiled kernel names its float
         parameters. A module without values (``generic``) takes all of them.
-        A name the program does not have is an ``InvalidValueError``, and so
-        is a new number for a value that sets a length (a wait's or a
-        waveform's): a loaded program's lengths were put in when it was
-        loaded, and a compiled kernel whose float values set a wait's length
-        is scheduled again by ``generic.bind(values)``. A number that is not
-        real is an ``InvalidTypeError``, and a NaN or an infinity an
+        A name the program does not have is an ``InvalidValueError``.
+
+        A new number for a value that sets a length (a wait's, or a loaded
+        program's waveform length or loop trips) schedules the program
+        again: a compiled kernel's module with the values bound, as
+        ``generic.bind(values)`` does, and a program ``load`` scheduled
+        (``schedule=``) loaded again with the new number: the first rebind
+        reads the module as ``load`` does and keeps one parse of it, and
+        later ones load a copy of that parse. The result is the program a
+        fresh ``lower`` or ``load`` with that number gives. A loaded program that its writer
+        placed (no ``schedule=``) keeps its lengths: a new number for one is
+        an ``InvalidValueError``. A number that is not real is an
+        ``InvalidTypeError``, and a NaN or an infinity an
         ``InvalidValueError``. A program with list or qudit parameters is an
         ``UnsupportedError``."""
         from ._named_values import rebind
@@ -2485,15 +2500,17 @@ def _over_concurrency(lowered: ScheduledKernel) -> tuple[Sequence[str], bool]:
     return found, exact
 
 
-# *lowered*, checked against its controller limits: those it exceeds
-# whatever its float values fail now, and when some values may exceed
-# others, each call's values are checked when they are bound.
+# *lowered*, checked against its controller limits and the lanes of its
+# control system: those it exceeds whatever its float values fail now, and
+# when some values may exceed others, each call's values are checked when
+# they are bound.
 def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
     machine = lowered.options.machine
     limits = machine.controller
     system = machine._system
     if limits is None and system is None:
-        return lowered
+        # Without controllers only the lanes are checked, when it states any.
+        return _check_lanes(lowered) if machine._lanes else lowered
     from .controller import _compile_check, _limit_error
 
     exact = False
@@ -2512,6 +2529,23 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
         exact = exact and known
         if violations:
             raise _limit_error(lowered, violations)
+    if exact:
+        return lowered
+    from ._programs import _CheckedPerCall, _CheckedPlaced
+
+    return (_CheckedPerCall if lowered._role is None else _CheckedPlaced)(lowered)
+
+
+# ``_check_controller`` of *lowered* on a control system without
+# controllers that states lanes: against them, as on one with controllers.
+def _check_lanes(lowered: ScheduledKernel) -> ScheduledKernel:
+    exact = False
+    if lowered.scheduled and lowered.waits is None:
+        over, exact = _over_concurrency(lowered)
+        if over:
+            from .controller import _limit_error
+
+            raise _limit_error(lowered, over)
     if exact:
         return lowered
     from ._programs import _CheckedPerCall, _CheckedPlaced
