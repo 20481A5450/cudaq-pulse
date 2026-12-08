@@ -214,6 +214,16 @@ program writes the kernels it calls in place, so it holds no
 #. reads the module and its classical functions, and puts in the values
    ``values=`` gives: a value that sets a length becomes a constant of
    the program, every other one stays a float parameter;
+#. with ``schedule=``, gives each call that passes a function numbers
+   that set a length in it a copy of the function with those numbers in
+   where a number gives an operation another length than written, or where
+   the passes schedule the function again (under resource limits, or on a
+   coarser grid), which read its lengths from them; re-timed, each
+   operation starts as much later (or earlier) as the latest
+   end of what it takes moved, a sync joins its lines at the latest of
+   their ends, and the copy records its new length. A definition is timed
+   at the number it is written with, and one copy is made per function and
+   numbers, named after the function and a digest of the numbers;
 #. with ``schedule=``, schedules the entry where a compiled program is
    scheduled, with the control system's clocks, placing its calls and
    making their copies, and writes the calls out; without it, the entry
@@ -227,4 +237,9 @@ program writes the kernels it calls in place, so it holds no
 
 The program it returns is what ``kernel.lower(...)`` returns for a
 compiled kernel. ``rebind`` gives it new numbers for its float values,
-sharing its module: nothing is placed again, so every start stays.
+sharing its module: nothing is placed again, so every start stays. A new
+number for a value that sets a length runs the steps from the third on
+again (with ``schedule=`` only). The first rebind reads the module as
+``load`` does and keeps one parse of it; every later one, of the program or
+of a program a rebind gave, loads a copy of that parse. The result is the
+program a fresh ``load`` with that number gives.

@@ -13,6 +13,36 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`rebind` takes new lengths.** `program.rebind({"q0.flux_length": 64})`
+  now gives a value that sets a length a new number, where it used to refuse
+  it. The program is scheduled again, and is exactly the program a fresh
+  `lower` or `load` with that number gives: the same text, schedule and
+  export, under every schedule policy, with resource limits, copies, calls
+  and loops kept as loops. A compiled kernel whose float value sets a wait's
+  length is scheduled again with it, as `generic.bind` does. A program
+  loaded with `schedule=` keeps what `load` was given. Its first length
+  rebind reads the module as `load` does and keeps one parse of it, the
+  length values arguments of its function; every later rebind, of it or of
+  a program a rebind gave, loads a copy of that parse with the new numbers
+  and does not read the module again (after a pickle, the first rebind
+  reads it again). Loading itself takes no longer. A loop that states no
+  period follows the new length. A program loaded without `schedule=` keeps
+  the starts its writer placed, so a new length for it is still refused,
+  with the reason. In a compiled kernel, a float that sets a waveform's
+  length still compiles the kernel again for each new number, with the
+  warning that says so.
+- **A function a call runs is timed again for another length.** A gate
+  definition in a system file, or a function of a loaded module that a call
+  runs, is timed at the numbers it is written with. A call that passes it
+  another number for a value that sets a length (with `load(schedule=)`)
+  now runs a copy of it timed for that number: each operation after that
+  length starts as much later (or earlier) as the latest end of what it
+  takes moved, a sync joins its lines at the latest of their ends, and the
+  copy records its new length. One copy is made per function and numbers.
+  Before, such a call was refused unless it passed the written number, and
+  under resource limits or on a coarser grid even the written number was
+  refused ("cannot determine the duration of this pulse"); it now loads.
+
 - **Readout errors of any shape, and each shot's true levels.** A readout's
   assignment error is a matrix, `DispersiveReadout(confusion=...)`: one row
   per true level and one column per reported level, `confusion[k][r]` the
@@ -96,10 +126,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   do (`program.generic.parameters`, `program.arguments`).
   `program.rebind({"amplitude": 0.3})`, on a loaded or a compiled program,
   gives the program with new numbers for some of its values and the others
-  kept, sharing its module: nothing is compiled or scheduled again, every
-  start stays, and amplitudes, phases and frequencies follow. A new number
-  for a value that sets a length is refused, naming it; its unchanged number
-  is taken. The entry may have
+  kept, sharing its module: for values that set no length nothing is
+  compiled or scheduled again, every start stays, and amplitudes, phases and
+  frequencies follow. A new number for a value that sets a length schedules
+  the program again (see "`rebind` takes new lengths" above). The entry may have
   any name.
 
 - **Calibrations as Pulse MLIR.** A system file's `"calibrations"` block
