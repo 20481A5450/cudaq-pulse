@@ -1429,7 +1429,9 @@ class ScheduledKernel:
     def timeline(
         self, *, figsize: tuple[float, float] = (14, 4), title: str | None = None
     ) -> Figure:
-        """Plot the schedule, one row per line, in a figure of *figsize*
+        """Plot the schedule, one row per drive, readout or coupling line
+        (waits drawn on their line's row), each row labelled with its
+        line's role and qudits, in line order, in a figure of *figsize*
         inches with *title* (needs matplotlib); see ``viz.plot_schedule``."""
         from .viz.timeline import plot_schedule
 

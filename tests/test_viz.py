@@ -64,7 +64,11 @@ def test_each_line_is_a_row_and_each_event_a_bar(lowered):
     for event in lowered.schedule:
         rows.setdefault(event.line, len(rows))
     assert len(rows) == 3
-    assert [t.get_text() for t in ax.get_yticklabels()] == [f"line {line}" for line in rows]
+    assert [t.get_text() for t in ax.get_yticklabels()] == [
+        "drive q0",
+        "drive q1",
+        "readout q0",
+    ]
     expected = sorted(
         (e.start_cycles, e.duration_cycles, rows[e.line], _COLORS[e.kind]) for e in lowered.schedule
     )
@@ -81,9 +85,26 @@ def test_a_schedule_list_plots_like_its_program(lowered):
     from_program = viz.plot_schedule(lowered).axes[0]
     from_list = viz.plot_schedule(list(lowered.schedule)).axes[0]
     assert _bars(from_list) == _bars(from_program)
-    assert [t.get_text() for t in from_list.get_yticklabels()] == [
-        t.get_text() for t in from_program.get_yticklabels()
+    # A list of events carries no roles, so its labels stay "line N".
+    assert [t.get_text() for t in from_list.get_yticklabels()] == [f"line {n}" for n in range(3)]
+    assert [t.get_text() for t in from_program.get_yticklabels()] == [
+        "drive q0",
+        "drive q1",
+        "readout q0",
     ]
+
+
+def test_rows_are_in_line_order_even_when_the_later_line_plays_first():
+    @pulse.kernel
+    def k(q0, q1):
+        d0 = get_drive_line(q0)
+        d1 = get_drive_line(q1)
+        drive(d1, square(40, 0.1))
+        drive(d0, square(40, 0.1))
+
+    (ax,) = viz.plot_schedule(k.lower(Q[0], Q[1])).axes
+    assert [t.get_text() for t in ax.get_yticklabels()] == ["drive q0", "drive q1"]
+    assert [row for _, _, row, _ in _bars(ax)] == [0, 1]
 
 
 def test_an_empty_schedule_plots_an_empty_axis():
