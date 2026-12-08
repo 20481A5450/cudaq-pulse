@@ -119,7 +119,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   call with new values, even when only an amplitude changed. A call is now
   scheduled with its lengths, its other values still parameters, and the
   module that gives is kept once a second call comes with those lengths,
-  for the latest few (eight): a call with them and other amplitudes, phases
+  for the latest 64 lengths (fewer for a large program), so that a sweep
+  that repeats its lengths with new amplitudes keeps one for each: a call with them and other amplitudes, phases
   or frequencies takes it unscheduled, also when two lengths take turns. Its schedule is the kept
   module's, and what needs its values (an export, its text, a simulation)
   puts them into it. `rescheduled` is now `True` for every call of a
@@ -133,12 +134,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   schedule. Under a control system's limits, a call with lengths no call
   had lately is scheduled with its values and checked. When no limit reads
   the values, one within the limits makes every call with its lengths so,
-  and the next ones take the kept module unchecked. When one does
-  (`max_amplitude`, `max_slew_per_ns`, `max_frequency_offset_hz`,
+  and the next ones take the kept module unchecked. Only a controller's
+  clocks, op and line timings, wiring and names are known to read no
+  values; any other limit it states (`max_amplitude`, `max_slew_per_ns`,
+  `max_frequency_offset_hz`, of the controller or of a drive line,
   `max_frequencies_per_line`, waveform memory, `max_instructions`,
-  `max_pulses`, update buses, persistent tone states), each call is checked
-  with its values, on the kept module once its lengths have come a few
-  times. `lower`, `rebind` and `generic.bind` take one path and refuse the
+  `max_pulses`, update buses, persistent tone states, and any limit added
+  later) is taken to read them, and each call is checked with its values,
+  on the kept module once its lengths have come a few times. `lower`, `rebind` and `generic.bind` take one path and refuse the
   same calls.
 - **A call that asap or alap place past a limit is placed by the limits.**
   Under `max_concurrent_drives` or `max_concurrent_readouts`, a call whose
@@ -2748,6 +2751,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   filled and played past them. The scheduling guide's policy comparison
   shows `"asap"` and `"alap"` on a control system with no lanes for their
   own placement.
+- **A call's length on a controller with its own clock waits out its
+  feedback latency in program cycles.** A controller whose `clock_ghz` is
+  not the program clock states `feedback_latency_cycles` in its own cycles.
+  A compile schedules with that latency in program cycles, but a call whose
+  float values set a wait's length was scheduled with the controller's
+  number as program cycles, so on a slower controller the drive after a
+  measurement came too early and the call was refused
+  (`ControllerLimitError`). Each call is now scheduled with the latency the
+  compile uses, and is the program the kernel with that length written in
+  gives.
 - **A compiled program that holds a coupling line and whose float values
   set a length is checked per call.** The check of a call's controller
   limits walked the program as an export does, which refuses a coupling

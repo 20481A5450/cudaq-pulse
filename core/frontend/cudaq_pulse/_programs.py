@@ -389,17 +389,8 @@ class _CheckedPerCall(ScheduledKernel):
         self._reused_trace = lowered._reused_trace
         self.clocks = lowered.clocks
         self.fine_delays = lowered.fine_delays
-        self._accepted: set[bytes] = set()
-        if (
-            type(self) is _CheckedPerCall
-            and lowered.waits is not None
-            and lowered._role is None
-            and lowered._module.keeps_lengths()
-        ):
-            # A call takes the module kept for its lengths (_kept_lengths).
-            from ._kept_lengths import keep_checked
-
-            keep_checked(self)
+        # The keys of calls within the limits (and a _KeptChecked's lengths of them).
+        self._accepted: set[Any] = set()
 
     def bind(self, values: Sequence[float]) -> ScheduledKernel:
         return self._accept(super().bind(values))
@@ -569,12 +560,25 @@ class _CheckedPlaced(_CheckedPerCall):
         )
 
 
+def _checked(lowered: ScheduledKernel) -> _CheckedPerCall:
+    """*lowered*, a compile's program, as one whose calls' values are checked
+    against its controllers' limits: a ``_KeptChecked`` when a call takes the
+    module kept for its lengths (``_kept_lengths``)."""
+    if lowered._role is not None:
+        return _CheckedPlaced(lowered)
+    if lowered.waits is not None and lowered._module.keeps_lengths():
+        from ._kept_lengths import kept_checked
+
+        return kept_checked(lowered)
+    return _CheckedPerCall(lowered)
+
+
 def _schedule_args(
     options: CompileOptions, clocks: _clocks.ClockPlan | None
 ) -> tuple[str, int, int, int, int]:
     """The scheduler's arguments, with *clocks*' readout latency when its
     controllers count it in their own cycles."""
-    args = options.schedule_args()
+    args = options._scheduler_args
     if clocks is None or clocks.readout_latency_cycles is None:
         return args
     return (*args[:3], clocks.readout_latency_cycles, args[4])

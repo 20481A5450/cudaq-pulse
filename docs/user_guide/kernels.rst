@@ -839,7 +839,7 @@ runtime parameters, so a sweep over a delay compiles once:
   away is put in once the program is scheduled): two drives whose amplitudes come out equal stay
   two, and a phase change by 0 stays a change. The module scheduled for a
   call's lengths is kept once a second call comes with them, for the latest
-  few lengths: a later call with them that changes only other values takes
+  64 lengths (fewer for a large program): a later call with them that changes only other values takes
   it and is not scheduled again; what
   needs its values (an export, ``mlir()``, a simulation) puts them into the
   kept module. A waveform's length is kept the same way.

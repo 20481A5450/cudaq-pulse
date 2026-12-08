@@ -16,21 +16,23 @@ module these classes when ``kept_call`` can serve its calls.
 
 from __future__ import annotations
 
-import math
+import dataclasses
 from collections.abc import Sequence
 from operator import itemgetter
 from typing import Any
 
-from ._programs import _CheckedPerCall
+from ._programs import _CheckedPerCall, _schedule_args
 from .compiler import _LISTED_EVENTS, ScheduledEvent, ScheduledKernel, _View
 
-# For a _KeptChecked module on a control system with a limit that reads the
-# values: how many checked calls with some lengths come before the module
-# kept for them is made (each call with them is still checked, on it).
+# For a _KeptValuesChecked module (on a control system with a limit that
+# reads the values): how many checked calls with some lengths come before
+# the module kept for them is made (each call with them is still checked,
+# on it).
 _VALUES_AFTER = 3
-# The most lengths a _KeptChecked module counts at once: a dict that small
-# is never resized.
-_COUNTED = 4
+# The most lengths a _KeptValuesChecked module counts at once: more than the
+# modules kept for lengths (PulseModule.kept_call), so that a sweep that
+# repeats as many lengths keeps a module for each.
+_COUNTED = 128
 
 
 class _KeptView(_View):
@@ -87,7 +89,7 @@ def _taken(view: ScheduledKernel, timed: Any) -> ScheduledKernel:
 _NONE: Any = object()
 
 
-def _let_go(generic: ScheduledKernel) -> bool:
+def _let_go(generic: _KeptLowered | _KeptChecked) -> bool:
     """Whether calls after the one that took the last kept module took it too
     (``kept_call``'s ``recurred``); if not, *generic* lets that module go
     before another is made, so that its memory is freed first."""
@@ -101,7 +103,7 @@ def _let_go(generic: ScheduledKernel) -> bool:
     return False
 
 
-def _remember(generic: ScheduledKernel, values: Sequence[float], timed: Any) -> None:
+def _remember(generic: _KeptLowered | _KeptChecked, values: Sequence[float], timed: Any) -> None:
     """Note on *generic* that a call with *values* took *timed*: a call with
     its lengths takes it without asking the module."""
     last = generic._kept_last
@@ -119,7 +121,7 @@ def _remember(generic: ScheduledKernel, values: Sequence[float], timed: Any) -> 
     generic._kept_last = [get, get(values), timed, len(values), uses, *known]
 
 
-def kept(generic: ScheduledKernel, view: ScheduledKernel) -> ScheduledKernel:
+def kept(generic: _KeptLowered, view: ScheduledKernel) -> ScheduledKernel:
     """*view*, a call of *generic*, taking the module kept for its lengths
     when there is one (``kept_call`` schedules with the options
     ``_KeptLowered`` gave the module)."""
@@ -142,41 +144,55 @@ def retaken(generic: ScheduledKernel, view: ScheduledKernel) -> None:
     """*view*, a call of *generic* loaded from a pickle, taking the module
     kept for its lengths and its schedule options, as the call it was did."""
     try:
-        timed = generic._module.kept_module(view.arguments, *view.options.schedule_args())
+        timed = generic._module.kept_module(
+            view.arguments, *_schedule_args(view.options, generic.clocks)
+        )
     except TypeError:
         return
     if timed is not None:
         _taken(view, timed)
 
 
-def keep(lowered: ScheduledKernel) -> None:
-    """Make *lowered*, a ``ScheduledKernel`` its compile made, one whose calls
-    take the module kept for their lengths."""
-    keep_module(lowered)
-    lowered.__class__ = _KeptLowered
+def keep(lowered: ScheduledKernel) -> ScheduledKernel:
+    """*lowered*, a ``ScheduledKernel`` its compile made, as one whose calls
+    take the module kept for their lengths (a ``_KeptLowered``, which holds
+    what they keep: a program of another kernel holds nothing for it)."""
+    kept = _KeptLowered.__new__(_KeptLowered)
+    for name in ScheduledKernel.__slots__:
+        try:
+            setattr(kept, name, getattr(lowered, name))
+        except AttributeError:
+            pass
+    keep_module(kept)
+    return kept
 
 
-def keep_checked(lowered: ScheduledKernel) -> None:
-    """Make *lowered*, a ``_CheckedPerCall`` its compile made, one whose
-    calls take the module kept for their lengths: ``_KeptChecked``, unless
-    its module has no lengths to keep a module for."""
-    lowered.__class__ = _KeptChecked
-    keep_module(lowered)
+def kept_checked(lowered: ScheduledKernel) -> _KeptChecked:
+    """*lowered*, a program its compile made, as a ``_CheckedPerCall`` whose
+    calls take the module kept for their lengths: a ``_KeptValuesChecked``
+    when a limit of its control system reads the values."""
+    if _values_limited(lowered):
+        return _KeptValuesChecked(lowered)
+    return _KeptChecked(lowered)
 
 
-def keep_module(lowered: ScheduledKernel) -> None:
+def keep_module(lowered: _KeptLowered | _KeptChecked) -> None:
     """Give *lowered*'s module the schedule options its calls' kept modules
     are scheduled with (also for a module loaded from a pickle), and a
-    ``_KeptChecked`` its counts of calls by lengths."""
-    lowered._module.keep_schedule(*lowered.options.schedule_args())
+    ``_KeptValuesChecked`` its counts of calls by lengths."""
+    lowered._module.keep_schedule(*_schedule_args(lowered.options, lowered.clocks))
     lowered._kept_last = None
-    if type(lowered) is _KeptChecked:
+    if isinstance(lowered, _KeptChecked):
         positions = lowered._module.length_positions()
-        if not positions:
-            lowered.__class__ = _CheckedPerCall  # type: ignore[assignment]
-            return
-        after = _VALUES_AFTER if _values_limited(lowered) else 1
-        lowered._kept_last = [itemgetter(*positions), _NONE, None, -1, 0, {}, after]
+        # A module with no lengths to keep a module for (none: kept_checked
+        # makes one for a module with them) has each call checked.
+        get: Any = itemgetter(*positions) if positions else _no_lengths
+        counts: dict[Any, int] | None = {} if lowered._values_read else None
+        lowered._kept_last = [get, _NONE, None, -1, 0, counts]
+
+
+def _no_lengths(values: Sequence[float]) -> tuple[()]:
+    return ()
 
 
 def _view_of(generic: ScheduledKernel, values: Sequence[float], timed: Any) -> ScheduledKernel:
@@ -205,7 +221,9 @@ class _KeptLowered(ScheduledKernel):
     """A ``ScheduledKernel`` whose calls take the module kept for their
     lengths."""
 
-    __slots__ = ()
+    # The last call's lengths and the module kept for them (_remember).
+    __slots__ = ("_kept_last",)
+    _kept_last: list[Any] | None
     _takes_kept = True
 
     def bind(self, values: Sequence[float]) -> ScheduledKernel:
@@ -218,20 +236,65 @@ class _KeptLowered(ScheduledKernel):
         if last is not None and len(values) == last[3] and last[0](values) == last[1]:
             last[4] += 1
             return _view_of(self, values, last[2])
-        return kept(self, ScheduledKernel._with_values(self, values))
+        # kept() written in: a call with new lengths, its lengths checked.
+        self.waits.check(values)  # type: ignore[union-attr]
+        recurred = last is not None and last[4] > 1
+        if last is not None and not recurred:
+            # _let_go: freed before another is made.
+            last[1] = _NONE
+            last[2] = None
+        try:
+            timed = self._module.kept_call(values, recurred)
+        except TypeError:
+            timed = None
+        if timed is None:
+            # A value that is not a float, checked where it is used.
+            return ScheduledKernel._with_values(self, values)
+        if last is None:
+            _remember(self, values, timed)
+        else:
+            last[4] = last[4] + 1 if last[2] is timed else 1
+            last[1] = last[0](values)
+            last[2] = timed
+            last[3] = len(values)
+        return _view_of(self, values, timed)
 
 
-# The limits of a controller whose verdict on a program can change with the
-# values of its amplitudes, phases and frequencies.
-_VALUE_LIMITS = (
-    "max_amplitude",
-    "max_slew_per_ns",
-    "max_frequency_offset_hz",
-    "max_frequencies_per_line",
-    "waveform_memory_samples",
-    "max_instructions",
-    "max_pulses",
+# The fields of a controller known to read no value of a program: its
+# clocks, the times and counts of its ops and lines, its wiring and its
+# names. Its lines' own limits are read by _analog. Any other field it states
+# (not at its default), whether a limit known to read values
+# (``max_amplitude``, ``max_slew_per_ns``, ``update_buses``) or one this
+# module does not know, is taken to read them.
+_VALUE_FREE = frozenset(
+    {
+        "clock_ghz",
+        "cycles_per_timestep",
+        "instruction_cycles",
+        "min_idle_cycles",
+        "min_pulse_cycles",
+        "max_pulse_cycles",
+        "detectors",
+        "detector_recovery_cycles",
+        "feedback_latency_cycles",
+        "max_fine_delay_ns",
+        "alignment_tolerance_cycles",
+        "supports_timeouts",
+        "max_program_duration",
+        "waveform_memory",
+        "blocks_on_calls",
+        "drive_lines",
+        "readout_lines",
+        "peer_latency_cycles",
+        "clock_skew_cycles",
+        "backend",
+        "model",
+        "version",
+    }
 )
+# The other fields of a controller and a controller stating none (made
+# once _limits_read_values is first asked).
+_STATED: tuple[tuple[str, ...], Any] | None = None
 
 
 # By controller (held, so that its id is not reused): _reads_values's answer.
@@ -251,19 +314,27 @@ def _reads_values(controller: Any) -> bool:
 
 
 def _limits_read_values(controller: Any) -> bool:
-    for name in _VALUE_LIMITS:
-        limit = getattr(controller, name, None)
-        if limit is not None and limit < math.inf:
-            return True
-    return bool(getattr(controller, "update_buses", ())) or bool(
-        getattr(controller, "persistent_frames", False)
-    )
+    if controller._analog or getattr(controller, "coupling_lines", ()):
+        # It or one of its lines states a limit of the lines' output, or it
+        # has coupling lines, whose own limits (max_volts,
+        # max_volts_per_ns) read the values (not a field of it).
+        return True
+    global _STATED
+    if _STATED is None:
+        from ._system import Controller
+
+        names = tuple(f.name for f in dataclasses.fields(Controller) if f.name not in _VALUE_FREE)
+        _STATED = (names, Controller())
+    names, default = _STATED
+    return any(getattr(controller, name) != getattr(default, name) for name in names)
 
 
 def _values_limited(view: ScheduledKernel) -> bool:
     """Whether a controller of *view*'s control system has a limit that
     reads a program's values (``_reads_values``)."""
     machine = view.options.machine
+    if machine._analog:
+        return True
     system = machine._system
     controllers = (machine.controller,) if system is None else system.controllers
     return any(c is not None and _reads_values(c) for c in controllers)
@@ -271,16 +342,24 @@ def _values_limited(view: ScheduledKernel) -> bool:
 
 class _KeptChecked(_CheckedPerCall):
     """A ``_CheckedPerCall`` whose calls take the module kept for their
-    lengths. A call with lengths no call had lately is scheduled with its
-    values and checked, as a ``_CheckedPerCall`` checks it. When no limit of
-    the control system reads the values, a call within the limits makes
+    lengths, on a control system none of whose limits reads the values. A
+    call with lengths no call had lately is scheduled with its values and
+    checked, as a ``_CheckedPerCall`` checks it; within the limits, it makes
     every call with its lengths so, and the next ones take the module kept
-    for them unchecked. When one does (``max_amplitude``, say), each call is
-    checked with its values, and the module is kept for lengths that
-    ``_VALUES_AFTER`` calls had before."""
+    for them unchecked."""
 
-    __slots__ = ()
+    # The last call's lengths and the module kept for them (_remember). The
+    # lengths of calls within the limits are kept with the values of such
+    # calls (_accepted), and let go with them.
+    __slots__ = ("_kept_last",)
+    _kept_last: list[Any]
     _takes_kept = True
+    # Whether a limit reads the values (_KeptValuesChecked).
+    _values_read = False
+
+    def __init__(self, lowered: ScheduledKernel) -> None:
+        super().__init__(lowered)
+        keep_module(self)
 
     def bind(self, values: Sequence[float]) -> ScheduledKernel:
         # The path of lower(): a call's values are checked as a call's are.
@@ -292,46 +371,39 @@ class _KeptChecked(_CheckedPerCall):
     # A call with the lengths of the last call, whose kept module keeps to
     # the limits whatever the other values, needs no check.
     def _with_values(self, values: Sequence[float]) -> ScheduledKernel:
-        # Always a list on a _KeptChecked (keep_module).
-        last: list[Any] = self._kept_last  # type: ignore[assignment]
+        last = self._kept_last
         lengths = last[0](values)
         if lengths == last[1] and last[2].limits_hold:
             return _view_of(self, values, last[2])
-        # _accept's first calls with some lengths, written in.
-        counts = last[5]
-        seen = counts.get(lengths, 0)
-        if seen < last[6]:
-            view = ScheduledKernel._with_values(self, values)
-            checked = _CheckedPerCall._accept(self, view)
-            if checked is view:
-                if len(counts) > _COUNTED:
-                    counts.clear()
-                counts[lengths] = seen + 1
-            return checked
-        return self._take(ScheduledKernel._with_values(self, values), last)
+        # _accept's first call with some lengths, written in.
+        accepted = self._accepted
+        if lengths in accepted:
+            return self._take(ScheduledKernel._with_values(self, values), last)
+        view = ScheduledKernel._with_values(self, values)
+        checked = _CheckedPerCall._accept(self, view)
+        if checked is view:
+            accepted.add(lengths)
+        return checked
 
     def _accept(self, view: ScheduledKernel, placement: bytes = b"") -> ScheduledKernel:
         module = self._module
         if view._module is not module or placement:
             return _CheckedPerCall._accept(self, view, placement)
-        # Always a list on a _KeptChecked (keep_module).
-        last: list[Any] = self._kept_last  # type: ignore[assignment]
+        last = self._kept_last
+        accepted = self._accepted
         try:
             lengths = last[0](view.arguments)
-            seen = last[6] if lengths == last[1] else last[5].get(lengths, 0)
+            within = lengths in accepted
         except (IndexError, TypeError):
             return _CheckedPerCall._accept(self, view, placement)
-        if seen < last[6]:
-            # Scheduled with its values and checked, in one step. Counted
-            # when it keeps to the limits as asap or alap place it.
-            checked = _CheckedPerCall._accept(self, view, placement)
-            if checked is view:
-                counts = last[5]
-                if len(counts) >= _COUNTED:
-                    counts.clear()
-                counts[lengths] = seen + 1
-            return checked
-        return self._take(view, last)
+        if within:
+            return self._take(view, last)
+        # Scheduled with its values and checked, in one step. Its lengths
+        # are noted when it keeps to the limits as asap or alap place it.
+        checked = _CheckedPerCall._accept(self, view, placement)
+        if checked is view:
+            accepted.add(lengths)
+        return checked
 
     def _take(self, view: ScheduledKernel, last: list[Any]) -> ScheduledKernel:
         """*view*, a call whose lengths are counted enough, taking the module
@@ -339,14 +411,13 @@ class _KeptChecked(_CheckedPerCall):
         module = self._module
         arguments = view.arguments
         try:
-            # A kept module made for these lengths is kept with the latest few.
-            timed = module.kept_call(arguments, True)
+            timed = module.kept_call(arguments, _let_go(self))
         except TypeError:
             return _CheckedPerCall._accept(self, view)
         if timed is None:
             return _CheckedPerCall._accept(self, view)
         _remember(self, arguments, timed)
-        if last[6] == 1:
+        if not self._values_read:
             # No limit reads the values: these lengths keep to them.
             timed.limits_hold = True
             return _taken(view, timed)
@@ -364,3 +435,48 @@ class _KeptChecked(_CheckedPerCall):
             if type(checked) is _KeptView:
                 checked.__class__ = _View  # type: ignore[assignment]
         return checked
+
+
+class _KeptValuesChecked(_KeptChecked):
+    """A ``_KeptChecked`` on a control system with a limit that reads the
+    values (``max_amplitude``, say): each call is checked with its values,
+    and the module is kept for lengths that ``_VALUES_AFTER`` calls had
+    before."""
+
+    __slots__ = ()
+    _values_read = True
+
+    def _with_values(self, values: Sequence[float]) -> ScheduledKernel:
+        last = self._kept_last
+        lengths = last[0](values)
+        counts = last[5]
+        seen = counts.get(lengths, 0)
+        if seen < _VALUES_AFTER:
+            view = ScheduledKernel._with_values(self, values)
+            checked = _CheckedPerCall._accept(self, view)
+            if checked is view:
+                if len(counts) > _COUNTED:
+                    counts.clear()
+                counts[lengths] = seen + 1
+            return checked
+        return self._take(ScheduledKernel._with_values(self, values), last)
+
+    def _accept(self, view: ScheduledKernel, placement: bytes = b"") -> ScheduledKernel:
+        module = self._module
+        if view._module is not module or placement:
+            return _CheckedPerCall._accept(self, view, placement)
+        last = self._kept_last
+        try:
+            lengths = last[0](view.arguments)
+            seen = last[5].get(lengths, 0)
+        except (IndexError, TypeError):
+            return _CheckedPerCall._accept(self, view, placement)
+        if seen < _VALUES_AFTER:
+            checked = _CheckedPerCall._accept(self, view, placement)
+            if checked is view:
+                counts = last[5]
+                if len(counts) > _COUNTED:
+                    counts.clear()
+                counts[lengths] = seen + 1
+            return checked
+        return self._take(view, last)

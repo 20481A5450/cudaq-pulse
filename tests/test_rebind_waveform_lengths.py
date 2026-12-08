@@ -20,6 +20,7 @@ import math
 import pickle
 import re
 import warnings
+from functools import partial
 
 import cudaq_pulse as pulse
 import pytest
@@ -34,6 +35,7 @@ from cudaq_pulse.ops import (
     get_drive_line,
     get_readout_line,
     readout,
+    shift_frequency,
     shift_phase,
     square,
     sync,
@@ -819,3 +821,311 @@ def test_a_frequency_offset_past_the_limit_is_refused_every_way(policy, waveform
     # The same lengths with a value within the limit are accepted every way.
     for _ in range(5):
         assert shared.lower(*qudits, 60.0, 24.0, 0.0).schedule
+
+
+@pulse.kernel
+def _line_waveform(a, length: float, value: float):
+    d = get_drive_line(a)
+    drive(d, square(length * pulse.ns, value))
+
+
+@pulse.kernel
+def _line_wait(a, length: float, value: float):
+    d = get_drive_line(a)
+    drive(d, square(16, value))
+    wait(d, length * pulse.ns)
+    drive(d, square(16, 0.1))
+
+
+@pulse.kernel
+def _line_shift(a, length: float, value: float):
+    d = get_drive_line(a)
+    shift_frequency(d.tone, value)
+    drive(d, square(length * pulse.ns, 0.1))
+
+
+# A limit each drive line states itself (its controller states none), a
+# kernel and the values of its calls, one of which takes the line past it.
+_LINE_CASES = {
+    "slew": ({"max_slew_per_ns": 0.3}, _line_waveform, (0.1, 0.2, 0.9, 0.9, 0.15, 0.9)),
+    "slew_wait": ({"max_slew_per_ns": 0.3}, _line_wait, (0.1, 0.2, 0.9, 0.9, 0.15, 0.9)),
+    "offset": ({"max_frequency_offset_hz": 2e7}, _line_shift, (1e6, 2e6, 9e7, 9e7, 1e6, 9e7)),
+}
+
+
+def _outcome(call):
+    try:
+        return _events(call())
+    except ControllerLimitError as error:
+        return str(error)
+
+
+@pytest.mark.parametrize("case", list(_LINE_CASES))
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_limit_a_drive_line_states_is_checked_at_every_call(policy, case):
+    """A limit a drive line states of its own output (its controller states
+    none) reads the values: lower, rebind and generic.bind accept and refuse
+    the calls a fresh compile does, with kept lengths too."""
+    from tests._handles import ladder_target
+
+    target = ladder_target(8)
+    limit, kernel, values = _LINE_CASES[case]
+
+    def compiled():
+        lines = [DriveLine(i, **limit) for i in range(8)]
+        system = pulse.ControlSystem(controllers=[pulse.Controller(drive_lines=lines)])
+        return pulse.compile(kernel, quantum_system=target, control_system=system, schedule=policy)
+
+    shared = compiled()
+    qudit = target.qudits[0]
+    first = shared.lower(qudit, 40.0, values[0])
+    refused = 0
+    for value in values:
+        want = _outcome(lambda v=value: compiled().lower(qudit, 40.0, v))
+        refused += isinstance(want, str)
+        assert _outcome(lambda v=value: shared.lower(qudit, 40.0, v)) == want, value
+        assert _outcome(lambda v=value: first.generic.bind([40.0, v])) == want, value
+        assert _outcome(lambda v=value: first.rebind({"value": v})) == want, value
+    assert 0 < refused < len(values)
+
+
+@pulse.kernel
+def _fed_back(a, length: float, amp: float):
+    d = get_drive_line(a)
+    r = get_readout_line(a)
+    drive(d, square(length * pulse.ns, amp))
+    sync(d, r)
+    m = readout(r, square(80, 0.05))
+    if m:
+        drive(d, square(16, amp))
+    drive(d, square(32, 0.1))
+
+
+@pulse.kernel
+def _fed_back_wait(a, length: float, amp: float):
+    d = get_drive_line(a)
+    r = get_readout_line(a)
+    drive(d, square(16, amp))
+    wait(d, length * pulse.ns)
+    sync(d, r)
+    m = readout(r, square(80, 0.05))
+    if m:
+        drive(d, square(16, amp))
+    drive(d, square(32, 0.1))
+
+
+def _fed_back_fixed(wait_length: bool, n: float, w: float):
+    @pulse.kernel
+    def _fed_back(a, length: float, amp: float):
+        d = get_drive_line(a)
+        r = get_readout_line(a)
+        drive(d, square(n * pulse.ns, w))
+        sync(d, r)
+        m = readout(r, square(80, 0.05))
+        if m:
+            drive(d, square(16, w))
+        drive(d, square(32, 0.1))
+
+    @pulse.kernel
+    def _fed_back_wait(a, length: float, amp: float):
+        d = get_drive_line(a)
+        r = get_readout_line(a)
+        drive(d, square(16, w))
+        wait(d, n * pulse.ns)
+        sync(d, r)
+        m = readout(r, square(80, 0.05))
+        if m:
+            drive(d, square(16, w))
+        drive(d, square(32, 0.1))
+
+    return _fed_back_wait if wait_length else _fed_back
+
+
+_FED_BACK_CALLS = ((40.0, 0.1), (40.0, 0.2), (40.0, 0.3), (40.0, 0.4), (64.0, 0.1), (64.0, 0.2))
+
+
+@pytest.mark.parametrize("wait_length", [False, True], ids=["waveform", "wait"])
+@pytest.mark.parametrize("max_amplitude", [None, 0.9])
+@pytest.mark.parametrize("clock_ghz", [0.5, 2.0])
+@pytest.mark.parametrize("policy", ["asap", "rcp", "alap_rcp"])
+def test_a_controller_clock_counts_its_feedback_latency_in_its_own_cycles(
+    policy, clock_ghz, max_amplitude, wait_length
+):
+    """A controller with its own clock states its feedback latency in its
+    cycles: each call with a length waits for the outcome as long, in
+    program cycles, as the kernel with that length written in does."""
+    from tests._handles import ladder_target
+
+    target = ladder_target(8)
+    system = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(
+                clock_ghz=clock_ghz, feedback_latency_cycles=40, max_amplitude=max_amplitude
+            )
+        ]
+    )
+
+    def compiled(kernel):
+        return pulse.compile(kernel, quantum_system=target, control_system=system, schedule=policy)
+
+    shared = compiled(_fed_back_wait if wait_length else _fed_back)
+    qudit = target.qudits[0]
+    for length, amp in _FED_BACK_CALLS:
+        call = shared.lower(qudit, length, amp)
+        fresh = compiled(_fed_back_fixed(wait_length, length, amp)).lower(qudit, length, amp)
+        assert_same(call, fresh)
+
+
+@pulse.kernel
+def _swept(a, length: float, amp: float):
+    d = get_drive_line(a)
+    drive(d, drag(40, amp, 10, 0.0))
+    drive(d, square(length * pulse.ns, amp))
+    drive(d, drag(40, amp, 10, 0.0))
+
+
+@pytest.mark.parametrize("count", [10, 40])
+@pytest.mark.parametrize("checked", [False, True], ids=["plain", "checked"])
+def test_a_sweep_that_repeats_its_lengths_takes_the_modules_kept_for_them(checked, count):
+    """A sweep over up to 40 lengths, again and again with a new amplitude
+    each call (an averaged length sweep), schedules each length a few times
+    at most: from its fifth round each call takes the module kept for its
+    length."""
+    options = {}
+    if checked:
+        options["control_system"] = pulse.ControlSystem(
+            controllers=[pulse.Controller(clock_ghz=2.0)], max_concurrent_drives=4
+        )
+    compiled = pulse.compile(_swept, **options)
+    kept: dict[float, object] = {}
+    for sweep in range(6):
+        for k in range(count):
+            length = 10.0 + 0.5 * k
+            call = compiled.lower(Q[0], length, 0.1 + 1e-4 * (sweep * count + k))
+            assert call.schedule
+            if sweep == 5:
+                assert call._module is kept[length], length
+                assert call._module is not call.generic._module
+            kept[length] = call._module
+
+
+@pulse.kernel
+def _flux_length(a, length: float, amplitude: float):
+    d = get_drive_line(a)
+    c = get_coupling_line(a)
+    drive(d, gaussian(40, 0.1, 10.0))
+    sync(d, c)
+    drive(c, square(length * pulse.ns, amplitude))
+    sync(d, c)
+    drive(d, gaussian(40, 0.1, 10.0))
+
+
+@pulse.kernel
+def _flux_wait(a, length: float, amplitude: float):
+    get_drive_line(a)
+    c = get_coupling_line(a)
+    drive(c, square(40, amplitude))
+    wait(c, length * pulse.ns)
+    drive(c, square(40, 0.1))
+
+
+# A coupling line's own limits, and calls whose amplitude 0.6 takes it past
+# them (0.6 / 0.52 V) after five calls with the first lengths within them.
+_COUPLING_LIMITS = {"volts": {"max_volts": 1.0}, "slew": {"max_volts_per_ns": 1.5}}
+_COUPLING_CALLS = [(30.0, 0.3)] * 5 + [
+    (30.0, 0.6),
+    (30.0, 0.6),
+    (30.0, 0.3),
+    (40.0, 0.6),
+    (40.0, 0.3),
+    (40.0, 0.6),
+]
+
+
+def _outcome_of(call):
+    try:
+        return _events(call())
+    except pulse.CompilationError as error:
+        return (type(error).__name__, str(error).split("\n")[0])
+
+
+@pytest.mark.parametrize("limit", list(_COUPLING_LIMITS))
+@pytest.mark.parametrize("kernel", [_flux_length, _flux_wait], ids=["waveform", "wait"])
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_limit_a_coupling_line_states_is_checked_at_every_call(policy, kernel, limit):
+    """A coupling line's own limits (max_volts, max_volts_per_ns) read the
+    values: after calls within them with some lengths, a call with those
+    lengths past them is refused by lower, generic.bind and rebind, as a
+    fresh compile refuses it."""
+    from cudaq_pulse.controller import CouplingLine
+
+    from tests.test_coupling_lines_control_system import _system
+
+    lines = [CouplingLine(0, amplitude_per_volt=0.52, **_COUPLING_LIMITS[limit])]
+    controller = pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1])
+    system = _system(controller.with_coupling_lines(lines), clock_ghz=2.0)
+    qudit = system.qudits[0]
+    shared = pulse.compile(kernel, quantum_system=system, schedule=policy)
+    first = shared.lower(qudit, *_COUPLING_CALLS[0])
+    refused = 0
+    for values in _COUPLING_CALLS:
+        fresh = pulse.compile(kernel, quantum_system=system, schedule=policy)
+        want = _outcome_of(partial(fresh.lower, qudit, *values))
+        refused += isinstance(want, tuple)
+        assert _outcome_of(partial(shared.lower, qudit, *values)) == want
+        assert _outcome_of(partial(first.generic.bind, list(values))) == want
+        rebound = dict(zip(("length", "amplitude"), values, strict=True))
+        assert _outcome_of(partial(first.rebind, rebound)) == want
+    assert refused == 4
+
+
+# The fields of a controller that read a program's values (any not in
+# _kept_lengths._VALUE_FREE is taken to), and coupling_lines, which is not a
+# field; and the fields of a control system, none of which reads them.
+_CONTROLLER_VALUE_READ = {
+    "sample_rate_ghz",
+    "waveform_memory_samples",
+    "max_frequencies_per_line",
+    "max_amplitude",
+    "max_pulses",
+    "max_instructions",
+    "persistent_frames",
+    "update_buses",
+    "space_updates",
+    "supports",
+    "processors",
+    "max_slew_per_ns",
+    "max_frequency_offset_hz",
+    "move_lines",
+    "shot",
+    "coupling_lines",
+}
+_CONTROL_SYSTEM_VALUE_FREE = {
+    "controllers",
+    "links",
+    "max_concurrent_drives",
+    "max_concurrent_readouts",
+    "line_switch_penalty_cycles",
+    "reference_clock_ghz",
+}
+
+
+def test_every_field_of_a_controller_is_said_to_read_values_or_not():
+    """Each field of Controller (and its coupling lines) and of
+    ControlSystem is classed as reading a program's values or not: a new one
+    must be classed before a call with kept lengths skips its check."""
+    import dataclasses
+
+    from cudaq_pulse import _kept_lengths
+
+    fields = {f.name for f in dataclasses.fields(pulse.Controller)} | {"coupling_lines"}
+    free = set(_kept_lengths._VALUE_FREE)
+    assert not free & _CONTROLLER_VALUE_READ
+    assert fields == free | _CONTROLLER_VALUE_READ
+    assert {f.name for f in dataclasses.fields(pulse.ControlSystem)} == _CONTROL_SYSTEM_VALUE_FREE
+    lines = [
+        __import__("cudaq_pulse.controller").controller.CouplingLine(0, amplitude_per_volt=0.5)
+    ]
+    with_lines = pulse.Controller(drive_lines=[0]).with_coupling_lines(lines)
+    assert _kept_lengths._limits_read_values(with_lines)
+    assert not _kept_lengths._limits_read_values(pulse.Controller(clock_ghz=2.0))

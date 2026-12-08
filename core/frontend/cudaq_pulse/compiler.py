@@ -19,6 +19,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import cached_property
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -767,6 +768,11 @@ class CompileOptions:
             int(m.line_switch_penalty_cycles),
         )
 
+    @cached_property
+    def _scheduler_args(self) -> tuple[str, int, int, int, int]:
+        # schedule_args(), made once: read by each call that is scheduled.
+        return self.schedule_args()
+
 
 # The error for ``bind(values)`` with the wrong number of *values*.
 def _bind_count_error(parameters: tuple[str, ...], values: Any) -> InvalidTypeError:
@@ -903,10 +909,6 @@ class ScheduledKernel:
         # What exporting each controller's part shares, until every part is
         # exported (``controller._Parts``); unset until the first export.
         "_export_parts",
-        # The last call's lengths and the module kept for them, of a module
-        # whose calls take the module kept for their lengths
-        # (``_kept_lengths``); unset on any other.
-        "_kept_last",
     )
 
     # Its controllers' clocks, when one is not the program clock or they
@@ -927,7 +929,6 @@ class ScheduledKernel:
     # How many values bind takes: set by a generic module's first bind.
     _arity: int
     _export_parts: _Parts
-    _kept_last: list[Any] | None
     # Whether its calls take the module kept for their lengths
     # (``_kept_lengths``).
     _takes_kept: ClassVar[bool] = False
@@ -1153,8 +1154,15 @@ class ScheduledKernel:
                 if v.__class__ is not float and v.__class__ is not int or v - v != 0.0:
                     arguments = self._checked_arguments()
                     break
+            args = self.options._scheduler_args
+            # A controller with its own clock counts its feedback latency in
+            # its cycles: the scheduler takes it in program cycles.
+            generic = self._generic
+            clocks = (self if generic is None else generic).clocks
+            if clocks is not None and clocks.readout_latency_cycles is not None:
+                args = (*args[:3], clocks.readout_latency_cycles, args[4])
             with self._lock:
-                module = self._module.specialize(list(arguments), [], *self.options.schedule_args())
+                module = self._module.specialize(list(arguments), [], *args)
             self._concrete_module = module
         return self._concrete_module
 
@@ -2128,7 +2136,7 @@ def _build(
             # them (_kept_lengths); a checked one, from _CheckedPerCall.
             from ._kept_lengths import keep
 
-            keep(lowered)
+            lowered = keep(lowered)
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)
@@ -2666,9 +2674,9 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
             raise _limit_error(lowered, violations)
     if exact:
         return lowered
-    from ._programs import _CheckedPerCall, _CheckedPlaced
+    from ._programs import _checked
 
-    return (_CheckedPerCall if lowered._role is None else _CheckedPlaced)(lowered)
+    return _checked(lowered)
 
 
 # ``_check_controller`` of *lowered* on a control system without
@@ -2683,9 +2691,9 @@ def _check_lanes(lowered: ScheduledKernel) -> ScheduledKernel:
             raise _limit_error(lowered, over)
     if exact:
         return lowered
-    from ._programs import _CheckedPerCall, _CheckedPlaced
+    from ._programs import _checked
 
-    return (_CheckedPerCall if lowered._role is None else _CheckedPlaced)(lowered)
+    return _checked(lowered)
 
 
 def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | None:

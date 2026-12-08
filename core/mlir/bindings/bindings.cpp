@@ -8127,7 +8127,9 @@ private:
     return timed;
   }
 
-  static constexpr size_t kKeptModules = 8;
+  // As many as a sweep that repeats its lengths has, past the
+  // specializations a module keeps (CUDAQ_PULSE_CACHE_SIZE).
+  static constexpr size_t kKeptModules = 64;
 
   /// Keep the module made for the latest new lengths with the latest few,
   /// at most kKeptModules and as many as the ops specialize() keeps.
@@ -8440,7 +8442,7 @@ private:
     // The module made for the latest lengths no call had before.
     Kept fresh;
     // The hashes of the latest lengths not kept yet (0: none).
-    std::array<size_t, 16> seen{};
+    std::array<size_t, 2 * kKeptModules> seen{};
     size_t nextSeen = 0;
     // For kept_call(): whether the last call took a kept module, that
     // module and the bits of that call's lengths.
