@@ -9,9 +9,12 @@ import hashlib
 import importlib.util
 import json
 import re
+import subprocess
+import sys
 import tarfile
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.error import HTTPError, URLError
 
 import pytest
@@ -757,3 +760,71 @@ def test_mlir_fetch_from_file(fetch_mlir, tmp_path, monkeypatch, capsys):
     target = cache / name
     assert capsys.readouterr().out.strip() == str(target)
     assert (target / _MLIR_CONFIG).is_file()
+
+
+def _native_package_tree(root):
+    package = root / "cudaq_pulse"
+    for folder, name in (("_native", "_cudaq_pulse_native"), ("backends", "_walk_native")):
+        (package / folder).mkdir(parents=True)
+        (package / folder / f"{name}.cpython-312-x86_64-linux-gnu.so").write_bytes(b"")
+    (package / "lib").mkdir()
+    (package / "lib" / "libpulse_runtime.so").write_bytes(b"")
+    return root
+
+
+def _fake_nm(names):
+    def run(command, **kwargs):
+        out = "".join(f"0000000000000000 T {n}\n" for n in names[Path(command[-1]).name])
+        return subprocess.CompletedProcess(command, 0, stdout=out, stderr="")
+
+    return run
+
+
+def test_check_native_exports_builds_the_nm_command_and_keeps_the_last_field(monkeypatch, tmp_path):
+    tool = _load("check-native-exports")
+    library = tmp_path / "libx.so"
+    library.write_bytes(b"")
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(
+            command, 0, stdout="0000 T first\n  U second\n\n", stderr=""
+        )
+
+    monkeypatch.setattr(tool, "subprocess", SimpleNamespace(run=run))
+    assert tool.exported_symbols(library) == ["first", "second"]
+    assert calls == [["nm", "-D", "--defined-only", str(library)]]
+    monkeypatch.setattr(tool.sys, "platform", "darwin")
+    assert tool.exported_symbols(library) == ["first", "second"]
+    assert calls[-1] == ["nm", "-gU", str(library)]
+
+
+def test_check_native_exports_refuses_a_tree_without_the_extensions(monkeypatch, tmp_path, capsys):
+    tool = _load("check-native-exports")
+    (tmp_path / "cudaq_pulse").mkdir()
+    monkeypatch.setattr(sys, "argv", ["check-native-exports.py", str(tmp_path)])
+    assert tool.main() == 1
+    assert "expected one _cudaq_pulse_native extension" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("main_count, walk_count, expect_fail", [(3, 2, True), (2, 2, False)])
+def test_check_native_exports_fails_only_an_over_limit_extension(
+    monkeypatch, tmp_path, capsys, main_count, walk_count, expect_fail
+):
+    tool = _load("check-native-exports")
+    root = _native_package_tree(tmp_path)
+    names = {
+        "_cudaq_pulse_native.cpython-312-x86_64-linux-gnu.so": [
+            f"main_{i}" for i in range(main_count)
+        ],
+        "_walk_native.cpython-312-x86_64-linux-gnu.so": [f"walk_{i}" for i in range(walk_count)],
+        "libpulse_runtime.so": [f"runtime_{i}" for i in range(40)],
+    }
+    monkeypatch.setattr(tool, "subprocess", SimpleNamespace(run=_fake_nm(names)))
+    monkeypatch.setattr(tool, "import_ms", lambda *args: 0.0)
+    monkeypatch.setattr(sys, "argv", ["check-native-exports.py", str(root), "--max-exports", "2"])
+    assert tool.main() == (1 if expect_fail else 0)
+    out = capsys.readouterr().out
+    assert ("FAIL: 3 exports, more than 2" in out) == expect_fail
+    assert "FAIL: 40 exports" not in out
