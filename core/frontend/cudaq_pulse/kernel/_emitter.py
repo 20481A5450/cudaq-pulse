@@ -1708,36 +1708,8 @@ class _Loop:
 
     def __init__(self, rng: range):
         self.rng = rng
-        # A range that ends past _WATCHED_AFTER has its first rounds written
-        # out watched (_watched), made as cheaply as its own iterator and
-        # without a branch, so that the line runs once either way.
-        self.it = _ITERATORS[rng.stop > _WATCHED_AFTER](rng)
+        self.it = iter(rng)
         self.rolled: bool | None = None  # None until the header decides
-
-
-# The end of a range() past which a loop's first rounds written out are
-# watched against the trace's limit (kernel/_watched.py): a loop of fewer
-# rounds reaches it only with thousands of operations a round, where the
-# stop at the limit comes soon enough.
-_WATCHED_AFTER = 1 << 16
-
-
-def _watched(rng: range) -> Any:
-    """The rounds of a range() loop that ends past _WATCHED_AFTER: a
-    generator, made without running a line, whose first round, asked by the
-    tracer, runs kernel/_watched.py. A loop kept rolled never asks for one;
-    asked by another (idle replacement's peel), it gives the range's."""
-    caller = sys._getframe(1)
-    if caller.f_code is not PulseIREmitter._loop.__code__:
-        yield from iter(rng)
-        return
-    from ._watched import rounds
-
-    yield from rounds(caller.f_locals["loop"], iter(rng), caller)
-
-
-# The iterator of a range() loop, by whether it ends past _WATCHED_AFTER.
-_ITERATORS = (iter, _watched)
 
 
 class _NotRollableError(Exception):
@@ -4228,9 +4200,6 @@ class PulseIREmitter:
                     code="wrong_argument",
                 )
 
-        # A function or kernel of the kernel's own runs: the rounds of a
-        # loop being watched (kernel/_watched.py) are then not projected.
-        self.b.inlined = True
         helper = self.__class__(
             self.b,
             fn_globals=fn.__globals__,

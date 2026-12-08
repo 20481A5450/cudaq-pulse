@@ -590,10 +590,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   1,000,000,000,000,001 in all: ...); keep it rolled (...), or raise
   compile(max_traced_operations=...)`. A `range()` loop of many rounds whose body is
   plain (no `break` or `return`, no Python-level `if`, no attribute or
-  method, no call into a function of the kernel's own) and whose first
-  rounds each trace as many operations is refused as soon as those are
-  traced, where its rounds would pass the limit; any other kernel when its
-  trace reaches it. It holds whatever the control system;
+  method, no call into a function of the kernel's own) and whose rounds,
+  watched a few at a time once the trace has grown to a few thousand
+  operations, each trace as many operations is refused as soon as those
+  are traced, where its rounds would pass the limit; any other kernel when
+  its trace reaches it. A trace that stays small runs none of this. It holds whatever the control system;
   `compile(..., max_traced_operations=n)` sets another limit. A loop that
   stays rolled traces its body once, whatever its rounds.
 - **A program past its controller's longest program is refused in one set

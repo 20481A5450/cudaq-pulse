@@ -3570,7 +3570,7 @@ def _checked(lowered: ScheduledKernel, machine: Any, limits: Controller | None) 
         over = _over_concurrency(lowered)[0]
     if limits is None:
         return over
-    found = _compile_check(lowered, limits)[0]
+    found = _counted_check(lowered, limits)[0]
     if any(len(line) > 2 for line in limits._all_lines):
         from ._shared_lines import against
 
@@ -3593,23 +3593,31 @@ def _checked(lowered: ScheduledKernel, machine: Any, limits: Controller | None) 
     return [*found, *over] if over else found
 
 
-def _compile_check(
+def _counted_check(
     lowered: ScheduledKernel, limits: Controller | None, system: ControlSystem | None = None
 ) -> tuple[Sequence[str], bool]:
-    """The limits *lowered* exceeds whatever its float values, and whether
-    that is exact: ``False`` when some values may exceed others. With
-    *system*, of its controllers (*limits* is then its only one, or ``None``).
-    The instructions a controller holds (``max_instructions``) are counted
-    after its other limits are checked (``_instruction_violations``)."""
-    found, exact = _limits_check(lowered, limits, system)
+    """``_compile_check``, with the instructions each controller holds
+    (``max_instructions``) counted after its other limits are checked."""
+    found, exact = _compile_check(lowered, limits, system)
+    return _with_instructions(lowered, limits, system, found), exact
+
+
+def _with_instructions(
+    lowered: ScheduledKernel,
+    limits: Controller | None,
+    system: ControlSystem | None,
+    found: Sequence[str],
+) -> Sequence[str]:
+    """*found*, the other violations, and after them those of
+    ``max_instructions`` (``_instruction_violations``)."""
     counted = _instruction_violations(lowered, limits, system)
     if not counted:
-        return found, exact
+        return found
     if type(found) is list:
-        return [*found, *counted], exact
+        return [*found, *counted]
     from ._loops import joined
 
-    return joined(found, counted), exact
+    return joined(found, counted)
 
 
 def _instruction_violations(
@@ -3831,12 +3839,16 @@ def _flattened(
             weights.append((times, first and not any(item.get("iteration", ())), outer))
 
 
-def _limits_check(
+def _compile_check(
     lowered: ScheduledKernel, limits: Controller | None, system: ControlSystem | None = None
 ) -> tuple[Sequence[str], bool]:
-    """``_compile_check`` but ``max_instructions``."""
+    """The limits *lowered* exceeds whatever its float values, and whether
+    that is exact: ``False`` when some values may exceed others. With
+    *system*, of its controllers (*limits* is then its only one, or ``None``).
+    The instructions a controller holds (``max_instructions``) are counted
+    apart (``_with_instructions``)."""
     if system is not None and system._one_box:
-        found, exact = _limits_check(lowered, limits)
+        found, exact = _compile_check(lowered, limits)
         if not system._placement:
             return found, exact
         if lowered.parameters or (lowered._role is not None and lowered._role.slots > 0):

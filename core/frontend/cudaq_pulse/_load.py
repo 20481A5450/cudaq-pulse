@@ -314,12 +314,6 @@ def load(
     else:
         options = CompileOptions.make(schedule=schedule, control_system=control_system)
     machine = options.machine
-    controllers = (
-        (machine.controller,)
-        if machine.controller is not None
-        else (() if machine._system is None else tuple(machine._system.controllers))
-    )
-    longest = any(controller.max_program_duration is not None for controller in controllers)
     # A rebind of a length (_Read.again) loads with what its first load
     # read, and with a copy of its read of the module (``held``). The state
     # is this load's alone: a load nested in it reads its own module.
@@ -474,7 +468,7 @@ def load(
                     )
                 return program
             raise _past_the_longest_program(error, "other") from None
-    elif delayed or longest:
+    elif delayed or machine._longest:
         # The schedule as written is in scheduled time: it is held to the
         # controllers' longest programs as the passes hold a schedule they
         # make, then each line's delay is applied to it, as the passes apply
@@ -484,7 +478,7 @@ def load(
 
         latency = _schedule_args(options, clocks)[3]
         try:
-            if longest:
+            if machine._longest:
                 bound.check_program_limits(latency)
             if delayed:
                 bound.apply_line_delays(latency)

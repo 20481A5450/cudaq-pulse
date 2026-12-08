@@ -17,6 +17,7 @@ from collections.abc import Callable, Generator
 from typing import Any
 
 from ..classical import _LIST_NAME, _RESERVED_KEYS, _unsized_names
+from ._unroll import MAX_TRACED_OPERATIONS as _MAX_TRACED_OPERATIONS
 from .ir_builder import (
     MAX_CYCLES,
     UNDEFINED_VID,
@@ -362,6 +363,10 @@ class PackedIRBuilder:
 
     # Loops and measurement-conditioned branches become region records.
     supports_regions = True
+    # (loop, operations a round, the trace's projected total) of a loop
+    # whose first rounds, written out, show it passes max_operations
+    # (kernel/_watched.py): set on the builder only then.
+    estimated: tuple[Any, int, int] | None = None
     # The grid of a (role, qudit) line, in program cycles; compile() sets it
     # when a controller runs a coarser clock. None: every line is 1.
     line_grid: Callable[[str, int], int] | None = None
@@ -465,13 +470,9 @@ class PackedIRBuilder:
         self.unroll_threshold: int | None = None
         # The most operations the trace may hold (compile's
         # max_traced_operations), checked as the buffer grows.
-        self.max_operations: int | None = None
+        self.max_operations: int | None = _MAX_TRACED_OPERATIONS
         # Unrolled loop id -> (iterations done, op count) at the last check.
         self._limit_checks: dict[int, tuple[int, int]] = {}
-        # (loop, operations a round, the trace's projected total) of a loop
-        # whose first rounds, written out, show it passes max_operations
-        # (kernel/_watched.py).
-        self.estimated: tuple[Any, int, int] | None = None
         # What the traced kernel returned.
         self.returned: Any = None
         # Float arguments that reached an integer (a duration, a cast to
@@ -512,6 +513,11 @@ class PackedIRBuilder:
             from ._emitter import note_unrolled_progress
 
             note_unrolled_progress(self._op_count, self._limit_checks)
+        # A long loop being written out has its next rounds watched, so that
+        # one that passes the limit is refused then (kernel/_watched.py).
+        from ._watched import watch
+
+        watch()
         self._cap = min(self._cap, self._cur + n + limit - self._op_count + 1)
 
     def limit_cycles(self, cycles: int) -> None:

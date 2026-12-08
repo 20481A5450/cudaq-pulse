@@ -575,14 +575,7 @@ _FIRST_COMPILE = {
     # (loaded there) where a name is neither in the table nor range, and
     # their keywords handed over as one argument. None of it runs in a
     # program that takes neither a coupling line nor a move line.
-    # And 94 nodes over the module's 31,596 (31,647 -> 31,690): a range
-    # that ends past 65,536 gets a generator (_watched) in place of its own
-    # iterator, chosen without a branch, which hands its first rounds
-    # written out to kernel/_watched.py (loaded there) to count against the
-    # trace's limit; and entering a function or kernel of the kernel's own
-    # notes it on the builder (``inlined``), so that the rounds that did
-    # are not projected.
-    "cudaq_pulse.kernel._emitter": 31_690,
+    "cudaq_pulse.kernel._emitter": 31_647,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

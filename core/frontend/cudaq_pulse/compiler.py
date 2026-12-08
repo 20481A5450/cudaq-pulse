@@ -32,7 +32,6 @@ from .kernel._schedule_blocks import check_root_schedule, root_schedule
 from .kernel._unroll import (
     DEFAULT_UNROLL_THRESHOLD,
     MAX_TRACED_OPERATIONS,
-    resolve_max_traced_operations,
     resolve_unroll_threshold,
 )
 from .kernel.ir_builder import CompilationError, SymbolicValueError
@@ -333,6 +332,11 @@ class _MachineModel:
     # capabilities every program is checked against.
     _system: ControlSystem | None = field(default=None, repr=False)
     _plain: bool = field(init=False, repr=False, compare=False)
+    # Whether one of its controllers has a longest program, or holds a
+    # number of instructions: not fields, set only where one has, so that a
+    # program is held to them only then (load, _check_controller).
+    _longest = False
+    _counts_instructions = False
     if TYPE_CHECKING:
         # The drives and readouts the rcp schedules play at once: the limits
         # given, else _RCP_DRIVES and _RCP_READOUTS. Not fields, as _bare.
@@ -388,6 +392,16 @@ class _MachineModel:
             and not self._line_delays
             and not lanes,
         )
+        held = (
+            (self.controller,)
+            if self.controller is not None
+            else (() if self._system is None else self._system.controllers)
+        )
+        for controller in held:
+            if controller.max_program_duration is not None:
+                object.__setattr__(self, "_longest", True)
+            if controller.max_instructions is not None:
+                object.__setattr__(self, "_counts_instructions", True)
         if isinstance(self.links, _Links):
             # Another model's links, as dataclasses.replace passes them: by
             # id, with their names beside them.
@@ -650,8 +664,8 @@ class CompileMetrics:
 
 @dataclass(frozen=True)
 class CompileOptions:
-    """Passes, schedule policy, control system, unroll threshold, the most
-    operations a trace holds and unit warnings of a compilation.
+    """Passes, schedule policy, control system, unroll threshold, unit
+    warnings and the most operations a trace holds of a compilation.
     ``unroll_threshold`` is a non-negative ``int``, 8 by default; 0 never
     unrolls. ``max_traced_operations`` is a positive ``int``, 100,000,000
     by default (see ``cudaq_pulse.compile``)."""
@@ -661,11 +675,14 @@ class CompileOptions:
     machine: _MachineModel = _DEFAULT_MACHINE
     flatten_schedules: bool = False
     unroll_threshold: int = DEFAULT_UNROLL_THRESHOLD
-    max_traced_operations: int = MAX_TRACED_OPERATIONS
-    # Not a field, so making and comparing options costs no more: a
-    # compilation with unit warnings has options of a subclass
-    # (kernel/_unit_warnings.py).
+    # Not fields, so making and comparing options costs no more: a
+    # compilation with unit warnings (``units``), or that compile() gave
+    # its own max_traced_operations, has options of a subclass
+    # (kernel/_unit_warnings.py, kernel/_trace_limit.py) whose
+    # ``unit_warnings`` is set, so that ``build`` traces with ``tracer``.
     unit_warnings = False
+    units = False
+    max_traced_operations = MAX_TRACED_OPERATIONS
 
     def tracer(self, builder: Any, target: QuantumSystem) -> Any:
         """The tracer of a compilation whose ``unit_warnings`` is set: the
@@ -683,7 +700,6 @@ class CompileOptions:
         flatten_schedules: bool = False,
         unroll_threshold: int | None = None,
         unit_warnings: bool = False,
-        max_traced_operations: int | None = None,
     ) -> CompileOptions:
         if not isinstance(schedule, str):
             raise InvalidTypeError(
@@ -734,9 +750,6 @@ class CompileOptions:
             machine,
             bool(flatten_schedules),
             resolve_unroll_threshold(unroll_threshold),
-            MAX_TRACED_OPERATIONS
-            if max_traced_operations is None
-            else resolve_max_traced_operations(max_traced_operations),
         )
         if unit_warnings:
             from .kernel._unit_warnings import with_unit_warnings
@@ -1780,9 +1793,6 @@ def _build(
         flatten_schedules=options.flatten_schedules,
     )
     builder.unroll_threshold = options.unroll_threshold
-    # Checked as the buffer grows, which stops a runaway loop by name, and
-    # once the trace ends.
-    builder.max_operations = most = options.max_traced_operations
     # A coupled system's tones are a Mapping that works higher ones out when
     # read; the emitter only calls .get on it.
     builder.line_tones = target._line_tones  # type: ignore[assignment]
@@ -1799,11 +1809,6 @@ def _build(
             builder.returned = _trace_kernel_with_builder(fn, builder, trace_args, checked)
         else:
             builder.returned = _trace_kernel_with_builder(fn, builder, trace_args)
-        traced = builder._op_count
-        if traced > most:
-            from .kernel._emit_errors import trace_limit_error
-
-            raise trace_limit_error(traced, most, {})
         needed = tuple(sorted(builder.structural & set(parameters)))
         if needed:
             error = SymbolicValueError(
@@ -1842,7 +1847,7 @@ def _build(
         routes = builder.routes
         links = [link for link, _, _ in routes] if routes else []
         metrics.trace_ms = (time.perf_counter() - t0) * 1000
-        metrics.op_count = traced
+        metrics.op_count = builder._op_count
 
         t0 = time.perf_counter()
         if slots:
@@ -2599,6 +2604,10 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
     # without values is not one any call plays.
     if lowered.scheduled and lowered.waits is None:
         violations, exact = _compile_check(lowered, limits, system)
+        if machine._counts_instructions:
+            from .controller import _with_instructions
+
+            violations = _with_instructions(lowered, limits, system, violations)
         over, known = _over_concurrency(lowered)
         if over:
             if type(over) is list:
@@ -2920,8 +2929,11 @@ def compile[**P](
         flatten_schedules,
         kernel.unroll_threshold if unroll_threshold is None else unroll_threshold,
         unit_warnings,
-        max_traced_operations,
     )
+    if max_traced_operations is not None:
+        from .kernel._trace_limit import limited
+
+        options = limited(options, max_traced_operations)
     if loop_exit is not None:
         from .kernel._loop_exit import compiling
 

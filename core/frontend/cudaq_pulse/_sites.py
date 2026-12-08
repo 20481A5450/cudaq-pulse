@@ -44,11 +44,11 @@ from __future__ import annotations
 import math
 import numbers
 import operator
-import types
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ._errors import CompilationError
+from .kernel._watched import Watched
 
 if TYPE_CHECKING:
     from .kernel._emitter import PulseIREmitter
@@ -70,13 +70,13 @@ _MOST_WIDENINGS = 3
 _MOST_PEELED = 3
 _MOST_WRITTEN_OUT = 1024
 
-# A range's own iterators, and the generator of a loop of many rounds whose
-# first rounds are watched against the trace's limit (kernel/_emitter.py,
-# _watched), which then runs as the range's.
+# A range's own iterators, and the iterator of a loop of many rounds whose
+# next rounds are watched against the trace's limit (kernel/_watched.py),
+# which runs as the range's.
 _RANGE_ITERATORS: tuple[type, ...] = (
     type(iter(range(0))),
     type(iter(range(1 << 64))),
-    types.GeneratorType,
+    Watched,
 )
 
 # A path state is ``(sites, outcomes)``: ``sites`` a tuple of sites in the
