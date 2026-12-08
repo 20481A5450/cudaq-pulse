@@ -758,7 +758,7 @@ def GetCurrentTimeOp : PulseOp<"get_current_time", [Pure]> {
   let summary = "Get the current time of a line as a timepoint";
   let description = [{
     The time a line has reached, as a `!pulse.timepoint`. The line is not
-    consumed: a line may be read any number of times,     and then played on,
+    consumed: a line may be read any number of times, and then played on,
     and a read inside a loop of a line the loop does not carry reads the
     same time every iteration.
 
@@ -1044,14 +1044,14 @@ def ScheduleBlockOp : PulseOp<"schedule_block", [
     then places the whole block at one start time, so the relative timing of
     the ops inside is the same wherever the block appears.
 
-    Lines, tones and measurements cross the boundary explicitly, as with
-    `scf.for` iteration arguments: each operand is passed to the matching
-    block argument, and the `pulse.yield` operands become the results. A
-    line or tone that enters the block continues as one of its results.
-    Values of other types (waveforms, constants) may be used from the
-    enclosing region directly. The verifier requires the body to end in
-    `pulse.yield` and refuses a line, tone, measurement or link used inside
-    it that did not enter as an operand.
+    Drive, readout and move lines, tones and measurements cross the
+    boundary explicitly, as with `scf.for` iteration arguments: each operand
+    is passed to the matching block argument, and the `pulse.yield` operands
+    become the results. A line or tone that enters the block continues as
+    one of its results. Values of other types (waveforms, constants) may be
+    used from the enclosing region directly. The verifier requires the body to end in
+    `pulse.yield` and refuses a drive, readout or move line, a tone, a
+    measurement or a link used inside it that did not enter as an operand.
 
     ```mlir
     %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
@@ -1145,12 +1145,12 @@ def CallOp : PulseOp<"call", [
     line and tone argument (`@x.delay3.3` for one line and its tone 3
     cycles late), stating `pulse.line_delays` and placed.
 
-    The verifier refuses an argument that is not a line, tone,
-    measurement, link, `f64` or `i64`; a call of a name that is no function
-    of the module, or only a declaration; a call whose types are not the
-    callee's; and a call with only one of `start_cycles` and
-    `duration_cycles`. A placed call needs a callee that records its
-    `pulse.length_cycles`, and lasts at least that long.
+    The verifier refuses an argument that is not a drive, readout or move
+    line, a tone, a measurement, a link, an `f64` or an `i64`; a call of a
+    name that is no function of the module, or only a declaration; a call
+    whose types are not the callee's; and a call with only one of
+    `start_cycles` and `duration_cycles`. A placed call needs a callee that
+    records its `pulse.length_cycles`, and lasts at least that long.
 
     ```mlir
     func.func private @x90(%d: !pulse.drive_line, %t: !pulse.tone)

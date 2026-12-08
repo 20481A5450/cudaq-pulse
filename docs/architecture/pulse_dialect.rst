@@ -280,9 +280,9 @@ Two operations keep a group of operations together in time.
 policy and placed at one start; scheduling inlines it, so later passes see
 flat IR. ``pulse.call`` runs a function of the module that has a schedule of
 its own, ``pulse.length_cycles`` long, at one start; each timed op of the
-callee keeps its start relative to the call's. Both take the lines, tones
-and measurements that cross into them as operands, and return those that
-leave.
+callee keeps its start relative to the call's. Both take the drive, readout
+and move lines, tones and measurements that cross into them as operands, and
+return those that leave.
 
 A device's gates are kept as calls' callees. The ``"calibrations"`` block of
 a system file (:doc:`../user_guide/calibrations`) holds each gate as the text
