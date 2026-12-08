@@ -779,7 +779,13 @@ an ``scf.if``, a loop's carried value or the argument of a function a
 ``pulse.call`` runs. A schedule block, and a select whose condition no
 measurement gives (a value argument compared, say) and is not a constant,
 beside a coupling line are refused by name. Its exports
-are refused as a compiled program's are.
+are refused as a compiled program's are; a backend reads its pulses on
+coupling lines through the walk of the scheduled program. A call may hand
+its function coupling lines, as it hands drive and readout lines: a
+calibration definition that gets coupling lines (a flux CZ) is called with
+the coupling lines of its qudits, and the call is placed, with and without
+``schedule=``, by the function's use of each of its lines
+(:doc:`../architecture/calibration_database`).
 
 Assembly is the form to pass between different builds: it holds an
 operation's properties by name. Bytecode holds them by position, in the

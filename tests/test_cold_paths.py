@@ -219,9 +219,10 @@ def test_a_name_with_no_close_match_loads_no_difflib(tmp_path):
 
 
 def test_not_of_a_negated_measurement_result_hands_nothing_on(tmp_path):
-    # The handler of not hands only the truth of a condition on answers to
-    # kernel._conditions.held, which loads kernel._loop_bits; not of a
-    # negated measurement result runs the handler's test alone.
+    # The handler of not hands not of a negated value to
+    # kernel._conditions.held, which loads kernel._loop_bits only for the
+    # truth of a condition on answers; not of a negated measurement result
+    # loads nothing more.
     code = (
         "import sys\nimport cudaq_pulse as p\n\n@p.kernel\ndef k(q):\n"
         "    d = get_drive_line(q)\n    r = get_readout_line(q)\n"
@@ -638,7 +639,7 @@ def test_a_module_the_first_compile_imports_stays_under_its_ceiling(module):
 #   come, an instruction that names one numbered 128 or above takes a second
 #   instruction (``EXTENDED_ARG``) each time it runs, and the function has
 #   more than 128: a name added before the last ones moves them up by one.
-#   The handler of ``not`` hands the truth of a condition on answers to
+#   The handler of ``not`` hands ``not`` of a negated value to
 #   ``kernel._conditions.held`` by an import inside the function, which
 #   costs a kernel without such a ``not`` nothing only because
 #   ``_conditions`` and ``held`` are names the function has for other uses.
@@ -653,12 +654,13 @@ def test_a_module_the_first_compile_imports_stays_under_its_ceiling(module):
 # anything on, so a handler made longer, or a name added, is seen on the
 # interpreter that numbers it so.
 #
-# The handler of ``not`` is at that limit: the jump over it spans 255 units
-# on CPython 3.15 (254 on 3.14, 244 on 3.13, 223 on 3.12). Any code added
-# to it, even a statement that does nothing, makes the tests below fail on
-# 3.15. Do not change a count to make them pass: put what only some kernels
-# run into ``kernel._conditions.held`` (or another function of a module
-# loaded on first use), or make the handler shorter elsewhere.
+# The handler of ``not`` is below that limit: the jump over it spans 219
+# units on CPython 3.15 (218 on 3.14, 209 on 3.13, 189 on 3.12), and 37
+# more units added to it make the tests below fail on 3.15 (three more
+# made them fail on 3.14 and 3.15 once). Do not change a count to make them
+# pass: put what only some kernels run into ``kernel._conditions.held`` (or
+# another function of a module loaded on first use), or make the handler
+# shorter elsewhere.
 #
 # A CPython release can compile the same source to other code. On a release
 # the counts were not taken on, a test whose count does not hold is skipped
