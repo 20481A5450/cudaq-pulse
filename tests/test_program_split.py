@@ -285,13 +285,14 @@ def rounds_of(q, a, rounds: int):
         sync(d, r)
 
 
-def controller(shot=None, **limits):
+def controller(shot=None, steps=1, **limits):
     return Controller(
         drive_lines=[0, 1],
         readout_lines=[ReadoutLine([1, 3], max_concurrent_tones=2)],
         supports=NO_LOOPS,
         max_line_instructions=limits or {"drive": 1000},
         shot=shot,
+        cycles_per_timestep=steps,
     )
 
 
@@ -386,3 +387,25 @@ def test_a_loaded_program_is_split_as_a_compiled_one():
     assert loaded.program_starts == compiled.program_starts
     for a, b in zip(loaded.programs, compiled.programs, strict=True):
         assert list(a.schedule) == list(b.schedule)
+
+
+def test_a_controller_with_a_timestep_splits_on_it():
+    # Every operation of the kernel lasts a whole 8 cycles; the controller
+    # starts operations only every 8 of its cycles, on the program clock.
+    lowered = pulse.compile(
+        rounds_of, quantum_system=LADDER, control_system=controller(CONTINUE, steps=8)
+    ).lower(Q[0], Q[1], 1000)
+    assert len(lowered.programs) > 1
+    assert all(start % 8 == 0 for start in lowered.program_starts)
+    whole = rows(
+        pulse.compile(
+            rounds_of, quantum_system=LADDER, control_system=controller(None, steps=8, drive=10**6)
+        )
+        .lower(Q[0], Q[1], 1000)
+        .export_to_controller()
+    )
+    stitched = []
+    for k, (piece, start) in enumerate(zip(lowered.programs, lowered.program_starts, strict=True)):
+        assert check(piece) == []
+        stitched += rows(piece.export_to_controller(), start, k * 2000.0)
+    assert_same(whole, sorted(stitched, key=lambda row: row[:3]))

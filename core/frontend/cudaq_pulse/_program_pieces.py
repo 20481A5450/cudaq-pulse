@@ -95,7 +95,7 @@ def window(lowered: ScheduledKernel, start: int, end: int, extra_ns: float) -> S
     """The program of *lowered* from cycle *start* to *end*, as a program of
     its own (``PulseModule.program_window``), its tones' phases *extra_ns*
     further on."""
-    from .compiler import ScheduledKernel
+    from .compiler import _lowered
 
     module = lowered._concrete()
     try:
@@ -106,8 +106,12 @@ def window(lowered: ScheduledKernel, start: int, end: int, extra_ns: float) -> S
             f"the program cannot be cut at cycles {start} and {end}: {error}",
             code="controller_limit",
         ) from None
-    return ScheduledKernel(
+    # On the whole program's clocks: a controller's timestep holds for each
+    # program, which starts on it (every cut is on it).
+    return _lowered(
         made,
+        lowered.clocks,
+        None,
         quantum_system=lowered.quantum_system,
         metrics=lowered.metrics,
         parameters=(),
@@ -125,8 +129,10 @@ def _not_split(lowered: ScheduledKernel, system: ControlSystem | None) -> str | 
         return "it calls classical functions"
     if lowered.waits is not None:
         return "a wait's length is a float value"
-    if lowered.clocks is not None or lowered.fine_delays is not None:
-        return "its controller has a clock or line delays of its own"
+    if lowered.fine_delays is not None:
+        return "its lines have delays"
+    if lowered.clocks is not None and any(c.ratio != 1 for c in lowered.clocks.controllers):
+        return "its controller has a clock of its own"
     if lowered._role is not None:
         return "it takes runtime qudits"
     return None
@@ -197,6 +203,10 @@ def split(
             f"{shot.programs_per_shot} (Shot.programs_per_shot)",
         ]
     places, gave_up = legal_cuts(_events(lowered), tones)
+    if lowered.clocks is not None:
+        # Each program starts on every controller's timestep.
+        grid = lowered.clocks.lcm
+        places = [place for place in places if place % grid == 0]
     if not places:
         reason = (
             "the controller does not state "
