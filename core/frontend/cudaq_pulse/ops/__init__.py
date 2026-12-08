@@ -601,8 +601,11 @@ def custom(duration: int | Time, envelope_fn: Callable[[float], float]) -> Wavef
 def custom_samples(samples: Sequence[float], sample_rate_ghz: float | None = None) -> Waveform:
     """Create a waveform from pre-computed sample data.
 
-    Each sample is held until the next. The samples are made for one rate,
-    and play only on lines at that rate: by default one per clock cycle of
+    Each sample is held until the next. One waveform holds at most 252
+    samples (250 at a controller's own rate), the length of one sample
+    record; more samples than that are a ``CompilationError`` when the
+    kernel compiles. Use consecutive drives for a longer envelope. The samples are made
+    for one rate, and play only on lines at that rate: by default one per clock cycle of
     the quantum system (``QuantumSystem.clock_ghz``), or *sample_rate_ghz*. A line plays its
     controller's rate, its ``sample_rate_ghz``; samples made for another rate are a
     ``CompilationError``, never a change in how long they last. Resample
