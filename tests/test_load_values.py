@@ -713,7 +713,13 @@ def test_a_value_sets_a_length_in_a_called_function(system, placed):
     # The marks the loader puts on the values while it folds them are gone.
     assert "pulse.value_of" not in program.generic.mlir()
     if placed:
-        with pytest.raises(pulse.InvalidValueError, match="'gap' sets a length"):
+        # Loaded again as written: the call states it lasts 40 cycles, and
+        # echo lasts 56 with the new gap.
+        with pytest.raises(
+            pulse.CompilationError,
+            match="shot calls echo, which lasts 56 cycles with the numbers the call passes, "
+            "and the call states duration_cycles = 40",
+        ):
             program.rebind({"gap": 24.0})
     else:
         # The function is timed again for the new length (tests/test_rebind_lengths.py).

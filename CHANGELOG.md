@@ -13,6 +13,35 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Coupling lines in calibration definitions.** A definition in a system
+  file's `"calibrations"` block may get coupling lines
+  (`pulse.get_coupling_line` of one or more of its qudits) and drive them at
+  baseband (`pulse.drive_baseband`), so a gate made by a flux pulse is one
+  definition: a CZ that drives a coupler and one qudit's own tuning, turns
+  both drive tones and holds both drive lines, every number a value. The
+  callee takes each coupling line after every qudit's lines, in the order the
+  definition gets them, and states which qudits each reaches
+  (`pulse.coupling_qudits`); a call that hands it the coupling line of other
+  qudits is refused, naming both. `pulse.load(..., schedule=)` places calls
+  in a program that holds a coupling line, a call that takes coupling lines
+  included, as it places any call: by the function's use of each line, with
+  each coupling line's delay and timestep, and a pulse on one takes no lane
+  under resource limits. `rebind` gives such a program new values and
+  lengths, the program a fresh `load` gives. A backend that plays coupling
+  lines reads each pulse on one through the walk of the scheduled program
+  with its waveform and amplitude; the exports keep refusing such a program.
+  A coupling line driven at a tone in a definition is refused, yet.
+- **A call loaded as written runs its function timed for its numbers.**
+  Without `schedule=`, a call that passes a number setting a length in the
+  function it runs now runs the function timed for that number, as with
+  `schedule=`, where it used to be refused (`duration_cycles is 16, but the
+  operation takes 24 cycles`). A call may state its start alone
+  (`<{start_cycles = 16 : i64}>`) and then lasts its function's length; one
+  that states its length too must state that one, or is refused naming both.
+  `rebind` of such a length loads the program again where it used to refuse
+  it: every stated start is kept, and a call that runs into what follows it
+  is refused. One gate definition now serves qudits whose gates differ only
+  in their lengths.
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate
   definitions built in Python.** The keyword gives a quantum system all its
   calibration definitions, each Pulse MLIR text by its name, so adding,
@@ -2430,6 +2459,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line may start there earlier than before, as soon as its last pulse has
   ended as played. Programs whose lines have no delay, or whose tones play
   on one line each, are scheduled as before.
+- **The timeline labels each row with its line's role and qudits, in line order.**
+  `plot_schedule` of a scheduled kernel labelled rows only `line 0`, `line 1`,
+  ... in the order each line first played, so a figure did not say which row
+  was which qudit's line and could reorder between schedules. Rows are now
+  `drive q0`, `readout q0`, `coupling q1-q2` (the line's name for a named
+  line), ordered by line number, links last as before. A plain list of events
+  still draws `line N`.
 - **`pulse.load` of a function that calls many distinct functions takes
   time linear in their number.** Loading looked up the function each call
   runs by walking the module, to keep it, to place the call and to write it
@@ -5056,6 +5092,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   ns in examples 19 and 20), where it was the nearest cycle. The Uhrig
   sequence of `examples/13_dynamical_decoupling.py` places its pulses with
   `pulse.round_duration`, which changes nothing on such a line.
+- **`shape_key`, `shape_known` and `sample_waveform` refuse a waveform node
+  with malformed fields by name.** A node with a shape whose fields were not
+  those of an exported waveform failed inside them: a `"scale"` or `"neg"`
+  without an operand under `"of"` with `KeyError` or `IndexError`,
+  parameters that are not a mapping with `AttributeError`, and samples or
+  operands that are not a list with a bare `TypeError`. They now raise
+  `InvalidValueError` for a missing operand and `InvalidTypeError` for a
+  field of the wrong type, the same from each, naming the node and the
+  field. Well-formed nodes give the same keys and samples as before.
 ## [0.1.0] - 2026-11-13
 
 The first public release, a research preview: APIs, dialects and numerical

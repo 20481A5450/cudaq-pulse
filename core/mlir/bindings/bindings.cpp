@@ -4494,6 +4494,13 @@ public:
   /// one: where event_tree(limit) is events(), the readout events() refuses
   /// is refused here, with its error. None for more events than an int64_t
   /// counts.
+  /// Whether the module holds a pulse.call: what load asks of a module it
+  /// reads as written, whose calls a rebind of a length times again.
+  bool holds_call() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return pulse::moduleHasCalls(*module_);
+  }
+
   std::optional<int64_t> event_count(int64_t limit) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     // The first readout events() refuses, in the order it lists them: it
@@ -12543,6 +12550,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "Schedule pulse operations", nb::arg("policy"),
            nb::arg("max_drives") = 4, nb::arg("max_readouts") = 2,
            nb::arg("readout_latency") = 0, nb::arg("switch_penalty") = 0)
+      .def("holds_call", &PulseModule::holds_call,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "Whether the module holds a pulse.call")
       .def("event_count", &PulseModule::event_count, nb::arg("limit"),
            "The number of events event_tree(limit) lists or stands for, "
            "refusing what it refuses")
