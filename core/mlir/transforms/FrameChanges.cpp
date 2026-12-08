@@ -654,6 +654,12 @@ public:
       : i64(mlir::IntegerType::get(context, 64)), context(context),
         names(names), outcomes(outcomes) {}
 
+  /// Counts an op of the function, met in the order changes are placed:
+  /// measured walks the values until its walks have gone through four
+  /// times the ops met.
+  void met() { ++ops; }
+  void metAs(const FramePlacement &other) { ops = other.ops; }
+
   /// Places `change`, made where `line` (null if none) is the version of
   /// its tone's line, in the segment `opener` (null in the first) opens.
   void place(mlir::Operation *change, mlir::Value line,
@@ -2708,6 +2714,63 @@ private:
   /// by its value, is made once its outcome is, as an op in the arm starts.
   std::optional<Time> measured(mlir::Operation *change, mlir::Value line,
                                size_t depth, mlir::Operation *&readout) {
+    if (!remembering) {
+      std::optional<Time> latest = walked(change, line, depth, readout);
+      // Once the walks have gone over the function's ops a few times,
+      // later changes are found from what is kept of each value, which
+      // gives the same answers: a phase that a loop written out adds to
+      // round by round would else be walked back to its start from the
+      // change in every round. A function walked less keeps nothing.
+      remembering = steps > kWalkedFirst && steps > 4 * ops;
+      return latest;
+    }
+    return remembered(change, line, depth, readout);
+  }
+
+  /// measured by a walk of the values back from the change, which counts
+  /// its steps.
+  std::optional<Time> walked(mlir::Operation *change, mlir::Value line,
+                             size_t depth, mlir::Operation *&readout) {
+    std::optional<Time> latest;
+    llvm::SmallVector<mlir::Value, 4> work{change->getOperand(1)};
+    for (mlir::Operation *op = change->getParentOp();
+         op && !mlir::isa<mlir::func::FuncOp>(op); op = op->getParentOp())
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
+        work.push_back(branch.getCondition());
+    llvm::DenseSet<mlir::Value> seen;
+    while (!work.empty()) {
+      mlir::Value value = work.pop_back_val();
+      ++steps;
+      mlir::Operation *def = value.getDefiningOp();
+      if (!def || !seen.insert(value).second)
+        continue;
+      if (mlir::isa<pulse::ReadoutOp>(def)) {
+        if (!pulse::hasStart(def))
+          continue;
+        Time end = timeOf(def, pulse::scheduledDuration(def).value_or(0) +
+                                   outcomes.after(def, line));
+        end.base = outcomes.onLine(line, end.base);
+        end.periods.resize(depth, 0);
+        if (later(end, latest)) {
+          latest = std::move(end);
+          readout = def;
+        } else if (!notBefore(*latest, end)) {
+          // Neither is the later in every iteration: once both are in.
+          latest->base = std::max(latest->base, end.base);
+          for (size_t l = 0; l < depth; ++l)
+            latest->periods[l] = std::max(latest->periods[l], end.periods[l]);
+        }
+      } else if (def->getNumRegions() == 0 &&
+                 !mlir::isa<classical::ClassicalDialect>(def->getDialect())) {
+        llvm::append_range(work, def->getOperands());
+      }
+    }
+    return latest;
+  }
+
+  /// measured from what is kept of each value.
+  std::optional<Time> remembered(mlir::Operation *change, mlir::Value line,
+                                 size_t depth, mlir::Operation *&readout) {
     // The outermost branch's condition first and the change's value last,
     // as a walk of the values from a stack of them meets them.
     llvm::SmallVector<unsigned, 4> roots;
@@ -3275,6 +3338,13 @@ private:
   };
   llvm::DenseMap<mlir::Value, unsigned> readouts;
   llvm::SmallVector<ReadoutNode> readoutNodes{ReadoutNode{nullptr, {}}};
+  /// Whether measured finds changes from what is kept of each value; the
+  /// values its walks went through; the function's ops met so far (see
+  /// met), which changes are placed in the order of.
+  static constexpr size_t kWalkedFirst = 1024;
+  bool remembering = false;
+  size_t steps = 0;
+  size_t ops = 0;
   /// Ends' latest by node, for each line class and depth.
   std::map<std::pair<std::array<int64_t, 4>, size_t>, Known> knowns;
 };
@@ -3608,6 +3678,8 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency) {
     std::optional<LinesAtChanges> lines;
     bool changes = false;
     function.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+      if constexpr (Place)
+        placement.met();
       bool change = isFrameChange(op);
       // Only a frame change, loop or branch carries a mark.
       if (change || mlir::isa<mlir::scf::ForOp, mlir::scf::IfOp>(op)) {
@@ -3638,6 +3710,7 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency) {
     if constexpr (Place)
       if (pulse::kCoupled && placement.pumped && changes && lines) {
         FramePlacement check(context, names, outcomes);
+        check.metAs(placement);
         function.walk([&](mlir::Operation *op) {
           if (isFrameChange(op) && followedChange(op))
             check.checkFollowed(op, lines->at(op));
