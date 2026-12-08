@@ -33,6 +33,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -91,6 +92,33 @@ struct Scratch {
   std::string taken() { return std::exchange(errors, std::string()); }
 
   mlir::MLIRContext context;
+  std::string errors;
+  mlir::ScopedDiagnosticHandler handler;
+};
+
+/// The errors this thread emits in a context other threads may use, each
+/// with where it is; what it emits besides errors is dropped, as Scratch
+/// drops it, and another thread's diagnostics go on to its own handler.
+class ThreadErrors {
+public:
+  explicit ThreadErrors(mlir::MLIRContext *context)
+      : owner(std::this_thread::get_id()),
+        handler(context, [this](mlir::Diagnostic &diagnostic) {
+          if (std::this_thread::get_id() != owner)
+            return mlir::failure();
+          if (diagnostic.getSeverity() != mlir::DiagnosticSeverity::Error)
+            return mlir::success();
+          llvm::raw_string_ostream os(errors);
+          os << "\n  " << diagnostic.getLocation() << ": " << diagnostic.str();
+          for (mlir::Diagnostic &note : diagnostic.getNotes())
+            os << "\n    note: " << note.str();
+          return mlir::success();
+        }) {}
+  /// The errors emitted since the last call, and none kept.
+  std::string taken() { return std::exchange(errors, std::string()); }
+
+private:
+  std::thread::id owner;
   std::string errors;
   mlir::ScopedDiagnosticHandler handler;
 };
@@ -307,19 +335,17 @@ linesOf(pulse::CallOp call, mlir::func::FuncOp definition,
 /// those calls running it; "" for a module that has no such call. `lines`
 /// gives, for each qudit argument of `entry` in order, whether its
 /// controller has a drive line and a readout line for it (empty: both).
-std::string
-resolveDefinitions(const std::string &text, const Definitions &given,
-                   const std::string &entry,
-                   const std::vector<std::pair<bool, bool>> &lines) {
-  Scratch scratch(text);
-  mlir::ParserConfig config(&scratch.context, /*verifyAfterParse=*/false);
-  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config, "-");
-  if (!module)
-    throw std::invalid_argument("load: cannot read the module" +
-                                scratch.taken());
+/// resolveDefinitionsIn, with the errors `scratch` collects in the
+/// module's context.
+template <typename Errors>
+bool resolveIn(mlir::ModuleOp module, const Definitions &given,
+               const std::string &entry,
+               const std::vector<std::pair<bool, bool>> &lines,
+               Errors &scratch) {
+  mlir::MLIRContext *context = module.getContext();
   // One table for the module: each lookup, and each callee added, takes the
   // time of its own name.
-  mlir::SymbolTable symbols(*module);
+  mlir::SymbolTable symbols(module);
   std::vector<pulse::CallOp> calls;
   module->walk([&](pulse::CallOp call) {
     auto held = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
@@ -327,7 +353,7 @@ resolveDefinitions(const std::string &text, const Definitions &given,
       calls.push_back(call);
   });
   if (calls.empty())
-    return {};
+    return false;
 
   auto callerOf = [](pulse::CallOp call) {
     return call->getParentOfType<mlir::func::FuncOp>().getSymName().str();
@@ -354,7 +380,7 @@ resolveDefinitions(const std::string &text, const Definitions &given,
     }
     auto &source = read[name];
     if (!source) {
-      mlir::ParserConfig definitionConfig(&scratch.context);
+      mlir::ParserConfig definitionConfig(context);
       source = mlir::parseSourceString<mlir::ModuleOp>(
           found->second, definitionConfig, sourceOf(name));
     }
@@ -380,7 +406,7 @@ resolveDefinitions(const std::string &text, const Definitions &given,
       bool same = false;
       if (definition) {
         mlir::OwningOpRef<mlir::ModuleOp> aside =
-            mlir::ModuleOp::create(mlir::UnknownLoc::get(&scratch.context));
+            mlir::ModuleOp::create(mlir::UnknownLoc::get(context));
         mlir::FailureOr<mlir::func::FuncOp> expected =
             pulse::makeCallee(definition, name, has, *aside);
         if (mlir::succeeded(expected)) {
@@ -422,16 +448,16 @@ resolveDefinitions(const std::string &text, const Definitions &given,
           ", which takes " + printed(type.getInputs()) + " and returns " +
           printed(type.getResults()));
     call.setCalleeAttr(
-        mlir::FlatSymbolRefAttr::get(&scratch.context, callee.getSymName()));
+        mlir::FlatSymbolRefAttr::get(context, callee.getSymName()));
     resolved = true;
   }
   if (!resolved)
-    return {};
+    return false;
   // The declarations of the definitions the module called, now called by
   // no op: the uses of every symbol, found in one walk.
   // Where an op's uses of symbols are not known, every declaration stays.
   llvm::StringSet<> used;
-  if (auto uses = mlir::SymbolTable::getSymbolUses(*module)) {
+  if (auto uses = mlir::SymbolTable::getSymbolUses(module)) {
     for (const mlir::SymbolTable::SymbolUse &use : *uses)
       used.insert(use.getSymbolRef().getRootReference().getValue());
     for (const auto &item : read)
@@ -439,10 +465,25 @@ resolveDefinitions(const std::string &text, const Definitions &given,
           declared && declared.isExternal() && !used.contains(item.first))
         symbols.erase(declared);
   }
-  if (mlir::failed(mlir::verify(*module)))
+  if (mlir::failed(mlir::verify(module)))
     throw std::invalid_argument(
         "load: the module with the definitions it calls does not verify:" +
         scratch.taken());
+  return true;
+}
+
+std::string
+resolveDefinitions(const std::string &text, const Definitions &given,
+                   const std::string &entry,
+                   const std::vector<std::pair<bool, bool>> &lines) {
+  Scratch scratch(text);
+  mlir::ParserConfig config(&scratch.context, /*verifyAfterParse=*/false);
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config, "-");
+  if (!module)
+    throw std::invalid_argument("load: cannot read the module" +
+                                scratch.taken());
+  if (!resolveIn(*module, given, entry, lines, scratch))
+    return {};
   // Printed with the locations of the module's text and of each
   // definition's, so that what is found wrong later says where.
   std::string out;
@@ -453,6 +494,13 @@ resolveDefinitions(const std::string &text, const Definitions &given,
 }
 
 } // namespace
+
+bool resolveDefinitionsIn(mlir::ModuleOp module, const Definitions &given,
+                          const std::string &entry,
+                          const std::vector<std::pair<bool, bool>> &lines) {
+  ThreadErrors errors(module.getContext());
+  return resolveIn(module, given, entry, lines, errors);
+}
 
 void registerCalibrationDefinitions(nb::module_ &m) {
   m.def(

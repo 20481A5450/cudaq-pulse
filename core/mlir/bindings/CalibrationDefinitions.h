@@ -18,7 +18,28 @@
 
 #include <nanobind/nanobind.h>
 
+#include "mlir/IR/BuiltinOps.h"
+
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
 namespace cudaq_pulse {
+
+/// Resolves, in place and in `module`'s context, each pulse.call of
+/// `module` that names a definition of `definitions` (by name: its text)
+/// which the module does not hold: the callee of the definition, made for
+/// the lines of its qudits, is put in the module and the call runs it.
+/// `lines` gives, for each qudit argument of `entry` in order, whether its
+/// controller has a drive line and a readout line for it (empty: both).
+/// Whether a call was resolved; the module is then verified.
+/// Throws std::invalid_argument with the reasons for a call or a definition
+/// it cannot resolve, and for a module that does not verify with them.
+bool resolveDefinitionsIn(mlir::ModuleOp module,
+                          const std::map<std::string, std::string> &definitions,
+                          const std::string &entry,
+                          const std::vector<std::pair<bool, bool>> &lines);
 
 /// Adds check_definitions and resolve_definitions to the extension `m`.
 void registerCalibrationDefinitions(nanobind::module_ &m);

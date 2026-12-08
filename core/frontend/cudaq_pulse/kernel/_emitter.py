@@ -410,12 +410,15 @@ def _truth(value: StackVal) -> bool:
 
 class _NotMeasurement(_UndecidableComparisons):
     """``not value`` for a measurement result, or for the ``i1`` IR value
-    a condition on answers is tested as, pending use as a condition."""
+    a condition on answers is tested as, pending use as a condition.
+    *operand* is what the kernel took ``not`` of: the result, or the
+    condition."""
 
-    __slots__ = ("value",)
+    __slots__ = ("value", "operand")
 
-    def __init__(self, value: Any):
+    def __init__(self, value: Any, operand: Any = None):
         self.value = value
+        self.operand = operand
 
     def __bool__(self) -> bool:
         raise CompilationError(
@@ -2193,11 +2196,11 @@ class PulseIREmitter:
                     push(arg(pop()))
 
                 elif op is _not:
-                    value = pop()
+                    operand = value = pop()
                     if _is_answer_condition(value):
                         value = _trace_condition(self.b, value)
                     if isinstance(value, IRValue):
-                        push(_NotMeasurement(value))
+                        push(_NotMeasurement(value, operand))
                     elif isinstance(value, _NotMeasurement):
                         if value.value.vtype == "i1":
                             # The truth of a condition on answers, which
