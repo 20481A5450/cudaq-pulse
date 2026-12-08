@@ -2264,8 +2264,9 @@ def test_many_calls_load_on_delayed_lines_as_on_undelayed_ones():
     # A call's footprint is as played on its own lines, so it is measured
     # again for each delays of the lines a call is given, once: here twice
     # per definition, on qudit 0's delayed line and on qudit 1's. Measured
-    # at every call whenever any line had a delay, 800 calls loaded 20 to
-    # 30 times slower on a delayed control system than on one without.
+    # at every call whenever any line had a delay, the calls loaded many
+    # times slower on a delayed control system than on one without, and
+    # the more so the more calls.
     from cudaq_pulse.controller import DriveLine, ReadoutLine
 
     def system(drive_ns: float, readout_ns: float) -> ControlSystem:
@@ -2275,7 +2276,7 @@ def test_many_calls_load_on_delayed_lines_as_on_undelayed_ones():
         )
         return ControlSystem(controllers=[box])
 
-    text = _calls_on_two_lines(800)
+    text = _calls_on_two_lines(3200)
 
     def loading(drive_ns: float, readout_ns: float) -> Callable[[], Any]:
         machine = system(drive_ns, readout_ns)
