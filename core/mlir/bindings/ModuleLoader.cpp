@@ -423,11 +423,11 @@ public:
   /// return, and no loop, schedule block or qudit of its own. With
   /// `copies`, for calls the schedule passes placed, it may be one of their
   /// copies for lines with a delay, which is placed.
-  static mlir::func::FuncOp calledFunction(mlir::ModuleOp source,
+  static mlir::func::FuncOp calledFunction(mlir::SymbolTable &source,
                                            const std::string &caller,
                                            const std::string &name,
                                            bool copies) {
-    auto callee = source.lookupSymbol<mlir::func::FuncOp>(name);
+    auto callee = source.lookup<mlir::func::FuncOp>(name);
     if (!callee || callee.isDeclaration())
       throw std::invalid_argument("load: " + caller + " calls " + name +
                                   ", which the module does not define");
@@ -528,7 +528,7 @@ public:
   /// being counted: one met again calls itself. A function counted before
   /// is not counted again, and is held to the same bounds from what was
   /// kept of it: how deep its calls go below it, and how deep they nest.
-  static Written writtenBy(mlir::ModuleOp source, const std::string &caller,
+  static Written writtenBy(mlir::SymbolTable &source, const std::string &caller,
                            const std::string &name,
                            llvm::StringMap<Written> &known,
                            llvm::SmallVectorImpl<std::string> &open,
@@ -584,6 +584,8 @@ public:
                   mlir::func::FuncOp main, const std::string &entry) {
     llvm::StringSet<> kept;
     llvm::SmallVector<mlir::func::FuncOp> open{main};
+    // Each function looked up once, in one table of the module.
+    mlir::SymbolTable symbols(source);
     while (!open.empty()) {
       mlir::func::FuncOp function = open.pop_back_val();
       std::string caller =
@@ -592,7 +594,7 @@ public:
         std::string name = call.getCallee().str();
         if (!kept.insert(name).second)
           return;
-        auto callee = source.lookupSymbol<mlir::func::FuncOp>(name);
+        auto callee = symbols.lookup<mlir::func::FuncOp>(name);
         if (!callee || callee.isDeclaration())
           throw std::invalid_argument("load: " + caller + " calls " + name +
                                       ", which the module does not define");
@@ -628,10 +630,12 @@ public:
       return false;
     llvm::StringMap<Written> counts;
     int64_t written = 0;
+    // Each function looked up once, in one table of the module.
+    mlir::SymbolTable symbols(source);
     for (pulse::CallOp call : calls) {
       refuseUnplaced(call, entry, /*called=*/false);
       llvm::SmallVector<std::string> open{entry};
-      Written below = writtenBy(source, entry, call.getCallee().str(), counts,
+      Written below = writtenBy(symbols, entry, call.getCallee().str(), counts,
                                 open, present);
       if (regionsAround(call) + below.nesting > kMostNesting - 2)
         refuseNesting(entry);
@@ -649,7 +653,7 @@ public:
             "loaded function takes");
       if (!present)
         module.push_back(
-            source.lookupSymbol<mlir::func::FuncOp>(counted.getKey())->clone());
+            symbols.lookup<mlir::func::FuncOp>(counted.getKey())->clone());
     }
     DiagnosticCollector diagnostics(ctx_);
     // Each called function keeps the rules for one (its results continue

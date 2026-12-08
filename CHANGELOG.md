@@ -2430,6 +2430,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line may start there earlier than before, as soon as its last pulse has
   ended as played. Programs whose lines have no delay, or whose tones play
   on one line each, are scheduled as before.
+- **`pulse.load` of a function that calls many distinct functions takes
+  time linear in their number.** Loading looked up the function each call
+  runs by walking the module, to keep it, to place the call and to write it
+  out, and writing the calls out walked the whole module again for each
+  function it took out, so the time grew with the square of the functions.
+  Each function is now looked up in one table of the module, and the uses
+  of every function are counted in one walk, so the time grows linearly
+  with the number of called functions, with the same program (#671).
 - **alap gives one schedule for a loop, whether its rounds are walked or
   skipped.** A branch on a readout yields the lines it holds once the
   outcome reaches their controller, which can be after the program's last
