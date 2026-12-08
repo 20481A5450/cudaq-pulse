@@ -57,4 +57,6 @@ Coming next, with no date given:
   to atom;
 - for many atoms, dropping the states a blockade makes unreachable;
 - an atom lost from its trap while it is imaged;
+- writing a system with ``FluorescenceReadout`` or ``NeutralAtomModel`` to a
+  system file (``as_dict()``): today both are refused by name;
 - a shipped neutral-atom system, and its page.

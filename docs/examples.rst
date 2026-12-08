@@ -390,10 +390,6 @@ For people who run programs without control electronics. Run first:
 
       Source: :example:`neutral_atom/van_der_waals_blockade.py <neutral_atom/van_der_waals_blockade.py>`
 
-      .. card-footer::
-
-         Core · A CPU
-
 The four ``cat/`` examples are the parts of the cat-qubit target that run
 today, a storage mode and its ancilla under ``OscillatorModel``; each
 checks its results against closed forms or numpy, and

@@ -418,6 +418,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   prose they share written once. The QPU picked on one tutorial is kept on the
   others, and `?target=cat-qubits` in a link picks it. Each tab's code runs
   and prints what the page shows, and downloads as a script of its own.
+- **"Your First Pulse Program" runs on neutral atoms.** Its Neutral Atoms
+  tab drives one atom to its Rydberg level under `NeutralAtomModel`, images
+  it with a `FluorescenceReadout` and reads the schedule, with a script of
+  its own; the neutral-atom target's index links it.
 - **Neutral atoms are simulated.**
   `cudaq_pulse.quantum_systems.neutral_atom.NeutralAtomModel(c6_hz_um6=...)`
   simulates atoms of two levels, ground and Rydberg, that interact as
