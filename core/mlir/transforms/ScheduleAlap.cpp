@@ -3531,8 +3531,11 @@ private:
         : s(scheduler), loop(loop), count(count), sign(sign),
           outer(scheduler.iteration.begin(),
                 std::prev(scheduler.iteration.end())) {
+      // Owned, not in a backward pass under the last end: the round is kept
+      // only where every op it places keeps to the last end and its forward
+      // start (cappedHolds), which only the iterations simulated tell.
       if constexpr (Gridded)
-        owned = s.ownedLanes();
+        owned = s.ownedLanes() && !(sign < 0 && s.lastEnd != kNever);
       on = s.resources.enabled && (!s.several() || isOwned()) && !s.classical &&
            !s.holding() && s.floors.size() == 1 &&
            (isOwned() || !loop.getBody()

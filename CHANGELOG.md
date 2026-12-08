@@ -2386,15 +2386,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   time that grew with its rounds. Once its lanes and their controllers
   repeat every few rounds, the passes skip the rounds after, as on one
   controller: such a loop takes as long at 10**8 rounds as at 100, with the
-  same schedule. One whose rounds move by whole steps of its own
-  controllers' grids only every few rounds (an `h` on a 4-cycle grid and an
-  `x` on a 3-cycle grid among grids 4, 3 and 5, four rounds at a time) is
-  first regrouped into that many rounds, and written so, under `rcp` or
-  `alap_rcp`: where its body holds no loop, branch or readout, it is in no
-  loop and, under `alap_rcp`, no loop follows it, its rounds are whole runs,
-  and its lanes, their controllers and its times already moved alike over
-  its last few runs; a pass that then goes through it rather than skip it
-  puts it back as it was. A loop whose lanes and controllers never repeat
+  same schedule. Where a readout line's hold or a sync ends after the last
+  operation, the backward pass of `alap_rcp`, bounded by that last end,
+  still goes through such a loop round by round. One whose rounds move by
+  whole steps of its own controllers' grids only every few rounds (an `h` on
+  a 4-cycle grid and an `x` on a 3-cycle grid among grids 4, 3 and 5, four
+  rounds at a time) is first regrouped into that many rounds, and written
+  so, under `rcp` or `alap_rcp`: where its body holds no loop, branch or
+  readout, it is in no loop and, under `alap_rcp`, no loop follows it, its
+  rounds are whole runs, its lanes, their controllers and its times already
+  moved alike over its last few runs, rounds enough are left for the
+  regrouped loop to reach its lanes, and few rounds were gone through before
+  it in the round of scheduling against those left; until a pass has skipped
+  the regrouped rounds once, a pass that goes through them instead puts the
+  loop back as it was. A loop whose lanes and controllers never repeat
   (under a `switch_penalty`, for one) is still gone through round by round:
   its lanes are compared with their controllers over at most 4 × (2(d·r + d
   + r) + 2) of its rounds, with d drive and r readout lanes (48 rounds for
