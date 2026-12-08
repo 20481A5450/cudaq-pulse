@@ -219,6 +219,13 @@ bool returnsRecord(mlir::func::FuncOp callee) {
   });
 }
 
+/// Whether `callee` holds a readout.
+static bool holdsReadout(mlir::func::FuncOp callee) {
+  return llvm::any_of(callee.getBody().front(), [](mlir::Operation &op) {
+    return mlir::isa<ReadoutOp>(op);
+  });
+}
+
 /// Whether a drive or readout line of `module`'s control system has a
 /// delay, read from the control system alone.
 static bool linesDelayed(mlir::ModuleOp module) {
@@ -706,7 +713,8 @@ static mlir::DenseI64ArrayAttr readersOf(mlir::func::FuncOp runner) {
 /// states its definition's footprint (measured once per definition with
 /// `writeShape`, the schedule passes' own, and on a control system with
 /// delayed lines once per definition and delays of the lines and tones a
-/// call is given) and holds the call alone. Under
+/// call is given, or at each call of one that holds a readout under
+/// readout delays) and holds the call alone. Under
 /// resource limits, `laneLimits` (drives, readouts, switch penalty), a call
 /// whose definition has more pulses at once than may run at once is made
 /// to run the definition's copy under the limits (copyUnderLimits). With
@@ -746,6 +754,14 @@ wrapCalls(mlir::func::FuncOp function,
   }
   using DelayKey = std::pair<mlir::Operation *, llvm::SmallVector<int64_t, 4>>;
   std::map<DelayKey, Footprint> byDelays;
+  // By the function a call runs, whether it holds a readout.
+  llvm::DenseMap<mlir::Operation *, bool> reads;
+  auto reading = [&](mlir::func::FuncOp runner) {
+    auto [known, added] = reads.try_emplace(runner.getOperation(), false);
+    if (added)
+      known->second = holdsReadout(runner);
+    return known->second;
+  };
   // By the function a call names, the function it runs: that function, or
   // its copy under the limits.
   llvm::DenseMap<mlir::Operation *, mlir::func::FuncOp> runs;
@@ -807,6 +823,11 @@ wrapCalls(mlir::func::FuncOp function,
     }
     if (!first && readoutDelays && returnsRecord(runner)) [[unlikely]] {
       footprints[runner] = footprintOf(call, runner, writeShape);
+    } else if (delayed && readoutDelays && reading(runner)) [[unlikely]] {
+      // A readout's line is free after the latency of the controller that
+      // reads it, which the delays do not tell: measured at each call.
+      if (!first)
+        footprints[runner] = footprintOf(call, runner, writeShape);
     } else if (delayed) [[unlikely]] {
       DelayKey key{runner.getOperation(), {}};
       for (mlir::Value argument : call.getArgs())
