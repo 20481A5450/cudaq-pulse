@@ -371,6 +371,14 @@ _CHOSEN = [
         "c",
         "(x > 0.1) if n > 3 else b",
     ),
+    # A not traced inside an arm, tested after it.
+    ("    c = (x > 0.1) or not (n > 3)\n", "c", "(x > 0.1) or not (n > 3)"),
+    ("    c = (x > 0.1) and not (n > 3)\n", "c", "(x > 0.1) and not (n > 3)"),
+    (
+        "    if x > 0.1:\n        c = not (n > 3)\n    else:\n        c = b\n",
+        "c",
+        "(not (n > 3)) if x > 0.1 else b",
+    ),
     # The amplitude `a` of a pulse after the if.
     ("    a = PI_AMP if n > 3 else 0.0\n", None, "n > 3"),
     ("    a = (n > 3) and PI_AMP\n", None, "n > 3"),
@@ -408,6 +416,7 @@ def _mlir_with(prelude, condition):
     ("prelude", "message"),
     [
         ("    c = 0.3 if n > 3 else 'a'\n", "an if chooses only between two numbers"),
+        ("    c = (x > 0.1) or not (not (not (n > 3)))\n", "is used outside the loop, branch"),
     ],
 )
 def test_a_value_that_cannot_be_chosen_raises(prelude, message):
