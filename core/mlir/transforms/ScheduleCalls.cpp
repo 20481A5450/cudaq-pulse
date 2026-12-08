@@ -70,6 +70,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
 
+#include <map>
 #include <string>
 #include <tuple>
 
@@ -703,7 +704,9 @@ static mlir::DenseI64ArrayAttr readersOf(mlir::func::FuncOp runner) {
 
 /// Wraps every pulse.call of `function` in a pulse.schedule_block that
 /// states its definition's footprint (measured once per definition with
-/// `writeShape`, the schedule passes' own) and holds the call alone. Under
+/// `writeShape`, the schedule passes' own, and on a control system with
+/// delayed lines once per definition and delays of the lines and tones a
+/// call is given) and holds the call alone. Under
 /// resource limits, `laneLimits` (drives, readouts, switch penalty), a call
 /// whose definition has more pulses at once than may run at once is made
 /// to run the definition's copy under the limits (copyUnderLimits). With
@@ -730,9 +733,19 @@ wrapCalls(mlir::func::FuncOp function,
   if (uncertain && !laneLimits.empty() && module) [[unlikely]]
     controllers.emplace(module);
   llvm::DenseMap<mlir::Operation *, Footprint> footprints;
-  // On delayed lines a footprint is measured at each call, on its own
-  // lines: a tone's offsets are as played there.
+  // On delayed lines a tone's offsets are as played on the call's own
+  // lines. A footprint is kept per function run and per the delays of the
+  // call's line and tone arguments (a definition fetches no line of its
+  // own, checkPlaceable), and measured again only for delays not seen yet.
   const bool delayed = linesDelayed(module);
+  std::optional<ClockAttributes> clocks;
+  std::optional<LineDelays> lineDelays;
+  if (delayed) [[unlikely]] {
+    clocks.emplace(module);
+    lineDelays.emplace(*clocks);
+  }
+  using DelayKey = std::pair<mlir::Operation *, llvm::SmallVector<int64_t, 4>>;
+  std::map<DelayKey, Footprint> byDelays;
   // By the function a call names, the function it runs: that function, or
   // its copy under the limits.
   llvm::DenseMap<mlir::Operation *, mlir::func::FuncOp> runs;
@@ -755,6 +768,8 @@ wrapCalls(mlir::func::FuncOp function,
       if (LaneSpreads found = laneSpreadsOf(call, *controllers, trace);
           !found.spreads.empty())
         lanes = std::move(found);
+    // Whether footprints[runner] is measured at this call, on its lines.
+    bool measured = first;
     if (first) {
       if (mlir::failed(checkPlaceable(call, callee)))
         return mlir::failure();
@@ -780,12 +795,24 @@ wrapCalls(mlir::func::FuncOp function,
       if (mlir::failed(copy))
         return mlir::failure();
       runner = *copy;
-      if (!footprints.count(runner))
+      if (!footprints.count(runner)) {
         footprints[runner] = footprintOf(call, runner, writeShape);
+        measured = true;
+      }
     }
-    if (!first && (delayed || (readoutDelays && returnsRecord(runner))))
-        [[unlikely]]
+    if (!first && readoutDelays && returnsRecord(runner)) [[unlikely]] {
       footprints[runner] = footprintOf(call, runner, writeShape);
+    } else if (delayed) [[unlikely]] {
+      DelayKey key{runner.getOperation(), {}};
+      for (mlir::Value argument : call.getArgs())
+        if (isLineOrTone(argument.getType()))
+          key.second.push_back(lineDelays->ofLine(argument));
+      auto [kept, added] = byDelays.try_emplace(std::move(key));
+      if (added)
+        kept->second = measured ? footprints[runner]
+                                : footprintOf(call, runner, writeShape);
+      footprints[runner] = kept->second;
+    }
     if (runner != callee) [[unlikely]]
       call.setCalleeAttr(mlir::FlatSymbolRefAttr::get(function.getContext(),
                                                       runner.getSymName()));

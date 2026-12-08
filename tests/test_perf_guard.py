@@ -2223,6 +2223,77 @@ def test_a_function_that_holds_a_coupling_line_loads_in_linear_time():
     _assert_linear("load of coupling rounds", {n: loading(n) for n in (250, 2000)}, 16)
 
 
+def _calls_on_two_lines(calls: int, callees: int = 10) -> str:
+    """A function of two qudits that makes *calls* calls of *callees*
+    timed definitions, each on a line and its tone, by turns on qudit 0's
+    drive line and on qudit 1's."""
+    line = "!pulse.drive_line, !pulse.tone"
+    definitions = "".join(
+        f"  func.func private @f{i}(%d: !pulse.drive_line, %t: !pulse.tone) -> ({line})"
+        f" attributes {{pulse.length_cycles = {40 + i} : i64,"
+        f" pulse.schedule_state = #pulse.schedule_state<timed>}} {{\n"
+        f"    %n = arith.constant {40 + i} : i64\n"
+        f"    %amp = arith.constant 0.1 : f64\n"
+        f"    %zero = arith.constant 0.0 : f64\n"
+        f"    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform\n"
+        f"    %d1, %t1 = pulse.drive %d, %w, %t <{{duration_cycles = {40 + i} : i64,"
+        f" start_cycles = 0 : i64}}> : !pulse.drive_line, !pulse.waveform, !pulse.tone"
+        f" -> {line}\n"
+        f"    return %d1, %t1 : {line}\n  }}\n"
+        for i in range(callees)
+    )
+    calling = []
+    for k in range(calls):
+        side, n = "ab"[k % 2], k // 2
+        calling.append(
+            f"    %{side}d{n + 1}, %{side}t{n + 1} = pulse.call @f{k % callees}"
+            f"(%{side}d{n}, %{side}t{n}) : ({line}) -> ({line})\n"
+        )
+    body = "".join(calling)
+    return (
+        "module {\n" + definitions + "  func.func @main(%qa: !pulse.qudit, %qb: !pulse.qudit) {\n"
+        f"    %ad0, %at0 = pulse.get_drive_line %qa : (!pulse.qudit) -> ({line})\n"
+        f"    %bd0, %bt0 = pulse.get_drive_line %qb : (!pulse.qudit) -> ({line})\n"
+        + body
+        + "    return\n  }\n}\n"
+    )
+
+
+@pytest.mark.scaling
+def test_many_calls_load_on_delayed_lines_as_on_undelayed_ones():
+    # A call's footprint is as played on its own lines, so it is measured
+    # again for each delays of the lines a call is given, once: here twice
+    # per definition, on qudit 0's delayed line and on qudit 1's. Measured
+    # at every call whenever any line had a delay, 800 calls loaded 20 to
+    # 30 times slower on a delayed control system than on one without.
+    from cudaq_pulse.controller import DriveLine, ReadoutLine
+
+    def system(drive_ns: float, readout_ns: float) -> ControlSystem:
+        box = Controller(
+            drive_lines=[DriveLine(0, delay_ns=drive_ns), 1, 2, 3],
+            readout_lines=[0, 1, 2, ReadoutLine(3, delay_ns=readout_ns)],
+        )
+        return ControlSystem(controllers=[box])
+
+    text = _calls_on_two_lines(800)
+
+    def loading(drive_ns: float, readout_ns: float) -> Callable[[], Any]:
+        machine = system(drive_ns, readout_ns)
+        return lambda: pulse.load(
+            text, entry="main", qudits=[Q[0], Q[1]], schedule="asap", control_system=machine
+        )
+
+    loads = {
+        "undelayed": loading(0.0, 0.0),
+        "a called line delayed": loading(3.5, 0.0),
+        "an unused line delayed": loading(0.0, 2.5),
+    }
+    assert "pulse.call" not in loads["a called line delayed"]().mlir()
+    seconds = cpu_seconds_each(loads, run_s=0.25)
+    for name in ("a called line delayed", "an unused line delayed"):
+        assert seconds[name] < seconds["undelayed"] * TOLERANCE, (name, seconds)
+
+
 @pytest.mark.scaling
 @pytest.mark.parametrize("program", ["line_tone", "own_tone", "coupling_line", "kept_loops"])
 def test_changes_of_a_tone_no_drive_plays_with_are_scheduled_in_linear_time(program):
