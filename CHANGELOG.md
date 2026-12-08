@@ -2359,7 +2359,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   does not exist. That test now makes the bit itself from the condition the
   `not` was taken of, so these compile and choose as Python would. A bit
   made inside an arm from no such condition and tested after it raises a
-  `CompilationError`.
+  `CompilationError` (#760).
 - **A quantum system at a drift age keeps its calibration definitions.**
   `drift(qs, age)` of a quantum system with definitions gave one whose
   `mlir_definitions` was empty and whose `as_dict()` had no

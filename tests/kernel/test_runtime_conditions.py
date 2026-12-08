@@ -14,6 +14,7 @@ from __future__ import annotations
 import itertools
 import math
 import re
+import sys
 import warnings
 
 import cudaq_pulse as pulse
@@ -379,6 +380,12 @@ _CHOSEN = [
         "c",
         "(not (n > 3)) if x > 0.1 else b",
     ),
+    pytest.param(
+        "    c = (x > 0.1) or not (not (not (n > 3)))\n",
+        "c",
+        "(x > 0.1) or not (n > 3)",
+        marks=pytest.mark.skipif(sys.version_info < (3, 13), reason="three nots on 3.12"),
+    ),
     # The amplitude `a` of a pulse after the if.
     ("    a = PI_AMP if n > 3 else 0.0\n", None, "n > 3"),
     ("    a = (n > 3) and PI_AMP\n", None, "n > 3"),
@@ -416,7 +423,13 @@ def _mlir_with(prelude, condition):
     ("prelude", "message"),
     [
         ("    c = 0.3 if n > 3 else 'a'\n", "an if chooses only between two numbers"),
-        ("    c = (x > 0.1) or not (not (not (n > 3)))\n", "is used outside the loop, branch"),
+        # Python 3.13 and later compile `not not not` as one `not`, which is
+        # chosen as Python would (_CHOSEN); 3.12 keeps the three.
+        pytest.param(
+            "    c = (x > 0.1) or not (not (not (n > 3)))\n",
+            "is used outside the loop, branch",
+            marks=pytest.mark.skipif(sys.version_info >= (3, 13), reason="one not on 3.13+"),
+        ),
     ],
 )
 def test_a_value_that_cannot_be_chosen_raises(prelude, message):
