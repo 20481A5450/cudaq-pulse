@@ -2243,6 +2243,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.load` of a function that calls many distinct functions takes
+  time linear in their number.** Loading looked up the function each call
+  runs by walking the module, to keep it, to place the call and to write it
+  out, and writing the calls out walked the whole module again for each
+  function it took out: about 4 times the time for each doubling of the
+  functions, 129 s for 2,000. Each function is now looked up in one table
+  of the module, and the uses of every function are counted in one walk:
+  2,000 functions load in 0.2 s and 16,000 in 1.4 s, with the same
+  program. Fixed #671.
 - **`simulate(handlers=)` and `emulate(handlers=)` refuse a key the program does not
   call.** A misspelled handler name was kept and never read, so the function's
   body answered instead, or the later error said the function "has no handler".

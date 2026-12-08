@@ -2443,6 +2443,53 @@ def test_callees_of_many_definitions_are_made_in_linear_time(tmp_path):
     assert added[32000] < max(added[2000], 0.01) * 32, added
 
 
+def _calls_of_functions(n: int) -> str:
+    """A function that calls *n* scheduled functions in a row, each once."""
+    line = "!pulse.drive_line, !pulse.tone"
+    functions = "".join(
+        f"  func.func private @f{i}(%d: !pulse.drive_line, %t: !pulse.tone) -> ({line})"
+        f" attributes {{pulse.length_cycles = {40 + i} : i64,"
+        " pulse.schedule_state = #pulse.schedule_state<timed>} {\n"
+        f"    %n = arith.constant {40 + i} : i64\n"
+        "    %amp = arith.constant 0.1 : f64\n"
+        "    %zero = arith.constant 0.0 : f64\n"
+        "    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform\n"
+        "    %d1, %t1 = pulse.drive %d, %w, %t"
+        f" <{{duration_cycles = {40 + i} : i64, start_cycles = 0 : i64}}>"
+        f" : !pulse.drive_line, !pulse.waveform, !pulse.tone -> {line}\n"
+        f"    return %d1, %t1 : {line}\n  }}\n"
+        for i in range(n)
+    )
+    calls = "".join(
+        f"    %d{i + 1}, %t{i + 1} = pulse.call @f{i}(%d{i}, %t{i}) : ({line}) -> ({line})\n"
+        for i in range(n)
+    )
+    return (
+        "module {\n" + functions + "  func.func @main(%q: !pulse.qudit) {\n"
+        f"    %d0, %t0 = pulse.get_drive_line %q : (!pulse.qudit) -> ({line})\n"
+        + calls
+        + "    return\n  }\n}\n"
+    )
+
+
+@pytest.mark.scaling
+def test_a_function_that_calls_many_functions_loads_in_linear_time():
+    # A load looks each function its calls run up in one table of the
+    # module, to keep it, place the calls and write them out, and counts the
+    # uses of every function in one walk before it takes them out: a lookup
+    # or a walk of the module for each call or function takes the square of
+    # the functions, 64 times the time for 8 times the functions.
+    from cudaq_pulse.quantum_systems import transmon_lattice
+
+    qudit = transmon_lattice(1).qudits[0]
+
+    def loading(n: int) -> Callable[[], object]:
+        text = _calls_of_functions(n)
+        return lambda: pulse.load(text, entry="main", qudits=[qudit], schedule="asap")
+
+    _assert_linear("load of calls", {n: loading(n) for n in (250, 2000)}, 16)
+
+
 def _calls_of_definitions(n: int) -> tuple[str, Any]:
     """A shot that calls *n* definitions, each once, and the quantum system
     whose file holds them."""

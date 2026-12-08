@@ -254,9 +254,34 @@ static mlir::LogicalResult expandAllCalls(mlir::ModuleOp module,
     }
   order.insert(called.begin(), called.end());
   order.insert(sources.begin(), sources.end());
-  for (mlir::Operation *function : order)
-    if (mlir::SymbolTable::symbolKnownUseEmpty(function, module))
-      function->erase();
+  // The uses of each symbol are counted in one walk of the module, and a
+  // function taken out gives up the uses it held: asking the module about
+  // each function would walk all of it for each.
+  std::optional<mlir::SymbolTable::UseRange> uses =
+      mlir::SymbolTable::getSymbolUses(module.getOperation());
+  if (!uses) {
+    for (mlir::Operation *function : order)
+      if (mlir::SymbolTable::symbolKnownUseEmpty(function, module))
+        function->erase();
+    return mlir::success();
+  }
+  llvm::DenseMap<mlir::StringAttr, int64_t> count;
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::StringAttr, 1>>
+      heldBy;
+  for (const mlir::SymbolTable::SymbolUse &use : *uses) {
+    mlir::StringAttr root = use.getSymbolRef().getRootReference();
+    ++count[root];
+    if (mlir::Operation *top =
+            module.getBody()->findAncestorOpInBlock(*use.getUser()))
+      heldBy[top].push_back(root);
+  }
+  for (mlir::Operation *function : order) {
+    if (count.lookup(mlir::SymbolTable::getSymbolName(function)) != 0)
+      continue;
+    for (mlir::StringAttr root : heldBy.lookup(function))
+      --count[root];
+    function->erase();
+  }
   return mlir::success();
 }
 
