@@ -25,7 +25,17 @@ import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import Capability, CompilationError, Controller, ControlSystem
 from cudaq_pulse.controller import ControllerLimitError
-from cudaq_pulse.ops import get_drive_line, wait
+from cudaq_pulse.ops import (
+    drive,
+    get_coupling_line,
+    get_drive_line,
+    set_phase,
+    shift_frequency,
+    shift_phase,
+    square,
+    sync,
+    wait,
+)
 
 from tests._handles import Q
 from tests.test_calibration_definitions import IN_PLACE, SHOT, VALUES, block, with_block
@@ -433,3 +443,97 @@ def test_a_function_with_a_coupling_line_holds_the_instructions_compile_counts(
         )
         assert timed == rescheduled == compiled
         assert (compiled[0] == "ControllerLimitError") == refused
+
+
+@pulse.kernel
+def _tones_coupled(a, b):
+    c = get_coupling_line(a, b)
+    da = get_drive_line(a)
+    drive(da, square(16, 0.5))
+    drive(c, square(16, 0.4))
+    sync(c, da)
+    shift_phase(da.tone, 0.3)
+    wait(da, 8)
+    shift_frequency(da.tone, 1e5)
+    wait(da, 8)
+    set_phase(da.tone, 0.1)
+
+
+@pulse.kernel
+def _tones_plain(a, b):
+    # _tones_coupled with a drive line where it has the coupling line.
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    drive(da, square(16, 0.5))
+    drive(db, square(16, 0.4))
+    sync(db, da)
+    shift_phase(da.tone, 0.3)
+    wait(da, 8)
+    shift_frequency(da.tone, 1e5)
+    wait(da, 8)
+    set_phase(da.tone, 0.1)
+
+
+@pulse.kernel
+def _kept_coupled(a, b):
+    c = get_coupling_line(a, b)
+    da = get_drive_line(a)
+    for _ in range(1000):
+        drive(da, square(16, 0.5))
+        sync(c, da)
+        shift_phase(da.tone, 0.3)
+        drive(c, square(16, 0.4))
+        sync(c, da)
+        shift_frequency(da.tone, 1e3)
+        wait(da, 8)
+
+
+_NO_LOOP = [c for c in Capability if c is not Capability.LOOP]
+
+
+def test_a_coupled_program_counts_its_tone_changes_as_its_plain_twin_does():
+    """Three tone changes the export lists apart from the drives: eight
+    instructions with the coupling line and with a drive line for it."""
+    from tests.test_load_coupling_lines import compiled_on, control_system
+
+    coupled = counted(lambda n: compiled_on(_tones_coupled, holding(control_system(), n), "alap"))
+    plain_system = ControlSystem(controllers=[Controller(drive_lines=[0, 1], readout_lines=[0, 1])])
+    plain = counted(
+        lambda n: pulse.compile(_tones_plain, control_system=holding(plain_system, n)).lower(
+            Q[0], Q[1]
+        )
+    )
+    assert coupled == plain == 8
+
+
+@pytest.mark.parametrize("machine", ("undelayed", "two_controllers"))
+@pytest.mark.parametrize("kernel", ("in_place", "measured_if", "kept_loop", "tones", "kept_1000"))
+def test_a_coupled_program_counts_the_events_of_its_full_walk(kernel, machine):
+    """On a controller that does not run loops, the count is that of every
+    execution the walk that knows coupling lines lists, tone changes
+    included."""
+    from cudaq_pulse import _coupling_limits, controller
+
+    from tests.test_load_coupling_lines import KERNELS, compiled_on, machines
+
+    function = {**KERNELS, "tones": _tones_coupled, "kept_1000": _kept_coupled}[kernel]
+    control, _ = machines(machine)
+    owner = 1 if len(control.controllers) > 1 else None
+    no_loop = dataclasses.replace(
+        control,
+        controllers=[dataclasses.replace(c, supports=_NO_LOOP) for c in control.controllers],
+    )
+    lowered = compiled_on(function, no_loop, "alap")
+    # Every execution, as the check's view of the program walks it.
+    view = _coupling_limits._plain_view(lowered, _coupling_limits._owners(lowered))
+    lines, events, _ = view._concrete().controller_program(
+        controller._PARAMETERS, controller._AMPLITUDES, False, False, None, exportable=False
+    )
+    parts = no_loop._parts(events, no_loop._owners(lines)[0])[0]
+    full = sum(1 for part in parts if (owner or 0) in part)
+    assert any(event["kind"] == "frame_update" for event in events) == (
+        kernel in ("kept_loop", "tones", "kept_1000")
+    )
+    assert counted(lambda n: compiled_on(function, holding(no_loop, n, owner), "alap"), owner) == (
+        full
+    )

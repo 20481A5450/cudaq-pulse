@@ -3622,11 +3622,7 @@ def _instruction_violations(
     each, or a rolled loop's body once on a controller that runs loops, as
     ``max_pulses`` counts drives and readouts. Of *system*'s controllers when
     it has several, else of *limits*. They are counted from the walk that
-    keeps loops rolled, a loop's body times its rounds; those of a program
-    that holds a coupling line from the walk that summarizes its long
-    rolled loops, which lists its pulses, readouts, waits, syncs and calls,
-    and no change of a tone apart from them (such a program has no
-    export)."""
+    keeps loops rolled, a loop's body times its rounds (``_rolled_walk``)."""
     several = system is not None and not system._one_box and len(system.controllers) > 1
     if several:
         assert system is not None
@@ -3642,20 +3638,7 @@ def _instruction_violations(
         limits = system.controllers[0]
     if limits is None or limits.max_instructions is None:
         return []
-    module = lowered._concrete()
-    try:
-        with lowered._lock:
-            _, items, _ = module.controller_program(
-                _PARAMETERS, _AMPLITUDES, lowered.classical != (), True, None, exportable=False
-            )
-    except UnsupportedError:
-        # A program that holds a coupling line, which its check's view walks
-        # summarized: a long rolled loop's round once, its copies counted.
-        _, events, weights = _summarized_weights(lowered)
-        total = sum(times for times, _ in weights)
-        held = sum(first for _, first in weights)
-        text = _instructions_text(limits, total, held, list)
-        return [] if text is None else [text]
+    items = _rolled_walk(lowered)[1]
     total, held = _rolled_counts(items, True)
     text = _instructions_text(limits, total, held, lambda: _rolled_loop_rounds(items))
     return [] if text is None else [text]
@@ -3734,30 +3717,18 @@ def _instructions_of_each(
     kind, and its index in pre-order, loops included, which the references
     give), so that ``ControlSystem._parts`` says which controllers take part
     in it, counted once for each execution it stands for, or once where it
-    is in the first round of every loop around it. A program that holds a
-    coupling line, which that walk refuses, is counted from the walk that
-    summarizes its long rolled loops (``_summarized_weights``)."""
+    is in the first round of every loop around it (``_rolled_walk``)."""
     from ._system import _label
 
-    module = lowered._concrete()
     flat: list[dict[str, Any]] = []
     weights: list[tuple[int, bool, int]] = []
-    try:
-        with lowered._lock:
-            rolled_lines, items, _ = module.controller_program(
-                _PARAMETERS, _AMPLITUDES, lowered.classical != (), True, None, exportable=False
-            )
-    except UnsupportedError:
-        lines, flat, summarized = _summarized_weights(lowered)
-        weights = [(times, first, -1) for times, first in summarized]
-        rolled = False
-    else:
-        lines = [
-            {"line": index, "role": role, "qudit": qudit}
-            for index, (role, qudit) in enumerate(rolled_lines)
-        ]
-        _flattened(items, 1, True, -1, flat, weights)
-        rolled = True
+    lines, items, coupling = _rolled_walk(lowered)
+    _flattened(items, 1, True, -1, flat, weights)
+    if coupling:
+        # A pulse or wait on a coupling line, as the view's walks label it.
+        for event in flat:
+            if event["line"] in coupling and event["kind"] in ("drive", "wait"):
+                event["kind"] = "coupling"
     parts = system._parts(flat, system._owners(lines)[0])[0]
     found = []
     for index, controller in counted:
@@ -3772,39 +3743,50 @@ def _instructions_of_each(
                 loop = flat[outer]
                 row = grown.setdefault(outer, [loop["trips"], event["start_cycles"], 0])
                 row[2] += times - times // loop["trips"]
-        rows = [(row[0], row[1], row[2]) for row in grown.values() if row[2]] if rolled else []
+        rows = [(row[0], row[1], row[2]) for row in grown.values() if row[2]]
         text = _instructions_text(controller, total, held, rows.copy)
         if text is not None:
             found.append(f"{_label(index, controller)}: {text}")
     return found
 
 
-def _summarized_weights(
+def _rolled_walk(
     lowered: ScheduledKernel,
-) -> tuple[list[Any], list[dict[str, Any]], list[tuple[int, bool]]]:
-    """The lines and the events of the walk that summarizes a program's long
-    rolled loops (the walk of a program that holds a coupling line, which
-    lists no change of a tone apart from the pulses), and for each event the
-    executions it stands for and whether it is in the first round of every
-    loop around it (``_loops``)."""
-    from ._loops import _Rep, _tree
-
-    repeats: list[tuple[int, ...]] = []
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[int]]:
+    """The lines (as format /1 has them) and the events of the walk of
+    *lowered* that keeps loops rolled, as a check reads them, and its
+    coupling lines. A program that holds a coupling line, whose check's view
+    (``_coupling_limits._PlainView``) refuses that walk, is walked by its
+    module's own walk that knows coupling lines, which lists the same
+    events, the changes of a tone apart from the pulses included; each
+    coupling line names its controller, as the view's walks give it."""
     module = lowered._concrete()
-    with lowered._lock:
-        lines, events = module.controller_events(_PARAMETERS, _AMPLITUDES, None, repeats, None)
-    tree, _ = _tree(events, repeats)
-    weights: list[tuple[int, bool]] = [(1, False)] * len(events)
+    segments = lowered.classical != ()
+    owners: Mapping[int, int | None] = {}
+    try:
+        with lowered._lock:
+            found, items, _ = module.controller_program(
+                _PARAMETERS, _AMPLITUDES, segments, True, None, exportable=False
+            )
+    except UnsupportedError:
+        from ._coupling_limits import _PlainView
 
-    def weigh(nodes: list[Any], times: int, top: bool) -> None:
-        for node in nodes:
-            if type(node) is _Rep:
-                weigh(node.body, times * node.copies, False)
-            else:
-                weights[node] = (times, top and not any(events[node]["iteration"]))
-
-    weigh(tree, 1, True)
-    return lines, events, weights
+        if type(module) is not _PlainView:
+            raise
+        owners = module._owners
+        with lowered._lock:
+            found, items, _ = module._module.coupled_controller_program(
+                _PARAMETERS, _AMPLITUDES, None, segments, True
+            )
+    lines = []
+    coupling = set()
+    for index, (role, qudit) in enumerate(found):
+        line = {"line": index, "role": role, "qudit": qudit}
+        if role == "coupling":
+            line["controller"] = owners.get(index)
+            coupling.add(index)
+        lines.append(line)
+    return lines, items, coupling
 
 
 def _flattened(

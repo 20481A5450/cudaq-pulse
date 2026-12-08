@@ -4564,11 +4564,14 @@ public:
   /// "drive" event with no tone. Every execution is listed, in program
   /// cycles or, with `own`, as controller_program() gives them; a value
   /// the export has no term for is {"unknown": ...}. The exports never read
-  /// this walk: they refuse such a program.
+  /// this walk: they refuse such a program. With `rolled` (and, as there,
+  /// `segments`), the walk that keeps loops rolled, as controller_program()
+  /// gives it, for the count of the instructions a controller holds.
   LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) nb::object
   coupled_controller_program(
       nb::handle parameters, nb::handle amplitudes,
-      std::optional<std::tuple<int64_t, int64_t, int64_t>> own) {
+      std::optional<std::tuple<int64_t, int64_t, int64_t>> own, bool segments,
+      bool rolled) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     if (!saysCouplingLines())
       throw std::invalid_argument("coupled_controller_program: the module "
@@ -4576,7 +4579,7 @@ public:
     cudaq_pulse::CoupledFailure failure;
     PyObject *program = cudaq_pulse::coupledControllerProgram(
         ctx_, *module_, runTime_, parameters.ptr(), amplitudes.ptr(), own,
-        failure);
+        segments, rolled, failure);
     throwCoupled(failure);
     if (!program)
       throw nb::python_error();
@@ -12064,14 +12067,13 @@ PyObject *cudaq_pulse::coupledControllerProgram(
     const std::shared_ptr<mlir::MLIRContext> &context, mlir::ModuleOp module,
     bool runTime, PyObject *parameters, PyObject *amplitudes,
     const std::optional<std::tuple<int64_t, int64_t, int64_t>> &own,
-    CoupledFailure &failure) {
+    bool segments, bool rolled, CoupledFailure &failure) {
   nb::object program;
   BorrowedModule borrowed(context, module, runTime);
   runCoupled(failure, [&] {
     program = borrowed.held.controller_program(
-        nb::handle(parameters), nb::handle(amplitudes), /*segments=*/false,
-        /*rolled=*/false, nb::none(), own, nb::none(),
-        /*exportable=*/false, nb::none());
+        nb::handle(parameters), nb::handle(amplitudes), segments, rolled,
+        nb::none(), own, nb::none(), /*exportable=*/false, nb::none());
   });
   return program.release().ptr();
 }
@@ -12653,6 +12655,7 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("coupled_controller_program",
            &PulseModule::coupled_controller_program, nb::arg("parameters"),
            nb::arg("amplitudes"), nb::arg("own").none() = nb::none(),
+           nb::arg("segments") = false, nb::arg("rolled") = false,
            "controller_program() of a program that holds a coupling line, "
            "for the check of its controller's limits")
       .def("controller_check", &PulseModule::controller_check,

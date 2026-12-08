@@ -575,8 +575,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   that runs loops holds a rolled loop's body once, as `max_pulses` counts it.
   The count is made on the walk that keeps loops rolled, a loop's body
   times its rounds, so a kept loop of any length is counted at once; a
-  program that holds a coupling line, which has no export, counts the
-  pulses, readouts, waits, syncs and calls of its check's walk.
+  program that holds a coupling line, which has no export, counts the same
+  events of its check's walk, its tone changes included.
   A program with more is a `ControllerLimitError`, like the controller's
   other limits (`12 instructions, a rolled loop's body counted once; the
   controller holds at most 10`), and `summary(...)["exceeded"]` lists it.
