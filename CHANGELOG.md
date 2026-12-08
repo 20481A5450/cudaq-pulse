@@ -2343,6 +2343,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   found directly, and Python's cyclic collector waits while a program is
   traced and built: it walked the growing trace several times over and found
   nothing to free. The MLIR, schedule and exports are unchanged. Fixed #665.
+- **A pumped kept loop of any length after another is placed.** A Z that a
+  pump follows in a kept loop is checked against where the loop's rounds
+  written out place it. That check followed a line back through at most 64
+  syncs, so a kept loop of 64 or more rounds after another such loop was
+  marked `pulse.unplaced` ("where the rounds written out place it at other
+  times in some rounds") and refused by `pulse.simulate`, and so was a kept
+  loop of more than 4,096 rounds. The check now finds each time it compares
+  in every round at once, as the latest of affine functions of the loops'
+  rounds (what a kept loop carries in closed form), and places the Z when
+  the set of rounds where the rounds written out place it elsewhere is empty
+  (MLIR's Presburger library). It answers exactly or not at all (below),
+  still refuses a loop whose rounds place the Z at other times, and takes
+  the same time at a million rounds as at a thousand, the issue's round 16
+  loops deep included. With 64 rounds or fewer in all, each round is walked
+  as before. With more, a check the affine functions cannot answer (more
+  than 512 of them in a value, iter args whose walks take more than 4,096
+  steps to repeat, more than 4,096 cells of rounds, a period over 64, or a
+  condition on two loops' rounds) is refused as not known ("where the check
+  does not find where the rounds written out place it") rather than walked
+  round by round. Fixed #664.
 
 - **A long program that changes a tone no drive plays with compiles in time
   linear in its length.** Scheduling placed each phase or frequency change by
