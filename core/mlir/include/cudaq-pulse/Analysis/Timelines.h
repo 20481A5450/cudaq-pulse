@@ -64,7 +64,7 @@ struct Resources {
   llvm::ArrayRef<int64_t> readoutDelays;
   /// By qudit, the delay of its drive line and of its readout line, in
   /// whole cycles as LineDelays moves them; empty without one. A tone keeps
-  /// the pulses it plays apart as they are played (playedShift).
+  /// the pulses it plays apart as they are played (lineDelayOf).
   llvm::ArrayRef<int64_t> driveLineDelays, readoutLineDelays;
   /// The longest of those delays; 0 without one.
   int64_t longestDelay = 0;

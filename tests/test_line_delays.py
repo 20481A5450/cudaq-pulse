@@ -667,7 +667,7 @@ def borrowed_tone_after_block(q, r):
         if kernel is not borrowed_tone_after_block or schedule in ("asap", "alap")
     ],
 )
-def test_a_tone_played_on_lines_of_other_delays_keeps_its_pulses_apart(kernel, schedule):
+def test_a_tone_driven_on_lines_of_other_delays_keeps_its_pulses_apart(kernel, schedule):
     # Qudit 1's drive line is 7 cycles late, so qudit 0's tone played there
     # ends 7 cycles later than placed. Every drive plays that tone.
     machine = _delayed({("drive", 1): 3.5})
