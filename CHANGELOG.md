@@ -2419,6 +2419,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Rounding a time no longer silently drops its unit.** `round(t)`,
+  `math.floor(t)` and `math.ceil(t)` raise `UnitError` with guidance to use
+  `pulse.round_duration` or explicitly convert to nanoseconds with `float(t)`.
 - **`pulse.load` of a function that calls many distinct functions takes
   time linear in their number.** Loading looked up the function each call
   runs by walking the module, to keep it, to place the call and to write it
