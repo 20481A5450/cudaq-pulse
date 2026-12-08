@@ -227,7 +227,7 @@ To choose the level of a new test, ask in this order:
 1. Would a failure mean a wrong result for a user, or a broken written
    promise, and does each case take under a second, without a child process?
    Level 0. Say so in the pull request: level 0 is kept small, and
-   `tests/test_levels.py` fails when it holds more than 600 cases, or when
+   `tests/test_levels.py` fails when it holds more than 610 cases, or when
    one test has more than 4 cases there. A sweep (the same contract under
    each schedule policy or control system, a corpus, a grid of values)
    keeps one to four representative cases at level 0 and the rest at

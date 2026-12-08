@@ -121,7 +121,6 @@ def _by_excitations(rho, n):
 _COLLECTIVE_PI_NS = round(math.pi / (math.sqrt(2) * _W))
 
 
-@pytest.mark.level0
 def test_two_blockaded_atoms_share_one_excitation_at_the_collective_rate():
     # 5 um apart, V / 2 pi = C6 / 5^6 = 55.2 MHz, far above the 1 MHz drive:
     # |00> goes to (|01> + |10>) / sqrt(2) at sqrt(2) W, and |11> stays below
@@ -137,7 +136,6 @@ def test_two_blockaded_atoms_share_one_excitation_at_the_collective_rate():
     assert math.sin(_W * _COLLECTIVE_PI_NS / 2) ** 2 == pytest.approx(0.80, abs=0.01)
 
 
-@pytest.mark.level0
 def test_the_blockaded_pair_oscillates_sqrt2_faster_than_one_atom():
     # The singly excited population follows sin^2(sqrt(2) W t / 2) to (W / V)^2.
     positions = [(0.0, 0.0), (5.0, 0.0)]
@@ -147,7 +145,6 @@ def test_the_blockaded_pair_oscillates_sqrt2_faster_than_one_atom():
         assert one == pytest.approx(math.sin(math.sqrt(2) * _W * t / 2) ** 2, abs=2e-3)
 
 
-@pytest.mark.level0
 def test_far_atoms_are_driven_alone():
     # 30 um apart, V / 2 pi = 1.2 kHz: each atom flips on its own, P(11) = sin^4(W t / 2).
     positions = [(0.0, 0.0), (30.0, 0.0)]
@@ -157,7 +154,6 @@ def test_far_atoms_are_driven_alone():
     assert _by_excitations(rho, 2)[2] == pytest.approx(math.sin(_W * t / 2) ** 4, abs=1e-5)
 
 
-@pytest.mark.level0
 def test_three_atoms_in_a_line_against_the_reference():
     # Neighbours 6 um apart (V / 2 pi = 18.5 MHz), the ends 12 um (V / 64).
     positions = [(0.0, 0.0), (6.0, 0.0), (12.0, 0.0)]
@@ -198,7 +194,6 @@ def _phased(atoms, phase: float, duration):
     drive(line, square(duration, 1.0))
 
 
-@pytest.mark.level0
 def test_the_tones_phase_turns_the_drive_about_minus_phi():
     # shift_phase(tone, pi / 2) then 125 ns at 1 MHz (W t = pi / 4) turns
     # |0> about -Y: rho01 = -cos(pi / 8) sin(pi / 8) = -0.354.

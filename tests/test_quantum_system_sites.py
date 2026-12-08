@@ -52,7 +52,6 @@ def _problems(error):
     return [(p.path, p.message) for p in error.value.problems]
 
 
-@pytest.mark.level0
 def test_a_system_holds_its_sites_zones_and_where_each_qudit_starts():
     qs = _system()
     assert qs.sites == tuple((float(x), float(y)) for x, y in SITES)
@@ -63,7 +62,6 @@ def test_a_system_holds_its_sites_zones_and_where_each_qudit_starts():
         qs.zones["readout"] = frozenset()  # type: ignore[index]
 
 
-@pytest.mark.level0
 def test_a_system_without_sites_has_none_and_its_qudits_none():
     qs = pulse.quantum_system(name="plain", qudits=_qudits(5.0e9, (None,) * 4))
     assert qs.sites == () and dict(qs.zones) == {}
@@ -128,7 +126,6 @@ def test_a_refused_site_keeps_its_number_for_the_zones_and_starts():
     assert [p for p, _ in _problems(error)] == ["sites[1]"]
 
 
-@pytest.mark.level0
 def test_zones_and_starts_need_sites():
     with pytest.raises(QuantumSystemDefinitionError) as error:
         _system(sites=None)
@@ -159,7 +156,6 @@ def test_sites_zones_and_starts_make_systems_differ():
     assert qs._description != others[0]._description
 
 
-@pytest.mark.level0
 def test_a_sited_system_pickles_and_writes_its_sites_and_zones():
     qs = _system()
     assert pickle.loads(pickle.dumps(qs)) == qs
@@ -279,7 +275,6 @@ def x_on(q):
     drive(get_drive_line(q), square(40 * pulse.ns, 0.5))  # noqa: F821
 
 
-@pytest.mark.level0
 def test_the_controller_export_of_a_sited_system_is_that_of_the_same_system_without():
     box = pulse.Controller(clock_ghz=1.0, drive_lines=[DriveLine(i) for i in range(4)])
     control = pulse.ControlSystem(controllers=[box])
