@@ -2189,6 +2189,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A time prints its exact value.** `repr` and `str` of a `pulse.Time`
+  kept six significant digits, so two different times could print the
+  same (`1234567 * pulse.ns` and `1234568 * pulse.ns` were both
+  `1.23457 ms`) and an error message could show a value other than the
+  one given. A time now prints the shortest text that names its exact
+  value, in the unit it printed in before: `1.234567 ms`, `123.4565 us`,
+  `20.0000001 ns`; `20 ns`, `4 us` and `2.5 ms` print as before.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,

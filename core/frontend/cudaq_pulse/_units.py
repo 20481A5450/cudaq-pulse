@@ -60,6 +60,34 @@ def _exact(value: Any) -> tuple[int, int]:
     return _reduced(numerator, denominator)
 
 
+# The shortest text that names numerator/denominator exactly: ``1.234567``,
+# ``20``, ``-2.5``, ``1e+291``. A value no decimal names exactly (a third) is
+# given as the float nearest it, as repr gives that float.
+def _decimal_text(numerator: int, denominator: int) -> str:
+    numerator, denominator = _reduced(numerator, denominator)
+    nearest = repr(numerator / denominator)
+    rest, twos, fives = denominator, 0, 0
+    while rest % 2 == 0:
+        rest //= 2
+        twos += 1
+    while rest % 5 == 0:
+        rest //= 5
+        fives += 1
+    if rest != 1:
+        return nearest
+    places = max(twos, fives)
+    digits = str(abs(numerator) * 10**places // denominator).rjust(places + 1, "0")
+    whole, fraction = digits[: len(digits) - places], digits[len(digits) - places :]
+    text = ("-" if numerator < 0 else "") + whole
+    if fraction:
+        text += "." + fraction.rstrip("0")
+    # The float's repr is shorter for a large or small power of ten, and is
+    # used only when it names this same value.
+    if len(nearest) < len(text) and _exact(float(nearest)) == (numerator, denominator):
+        return nearest
+    return text
+
+
 def _reduced(numerator: int, denominator: int) -> tuple[int, int]:
     if denominator < 0:
         numerator, denominator = -numerator, -denominator
@@ -149,8 +177,8 @@ class Time(float):
         n, d = self._n, self._d
         for unit, scale in (("s", 10**9), ("ms", 10**6), ("us", 10**3)):
             if abs(n) >= scale * d:
-                return f"{n / (d * scale):g} {unit}"
-        return f"{n / d:g} ns"
+                return f"{_decimal_text(n, d * scale)} {unit}"
+        return f"{_decimal_text(n, d)} ns"
 
     __str__ = __repr__
 
