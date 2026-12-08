@@ -51,13 +51,20 @@
      - Built
      - ``DriveLine(i, max_slew_per_ns=...)`` or the controller's
        ``max_slew_per_ns``; :example:`neutral_atom/drive_line_slew.py`.
+   * - The controller's lines: the global laser, a deflector's spot on
+       each atom, moving tweezers and the camera
+     - Built
+     - A broadcast ``DriveLine``, named ``DriveLine(k, name=...)`` lines, a
+       ``MoveLine`` subclass carrying atoms between the system's sites
+       (compiled and scheduled; no export) and one ``ReadoutLine``;
+       :example:`neutral_atom/control_electronics.py`.
 
 Coming next, with no date given:
 
 - ``NeutralAtomModel`` with three levels per atom, a qubit and its Rydberg
   level (today an atom of three levels is simulated under ``TransmonModel``);
-- drive and readout lines that reach a zone, and moving atoms between
-  sites;
+- drive and readout lines that reach a zone, a deflector line that
+  several atoms share beside the global laser, and an export of moves;
 - a detuning that changes during a drive, and one that differs from atom
   to atom;
 - for many atoms, dropping the states a blockade makes unreachable;

@@ -58,7 +58,7 @@ Examples
 --------
 
 The examples of ``examples/neutral_atom/``, each checking its results
-against closed forms:
+against closed forms or the limits it states:
 
 - :example:`neutral_atom/transition_carriers.py`: an atom of three levels,
   each transition driven on a carrier of its own.
@@ -72,6 +72,9 @@ against closed forms:
   and the collective Rabi rate.
 - :example:`neutral_atom/drive_line_slew.py`: a drive line that limits how
   fast its output may change.
+- :example:`neutral_atom/control_electronics.py`: the global laser, a
+  deflector's spots, moving tweezers and the camera as lines of one
+  controller, and the schedule they execute.
 
 .. toctree::
    :hidden:

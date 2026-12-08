@@ -241,7 +241,10 @@ neighbours leaves one excitation shared by the two, as the blockade says:
 
 The pulse is the collective pi pulse of a blockaded pair, which turns
 sqrt(2) times faster than one atom: :doc:`target` checks that rate
-against an independent propagation.
+against an independent propagation. "The control electronics" on
+:doc:`target` builds a fuller control system for a row of atoms: the
+global laser behind its modulator, a deflector's spot on each atom,
+moving tweezers and the camera, and the schedule they execute.
 
 Where the numbers come from
 ---------------------------
