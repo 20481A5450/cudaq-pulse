@@ -385,9 +385,9 @@ an ``int`` number of clock cycles or a time such as ``20 * pulse.ns``;
      - A Python function ``f(t)`` of the time in clock cycles, sampled while
        tracing (below)
    * - ``custom_samples(samples, sample_rate_ghz=None)``
-     - Waveform from a non-empty sequence of at most 252 real-valued samples,
-       made for one sample per clock cycle or for ``sample_rate_ghz``
-       (below)
+     - Waveform from a non-empty sequence of at most 252 real-valued samples
+       (250 at a controller's own rate), made for one sample per clock cycle
+       or for ``sample_rate_ghz`` (below)
 
 For ``gaussian_square``, ``width`` is the flat-top width;
 ``duration - width`` must be a positive even number of clock cycles so the

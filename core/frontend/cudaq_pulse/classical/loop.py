@@ -97,9 +97,12 @@ class ParameterStore:
 
     def set(self, name: str, value: float, *, iteration: int | None = None) -> None:
         """Set *name* to *value*, bump ``version`` and add the change, with the
-        loop *iteration* that made it, to ``history``. A name that is not a
-        str, or a value that is not a number, raises ``InvalidTypeError``; a
-        non-finite value raises ``InvalidValueError``. Either changes nothing."""
+        loop *iteration* that made it, to ``history``. *value* is anything
+        ``float()`` converts (a number, a bool, or a string or bytes of a
+        number, such as ``"0.5"``), stored as a float. A name that is not a
+        str, or a value ``float()`` cannot convert, raises
+        ``InvalidTypeError``; a NaN or infinity raises ``InvalidValueError``.
+        Either changes nothing."""
         if not isinstance(name, str):
             raise InvalidTypeError(f"a parameter name is a str, got {name!r}")
         try:
@@ -114,8 +117,8 @@ class ParameterStore:
 
     def update(self, values: Mapping[str, float], *, iteration: int | None = None) -> None:
         """``set`` each of *values* in turn, all with the same *iteration*; each
-        bumps ``version``. A non-finite value raises ``InvalidValueError``,
-        and the values before it stay set."""
+        bumps ``version``. Each name and value is checked as ``set`` checks
+        it: an error raised for one leaves the values before it set."""
         for name, value in values.items():
             self.set(name, value, iteration=iteration)
 
