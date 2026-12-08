@@ -412,6 +412,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a whole program that `tests/test_docs_ir_examples.py` parses and verifies
   with `cudaq-pulse-opt`, and each overview names every operation of its
   dialect.
+- **Sites and zones of a quantum system.** `pulse.quantum_system(...,
+  sites=[(x, y), ...], zones={"entangling": range(16, 32)})` gives the places
+  its qudits can be (positions in micrometres) and named sets of them, and
+  `PhysicalQudit(..., site=i)` the site a qudit starts at, one qudit per site.
+  `QuantumSystem.sites` and `QuantumSystem.zones` read them back. They are
+  checked when the system is built (each problem at its path), enter its
+  fingerprint, pickle, and are written to and read from system files under
+  `"sites"`, `"zones"` and a qudit's `"site"`; the system-file keys `sites`
+  and `zones` are no longer reserved (`moves` and `transport` stay reserved).
+  The controller export is unchanged: it carries no site or zone. A system
+  without sites is built as before and loads none of this code.
+
 - **Targets in the documentation.** A new "Targets" section of Learn holds
   each kind of device the library is built for, with the same pages for each:
   a target page, a page per shipped system, the target's tutorials and its
@@ -435,6 +447,30 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   prose they share written once. The QPU picked on one tutorial is kept on the
   others, and `?target=cat-qubits` in a link picks it. Each tab's code runs
   and prints what the page shows, and downloads as a script of its own.
+- **"Your First Pulse Program" runs on neutral atoms.** Its Neutral Atoms
+  tab drives one atom to its Rydberg level under `NeutralAtomModel`, images
+  it with a `FluorescenceReadout` and reads the schedule, with a script of
+  its own; the neutral-atom target's index links it.
+- **Neutral atoms are simulated.**
+  `cudaq_pulse.quantum_systems.neutral_atom.NeutralAtomModel(c6_hz_um6=...)`
+  simulates atoms of two levels, ground and Rydberg, that interact as
+  C6 / r^6 when both are in the Rydberg level, with r read from the
+  system's sites. A drive on a broadcast line is the global laser and a
+  tone offset its detuning; the pair terms are added only while a program
+  is simulated, an `expectation` it takes and a pulse on a coupling line
+  included, so compiling and exporting are unchanged. It runs on the
+  CPU, refuses more than two levels, the GPU and atoms without sites by
+  name, and is checked against an independent numpy propagation: the
+  blockade and the sqrt(2) faster collective Rabi oscillation.
+- **A qudit read by fluorescence imaging.**
+  `cudaq_pulse.quantum_systems.neutral_atom.FluorescenceReadout(error_1to0=...,
+  error_0to1=...)` is the readout of an atom whose bright state scatters
+  photons onto a camera. `readout="model"` reports through its two
+  assignment errors as it does a `DispersiveReadout`'s, and
+  `"model_with_decay"` adds relaxation during the readout window. It has no
+  resonator: IQ points and readout crosstalk from it are refused by name, as
+  is writing it to a system file. The module is loaded only by code that
+  imports it.
 - **A drive line states how fast its output may change and how far its tone
   may move.** `DriveLine(0, max_slew_per_ns=0.2)` lets a drive's envelope
   change by at most 0.2 of full scale per ns on that line, and
