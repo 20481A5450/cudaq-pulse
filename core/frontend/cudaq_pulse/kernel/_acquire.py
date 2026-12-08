@@ -18,6 +18,7 @@ and ``-w`` ``wf_neg(w)``.
 
 from __future__ import annotations
 
+import math
 import numbers
 import operator
 import sys
@@ -166,6 +167,12 @@ def traced_operator(symbol: str, value: IRValue, other: Any) -> Any:
     elif wave and _number(other) and symbol == "*":
         call = ("wf_scale", [value, other])
     elif wave and _number(other) and symbol == "/":
+        if not is_symbolic(other) and other == 0:
+            # A NumPy zero divides to inf where a Python one raises: both
+            # are refused as the factor they would make.
+            raise CompilationError(
+                f"wf_scale scale must be finite, got 1 / {other!r}", code="wrong_argument"
+            )
         call = ("wf_scale", [value, 1.0 / other])
     else:
         return NotImplemented
@@ -272,7 +279,13 @@ def _complex_factor_error(scale: Any) -> CompilationError:
 def _scaled(b: Any, result: int, waveform: int, scale: Any) -> None:
     """Write the packed record of ``wf_scale`` of the waveform *waveform* by
     *scale* into *result*: a real factor's, or a complex one's parts."""
-    if scale.__class__ is float and scale - scale != 0.0:
+    if scale.__class__ is float:
+        if scale - scale != 0.0:
+            raise CompilationError(
+                f"wf_scale scale must be finite, got {scale!r}", code="wrong_argument"
+            )
+    elif not is_symbolic(scale) and isinstance(scale, numbers.Real) and not math.isfinite(scale):
+        # A NumPy scalar or another real number, refused as a float is.
         raise CompilationError(
             f"wf_scale scale must be finite, got {scale!r}", code="wrong_argument"
         )

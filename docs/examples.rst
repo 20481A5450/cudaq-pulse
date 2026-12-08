@@ -156,7 +156,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
    .. grid-item-card:: ``33_drag_and_custom_readout.py``
 
-      A DRAG x90 built from ``derivative()`` with the operators on waveforms, and a readout built from ``probe()`` and an ``acquire()`` window with I and Q weights and a threshold, as a backend reads them from ``ScheduledKernel.detail()``
+      A DRAG x90 built from ``derivative()`` with the operators on waveforms, simulated with three levels: a pi/2 turn that leaves less in level 2 than without DRAG; and a readout built from ``probe()`` and an ``acquire()`` window with I and Q weights and a threshold, as a backend reads them from ``ScheduledKernel.detail()``
 
       Source: :example:`33_drag_and_custom_readout.py <33_drag_and_custom_readout.py>`
 

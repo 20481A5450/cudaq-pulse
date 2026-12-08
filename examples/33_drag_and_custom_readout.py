@@ -10,6 +10,12 @@ pulse the readout line plays, and ``acquire()``, a window of the signal the
 line receives, anchored to the probe by an offset, integrated against
 weights given as I and Q, and discriminated by a threshold on I.
 
+The x90 is calibrated for qudit D1 of ``transmon_surface17``: its
+amplitude turns the qudit by pi/2 (P1 = 0.5), and its DRAG coefficient is
+``-amp / alpha``, alpha the qudit's anharmonicity in radians per cycle. The
+example simulates it with three levels and checks both: P1 is 0.5, and the
+population it leaves in level 2 is lower than without DRAG.
+
 It prints the x90's samples as a controller plays them, and the probe and
 its window as a backend reads them from ``ScheduledKernel.detail()``, and
 checks both against what they are written to be.
@@ -22,6 +28,14 @@ import numpy as np
 from cudaq_pulse.controller import sample_waveform
 
 X90_CYCLES = 40
+
+
+@pulse.kernel
+def x90(qudit, amp: float, beta: float):
+    """The DRAG x90 alone, to simulate."""
+    drive_line = get_drive_line(qudit)
+    envelope = cosine(X90_CYCLES, 1.0)
+    drive(drive_line, amp * envelope + 1j * beta * derivative(envelope))
 
 
 @pulse.kernel
@@ -38,9 +52,31 @@ def x90_then_measure(qudit, amp: float, beta: float, threshold: float):
     return acquire(p, 64, weights, ((0.0, 0.0, threshold), (1.0, 0.0, 0.0)))
 
 
+def populations(qs, amp: float, beta: float) -> np.ndarray:
+    """The populations of levels 0, 1 and 2 after the x90, from the qudit's
+    thermal state."""
+    program = pulse.compile(x90, quantum_system=qs).lower(qs.qudits[0], amp, beta)
+    result = pulse.simulate(program, levels=3)
+    return np.real(np.diag(np.asarray(result.density_matrix)))
+
+
 def main():
     qs = pulse.quantum_system("transmon_surface17")
-    amp, beta, threshold = 0.21, -0.35, 0.002
+    d1 = qs.physical_qudits[0]
+    assert d1.anharmonicity_hz is not None
+    # The anharmonicity in radians per cycle of the program clock.
+    alpha = 2 * math.pi * d1.anharmonicity_hz * 1e-9 / qs.clock_ghz
+    amp = 0.1575  # a pi/2 turn of D1 in 40 cycles
+    beta = -amp / alpha
+    threshold = 0.002
+
+    drag = populations(qs, amp, beta)
+    plain = populations(qs, amp, 0.0)
+    print(f"x90 on {d1.label}: amp {amp}, beta {beta:.4f} = -amp / alpha, alpha {alpha:.4f}")
+    print(f"  P1 {drag[1]:.4f}, P2 {drag[2]:.3e} with DRAG, {plain[2]:.3e} without")
+    assert abs(drag[1] - 0.5) < 1e-2
+    assert drag[2] < plain[2]
+
     program = pulse.compile(x90_then_measure, quantum_system=qs).lower(
         qs.qudits[0], amp, beta, threshold
     )

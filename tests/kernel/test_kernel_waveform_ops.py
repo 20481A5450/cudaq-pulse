@@ -186,6 +186,38 @@ def test_a_complex_factor_that_is_not_complex_arithmetic_is_refused():
         lowered(k, 0.5)
 
 
+@pytest.mark.parametrize(
+    "scaled",
+    [
+        "w / 0",
+        "w / 0.0",
+        "w / np.float64(0.0)",
+        "w / np.int64(0)",
+        "w * float('nan')",
+        "w * np.float64('nan')",
+        "w * np.float32('inf')",
+        "np.float64('-inf') * w",
+        "wf_scale(w, np.float64('nan'))",
+        "w * np.complex128(complex('nan'))",
+    ],
+)
+def test_a_factor_that_is_not_finite_is_refused_whatever_its_class(scaled):
+    """A NumPy scalar factor is refused as a float one is: a zero divisor
+    and a NaN or infinite factor would make samples that are not finite."""
+    namespace: dict = {}
+    exec(  # noqa: S102 - a kernel per case
+        "import cudaq_pulse as pulse\n"
+        "import numpy as np\n"
+        "@pulse.kernel\n"
+        "def k(qudit):\n"
+        "    w = square(8, 0.1)\n"
+        f"    drive(get_drive_line(qudit), {scaled})\n",
+        namespace,
+    )
+    with pytest.raises(CompilationError, match="wf_scale scale must be finite"):
+        lowered(namespace["k"])
+
+
 def drive_waveform_of(exported: dict, index: int) -> dict:
     first = [e["waveform"] for e in exported["events"] if e["kind"] == "drive"][index]
     # a + b: its first term is a.
@@ -289,16 +321,25 @@ def two_windows(qudit):
     return first
 
 
-def test_windows_of_one_probe_are_listed_by_their_start_and_branch():
+def test_an_acquisitions_index_is_the_measurement_the_kernel_and_the_simulator_number():
+    """``Acquisition.index`` is the kernel's number of the measurement, as
+    ``SimulationResult.measurements`` names it: ``first`` is measurement 0
+    though ``second``'s window starts earlier. A probe's windows are listed
+    by it."""
     program = lowered(two_windows)
-    early, late = program.detail().acquisitions
-    assert (early.index, late.index) == (0, 1)
-    assert early.probe == late.probe
-    assert (early.offset_cycles, late.offset_cycles) == (-4, 0)
+    first, second = program.detail().acquisitions
+    assert (first.index, second.index) == (0, 1)
+    assert first.probe == second.probe
+    assert (first.offset_cycles, second.offset_cycles) == (0, -4)
     # The probe starts late enough for the window 4 cycles before it.
-    assert (early.window_start_cycles, early.probe.start_cycles) == (0, 4)
-    assert early.levels == ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+    assert (second.window_start_cycles, second.probe.start_cycles) == (0, 4)
+    assert second.levels == ((0.0, 0.0, 0.0), (0.0, 1.0, 0.0))
     assert "scf.if" in program.mlir()
+    clock = QS.clock_ghz
+    ends = {m.readout: m.end_ns * clock for m in pulse.simulate(program, levels=2).measurements}
+    for window in (first, second):
+        end = window.window_start_cycles + window.window_cycles
+        assert ends[window.index] == pytest.approx(end)
 
 
 @pytest.mark.parametrize(
