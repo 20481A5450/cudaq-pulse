@@ -123,7 +123,9 @@ def read(
             )
             continue
         if isinstance(text, str):
-            lines = text.splitlines()
+            # Lines end at "\n" alone: MLIR reads any other line separator
+            # (U+2028, a form feed, ...) as a character of a comment or string.
+            lines = text.split("\n")
         elif isinstance(text, list) and all(isinstance(line, str) for line in text):
             lines = text
         else:
@@ -271,7 +273,7 @@ class _WithDefinitions(QuantumSystem):
         data["calibrations"] = {
             "format": FORMAT,
             "definitions": {
-                name: text.splitlines() for name, text in self._mlir_definitions.items()
+                name: text.split("\n") for name, text in self._mlir_definitions.items()
             },
         }
         return data

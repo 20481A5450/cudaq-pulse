@@ -2263,7 +2263,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   called a definition. A module that calls no function is now loaded as on
   the system without definitions, and one that calls a definition is read
   with the ops `load` reads it with.
-
 - **`export_to_controller()` (format `/1`) and `mlir("qop" | "cudm" | "llvm")` raise
   `InvalidValueError` for unresolved float parameters.** They raised a bare
   `ValueError`, while `export_to_controller(version=2)` and `simulate` already

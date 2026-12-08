@@ -261,3 +261,60 @@ def test_coupling_line_modules_load_on_a_system_with_definitions(policy):
     assert seen(loaded(calling, made)) == seen(loaded(holding, without)) == seen(compiled)
     with pytest.raises(CompilationError, match="x16"):
         loaded(calling, without)
+
+
+# The module's own @x, a drive of 80 cycles where the definition x drives
+# 40, called with the generic op name written with an escape.
+_OWN_X = """module {
+  func.func private @x(%amp: f64, %d: !pulse.drive_line, %t: !pulse.tone)
+      -> (!pulse.drive_line, !pulse.tone)
+      attributes {pulse.length_cycles = 80 : i64,
+                  pulse.schedule_state = #pulse.schedule_state<timed>} {
+    %n = arith.constant 80 : i64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t <{duration_cycles = 80 : i64, start_cycles = 0 : i64}>
+        : !pulse.drive_line, !pulse.waveform, !pulse.tone -> !pulse.drive_line, !pulse.tone
+    return %d1, %t1 : !pulse.drive_line, !pulse.tone
+  }
+  func.func @shot(%q0: !pulse.qudit) {
+    %amp = arith.constant 0.25 : f64
+    %d, %t = pulse.get_drive_line %q0 : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
+    %d1, %t1 = "NAME"(%amp, %d, %t) <{callee = @x, duration_cycles = [], period_cycles = array<i64>,
+        start_cycles = []}> : (f64, !pulse.drive_line, !pulse.tone)
+        -> (!pulse.drive_line, !pulse.tone)
+    return
+  }
+}"""
+
+
+@pytest.mark.parametrize("name", ["pulse.call", "pulse\\2Ecall"], ids=["plain", "escaped"])
+def test_a_call_of_the_modules_own_function_a_definition_names_is_refused(plain, name):
+    """A module that holds its own @x, other than the definition x, and calls
+    it is refused on a system with definitions, however the op is spelled;
+    on the system without them it runs its own @x."""
+    text = _OWN_X.replace("NAME", name)
+    made = plain.replace(mlir_definitions={"x": X})
+    with pytest.raises(CompilationError, match="the module holds its own @x"):
+        pulse.load(text, entry="shot", qudits=made.qudits[:1], schedule="asap")
+    loaded = pulse.load(text, entry="shot", qudits=plain.qudits[:1], schedule="asap")
+    assert [event.duration_cycles for event in loaded.schedule] == [80]
+
+
+@pytest.mark.parametrize(
+    "separator", [" ", "\x0c", "\x85", "\x1c"], ids=["u2028", "ff", "nel", "fs"]
+)
+@pytest.mark.parametrize("given_as", ["text", "lines"])
+def test_lines_of_a_definition_end_at_newlines_only(plain, separator, given_as):
+    """Only "\\n" ends a line of a definition: another line separator in a
+    comment is a character of the comment, kept through as_dict, from_dict
+    and pickling."""
+    text = X.replace("    %n = ", f"    // a note{separator}more\n    %n = ", 1)
+    given = text if given_as == "text" else text.split("\n")
+    made = plain.replace(mlir_definitions={"x": given})
+    assert made.mlir_definitions["x"] == text
+    again = pulse.QuantumSystem.from_dict(made.as_dict())
+    assert again == made and again.mlir_definitions["x"] == text
+    assert again.as_dict() == made.as_dict()
+    unpickled = pickle.loads(pickle.dumps(made))
+    assert unpickled == made and unpickled.mlir_definitions["x"] == text
