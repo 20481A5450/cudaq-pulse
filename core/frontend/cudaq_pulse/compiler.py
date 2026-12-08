@@ -903,6 +903,9 @@ class ScheduledKernel:
         # What exporting each controller's part shares, until every part is
         # exported (``controller._Parts``); unset until the first export.
         "_export_parts",
+        # A program can be weakly referenced: a backend's cache of what it
+        # made from one goes when the program goes.
+        "__weakref__",
     )
 
     # Its controllers' clocks, when one is not the program clock or they

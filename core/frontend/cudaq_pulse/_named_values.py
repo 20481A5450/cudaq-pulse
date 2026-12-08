@@ -177,6 +177,8 @@ def loaded(
     generic: Any = cls.__new__(cls)
     for klass in type(program).__mro__:
         for name in getattr(klass, "__slots__", ()):
+            if name == "__weakref__":
+                continue  # the copy's own weak references
             try:
                 setattr(generic, name, getattr(program, name))
             except AttributeError:

@@ -953,6 +953,8 @@ def _rebound(lowered: ScheduledKernel, system: QuantumSystem) -> ScheduledKernel
     view = lowered.__class__.__new__(lowered.__class__)
     for cls in lowered.__class__.__mro__:
         for name in cls.__dict__.get("__slots__", ()):
+            if name == "__weakref__":
+                continue  # the view's own weak references
             try:
                 value = getattr(lowered, name)
             except AttributeError:
