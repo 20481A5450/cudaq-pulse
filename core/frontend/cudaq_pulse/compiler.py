@@ -1273,6 +1273,23 @@ class ScheduledKernel:
             places = module.line_places() if _Line._named else None
         return table(rows, self.quantum_system, self.options.machine, places)
 
+    # By index in ``lines``, the name of each drive or readout line that the
+    # control system names (``DriveLine(0, name="ef")``), told apart from
+    # the other lines of its qudit by its place there, as ``lines`` finds
+    # its output. A line without a name is not listed.
+    def _line_names(self) -> dict[int, str]:
+        from ._system import _Line
+
+        if not _Line._named:
+            return {}
+        from ._lines import names
+
+        module = self._concrete() if self.rescheduled or self.carriers else self._module
+        with self._lock:
+            rows = module.lines()
+            places = module.line_places()
+        return names(rows, self.options.machine, places)
+
     def segments(self) -> list[Segment]:
         """The segments of the program, separated by variable and blocking waits.
 

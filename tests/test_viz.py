@@ -107,6 +107,46 @@ def test_rows_are_in_line_order_even_when_the_later_line_plays_first():
     assert [row for _, _, row, _ in _bars(ax)] == [0, 1]
 
 
+@pulse.kernel
+def _ge_then_ef(q):
+    ge = get_drive_line(q)
+    ef = get_drive_line(q, line="ef")
+    drive(ef, square(40, 0.1))
+    drive(ge, square(40, 0.1))
+
+
+@pulse.kernel
+def _ef_then_ge(q):
+    ef = get_drive_line(q, line="ef")
+    ge = get_drive_line(q)
+    drive(ge, square(40, 0.1))
+    drive(ef, square(40, 0.1))
+
+
+@pytest.mark.parametrize(
+    ("kernel", "listed", "expected"),
+    [
+        (_ge_then_ef, "plain first", ["drive q0", "drive ef"]),
+        (_ef_then_ge, "plain first", ["drive ef", "drive q0"]),
+        (_ge_then_ef, "named first", ["drive q0", "drive ef"]),
+    ],
+)
+def test_each_line_of_a_qudit_with_a_named_line_is_labelled_by_its_own_line(
+    kernel, listed, expected
+):
+    # Qudit 0 has a plain drive line and one named "ef": each row names its
+    # own line, whichever the kernel takes first and the controller lists first.
+    from cudaq_pulse.controller import DriveLine
+
+    ef = DriveLine(0, name="ef", transition=(1, 2))
+    lines = [0, ef] if listed == "plain first" else [ef, 0]
+    control = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=lines, readout_lines=[0])]
+    )
+    (ax,) = viz.plot_schedule(pulse.compile(kernel, control_system=control).lower(Q[0])).axes
+    assert [t.get_text() for t in ax.get_yticklabels()] == expected
+
+
 def test_an_empty_schedule_plots_an_empty_axis():
     (ax,) = viz.plot_schedule([]).axes
     assert len(ax.patches) == 0

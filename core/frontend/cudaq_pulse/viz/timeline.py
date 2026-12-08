@@ -49,30 +49,13 @@ def _is_figsize(figsize: Any) -> bool:
 
 
 def _line_labels(program: ScheduledKernel) -> dict[int, str]:
-    """Each line's row label: its role and qudits, with the line's name for
-    a named line of the control system."""
-    machine = program.options.machine
-    system = machine._system
-    if system is not None:
-        controllers = tuple(system.controllers)
-    elif machine.controller is not None:
-        controllers = (machine.controller,)
-    else:
-        controllers = ()
-    declared: dict[tuple[str, tuple[int, ...]], str] = {}
-    for controller in controllers:
-        for role, listed in (
-            ("drive", controller.drive_lines),
-            ("readout", controller.readout_lines),
-            ("coupling", controller.coupling_lines),
-        ):
-            for line in listed:
-                name = getattr(line, "name", None)
-                if name is not None:
-                    declared.setdefault((role, tuple(sorted(line.qudits))), name)
+    """Each line's row label: its role and qudits, or its role and name for
+    a line the control system names (``DriveLine(0, name="ef")``), each
+    line by its own name where a qudit has several lines of a role."""
+    names = program._line_names()
     labels = {}
     for line in program.lines:
-        name = declared.get((line.role, tuple(line.output_qudits or line.qudits)))
+        name = names.get(line.index)
         if name is not None:
             labels[line.index] = f"{line.role} {name}"
         else:
