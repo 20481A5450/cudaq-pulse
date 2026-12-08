@@ -1121,8 +1121,9 @@ class ScheduledKernel:
         ``"pulse"``, the scheduled Pulse dialect; ``"qop"``, ``"cudm"`` and
         ``"llvm"``, after lowering it that far (pulse -> qop -> cudm ->
         LLVM). Every level but ``"pulse"`` needs the float parameters' values,
-        and a program that measures lowers only along a measurement-outcome
-        path, as ``simulate`` does."""
+        and a module whose parameters are still symbolic raises
+        ``InvalidValueError`` (a ``ValueError``). A program that measures
+        lowers only along a measurement-outcome path, as ``simulate`` does."""
         if level == "pulse":
             if self._text is None:
                 module = self._concrete()
@@ -1132,7 +1133,7 @@ class ScheduledKernel:
         if level not in _LEVELS:
             raise InvalidValueError(f"unknown IR level {level!r}; choose from {', '.join(_LEVELS)}")
         if self.parameters:
-            raise ValueError(
+            raise InvalidValueError(
                 "the module has float parameters "
                 f"({', '.join(self.parameters)}); lower it with their values first"
             )

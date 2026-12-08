@@ -2201,6 +2201,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`export_to_controller()` (format `/1`) and `mlir("qop" | "cudm" | "llvm")` raise
+  `InvalidValueError` for unresolved float parameters.** They raised a bare
+  `ValueError`, while `export_to_controller(version=2)` and `simulate` already
+  raised `InvalidValueError` for the same check, with the same message.
+  `InvalidValueError` is a `ValueError`, so `except ValueError` keeps working.
 - **`backends.unregister(name)` refuses a name that is not a `str`.** `register` and
   `get` raised `InvalidTypeError` for such a name, but `unregister` silently
   accepted a number, `None` or bytes, and raised a bare `TypeError` for a list
