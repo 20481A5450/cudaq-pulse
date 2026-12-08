@@ -2383,6 +2383,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Before, it started before the outcome, except after a loop whose rounds
   the pass skipped.
 
+- **`pulse.load(..., values=...)` of a function that holds a coupling line,
+  on a controller with limits.** Where the controller stated `supports` or
+  `max_amplitude` and a value the function is given turns a tone (or sets
+  a drive's amplitude) through a call, the load was refused with the
+  export's coupling-line refusal (`this program holds a coupling line,
+  which is not exported ...`). It now loads as the kernel compiles with
+  the same float arguments: each call's values, at load and on
+  `rebind`, are checked by the check of programs that hold a coupling
+  line, and a value past a limit is refused in compile's words.
 - **A condition on answers kept in a name compiles with `not` on the right
   of `or` or `and`.** `c = x > 0.1 or not n > 3` and then `if c:`, where `n`
   and `x` are answers of classical calls, crashed Python with a
