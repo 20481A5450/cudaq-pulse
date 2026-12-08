@@ -1506,6 +1506,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   threads. A forked child runs on a pool of its own. The JIT and the text
   lowerings to QOp and cuDensityMat, whose passes each work on one thread,
   run in a context of the calling thread's own with no threads at all.
+- **`pulse.load` reads its module once, on the thread that loads.** It parsed
+  the module once for its classical functions, once for its link names and
+  once for the function, and a module that calls a calibration database's
+  definitions was first parsed in a context of its own, resolved and printed
+  back to text with its types and locations: it is now parsed once, and its
+  calls of definitions are resolved in place; a rebind of a length loads a
+  copy of that one read. A loaded module holds its entry and the functions its
+  calls run, which MLIR verified and scheduled side by side on the compile
+  contexts' threads; a load now runs that work in order on the thread that
+  calls it, so that it does the same work in every run. What `load` accepts,
+  refuses and returns is unchanged.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
@@ -2359,6 +2370,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the same float arguments: each call's values, at load and on
   `rebind`, are checked by the check of programs that hold a coupling
   line, and a value past a limit is refused in compile's words.
+- **A condition on answers kept in a name compiles with `not` on the right
+  of `or` or `and`.** `c = x > 0.1 or not n > 3` and then `if c:`, where `n`
+  and `x` are answers of classical calls, crashed Python with a
+  segmentation fault, and so did `and`, a conditional expression and an `if`
+  whose arm sets the name to `not` of a comparison. The `not` made its bit
+  inside the arm of the `or`, and the test after it read that bit where it
+  does not exist. That test now makes the bit itself from the condition the
+  `not` was taken of, so these compile and choose as Python would. A bit
+  made inside an arm from no such condition and tested after it raises a
+  `CompilationError` (#760).
 - **A quantum system at a drift age keeps its calibration definitions.**
   `drift(qs, age)` of a quantum system with definitions gave one whose
   `mlir_definitions` was empty and whose `as_dict()` had no

@@ -2381,11 +2381,14 @@ def test_a_function_not_valid_as_written_is_refused_with_the_reasons(system, mon
         def __init__(self):
             self._real = real()
 
-        def load_callables(self, text):
-            return self._real.load_callables(text)
+        def read_module(self, *arguments):
+            return self._real.read_module(*arguments)
 
-        def load_link_names(self, text):
-            return self._real.load_link_names(text)
+        def load_callables(self, held):
+            return self._real.load_callables(held)
+
+        def load_link_names(self, held):
+            return self._real.load_link_names(held)
 
         def load_function(self, *arguments):
             raise RuntimeError(

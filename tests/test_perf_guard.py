@@ -2473,13 +2473,14 @@ def _calls_of_definitions(n: int) -> tuple[str, Any]:
 
 @pytest.mark.scaling
 def test_the_definitions_a_shot_calls_are_resolved_in_linear_time():
-    # pulse.load makes the callee of each definition a shot calls, before
-    # it reads the module, with the lines the control system lists for each
-    # qudit, which it finds by following each line back to its qudit: in the
-    # time of the definitions, not of their square. (The rest of a load of a
-    # shot of thousands of distinct callees is timed with the schedule
-    # passes, not here.)
-    from cudaq_pulse._calibration_definitions import resolve
+    # pulse.load makes the callee of each definition a shot calls, as it
+    # reads the module (read_module), with the lines the control system
+    # lists for each qudit, which it finds by following each line back to its
+    # qudit: in the time of the definitions, not of their square. (The rest
+    # of a load of a shot of thousands of distinct callees is timed with the
+    # schedule passes, not here.)
+    from cudaq_pulse._calibration_definitions import lines_of
+    from cudaq_pulse._native import _cudaq_pulse_native as native
     from cudaq_pulse.compiler import CompileOptions
 
     # A control system that lists the qudit's lines, so that they are looked up.
@@ -2489,12 +2490,16 @@ def test_the_definitions_a_shot_calls_are_resolved_in_linear_time():
     def run(n: int) -> Callable[[], object]:
         shot, system = _calls_of_definitions(n)
         text = shot.encode()
-        definitions = system.mlir_definitions
+        definitions = dict(system.mlir_definitions)
+        lines = lines_of((0,), machine)
+
+        out = native.resolve_definitions(text, definitions, "shot", lines)
+        assert out.count(b"func.func private @g") == n
 
         def resolved() -> object:
-            out = resolve(text, definitions, "shot", (0,), machine)
-            assert out.count(b"func.func private @g") == n
-            return out
+            builder = native.PulseModuleBuilder()
+            builder.read_module(text, definitions, "shot", lines)
+            return builder
 
         return resolved
 

@@ -475,9 +475,12 @@ exactly from run to run, not on wall-clock time. It runs the cases in
 `benchmarks/perf_gate/cases.py`: compiles of small and large kernels,
 including kernels over lists of qudits and kernels with classical calls,
 plus the first compile in a process, binding and specializing new values,
-`submit()`, the controller and emulator exports, and the setup of a
-simulation. It compares each case with `benchmarks/baselines/perf_gate.json`
-on two measures:
+`submit()`, the controller and emulator exports, the setup of a
+simulation, `pulse.load` of Pulse MLIR (a calibration database's shot of
+calls under `asap` and under `rcp` with one drive at a time, and a kept
+loop with a measured `if`) and a `rebind` of a loaded program's
+amplitude. It compares each case with
+`benchmarks/baselines/perf_gate.json` on two measures:
 
 - **Instructions** executed per repetition, counted by Valgrind's Callgrind
   on Linux x86-64: the median of 11 runs, each from a starting state of its
@@ -548,14 +551,23 @@ release: the field fails the perf gate on `main`, and `tools/release-meta.py`
 refuses a release tag while it is there. Without the field, a case with no
 count fails. If the two runs of a bootstrap differ at all for some case, the
 summary flags it: give that case its own `tolerance` in
-`benchmarks/perf_gate/cases.py` before taking the baseline. A new case
-added later needs its count taken the same way, on its pull request's branch.
+`benchmarks/perf_gate/cases.py` before taking the baseline.
+
+**A new case.** A case the baseline does not have yet is reported as `new`
+with its sizes and counts, and passes, so the pull request that adds it
+takes no baseline. On `main` each `new` row is a warning on the run's page.
+The merge that adds a case is followed by a pull request that changes only
+`benchmarks/baselines/perf_gate.json`, taken unedited from the
+`perf-gate-baseline` artifact of that merge's CI run on `main` (the
+`gh run download` command the warning gives); the case is gated from then
+on. A sizes-only `--update` leaves a new case out of the baseline, so it
+stays `new` until then.
 
 **Counts that can't be right fail in every mode**, bootstrap included: a
-case without a count, a count of zero, a compile under 100,000 instructions
-per repetition, or a heavier case (a large compile, the first compile)
-measuring less than twice a lighter one. Such a run's counts are left out of
-its `perf-gate-baseline` artifact. The `perf-gate-callgrind-dumps` artifact
+case without a count, a count of zero, a compile or load under 100,000
+instructions per repetition, or a heavier case (a large compile, the first
+compile) measuring less than twice a lighter one. Such a run's counts are
+left out of its `perf-gate-baseline` artifact. The `perf-gate-callgrind-dumps` artifact
 holds each run's raw Callgrind dumps and Valgrind log for inspection
 (`callgrind_annotate` reads them); locally, `--dumps DIR` keeps them.
 
