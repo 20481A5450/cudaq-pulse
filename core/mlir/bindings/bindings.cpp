@@ -4118,6 +4118,8 @@ public:
 
   std::string print() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (sortOnPrint_) [[unlikely]]
+      sortedForText();
     std::string result;
     llvm::raw_string_ostream os(result);
     mlir::OpPrintingFlags flags;
@@ -4339,6 +4341,8 @@ public:
 
   std::string run_full_lowering() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (sortOnPrint_) [[unlikely]]
+      sortedForText();
     if (saysCouplingLines()) [[unlikely]]
       refuseSimulatedCouplingLines(*module_);
     // Lower a copy so inspection does not consume the scheduled Pulse module;
@@ -7660,7 +7664,7 @@ public:
       if (std::optional<PulseModule> timed =
               withLastLengths(f64_args, schedule, maxDrives, maxReadouts,
                               readoutLatency, switchPenalty)) {
-        sortConstants(*timed->module_);
+        timed->sortOnPrint_ = true;
         return std::move(*timed);
       }
       lengths = lastLengths_ && lastLengths_->reuses;
@@ -7725,9 +7729,9 @@ public:
       // are what is wrong: an error of the values.
       pulse::rethrowPastProgramLimit(error);
     }
-    // In the order withLastLengths() leaves them too.
-    if (lengths)
-      sortConstants(*result.module_);
+    // Its text has the constants in the order withLastLengths() gives them
+    // too, once it is printed.
+    result.sortOnPrint_ = lengths;
     // Verified, or trusted as the verified module it is rescheduled from.
     result.verified();
     return result;
@@ -7743,8 +7747,8 @@ private:
   /// again. None for other lengths, which specialize() schedules in one
   /// step, and for a module whose schedule depends on none of its values or
   /// on all of them. Both ways give the same module: the same operations,
-  /// and the constants in one order (sortConstants). Called with the lock
-  /// held.
+  /// and, once printed, the constants in one order (sortOnPrint_). Called
+  /// with the lock held.
   [[gnu::noinline]] std::optional<PulseModule>
   withLastLengths(const std::vector<double> &f64_args,
                   const std::string &schedule, int64_t maxDrives,
@@ -7794,6 +7798,15 @@ private:
   /// the values were folded in, which differs between a module specialized
   /// in one step and one specialized in two (withLastLengths()). Constants
   /// are pure: they may stand anywhere before their uses.
+  /// Put the constants in their one order before the text is made
+  /// (sortOnPrint_). Only where they stand changes, as print() and lowering
+  /// read the module: no op's meaning, so the module stays verified and its
+  /// version stays. Called with the lock held.
+  [[gnu::cold]] void sortedForText() {
+    sortConstants(*module_);
+    sortOnPrint_ = false;
+  }
+
   static void sortConstants(mlir::ModuleOp module) {
     // main, found without making its name an attribute.
     mlir::func::FuncOp main;
@@ -7973,6 +7986,12 @@ private:
   // Made by the first specialize() of the module: a module that is never
   // specialized, such as each one specialize() makes, holds none.
   std::unique_ptr<LastLengths> lastLengths_;
+  // Whether specialize() made this module from a module that keeps its last
+  // lengths: its text puts its constants in one order (sortConstants), so
+  // that the text does not depend on which of withLastLengths()'s two ways
+  // made it. Done when it is first printed or lowered, not per call: where
+  // constants stand changes no schedule, export, op number or simulation.
+  bool sortOnPrint_ = false;
 
   struct SymbolicParameter {
     size_t slot;
