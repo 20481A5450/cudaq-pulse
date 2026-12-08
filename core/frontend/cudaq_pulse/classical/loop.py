@@ -38,7 +38,7 @@ import json
 import math
 import numbers
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import MISSING, asdict, dataclass, fields
 from typing import TYPE_CHECKING, Any
 
 from .._errors import InvalidTypeError, InvalidValueError, NotFoundError
@@ -183,6 +183,19 @@ class Estimate:
     time_s: float | None = None
 
 
+_FIELDS = frozenset(field.name for field in fields(Estimate))
+_REQUIRED = tuple(field.name for field in fields(Estimate) if field.default is MISSING)
+
+
+def _number(value: Any, what: str) -> float:
+    """*value* as a float, or ``InvalidTypeError`` naming *what* for a value
+    ``float()`` does not take, worded as ``ParameterStore.set`` words it."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise InvalidTypeError(f"{what} must be a number, got {value!r}") from None
+
+
 class EstimateLog:
     """Every estimate a loop made, by quantity."""
 
@@ -200,8 +213,21 @@ class EstimateLog:
         time_s: float | None = None,
     ) -> None:
         """Add an ``Estimate`` of *name* made at *iteration*, with its
-        *uncertainty*, *truth* and *time_s* if given."""
-        self.entries.append(Estimate(iteration, name, float(value), uncertainty, truth, time_s))
+        *uncertainty*, *truth* and *time_s* if given. A name that is not a
+        str, an iteration that is not an int, or a value, uncertainty, truth
+        or time_s that is not a number raises ``InvalidTypeError`` and adds
+        nothing."""
+        if not isinstance(name, str):
+            raise InvalidTypeError(f"an estimate name is a str, got {name!r}")
+        if not isinstance(iteration, numbers.Integral) or isinstance(iteration, bool):
+            raise InvalidTypeError(f"{name}: iteration must be an int, got {iteration!r}")
+        iteration = int(iteration)
+        value = _number(value, name)
+        optional = {"uncertainty": uncertainty, "truth": truth, "time_s": time_s}
+        for field, given in optional.items():
+            if given is not None:
+                optional[field] = _number(given, f"{name}: {field}")
+        self.entries.append(Estimate(iteration, name, value, **optional))
 
     def __len__(self) -> int:
         return len(self.entries)
@@ -225,9 +251,30 @@ class EstimateLog:
 
     @classmethod
     def from_json(cls, text: str) -> EstimateLog:
-        """A log of the estimates in *text*, a JSON array as ``to_json`` writes."""
+        """A log of the estimates in *text*, a JSON array as ``to_json`` writes.
+        Text that is not such an array, or an estimate with a field missing or
+        one an ``Estimate`` does not have, raises ``InvalidValueError``."""
+        data = json.loads(text)
+        if not isinstance(data, list):
+            raise InvalidValueError(
+                f"an estimate log is a JSON array of estimates, got {type(data).__name__} {data!r}"
+            )
         log = cls()
-        log.entries = [Estimate(**e) for e in json.loads(text)]
+        for index, entry in enumerate(data):
+            if not isinstance(entry, dict):
+                raise InvalidValueError(
+                    f"estimate {index} is a JSON object, got {type(entry).__name__} {entry!r}"
+                )
+            for field in _REQUIRED:
+                if field not in entry:
+                    raise InvalidValueError(f'estimate {index} has no "{field}"')
+            extra = sorted(set(entry) - _FIELDS)
+            if extra:
+                raise InvalidValueError(
+                    f"estimate {index} has fields an Estimate does not have: "
+                    + ", ".join(f'"{field}"' for field in extra)
+                )
+            log.entries.append(Estimate(**entry))
         return log
 
     def extend(self, entries: Iterable[Estimate]) -> None:
