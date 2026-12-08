@@ -109,6 +109,16 @@ limit is in its own clock cycles.
      - ``None``
      - The longest program the controller runs, a time or a number of ns;
        ``None`` is no limit.
+   * - ``max_line_instructions``
+     - ``{}``
+     - The instructions one line holds of a program, by its role
+       (``"drive"``, ``"readout"``, ``"coupling"``); a line's own
+       ``max_instructions`` wins. See
+       :ref:`control-systems-line-instructions`.
+   * - ``max_condition_readouts``
+     - ``None``
+     - The readouts one operation's playing may depend on, through nested
+       measured ``if`` statements; ``None`` is no limit.
    * - ``waveform_memory``
      - ``"per_line"``
      - ``"per_line"`` (each line has a memory of
@@ -1363,6 +1373,69 @@ per-controller link runs it, else those that send its measurements, else,
 over a shared link, every controller that plays), reads a measurement the
 call sends or plays a pulse that uses its answer (branches on it, or
 computes with it); the lines of the others play on while it is out.
+
+.. _control-systems-line-instructions:
+
+Instructions per line, feedback routes, and programs that run back to back
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Many instruments keep a program's instructions per output, so each line
+holds at most so many of one program. A controller states it by line role,
+and a line may state its own in place of its role's::
+
+    pulse.Controller(
+        drive_lines=[DriveLine(9, max_instructions=16380), 8, 13],
+        readout_lines=[ReadoutLine([8, 13, 14], max_concurrent_tones=3, name="PL-3")],
+        max_line_instructions={"drive": 32760, "readout": 8184, "coupling": 32760},
+    )
+
+A line's instructions are counted by the controller's backend where it
+names one (``backend=``) that is installed and counts them
+(``count_instructions``, see :doc:`writing_backends`): only the code that
+writes a controller's instructions knows how many it writes. Else they are
+counted as ``max_instructions`` counts a whole program's, line by line: each
+drive, readout, wait and tone change listed apart from a drive on the line,
+and each sync once on every line it names, every execution, or a rolled
+loop's body once on a controller that runs loops; a shared line's tones
+count together. A line past its limit is a ``ControllerLimitError`` naming
+it. On a controller that does not run loops it also says what one round of
+the loop adds and how many rounds fit::
+
+    drive line of qudit 1: 30000 instructions; the line holds at most 9000. It does not
+    support 'loop', so the loop of 3000 rounds is unrolled for it: 10 per round on this
+    line; at most 900 rounds fit
+
+Some controllers route each readout's outcome only to some drive lines.
+``DriveLine(8, feedback_from=["PL-3"])`` lets the measured branches of
+qudit 8's drive line read only readouts made on the readout line named
+``"PL-3"`` (a name, or a qudit that line reads out); a drive in a branch on
+any other readout is a ``ControllerLimitError`` naming the drive, the
+readout and its line. A controller that decides on one outcome bit states
+``max_condition_readouts=1``, and a drive inside two nested measured
+``if`` statements is refused, naming both readouts.
+
+A controller that runs a shot as several programs, one after another,
+states how on its ``Shot`` (:ref:`timing-one-shot`): the most
+programs a shot runs, the time between them, and whether a line's
+oscillator runs on through that time::
+
+    shot=Shot(programs_per_shot=8, program_gap=2 * pulse.us, tones_across_programs="continue")
+
+A program then too long for a line is split, as it compiles, into programs
+that each fit, and ``ScheduledKernel.programs`` gives them in order
+(``program_starts`` where each starts in the whole schedule; ``summary``
+lists them as ``programs``). Each is a program of its own, exported,
+printed, simulated and loaded as any, that starts at cycle 0. A program is
+cut at the latest cycle at which every line is idle, no readout lies before
+the cut with a branch on it after it, and the program from the cut before
+still fits, so it splits into the fewest programs; a loop the cut falls in
+is split by its rounds. Each tone played on both sides of a cut starts the
+next program in the state the whole program leaves it in, by a
+``set_frequency`` and a ``set_phase`` at its start (counted as instructions
+of its line), and a tone detuned from its line's frequency gains the phase
+of the gaps. Without a fact a split needs, or with ``"restart"`` where a
+tone plays on both sides of every cut, the program is refused, the refusal
+naming the fact.
 
 .. _control-systems-update-buses:
 

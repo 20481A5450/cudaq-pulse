@@ -94,6 +94,9 @@ _PLAYED = frozenset({"drive", "readout"})
 _LIMITED: set[type] = set()
 # The classes of drive lines that reach qudits in transit (_move_lines).
 _REACHING: set[type] = set()
+# The classes of lines that state the instructions they hold or the readout
+# lines they take feedback from (_line_programs).
+_PROGRAMMED: set[type] = set()
 # Those limits, the keywords a line and its controller state them by.
 _LINE_LIMITS = ("max_slew_per_ns", "max_frequency_offset_hz")
 
@@ -191,6 +194,18 @@ class _Line(tuple[Any, ...]):
             ...
 
         @property
+        def max_instructions(self) -> int | None:
+            """The instructions it holds of one program, as the line states
+            it; ``None``: its controller's (``Controller.max_line_instructions``)."""
+            ...
+
+        @property
+        def feedback_from(self) -> tuple[str | int, ...] | None:
+            """The readout lines its measured branches may read, each by
+            name or by a qudit it reads out; ``None``: any."""
+            ...
+
+        @property
         def name(self) -> str | None:
             """The name a kernel takes it by, ``get_drive_line(q,
             line=name)``; ``None`` on a line given none."""
@@ -231,6 +246,8 @@ class _Line(tuple[Any, ...]):
             amplitude_scale_rad_per_ns: float | None = None,
             calibrations: Mapping[Any, Any] | None = None,
             reaches_moving: bool = False,
+            max_instructions: int | None = None,
+            feedback_from: Iterable[str | int] | None = None,
         ) -> Self: ...
 
     else:
@@ -256,6 +273,18 @@ class _Line(tuple[Any, ...]):
             """Whether a drive on it may reach its qudits while a move
             carries them (``DriveLine(..., reaches_moving=True)``)."""
             return False
+
+        @property
+        def max_instructions(self):
+            """The instructions it holds of one program, as the line states
+            it; ``None``: its controller's (``Controller.max_line_instructions``)."""
+            return None
+
+        @property
+        def feedback_from(self):
+            """The readout lines its measured branches may read, each by
+            name or by a qudit it reads out; ``None``: any."""
+            return None
 
         @property
         def qudit(self):
@@ -336,6 +365,25 @@ class _Line(tuple[Any, ...]):
             **extras,
         ):
             if extras:
+                if "max_instructions" in extras or "feedback_from" in extras:
+                    # The instructions it holds and the readout lines it takes
+                    # feedback from: a class of its own (_line_programs), made
+                    # around the line the other keywords give.
+                    from ._line_programs import programmed
+
+                    most = extras.pop("max_instructions", None)
+                    sources = extras.pop("feedback_from", None)
+                    inner = cls(
+                        qudits,
+                        delay_ns,
+                        max_concurrent_tones=max_concurrent_tones,
+                        broadcast=broadcast,
+                        frequency_hz=frequency_hz,
+                        max_slew_per_ns=max_slew_per_ns,
+                        max_frequency_offset_hz=max_frequency_offset_hz,
+                        **extras,
+                    )
+                    return programmed(inner, most, sources)  # type: ignore[no-any-return]
                 if "reaches_moving" in extras:
                     # A line that reaches qudits in transit is of a class of
                     # its own (_move_lines), made around the line the other
@@ -511,7 +559,18 @@ class DriveLine(_Line):
     while a move line carries them (``MoveLine``): a drive on any other line
     whose qudits a move carries while it plays is a ``CompilationError``
     naming the qudits and the move line. Only drive lines say it. A system
-    file holds it in the line's entry as ``"reaches_moving": true``."""
+    file holds it in the line's entry as ``"reaches_moving": true``.
+
+    ``max_instructions=`` is the instructions the line holds of one program,
+    in place of its controller's ``max_line_instructions`` for its role (a
+    readout line states it too). ``feedback_from=`` lists the readout lines
+    its measured branches may read, each by its name or by a qudit it reads
+    out: ``DriveLine(8, feedback_from=["PL-3"])``; a drive in a branch on a
+    readout made on any other line is a ``ControllerLimitError`` naming both
+    (``None``, the default: any; an empty list: none). A name or qudit that no
+    readout line of the control system has is a problem of the control
+    system. A system file holds both in the line's entry; no export lists
+    them."""
 
     __slots__ = ()
     _role = "drive"
@@ -1186,6 +1245,25 @@ class Controller:
     (``None`` by default: nothing). ``ScheduledKernel.shot_duration`` adds
     them up. ``as_dict()`` and a system file hold it when it is stated, and
     no export lists it.
+    ``max_line_instructions``: the instructions one line holds of a program,
+    by the line's role (``{"drive": 32760, "readout": 8184, "coupling":
+    32760}``; a role left out has no limit); a line that states its own
+    ``max_instructions`` (``DriveLine(9, max_instructions=16380)``) holds
+    that many instead. Where the controller names a ``backend`` that is
+    installed and has ``count_instructions(program)``, that backend counts
+    each line's instructions from ``export_to_controller()``; else they are
+    counted as ``max_instructions`` counts them, on each line (a sync on each
+    line it names, a shared line's tones together). A line past its limit is
+    a ``ControllerLimitError`` naming it, and on a controller that does not
+    run loops, the instructions one round of a loop adds and the rounds that
+    fit. ``as_dict()`` and a system file hold it; no export lists it.
+    ``max_condition_readouts``: the readouts one operation's playing may
+    depend on (``None``: any): an operation inside nested measured ``if``
+    statements depends on the readout of each, and a controller that decides
+    on one bit states 1. One past it is a ``ControllerLimitError`` naming the
+    operation and the readouts. A drive line's ``feedback_from``
+    (``DriveLine``) limits which readout lines its branches read.
+    ``as_dict()`` and a system file hold it; no export lists it.
     """
 
     clock_ghz: float | None = None
@@ -1225,6 +1303,8 @@ class Controller:
     max_frequency_offset_hz: float | None = None
     move_lines: Sequence[MoveLine] = ()
     shot: Shot | None = None
+    max_line_instructions: Mapping[str, int] = field(default_factory=dict)
+    max_condition_readouts: int | None = None
 
     if TYPE_CHECKING:
         # peer_latency_cycles as an outcome counts it: 0 where none is stated.
@@ -1235,8 +1315,13 @@ class Controller:
         # Whether it or one of its drive lines states such a limit (set on
         # the instance by _line_limits.stated).
         _analog: ClassVar[bool]
+        # Whether it or one of its lines states the instructions a line
+        # holds or the feedback a branch reads (set on the instance by
+        # _line_programs.stated).
+        _programs: ClassVar[bool]
     else:
         _analog = False
+        _programs = False
         _exported = (
             "clock_ghz",
             "cycles_per_timestep",
@@ -1529,6 +1614,14 @@ class Controller:
             from ._shot_time import shot_of
 
             object.__setattr__(self, "shot", shot_of(self.shot))
+        if (
+            self.max_line_instructions
+            or self.max_condition_readouts is not None
+            or (_PROGRAMMED and not _PROGRAMMED.isdisjoint(map(type, self._all_lines)))
+        ):
+            from ._line_programs import stated as programs_stated
+
+            programs_stated(self)
 
     def __hash__(self) -> int:
         # The limits of its lines' output only tell equal controllers apart.
@@ -1577,6 +1670,10 @@ class Controller:
         # What a shot costs it, where stated: in no export.
         if self.shot is not None:
             data["shot"] = self.shot.as_dict()
+        if self._programs:
+            from ._line_programs import file_data as programs_data
+
+            programs_data(self, data)
         return data
 
     def _as_limits(self) -> dict[str, Any]:
@@ -2039,6 +2136,19 @@ class ControlSystem:
             # checked, and with any, the model that compiles for them.
             more, _MachineModel = system_problems(self, controllers, _MachineModel)  # type: ignore[misc]  # noqa: N806
             problems = [*problems, *more]
+        if _PROGRAMMED and any(c._programs for c in controllers):
+            from ._line_programs import unknown_sources
+
+            problems = [
+                *problems,
+                *(
+                    Problem(
+                        text,
+                        fix="name a readout line of the system, by name or by a qudit it reads out",
+                    )
+                    for text in unknown_sources(controllers)
+                ),
+            ]
         if problems:
             raise QuantumSystemDefinitionError(
                 f"{_count(len(problems), 'problem')} in the control system",
@@ -4140,6 +4250,8 @@ class _Reader:
                 "frequency_hz",
                 *_LINE_LIMITS,
                 "reaches_moving",
+                "max_instructions",
+                "feedback_from",
                 *own,
             )
             entry = self.mapping(data, path, known)
@@ -4148,7 +4260,17 @@ class _Reader:
             given = {k: v for k, v in entry.items() if k in known}
         else:
             entry = self.mapping(
-                data, path, ("qudit", "delay_ns", *_LINE_LIMITS, *own, "reaches_moving")
+                data,
+                path,
+                (
+                    "qudit",
+                    "delay_ns",
+                    *_LINE_LIMITS,
+                    *own,
+                    "reaches_moving",
+                    "max_instructions",
+                    "feedback_from",
+                ),
             )
             if entry is None or self.missing(entry, path, {"qudit": "give its qudit, as 5"}):
                 return None
