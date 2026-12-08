@@ -96,6 +96,7 @@
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
+#include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 
 #include <numeric>
@@ -143,7 +144,27 @@ llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module) {
 namespace {
 
 bool isLine(mlir::Type type) {
-  return mlir::isa<DriveLineType, ReadoutLineType, MoveLineType>(type);
+  return mlir::isa<DriveLineType, ReadoutLineType, MoveLineType,
+                   CouplingLineType>(type);
+}
+
+/// A drive, a readout, a wait or a pulse on a coupling line: an op that
+/// holds its line for its length.
+bool isTimedOnLine(mlir::Operation &op) {
+  return mlir::isa<DriveOp, ReadoutOp, WaitOp, DriveBasebandOp>(op);
+}
+
+bool isTimedOnLine(mlir::Operation *op) { return isTimedOnLine(*op); }
+
+/// The `pulse.get_coupling_line` a coupling line value is a version of, or
+/// null.
+mlir::Operation *couplingLineOf(mlir::Value value) {
+  while (value) {
+    if (auto fetch = value.getDefiningOp<GetCouplingLineOp>())
+      return fetch;
+    value = linearPredecessor(value);
+  }
+  return nullptr;
 }
 
 bool isLineOrTone(mlir::Type type) {
@@ -188,7 +209,7 @@ mlir::LogicalResult checkPlaceable(CallOp call, mlir::func::FuncOp callee) {
   if (!callee.getBody().hasOneBlock())
     return refuse() << "branches between several blocks";
   for (mlir::Operation &op : callee.getBody().front()) {
-    bool timed = mlir::isa<DriveOp, ReadoutOp, WaitOp>(op);
+    bool timed = isTimedOnLine(op);
     if (op.getNumRegions() || mlir::isa<CallOp, mlir::func::CallOp>(op) ||
         mlir::isa<GetDriveLineOp, GetReadoutLineOp>(op) ||
         op.getName().getDialectNamespace() == "classical" ||
@@ -197,7 +218,7 @@ mlir::LogicalResult checkPlaceable(CallOp call, mlir::func::FuncOp callee) {
                       << "'; the schedule passes place a call whose "
                          "definition holds drives, readouts, waits, syncs "
                          "and changes of a tone's phase or frequency";
-    if ((timed || isFrameChange(&op)) && !startCycles(&op))
+    if ((timed || isFrameChange(&op)) && !calls::startCycles(&op))
       return refuse() << "holds a '" << op.getName().getStringRef()
                       << "' that is not placed: a definition is scheduled "
                          "before the function that calls it";
@@ -238,7 +259,7 @@ Footprint read(ScheduleBlockOp block, mlir::Block *inner,
   };
   llvm::SmallVector<int64_t> pulses;
   for (mlir::Operation &op : *inner) {
-    std::optional<int64_t> start = startCycles(&op);
+    std::optional<int64_t> start = calls::startCycles(&op);
     if (!start)
       continue;
     // A frame change the definition places needs its tone by then: the
@@ -265,7 +286,7 @@ Footprint read(ScheduleBlockOp block, mlir::Block *inner,
     bool readout = mlir::isa<ReadoutOp>(op);
     if (!readout && !mlir::isa<DriveOp>(op))
       continue;
-    if (std::optional<int64_t> cycles = durationCycles(&op))
+    if (std::optional<int64_t> cycles = calls::durationCycles(&op))
       pulses.append({readout ? 1 : 0, *start, *cycles});
   }
   // A tone the definition changes is handed on where its last change is
@@ -292,7 +313,7 @@ Footprint read(ScheduleBlockOp block, mlir::Block *inner,
          value = linearPredecessor(value))
       if (mlir::Operation *made = value.getDefiningOp();
           made && isFrameChange(made))
-        if (std::optional<int64_t> start = startCycles(made))
+        if (std::optional<int64_t> start = calls::startCycles(made))
           changed = std::max(changed, *start);
     if (changed < 0)
       continue;
@@ -499,10 +520,20 @@ mlir::func::FuncOp scheduleCopy(mlir::func::FuncOp definition,
     state.addTypes({line, ToneType::get(context)});
     return builder.create(state);
   };
+  bool coupled = false;
   for (auto [index, parameter] : llvm::enumerate(body.getArguments())) {
     mlir::Type type = parameter.getType();
     if (!isLineOrTone(type)) {
       mapping.map(parameter, entry->getArgument(number++));
+    } else if (mlir::isa<CouplingLineType>(type)) [[unlikely]] {
+      // A coupling line: fetched for a qudit of its own, scheduled by the
+      // variant of the passes that knows its ops (a pulse on it takes no
+      // lane).
+      mlir::OperationState fetch(loc, GetCouplingLineOp::getOperationName());
+      fetch.addOperands({entry->getArgument(qudit++)});
+      fetch.addTypes({type});
+      mapping.map(parameter, builder.create(fetch)->getResult(0));
+      coupled = true;
     } else if (isLine(type)) {
       mlir::Operation *acquired = acquire(mlir::isa<DriveLineType>(type), type);
       mapping.map(parameter, acquired->getResult(0));
@@ -517,8 +548,11 @@ mlir::func::FuncOp scheduleCopy(mlir::func::FuncOp definition,
           acquire(/*drive=*/true, DriveLineType::get(context))->getResult(1));
   size_t prelude = entry->getOperations().size();
   for (mlir::Operation &op : body.without_terminator())
-    setTiming(builder.clone(op, mapping), std::nullopt, std::nullopt, {});
+    calls::setTiming(builder.clone(op, mapping), std::nullopt, std::nullopt, {});
   mlir::func::ReturnOp::create(builder, loc);
+  if (coupled) [[unlikely]]
+    scratch->getOperation()->setAttr(kCouplingLinesAttr,
+                                     mlir::UnitAttr::get(context));
 
   mlir::PassManager pm(context);
   pm.enableVerifier(false);
@@ -541,9 +575,9 @@ mlir::func::FuncOp scheduleCopy(mlir::func::FuncOp definition,
       copy->destroy();
       return {};
     }
-    std::optional<int64_t> start = startCycles(&*placed);
-    std::optional<int64_t> duration = durationCycles(&*placed);
-    setTiming(&op, start, duration, {});
+    std::optional<int64_t> start = calls::startCycles(&*placed);
+    std::optional<int64_t> duration = calls::durationCycles(&*placed);
+    calls::setTiming(&op, start, duration, {});
     if (start)
       end = std::max(end, *start + duration.value_or(0));
     ++placed;
@@ -804,13 +838,13 @@ wrapCalls(mlir::func::FuncOp function,
 void unwrapCall(ScheduleBlockOp block) {
   mlir::Block &body = block.getBody().front();
   auto call = mlir::cast<CallOp>(body.front());
-  if (std::optional<int64_t> start = startCycles(block)) {
+  if (std::optional<int64_t> start = calls::startCycles(block)) {
     auto length = block->getAttrOfType<mlir::IntegerAttr>(kCallLengthAttr);
     if (!length) [[likely]]
       length = block->getAttrOfType<mlir::IntegerAttr>("length_cycles");
     call.setStartCycles(*start);
     call.setDurationCycles(length.getInt());
-    call.setPeriodCycles(periodCycles(block));
+    call.setPeriodCycles(calls::periodCycles(block));
   }
   mlir::Operation *yield = body.getTerminator();
   llvm::SmallVector<mlir::Value> results(yield->getOperands());
@@ -859,14 +893,14 @@ const Spans &spansOf(mlir::func::FuncOp callee, mlir::ModuleOp module,
   };
   callee.walk([&](mlir::Operation *op) {
     auto call = mlir::dyn_cast<CallOp>(op);
-    if (!call && !mlir::isa<DriveOp, ReadoutOp, WaitOp>(op))
+    if (!call && !isTimedOnLine(op))
       return;
     std::optional<int64_t> start =
-        call ? call.getStartCycles() : startCycles(op);
+        call ? call.getStartCycles() : calls::startCycles(op);
     std::optional<int64_t> duration =
-        call ? call.getDurationCycles() : durationCycles(op);
+        call ? call.getDurationCycles() : calls::durationCycles(op);
     llvm::ArrayRef<int64_t> periods =
-        call ? call.getPeriodCycles() : periodCycles(op);
+        call ? call.getPeriodCycles() : calls::periodCycles(op);
     if (!start || !duration)
       return;
     int64_t later = 0;
@@ -895,9 +929,9 @@ const Spans &spansOf(mlir::func::FuncOp callee, mlir::ModuleOp module,
   // sync written where the call is.
   llvm::DenseMap<mlir::Value, int64_t> free;
   for (mlir::Operation &op : callee.getBody().front()) {
-    if (mlir::isa<DriveOp, ReadoutOp, WaitOp>(op)) {
-      std::optional<int64_t> start = startCycles(&op);
-      std::optional<int64_t> duration = durationCycles(&op);
+    if (isTimedOnLine(op)) {
+      std::optional<int64_t> start = calls::startCycles(&op);
+      std::optional<int64_t> duration = calls::durationCycles(&op);
       if (start && duration)
         free[op.getResult(0)] = *start + *duration;
     } else if (mlir::isa<SyncOp>(op)) {
@@ -924,8 +958,8 @@ struct Driven {
 llvm::SmallVector<Driven, 2> drivenBy(mlir::func::FuncOp callee) {
   llvm::SmallVector<Driven, 2> driven;
   callee.walk([&](DriveOp drive) {
-    std::optional<int64_t> start = startCycles(drive);
-    std::optional<int64_t> duration = durationCycles(drive);
+    std::optional<int64_t> start = calls::startCycles(drive);
+    std::optional<int64_t> duration = calls::durationCycles(drive);
     int line = rootArgument(callee, drive->getOperand(0));
     int tone = rootArgument(callee, drive->getOperand(2));
     if (!start || !duration || line < 0 || tone < 0)
@@ -970,8 +1004,8 @@ llvm::SmallVector<Read, 1> readsOf(mlir::func::FuncOp callee) {
       known->results.push_back(static_cast<unsigned>(index));
       continue;
     }
-    std::optional<int64_t> start = startCycles(readout);
-    std::optional<int64_t> duration = durationCycles(readout);
+    std::optional<int64_t> start = calls::startCycles(readout);
+    std::optional<int64_t> duration = calls::durationCycles(readout);
     int line = rootArgument(callee, readout.getLine());
     int tone = rootArgument(callee, readout.getTone());
     if (!start || !duration || line < 0 || tone < 0)
@@ -1009,7 +1043,7 @@ mlir::LogicalResult standIn(CallOp call, const Spans &spans,
   mlir::Location loc = call.getLoc();
   mlir::MLIRContext *context = call.getContext();
   auto timed = [&](mlir::Operation *op, int64_t from, int64_t to) {
-    setTiming(op, *start + from, to - from, call.getPeriodCycles());
+    calls::setTiming(op, *start + from, to - from, call.getPeriodCycles());
   };
   auto wait = [&](mlir::Value line, int64_t from, int64_t to) {
     mlir::Value count =
@@ -1230,9 +1264,9 @@ void syncInstants(
   llvm::SmallVector<int, 8> ranks = lineRanks(callee);
   llvm::DenseMap<mlir::Value, int64_t> free;
   for (mlir::Operation &op : callee.getBody().front()) {
-    if (mlir::isa<DriveOp, ReadoutOp, WaitOp>(op)) {
-      std::optional<int64_t> start = startCycles(&op);
-      std::optional<int64_t> duration = durationCycles(&op);
+    if (isTimedOnLine(op)) {
+      std::optional<int64_t> start = calls::startCycles(&op);
+      std::optional<int64_t> duration = calls::durationCycles(&op);
       if (start && duration)
         free[op.getResult(0)] = *start + *duration;
     } else if (auto sync = mlir::dyn_cast<SyncOp>(op)) {
@@ -1261,9 +1295,9 @@ bool fitsGrids(mlir::func::FuncOp callee, llvm::ArrayRef<int64_t> grids) {
   bool synced = false;
   for (mlir::Operation &op : callee.getBody().front()) {
     synced |= mlir::isa<SyncOp>(op);
-    if (!mlir::isa<DriveOp, ReadoutOp, WaitOp>(op))
+    if (!isTimedOnLine(op))
       continue;
-    std::optional<int64_t> start = startCycles(&op);
+    std::optional<int64_t> start = calls::startCycles(&op);
     int64_t grid = gridOfLine(callee, ranks, grids, op.getOperand(0));
     if (!start || grid == 0 || *start % grid != 0)
       return false;
@@ -1376,6 +1410,8 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
   size_t rank = 0;
   mlir::IRMapping mapping;
   unsigned number = 0;
+  bool coupledLines = false;
+  size_t lineIndex = 0;
   for (auto [index, parameter] : llvm::enumerate(body.getArguments())) {
     mlir::Type type = parameter.getType();
     if (!isLineOrTone(type)) {
@@ -1384,6 +1420,41 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
     }
     if (!isLine(type))
       continue;
+    if (mlir::isa<CouplingLineType>(type)) [[unlikely]] {
+      // A coupling line names its controller and grid on its fetch, for a
+      // qudit of its own, and is scheduled by the variant of the passes
+      // that knows its ops.
+      // Its grid, by its place among the line arguments, on either path.
+      int64_t grid = lineIndex < grids.size() ? grids[lineIndex] : 0;
+      ++lineIndex;
+      int64_t owner = -1;
+      if (lanes && system) {
+        owner = lanes->owners[rank++];
+      } else {
+        owner = static_cast<int64_t>(controllers.size());
+        controllers.push_back(ControllerAttr::get(
+            context, grid, /*clock_ratio_numerator=*/1,
+            /*clock_ratio_denominator=*/1, /*feedback_latency_cycles=*/0,
+            /*peer_latency_cycles=*/0,
+            llvm::ArrayRef<std::pair<int64_t, int64_t>>(),
+            /*peer_latency_stated=*/false, /*start_uncertainty_cycles=*/0,
+            persistent, /*blocks_on_calls=*/false, /*max_duration_cycles=*/0));
+      }
+      mlir::OperationState qudit(loc, "pulse.qudit_alloc");
+      qudit.addAttribute("qudit", mlir::IntegerAttr::get(i64, qudits++));
+      qudit.addTypes({QuditType::get(context)});
+      mlir::OperationState fetch(loc, GetCouplingLineOp::getOperationName());
+      fetch.addOperands({builder.create(qudit)->getResult(0)});
+      fetch.addTypes({type});
+      if (owner >= 0)
+        fetch.addAttribute("controller", mlir::IntegerAttr::get(i64, owner));
+      if (grid > 1)
+        fetch.addAttribute("grid_cycles", mlir::IntegerAttr::get(i64, grid));
+      mapping.map(parameter, builder.create(fetch)->getResult(0));
+      coupledLines = true;
+      continue;
+    }
+    ++lineIndex;
     bool drive = mlir::isa<DriveLineType>(type);
     const int64_t reached[] = {qudits};
     if (lanes && system) [[unlikely]] {
@@ -1429,9 +1500,12 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
   for (mlir::Operation &op : body.without_terminator()) {
     mlir::Operation *made = builder.clone(op, mapping);
     made->removeAttr("pulse.unconsumed");
-    setTiming(made, std::nullopt, std::nullopt, {});
+    calls::setTiming(made, std::nullopt, std::nullopt, {});
   }
   mlir::func::ReturnOp::create(builder, loc);
+  if (coupledLines) [[unlikely]]
+    scratch->getOperation()->setAttr(kCouplingLinesAttr,
+                                     mlir::UnitAttr::get(context));
 
   mlir::PassManager pm(context);
   pm.enableVerifier(false);
@@ -1460,8 +1534,8 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
     if (op.getPropertiesStorageSize() != 0)
       op.copyProperties(from->getPropertiesStorage());
     op.setDiscardableAttrs(from->getDiscardableAttrDictionary());
-    if (std::optional<int64_t> start = startCycles(&op))
-      end = std::max(end, *start + durationCycles(&op).value_or(0));
+    if (std::optional<int64_t> start = calls::startCycles(&op))
+      end = std::max(end, *start + calls::durationCycles(&op).value_or(0));
     ++from;
   }
   made->setAttr(kLengthCyclesAttr, mlir::IntegerAttr::get(i64, end));
@@ -1487,8 +1561,8 @@ llvm::SmallVector<int64_t> pulsesOf(mlir::func::FuncOp callee) {
     bool readout = mlir::isa<ReadoutOp>(op);
     if (!readout && !mlir::isa<DriveOp>(op))
       continue;
-    std::optional<int64_t> start = startCycles(&op);
-    std::optional<int64_t> cycles = durationCycles(&op);
+    std::optional<int64_t> start = calls::startCycles(&op);
+    std::optional<int64_t> cycles = calls::durationCycles(&op);
     if (start && cycles)
       pulses.append({readout ? 1 : 0, *start, *cycles});
   }
@@ -1611,8 +1685,8 @@ void callLaneOwners(mlir::func::FuncOp function) {
     llvm::SmallVector<int64_t, 8> owners;
     for (mlir::Operation &op : callee.getBody().front()) {
       auto readout = mlir::dyn_cast<ReadoutOp>(op);
-      if ((!readout && !mlir::isa<DriveOp>(op)) || !startCycles(&op) ||
-          !durationCycles(&op))
+      if ((!readout && !mlir::isa<DriveOp>(op)) || !calls::startCycles(&op) ||
+          !calls::durationCycles(&op))
         continue;
       int64_t owner = -1;
       int argument =
@@ -1650,19 +1724,49 @@ mlir::LogicalResult copiesForGrids(mlir::func::FuncOp function,
   if (!module)
     return mlir::success();
   const LineGrid grid(module);
-  if (!grid.enabled())
+  // A coupling line states its grid where it is fetched, which this
+  // variant's LineGrid does not read: its own timestep, else its
+  // controller's grid.
+  const bool coupled = saysCouplingLines(module);
+  if (!grid.enabled() && !coupled)
     return mlir::success();
+  ControlSystemAttr system =
+      coupled ? controlSystemOf(module) : ControlSystemAttr();
+  auto couplingGrid = [&](mlir::Value line) -> int64_t {
+    mlir::Operation *fetch = couplingLineOf(line);
+    if (!fetch)
+      return grid.lcm();
+    if (auto own = fetch->getAttrOfType<mlir::IntegerAttr>("grid_cycles");
+        own && own.getInt() > 0)
+      return own.getInt();
+    auto owner = fetch->getAttrOfType<mlir::IntegerAttr>("controller");
+    if (owner && system && owner.getInt() >= 0 &&
+        owner.getInt() <
+            static_cast<int64_t>(system.getControllers().size()))
+      return system.getControllers()[owner.getInt()].getGridCycles();
+    return grid.lcm();
+  };
   llvm::SmallVector<CallOp> calls;
   function.walk([&](CallOp call) { calls.push_back(call); });
   // The grids of each call's lines, read before any function is added.
   llvm::SmallVector<Grids, 0> gridsOf;
   AllocationTracer trace;
+  bool gridded = grid.enabled();
   for (CallOp call : calls) {
     Grids &grids = gridsOf.emplace_back();
     for (mlir::Value argument : call.getArgs())
-      if (isLine(argument.getType()))
+      if (isLine(argument.getType())) {
+        if (coupled && mlir::isa<CouplingLineType>(argument.getType()))
+            [[unlikely]] {
+          grids.push_back(couplingGrid(argument));
+          gridded |= grids.back() > 1;
+          continue;
+        }
         grids.push_back(grid.of(argument, trace));
+      }
   }
+  if (!gridded)
+    return mlir::success();
   // Under the limits on controllers whose starts are not known exactly: the
   // controllers of each call's lines and their spreads (laneSpreadsOf).
   llvm::SmallVector<LaneSpreads, 0> lanesOf;
@@ -1828,27 +1932,27 @@ mlir::func::FuncOp delayedCopy(mlir::func::FuncOp callee,
   // The first drive or readout after `from` that plays with tone `tone`.
   auto nextPulse = [&](mlir::Block::iterator from, int tone) {
     for (auto it = std::next(from); it != body.end(); ++it)
-      if (toneRankOf(&*it) == tone && startCycles(&*it))
+      if (toneRankOf(&*it) == tone && calls::startCycles(&*it))
         return &*it;
     return static_cast<mlir::Operation *>(nullptr);
   };
   // The drives, readouts and waits first, each by its line's delay.
   for (mlir::Operation &op : body) {
-    std::optional<int64_t> start = startCycles(&op);
-    if (!start || !mlir::isa<DriveOp, ReadoutOp, WaitOp>(op) ||
+    std::optional<int64_t> start = calls::startCycles(&op);
+    if (!start || !isTimedOnLine(op) ||
         op.hasAttr("classical.variable"))
       continue;
     int line = rankOf(op.getOperand(0));
     if (line < 0 || delays[line] == 0)
       continue;
-    setStartCycles(&op, *start + delays[line]);
+    calls::setStartCycles(&op, *start + delays[line]);
     length = std::max(length,
-                      *start + delays[line] + durationCycles(&op).value_or(0));
+                      *start + delays[line] + calls::durationCycles(&op).value_or(0));
   }
   // Then the changes, in the order of the definition, as placed in place.
   for (auto it = body.begin(); it != body.end(); ++it) {
     mlir::Operation &op = *it;
-    std::optional<int64_t> start = startCycles(&op);
+    std::optional<int64_t> start = calls::startCycles(&op);
     if (auto sync = mlir::dyn_cast<SyncOp>(op)) {
       // A sync is where its latest line is as scheduled, and each line
       // reaches it its own delay later.
@@ -1866,9 +1970,9 @@ mlir::func::FuncOp delayedCopy(mlir::func::FuncOp callee,
     if (!start)
       continue;
     if (!isFrameChange(&op)) {
-      if (!mlir::isa<DriveOp, ReadoutOp, WaitOp>(op))
+      if (!isTimedOnLine(op))
         continue;
-      int64_t cycles = durationCycles(&op).value_or(0);
+      int64_t cycles = calls::durationCycles(&op).value_or(0);
       int line = rankOf(op.getOperand(0));
       int64_t delay = line < 0 ? 0 : delays[line];
       mark(line, *start - delay + cycles, *start + cycles);
@@ -1891,8 +1995,8 @@ mlir::func::FuncOp delayedCopy(mlir::func::FuncOp callee,
     // is; placed elsewhere by the definition: as far from there as before.
     int64_t placed = *start == was ? now : *start + delays[tone];
     if (mlir::Operation *next = nextPulse(it, tone))
-      placed = std::min(placed, *startCycles(next));
-    setStartCycles(&op, placed);
+      placed = std::min(placed, *calls::startCycles(next));
+    calls::setStartCycles(&op, placed);
     mark(tone, *start, placed);
     length = std::max(length, placed);
   }
@@ -1945,7 +2049,17 @@ mlir::FailureOr<bool> copiesForDelays(mlir::func::FuncOp function) {
     bool delayed = false;
     for (mlir::Value argument : call.getArgs())
       if (isLineOrTone(argument.getType())) {
-        int64_t delay = lines.ofLine(argument);
+        int64_t delay = 0;
+        if (mlir::isa<CouplingLineType>(argument.getType())) [[unlikely]] {
+          // A coupling line's delay is on its fetch, which the control
+          // system's facts were written on (loader::placeCouplingLines).
+          if (mlir::Operation *fetch = couplingLineOf(argument))
+            if (auto stated =
+                    fetch->getAttrOfType<mlir::IntegerAttr>("delay_cycles"))
+              delay = stated.getInt();
+        } else {
+          delay = lines.ofLine(argument);
+        }
         if (delay < 0)
           return call.emitError("calls @")
                  << callee.getSymName() << " on a line with a delay of "

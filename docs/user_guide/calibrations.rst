@@ -31,14 +31,21 @@ under its name, as the text of a module of one ``func.func``:
 A definition's text is a string or a list of its lines. The function is a
 function of the qudits it plays on, and of the ``f64`` and ``i64`` values it
 reads, in any order. It gets its lines from its qudits
-(``pulse.get_drive_line``, ``pulse.get_readout_line``), and it is scheduled
+(``pulse.get_drive_line``, ``pulse.get_readout_line``, and
+``pulse.get_coupling_line`` of one or more of them in a module that says
+``pulse.coupling_lines``), and it is scheduled
 on its own: it is marked ``pulse.schedule_state =
 #pulse.schedule_state<timed>``, and each drive, readout, wait and change of a
 tone's phase or frequency states its start and its length in cycles of the
 quantum system's program clock. It holds drives, readouts, waits, syncs,
-changes of a tone's phase or frequency, and the values they read; no loop,
-branch, call or classical operation. A readout definition may return the
-measurements its readouts make.
+changes of a tone's phase or frequency, pulses on coupling lines at baseband
+(``pulse.drive_baseband``), and the values they read; no loop, branch, call
+or classical operation, and no pulse on a coupling line at a tone yet. A
+readout definition may return the measurements its readouts make. A gate
+made by a flux pulse, such as a CZ that drives a coupler and one qudit's own
+tuning and turns both drive tones, is one definition: a program calls it
+with the coupling lines of its qudits, which the call is checked to hand it
+(:doc:`../architecture/calibration_database`).
 
 ``QuantumSystem.load`` and ``QuantumSystem.from_dict`` check every
 definition and refuse, by its path in the file, one that does not parse, is

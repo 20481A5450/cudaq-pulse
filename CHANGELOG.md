@@ -13,6 +13,35 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Coupling lines in calibration definitions.** A definition in a system
+  file's `"calibrations"` block may get coupling lines
+  (`pulse.get_coupling_line` of one or more of its qudits) and drive them at
+  baseband (`pulse.drive_baseband`), so a gate made by a flux pulse is one
+  definition: a CZ that drives a coupler and one qudit's own tuning, turns
+  both drive tones and holds both drive lines, every number a value. The
+  callee takes each coupling line after every qudit's lines, in the order the
+  definition gets them, and states which qudits each reaches
+  (`pulse.coupling_qudits`); a call that hands it the coupling line of other
+  qudits is refused, naming both. `pulse.load(..., schedule=)` places calls
+  in a program that holds a coupling line, a call that takes coupling lines
+  included, as it places any call: by the function's use of each line, with
+  each coupling line's delay and timestep, and a pulse on one takes no lane
+  under resource limits. `rebind` gives such a program new values and
+  lengths, the program a fresh `load` gives. A backend that plays coupling
+  lines reads each pulse on one through the walk of the scheduled program
+  with its waveform and amplitude; the exports keep refusing such a program.
+  A coupling line driven at a tone in a definition is refused, yet.
+- **A call loaded as written runs its function timed for its numbers.**
+  Without `schedule=`, a call that passes a number setting a length in the
+  function it runs now runs the function timed for that number, as with
+  `schedule=`, where it used to be refused (`duration_cycles is 16, but the
+  operation takes 24 cycles`). A call may state its start alone
+  (`<{start_cycles = 16 : i64}>`) and then lasts its function's length; one
+  that states its length too must state that one, or is refused naming both.
+  `rebind` of such a length loads the program again where it used to refuse
+  it: every stated start is kept, and a call that runs into what follows it
+  is refused. One gate definition now serves qudits whose gates differ only
+  in their lengths.
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate
   definitions built in Python.** The keyword gives a quantum system all its
   calibration definitions, each Pulse MLIR text by its name, so adding,
