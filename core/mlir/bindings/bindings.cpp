@@ -67,6 +67,8 @@
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ExecutionEngine/Orc/Mangling.h"
 #include "llvm/Support/TargetSelect.h"
+#include "llvm/Support/ThreadPool.h"
+#include "llvm/Support/Threading.h"
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -144,6 +146,14 @@ namespace nb = nanobind;
 
 // Generated at build time by cmake/write_build_stamp.cmake.
 extern const char *const cudaqPulseBuildStamp;
+
+namespace pulse {
+/// One round of each scf.for of `module`, before line delays
+/// (StatedPeriods.cpp).
+void readLoopRounds(
+    mlir::ModuleOp module,
+    llvm::function_ref<void(mlir::scf::ForOp, int64_t, int64_t, int64_t)> each);
+} // namespace pulse
 
 namespace {
 
@@ -242,6 +252,9 @@ constexpr int kOpCouplingTone = 50;
 constexpr int kOpDriveCouplingToned = 51;
 constexpr int kOpAllocMove = 52;
 constexpr int kOpMove = 53;
+constexpr int kOpLoopPeriod = 54;
+// The attribute on an scf.for that states its period (StatedPeriods.cpp).
+constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 // The payload of a line acquisition that carries the line's own number,
 // frequency, Rabi scale and transition.
 constexpr int64_t kNamedLinePayload = 7;
@@ -945,6 +958,63 @@ struct AttrNames {
   }
 };
 
+/// The threads every context the bindings run passes in runs them on: one
+/// pool for the process, of kMaxThreads threads, or fewer where the process
+/// may run on fewer hardware threads. A pass manager's first run in a
+/// context copies its nested passes once for each thread of the context's
+/// pool; a context with a pool of its own would have one thread for each
+/// hardware thread, so on a 128-thread machine every new context copied
+/// each pass manager 128 times. Threads are started as work first needs
+/// them and kept for the next contexts.
+///
+/// Never destroyed: a context may be freed during static destruction, and
+/// destroying the pool would wait for its threads. A forked child has none
+/// of the parent's threads, so it starts a pool of its own and moves the
+/// contexts it kept onto it (ContextStore::handleForks); the parent's is
+/// abandoned.
+class CompileThreads {
+public:
+  static constexpr unsigned kMaxThreads = 4;
+
+  /// The pool, made on first use.
+  static llvm::ThreadPoolInterface &pool() {
+    std::lock_guard<std::mutex> guard(lock());
+    llvm::ThreadPoolInterface *&current = slot();
+    if (!current) {
+      llvm::ThreadPoolStrategy strategy;
+      strategy.ThreadsRequested = kMaxThreads;
+      strategy.Limit = true;
+      current = new llvm::DefaultThreadPool(strategy);
+    }
+    return *current;
+  }
+
+  /// Run `context`'s passes on the pool. `context` has threading disabled.
+  static void share(mlir::MLIRContext &context) {
+    context.setThreadPool(pool());
+  }
+
+  /// In a forked child, where nothing else runs: the next pool() is a new
+  /// pool. The parent's is left as it is.
+  static void forgetInChild() { slot() = nullptr; }
+
+  /// The lock is held across fork, so that a child inherits it unlocked.
+  static void handleForks() {
+    pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
+                   [] { lock().unlock(); });
+  }
+
+private:
+  static std::mutex &lock() {
+    static auto *mutex = new std::mutex();
+    return *mutex;
+  }
+  static llvm::ThreadPoolInterface *&slot() {
+    static llvm::ThreadPoolInterface *current = nullptr;
+    return current;
+  }
+};
+
 /// What each context made by makeContext keeps for its next modules.
 ///
 /// Its scheduling pass managers, by the options that built them, for modules
@@ -1124,9 +1194,18 @@ public:
   }
 
   /// The lock is held across fork, so that a child inherits it unlocked.
+  /// The child runs every context's passes on a pool of its own: the
+  /// parent's threads are not in it.
   static void handleForks() {
     pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
-                   [] { lock().unlock(); });
+                   [] {
+                     CompileThreads::forgetInChild();
+                     for (auto &entry : contexts()) {
+                       entry.first->disableMultithreading();
+                       CompileThreads::share(*entry.first);
+                     }
+                     lock().unlock();
+                   });
   }
 
 private:
@@ -1349,11 +1428,14 @@ canonicalPatternsFor(mlir::MLIRContext *context, mlir::ModuleOp module) {
 }
 
 /// A new context with `registry`'s dialects and its ContextStore, destroyed
-/// before it.
+/// before it, that runs its passes on CompileThreads' pool.
 std::shared_ptr<mlir::MLIRContext>
 makeContext(const mlir::DialectRegistry &registry) {
   struct Owner {
-    explicit Owner(const mlir::DialectRegistry &registry) : context(registry) {}
+    explicit Owner(const mlir::DialectRegistry &registry)
+        : context(registry, mlir::MLIRContext::Threading::DISABLED) {
+      CompileThreads::share(context);
+    }
     mlir::MLIRContext context;
     ContextStore store{&context};
   };
@@ -6161,6 +6243,47 @@ public:
     return cudaq_pulse::timingBreaks(*module_);
   }
 
+  /// One row per scf.for of the module, each before the loops in it: its
+  /// trips (-1 when not a constant), the period it states (0: none), where
+  /// its first round starts (-1: nothing in it runs), the cycles between
+  /// the starts of its rounds as scheduled, the cycles one round spans, the
+  /// row of the loop around it (-1: none), and the file and line of its
+  /// place ("" and 0: none). Each op is read where the schedule passes
+  /// shaped it, before line delays (pulse::readLoopRounds). Each loop's body
+  /// is read once, in its first round, however often it runs.
+  std::vector<std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
+                         std::string, int64_t>>
+  loop_timings() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    std::vector<std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
+                           std::string, int64_t>>
+        rows;
+    llvm::DenseMap<mlir::Operation *, int64_t> rowOf;
+    pulse::readLoopRounds(*module_, [&](mlir::scf::ForOp loop, int64_t first,
+                                        int64_t span, int64_t repeat) {
+      int64_t parent = -1;
+      for (mlir::Operation *up = loop->getParentOp(); up;
+           up = up->getParentOp())
+        if (auto found = rowOf.find(up); found != rowOf.end()) {
+          parent = found->second;
+          break;
+        }
+      rowOf[loop] = static_cast<int64_t>(rows.size());
+      int64_t stated = 0;
+      if (auto attr = loop->getAttrOfType<mlir::IntegerAttr>(kStatedPeriodAttr))
+        stated = attr.getInt();
+      std::string file;
+      int64_t line = 0;
+      if (auto place = mlir::dyn_cast<mlir::FileLineColLoc>(loop.getLoc())) {
+        file = place.getFilename().str();
+        line = place.getLine();
+      }
+      rows.emplace_back(pulse::constantTripCount(loop).value_or(-1), stated,
+                        first, repeat, span, parent, std::move(file), line);
+    });
+    return rows;
+  }
+
   /// The segment of each event of `events()` (with `syncs`, of
   /// `controller_program()` not rolled), in the same order.
   std::vector<int64_t> event_segments(bool syncs) {
@@ -8603,6 +8726,12 @@ public:
       pool.words += words;
   }
 
+  /// The current context, or null before the first; not counted as a use.
+  static std::shared_ptr<mlir::MLIRContext> current() {
+    std::lock_guard<std::mutex> guard(lock());
+    return state().current;
+  }
+
   /// (contexts created, builders on the current one, its packed words).
   static std::tuple<int64_t, int64_t, int64_t> stats() {
     std::lock_guard<std::mutex> guard(lock());
@@ -8612,9 +8741,9 @@ public:
 
   /// A forked child has only the forking thread. The pool's lock is held
   /// across fork so the child inherits it unlocked, and the child starts a
-  /// new context: the current one's thread pool has no workers there. That
-  /// context is abandoned rather than destroyed, since destroying it would
-  /// wait for those workers.
+  /// new context: another thread of the parent may have been using the
+  /// current one when it forked. That context is abandoned rather than
+  /// destroyed, for the same reason.
   static void handleForks() {
     pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
                    [] {
@@ -8705,6 +8834,12 @@ public:
     }
     pool.words += words;
     return pool.current;
+  }
+
+  /// The current context, or null before the first; not counted as a use.
+  static std::shared_ptr<mlir::MLIRContext> current() {
+    std::lock_guard<std::mutex> guard(lock());
+    return state().current;
   }
 
 private:
@@ -8912,6 +9047,56 @@ LLVM_ATTRIBUTE_NOINLINE static void markTransitionTone(mlir::ModuleOp module,
   tone->setAttr(pulse::kTransitionAttr,
                 builder.getDenseI64ArrayAttr({lower, upper}));
   module->setAttr(pulse::kTransitionTonesAttr, builder.getUnitAttr());
+}
+
+/// A period a loop of a packed program states (pulse.round_period): the
+/// depth of its loop among the open regions, the period, and the kernel line
+/// that states it (0: none known).
+struct StatedPeriod {
+  size_t depth;
+  int64_t period, line;
+  std::string file;
+};
+
+/// The periods the open loops of the program this thread reads state,
+/// innermost last; made where a program first states one.
+std::vector<StatedPeriod> &statedPeriods() {
+  thread_local std::vector<StatedPeriod> stated;
+  return stated;
+}
+
+/// Notes the period that a kOpLoopPeriod record (`plen` words at `p`) states
+/// for the loop at `depth`: [period, kernel line, the length of the kernel's
+/// file name in bytes, the name eight bytes to a word]; `first` where it is
+/// the program's first, which drops what a program that failed left.
+[[gnu::cold, gnu::noinline]] void
+noteLoopPeriod(bool first, size_t depth, const int64_t *p, int64_t plen) {
+  if (plen < 3 || p[0] <= 0 || p[2] < 0 || plen != 3 + (p[2] + 7) / 8)
+    throw std::invalid_argument("packed: malformed loop period");
+  std::vector<StatedPeriod> &stated = statedPeriods();
+  if (first)
+    stated.clear();
+  stated.push_back({depth, p[0], p[1],
+                    std::string(reinterpret_cast<const char *>(p + 3),
+                                static_cast<size_t>(p[2]))});
+}
+
+/// Gives `loop`, the loop at `depth` made where it closed, the period stated
+/// for it, if one is, and the kernel line that states it as its place.
+[[gnu::cold, gnu::noinline]] void applyLoopPeriod(size_t depth,
+                                                  mlir::scf::ForOp loop) {
+  std::vector<StatedPeriod> &stated = statedPeriods();
+  if (stated.empty() || stated.back().depth != depth)
+    return;
+  const StatedPeriod &found = stated.back();
+  mlir::MLIRContext *context = loop.getContext();
+  loop->setAttr(kStatedPeriodAttr,
+                mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64),
+                                       found.period));
+  if (found.line > 0)
+    loop->setLoc(mlir::FileLineColLoc::get(
+        context, found.file, static_cast<unsigned>(found.line), 0));
+  stated.pop_back();
 }
 
 class PulseModuleBuilder {
@@ -9165,6 +9350,8 @@ public:
     // of once every record is read.
     llvm::SmallPtrSet<mlir::Operation *, 2> runsOut;
     llvm::SmallVector<mlir::Operation *, 2> runOut;
+    // Whether a loop of the program states its period (pulse.round_period).
+    bool periodsStated = false;
     // A record that fails leaves regions open, whose blocks use values of
     // the blocks around them, and a vector frees its elements in no set
     // order: every open block drops its uses before any is freed.
@@ -9492,6 +9679,8 @@ public:
             bind(p[1 + 2 * n + i], loop.getResult(argOf[i]));
         for (auto [device, index] : carriedLinks)
           links[device] = loop.getResult(index);
+        if (periodsStated) [[unlikely]]
+          applyLoopPeriod(regions.size() + 1, loop);
         break;
       }
       case kOpIfBegin: {
@@ -10812,6 +11001,17 @@ public:
         break;
       }
 
+      case kOpLoopPeriod: {
+        // The period the loop whose body holds the record states
+        // (pulse.round_period); the loop gets it where it closes.
+        if (regions.empty() || !regions.back().isLoop)
+          throw std::invalid_argument(
+              "packed: a loop's period is stated outside the body of a loop");
+        noteLoopPeriod(!periodsStated, regions.size(), p, plen);
+        periodsStated = true;
+        break;
+      }
+
       default:
         throw std::invalid_argument("packed: unknown opcode " +
                                     std::to_string(opcode));
@@ -10951,6 +11151,35 @@ public:
           cudaq_pulse::loader::submissions(context.get(), module.ptr()));
     });
   }
+  /// load_function() of `held`, the module parse_foreign() read from
+  /// `module`, in its context: it is copied and loaded, and not parsed
+  /// again.
+  PulseModule load_function_from(PulseModule &held, nb::handle module,
+                                 nb::handle entry, double clock_ghz,
+                                 int64_t qudits, nb::handle latencies,
+                                 nb::handle keys, nb::handle devices) {
+    Py_ssize_t size =
+        PyBytes_Check(module.ptr()) ? PyBytes_Size(module.ptr()) : 0;
+    {
+      SharedContextPool::charge(held.ctx_.get(),
+                                static_cast<int64_t>(size / 8));
+      mlir::OwningOpRef<mlir::ModuleOp> copy;
+      {
+        // Without the GIL while it waits for the module's lock, as every
+        // other use of the lock does.
+        nb::gil_scoped_release release;
+        std::lock_guard<std::recursive_mutex> guard(*held.lock_);
+        copy = mlir::OwningOpRef<mlir::ModuleOp>(held.module_->clone());
+      }
+      PulseModule loaded(held.ctx_,
+                         cudaq_pulse::loader::function(
+                             held.ctx_.get(), module.ptr(), entry.ptr(),
+                             clock_ghz, qudits, latencies.ptr(), keys.ptr(),
+                             devices.ptr(), std::move(copy)));
+      loaded.noteCalls();
+      return loaded;
+    }
+  }
   PulseModule load_function(nb::handle module, nb::handle entry,
                             double clock_ghz, int64_t qudits,
                             nb::handle latencies, nb::handle keys,
@@ -10965,6 +11194,24 @@ public:
                                       keys.ptr(), devices.ptr()));
       loaded.noteCalls();
       return loaded;
+    });
+  }
+  /// `held`, a module parse_foreign() read from `module`, where it is still
+  /// in the context a load of `module` would read it into now; else
+  /// `module` parsed again there, so that its loads use contexts the pool
+  /// retires, as loads do.
+  nb::object held_here(nb::object held, nb::handle module) {
+    std::shared_ptr<mlir::MLIRContext> context = foreignContext(module);
+    if (nb::inst_ptr<PulseModule>(held)->ctx_ == context)
+      return held;
+    return nb::cast(parse_foreign(module), nb::rv_policy::move);
+  }
+  /// A module (assembly or bytecode) parsed as load_function() reads it, for
+  /// load_function(source=) to load again with other values.
+  PulseModule parse_foreign(nb::handle module) {
+    return reading(foreignContext(module), [&](const auto &context) {
+      return PulseModule(
+          context, cudaq_pulse::loader::parsed(context.get(), module.ptr()));
     });
   }
 
@@ -11324,6 +11571,23 @@ JITModule createJITModule(mlir::ModuleOp module,
 // the Python runtime
 // -----------------------------------------------------------------------
 class MLIRPipeline {
+  /// The context of one call: made, used and destroyed by the calling
+  /// thread. It lives on that thread's stack (it cannot be copied, moved
+  /// or allocated elsewhere), and the call hands it, its modules and its
+  /// pass managers to nothing that outlives the call, so no other thread
+  /// can reach it. So it runs without threads: its attribute and type
+  /// tables need no locks. Every pass these calls run works on the whole
+  /// module on one thread, so a pool would only add cost, whatever the
+  /// number of functions.
+  struct CallContext {
+    CallContext() : context(mlir::MLIRContext::Threading::DISABLED) {}
+    CallContext(const CallContext &) = delete;
+    CallContext &operator=(const CallContext &) = delete;
+    static void *operator new(size_t) = delete;
+    static void *operator new[](size_t) = delete;
+    mlir::MLIRContext context;
+  };
+
   /// The ops of coupling lines and move lines registered in `ctx`, a
   /// context of this pipeline's own that no other thread reaches, when
   /// `text` names one, so that it parses and the passes refuse it in their
@@ -11340,7 +11604,8 @@ public:
 
   JITModule jit_pulse(const std::string &pulse_mlir,
                       const std::vector<std::string> &shared_libs) {
-    mlir::MLIRContext ctx;
+    CallContext call;
+    mlir::MLIRContext &ctx = call.context;
     ctx.appendDialectRegistry(registry_);
     ctx.loadAllAvailableDialects();
     mlir::registerBuiltinDialectTranslation(ctx);
@@ -11356,7 +11621,8 @@ public:
 
   JITModule jit_llvm_dialect(const std::string &mlir_text,
                              const std::vector<std::string> &shared_libs) {
-    mlir::MLIRContext ctx;
+    CallContext call;
+    mlir::MLIRContext &ctx = call.context;
     ctx.appendDialectRegistry(registry_);
     ctx.loadAllAvailableDialects();
     mlir::registerBuiltinDialectTranslation(ctx);
@@ -11367,7 +11633,8 @@ public:
   }
 
   std::string run_pulse_to_qop(const std::string &pulse_mlir) {
-    mlir::MLIRContext ctx;
+    CallContext call;
+    mlir::MLIRContext &ctx = call.context;
     ctx.appendDialectRegistry(registry_);
     ctx.loadAllAvailableDialects();
     registerCouplingLinesFor(pulse_mlir, ctx);
@@ -11383,7 +11650,8 @@ public:
   }
 
   std::string run_qop_to_cudm(const std::string &qop_mlir) {
-    mlir::MLIRContext ctx;
+    CallContext call;
+    mlir::MLIRContext &ctx = call.context;
     ctx.appendDialectRegistry(registry_);
     ctx.loadAllAvailableDialects();
     auto module = parseModule(qop_mlir, &ctx, "Failed to parse qop MLIR text");
@@ -12076,7 +12344,10 @@ void guardedDecoderCall(Call &&call) {
 NB_MODULE(_cudaq_pulse_native, m) {
   m.doc() = "cudaq-pulse native MLIR pipeline bindings";
   // Fork takes the locks in the reverse order of these: the pool's is held
-  // while a context, and its ContextStore, is made or destroyed.
+  // while a context, and its ContextStore, is made or destroyed. A child
+  // runs them in this order: the threads' lock is free again when
+  // ContextStore moves the child's contexts onto a new pool.
+  CompileThreads::handleForks();
   ContextStore::handleForks();
   SharedContextPool::handleForks();
 
@@ -12333,6 +12604,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "iteration around it, rounds started, whether the loop was left)")
       .def("segment_boundaries", &PulseModule::segment_boundaries,
            "The variable and blocking waits that start new segments")
+      .def("loop_timings", &PulseModule::loop_timings,
+           "(trips, stated period or 0, first start, cycles between round "
+           "starts, cycles a round spans, enclosing row or -1, file, line) "
+           "of each scf.for, outer loops first")
       .def("timing_breaks", &PulseModule::timing_breaks,
            "The lines, the points where timing can move, one per kernel "
            "line, and the time reserved for each function's answers")
@@ -12508,7 +12783,21 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "as a module whose main takes the function's qudits as slots",
            nb::arg("module"), nb::arg("entry"), nb::arg("clock_ghz"),
            nb::arg("qudits"), nb::arg("latencies"), nb::arg("keys"),
-           nb::arg("devices"));
+           nb::arg("devices"))
+      .def("load_function_from", &PulseModuleBuilder::load_function_from,
+           "load_function of a module parse_foreign read, without parsing "
+           "it again",
+           nb::arg("held"), nb::arg("module"), nb::arg("entry"),
+           nb::arg("clock_ghz"), nb::arg("qudits"), nb::arg("latencies"),
+           nb::arg("keys"), nb::arg("devices"))
+      .def("held_here", &PulseModuleBuilder::held_here,
+           "A module parse_foreign read from `module`, or `module` parsed "
+           "again where its context is retired",
+           nb::arg("held"), nb::arg("module"))
+      .def("parse_foreign", &PulseModuleBuilder::parse_foreign,
+           "A module (assembly or bytecode) parsed as load_function reads it: "
+           "load_function_from loads a copy of it without parsing again",
+           nb::arg("module"));
 
   m.def(
       "build_stamp", [] { return std::string(cudaqPulseBuildStamp); },
@@ -12526,6 +12815,27 @@ NB_MODULE(_cudaq_pulse_native, m) {
   m.def("shared_context_stats", &SharedContextPool::stats,
         "(contexts created, builders on the current context, its packed "
         "words)");
+  m.def(
+      "_compile_threads",
+      [] {
+        llvm::ThreadPoolInterface &pool = CompileThreads::pool();
+        // (its threads, whether it runs on the pool) of a current context,
+        // or (0, false) before the first.
+        auto onPool = [&](const std::shared_ptr<mlir::MLIRContext> &context) {
+          if (!context)
+            return std::make_tuple(0u, false);
+          return std::make_tuple(context->getNumThreads(),
+                                 context->isMultithreadingEnabled() &&
+                                     &context->getThreadPool() == &pool);
+        };
+        return std::make_tuple(pool.getMaxConcurrency(),
+                               onPool(SharedContextPool::current()),
+                               onPool(SimulationContextPool::current()));
+      },
+      "(threads of the process's compile pool, then for the current shared "
+      "context and the current context of the programs that take "
+      "expectations: (its threads, whether it runs on the pool), (0, False) "
+      "before the first), for the tests");
   m.def(
       "_tone_pulses",
       [](int64_t clock_period_fs, double native_hz,
@@ -12576,7 +12886,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
       [](std::vector<std::string> held) {
         // Every dialect of the registry loaded, so that every pattern a
         // module can meet is in the set.
-        mlir::MLIRContext context(makeRegistry());
+        mlir::MLIRContext context(makeRegistry(),
+                                  mlir::MLIRContext::Threading::DISABLED);
         context.loadAllAvailableDialects();
         mlir::RewritePatternSet all = allCanonicalPatterns(&context);
         llvm::StringSet<> keys;

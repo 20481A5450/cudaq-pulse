@@ -1108,11 +1108,19 @@ def ramsey(q, phase: float):
 def test_float_arguments_are_exported_at_their_values():
     lowered = pulse.compile(ramsey).lower(Q[0], 0.75)
     assert lowered.generic is not lowered
-    with pytest.raises(ValueError, match="float parameters"):
+    with pytest.raises(pulse.InvalidValueError, match="float parameters"):
         lowered.generic.export_to_controller()
     program = lowered.export_to_controller()
     assert program["events"][1]["phase_rad"] == pytest.approx(0.75)
     assert not math.isnan(program["events"][0]["phase_rad"])
+
+
+@pytest.mark.parametrize("level", ["qop", "cudm", "llvm"])
+def test_mlir_past_the_pulse_level_needs_the_float_parameters_values(level):
+    generic = pulse.compile(ramsey).lower(Q[0], 0.75).generic
+    assert generic.parameters == ("phase",)
+    with pytest.raises(pulse.InvalidValueError, match="lower it with their values first"):
+        generic.mlir(level)
 
 
 def test_a_kernel_with_float_parameters_is_checked_when_compiled():

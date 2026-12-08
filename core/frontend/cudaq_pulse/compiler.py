@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from ._lines import Line as Line
     from ._programs import _Role
     from ._system import Controller, ControlSystem
+    from ._timing import LoopTiming as LoopTiming
     from ._timing import ReservedAnswer as ReservedAnswer
     from ._timing import Timing as Timing
     from ._timing import TimingBreak as TimingBreak
@@ -132,6 +133,12 @@ class _Module(ModuleType):
         from ._timing import ReservedAnswer
 
         return ReservedAnswer
+
+    @property
+    def LoopTiming(self) -> type[LoopTiming]:  # noqa: N802
+        from ._timing import LoopTiming
+
+        return LoopTiming
 
 
 sys.modules[__name__].__class__ = _Module
@@ -326,6 +333,8 @@ class _MachineModel:
         # given, else _RCP_DRIVES and _RCP_READOUTS. Not fields, as _bare.
         _drive_lanes: int = field(init=False)
         _readout_lanes: int = field(init=False)
+        # Whether max_concurrent_drives or max_concurrent_readouts is given.
+        _lanes: bool = field(init=False)
 
         # The emulator export of a program on one controller or none
         # (classical.wire sets it when it loads).
@@ -359,15 +368,20 @@ class _MachineModel:
                 "ControlSystem.reference_clock_ghz must be positive, "
                 f"got {self.reference_clock_ghz}"
             )
-        # Nothing of clocks to do: no controller, control system, reference
-        # clock or delays.
+        # Whether it states a lane: a limit on the drives or readouts that
+        # play at once.
+        lanes = drives is not None or readouts is not None
+        object.__setattr__(self, "_lanes", lanes)
+        # Nothing of clocks or checks to do: no controller, control system,
+        # reference clock, delays or lanes.
         object.__setattr__(
             self,
             "_plain",
             self.controller is None
             and self._system is None
             and self.reference_clock_ghz is None
-            and not self._line_delays,
+            and not self._line_delays
+            and not lanes,
         )
         if isinstance(self.links, _Links):
             # Another model's links, as dataclasses.replace passes them: by
@@ -1121,8 +1135,9 @@ class ScheduledKernel:
         ``"pulse"``, the scheduled Pulse dialect; ``"qop"``, ``"cudm"`` and
         ``"llvm"``, after lowering it that far (pulse -> qop -> cudm ->
         LLVM). Every level but ``"pulse"`` needs the float parameters' values,
-        and a program that measures lowers only along a measurement-outcome
-        path, as ``simulate`` does."""
+        and a module whose parameters are still symbolic raises
+        ``InvalidValueError`` (a ``ValueError``). A program that measures
+        lowers only along a measurement-outcome path, as ``simulate`` does."""
         if level == "pulse":
             if self._text is None:
                 module = self._concrete()
@@ -1132,7 +1147,7 @@ class ScheduledKernel:
         if level not in _LEVELS:
             raise InvalidValueError(f"unknown IR level {level!r}; choose from {', '.join(_LEVELS)}")
         if self.parameters:
-            raise ValueError(
+            raise InvalidValueError(
                 "the module has float parameters "
                 f"({', '.join(self.parameters)}); lower it with their values first"
             )
@@ -1380,7 +1395,9 @@ class ScheduledKernel:
         A loop is read once, so it costs
         the same for 2 rounds as for a million. ``reserved`` is the time the
         schedule keeps for each classical function's answers, and
-        ``latest_end_cycles`` the latest the program can end."""
+        ``latest_end_cycles`` the latest the program can end. ``loops`` has
+        one ``LoopTiming`` per loop kept as a loop: its trips, the most cycles
+        one round holds a line, and the period it states."""
         from ._timing import report
 
         return report(self)
@@ -1445,12 +1462,19 @@ class ScheduledKernel:
         A program from ``load`` names the values its function takes
         (``pulse.param_names``); a compiled kernel names its float
         parameters. A module without values (``generic``) takes all of them.
-        A name the program does not have is an ``InvalidValueError``, and so
-        is a new number for a value that sets a length (a wait's or a
-        waveform's): a loaded program's lengths were put in when it was
-        loaded, and a compiled kernel whose float values set a wait's length
-        is scheduled again by ``generic.bind(values)``. A number that is not
-        real is an ``InvalidTypeError``, and a NaN or an infinity an
+        A name the program does not have is an ``InvalidValueError``.
+
+        A new number for a value that sets a length (a wait's, or a loaded
+        program's waveform length or loop trips) schedules the program
+        again: a compiled kernel's module with the values bound, as
+        ``generic.bind(values)`` does, and a program ``load`` scheduled
+        (``schedule=``) loaded again with the new number: the first rebind
+        reads the module as ``load`` does and keeps one parse of it, and
+        later ones load a copy of that parse. The result is the program a
+        fresh ``lower`` or ``load`` with that number gives. A loaded program that its writer
+        placed (no ``schedule=``) keeps its lengths: a new number for one is
+        an ``InvalidValueError``. A number that is not real is an
+        ``InvalidTypeError``, and a NaN or an infinity an
         ``InvalidValueError``. A program with list or qudit parameters is an
         ``UnsupportedError``."""
         from ._named_values import rebind
@@ -1952,6 +1976,17 @@ def _build(
 
             declared = declared_limit_error(text, name, fn, trace_args, builder, target.clock_ghz)
             if declared is not None:
+                if getattr(declared, "_stated_periods", None) and role is None:
+                    declared = _least_periods(
+                        declared,
+                        fn,
+                        trace_args,
+                        parameters,
+                        target,
+                        options,
+                        slots,
+                        max_duration_cycles,
+                    )
                 raise declared from None
             # Without the pass that checks them first, the schedule refuses
             # a wait whose length is an answer, or an answer waited for as
@@ -2075,6 +2110,44 @@ def _build(
     return lowered, builder
 
 
+# *error*, a loop's stated period refused, naming the least period each loop
+# compiles with: the program is built again, as compile builds it (the
+# controller check and the placement by the limits included), with other
+# periods of those loops (_schedule_errors.with_least_periods).
+def _least_periods(
+    error: CompilationError,
+    fn: Any,
+    trace_args: Sequence[Any],
+    parameters: tuple[str, ...],
+    target: QuantumSystem,
+    options: CompileOptions,
+    slots: int,
+    max_duration_cycles: int | None,
+) -> CompilationError:
+    from ._schedule_errors import with_least_periods
+    from .kernel import _round_period
+
+    if _round_period._PERIODS.get():
+        return error
+
+    def accepts(
+        periods: dict[tuple[str, int], int], seen: dict[tuple[str, int], dict[int, int]]
+    ) -> Exception | None:
+        # The periods tried hold in this build only (a ContextVar): another
+        # thread's trace of the same kernel line keeps its own. *seen* counts
+        # the loops each line states.
+        token = _round_period._PERIODS.set({**periods, _round_period.SEEN: seen})
+        try:
+            build(fn, trace_args, parameters, target, options, slots, None, max_duration_cycles)
+        except Exception as refused:  # noqa: BLE001 - any failure refuses the period
+            return refused
+        finally:
+            _round_period._PERIODS.reset(token)
+        return None
+
+    return with_least_periods(error, accepts, target.clock_ghz)
+
+
 #: The policy that places a program by its control system's limits, for
 #: each that does not (``_placed_by_limits``).
 _PLACED_BY_LIMITS = {"asap": "rcp", "alap": "alap_rcp"}
@@ -2128,9 +2201,18 @@ def _placed_by_limits(
             role,
             max_duration_cycles,
         )
-    except Exception:
+    except CompilationError as refused:
+        # Placed by the limits, a loop cannot keep the period it states: the
+        # error names the least period the program compiles with under
+        # *options* (placed by the limits or not).
+        if getattr(refused, "_stated_periods", None) and role is None:
+            raise _least_periods(
+                refused, fn, trace_args, parameters, target, options, slots, max_duration_cycles
+            ) from None
         # Placed by the limits, the program fails otherwise: the limit it is
         # over is the error to give.
+        raise error from None
+    except Exception:
         raise error from None
 
 
@@ -2485,15 +2567,17 @@ def _over_concurrency(lowered: ScheduledKernel) -> tuple[Sequence[str], bool]:
     return found, exact
 
 
-# *lowered*, checked against its controller limits: those it exceeds
-# whatever its float values fail now, and when some values may exceed
-# others, each call's values are checked when they are bound.
+# *lowered*, checked against its controller limits and the lanes of its
+# control system: those it exceeds whatever its float values fail now, and
+# when some values may exceed others, each call's values are checked when
+# they are bound.
 def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
     machine = lowered.options.machine
     limits = machine.controller
     system = machine._system
     if limits is None and system is None:
-        return lowered
+        # Without controllers only the lanes are checked, when it states any.
+        return _check_lanes(lowered) if machine._lanes else lowered
     from .controller import _compile_check, _limit_error
 
     exact = False
@@ -2512,6 +2596,23 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
         exact = exact and known
         if violations:
             raise _limit_error(lowered, violations)
+    if exact:
+        return lowered
+    from ._programs import _CheckedPerCall, _CheckedPlaced
+
+    return (_CheckedPerCall if lowered._role is None else _CheckedPlaced)(lowered)
+
+
+# ``_check_controller`` of *lowered* on a control system without
+# controllers that states lanes: against them, as on one with controllers.
+def _check_lanes(lowered: ScheduledKernel) -> ScheduledKernel:
+    exact = False
+    if lowered.scheduled and lowered.waits is None:
+        over, exact = _over_concurrency(lowered)
+        if over:
+            from .controller import _limit_error
+
+            raise _limit_error(lowered, over)
     if exact:
         return lowered
     from ._programs import _CheckedPerCall, _CheckedPlaced

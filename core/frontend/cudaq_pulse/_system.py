@@ -1865,8 +1865,8 @@ class ControlSystem:
     docstring.
 
     A system without controllers states only its links, lanes, reference
-    clock and line delays, and nothing checks what its controllers can
-    play.
+    clock and line delays: its lanes are checked as a system's with
+    controllers, and nothing checks what its controllers can play.
     ``links`` are the links to classical services, by name (``"feedback"``,
     ``"controller"``); a classical function's ``link=`` names one, or gives
     its id: the links' positions, so the first is link 0, the default. A
@@ -1875,9 +1875,11 @@ class ControlSystem:
     and latencies apply to every schedule, because they are hardware.
     ``max_concurrent_drives`` and ``max_concurrent_readouts``, when given,
     are the most drives and readouts the system plays at once, counted on
-    every controller: the ``rcp`` and ``alap_rcp`` schedules keep to them,
-    and a program whose schedule plays more at once fails to compile under
-    any schedule. ``None`` (not given): the ``rcp`` schedules play at most 4
+    every controller, with controllers or without: the ``rcp`` and
+    ``alap_rcp`` schedules keep to them, a program ``asap`` or ``alap``
+    places past them is placed as ``rcp`` or ``alap_rcp`` places it, and a
+    program whose schedule still plays more at once fails to compile.
+    ``None`` (not given): the ``rcp`` schedules play at most 4
     drives and 2 readouts at once, and nothing else checks them.
     ``max_concurrent_drives``, ``max_concurrent_readouts`` and
     ``line_switch_penalty_cycles`` apply to the ``rcp`` and ``alap_rcp``
@@ -2081,9 +2083,9 @@ class ControlSystem:
         links: dict[int | str, Link] = {name: link for name, link in self.links.items()}
         one = controllers[0] if single else None
         # Programs are checked against the system as one controller (or,
-        # without controllers, not at all) when that controller plays every
-        # line, supports everything, computes nothing, and no link reaches
-        # only some controllers.
+        # without controllers, against its lanes only) when that controller
+        # plays every line, supports everything, computes nothing, and no
+        # link reaches only some controllers.
         alone = not controllers or (
             one is not None
             and self._plays_everything
