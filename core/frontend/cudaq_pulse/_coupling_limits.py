@@ -445,6 +445,22 @@ class _CoupledPerCall(_CheckedPerCall):
         return view
 
 
+class _LoadedCoupled(_CoupledPerCall):
+    """A loaded function (``_named_values._LoadedChecked``) that holds a
+    coupling line: each call's values are checked as ``_CoupledPerCall``'s
+    are."""
+
+    __slots__ = ("_fixed", "_reload")
+    _fixed: dict[str, int | float]
+    _reload: Any
+
+    def bind(self, values: Sequence[float]) -> ScheduledKernel:
+        from ._named_values import _viewed
+        from .compiler import ScheduledKernel
+
+        return self._accept(_viewed(ScheduledKernel.bind(self, values)))
+
+
 def _call_violations(view: ScheduledKernel) -> Sequence[str]:
     """The limits one call's values exceed (``controller._call_violations``)."""
     from .compiler import _over_concurrency
