@@ -349,6 +349,12 @@ def program_reduce(lowered: Any) -> tuple[Any, ...]:
             fields[name] = getattr(lowered, name)
         except AttributeError:
             pass
+    if type(fields.get("_reload")) is tuple:
+        # What a loaded program keeps for a rebind of a length: pickled as
+        # its record does, the module compressed.
+        from ._load import _Read
+
+        fields["_reload"] = _Read(fields["_reload"])
     proxies = tuple(name for name, value in fields.items() if type(value) is MappingProxyType)
     for name in proxies:
         fields[name] = dict(fields[name])

@@ -61,7 +61,15 @@ native step makes the function a call runs from a definition,
 - Its name is the definition's and a digest of the function itself:
   ``@x.1d093cdc``, the first 8 hex digits of the SHA-256 of the function
   as printed, without its name. The same definition gives the same name in
-  every process and on every platform, and its calls share one function.
+  every process and on every platform, whatever else the module holds, and
+  its calls share one function. The digest follows MLIR's printer, so a new
+  MLIR (an LLVM update) or a change to the dialect's printed form can
+  rename the functions; the lit tests of the step state the digests, so
+  that such a change shows there.
+
+``cudaq-pulse-opt --pulse-make-callees`` runs the step on each private
+function of qudits in a module, with both lines for each qudit
+(:doc:`mlir_passes`).
 
 ``pulse.load`` takes the module as text, and before it reads the module
 it makes the function of each call of a name that the module does not
@@ -208,23 +216,54 @@ program writes the kernels it calls in place, so it holds no
 
 ``pulse.load`` takes a module and the entry function in it, and in order:
 
-#. refuses a control system that it does not handle yet: a controller
-   with ``max_instructions`` or ``max_program_duration``;
 #. makes the function of each call of a definition, as above;
 #. reads the module and its classical functions, and puts in the values
    ``values=`` gives: a value that sets a length becomes a constant of
    the program, every other one stays a float parameter;
+#. with ``schedule=``, gives each call that passes a function numbers
+   that set a length in it a copy of the function with those numbers in
+   where a number gives an operation another length than written, or where
+   the passes schedule the function again (under resource limits, or on a
+   coarser grid), which read its lengths from them; re-timed, each
+   operation starts as much later (or earlier) as the latest
+   end of what it takes moved, a sync joins its lines at the latest of
+   their ends, and the copy records its new length. A definition is timed
+   at the number it is written with, and one copy is made per function and
+   numbers, named after the function and a digest of the numbers;
 #. with ``schedule=``, schedules the entry where a compiled program is
    scheduled, with the control system's clocks, placing its calls and
-   making their copies, and writes the calls out; without it, the entry
+   making their copies, and writes the calls out; as for ``compile``, on a
+   control system with controllers ``"asap"`` and ``"alap"`` schedule a
+   function they would place past a limit on drives or readouts at once
+   with ``"rcp"`` or ``"alap_rcp"`` instead, so its calls run their copies
+   under the limits; without it, the entry
    is scheduled already, each of its calls states its start, and each is
    written in place, then each line's delay is applied and the tone
    changes are placed again where ``compile`` places them; a function
    that is ``placed`` already is refused;
+#. holds the program, its calls written out, to each controller's
+   ``max_program_duration`` as a compiled one is held, and refuses a longer
+   one with ``compile``'s error;
 #. verifies the schedule, checks its classical calls against their
    latencies and links, and checks the program against what the
-   controllers can run.
+   controllers can run, each call's events counted against
+   ``max_instructions`` as written out: on a control system with
+   controllers, a schedule as written that drives or reads out more at
+   once than its limits allow is refused.
+
+The entry may hold coupling lines beside its calls
+(:doc:`../user_guide/compilation`, "Loading a scheduled function"). A
+call that states its start is written out and each of its operations
+moves with its own line's delay, as for any call. A call that
+``schedule=`` places and that is handed the drive tone of a qudit a
+coupling line's tone follows is refused in ``compile``'s words: the call's
+changes of that tone would not turn the coupling line's tone.
 
 The program it returns is what ``kernel.lower(...)`` returns for a
 compiled kernel. ``rebind`` gives it new numbers for its float values,
-sharing its module: nothing is placed again, so every start stays.
+sharing its module: nothing is placed again, so every start stays. A new
+number for a value that sets a length runs the steps from the third on
+again (with ``schedule=`` only). The first rebind reads the module as
+``load`` does and keeps one parse of it; every later one, of the program or
+of a program a rebind gave, loads a copy of that parse. The result is the
+program a fresh ``load`` with that number gives.
