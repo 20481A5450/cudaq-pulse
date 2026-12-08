@@ -347,6 +347,9 @@ def load(
             raise CompilationError(str(error), code="wrong_argument") from None
         if again is not None:
             again.held = held
+    # Whether the module holds a call, asked of its read before the load
+    # takes it: as written, a rebind of a length loads it again.
+    holds_call = bool(numbers) and schedule is None and held.holds_call()
     if again is not None and again.front is not None:
         given, declared, devices, stated, routes = again.front
     else:
@@ -570,7 +573,9 @@ def load(
         from ._named_values import loaded
 
         record: Any = None
-        if schedule is not None:
+        # As written, a call runs its function timed for the numbers it
+        # passes: a rebind of a length loads it again too.
+        if schedule is not None or holds_call:
             # What a rebind of a length loads again with: the arguments, as
             # one tuple (_Read made of it by the first rebind); the program a
             # rebind gives rebinds from the same parse (``again``).
