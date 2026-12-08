@@ -4228,6 +4228,9 @@ class PulseIREmitter:
                     code="wrong_argument",
                 )
 
+        # A function or kernel of the kernel's own runs: the rounds of a
+        # loop being watched (kernel/_watched.py) are then not projected.
+        self.b.inlined = True
         helper = self.__class__(
             self.b,
             fn_globals=fn.__globals__,

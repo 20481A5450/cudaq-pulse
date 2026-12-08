@@ -5,6 +5,7 @@
 import itertools
 import re
 import time
+import types
 
 import cudaq_pulse as pulse
 import pytest
@@ -577,6 +578,52 @@ def test_a_long_range_with_a_conditional_body_is_held_to_the_exact_stop():
 
     lowered = pulse.compile(first_six, max_traced_operations=100).lower(Q[0])
     assert lowered.metrics.op_count == 7
+
+
+def _heavy(d):
+    for w in [4] * 30:
+        wait(d, w)
+
+
+def _light(d):
+    wait(d, 4)
+
+
+_STEPS = (_heavy, _light)
+_NAMED = types.SimpleNamespace(heavy=_heavy, light=_light)
+_NAMES = ("heavy", "light")
+
+
+def test_a_long_range_that_calls_a_helper_by_subscript_is_held_to_the_exact_stop():
+    # The helper is named by no name of the body: the rounds that entered
+    # it are not projected (four heavy rounds would project 9,000,001).
+    @pulse.kernel
+    def dispatch(q):
+        d = get_drive_line(q)
+        for i in range(300_000):
+            _STEPS[i >= 4](d)
+
+    @pulse.kernel
+    def from_a_list(q):
+        d = get_drive_line(q)
+        steps = [_heavy, _light]
+        for i in range(300_000):
+            steps[min(i // 4, 1)](d)
+
+    for kernel in (dispatch, from_a_list):
+        lowered = pulse.compile(kernel, max_traced_operations=1_000_000).lower(Q[0])
+        assert lowered.metrics.op_count == 300_117
+
+
+def test_a_long_range_that_calls_a_helper_by_getattr_is_held_to_the_exact_stop():
+    @pulse.kernel
+    def by_name(q):
+        d = get_drive_line(q)
+        for i in range(300_000):
+            getattr(_NAMED, _NAMES[i >= 4])(d)
+
+    lowered = pulse.compile(by_name, max_traced_operations=1_000_000).lower(Q[0])
+    assert lowered.metrics.op_count == 300_117
 
 
 def test_nested_long_ranges_give_the_projected_total_of_the_trace():

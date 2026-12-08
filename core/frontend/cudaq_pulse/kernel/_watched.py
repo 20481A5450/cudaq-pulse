@@ -97,17 +97,27 @@ def rounds(loop: Any, it: Any, frame: Any) -> Any:
     builder: Any = held["self"].b
     most = getattr(builder, "max_operations", None)
     seen: list[int] = []
+    inlined = False
     if most is not None and _plain(held, held["pc"] - 1):
-        while True:
-            seen.append(builder._op_count)
-            if len(seen) > ROUNDS:
-                break
-            value = next(it, _END)
-            if value is _END:
-                return
-            yield value
+        # Whether its rounds run a function or kernel of the kernel's own,
+        # however reached (a subscript, getattr): the tracer notes each it
+        # enters on the builder (_emitter.PulseIREmitter._inline_helper).
+        before = getattr(builder, "inlined", False)
+        builder.inlined = False
+        try:
+            while True:
+                seen.append(builder._op_count)
+                if len(seen) > ROUNDS:
+                    break
+                value = next(it, _END)
+                if value is _END:
+                    return
+                yield value
+        finally:
+            inlined = builder.inlined
+            builder.inlined = before or inlined
     loop.it = it
-    if seen and most is not None:
+    if seen and most is not None and not inlined:
         per = seen[1] - seen[0]
         if per > 0 and all(b - a == per for a, b in zip(seen, seen[1:], strict=False)):
             projected = seen[-1] + per * operator.length_hint(it)
