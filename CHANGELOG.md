@@ -2416,6 +2416,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   bare `ValueError`, which is not a `PulseError`. They now raise
   `InvalidValueError` with the same messages; it is a `ValueError`, so
   existing handlers keep working (#565).
+- **An answer taken outside a kernel shows its value.** Calling
+  `fn.submit(...)` outside a kernel runs the body at once and gives an
+  answer, which printed as the default
+  `<cudaq_pulse.classical.Answer object at 0x...>`. It now prints the
+  value it holds, `<Answer 2>`, or `<Answer (3.0, 1)>` when the function
+  answers a tuple. Its `done()` and `result()` now carry docstrings:
+  `done()` is always true outside a kernel, and `result()` gives the
+  declared results, or `(in_time, *results)` with a timeout. What they
+  return is unchanged (#786).
 
 ### Fixed
 
