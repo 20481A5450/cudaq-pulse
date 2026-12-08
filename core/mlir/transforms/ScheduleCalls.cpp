@@ -707,15 +707,20 @@ wrapCalls(mlir::func::FuncOp function,
   // its copy under the limits.
   llvm::DenseMap<mlir::Operation *, mlir::func::FuncOp> runs;
   mlir::UnitAttr unit = mlir::UnitAttr::get(function.getContext());
+  // The functions the calls name, in one table of the module: a lookup in
+  // the module itself walks it, for each call.
+  std::optional<mlir::SymbolTable> symbols;
+  if (module)
+    symbols.emplace(module);
   for (CallOp call : calls) {
     if (call.getStartCycles())
       return call.emitError(
                  "this pulse.call states its start already; the schedule "
                  "passes place a call that states none (@")
              << call.getCallee() << ")";
-    auto callee =
-        module ? module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr())
-               : mlir::func::FuncOp();
+    auto callee = symbols
+                      ? symbols->lookup<mlir::func::FuncOp>(call.getCallee())
+                      : mlir::func::FuncOp();
     if (!callee || callee.isExternal())
       return call.emitError("calls @")
              << call.getCallee() << ", which has no body in this module";
