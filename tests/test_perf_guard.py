@@ -2589,11 +2589,12 @@ def test_a_loop_on_grids_its_rounds_are_not_whole_steps_of_is_scheduled_in_const
         assert seconds[large] < seconds[100] * FLAT_LOOP_LIMIT, (large, seconds)
 
 
-def _three_loops_carrying_a_phase(rounds: int) -> str:
+def _three_loops_carrying_a_phase(rounds: int, outcome: bool) -> str:
     """Three kept loops in a row on controllers of grids 4, 3 and 5 whose
     starts may be off, each running ``h`` and ``x`` as calls and carrying an
     f64 phase that it adds to every round and turns a drive tone by; the
-    first also reads a qudit out. The middle loop runs *rounds* rounds."""
+    first reads a qudit out. The middle loop runs *rounds* rounds; with
+    *outcome* it also reads a qudit out and adds the outcome to the phase."""
     from tests._calls_kept_programs import GATES
 
     d, r, t = "!pulse.drive_line", "!pulse.readout_line", "!pulse.tone"
@@ -2625,9 +2626,14 @@ def _three_loops_carrying_a_phase(rounds: int) -> str:
     body.append(f"%r1, %rt1 = pulse.get_readout_line %q1 : (!pulse.qudit) -> ({r}, {t})")
     held["r1"], held["rt1"] = "%r1", "%rt1"
     # (rounds, phase step, the qudit whose tone the phase turns and that h
-    # drives, the qudit x drives, whether qudit 1 is read out)
-    loops = ((600, 0.319, 2, 1, True), (rounds, 0.085, 1, 2, False), (200, 0.092, 1, 2, False))
-    for k, (count, step, turned, other, read) in enumerate(loops):
+    # drives, the qudit x drives, whether qudit 1 is read out, whether its
+    # outcome is added to the phase)
+    loops = (
+        (600, 0.319, 2, 1, True, False),
+        (rounds, 0.085, 1, 2, outcome, outcome),
+        (200, 0.092, 1, 2, False, False),
+    )
+    for k, (count, step, turned, other, read, adds) in enumerate(loops):
         carried = [f"d{turned}", f"dt{turned}", f"d{other}", f"dt{other}"]
         kinds = [d, t, d, t]
         if read:
@@ -2652,17 +2658,26 @@ def _three_loops_carrying_a_phase(rounds: int) -> str:
             f" : (f64, {d}, {t}) -> ({d}, {t})",
         ]
         yielded = [f"%h{k}#0", f"%h{k}#1", f"%x{k}#0", f"%x{k}#1"]
+        phase = f"%next{k}"
         if read:
             body += [
-                "  %len = arith.constant 40 : i64",
-                "  %amp = arith.constant 0.229 : f64",
-                "  %zero = arith.constant 0.0 : f64",
-                "  %wave = pulse.square %len, %amp, %zero : i64, f64, f64 -> !pulse.waveform",
-                f"  %rl, %rt, %m = pulse.readout {a['r1']}, %wave, {a['rt1']}, iq"
+                f"  %len{k} = arith.constant 40 : i64",
+                f"  %amp{k} = arith.constant 0.229 : f64",
+                f"  %zero{k} = arith.constant 0.0 : f64",
+                f"  %wave{k} = pulse.square %len{k}, %amp{k}, %zero{k}"
+                " : i64, f64, f64 -> !pulse.waveform",
+                f"  %rd{k}, %rdt{k}, %m{k} = pulse.readout {a['r1']}, %wave{k}, {a['rt1']}, iq"
                 f" : {r}, !pulse.waveform, {t} -> {r}, {t}, !pulse.measurement",
             ]
-            yielded += ["%rl", "%rt"]
-        body += [f"  scf.yield {', '.join(yielded)}, %next{k} : {types}", "}"]
+            yielded += [f"%rd{k}", f"%rdt{k}"]
+        if adds:
+            body += [
+                f"  %bit{k} = pulse.is_set %m{k} : !pulse.measurement -> i1",
+                f"  %bf{k} = arith.uitofp %bit{k} : i1 to f64",
+                f"  %acc{k} = arith.addf %next{k}, %bf{k} : f64",
+            ]
+            phase = f"%acc{k}"
+        body += [f"  scf.yield {', '.join(yielded)}, {phase} : {types}", "}"]
         for i, name in enumerate(carried):
             held[name] = f"%o{k}#{i}"
     gates = "\n".join(GATES[g].function() for g in ("h", "x"))
@@ -2674,20 +2689,28 @@ def _three_loops_carrying_a_phase(rounds: int) -> str:
 
 
 @pytest.mark.scaling
-def test_kept_loops_in_a_row_carrying_a_phase_are_scheduled_in_linear_time():
+@pytest.mark.parametrize(
+    ("outcome", "small"), ((False, 10**3), (True, 250)), ids=("fixed_step", "measured_outcome")
+)
+def test_kept_loops_in_a_row_carrying_a_phase_are_scheduled_in_linear_time(outcome, small):
     # Under alap_rcp the middle of three kept loops is written out round by
-    # round, and each round adds to the phase it carries. Placing the phase
-    # change of a round looked for the readouts it depends on back through
-    # the additions of every earlier round: the rounds squared. 10**5 rounds
-    # take about 70 times as long as 10**3 when linear, over 5,000 times
-    # when not (16,000 rounds took 25 s).
+    # round, and each round adds a fixed step (fixed_step), or that and a
+    # measured outcome (measured_outcome), to the phase it carries. Placing
+    # the phase change of a round looked for the readouts it depends on, and
+    # when their outcomes are in, back through the additions of every
+    # earlier round: the rounds squared. Twenty times the rounds take about
+    # twenty times as long when linear, and some hundreds of times when the
+    # cost grows with their square. The rounds of measured_outcome are
+    # fewer, as each round costs more there, so a regression fails in
+    # seconds.
     from cudaq_pulse._native import _cudaq_pulse_native as native
 
     def program(rounds: int) -> Callable[[], object]:
-        text = _three_loops_carrying_a_phase(rounds)
+        text = _three_loops_carrying_a_phase(rounds, outcome)
         return lambda: (
             native.MLIRPipeline().parse_to_module(text).schedule("alap_rcp", max_drives=3)
         )
 
-    seconds = native_seconds_each({n: program(n) for n in (10**3, 10**5)}, repeats=3)
-    assert seconds[10**5] < seconds[10**3] * 400, seconds
+    large = 20 * small
+    seconds = native_seconds_each({n: program(n) for n in (small, large)}, repeats=3)
+    assert seconds[large] < seconds[small] * 60, seconds
