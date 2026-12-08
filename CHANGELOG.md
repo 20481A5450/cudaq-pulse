@@ -2419,6 +2419,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The timeline labels each row with its line's role and qudits, in line order.**
+  `plot_schedule` of a scheduled kernel labelled rows only `line 0`, `line 1`,
+  ... in the order each line first played, so a figure did not say which row
+  was which qudit's line and could reorder between schedules. Rows are now
+  `drive q0`, `readout q0`, `coupling q1-q2` (the line's name for a named
+  line), ordered by line number, links last as before. A plain list of events
+  still draws `line N`.
 - **`pulse.load` of a function that calls many distinct functions takes
   time linear in their number.** Loading looked up the function each call
   runs by walking the module, to keep it, to place the call and to write it
