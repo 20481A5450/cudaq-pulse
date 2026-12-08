@@ -18,7 +18,8 @@
 namespace pulse {
 namespace calls {
 
-[[gnu::always_inline]] inline std::optional<int64_t> startCycles(mlir::Operation *op) {
+[[gnu::always_inline]] inline std::optional<int64_t>
+startCycles(mlir::Operation *op) {
   std::optional<int64_t> start = pulse::startCycles(op);
   if (!start) [[unlikely]]
     if (auto baseband = mlir::dyn_cast<DriveBasebandOp>(op))
@@ -26,7 +27,8 @@ namespace calls {
   return start;
 }
 
-[[gnu::always_inline]] inline std::optional<int64_t> durationCycles(mlir::Operation *op) {
+[[gnu::always_inline]] inline std::optional<int64_t>
+durationCycles(mlir::Operation *op) {
   std::optional<int64_t> duration = pulse::durationCycles(op);
   if (!duration) [[unlikely]]
     if (auto baseband = mlir::dyn_cast<DriveBasebandOp>(op))
@@ -34,7 +36,8 @@ namespace calls {
   return duration;
 }
 
-[[gnu::always_inline]] inline llvm::ArrayRef<int64_t> periodCycles(mlir::Operation *op) {
+[[gnu::always_inline]] inline llvm::ArrayRef<int64_t>
+periodCycles(mlir::Operation *op) {
   if (auto baseband = mlir::dyn_cast<DriveBasebandOp>(op)) [[unlikely]]
     return baseband.getPeriodCycles();
   return pulse::periodCycles(op);

@@ -55,9 +55,9 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
+#include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
-#include "cudaq-pulse/Analysis/CallTiming.h"
 
 namespace pulse {
 namespace {
@@ -449,7 +449,8 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
   llvm::DenseMap<mlir::Value, int64_t> free;
   auto timeOf = [&](mlir::Operation &op) {
     if (isTimed(&op)) {
-      free[op.getResult(0)] = *calls::startCycles(&op) + *calls::durationCycles(&op);
+      free[op.getResult(0)] =
+          *calls::startCycles(&op) + *calls::durationCycles(&op);
     } else if (mlir::isa<SyncOp>(op)) {
       int64_t at = 0;
       for (mlir::Value line : op.getOperands())
@@ -523,7 +524,8 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
   int64_t length = 0;
   for (mlir::Operation &op : entry) {
     if (std::optional<int64_t> start = calls::startCycles(&op))
-      length = std::max(length, *start + calls::durationCycles(&op).value_or(0));
+      length =
+          std::max(length, *start + calls::durationCycles(&op).value_or(0));
     for (mlir::Value result : op.getResults())
       if (isLineOfCallee(result.getType()))
         if (mlir::BlockArgument root = rootOf(result, entry))
@@ -551,7 +553,8 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
   (*made)->setAttr(kScheduleStateAttr,
                    ScheduleStateAttr::get(context, ScheduleState::Timed));
   if (!reached.empty())
-    (*made)->setAttr(kCouplingQuditsAttr, mlir::ArrayAttr::get(context, reached));
+    (*made)->setAttr(kCouplingQuditsAttr,
+                     mlir::ArrayAttr::get(context, reached));
 
   std::string symbol = (name + "." + digestOf(printed(*made))).str();
   made->setSymName(symbol);

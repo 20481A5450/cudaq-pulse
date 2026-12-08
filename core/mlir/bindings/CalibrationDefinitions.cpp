@@ -28,9 +28,9 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
-#include <functional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -451,7 +451,8 @@ void checkCoupledCall(pulse::CallOp call, mlir::func::FuncOp callee,
   auto solvable = [&](size_t count) {
     llvm::SmallVector<int64_t, 8> qudits;
     llvm::DenseMap<int64_t, llvm::SmallVector<int64_t, 4>> domain;
-    for (const Handed &line : llvm::ArrayRef<Handed>(handed).take_front(count)) {
+    for (const Handed &line :
+         llvm::ArrayRef<Handed>(handed).take_front(count)) {
       if (line.own.size() != line.passed.size())
         return false;
       for (int64_t q : line.own) {
@@ -491,12 +492,11 @@ void checkCoupledCall(pulse::CallOp call, mlir::func::FuncOp callee,
         if (++steps > kMostSteps)
           return false;
         taken.insert(candidate);
-        bool left = std::all_of(open.begin() + next + 1, open.end(),
-                                [&](int64_t q) {
-                                   return llvm::any_of(domain[q], [&](int64_t c) {
-                                     return !taken.contains(c);
-                                   });
-                                 });
+        bool left =
+            std::all_of(open.begin() + next + 1, open.end(), [&](int64_t q) {
+              return llvm::any_of(
+                  domain[q], [&](int64_t c) { return !taken.contains(c); });
+            });
         if (left && choose(next + 1))
           return true;
         taken.erase(candidate);

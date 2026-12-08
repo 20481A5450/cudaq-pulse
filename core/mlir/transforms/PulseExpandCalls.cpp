@@ -36,9 +36,9 @@
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
 #include "cudaq-pulse/Analysis/Affine.h"
+#include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
-#include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 
 namespace {

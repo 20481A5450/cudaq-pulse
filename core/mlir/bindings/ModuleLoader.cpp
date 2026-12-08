@@ -468,8 +468,8 @@ public:
              : mlir::IntegerAttr();
     if (length && *stated < length.getInt())
       throw std::invalid_argument(
-          "load: " + entry + " calls " + shownName(call.getCallee()) +
-          " for " + std::to_string(*stated) + " cycles, and it is " +
+          "load: " + entry + " calls " + shownName(call.getCallee()) + " for " +
+          std::to_string(*stated) + " cycles, and it is " +
           std::to_string(length.getInt()) + " cycles long");
   }
 
@@ -1464,10 +1464,11 @@ public:
       }
       // A copy for the numbers is named after the function it was made of
       // and a digest; the function as written keeps its own name.
-      bool copied = runs->hasAttr(kArgumentOfAttr) ||
-                    llvm::any_of(runs.getBody().front(), [](mlir::Operation &op) {
-                      return op.hasAttr(kArgumentOfAttr);
-                    });
+      bool copied =
+          runs->hasAttr(kArgumentOfAttr) ||
+          llvm::any_of(runs.getBody().front(), [](mlir::Operation &op) {
+            return op.hasAttr(kArgumentOfAttr);
+          });
       if (!copied && *stated < length.getInt())
         throw std::invalid_argument(
             "load: " + entry + " calls " + shownName(call.getCallee()) +
@@ -1505,9 +1506,8 @@ public:
         std::string values;
         for (mlir::Value argument : before.getArgs()) {
           mlir::Operation *made = argument.getDefiningOp();
-          auto mark =
-              made ? made->getAttrOfType<mlir::StringAttr>(kValueOfAttr)
-                   : mlir::StringAttr();
+          auto mark = made ? made->getAttrOfType<mlir::StringAttr>(kValueOfAttr)
+                           : mlir::StringAttr();
           if (!mark)
             continue;
           std::string number;
@@ -1516,8 +1516,8 @@ public:
             os << value.getInt();
           else if (auto real = made->getAttrOfType<mlir::FloatAttr>("value"))
             os << real.getValueAsDouble();
-          values += (values.empty() ? " with " : ", ") +
-                    mark.getValue().str() + " = " + number;
+          values += (values.empty() ? " with " : ", ") + mark.getValue().str() +
+                    " = " + number;
         }
         std::string what =
             mlir::isa<pulse::CallOp>(op)

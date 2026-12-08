@@ -91,12 +91,12 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
 
+#include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Analysis/Controllers.h"
 #include "cudaq-pulse/Analysis/LineDelay.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
-#include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 
 #include <numeric>
@@ -548,7 +548,8 @@ mlir::func::FuncOp scheduleCopy(mlir::func::FuncOp definition,
           acquire(/*drive=*/true, DriveLineType::get(context))->getResult(1));
   size_t prelude = entry->getOperations().size();
   for (mlir::Operation &op : body.without_terminator())
-    calls::setTiming(builder.clone(op, mapping), std::nullopt, std::nullopt, {});
+    calls::setTiming(builder.clone(op, mapping), std::nullopt, std::nullopt,
+                     {});
   mlir::func::ReturnOp::create(builder, loc);
   if (coupled) [[unlikely]]
     scratch->getOperation()->setAttr(kCouplingLinesAttr,
@@ -1741,8 +1742,7 @@ mlir::LogicalResult copiesForGrids(mlir::func::FuncOp function,
       return own.getInt();
     auto owner = fetch->getAttrOfType<mlir::IntegerAttr>("controller");
     if (owner && system && owner.getInt() >= 0 &&
-        owner.getInt() <
-            static_cast<int64_t>(system.getControllers().size()))
+        owner.getInt() < static_cast<int64_t>(system.getControllers().size()))
       return system.getControllers()[owner.getInt()].getGridCycles();
     return grid.lcm();
   };
@@ -1939,15 +1939,14 @@ mlir::func::FuncOp delayedCopy(mlir::func::FuncOp callee,
   // The drives, readouts and waits first, each by its line's delay.
   for (mlir::Operation &op : body) {
     std::optional<int64_t> start = calls::startCycles(&op);
-    if (!start || !isTimedOnLine(op) ||
-        op.hasAttr("classical.variable"))
+    if (!start || !isTimedOnLine(op) || op.hasAttr("classical.variable"))
       continue;
     int line = rankOf(op.getOperand(0));
     if (line < 0 || delays[line] == 0)
       continue;
     calls::setStartCycles(&op, *start + delays[line]);
-    length = std::max(length,
-                      *start + delays[line] + calls::durationCycles(&op).value_or(0));
+    length = std::max(length, *start + delays[line] +
+                                  calls::durationCycles(&op).value_or(0));
   }
   // Then the changes, in the order of the definition, as placed in place.
   for (auto it = body.begin(); it != body.end(); ++it) {
