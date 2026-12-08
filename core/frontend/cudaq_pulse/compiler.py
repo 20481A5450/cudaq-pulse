@@ -1089,7 +1089,10 @@ class ScheduledKernel:
         from the module's own schedule.
 
         ``True`` for a call whose float values set a wait length, and for a
-        module that could not be scheduled without values. ``False`` for a
+        module that could not be scheduled without values; ``False`` for a
+        call that takes the module kept for its lengths, which is scheduled
+        with them already (a call that repeats the last call's lengths and
+        changes only other values). ``False`` for a
         module scheduled without values (its waits stand at their lowest
         lengths) and for a call of it whose values move no op, which keeps
         that module's times. Whether the module itself was scheduled again
@@ -1607,7 +1610,12 @@ def _rejected_literal(
     if arms:
         located = _different_lines(message, None)
     else:
-        located = CompilationError(message, code="wrong_argument")
+        # A program past the longest a controller runs, or a schedule counts,
+        # is past a limit, as its schedule is when a call's values make it so.
+        limit = (
+            "longest program of the controller" in message or "than a schedule counts" in message
+        )
+        located = CompilationError(message, code="limit_exceeded" if limit else "wrong_argument")
     finder = traced.finder(word)
     try:
         if not finder.locate(fn, trace_args):
@@ -2099,12 +2107,19 @@ def _build(
             scheduled=scheduled,
             waits=waits,
         )
-    if waits is not None and scheduled and not plain and vars(builder).get("moves"):
-        # Each call's values schedule the program again: each schedule is
-        # checked for where the qudits are over time, as the one above.
-        from ._move_lines import checked_waits
+    if waits is not None:
+        if scheduled and not plain and vars(builder).get("moves"):
+            # Each call's values schedule the program again: each schedule
+            # is checked for where the qudits are over time, as the one above.
+            from ._move_lines import checked_waits
 
-        lowered.waits = checked_waits(waits, lowered, vars(builder)["moves"])
+            lowered.waits = checked_waits(waits, lowered, vars(builder)["moves"])
+        elif plain and role is None and module.keeps_lengths():
+            # A call with the last call's lengths takes the module kept for
+            # them (_kept_lengths); a checked one, from _CheckedPerCall.
+            from ._kept_lengths import keep
+
+            keep(lowered)
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)

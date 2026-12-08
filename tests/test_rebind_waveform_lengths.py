@@ -490,3 +490,106 @@ def test_a_call_that_keeps_the_schedule_has_the_text_of_one_that_makes_it(case, 
         kept = compiled.lower(*lead, length, amplitude)
         first = pulse.compile(kernel, schedule=policy, **options).lower(*lead, length, amplitude)
         assert kept.mlir() == first.mlir(), name
+
+
+def test_a_call_with_the_last_lengths_is_not_scheduled_again():
+    """The second call with a length keeps the module scheduled for it; a
+    call with that length and another amplitude takes it, unscheduled, and
+    is the program a fresh compile of that length gives."""
+    compiled = pulse.compile(_shaped("square"))
+    first = compiled.lower(Q[0], Q[1], 68.0, 0.25)
+    assert first.rescheduled
+    compiled.lower(Q[0], Q[1], 68.0, 0.3)
+    kept = compiled.lower(Q[0], Q[1], 68.0, -0.125)
+    assert not kept.rescheduled
+    assert kept._module is compiled.lower(Q[0], Q[1], 68.0, 0.4)._module
+    fresh = pulse.compile(_shaped("square", 68.0)).lower(Q[0], Q[1], 68.0, -0.125)
+    assert_same(kept, fresh)
+    assert compiled.lower(Q[0], Q[1], 70.0, 0.25).rescheduled
+
+
+def test_a_value_a_limit_bounds_is_checked_at_every_call_with_kept_lengths():
+    """A limit on amplitudes depends on the values: each call with the kept
+    lengths is checked, and one past the limit is refused."""
+    machine = pulse.ControlSystem(controllers=[pulse.Controller(max_amplitude=0.5)])
+    compiled = pulse.compile(_shaped("square"), control_system=machine)
+    for amplitude in (0.1, 0.2, 0.3):
+        compiled.lower(Q[0], Q[1], 68.0, amplitude).schedule  # noqa: B018
+    with pytest.raises(ControllerLimitError, match="max_amplitude"):
+        compiled.lower(Q[0], Q[1], 68.0, 0.9)
+
+
+def test_a_controller_that_spaces_updates_compiles_a_waveform_length_per_value():
+    from cudaq_pulse.controller import UpdateBus
+    from cudaq_pulse.ops import shift_phase
+
+    spaced = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(
+                update_buses=[UpdateBus(drive_lines=[0, 1, 2], cycles_per_update=8)],
+                space_updates=True,
+            )
+        ]
+    )
+
+    @pulse.kernel
+    def turned(a, b, c, length: float):
+        lines = [get_drive_line(q) for q in (a, b, c)]
+        for line in lines:
+            drive(line, square(length * pulse.ns, 0.1))
+        for index, line in enumerate(lines):
+            shift_phase(line.tone, 0.5 + index)
+            wait(line, 20)
+            drive(line, square(40, 0.1))
+
+    compiled = pulse.compile(turned, schedule="asap", control_system=spaced)
+    with pytest.warns(RuntimeWarning, match="float argument 'length'"):
+        program = compiled.lower(Q[0], Q[1], Q[2], 20.0)
+    assert [(e.start_cycles, e.duration_cycles) for e in program.schedule][3:6] == [
+        (40, 20),
+        (60, 40),
+        (40, 20),
+    ]
+    compiled.lower(Q[0], Q[1], Q[2], 24.0)
+    assert compiled.cache_info().compiled == 2
+
+
+@pytest.mark.parametrize(
+    ("length", "accepted"),
+    [(20.0 + 2e-10, True), (20.0 + 1e-6, False), (500000000000.25, False)],
+)
+def test_a_length_within_a_billionth_of_a_cycle_is_that_cycle(length, accepted):
+    """At 2 GHz: 2e-10 ns is 4e-10 of a cycle off a whole number, accepted;
+    a millionth of a ns is not; and 5e11 ns plus a quarter is 1e12 cycles and
+    a half, refused however large."""
+
+    @pulse.kernel
+    def _shot(a, length: float):
+        d = get_drive_line(a)
+        drive(d, square(length * pulse.ns, 0.1))
+
+    call = pulse.compile(_shot).lower(Q[0], 20.0)
+    if accepted:
+        assert [e.duration_cycles for e in call.rebind({"length": length}).schedule] == [40]
+    else:
+        with pytest.raises(pulse.InvalidValueError, match="a whole number of cycles"):
+            call.rebind({"length": length})
+
+
+@pulse.kernel
+def _top_only(a, top: float, amplitude: float):
+    d = get_drive_line(a)
+    drive(d, gaussian_square(40 * pulse.ns, amplitude, 3.0, top * pulse.ns))
+
+
+def test_a_flat_top_is_checked_at_every_call_after_kept_calls():
+    """A flat top a float sets is a length: a call with another one is
+    checked, even after calls that took the kept module."""
+    compiled = pulse.compile(_top_only)
+    for amplitude in (0.1, 0.2, 0.3):
+        compiled.lower(Q[0], 8.0, amplitude)
+    assert not compiled.lower(Q[0], 8.0, 0.4).rescheduled
+    with pytest.raises(pulse.InvalidValueError, match="the flat top must be shorter"):
+        compiled.lower(Q[0], 40.0, 0.4)
+    with pytest.raises(pulse.InvalidValueError, match="their difference must be even"):
+        compiled.lower(Q[0], 8.5, 0.4)

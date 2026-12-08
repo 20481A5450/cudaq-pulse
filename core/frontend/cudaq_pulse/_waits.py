@@ -154,8 +154,9 @@ class WaveformLengthValue(_SymbolicNumber):
         from .kernel.ir_builder import ParameterExpression, is_arithmetic
 
         value, width = self.duration, self.width
-        if vars(builder).get("specializes_lengths"):
-            # Idle replacement reads a schedule: specialized, as before.
+        if vars(builder).get("specializes_lengths") or _spaces_updates(builder):
+            # Idle replacement reads a schedule, and a controller that spaces
+            # its updates spaces the compiled one: specialized, as before.
             value = value if width is None else (value - width) // 2
             return builder._get_numeric_vid(value, "i64")  # type: ignore[no-any-return]
         if width is None:
@@ -177,10 +178,26 @@ class WaveformLengthValue(_SymbolicNumber):
         return vid
 
 
-# A waveform length within this fraction of a cycle of a whole number of
-# them is that number: a time converts to cycles exactly when the kernel is
-# compiled for a value, and in floats when the value is a call's.
-_WHOLE = 1e-12
+def _spaces_updates(builder: Any) -> bool:
+    """Whether a controller of *builder*'s control system spaces the updates
+    of its buses (``Controller.space_updates``): compile spaces the schedule
+    it makes, which a call's schedule would not be."""
+    machine = getattr(builder, "machine", None)
+    if machine is None:
+        return False
+    system = machine._system
+    given = (machine.controller,) if system is None else system.controllers
+    return any(c is not None and c.space_updates and c.update_buses for c in given)
+
+
+# A waveform length within _WHOLE cycles of a whole number of them is that
+# number: a time converts to cycles exactly when the kernel is compiled for
+# a value, and in floats when the value is a call's. To _WHOLE is added what
+# the float of a length that large may be off by (4 units in its last
+# place, x * 2**-50), up to _ULPS_AT_MOST: never near half a cycle.
+_WHOLE = 1e-9
+_ULPS = 2.0**-50
+_ULPS_AT_MOST = 1e-3
 
 
 class WaveformLength:
@@ -261,7 +278,7 @@ class WaveformLength:
                 f"{self.kernel}(): the {what} is {x!r}; it must be a finite number of clock cycles"
             )
         cycles = math.floor(x + 0.5)
-        if abs(x - cycles) > _WHOLE * max(1.0, abs(x)):
+        if abs(x - cycles) > _WHOLE + min(abs(x) * _ULPS, _ULPS_AT_MOST):
             rule = "a waveform lasts a whole number of cycles"
         elif cycles < least:
             rule = "a waveform lasts at least 1 cycle" if least else "a flat top cannot be negative"
@@ -275,9 +292,10 @@ class WaveformLength:
 def _whole_test(source: str, least: int) -> str:
     """The test that *source* is a whole number of cycles from *least* to
     MAX_CYCLES, as ``WaveformLength._cycles`` takes it (NaN fails it)."""
-    # No builtins: from -0.5 up, max(1, abs(x)) is x above 1, else 1.
+    # No builtins: from -0.5 up, abs(x) * _ULPS is at most that of x + 1.
     x, cycles = f"({source})", f"(({source}) + 0.5) // 1"
-    whole = f"{_WHOLE!r} * ({x} if {x} > 1.0 else 1.0)"
+    ulps = f"({x} + 1.0) * {_ULPS!r}"
+    whole = f"({_WHOLE!r} + ({ulps} if {ulps} < {_ULPS_AT_MOST!r} else {_ULPS_AT_MOST!r}))"
     return f"{least} <= {cycles} <= {MAX_CYCLES} and -{whole} <= {x} - {cycles} <= {whole}"
 
 

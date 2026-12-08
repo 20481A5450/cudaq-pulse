@@ -388,6 +388,18 @@ class _CheckedPerCall(ScheduledKernel):
         self.clocks = lowered.clocks
         self.fine_delays = lowered.fine_delays
         self._accepted: set[bytes] = set()
+        if (
+            type(self) is _CheckedPerCall
+            and lowered.waits is not None
+            and lowered._role is None
+            and lowered._module.keeps_lengths()
+        ):
+            # A call with the last call's lengths takes the module kept for
+            # them (_kept_lengths).
+            from ._kept_lengths import _KeptChecked
+
+            self._module.keep_schedule(*self.options.schedule_args())
+            self.__class__ = _KeptChecked
 
     def bind(self, values: Sequence[float]) -> ScheduledKernel:
         return self._accept(super().bind(values))

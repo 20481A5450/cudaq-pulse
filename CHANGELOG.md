@@ -84,26 +84,35 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   program again, as a wait's length does. The program is the one the kernel
   with that number written in gives: the same schedule, export and
   operations, under every schedule policy, with loops kept as loops, pulses
-  in the arms of an `if` on a measurement, line delays, resource limits and
-  coupling lines. Each call checks the length as a compile would (whole
-  cycles, at least 1 and at most 2**53, and gaussian_square's flat top
-  shorter by an even number of cycles), and a length it refuses is an
-  `InvalidValueError` naming the kernel, the waveform and the value, where
-  it was a `CompilationError` from compiling again. `custom` still compiles
-  again for each length, and a length that needs more than arithmetic
-  (`length // 2`) still warns and compiles again, and so does every waveform
-  length under `replace_idle`, which reads the program's idle windows from
-  a schedule. Before, every new length compiled the kernel again, with a
-  warning.
+  in the arms of an `if` on a measurement, line delays and coupling lines.
+  Under a control system's limits, each call's program is checked against
+  them, as a wait's is; a call past a limit is refused where a compile of
+  that number would be, with the error that names the limit, which may be
+  worded otherwise. Each call checks the length as a compile would (a whole
+  number of cycles, give or take 1e-9 of a cycle, at least 1 and at most
+  2**53, and gaussian_square's flat top shorter by an even number of
+  cycles), and a length it refuses is an `InvalidValueError` naming the
+  kernel, the waveform and the value, where it was a `CompilationError`
+  from compiling again. `custom` still compiles again for each length, and
+  a length that needs more than arithmetic (`length // 2`) still warns and
+  compiles again, and so does every waveform length under `replace_idle`,
+  which reads the program's idle windows from a schedule, and on a
+  controller that spaces the updates of its buses (`space_updates`), whose
+  compile spaces the schedule it makes. Before, every new length compiled
+  the kernel again, with a warning.
 - **A call that changes no length is not scheduled again.** A compiled
-  kernel whose float values set a length (a wait's or a waveform's)
-  scheduled its module again on every call with new values, even when only
-  an amplitude changed. The module scheduled for the last call's lengths is
-  now kept, and a call with the same lengths and other amplitudes, phases
-  or frequencies takes it, with those values put in and folded as a compile
-  of those lengths puts them in. Every call gives the module it gave
-  before, the same in text whichever call came first. A call with new
-  lengths costs what it did.
+  kernel whose float values set a length (a wait's or a waveform's) and set
+  other things too scheduled its module again on every call with new
+  values, even when only an amplitude changed. The module scheduled for
+  the last call's lengths is now kept, once a call comes with them a second
+  time, and a call with those lengths and other amplitudes, phases or
+  frequencies takes it: its schedule is the kept module's, and what needs
+  its values (an export, its text, a simulation) puts them into the kept
+  module as a compile of those lengths would. Every call gives the program
+  it gave before, the same in text whichever call came first. Under a
+  control system's limits, the limits are checked once for the lengths
+  when they hold whatever the other values are; else each call is checked.
+  A call with new lengths costs what it did.
 - **A call that asap or alap place past a limit is placed by the limits.**
   Under `max_concurrent_drives` or `max_concurrent_readouts`, a call whose
   float values set a length (a wait's or a waveform's) and that asap or alap
@@ -1679,6 +1688,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   length a float sets, and says to annotate the parameter as `int` to
   compile for each value, which it used to do with a warning.
 
+- **A program past a controller's longest program is a `CompilationError`
+  of code `limit_exceeded`.** A call whose float values (a wait's or a
+  waveform's length) make the scheduled program longer than
+  `Controller.max_program_duration` raised a `ValueError`, and a compile
+  whose program its count op after op already took past it (or past 2**60
+  cycles) raised a `CompilationError` of code `wrong_argument`. Both are now
+  of code `limit_exceeded`, as a compile whose schedule is too long was.
+  Each keeps its sentence: a call gives the schedule's ("kernel 'k' lasts
+  1500 cycles, more than controllers[0]'s max_program_duration ..."), and
+  a compile may give the count's instead.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
@@ -2725,7 +2744,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a float sets, under a control system) raised that refusal. It is now
   checked by the coupling lines' own check, as such a program is when it
   compiles.
-
 - **`pulse.load` says when `asap` and `alap` keep to the limits.** Its
   docstring said that a function `asap` or `alap` places past a limit on
   how many drives or readouts play at once is scheduled with `rcp` or
