@@ -2201,6 +2201,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`doctor --setup-editor` reads every way of writing a table's header.** A
+  `pyproject.toml` whose `[tool.mypy]` or `[tool.ruff]` header had a comment
+  after it, or spaces inside the brackets, ended in a bare `AssertionError`;
+  it now gets the same change as a plain header. A table with no header of its
+  own (dotted keys) is reported with the line to add by hand, and the command
+  exits 1.
 - **A backend factory may use the registry.** `backends.get` no longer holds
   the registry's lock while it calls a registered factory, so a factory that
   calls `backends.available` or `backends.get` returns instead of hanging,
