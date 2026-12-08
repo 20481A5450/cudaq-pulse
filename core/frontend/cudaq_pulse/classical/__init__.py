@@ -59,7 +59,7 @@ import typing
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol, Required, TypedDict, Unpack, overload
 
-from .._errors import InvalidTypeError, InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, _closest
 from .._units import Time, as_nanoseconds
 
 if TYPE_CHECKING:
@@ -1264,6 +1264,17 @@ def _handlers_for(
             handler = handlers.get(f.name) or handlers.get(f.base_name)
         if handler is not None:
             chosen[f.name] = handler
+    if handlers and functions:
+        known = {f.name for f in functions} | {f.base_name for f in functions}
+        called = sorted({f.base_name for f in functions})
+        for name in handlers:
+            if name not in known:
+                close = _closest(name, called)
+                hint = f" (did you mean {close!r}?)" if close is not None else ""
+                raise NotFoundError(
+                    f"handlers names {name!r}, which this program does not call; "
+                    f"it calls {', '.join(repr(n) for n in called)}{hint}"
+                )
     for name, handler in (handlers or {}).items():
         chosen.setdefault(name, handler)
     return chosen

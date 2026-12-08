@@ -2243,6 +2243,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`simulate(handlers=)` and `emulate(handlers=)` refuse a key the program does not
+  call.** A misspelled handler name was kept and never read, so the function's
+  body answered instead, or the later error said the function "has no handler".
+  A key that names no classical function of the program, and no function's
+  template name, now raises `NotFoundError` naming the key and the functions
+  called, with the closest one as a hint, before anything is simulated. A
+  program with no classical call still accepts any mapping.
 - **`export_to_controller()` (format `/1`) and `mlir("qop" | "cudm" | "llvm")` raise
   `InvalidValueError` for unresolved float parameters.** They raised a bare
   `ValueError`, while `export_to_controller(version=2)` and `simulate` already
