@@ -194,7 +194,7 @@ def atom_interaction(page) -> None:
 
 
 def atom_blockade_distance(page) -> None:
-    model, rabi, pair, laser = page["model"], page["RABI_HZ"], page["pair"], page["laser"]
+    model, rabi, pair, laser = page["model"], page["RABI_HZ"], page["pair"], page["global_laser"]
     duration = page["collective_pi_ns"]
     radius = model.blockade_radius_um(rabi)
     distances = np.arange(3.0, 20.01, 0.5)
@@ -243,7 +243,7 @@ def atom_blockade_distance(page) -> None:
 def atom_global_laser(page) -> None:
     system = page["pair"](5.0)
     timeline = Timeline.of(
-        page["laser"].lower(system.qudits[0:2], page["collective_pi_ns"] * pulse.ns)
+        page["global_laser"].lower(system.qudits[0:2], page["collective_pi_ns"] * pulse.ns)
     )
     words = {(pl.lane, round(pl.start_ns, 3)): "global laser" for pl in timeline.pulses}
     pl = timeline.pulses[0]

@@ -157,7 +157,7 @@ def pair(distance_um: float):
 
 
 @pulse.kernel
-def laser(atoms, duration):
+def global_laser(atoms, duration):
     drive(get_drive_line(*atoms), square(duration, 1.0))
 
 
@@ -191,13 +191,13 @@ collective_pi_ns = round(math.pi / (math.sqrt(2) * SCALE))
 for distance in (5.0, 20.0):
     system = pair(distance)
     result = pulse.simulate(
-        laser, system.qudits[0:2], collective_pi_ns * pulse.ns
+        global_laser, system.qudits[0:2], collective_pi_ns * pulse.ns
     )
-    populations = np.real(np.diag(result.density_matrix))
+    simulated = np.real(np.diag(result.density_matrix))
     assert np.allclose(
-        populations, reference(distance, collective_pi_ns), atol=1e-9
+        simulated, reference(distance, collective_pi_ns), atol=1e-9
     )
-    one, both = populations[1] + populations[2], populations[3]
+    one, both = simulated[1] + simulated[2], simulated[3]
     v_mhz = model.interaction_hz(distance) / 1e6
     print(
         f"{distance:4.1f} um (V = {v_mhz:9.4f} MHz): "
@@ -216,7 +216,7 @@ durations = np.arange(20, 1201, 20)
 one = []
 for t in durations:
     rho = pulse.simulate(
-        laser, system.qudits[0:2], int(t) * pulse.ns
+        global_laser, system.qudits[0:2], int(t) * pulse.ns
     ).density_matrix
     one.append(rho[1, 1].real + rho[2, 2].real)
 rates = np.linspace(1.2, 1.6, 4001) * SCALE
