@@ -2189,6 +2189,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`export_to_controller()` (format `/1`) and `mlir("qop" | "cudm" | "llvm")` raise
+  `InvalidValueError` for unresolved float parameters.** They raised a bare
+  `ValueError`, while `export_to_controller(version=2)` and `simulate` already
+  raised `InvalidValueError` for the same check, with the same message.
+  `InvalidValueError` is a `ValueError`, so `except ValueError` keeps working.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,

@@ -972,7 +972,7 @@ def _walk(
     (``_line_limits._Phases``)."""
     if values:
         if lowered.parameters:
-            raise ValueError(
+            raise InvalidValueError(
                 "the module has float parameters "
                 f"({', '.join(lowered.parameters)}); lower it with their values first"
             )
