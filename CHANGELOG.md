@@ -2189,6 +2189,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`simulate(handlers=)` and `emulate(handlers=)` refuse a key the program does not
+  call.** A misspelled handler name was kept and never read, so the function's
+  body answered instead, or the later error said the function "has no handler".
+  A key that names no classical function of the program, and no function's
+  template name, now raises `NotFoundError` naming the key and the functions
+  called, with the closest one as a hint, before anything is simulated. A
+  program with no classical call still accepts any mapping.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,
