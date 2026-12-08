@@ -129,6 +129,7 @@ def _ef_then_ge(q):
         (_ge_then_ef, "plain first", ["drive q0", "drive ef"]),
         (_ef_then_ge, "plain first", ["drive ef", "drive q0"]),
         (_ge_then_ef, "named first", ["drive q0", "drive ef"]),
+        (_ef_then_ge, "named first", ["drive ef", "drive q0"]),
     ],
 )
 def test_each_line_of_a_qudit_with_a_named_line_is_labelled_by_its_own_line(
