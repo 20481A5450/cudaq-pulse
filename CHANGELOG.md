@@ -2688,6 +2688,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   template name, now raises `NotFoundError` naming the key and the functions
   called, with the closest one as a hint, before anything is simulated. A
   program with no classical call still accepts any mapping.
+- **First compiles of one kernel from several threads no longer fail with
+  `AttributeError` on free-threaded CPython.** When the trace of a kernel
+  first asked for the line of a runtime qudit, it added an attribute to the
+  kernel while other threads could be compiling it. On free-threaded
+  CPython 3.14 adding an attribute moves an object's attributes out of its
+  inline values, and a `compile` running meanwhile could, rarely, find none
+  of them: `'Kernel' object has no attribute '_dispatcher_type'`. A kernel
+  and its dispatchers now have from the start every attribute set on them
+  later (lines asked, `loop_exit=` twins, pickling, line tables), so those
+  writes only replace values. Calls are unchanged.
 - **`export_to_controller()` (format `/1`) and `mlir("qop" | "cudm" | "llvm")` raise
   `InvalidValueError` for unresolved float parameters.** They raised a bare
   `ValueError`, while `export_to_controller(version=2)` and `simulate` already
