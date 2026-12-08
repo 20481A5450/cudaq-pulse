@@ -142,15 +142,13 @@ def load(
     policy to schedule it with: ``"asap"``, ``"alap"``, ``"rcp"`` or
     ``"alap_rcp"``, as for ``compile`` (the two with resource limits take
     them from the control system). As for ``compile``, on a control system
-    with controllers a function that ``"asap"`` or ``"alap"`` places past a
-    limit of the control system on how many drives or readouts play at once
-    is scheduled with ``"rcp"`` or ``"alap_rcp"`` instead, and the
-    program's ``options.schedule`` names the policy used; a schedule as
-    written that plays more at once is refused (``ControllerLimitError``).
-    On a control system without controllers, as for ``compile``, only
-    ``"rcp"`` and ``"alap_rcp"`` keep to those limits: nothing checks them,
-    and ``"asap"`` and ``"alap"`` place the function as they place it
-    without limits. The entry is then scheduled where a
+    with controllers or without, a function that ``"asap"`` or ``"alap"``
+    places past a limit of the control system on how many drives or
+    readouts play at once (``max_concurrent_drives``,
+    ``max_concurrent_readouts``) is scheduled with ``"rcp"`` or
+    ``"alap_rcp"`` instead, and the program's ``options.schedule`` names the
+    policy used; a schedule as written that plays more at once is refused
+    (``ControllerLimitError``). The entry is then scheduled where a
     compiled program is: on its qudits, with the control system's clocks on
     it. Only the entry is scheduled: a function it calls is kept as it is.
     A call in the entry that states no start is placed by the function it
@@ -177,9 +175,10 @@ def load(
     latencies, links and controllers of the control system. *schedule* with
     a function that is scheduled already is refused. The function is
     verified on its qudits and control system as every scheduled
-    program is, and checked against what the controllers can play; either
-    raises ``CompilationError``. A controller with ``max_instructions`` or
-    ``max_program_duration`` is refused: ``load`` does not check those yet.
+    program is, and checked against what the controllers can play and the
+    control system's lanes; either raises ``CompilationError``. A controller
+    with ``max_instructions`` or ``max_program_duration`` is refused:
+    ``load`` does not check those yet.
 
     On a control system with line delays the program is placed as a
     compiled one is: every drive, readout and wait on a delayed line starts

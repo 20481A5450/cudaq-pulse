@@ -296,7 +296,10 @@ def _limit_error(lowered: ScheduledKernel, violations: Sequence[str]) -> Control
             from ._controller_cost import usage
 
             report = usage(lowered)
-    return ControllerLimitError(violations, system=system is not None, usage=report)
+    # A control system without controllers has no controller to name: the
+    # program does not fit the control system, as on one with several.
+    whole = system is not None or lowered.options.machine.controller is None
+    return ControllerLimitError(violations, system=whole, usage=report)
 
 
 class WaveformMemoryScope(StrEnum):
@@ -3559,11 +3562,9 @@ def _checked(lowered: ScheduledKernel, machine: Any, limits: Controller | None) 
     """``check`` of a program its walks walk."""
     limits = limits if limits is not None else machine.controller
     # The drives and readouts at once its control system was given, when
-    # checked for that system's controller (or controllers).
+    # checked for that system's controller (or controllers, or none).
     over: Sequence[str] = []
-    if limits is machine.controller and (
-        machine.controller is not None or machine._system is not None
-    ):
+    if limits is machine.controller:
         from .compiler import _over_concurrency
 
         over = _over_concurrency(lowered)[0]
@@ -3768,7 +3769,8 @@ def _system_call_violations(lowered: ScheduledKernel) -> Sequence[str]:
             else:
                 repeats = None
         return system._violations(lowered, lines, events, clocks, off, problems, True, None, None)
-    assert machine.controller is not None
+    if machine.controller is None:
+        return []
     return _limit_violations(lowered, machine.controller, clocks)
 
 

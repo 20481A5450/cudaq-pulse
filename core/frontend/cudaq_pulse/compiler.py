@@ -326,6 +326,8 @@ class _MachineModel:
         # given, else _RCP_DRIVES and _RCP_READOUTS. Not fields, as _bare.
         _drive_lanes: int = field(init=False)
         _readout_lanes: int = field(init=False)
+        # Whether max_concurrent_drives or max_concurrent_readouts is given.
+        _lanes: bool = field(init=False)
 
         # The emulator export of a program on one controller or none
         # (classical.wire sets it when it loads).
@@ -359,15 +361,20 @@ class _MachineModel:
                 "ControlSystem.reference_clock_ghz must be positive, "
                 f"got {self.reference_clock_ghz}"
             )
-        # Nothing of clocks to do: no controller, control system, reference
-        # clock or delays.
+        # Whether it states a lane: a limit on the drives or readouts that
+        # play at once.
+        lanes = drives is not None or readouts is not None
+        object.__setattr__(self, "_lanes", lanes)
+        # Nothing of clocks or checks to do: no controller, control system,
+        # reference clock, delays or lanes.
         object.__setattr__(
             self,
             "_plain",
             self.controller is None
             and self._system is None
             and self.reference_clock_ghz is None
-            and not self._line_delays,
+            and not self._line_delays
+            and not lanes,
         )
         if isinstance(self.links, _Links):
             # Another model's links, as dataclasses.replace passes them: by
@@ -2493,15 +2500,17 @@ def _over_concurrency(lowered: ScheduledKernel) -> tuple[Sequence[str], bool]:
     return found, exact
 
 
-# *lowered*, checked against its controller limits: those it exceeds
-# whatever its float values fail now, and when some values may exceed
-# others, each call's values are checked when they are bound.
+# *lowered*, checked against its controller limits and the lanes of its
+# control system: those it exceeds whatever its float values fail now, and
+# when some values may exceed others, each call's values are checked when
+# they are bound.
 def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
     machine = lowered.options.machine
     limits = machine.controller
     system = machine._system
     if limits is None and system is None:
-        return lowered
+        # Without controllers only the lanes are checked, when it states any.
+        return _check_lanes(lowered) if machine._lanes else lowered
     from .controller import _compile_check, _limit_error
 
     exact = False
@@ -2520,6 +2529,23 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
         exact = exact and known
         if violations:
             raise _limit_error(lowered, violations)
+    if exact:
+        return lowered
+    from ._programs import _CheckedPerCall, _CheckedPlaced
+
+    return (_CheckedPerCall if lowered._role is None else _CheckedPlaced)(lowered)
+
+
+# ``_check_controller`` of *lowered* on a control system without
+# controllers that states lanes: against them, as on one with controllers.
+def _check_lanes(lowered: ScheduledKernel) -> ScheduledKernel:
+    exact = False
+    if lowered.scheduled and lowered.waits is None:
+        over, exact = _over_concurrency(lowered)
+        if over:
+            from .controller import _limit_error
+
+            raise _limit_error(lowered, over)
     if exact:
         return lowered
     from ._programs import _CheckedPerCall, _CheckedPlaced

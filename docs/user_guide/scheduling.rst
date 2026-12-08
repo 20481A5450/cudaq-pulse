@@ -185,11 +185,12 @@ kernel arguments:
 
    arguments = (d1, d2, d3, 120 * pulse.ns, 0.1, 30 * pulse.ns)
 
-Compile it under each policy for a control system with two drive lanes,
-and print each program's length and the start cycle of every operation.
-``event.line`` numbers the kernel's lines in the order it takes them: 0, 1
-and 2 are the drive lines of D1, D2 and D3, and 3 is D3's readout line.
-D3's drive line has two starts, the long pulse and the conditional pulse.
+Compile it under ``"asap"`` and ``"alap"`` for a control system that
+states no lanes, and print each program's length and the start cycle of
+every operation. ``event.line`` numbers the kernel's lines in the order it
+takes them: 0, 1 and 2 are the drive lines of D1, D2 and D3, and 3 is D3's
+readout line. D3's drive line has two starts, the long pulse and the
+conditional pulse.
 
 .. code-block:: python
 
@@ -201,9 +202,9 @@ D3's drive line has two starts, the long pulse and the conditional pulse.
        return ", ".join(str(event.start) for event in program.schedule if event.line == line)
 
 
-   def compare(control_system):
+   def compare(control_system, asked=policies):
        print("asked     placed as  length  D1 drive  D2 drive  D3 drive   D3 readout")
-       for policy in policies:
+       for policy in asked:
            compiled = pulse.compile(
                prepare_and_reset,
                quantum_system=system,
@@ -218,8 +219,8 @@ D3's drive line has two starts, the long pulse and the conditional pulse.
            )
 
 
-   two_lanes = pulse.ControlSystem(max_concurrent_drives=2)
-   compare(two_lanes)
+   no_lanes = pulse.ControlSystem()
+   compare(no_lanes, ("asap", "alap"))
 
 .. code-block:: text
    :class: output
@@ -227,6 +228,21 @@ D3's drive line has two starts, the long pulse and the conditional pulse.
    asked     placed as  length  D1 drive  D2 drive  D3 drive   D3 readout
    asap      asap       460 ns  0         0, 80     0, 840     240
    alap      alap       460 ns  160       80, 160   0, 840     240
+
+Both drive three lines at once. Compile it under each policy for a
+control system with two drive lanes:
+
+.. code-block:: python
+
+   two_lanes = pulse.ControlSystem(max_concurrent_drives=2)
+   compare(two_lanes)
+
+.. code-block:: text
+   :class: output
+
+   asked     placed as  length  D1 drive  D2 drive  D3 drive   D3 readout
+   asap      rcp        500 ns  0         0, 80     80, 920    320
+   alap      alap_rcp   500 ns  80        160, 240  80, 920    320
    rcp       rcp        500 ns  0         0, 80     80, 920    320
    alap_rcp  alap_rcp   500 ns  80        160, 240  80, 920    320
 
@@ -234,18 +250,23 @@ D3's drive line has two starts, the long pulse and the conditional pulse.
    :alt: Four timelines of prepare_and_reset on the drive lines of D1, D2 and D3 and on D3's readout line: one pi pulse on D1, two on D2 and a Gaussian pulse of 120 ns on D3, then a sync, a readout of D3 and a pi pulse on D3 that plays only if the readout read 1. asap: D1 at 0 ns, D2 at 0 and 40 ns, D3 at 0 ns, readout at 120 ns, conditional pulse at 420 ns, done at 460 ns; alap: D1 at 80 ns, D2 at 40 and 80 ns, D3 at 0 ns, readout at 120 ns, conditional pulse at 420 ns, done at 460 ns; rcp: D1 at 0 ns, D2 at 0 and 40 ns, D3 at 40 ns, readout at 160 ns, conditional pulse at 460 ns, done at 500 ns; alap_rcp: D1 at 40 ns, D2 at 80 and 120 ns, D3 at 40 ns, readout at 160 ns, conditional pulse at 460 ns, done at 500 ns. asap and alap drive 3 lines at once; rcp and alap_rcp never more than 2.
    :width: 100%
 
-   ``prepare_and_reset`` under the four policies, for two drive lanes, on
-   one time axis in nanoseconds (one nanosecond is two cycles). The last
-   pulse on D3's drive line, drawn with a dashed outline, plays only if
-   the readout read 1. Dashed blue is a pulse's Q quadrature.
+   ``prepare_and_reset`` under the four policies, on one time axis in
+   nanoseconds (one nanosecond is two cycles): ``asap`` and ``alap`` for
+   the control system with no lanes, ``rcp`` and ``alap_rcp`` for two
+   drive lanes. The last pulse on D3's drive line, drawn with a dashed
+   outline, plays only if the readout read 1. Dashed blue is a pulse's Q
+   quadrature.
 
 What to notice:
 
 - ``"asap"`` and ``"alap"`` give programs of the same length. Only the
   pulses on D1 and D2, the lines with less to do, move: to the start, or
   up to the ``sync``.
-- Both play three drives at once. This control system has no controllers,
-  so it states two lanes and nothing checks them.
+- With two lanes, three drives at once is one too many, so the compiler
+  places the program as ``"rcp"`` and ``"alap_rcp"`` place it.
+  ``program.options.schedule``, the ``placed as`` column, names the policy
+  that placed the program. The control system has no controllers: its
+  lanes hold all the same.
 - ``"rcp"`` and ``"alap_rcp"`` never play more than two drives at once.
   D3's pulse waits for a lane, and everything after the ``sync`` starts 80
   cycles later.
@@ -256,7 +277,7 @@ A control system with controllers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Give the control system a controller, here one with 200 cycles (100 ns) of
-feedback latency, and two things change:
+feedback latency, and the conditional pulse moves:
 
 .. code-block:: python
 
@@ -277,10 +298,9 @@ What to notice:
 
 - Under every policy the conditional pulse now starts 200 cycles after the
   readout ends: feedback latency is hardware, so every schedule waits it.
-- The lanes are now checked under every policy. ``"asap"`` and ``"alap"``
-  place this kernel past them, so the compiler places it as ``"rcp"`` and
-  as ``"alap_rcp"`` would. ``program.options.schedule`` names the policy
-  that placed the program.
+- The lanes hold as they did without the controller: ``"asap"`` and
+  ``"alap"`` place this kernel past them, so the compiler places it as
+  ``"rcp"`` and as ``"alap_rcp"`` would.
 - A program that ``"asap"`` or ``"alap"`` places within the lanes keeps
   its schedule exactly. One that the resource-constrained placement cannot
   keep within the limits either fails to compile with a
@@ -362,7 +382,8 @@ What to notice:
   about 3% less often; as late as possible it waits in its ground state.
 
 A lane limit costs time in another way: the program gets longer, so every
-qudit idles more. Flip six qudits at once for the two drive lanes of
+qudit idles more. Flip six qudits, as ``"alap"`` places them with no lanes
+(``no_lanes``) and as ``"rcp"`` places them for the two drive lanes of
 ``two_lanes``:
 
 .. code-block:: python
@@ -375,9 +396,9 @@ qudit idles more. Flip six qudits at once for the two drive lanes of
 
 
    six = system.qudits[0:6]
-   for policy in ("alap", "rcp"):
+   for policy, control_system in (("alap", no_lanes), ("rcp", two_lanes)):
        compiled = pulse.compile(
-           flip_all, quantum_system=system, control_system=two_lanes, schedule=policy
+           flip_all, quantum_system=system, control_system=control_system, schedule=policy
        )
        program = compiled.lower(six)
        pulse_starts = [event.start for event in program.schedule]
@@ -436,11 +457,11 @@ feedback latency. ``"rcp"`` and ``"alap_rcp"`` also keep a lane busy for
 ``line_switch_penalty_cycles`` of the ``ControlSystem`` after each
 operation.
 
-Under ``"asap"`` and ``"alap"`` the lanes are checked only when the control
+Under ``"asap"`` and ``"alap"`` the lanes are checked when the control
 system states them (``ControlSystem(max_concurrent_drives=...)`` or
-``max_concurrent_readouts=...``) and has controllers. A program placed
-past them is then placed as ``"rcp"`` places it, for ``"asap"``, or as
-``"alap_rcp"`` does, for ``"alap"``, and its ``options.schedule`` names
+``max_concurrent_readouts=...``), with controllers or without. A program
+placed past them is then placed as ``"rcp"`` places it, for ``"asap"``, or
+as ``"alap_rcp"`` does, for ``"alap"``, and its ``options.schedule`` names
 that policy.
 
 .. _schedule-summary:
@@ -468,10 +489,15 @@ loaded when it is first imported:
        drive(dc, dc.get_calibration(pulse.gates.X))
        sync(da, db, dc)
 
-   lanes = pulse.ControlSystem(max_concurrent_drives=2)
+   lanes, no_lanes = pulse.ControlSystem(max_concurrent_drives=2), pulse.ControlSystem()
    rows = {
        policy: summary(
-           pulse.compile(three, quantum_system=qs, control_system=lanes, schedule=policy).lower(a, b, c)
+           pulse.compile(
+               three,
+               quantum_system=qs,
+               control_system=lanes if "rcp" in policy else no_lanes,
+               schedule=policy,
+           ).lower(a, b, c)
        )
        for policy in ("asap", "alap", "rcp", "alap_rcp")
    }
@@ -577,15 +603,16 @@ The rows of the four policies, side by side, and the lines of two of them:
 
 .. code-block:: text
 
-   asap 160 3 ['max_concurrent_drives']
-   alap 160 3 ['max_concurrent_drives']
+   asap 160 3 []
+   alap 160 3 []
    rcp 240 2 []
    alap_rcp 240 2 []
    [{'idle_cycles': (80, 160)}, {'idle_cycles': (80, 160)}, {'idle_cycles': (0, 80)}]
 
-``"asap"`` and ``"alap"`` end 80 cycles sooner and drive three lines at
-once, one more than the two lanes: without a controller nothing holds
-them to the lanes, and the summary says they are past them.
+With no lanes to keep to, ``"asap"`` and ``"alap"`` end 80 cycles sooner
+and drive three lines at once, one more than the two lanes ``"rcp"`` and
+``"alap_rcp"`` keep to. For the two lanes they would be placed as those
+two place it.
 
 ``exceeded`` has one dict per limit, place and line the schedule is past:
 what exceeds it (``where``: the control system, a controller as
@@ -758,8 +785,8 @@ Latency between controllers
 Lanes
    ``ControlSystem(max_concurrent_drives=..., max_concurrent_readouts=...)``
    are the most drives and readouts the system plays at once. ``"rcp"``
-   and ``"alap_rcp"`` place by them; with controllers, they are checked
-   under every policy. See :doc:`../targets/transmons/tutorials/kernel_to_controller`.
+   and ``"alap_rcp"`` place by them, and they are checked under every
+   policy, with controllers or without. See :doc:`../targets/transmons/tutorials/kernel_to_controller`.
 
 Timesteps
    A controller with ``cycles_per_timestep`` starts and ends operations
