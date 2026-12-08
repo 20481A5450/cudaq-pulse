@@ -1727,13 +1727,13 @@ def _watched(rng: range) -> Any:
     generator, made without running a line, whose first round, asked by the
     tracer, runs kernel/_watched.py. A loop kept rolled never asks for one;
     asked by another (idle replacement's peel), it gives the range's."""
-    frame = sys._getframe(1)
-    if frame.f_code is not PulseIREmitter._loop.__code__:
+    caller = sys._getframe(1)
+    if caller.f_code is not PulseIREmitter._loop.__code__:
         yield from iter(rng)
         return
     from ._watched import rounds
 
-    yield from rounds(frame.f_locals["loop"], iter(rng), frame)
+    yield from rounds(caller.f_locals["loop"], iter(rng), caller)
 
 
 # The iterator of a range() loop, by whether it ends past _WATCHED_AFTER.

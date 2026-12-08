@@ -626,6 +626,35 @@ def test_a_long_range_that_calls_a_helper_by_getattr_is_held_to_the_exact_stop()
     assert lowered.metrics.op_count == 300_117
 
 
+def test_a_long_range_that_makes_its_lines_in_its_first_rounds_is_held_to_the_exact_stop():
+    # Rounds 0 to 5 each make a qudit's drive line (two operations), the
+    # rest reuse one (one): four heavier rounds would project 140,000.
+    @pulse.kernel
+    def round_robin(q0, q1, q2, q3, q4, q5):
+        qs = (q0, q1, q2, q3, q4, q5)
+        for i in range(70_000):
+            wait(get_drive_line(qs[i % 6]), 4)
+
+    lowered = pulse.compile(round_robin, max_traced_operations=70_006).lower(*Q[:6])
+    assert lowered.metrics.op_count == 70_006
+    with pytest.raises(CompilationError, match=r"range\(0, 70000\) traces more than 70,005 "):
+        pulse.compile(round_robin, max_traced_operations=70_005).lower(*Q[:6])
+
+
+def test_a_long_range_that_makes_its_lines_in_its_first_rounds_gives_its_true_total():
+    # 60,000,006 operations in all: refused at the limit with about that
+    # total, not the 120,000,000 its first rounds would give.
+    @pulse.kernel
+    def round_robin(q0, q1, q2, q3, q4, q5):
+        qs = (q0, q1, q2, q3, q4, q5)
+        for i in range(60_000_000):
+            wait(get_drive_line(qs[i % 6]), 4)
+
+    with pytest.raises(CompilationError) as info:
+        pulse.compile(round_robin, max_traced_operations=100_000).lower(*Q[:6])
+    assert "traces more than 100,000 operations (about 60,000,00" in str(info.value)
+
+
 def test_nested_long_ranges_give_the_projected_total_of_the_trace():
     @pulse.kernel
     def nested(q):
