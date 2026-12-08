@@ -75,9 +75,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   reads it again). Loading itself takes no longer. A loop that states no
   period follows the new length. A program loaded without `schedule=` keeps
   the starts its writer placed, so a new length for it is still refused,
-  with the reason. In a compiled kernel, a float that sets a waveform's
-  length still compiles the kernel again for each new number, with the
-  warning that says so.
+  with the reason.
 - **A waveform's length is a value of a compiled kernel.** A float that
   sets the length of `square`, `gaussian`, `drag`, `cosine`, `tanh_ramp` or
   `gaussian_square` (its length and its flat top) through `+ - * /` stays a

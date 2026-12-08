@@ -583,8 +583,8 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    is the program a fresh ``lower`` or ``load`` with that number gives, under
    every policy and control system. A loop that states no period follows
    the new length. A compiled kernel's float that sets a waveform's length
-   is specialized on, so it is no value of the program: give it to
-   ``lower``, which compiles the kernel again for it.
+   is a value of the program as a wait's is (:ref:`waveform-lengths`): a
+   new number schedules the program again and does not compile it again.
 
 .. code-block:: python
 
