@@ -237,6 +237,8 @@ numbers of 16 bytes.
              NeutralAtomModel,
          )
 
+         model = NeutralAtomModel(c6_hz_um6=862.69e9)
+
 
          def atom_row(n, spacing_um=3.0):
              """*n* atoms in a row, *spacing_um* apart."""
@@ -260,7 +262,7 @@ numbers of 16 bytes.
                      for k in range(n)
                  },
                  sites=[(spacing_um * k, 0.0) for k in range(n)],
-                 model=NeutralAtomModel(c6_hz_um6=862.69e9),
+                 model=model,
                  clock_ghz=1.0,
              )
 
@@ -279,7 +281,7 @@ numbers of 16 bytes.
          system = atom_row(2)
          names = {q.index: q.label for q in system.physical_qudits.values()}
          program = check.lower(*system.qudits)
-         dims = [system.model.levels_of(q) for q in program.qudits]
+         dims = [model.levels_of(q) for q in program.qudits]
          dimension = math.prod(dims)
 
          print([names[q] for q in program.qudits], dims)
@@ -336,14 +338,15 @@ program of length ``T`` takes at least ``T / 0.05 ns`` steps:
       The model shortens the step further: the state with every atom in its
       Rydberg level turns at the sum of all the pair terms, ``C6 / r ** 6`` for
       each pair ``r`` apart (``system.model.interaction_hz(r)``), and the
-      default step is a twentieth of that period when it is shorter than
-      0.05 ns. So the steps grow with the atoms even at a fixed length:
+      default step is a twentieth of that period or less when that is
+      shorter than 0.05 ns, rounded down to a whole fraction of a clock
+      cycle. So the steps grow with the atoms even at a fixed length:
 
       .. code-block:: python
 
          def step_ns(system, qudits):
              """The default step: 0.05 ns, or 20 steps per period of the sum
-             of the pair terms."""
+             of the pair terms, as a whole fraction of a clock cycle."""
              sites = [
                  system.sites[system.physical_qudits[q].site] for q in qudits
              ]
@@ -352,7 +355,9 @@ program of length ``T`` takes at least ``T / 0.05 ns`` steps:
                  for i in range(len(sites))
                  for j in range(i + 1, len(sites))
              )
-             return 0.05 if pairs == 0 else min(0.05, 1e9 / (20 * pairs))
+             step = 0.05 if pairs == 0 else min(0.05, 1e9 / (20 * pairs))
+             cycle = 1 / system.clock_ghz
+             return cycle / math.ceil(cycle / step - 1e-9)
 
 
          step = step_ns(system, program.qudits)
@@ -365,7 +370,7 @@ program of length ``T`` takes at least ``T / 0.05 ns`` steps:
       .. code-block:: text
          :class: output
 
-         10250 ns at 0.0423 ns a step: 242595 steps
+         10250 ns at 0.0417 ns a step: 246000 steps
 
 How many branches
 -----------------
@@ -639,19 +644,19 @@ faster than ``D * D``, as each step multiplies matrices of that size:
            - 0.003
          * - 2
            - 4
-           - 5,917
+           - 6,000
            - 0.007
          * - 3
            - 8
-           - 11,927
+           - 12,000
            - 0.017
          * - 4
            - 16
-           - 17,944
+           - 18,000
            - 0.062
          * - 5
            - 32
-           - 23,963
+           - 24,000
            - 1.328
 
 These are one machine's times, not a promise: they move with the machine,

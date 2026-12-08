@@ -18,6 +18,8 @@ from cudaq_pulse.quantum_systems.neutral_atom import (
     NeutralAtomModel,
 )
 
+model = NeutralAtomModel(c6_hz_um6=862.69e9)
+
 
 def atom_row(n, spacing_um=3.0):
     """*n* atoms in a row, *spacing_um* apart."""
@@ -41,7 +43,7 @@ def atom_row(n, spacing_um=3.0):
             for k in range(n)
         },
         sites=[(spacing_um * k, 0.0) for k in range(n)],
-        model=NeutralAtomModel(c6_hz_um6=862.69e9),
+        model=model,
         clock_ghz=1.0,
     )
 
@@ -60,7 +62,7 @@ def check(a, b):
 system = atom_row(2)
 names = {q.index: q.label for q in system.physical_qudits.values()}
 program = check.lower(*system.qudits)
-dims = [system.model.levels_of(q) for q in program.qudits]
+dims = [model.levels_of(q) for q in program.qudits]
 dimension = math.prod(dims)
 
 print([names[q] for q in program.qudits], dims)
@@ -74,7 +76,7 @@ print(dimension, "dimensions,", 16 * dimension**2, "bytes")
 # %% How many steps
 def step_ns(system, qudits):
     """The default step: 0.05 ns, or 20 steps per period of the sum
-    of the pair terms."""
+    of the pair terms, as a whole fraction of a clock cycle."""
     sites = [
         system.sites[system.physical_qudits[q].site] for q in qudits
     ]
@@ -83,7 +85,9 @@ def step_ns(system, qudits):
         for i in range(len(sites))
         for j in range(i + 1, len(sites))
     )
-    return 0.05 if pairs == 0 else min(0.05, 1e9 / (20 * pairs))
+    step = 0.05 if pairs == 0 else min(0.05, 1e9 / (20 * pairs))
+    cycle = 1 / system.clock_ghz
+    return cycle / math.ceil(cycle / step - 1e-9)
 
 
 step = step_ns(system, program.qudits)
@@ -94,7 +98,7 @@ print(
 )
 
 # Prints:
-#   10250 ns at 0.0423 ns a step: 242595 steps
+#   10250 ns at 0.0417 ns a step: 246000 steps
 
 
 # %% How many branches
