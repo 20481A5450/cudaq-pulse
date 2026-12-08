@@ -395,6 +395,125 @@ def test_a_dataclass_made_when_used_is_the_dataclass_made_where_defined():
     assert used == eager
 
 
+def test_a_dataclass_made_when_used_shows_no_other_thread_objects_methods():
+    # While one thread makes the class, another that compares, hashes or
+    # sets an attribute of an instance gets the dataclass's methods (after
+    # waiting), never object's: equal instances compare equal and hash
+    # alike, and a field cannot be set.
+    import dataclasses
+    import threading
+
+    from cudaq_pulse._errors import _dataclass_when_used
+
+    def trial() -> list[str]:
+        class Row:
+            """A row."""
+
+            index: int
+
+            def __init__(self, index: int) -> None:
+                object.__setattr__(self, "index", index)
+
+        made = _dataclass_when_used(frozen=True)(Row)
+        a, b = made(1), made(1)
+        go = threading.Event()
+        seen: list[str] = []
+
+        def watch() -> None:
+            go.wait()
+            for _ in range(300):
+                if a != b:
+                    seen.append("unequal")
+                if hash(a) != hash(b):
+                    seen.append("hashed apart")
+                try:
+                    a.index = 2  # type: ignore[misc]
+                    seen.append("set a field")
+                except dataclasses.FrozenInstanceError:
+                    pass
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        go.set()
+        repr(a)
+        watcher.join()
+        return seen
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        seen = [what for _ in range(100) for what in trial()]
+    finally:
+        sys.setswitchinterval(interval)
+    assert seen == []
+
+
+def _awkward_classes() -> dict[str, type]:
+    # A class body's __eq__ (which leaves __hash__ None), a default factory
+    # whose cells reach itself, and slots of the class's own.
+    from dataclasses import field
+
+    def factory():
+        def again(n: int = 0) -> list[int]:
+            return [] if n > 3 else again(n + 1)
+
+        return again
+
+    class Equal:
+        """e"""
+
+        x: int
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, Equal) and self.x == other.x
+
+    class Factory:
+        """f"""
+
+        a: list[int] = field(default_factory=factory())
+
+    class Slotted:
+        """s"""
+
+        __slots__ = ("x",)
+        x: int
+
+        def __init__(self, x: int) -> None:
+            object.__setattr__(self, "x", x)
+
+    return {"Equal": Equal, "Factory": Factory, "Slotted": Slotted}
+
+
+@pytest.mark.parametrize("name", ["Equal", "Factory", "Slotted"])
+def test_a_dataclass_made_when_used_behaves_as_one_made_where_defined(name):
+    import dataclasses
+    import pickle
+
+    from cudaq_pulse._errors import _dataclass_when_used
+
+    def behaviour(cls: type) -> list[str]:
+        made = cls() if name == "Factory" else cls(1)
+        again = cls() if name == "Factory" else cls(1)
+        out = []
+        for check in (
+            lambda: repr(made),
+            lambda: made == again,
+            lambda: hash(made) == hash(again),
+            lambda: setattr(made, "x", 2),
+            lambda: [f.name for f in dataclasses.fields(cls)],
+            lambda: pickle.loads(pickle.dumps(made)) == made,
+        ):
+            try:
+                out.append(repr(check()))
+            except Exception as error:
+                out.append(type(error).__name__)
+        return out
+
+    eager = behaviour(dataclasses.dataclass(frozen=True)(_awkward_classes()[name]))
+    lazy = behaviour(_dataclass_when_used(frozen=True)(_awkward_classes()[name]))
+    assert lazy == eager
+
+
 def test_a_dataclass_made_when_used_has_every_name_a_dataclass_sets():
     from dataclasses import dataclass, field
 

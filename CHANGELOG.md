@@ -2521,6 +2521,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `drive q0`, `readout q0`, `coupling q1-q2` (the line's name for a named
   line), ordered by line number, links last as before. A plain list of events
   still draws `line N`.
+- **A class made a dataclass when first used behaves as one in every
+  thread.** `Problem`, `Controller`, `Processor`, `UpdateBus`, `ResidualZZ`,
+  `ReadoutCrosstalk` and the controller usage classes are made dataclasses
+  when first used. While one thread made such a class, another could
+  briefly find its instances compared by identity, hashed by address,
+  printed as plain objects, or a field set on a frozen instance. The
+  dataclass is now made from a copy of the class, and each of its methods
+  takes the place of the class's placeholder at once, so another thread
+  waits for it or gets it, `Controller`'s own `__init__` (the one that takes
+  `coupling_lines=`) included. Making the class does one `dataclass` pass,
+  not two.
+
 - **`pulse.load` of a function that calls many distinct functions takes
   time linear in their number.** Loading looked up the function each call
   runs by walking the module, to keep it, to place the call and to write it
