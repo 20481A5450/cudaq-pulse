@@ -5823,6 +5823,29 @@ private:
     return !conditionMeasurements(branch.getCondition()).empty();
   }
 
+  /// What a branch on a condition yields is there once the outcome is, and
+  /// the backward pass (backwardIf) has each result there by the time it
+  /// is needed: the makespan for a line or tone nothing uses after. Each
+  /// result's time is noted as a sync's instant is, an end with no pulse:
+  /// the makespan reaches it, as it does where the loop around skips
+  /// rounds, and the backward pass ends no operation after the forward
+  /// schedule's last one for it (lastEnd). A schedule block's body keeps
+  /// the makespan it had, so the block keeps its shape (blocksAround).
+  void noteYieldTails(mlir::scf::IfOp branch, llvm::ArrayRef<int64_t> times) {
+    if (mlir::isa_and_nonnull<pulse::ScheduleBlockOp>(region->getParentOp()))
+      return;
+    for (auto [result, time] : llvm::zip(branch.getResults(), times)) {
+      mlir::Type type = result.getType();
+      if (mlir::isa<pulse::MeasurementType>(type) ||
+          (classical && !isLineType(type) &&
+           !mlir::isa<pulse::ToneType, classical::LinkType>(type)))
+        continue;
+      tailNoted = true;
+      tailsEnd = std::max(tailsEnd, time);
+      noteEnd(time, timelineOfValue(result));
+    }
+  }
+
   mlir::LogicalResult forwardIf(mlir::scf::IfOp branch) {
     int64_t savedFloor = floor;
     size_t savedArmFloors = armFloors.size();
@@ -5867,10 +5890,12 @@ private:
           it->second = std::max(it->second, time);
       }
     }
-    if (yieldsAfterCondition(branch))
+    if (yieldsAfterCondition(branch)) {
       for (auto [index, time] : llvm::enumerate(results))
         time = std::max(
             {time, floor, yieldFloorOf(branch, static_cast<unsigned>(index))});
+      noteYieldTails(branch, results);
+    }
     for (auto [result, time] : llvm::zip(branch.getResults(), results))
       readyAt[result] = time;
     floor = savedFloor;
