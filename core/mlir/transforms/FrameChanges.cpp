@@ -513,6 +513,13 @@ public:
     return wait + of(clocks->readoutReady) - of(clocks->readoutDelay);
   }
 
+  /// What `after` and `onLine` read of `line`: the op it is a version of,
+  /// or null, and whether there is a line at all. Two lines that give the
+  /// same give the same times.
+  std::pair<mlir::Operation *, bool> lineKey(mlir::Value line) {
+    return {line ? trace(line) : nullptr, static_cast<bool>(line)};
+  }
+
   /// Where an op on `line` scheduled no earlier than `floor` starts: the
   /// first instant of its controller's grid from `floor`, plus the line's
   /// delay. `floor` itself for a null line.
@@ -2694,49 +2701,139 @@ private:
   /// by its value, is made once its outcome is, as an op in the arm starts.
   std::optional<Time> measured(mlir::Operation *change, mlir::Value line,
                                size_t depth, mlir::Operation *&readout) {
-    std::optional<Time> latest;
-    llvm::SmallVector<unsigned, 8> work{readoutsIn(change->getOperand(1))};
+    // The outermost branch's condition first and the change's value last,
+    // as a walk of the values from a stack of them meets them.
+    llvm::SmallVector<mlir::Value, 4> roots;
     for (mlir::Operation *op = change->getParentOp();
          op && !mlir::isa<mlir::func::FuncOp>(op); op = op->getParentOp())
       if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
-        work.push_back(readoutsIn(branch.getCondition()));
-    llvm::SmallDenseSet<unsigned, 8> seen;
-    while (!work.empty()) {
-      unsigned node = work.pop_back_val();
-      if (node == 0 || !seen.insert(node).second)
-        continue;
-      mlir::Operation *def = readoutNodes[node].readout;
-      if (!def) {
-        llvm::append_range(work, readoutNodes[node].from);
-        continue;
-      }
-      if (!pulse::hasStart(def))
-        continue;
-      Time end = timeOf(def, pulse::scheduledDuration(def).value_or(0) +
-                                 outcomes.after(def, line));
-      end.base = outcomes.onLine(line, end.base);
-      end.periods.resize(depth, 0);
-      if (later(end, latest)) {
-        latest = std::move(end);
-        readout = def;
-      } else if (!notBefore(*latest, end)) {
-        // Neither is the later in every iteration: once both are in.
-        latest->base = std::max(latest->base, end.base);
-        for (size_t l = 0; l < depth; ++l)
-          latest->periods[l] = std::max(latest->periods[l], end.periods[l]);
-      }
+        roots.push_back(branch.getCondition());
+    std::reverse(roots.begin(), roots.end());
+    roots.push_back(change->getOperand(1));
+    Summary all;
+    for (mlir::Value root : roots)
+      if (unsigned node = readoutsIn(root))
+        all = joined(all, summaryOf(node, line, depth));
+    if (all.last >= 0)
+      readout = cells[all.last].readout;
+    return all.latest;
+  }
+
+  /// The readouts of a node as measured meets them, for the line and depth
+  /// of a change: `latest`, when the last outcome is in (the latest of each
+  /// period), and the readouts that were later than all before them in
+  /// order (`last`, a list of cells that runs back to the first). The
+  /// readout measured reports is the last of these that is later than all
+  /// before it, the ones of earlier nodes included.
+  struct Summary {
+    std::optional<Time> latest;
+    int last = -1;
+  };
+  struct Cell {
+    Time end;
+    /// The latest of the readouts before it in its node; none for the first.
+    std::optional<Time> before;
+    mlir::Operation *readout;
+    int previous;
+  };
+
+  static Time latestOf(const Time &a, const Time &b) {
+    Time both = a;
+    both.base = std::max(a.base, b.base);
+    for (size_t l = 0; l < both.periods.size(); ++l)
+      both.periods[l] = std::max(both.periods[l], b.periods[l]);
+    return both;
+  }
+
+  /// The readouts of `first` met, then those of `then`: each of `then`'s
+  /// listed readouts that is still later than all before it once `first`'s
+  /// are in. They are listed in increasing order, so the search back stops
+  /// at the first that is not at or after `first`'s latest.
+  Summary joined(const Summary &first, const Summary &then) {
+    if (!first.latest)
+      return then;
+    if (!then.latest)
+      return first;
+    const Time &done = *first.latest;
+    llvm::SmallVector<int, 4> kept;
+    for (int c = then.last; c >= 0; c = cells[c].previous) {
+      if (!notBefore(cells[c].end, done))
+        break;
+      Time before = cells[c].before ? latestOf(done, *cells[c].before) : done;
+      if (later(cells[c].end, before))
+        kept.push_back(c);
     }
-    return latest;
+    Summary both{latestOf(done, *then.latest), first.last};
+    for (int c : llvm::reverse(kept)) {
+      Time before = cells[c].before ? latestOf(done, *cells[c].before) : done;
+      Cell cell{cells[c].end, std::move(before), cells[c].readout, both.last};
+      cells.push_back(std::move(cell));
+      both.last = static_cast<int>(cells.size()) - 1;
+    }
+    return both;
+  }
+
+  /// The Summary of `node` for a change on `line` in `depth` loops. Each is
+  /// found once for the op `line` is a version of: a phase that adds an
+  /// outcome to itself every round written out would else be followed
+  /// through every earlier round's readout from the change in each round.
+  Summary summaryOf(unsigned root, mlir::Value line, size_t depth) {
+    auto [of, some] = outcomes.lineKey(line);
+    auto key = [&, of = of, some = some](unsigned node) {
+      return std::make_tuple(node, of, some, depth);
+    };
+    if (auto found = summaries.find(key(root)); found != summaries.end())
+      return found->second;
+    llvm::SmallVector<unsigned, 8> work{root};
+    while (!work.empty()) {
+      unsigned node = work.back();
+      if (summaries.contains(key(node))) {
+        work.pop_back();
+        continue;
+      }
+      const ReadoutNode &at = readoutNodes[node];
+      if (mlir::Operation *def = at.readout) {
+        work.pop_back();
+        Summary own;
+        if (pulse::hasStart(def)) {
+          Time end = timeOf(def, pulse::scheduledDuration(def).value_or(0) +
+                                     outcomes.after(def, line));
+          end.base = outcomes.onLine(line, end.base);
+          end.periods.resize(depth, 0);
+          cells.push_back(Cell{end, std::nullopt, def, -1});
+          own = Summary{std::move(end), static_cast<int>(cells.size()) - 1};
+        }
+        summaries.try_emplace(key(node), std::move(own));
+        continue;
+      }
+      bool ready = true;
+      for (unsigned from : at.from)
+        if (!summaries.contains(key(from))) {
+          work.push_back(from);
+          ready = false;
+        }
+      if (!ready)
+        continue;
+      work.pop_back();
+      // As measured's stack meets them: the last listed first. A node met
+      // again changes nothing.
+      Summary all;
+      for (unsigned from : llvm::reverse(readoutNodes[node].from))
+        all = joined(all, summaries.find(key(from))->second);
+      summaries.try_emplace(key(node), std::move(all));
+    }
+    return summaries.find(key(root))->second;
   }
 
   /// The readouts `value` is computed from, through ops without regions
   /// outside the classical dialect, as a node of readoutNodes: 0 for none,
   /// a readout's own, a value's single operand's that leads to readouts,
-  /// else one that lists its operands' that do, in order. measured walks
-  /// these nodes, which meets the readouts in the order a walk of the values
-  /// would. Each value's is found once: a phase that a loop written out
-  /// adds to round by round would else be followed back to its start from
-  /// the change in every round.
+  /// else one that lists its operands' that do, in order. Read last listed
+  /// first, these nodes meet the readouts in the order a walk of the values
+  /// from a stack would (a readout met again changes nothing). Each value's
+  /// is found once: a phase that a loop written out adds to round by round
+  /// would else be followed back to its start from the change in every
+  /// round.
   unsigned readoutsIn(mlir::Value root) {
     if (auto found = readouts.find(root); found != readouts.end())
       return found->second;
@@ -3096,6 +3193,11 @@ private:
   };
   llvm::DenseMap<mlir::Value, unsigned> readouts;
   llvm::SmallVector<ReadoutNode> readoutNodes{ReadoutNode{nullptr, {}}};
+  /// summaryOf's by node, the op of the change's line, whether it has one,
+  /// and depth; and the cells their lists are made of.
+  std::map<std::tuple<unsigned, mlir::Operation *, bool, size_t>, Summary>
+      summaries;
+  std::vector<Cell> cells;
 };
 
 /// The tone values a drive or readout plays with, later on some path: the
