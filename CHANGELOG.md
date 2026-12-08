@@ -2441,6 +2441,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   calls `backends.available` or `backends.get` returns instead of hanging,
   and a slow one no longer makes other threads wait. Threads that ask for a
   new name at once may each call its factory; all get the same backend.
+- **Placing the phase changes of a kept loop takes time in proportion to
+  its rounds.** When a kept loop is written out round by round and each
+  round adds to a phase it carries, by a fixed step or by a measured
+  outcome, placing each round's phase change looked back through the
+  additions of every earlier round for the readouts the phase depends on and
+  when their outcomes are in, so this step took time that grew with the
+  square of the rounds. Each value's readouts, and when their outcomes are
+  in, are now found once, and the schedule is the same.
 - **`get_drive_line(q, line=...)` names the qudit and its lines when no
   line has that name.** On a control system none of whose lines has a
   name, transition or Rabi scale, or with no control system,
