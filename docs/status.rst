@@ -64,8 +64,7 @@ not in this repository.
        controllers whose starts are not known exactly. A gate is written
        as a kernel or as text, and ``QuantumSystem.replace(mlir_definitions=...)``
        gives a system its gates. Not available yet: a new definition in a
-       loaded program without loading it again, and ``pulse.load`` on a
-       control system with ``max_instructions`` or ``max_program_duration``.
+       loaded program without loading it again.
        See :doc:`tutorials/by_use_case/calibration_database`.
      - Give the system the new definition
        (``QuantumSystem.replace(mlir_definitions=...)``), and load the shot

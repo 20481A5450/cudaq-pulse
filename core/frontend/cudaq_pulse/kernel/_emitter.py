@@ -1010,7 +1010,7 @@ def _widest(loops: list[Any]) -> Any:
 
 def note_unrolled_progress(op_count: int, checks: dict[int, tuple[int, int]]) -> None:
     """Remember how far the widest unrolled loop is, at *op_count* ops; the
-    instruction-limit error estimates the ops per iteration from it."""
+    error of a trace past its limit estimates the ops per iteration from it."""
     loops = _unrolled_loops()
     if loops:
         loop, _, started, _ = _widest(loops)

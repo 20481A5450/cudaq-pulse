@@ -197,7 +197,11 @@ kernels, and on ``system``, whose gates are the texts.
    readout 40 64
 
 The calls are placed by the schedule passes as any call is
-(:doc:`compilation`, "Loading a scheduled function"). A call that passes
+(:doc:`compilation`, "Loading a scheduled function"). On a controller with
+a longest program (``max_program_duration``) the shot is held to it with
+each call's operations where the call places them, as the shot with the
+gates written in place is, and refused past it with the error ``compile``
+gives. A call that passes
 other types than the definition takes, or of a name that is neither a
 function of the module nor a definition of the system, is refused. A
 module that holds its own function of a definition's name runs it only

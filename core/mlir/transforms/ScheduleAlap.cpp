@@ -100,6 +100,10 @@ mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function, bool enabled,
                                      int64_t maxDrives, int64_t maxReadouts,
                                      int64_t readoutLatency,
                                      int64_t switchPenalty, bool isAlap);
+/// pulse::checkScheduledLimits for the main `function` of a module that
+/// holds a coupling line.
+mlir::LogicalResult checkScheduledLimits(mlir::func::FuncOp function,
+                                         int64_t readoutLatency);
 } // namespace coupled
 } // namespace pulse
 #endif
@@ -9337,13 +9341,14 @@ static bool playsElsewhere(mlir::Operation *op,
 
 /// The end of the last execution of the last op of the scheduled
 /// `function`, with each line delayed as `clocks` (its module's; none when
-/// null) delays it; with `controller`, of the ops on its lines and on lines
-/// of no known controller.
+/// null) delays it, unless its starts hold the delays already (`placed`);
+/// with `controller`, of the ops on its lines and on lines of no known
+/// controller.
 static int64_t programLength(mlir::func::FuncOp function,
                              const pulse::ClockAttributes *clocks = nullptr,
-                             int64_t controller = -1) {
+                             int64_t controller = -1, bool placed = false) {
   std::optional<pulse::LineDelays> lines;
-  if (clocks && clocks->delayed())
+  if (clocks && clocks->delayed() && !placed)
     lines.emplace(*clocks);
   pulse::AllocationTracer trace;
   int64_t length = 0;
@@ -9416,16 +9421,18 @@ inline constexpr llvm::StringLiteral kProgramLimitsAttr =
 static mlir::LogicalResult
 checkListedLimits(mlir::func::FuncOp function, mlir::ModuleOp module,
                   mlir::ArrayAttr limits, const pulse::ClockAttributes &clocks,
-                  int64_t latency);
+                  int64_t latency, bool placed);
 
 /// Fail if the scheduled `function` lasts longer than a controller's
 /// longest program: to the end of its last op on the lines that controller
 /// plays (every line, with one), line delays included. `latency`: the
 /// feedback latency the schedule waits after a readout something depends
-/// on (0: none), which the message names.
+/// on (0: none), which the message names. `placed`: the function's starts
+/// hold its lines' delays already.
 static mlir::LogicalResult
 checkProgramLimits(mlir::func::FuncOp function,
-                   const pulse::ClockAttributes &clocks, int64_t latency) {
+                   const pulse::ClockAttributes &clocks, int64_t latency,
+                   bool placed = false) {
   auto module = function->getParentOfType<mlir::ModuleOp>();
   auto limits = module
                     ? module->getAttrOfType<mlir::ArrayAttr>(kProgramLimitsAttr)
@@ -9434,7 +9441,7 @@ checkProgramLimits(mlir::func::FuncOp function,
     return mlir::success();
   // Several limits: one walk of the function for all of them.
   if (limits.size() > 1)
-    return checkListedLimits(function, module, limits, clocks, latency);
+    return checkListedLimits(function, module, limits, clocks, latency, placed);
   // A wait whose length a call sets counts at its length as scheduled: each
   // call's values are scheduled, and checked, again.
   for (mlir::Attribute entry : limits) {
@@ -9447,7 +9454,8 @@ checkProgramLimits(mlir::func::FuncOp function,
         fields ? fields.getAs<mlir::StringAttr>("duration") : nullptr;
     if (!controller || !cycles || !name || !duration)
       continue;
-    int64_t length = programLength(function, &clocks, controller.getInt());
+    int64_t length =
+        programLength(function, &clocks, controller.getInt(), placed);
     if (length <= cycles.getInt())
       continue;
     auto diagnostic = function->emitError()
@@ -10591,11 +10599,11 @@ struct ControllerLengths {
   }
 };
 
-static ControllerLengths
-controllerLengths(mlir::func::FuncOp function,
-                  const pulse::ClockAttributes &clocks) {
+static ControllerLengths controllerLengths(mlir::func::FuncOp function,
+                                           const pulse::ClockAttributes &clocks,
+                                           bool placed) {
   std::optional<pulse::LineDelays> lines;
-  if (clocks.delayed())
+  if (clocks.delayed() && !placed)
     lines.emplace(clocks);
   pulse::AllocationTracer trace;
   ControllerLengths lengths;
@@ -10664,7 +10672,7 @@ controllerLengths(mlir::func::FuncOp function,
 LLVM_ATTRIBUTE_NOINLINE static mlir::LogicalResult
 checkListedLimits(mlir::func::FuncOp function, mlir::ModuleOp module,
                   mlir::ArrayAttr limits, const pulse::ClockAttributes &clocks,
-                  int64_t latency) {
+                  int64_t latency, bool placed) {
   // A wait whose length a call sets counts at its length as scheduled: each
   // call's values are scheduled, and checked, again. The function is walked
   // once for every controller's length, at the first limit that asks.
@@ -10680,7 +10688,7 @@ checkListedLimits(mlir::func::FuncOp function, mlir::ModuleOp module,
     if (!controller || !cycles || !name || !duration)
       continue;
     if (!lengths)
-      lengths = controllerLengths(function, clocks);
+      lengths = controllerLengths(function, clocks, placed);
     int64_t length = lengths->of(controller.getInt());
     if (length <= cycles.getInt())
       continue;
@@ -10696,6 +10704,23 @@ checkListedLimits(mlir::func::FuncOp function, mlir::ModuleOp module,
     return mlir::failure();
   }
   return mlir::success();
+}
+
+/// checkProgramLimits for a `function` scheduled before it came here (a
+/// loaded one), with the feedback latency `readoutLatency` as the schedule
+/// passes count it; its lines' delays are in its starts where it is
+/// placed.
+static mlir::LogicalResult checkScheduled(mlir::func::FuncOp function,
+                                          int64_t readoutLatency) {
+  const pulse::ClockAttributes clocks(
+      function->getParentOfType<mlir::ModuleOp>());
+  Resources resources;
+  resources.readoutLatency = readoutLatency;
+  int64_t waited = waitedLatency(
+      function, readoutLatencyOf(resources, pulse::Controllers(clocks)));
+  return checkProgramLimits(function, clocks, waited,
+                            pulse::scheduleStateOf(function) ==
+                                pulse::ScheduleState::Placed);
 }
 
 } // namespace
@@ -10754,6 +10779,19 @@ std::unique_ptr<mlir::Pass> createPulseScheduleRcpOptionsPass() {
 std::unique_ptr<mlir::Pass> createPulseInlineScheduleBlocksPass() {
   return std::make_unique<PulseInlineScheduleBlocksPass>();
 }
+
+mlir::LogicalResult checkScheduledLimits(mlir::ModuleOp module,
+                                         int64_t readoutLatency) {
+  auto function = module.lookupSymbol<mlir::func::FuncOp>("main");
+  if (!function || function.isExternal() ||
+      !module->hasAttr(kProgramLimitsAttr))
+    return mlir::success();
+  // A function that holds a coupling line is checked by the variant of this
+  // file that knows its ops, as it is scheduled by it.
+  if (pulse::saysCouplingLines(function)) [[unlikely]]
+    return pulse::coupled::checkScheduledLimits(function, readoutLatency);
+  return checkScheduled(function, readoutLatency);
+}
 } // namespace pulse
 #else
 namespace pulse {
@@ -10770,6 +10808,11 @@ mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function, bool enabled,
       Resources{
           enabled, maxDrives, maxReadouts, readoutLatency, switchPenalty, {}},
       isAlap);
+}
+
+mlir::LogicalResult checkScheduledLimits(mlir::func::FuncOp function,
+                                         int64_t readoutLatency) {
+  return checkScheduled(function, readoutLatency);
 }
 } // namespace coupled
 } // namespace pulse

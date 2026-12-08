@@ -717,8 +717,18 @@ lines or tones of two qudits, two tones made apart or two links as one
 result is refused, and so is a loop that yields another than it takes in:
 what follows would play on a line that depends on the path. A qudit picked
 by an operation such as ``arith.select``, or passed through a branch or a
-loop, is refused too. A controller with ``max_instructions`` or
-``max_program_duration`` is refused: ``load`` does not check those yet.
+loop, is refused too. The program is held to each controller's
+``max_program_duration`` as a compiled one is: the schedule, as written or
+as ``schedule=`` makes it, to the end of its last operation on that
+controller's lines, with the lines' delays, the feedback latency it waits
+after a readout, every round of a loop and the operations of every call;
+a longer one is refused with the error ``compile`` gives for it
+(``kernel 'shot' lasts 1004 cycles, more than controllers[0]'s
+max_program_duration of 500 ns (1000 cycles); ...``). It is held to each
+controller's ``max_instructions`` as a compiled one is: the events the
+controller's export lists, a rolled loop's body once on a controller that
+runs loops, each call's events written out; a program with more is refused
+(``ControllerLimitError``) with the words ``compile`` gives.
 
 On a control system with line delays (a line's ``delay_ns``, see
 :ref:`line-delays`) the schedule as written is in scheduled time, before

@@ -28,11 +28,22 @@ class _NoTrace:
     sample_rate: Any = None
     sample_rate_of: Any = None
 
-    def limit_instructions(self, count: int) -> None:
-        pass
-
     def limit_cycles(self, count: int) -> None:
         pass
+
+
+def _past_the_longest_program(error: Exception, code: str) -> Exception:
+    """The error of a failed schedule or check: where the program is
+    longer than a controller's longest program, the line that says so, as
+    ``compile`` gives it; else the whole text, of *code*."""
+    from ._errors import CompilationError
+
+    text = str(error)
+    at = text.find("'s max_program_duration of ")
+    if at < 0:
+        return CompilationError(text, code=code)
+    at = text.rfind("kernel '", 0, at)
+    return CompilationError(text[at:].partition("\n")[0], code="limit_exceeded")
 
 
 def load(
@@ -176,9 +187,19 @@ def load(
     a function that is scheduled already is refused. The function is
     verified on its qudits and control system as every scheduled
     program is, and checked against what the controllers can play and the
-    control system's lanes; either raises ``CompilationError``. A controller
-    with ``max_instructions`` or ``max_program_duration`` is refused:
-    ``load`` does not check those yet.
+    control system's lanes; either raises ``CompilationError``. The program
+    is held to each controller's ``max_program_duration`` as a compiled one
+    is: the schedule, as written
+    or as *schedule* makes it, to the end of its last operation on that
+    controller's lines, with the lines' delays and the feedback latency it
+    waits after a readout, every round of a loop, and the operations of
+    every call; a wait whose length an answer sets counts at its highest
+    length. A longer program is refused (``CompilationError``) with the
+    error ``compile`` gives for it, naming the length it lasts. It is held
+    to each controller's ``max_instructions`` as a compiled one is too: the
+    events of the controller's export, a rolled loop's body once on a
+    controller that runs loops, with the events of every call written out;
+    a program with more is refused (``ControllerLimitError``).
 
     On a control system with line delays the program is placed as a
     compiled one is: every drive, readout and wait on a delayed line starts
@@ -240,7 +261,7 @@ def load(
     ``timeline()``, ``export_to_controller()`` and the backends take it.
     """
     from ._device import Qudit
-    from ._errors import CompilationError, InvalidTypeError, InvalidValueError, UnsupportedError
+    from ._errors import CompilationError, InvalidTypeError, InvalidValueError
     from ._native import _cudaq_pulse_native as native
     from .compiler import (
         _LISTED_EVENTS,
@@ -293,17 +314,6 @@ def load(
     else:
         options = CompileOptions.make(schedule=schedule, control_system=control_system)
     machine = options.machine
-    controllers = (
-        (machine.controller,)
-        if machine.controller is not None
-        else (() if machine._system is None else tuple(machine._system.controllers))
-    )
-    for controller in controllers:
-        if controller.max_instructions is not None or controller.max_program_duration is not None:
-            raise UnsupportedError(
-                "load() does not check a controller's max_instructions or "
-                "max_program_duration yet; load on a control system without them"
-            )
     # A rebind of a length (_Read.again) loads with what its first load
     # read, and with a copy of its read of the module (``held``). The state
     # is this load's alone: a load nested in it reads its own module.
@@ -457,17 +467,23 @@ def load(
                         kept_args if type(kept_args) is tuple else kept_args.args, again
                     )
                 return program
-            raise CompilationError(str(error), code="other") from None
-    elif delayed:
-        # The schedule as written is in scheduled time: each line's delay is
-        # applied to it, as the passes apply it after scheduling, and its tone
-        # changes are placed again as a compiled program's are.
+            raise _past_the_longest_program(error, "other") from None
+    elif delayed or machine._longest:
+        # The schedule as written is in scheduled time: it is held to the
+        # controllers' longest programs as the passes hold a schedule they
+        # make, then each line's delay is applied to it, as the passes apply
+        # it after scheduling, and its tone changes are placed again as a
+        # compiled program's are.
         from ._programs import _schedule_args
 
+        latency = _schedule_args(options, clocks)[3]
         try:
-            bound.apply_line_delays(_schedule_args(options, clocks)[3])
+            if machine._longest:
+                bound.check_program_limits(latency)
+            if delayed:
+                bound.apply_line_delays(latency)
         except (RuntimeError, ValueError) as error:
-            raise CompilationError(str(error), code="other") from None
+            raise _past_the_longest_program(error, "other") from None
     # The schedule as written is verified on the bound module, as a compiled
     # one is. A module that calls classical functions is also checked against
     # their latencies and its links: an answer is taken no earlier than it
@@ -480,7 +496,7 @@ def load(
         try:
             bound.run_passes(["pulse-classical-check"])
         except (RuntimeError, ValueError) as error:
-            raise CompilationError(str(error), code="timing") from None
+            raise _past_the_longest_program(error, "timing") from None
         submissions = cast("list[Any]", builder.load_submissions(bound.serialize()[0]))
         _check_submissions(submissions)
         _check_messages(submissions, stated)
