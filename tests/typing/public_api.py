@@ -373,6 +373,15 @@ assert_type(pulse.quantum_systems.Offset(1.5e8) + 1.0, float)
 assert_type(pulse.quantum_systems.Offset(1.5e8) < pulse.quantum_systems.Offset(2.0e8), bool)
 PhysicalQudit(1, pulse.quantum_systems.Offset(1.5e8), 50.0, 30.0)
 assert_type(qpu.frequency_frame, str)
+assert_type(qpu.sites, tuple[tuple[float, ...], ...])
+assert_type(qpu.zones, Mapping[str, frozenset[int]])
+assert_type(PhysicalQudit(0, None, 0.0, 0.0, site=3).site, int | None)
+pulse.quantum_system(
+    name="zoned",
+    qudits={0: PhysicalQudit(0, None, 0.0, 0.0, site=0)},
+    sites=[(0.0, 0.0), (4.0, 0.0)],
+    zones={"entangling": range(1, 2)},
+)
 assert_type(qpu.qudits[0].get_calibration(pulse.gates.X90), DragPulse)
 gate: pulse.gates.Gate = pulse.gates.CZ
 

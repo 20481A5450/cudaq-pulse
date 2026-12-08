@@ -383,6 +383,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a whole program that `tests/test_docs_ir_examples.py` parses and verifies
   with `cudaq-pulse-opt`, and each overview names every operation of its
   dialect.
+- **Sites and zones of a quantum system.** `pulse.quantum_system(...,
+  sites=[(x, y), ...], zones={"entangling": range(16, 32)})` gives the places
+  its qudits can be (positions in micrometres) and named sets of them, and
+  `PhysicalQudit(..., site=i)` the site a qudit starts at, one qudit per site.
+  `QuantumSystem.sites` and `QuantumSystem.zones` read them back. They are
+  checked when the system is built (each problem at its path), enter its
+  fingerprint, pickle, and are written to and read from system files under
+  `"sites"`, `"zones"` and a qudit's `"site"`; the system-file keys `sites`
+  and `zones` are no longer reserved (`moves` and `transport` stay reserved).
+  The controller export is unchanged: it carries no site or zone. A system
+  without sites is built as before and loads none of this code.
+
 - **Targets in the documentation.** A new "Targets" section of Learn holds
   each kind of device the library is built for, with the same pages for each:
   a target page, a page per shipped system, the target's tutorials and its
