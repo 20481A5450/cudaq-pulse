@@ -63,8 +63,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   starts (`Shot(cut_at="round")`, the default; `"idle"` cuts at any idle
   cycle). With `tones_across_programs="continue"` each tone gains the phase
   of the gaps; with `"restart"` (oscillators that restart at phase 0 with
-  each program) every tone and `set_phase` of a program moves on by the
-  turns its line's frequency makes until that program starts. Without a
+  each program) every drive tone and `set_phase` on it moves on by the
+  turns its line's frequency makes until that program starts; readout
+  tones, whose acquisition restarts with them, are not moved. Without a
   fact a split needs, the program is refused, naming it. No export key changes.
 
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate

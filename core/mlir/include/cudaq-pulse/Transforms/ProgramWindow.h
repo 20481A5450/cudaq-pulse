@@ -43,9 +43,10 @@ mlir::LogicalResult windowFunction(mlir::Operation *main, int64_t start,
 /// in `gapPhases` starts that much further on (the phase it gained in the
 /// time between programs, on a controller whose oscillators run on). With
 /// `restartNs` (not NaN) every line's oscillator restarts at phase 0 where
-/// the program starts, `restartNs` after the shot's start: each tone the
-/// window plays starts, and each set_phase in it sets, 2 pi f restartNs
-/// further on, f the tone's frame frequency. Fails where windowFunction
+/// the program starts, `restartNs` after the shot's start: each drive tone
+/// the window plays starts, and each set_phase on it sets, 2 pi f restartNs
+/// further on, f its line's frequency. A readout tone is not moved: its
+/// probe and its acquisition restart together. Fails where windowFunction
 /// fails, or where a tone's state at `start` is not a number known when the
 /// program compiles (a tone changed in a measured branch, or by a value
 /// known only at run time).

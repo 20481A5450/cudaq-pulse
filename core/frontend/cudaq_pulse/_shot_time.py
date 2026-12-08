@@ -59,10 +59,11 @@ class Shot:
     the state the whole program leaves it in, its phase moved on by the
     gaps it ran on through since the tone's last ``set_phase``);
     ``"restart"`` where each line's oscillator restarts at phase 0 where
-    each program starts, so the split moves every tone a program plays, and
-    every ``set_phase`` in it, on by the turns the line's frequency makes
-    from the start of the shot to the start of that program (a split needs
-    the quantum system's absolute frequencies for that). ``None``: not
+    each program starts, so the split moves every drive tone a program
+    plays, and every ``set_phase`` on it, on by the turns the line's
+    frequency makes from the start of the shot to the start of that program
+    (a split needs the quantum system's absolute frequencies for that); a
+    readout tone is not moved, as its acquisition restarts with it. ``None``: not
     known, so no cut may have a tone played on both sides.
     ``outcomes_across_programs``:
     whether an outcome measured in one program can be read in the next; a

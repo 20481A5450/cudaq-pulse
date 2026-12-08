@@ -753,10 +753,12 @@ def test_programs_play_the_whole_program_s_readouts_in_order():
 RESTART = Shot(programs_per_shot=16, program_gap=1999.93, tones_across_programs="restart")
 
 
-def test_on_oscillators_that_restart_every_phase_moves_on_by_the_line_s_turns():
-    """Each program's phases are those on oscillators that ran on, moved on
-    by 2 pi f H_k: f the line's frequency, H_k the time from the shot's
-    start to the program's."""
+def test_on_oscillators_that_restart_every_drive_phase_moves_on_by_the_line_s_turns():
+    """Each program's drive phases are those on oscillators that ran on,
+    moved on by 2 pi f H_k: f the line's frequency, H_k the time from the
+    shot's start to the program's. Its readout phases are those on
+    oscillators that ran on: a readout's probe and its acquisition restart
+    together, so moving the probe alone would turn the IQ it measures."""
     lowered = pulse.compile(rep, quantum_system=LADDER, control_system=THREE).lower(
         Q[0], Q[1], Q[2], 6
     )
@@ -771,8 +773,9 @@ def test_on_oscillators_that_restart_every_phase_moves_on_by_the_line_s_turns():
         pa = [e for e in ea["events"] if e["kind"] in ("drive", "readout")]
         pb = [e for e in eb["events"] if e["kind"] in ("drive", "readout")]
         assert len(pa) == len(pb)
+        assert {e["kind"] for e in pb} == {"drive", "readout"}
         for x, y in zip(pa, pb, strict=True):
-            turns = 2 * math.pi * native[y["line"]] * h_ns * 1e-9
+            turns = 2 * math.pi * native[y["line"]] * h_ns * 1e-9 if y["kind"] == "drive" else 0.0
             assert abs(math.remainder(y["phase_rad"] - x["phase_rad"] - turns, 2 * math.pi)) < 1e-6
 
 
@@ -840,3 +843,165 @@ def test_restart_needs_the_quantum_system_s_absolute_frequencies():
             own.qudits[0], own.qudits[1], 1000
         )
     assert "does not state its absolute frequencies" in str(info.value)
+
+
+@pulse.kernel(unroll_threshold=0)
+def set_after_shift(a, b, c):
+    """ALAP starts the set_phase of dc's tone (which does not read the
+    shift's phase) long before the shift that comes before it."""
+    da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    rb = get_readout_line(b)
+    drive(da, gaussian(40, 0.06, 10.0))
+    sync(da, db, dc, rb)
+    drive(dc, gaussian(12, 0.03, 3.0))
+    sync(da, db, dc, rb)
+    for _ in range(0, 1):
+        wait(dc, 4)
+        sync(da, db, dc, rb)
+        wait(db, 2)
+        for _ in range(2):
+            drive(db, square(8, 0.03))
+            shift_phase(db.tone, 0.892)
+        drive(db, square(4, 0.01))
+        sync(da, db, dc, rb)
+        wait(da, 2)
+        wait(db, 2)
+        wait(dc, 2)
+        shift_phase(dc.tone, -2.5074)
+        for _ in range(3):
+            drive(db, square(16, 0.03))
+            shift_phase(db.tone, 0.792)
+        set_phase(dc.tone, -2.7772)
+        sync(dc, db)
+        shift_phase(da.tone, 2.8739)
+        drive(da, square(4, 0.01))
+        drive(db, square(4, 0.01))
+        drive(dc, square(4, 0.01))
+        sync(da, db, dc, rb)
+    wait(da, 2)
+    drive(db, gaussian(20, 0.03, 5.0))
+    set_phase(da.tone, 1.4668)
+    drive(dc, gaussian(33, 0.06, 8.25))
+    drive(da, square(4, 0.01))
+    sync(da, db, dc, rb)
+
+
+def drive_phases(program, offset=0):
+    qudit = {line["line"]: line["qudit"] for line in program["lines"]}
+    return [
+        (event["start_cycles"] + offset, qudit[event["line"]], event["phase_rad"])
+        for event in program["events"]
+        if event["kind"] == "drive"
+    ]
+
+
+def assert_same_phases(stitched, whole, where):
+    stitched, whole = sorted(stitched), sorted(whole)
+    assert [x[:2] for x in stitched] == [x[:2] for x in whole], where
+    for (_, _, a), (_, _, b) in zip(stitched, whole, strict=True):
+        assert abs(math.remainder(a - b, 2 * math.pi)) < 1e-9, where
+
+
+def test_a_cut_keeps_a_tone_s_changes_in_program_order():
+    """A change of a tone that the schedule starts before the change that
+    comes before it on that tone goes to no earlier program than that one:
+    each program then runs them in program order, as the whole does."""
+    lowered = pulse.compile(
+        set_after_shift, quantum_system=LADDER, control_system=THREE, schedule="alap"
+    ).lower(Q[0], Q[1], Q[2])
+    whole = sorted(drive_phases(lowered.export_to_controller()))
+    assert [phase for _, qudit, phase in whole if qudit == 2][1:] == pytest.approx([-2.7772] * 2)
+    places, _ = legal_cuts(lowered.export_to_controller()["events"], True)
+    assert 56 in places
+    for cuts in [[place] for place in places] + [places]:
+        pieces = programs_at(lowered, cuts, 0.0)
+        stitched = []
+        for piece, start in zip(pieces, [0, *cuts], strict=True):
+            stitched += drive_phases(piece.export_to_controller(), start)
+        assert_same_phases(stitched, whole, cuts)
+
+
+@pytest.mark.parametrize("cut_at", ["idle", "round"])
+def test_a_split_keeps_a_tone_s_changes_in_program_order(cut_at):
+    """The loop around the pair runs one round, so either way a cut falls
+    between the set_phase (cycle 52) and the shift before it (cycle 128)."""
+    shot = Shot(
+        programs_per_shot=16, program_gap=2000.0, tones_across_programs="continue", cut_at=cut_at
+    )
+    small = dataclasses.replace(THREE, max_line_instructions={"drive": 6}, shot=shot)
+    whole = pulse.compile(
+        set_after_shift, quantum_system=LADDER, control_system=THREE, schedule="alap"
+    ).lower(Q[0], Q[1], Q[2])
+    split = pulse.compile(
+        set_after_shift, quantum_system=LADDER, control_system=small, schedule="alap"
+    ).lower(Q[0], Q[1], Q[2])
+    assert len(split.programs) > 1
+    assert any(52 < start <= 128 for start in split.program_starts)
+    stitched = []
+    for piece, start in zip(split.programs, split.program_starts, strict=True):
+        stitched += drive_phases(piece.export_to_controller(), start)
+    assert_same_phases(stitched, drive_phases(whole.export_to_controller()), split.program_starts)
+
+
+def test_the_cut_search_goes_back_where_the_latest_cut_leads_nowhere(monkeypatch):
+    """From the latest place the first program fits to (20), the next fits
+    only to 30, and from 30 nothing fits: the search moves the first cut back
+    to 10, from where the rest fits."""
+    from cudaq_pulse import _line_programs, _program_pieces
+
+    fitting = {(0, 10), (0, 20), (20, 30), (10, END)}
+    built = []
+
+    class Cutter:
+        def __init__(self, lowered, gap_ns, restart):
+            pass
+
+        def piece(self, starts, end):
+            built.append((starts[-1], end))
+            return (starts[-1], end)
+
+    monkeypatch.setattr(_program_pieces, "_Cutter", Cutter)
+    monkeypatch.setattr(
+        _line_programs,
+        "instruction_violations",
+        lambda made, controllers, system: [] if made in fitting else ["over"],
+    )
+    shot = Shot(
+        programs_per_shot=4, program_gap=1.0, tones_across_programs="continue", cut_at="idle"
+    )
+    pieces, why = _program_pieces._greedy(None, [], None, shot, [10, 20, 30])
+    assert why == ""
+    assert pieces == [((0, 10), 0), ((10, END), 10)]
+    # Without a way through, the refusal says the search went back.
+    fitting.discard((10, END))
+    pieces, why = _program_pieces._greedy(None, [], None, shot, [10, 20, 30])
+    assert pieces is None
+    assert why.startswith("from cycle 30 to its end it holds more than a line holds")
+    assert why.endswith("nor with an earlier place for a cut before it")
+    # It goes back over a bounded number of windows.
+    fitting.clear()
+    fitting.update({(0, p) for p in range(1, 400)} | {(p, 400) for p in range(1, 400)})
+    built.clear()
+    pieces, why = _program_pieces._greedy(None, [], None, shot, list(range(1, 401)))
+    assert pieces is None
+    assert "the search went back over 64 more windows and stopped" in why
+    assert len(built) < 100
+
+
+def test_a_loop_whose_lines_drift_apart_is_refused_where_no_split_exists():
+    """Lines at periods of 20 and 60 cycles over 1200 rounds: a cut writes
+    out the rounds that lie across it, at most 256, so no place from cycle
+    15360 to 64320 cuts it, and the program between holds 2448 instructions
+    on a line that holds 1500. The search goes back and finds no split."""
+    controller = dataclasses.replace(
+        THREE,
+        max_line_instructions={"drive": 1500},
+        shot=Shot(programs_per_shot=16, program_gap=2000.0, tones_across_programs="continue"),
+    )
+    with pytest.raises(ControllerLimitError) as info:
+        pulse.compile(drifting, quantum_system=LADDER, control_system=controller).lower(
+            Q[0], Q[1], Q[2], 1200
+        )
+    text = str(info.value)
+    assert "rounds would be written out" in text
+    assert "nor with an earlier place for a cut before it" in text

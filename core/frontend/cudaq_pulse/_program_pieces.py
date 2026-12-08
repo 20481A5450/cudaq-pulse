@@ -18,7 +18,11 @@ it after it; with ``Shot.cut_at == "round"`` (the default), inside a loop
 only where a round of its outermost loop starts, so each value the loop
 carries from round to round is complete through the gap. Each cut is the
 latest such cycle at which the program from the cut before it still fits
-every line (the fewest programs, cut greedily).
+every line (the fewest programs, cut greedily); where the program from a cut
+fits to no later place, the cuts before it move to earlier places, for a
+bounded number of windows. A cut through a loop whose lines repeat at
+different periods writes out the rounds that lie across it, 256 at most,
+so a place further into such a loop is no place to cut.
 Each program is the window of the whole schedule between two cuts, moved to
 start at cycle 0, as ``pulse-program-window`` cuts it: a loop the cut falls
 in is split by its rounds, and each tone it plays starts in the state the
@@ -27,10 +31,12 @@ whole program leaves it in at the cut, set by a ``set_frequency`` and a
 oscillators that run on (``Shot.tones_across_programs == "continue"``) a
 tone detuned from its line's frequency gains the phase of each gap since
 its last ``set_phase``, at its detuning in that gap. On oscillators that
-restart at phase 0 with each program (``"restart"``), every tone a program
-plays starts, and every ``set_phase`` in it sets, 2 pi f H further on: f
-the line's frequency, H the time from the shot's start to the program's
-start (its start in the whole program plus the gaps before it).
+restart at phase 0 with each program (``"restart"``), every drive tone a
+program plays starts, and every ``set_phase`` on it sets, 2 pi f H further
+on: f the line's frequency, H the time from the shot's start to the
+program's start (its start in the whole program plus the gaps before it).
+A readout tone is not moved: its probe and its acquisition restart
+together.
 """
 
 from __future__ import annotations
@@ -48,6 +54,9 @@ if TYPE_CHECKING:
 
 # The end of the last window: past every program.
 _END = 1 << 62
+# The most windows the cut search builds going back from a place it cannot
+# go on from (`_greedy`).
+_MOST_BACK = 64
 _NOT_SPLIT = "the program is not split into programs that fit: "
 _TONE_FACT = (
     "whether a line's tone keeps its phase from one program to the next "
@@ -341,29 +350,27 @@ def _greedy(
     """The programs of *lowered* cut at the latest of *places* each time at
     which the program from the cut before still fits, with where each
     starts; or ``None`` and why it cannot be cut so. A place the window pass
-    refuses is one where the program does not fit."""
+    refuses is one where the program does not fit. Where the program from a
+    cut fits to no later place, the cuts before it move to earlier places,
+    for at most ``_MOST_BACK`` more windows."""
     from ._line_programs import instruction_violations
 
     cutter = _Cutter(lowered, float(shot.program_gap), shot.tones_across_programs == "restart")
     piece = cutter.piece
+    built = [0]
 
     def fits(starts: list[int], end: int) -> tuple[ScheduledKernel | None, str]:
+        built[0] += 1
         try:
             made = piece(starts, end)
         except (CompilationError, ValueError) as error:
             return None, str(error)
         return (None, "") if instruction_violations(made, controllers, system) else (made, "")
 
-    starts = [0]
-    done: list[tuple[ScheduledKernel, int]] = []
-    while True:
-        last, refused = fits(starts, _END)
-        if last is not None:
-            done.append((last, starts[-1]))
-            return done, ""
-        # The latest place after the start at which the program from it fits.
-        first = bisect.bisect_right(places, starts[-1])
-        low, high = first, len(places) - 1
+    def latest(starts: list[int], refused: str) -> tuple[tuple[int, ScheduledKernel] | None, str]:
+        """The latest place after the start at which the program from it
+        fits (its index), and why the last place tried does not."""
+        low, high = bisect.bisect_right(places, starts[-1]), len(places) - 1
         best = None
         while low <= high:
             middle = (low + high) // 2
@@ -374,9 +381,61 @@ def _greedy(
             else:
                 best = (middle, made)
                 low = middle + 1
-        if best is None:
-            stop = places[first] if first < len(places) else None
-            return None, (
+        return best, refused
+
+    # Where the program from a cut fits up to no later place, the search goes
+    # back: the cut before it moves to the next earlier place at which its
+    # program fits, and so on, building at most _MOST_BACK more windows. A
+    # place from which no split was found, with as many programs before it
+    # or fewer, is not tried again (`dead`).
+    dead: dict[int, int] = {}
+    back_from: int | None = None
+    first_why = ""
+
+    def spent() -> bool:
+        return back_from is not None and built[0] - back_from >= _MOST_BACK
+
+    def earlier(starts: list[int], index: int) -> tuple[int, ScheduledKernel] | None:
+        """The next place before *index* at which the program from the
+        start fits, skipping places known to lead nowhere."""
+        lowest = bisect.bisect_right(places, starts[-1])
+        for at in range(index - 1, lowest - 1, -1):
+            if spent():
+                return None
+            if dead.get(places[at], _END) <= len(starts):
+                continue
+            made, _ = fits(starts, places[at])
+            if made is not None:
+                return at, made
+        return None
+
+    def refusal() -> str:
+        if back_from == built[0]:
+            return first_why
+        return first_why + (
+            "; nor with an earlier place for a cut before it"
+            + (
+                f" (the search went back over {_MOST_BACK} more windows and stopped)"
+                if spent()
+                else ""
+            )
+        )
+
+    chosen: list[tuple[int, ScheduledKernel]] = []
+    while True:
+        if spent():
+            return None, refusal()
+        starts = [0, *(places[index] for index, _ in chosen)]
+        last, refused = fits(starts, _END)
+        if last is not None:
+            programs = [made for _, made in chosen]
+            return [*zip(programs, starts[:-1], strict=True), (last, starts[-1])], ""
+        found, refused = latest(starts, refused)
+        why = ""
+        if found is None:
+            first_place = bisect.bisect_right(places, starts[-1])
+            stop = places[first_place] if first_place < len(places) else None
+            why = (
                 (
                     "a program is cut only where a round starts (Shot.cut_at is 'round'); "
                     if shot.cut_at == "round"
@@ -387,10 +446,28 @@ def _greedy(
                 + " it holds more than a line holds"
                 + (f" ({refused})" if refused else "")
             )
-        done.append((best[1], starts[-1]))
-        starts.append(places[best[0]])
-        if len(done) >= shot.programs_per_shot:
-            return None, (
+        elif len(chosen) + 1 >= shot.programs_per_shot:
+            why = (
                 f"it needs more than the {shot.programs_per_shot} programs one shot runs "
                 "(Shot.programs_per_shot)"
             )
+        else:
+            while found is not None and dead.get(places[found[0]], _END) <= len(starts):
+                found = earlier(starts, found[0])
+            if found is not None:
+                chosen.append(found)
+                continue
+        if back_from is None:
+            back_from = built[0]
+            first_why = why
+        # No split from this start: move the cut before it earlier.
+        while True:
+            if not chosen or spent():
+                return None, refusal()
+            index, _ = chosen.pop()
+            before = [0, *(places[at] for at, _ in chosen)]
+            dead[places[index]] = min(dead.get(places[index], _END), len(before))
+            found = earlier(before, index)
+            if found is not None:
+                chosen.append(found)
+                break

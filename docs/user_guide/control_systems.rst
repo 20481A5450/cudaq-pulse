@@ -1449,16 +1449,24 @@ starts, so every value the loop carries from round to round is complete
 through the gap (``Shot(cut_at="round")``, the default);
 ``Shot(cut_at="idle")`` cuts at the latest cycle where every line is idle,
 inside a round too. Where not even one round fits a line, the program is
-refused. Each tone played on both sides of a cut starts the
+refused. Where the program from a cut fits up to no later place, the cuts
+before it move to earlier places, for at most 64 more windows of search.
+A loop whose lines repeat at different periods (a drive every 20 cycles on
+one line, every 60 on another) is cut by writing out the rounds that lie
+across the cut, at most 256 of them; such rounds drift further apart the
+later the cut, so a long loop of that kind may have no place to cut it
+far enough in, and is then refused. Each tone played on both sides of a cut starts the
 next program in the state the whole program leaves it in, by a
 ``set_frequency`` and a ``set_phase`` at its start (counted as instructions
 of its line), and a tone detuned from its line's frequency gains the phase
 of each gap since its last ``set_phase``, at its detuning in that gap.
-With ``"restart"``, every tone a program plays starts, and every
-``set_phase`` in it sets, :math:`2\pi f H_k` further on, :math:`f` the
+With ``"restart"``, every drive tone a program plays starts, and every
+``set_phase`` on it sets, :math:`2\pi f H_k` further on, :math:`f` the
 line's frequency and :math:`H_k` the time from the start of the shot to
 the start of program k (its start in the whole program plus the gaps
-before it); that needs the quantum system's absolute frequencies. Without
+before it); that needs the quantum system's absolute frequencies. A
+readout tone is not moved: its probe and the acquisition that integrates
+it restart together, so each readout measures as in the whole program. Without
 a fact a split needs, or with ``tones_across_programs`` not stated where a
 tone plays on both sides of every cut, the program is refused, the refusal
 naming the fact.
