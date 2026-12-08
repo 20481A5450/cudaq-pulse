@@ -509,6 +509,15 @@ def test_a_system_without_sites_loads_no_sites_module(tmp_path):
     assert _loaded(sited, tmp_path, modules) == [modules[0]]
 
 
+def test_a_program_without_atoms_loads_no_neutral_atom_module(tmp_path):
+    # The neutral-atom target is loaded only by the code that imports it.
+    modules = ("cudaq_pulse.quantum_systems.neutral_atom",)
+    code = _PLAIN + "p.simulate(low, shots_count=10, seed=1, readout='model')\n"
+    assert _loaded(code + "low.export_to_controller()\n", tmp_path, modules) == []
+    imaged = code + "from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout\n"
+    assert _loaded(imaged, tmp_path, modules) == list(modules)
+
+
 def test_simulating_loads_no_numpy_typing(tmp_path):
     # numpy.typing compiles regular expressions on import; the simulator
     # names its types for checkers only.

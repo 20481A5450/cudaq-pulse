@@ -520,7 +520,8 @@ def simulate(
         reports through each qudit's assignment error, its
         ``DispersiveReadout``'s ``confusion`` (``confusion[k][r]``: the
         probability that true level ``k`` is reported ``r``; a level past its
-        last row, or a qudit without one, is reported as itself), and
+        last row, or a qudit without one, is reported as itself) or its
+        ``FluorescenceReadout``'s ``error_1to0`` and ``error_0to1``, and
         ``"model_with_decay"`` adds relaxation during the readout window. A
         mapping from qudits (quantum system indices or handles) to confusion
         matrices, as ``readout={q: [[0.98, 0.02], [0.1, 0.9]]}``, reports

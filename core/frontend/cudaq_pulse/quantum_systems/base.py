@@ -205,6 +205,15 @@ class Readout(_Component):
     def _depletion_ns(self) -> float:
         return 0.0
 
+    # (error_1to0, error_0to1) that ``readout="model"`` reports through, or
+    # None when the type has no model of its outcomes.
+    def _assignment_errors(self) -> tuple[float, float] | None:
+        return None
+
+    # The problems with its values, the readout of the qudit at *where*.
+    def _problems(self, where: str) -> list[Problem]:
+        return []
+
 
 class Drive(_Component):
     """How a qudit is driven: a drive of no stated modality, and the base of
@@ -3084,6 +3093,8 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
                     ),
                 )
             )
+    elif isinstance(readout, Readout):
+        problems += readout._problems(where)
     return problems
 
 

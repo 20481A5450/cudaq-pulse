@@ -418,6 +418,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   prose they share written once. The QPU picked on one tutorial is kept on the
   others, and `?target=cat-qubits` in a link picks it. Each tab's code runs
   and prints what the page shows, and downloads as a script of its own.
+- **A qudit read by fluorescence imaging.**
+  `cudaq_pulse.quantum_systems.neutral_atom.FluorescenceReadout(error_1to0=...,
+  error_0to1=...)` is the readout of an atom whose bright state scatters
+  photons onto a camera. `readout="model"` reports through its two
+  assignment errors as it does a `DispersiveReadout`'s, and
+  `"model_with_decay"` adds relaxation during the readout window. It has no
+  resonator: IQ points and readout crosstalk from it are refused by name, as
+  is writing it to a system file. The module is loaded only by code that
+  imports it.
 - **A drive line states how fast its output may change and how far its tone
   may move.** `DriveLine(0, max_slew_per_ns=0.2)` lets a drive's envelope
   change by at most 0.2 of full scale per ns on that line, and

@@ -44,6 +44,7 @@ from cudaq_pulse.quantum_systems import (
     ResidualZZ,
     VirtualZ,
 )
+from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
 from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
 from cudaq_pulse.summary import summary
@@ -332,6 +333,11 @@ assert_type(readout.replace(linewidth_hz=2.0e6), DispersiveReadout)
 DispersiveReadout(7.0e9)  # type: ignore[call-arg]
 DispersiveReadout(photon_number=4.0)  # type: ignore[call-arg]
 readout.linewidth_hz = 2.0e6  # type: ignore[misc]
+imaged = FluorescenceReadout(error_1to0=0.01, error_0to1=0.002)
+assert_type(imaged.error_1to0, float)
+assert_type(imaged.replace(error_0to1=0.0), FluorescenceReadout)
+FluorescenceReadout(0.01)  # type: ignore[call-arg]
+imaged.error_1to0 = 0.0  # type: ignore[misc]
 MicrowaveDrive(x_amplitude=0.2)  # type: ignore[call-arg]
 assert_type(Drive(amplitude_scale_rad_per_ns=0.2).amplitude_scale_rad_per_ns, float | None)
 assert_type(MicrowaveDrive().replace(amplitude_scale_rad_per_ns=0.2), MicrowaveDrive)
