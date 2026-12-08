@@ -175,7 +175,8 @@ Compiling for a control system checks the scheduled program against every
 controller, and a backend then reads the program. What the guide states
 about their cost ("Cost" in :doc:`user_guide/writing_backends`):
 
-- a control system without controllers adds nothing to compilation;
+- a control system without controllers adds nothing to compilation but
+  the check of the lanes it states;
 - the export and the limit checks are native code;
 - the default export takes time and memory linear in a program's
   executions; the structured one, and the checks, cost as much for a loop
