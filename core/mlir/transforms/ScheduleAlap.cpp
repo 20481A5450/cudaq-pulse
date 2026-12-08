@@ -480,6 +480,26 @@ static mlir::Value toneResult(mlir::Operation *op) {
   return {};
 }
 
+/// How much later than scheduled the drive or readout `op` plays, by the
+/// delay `resources` gives its line: a tone is ready for its next pulse
+/// once its last one ends as played, so a tone played on lines of other
+/// delays keeps its pulses apart. 0 without a delay.
+static int64_t playedShift(mlir::Operation *op, const Resources &resources,
+                           pulse::AllocationTracer &trace) {
+  if (resources.longestDelay == 0) [[likely]]
+    return 0;
+  mlir::Operation *allocation = trace(op->getOperand(0));
+  llvm::ArrayRef<int64_t> shifts;
+  if (mlir::isa_and_nonnull<pulse::GetDriveLineOp>(allocation))
+    shifts = resources.driveLineDelays;
+  else if (mlir::isa_and_nonnull<pulse::GetReadoutLineOp>(allocation))
+    shifts = resources.readoutLineDelays;
+  int64_t qudit = shifts.empty() ? -1 : pulse::quditOf(allocation);
+  return qudit >= 0 && qudit < static_cast<int64_t>(shifts.size())
+             ? shifts[qudit]
+             : 0;
+}
+
 /// The measurement results a branch condition is computed from. A link is
 /// not followed: the calls before a call on its link end before it starts,
 /// and each starts after the measurements it sends, as
@@ -5027,7 +5047,7 @@ private:
     }
     readyAt[op->getResult(0)] = lineEnd;
     if (mlir::Value tone = toneResult(op))
-      readyAt[tone] = end;
+      readyAt[tone] = end + playedShift(op, resources, trace);
     if (holding())
       noteHeldEnd(op, lineEnd);
     opsEnd = std::max(opsEnd, end);
@@ -5095,7 +5115,8 @@ private:
       if (holding())
         start = std::max(start, heldFloorOf(op));
       if (mlir::Value tone = toneOperand(op))
-        start = std::max(start, ready(tone));
+        start =
+            std::max(start, ready(tone) - playedShift(op, resources, trace));
       if (classical) {
         start = std::max(start, operandsReady(op));
         // An outcome it computes with reaches its controller later than the
@@ -5517,7 +5538,8 @@ private:
     int64_t end = start + shape.length;
     for (auto [result, offset] : llvm::zip(block.getOutputs(), shape.out))
       if (offset > shape.length &&
-          !mlir::isa<pulse::MeasurementType>(result.getType())) {
+          !mlir::isa<pulse::MeasurementType, pulse::ToneType>(
+              result.getType())) {
         tailNoted = true;
         tailsEnd = std::max(tailsEnd, start + offset);
         end = std::max(end, start + offset);
@@ -5907,9 +5929,15 @@ private:
             type))
 #endif
       return kNever;
+    // A tone is late as played (playedShift): its last pulse ends no later
+    // than its line lets it, however much that line is delayed.
+    int64_t played =
+        resources.longestDelay != 0 && mlir::isa<pulse::ToneType>(type)
+            ? resources.longestDelay
+            : 0;
     if (isolated() && !mlir::isa<classical::LinkType>(type))
-      return ends[timelineOfValue(value)];
-    return makespan;
+      return ends[timelineOfValue(value)] + played;
+    return makespan + played;
   }
 
   /// The forward start of a call op in the current iteration, also for an
@@ -6209,7 +6237,7 @@ private:
           end = std::min(end, needed - latency - readoutDelayOf(op));
       }
       if (mlir::Value tone = toneResult(op))
-        end = std::min(end, late(tone));
+        end = std::min(end, late(tone) - playedShift(op, resources, trace));
       end = capAtLastEnd(op, end);
       int64_t step = 1;
       if constexpr (Gridded)
@@ -6254,7 +6282,7 @@ private:
       noteArmStart(owner, start);
       bound(op->getOperand(0), start - holdOf(op));
       if (mlir::Value tone = toneOperand(op))
-        bound(tone, start);
+        bound(tone, start + playedShift(op, resources, trace));
       if (classical) {
         for (mlir::Value operand : op->getOperands())
           bound(operand, start);
@@ -7787,14 +7815,17 @@ outermostBlocks(mlir::Region &region) {
 
 /// When a value from outside a block is first needed in it: the earliest
 /// local start of a timed op that depends on it, or of a branch arm
-/// conditioned on it.
+/// conditioned on it; for a tone, as played on the delayed lines of
+/// `played` (playedShift).
 class FirstUse {
 public:
-  explicit FirstUse(pulse::ScheduleBlockOp block) : block(block) {}
+  FirstUse(pulse::ScheduleBlockOp block, const Resources &played)
+      : block(block), played(played) {}
 
   int64_t of(mlir::Value value) {
     earliest = kNever;
     visited.clear();
+    tone = mlir::isa<pulse::ToneType>(value.getType());
     visitUses(value);
     return earliest;
   }
@@ -7807,7 +7838,8 @@ private:
 
   void note(mlir::Operation *op) {
     if (std::optional<int64_t> start = pulse::startCycles(op))
-      earliest = std::min(earliest, *start);
+      earliest = std::min(earliest,
+                          *start + (tone ? playedShift(op, played, trace) : 0));
   }
 
   void visit(mlir::OpOperand &use) {
@@ -7851,8 +7883,11 @@ private:
   }
 
   pulse::ScheduleBlockOp block;
+  const Resources &played;
+  pulse::AllocationTracer trace;
   llvm::DenseSet<mlir::OpOperand *> visited;
   int64_t earliest = kNever;
+  bool tone = false;
 };
 
 /// When a block's readout's outcome is usable: `latency` cycles after the
@@ -7861,6 +7896,8 @@ private:
 struct Readiness {
   int64_t latency = 0;
   llvm::ArrayRef<int64_t> delays;
+  /// The lines' delays a tone is free under as played (playedShift).
+  Resources played;
   /// Under resource limits a readout holds its line for the feedback
   /// latency after it ends, as place() does in place.
   bool holdsLines = false;
@@ -7918,6 +7955,9 @@ static Resources latencyOf(const Resources &resources) {
   Resources kept;
   kept.readoutLatency = resources.readoutLatency;
   kept.readoutDelays = resources.readoutDelays;
+  kept.driveLineDelays = resources.driveLineDelays;
+  kept.readoutLineDelays = resources.readoutLineDelays;
+  kept.longestDelay = resources.longestDelay;
   return kept;
 }
 
@@ -7926,6 +7966,7 @@ static Readiness readinessOf(const Resources &resources,
   Readiness readiness;
   readiness.latency = readoutLatencyOf(resources, controllers);
   readiness.delays = resources.readoutDelays;
+  readiness.played = latencyOf(resources);
   readiness.controllers = controllers.enabled() ? &controllers : nullptr;
   return readiness;
 }
@@ -8072,6 +8113,9 @@ private:
       length = std::max(length, end);
       for (mlir::Value result : op->getResults())
         state[result] = State{end, -1};
+      // Its tone once it ends as played.
+      if (mlir::Value tone = toneResult(op))
+        state[tone].time += playedShift(op, readiness.played, trace);
       // Its outcome after the feedback latency and the line's delay; under
       // resource limits its line after the latency.
       if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op)) {
@@ -8180,7 +8224,7 @@ private:
 /// readout's outcome is usable as `readiness` says.
 static void writeShape(pulse::ScheduleBlockOp block, bool classical,
                        const Readiness &readiness) {
-  FirstUse firstUse(block);
+  FirstUse firstUse(block, readiness.played);
   llvm::SmallVector<int64_t> in;
   for (mlir::Value arg : block.getBody().getArguments()) {
     int64_t first = firstUse.of(arg);
@@ -8202,9 +8246,12 @@ static void writeShape(pulse::ScheduleBlockOp block, bool classical,
     Availability::State s = availability.of(value);
     out.push_back(s.source >= 0 ? -1 : s.time);
     source.push_back(s.source);
-    // A measurement handed out is usable later than the block ends; the
-    // block does not last longer for it.
-    if (!mlir::isa<pulse::MeasurementType>(value.getType()))
+    // A measurement handed out is usable later than the block ends, and so
+    // is a tone last played on a delayed line; the block does not last
+    // longer for either.
+    if (!mlir::isa<pulse::MeasurementType>(value.getType()) &&
+        !(readiness.played.longestDelay != 0 &&
+          mlir::isa<pulse::ToneType>(value.getType())))
       length = std::max(length, s.source >= 0 ? 0 : std::min(s.time, held));
   }
   mlir::MLIRContext *context = block.getContext();
@@ -8908,6 +8955,13 @@ scheduleFunction(mlir::func::FuncOp function, Resources &resources, bool isAlap,
   // An outcome waits for its readout to end on the delayed line, its fine
   // delay rounded up.
   resources.readoutDelays = clocks.readoutReady;
+  // A tone played on lines of other delays keeps its pulses apart as played.
+  resources.driveLineDelays = clocks.driveDelay;
+  resources.readoutLineDelays = clocks.readoutDelay;
+  for (llvm::ArrayRef<int64_t> delays :
+       {resources.driveLineDelays, resources.readoutLineDelays})
+    for (int64_t delay : delays)
+      resources.longestDelay = std::max(resources.longestDelay, delay);
   bool calls = withCalls && holdsCall(function);
   if (calls) [[unlikely]] {
     const pulse::Controllers controllers(clocks);

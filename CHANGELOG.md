@@ -2243,6 +2243,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A tone played on lines of other delays keeps its pulses apart.** The
+  schedule kept a tone's pulses apart before the lines' delays moved them,
+  so a qudit's tone driven on another qudit's delayed line could still be
+  playing there when it started on its own line: with a 7-cycle delay, a
+  40-cycle drive placed at 0 played until 47, and the tone's next drive
+  started at 40. Each pulse of a tone now starts, as played, once the
+  tone's last pulse ends as played, under every policy, in loops, in
+  schedule blocks and across calls. A tone that moves to a more delayed
+  line may start there earlier than before, as soon as its last pulse has
+  ended as played. Programs whose lines have no delay, or whose tones play
+  on one line each, are scheduled as before.
 - **`simulate(handlers=)` and `emulate(handlers=)` refuse a key the program does not
   call.** A misspelled handler name was kept and never read, so the function's
   body answered instead, or the later error said the function "has no handler".

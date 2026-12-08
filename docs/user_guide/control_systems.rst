@@ -844,6 +844,8 @@ of a line belongs to the line, as its controller declares it:
 ``readout_lines``, as times (``2.3 * pulse.ns``) or numbers of ns; a bare
 carrier index is an undelayed line. Every operation on a delayed line starts
 that much later than scheduled.
+A tone played on lines of other delays, such as a qudit's tone driven on
+another qudit's line, starts each pulse once its last one has ended as played.
 Whole :ref:`timesteps <timestep>` of the line move its operations, which
 are then checked against the controller's limits like any others; the rest,
 less than one timestep, is the line's ``fine_delay_ns`` in the export, for
