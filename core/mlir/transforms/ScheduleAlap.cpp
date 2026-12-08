@@ -7574,6 +7574,12 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
             const ExtrapolationsByLoop &extrapolationsByLoop,
             llvm::ArrayRef<Cover> covers = {}) {
   auto loops = pulse::enclosingLoops(op, root);
+  // Only the Covers of loops around `op` tell its starts (coveredStart,
+  // coveredLine, markCovered): without one, its lines are the samples'.
+  if (!covers.empty() && llvm::none_of(covers, [&](const Cover &cover) {
+        return llvm::is_contained(loops, cover.loop);
+      }))
+    covers = {};
   int64_t duration = durationOf(op);
   auto write = [&](std::optional<int64_t> start,
                    llvm::ArrayRef<int64_t> periods) {
