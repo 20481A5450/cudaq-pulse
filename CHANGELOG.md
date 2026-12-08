@@ -2385,8 +2385,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and such a loop was gone through round by round, kept calls or not, in a
   time that grew with its rounds. Once its lanes and their controllers
   repeat every few rounds, the passes skip the rounds after, as on one
-  controller: such a loop takes as long at 10**8 rounds as at 100, with the
-  same schedule. Where a readout line's hold or a sync ends after the last
+  controller: such a loop alone, or two such loops in a row under `rcp`,
+  takes as long at 10**8 rounds as at 100, with the same schedule. Two such
+  loops in a row under `alap_rcp` are still gone through round by round, in
+  a time that grows with their rounds, as before this change. Where a
+  readout line's hold or a sync ends after the last
   operation, the backward pass of `alap_rcp`, bounded by that last end,
   still goes through such a loop round by round. One whose rounds move by
   whole steps of its own controllers' grids only every few rounds (an `h` on
