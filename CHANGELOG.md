@@ -2361,6 +2361,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **alap gives one schedule for a loop, whether its rounds are walked or
+  skipped.** A branch on a readout yields the lines it holds once the
+  outcome reaches their controller, which can be after the program's last
+  operation when its arms hold no pulse. A walked round left that instant
+  out of the makespan, so the backward pass could not fit under it and
+  alap gave the forward schedule; the same loop with its rounds skipped
+  kept the instant and gave an alap schedule that ended a drive after the
+  last operation. The instant now counts as a sync's does, outside a
+  schedule block's body, which keeps its shape: the makespan reaches it,
+  and alap and alap_rcp end no operation after the forward schedule's last
+  one. Two cases still end one after it, by the makespan: a program that
+  holds a schedule block or a call keeps its makespan, as it does for a
+  sync; and where the round under the last operation cannot keep to it,
+  the round scheduled again without it stands, as for a sync, where before
+  the forward schedule stood. Such a program now schedules as alap under
+  both, as its rounds written out do. Under asap and rcp too, a classical
+  barrier after such a branch waits for the outcome: a blocking wait, a
+  variable wait, or a submission on a controller that blocks on calls
+  starts once the branch's lines are there, as it does after a sync.
+  Before, it started before the outcome, except after a loop whose rounds
+  the pass skipped.
+
 - **`pulse.load(..., values=...)` of a function that holds a coupling line,
   on a controller with limits.** Where the controller stated `supports` or
   `max_amplitude` and a value the function is given turns a tone (or sets

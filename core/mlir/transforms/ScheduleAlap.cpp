@@ -6604,14 +6604,86 @@ private:
     return mlir::success();
   }
 
-  /// Whether what `branch` yields is there only once its condition is: when
-  /// the condition reads a measurement, or comes from a classical call, an
-  /// arm may set a tone or a parameter without a timed op, and the op that
-  /// reads it after the if still waits for the condition.
-  bool yieldsAfterCondition(mlir::scf::IfOp branch) const {
-    if (classical)
-      return true;
-    return !conditionMeasurements(branch.getCondition()).empty();
+  /// What forwardIf and backwardIf read of a branch on every round, found
+  /// once per branch.
+  struct BranchFacts {
+    /// The measurements the condition reads, not through answers
+    /// (conditionMeasurements).
+    llvm::SmallVector<mlir::Value, 2> measurements;
+    /// The results whose times noteYieldTails notes.
+    llvm::SmallVector<unsigned, 8> tails;
+    /// Whether what the branch yields is there only once its condition is:
+    /// when the condition reads a measurement, or comes from a classical
+    /// call, an arm may set a tone or a parameter without a timed op, and
+    /// the op that reads it after the if still waits for the condition.
+    bool yieldsAfterCondition = false;
+  };
+
+  const BranchFacts &factsOf(mlir::scf::IfOp branch) {
+    std::unique_ptr<BranchFacts> &facts = branchFacts[branch];
+    if (facts)
+      return *facts;
+    facts = std::make_unique<BranchFacts>();
+    mlir::Value condition = branch.getCondition();
+    facts->measurements = conditionMeasurements(condition, false);
+    facts->yieldsAfterCondition =
+        classical || !conditionMeasurements(condition).empty();
+    for (auto [index, result] : llvm::enumerate(branch.getResults())) {
+      mlir::Type type = result.getType();
+      if (!mlir::isa<pulse::MeasurementType>(type) &&
+          (!classical || isLineType(type) ||
+           mlir::isa<pulse::ToneType, classical::LinkType>(type)))
+        facts->tails.push_back(static_cast<unsigned>(index));
+    }
+    return *facts;
+  }
+
+  /// What a branch on a condition yields is there once the outcome is, and
+  /// the backward pass (backwardIf) has each result there by the time it
+  /// is needed: the makespan for a line or tone nothing uses after. Each
+  /// result's time is noted as a sync's instant is, an end with no pulse:
+  /// the makespan reaches it, as it does where the loop around skips
+  /// rounds, and the backward pass ends no operation after the forward
+  /// schedule's last one for it (lastEnd). A schedule block's body keeps
+  /// the makespan it had, so the block keeps its shape (blocksAround).
+  /// This runs on every walked round of every such if, so it notes the
+  /// latest time once, or once per timeline the results are on.
+  void noteYieldTails(mlir::scf::IfOp branch, llvm::ArrayRef<unsigned> tails,
+                      llvm::ArrayRef<int64_t> times) {
+    if (tails.empty() ||
+        mlir::isa_and_nonnull<pulse::ScheduleBlockOp>(region->getParentOp()))
+      return;
+    if (isolated())
+      return noteYieldTailsPerTimeline(branch, tails, times);
+    int64_t latest = times[tails.front()];
+    for (unsigned index : tails.drop_front())
+      latest = std::max(latest, times[index]);
+    tailNoted = true;
+    tailsEnd = std::max(tailsEnd, latest);
+    noteEnd(latest, 0);
+  }
+
+  /// noteYieldTails where each timeline ends apart: the latest time of the
+  /// results on each timeline.
+  [[gnu::noinline]] void
+  noteYieldTailsPerTimeline(mlir::scf::IfOp branch,
+                            llvm::ArrayRef<unsigned> tails,
+                            llvm::ArrayRef<int64_t> times) {
+    llvm::SmallVector<std::pair<int64_t, int64_t>, 4> latestOn;
+    for (unsigned index : tails) {
+      int64_t t = timelineOfValue(branch->getResult(index));
+      auto it =
+          llvm::find_if(latestOn, [&](auto &on) { return on.first == t; });
+      if (it == latestOn.end())
+        latestOn.emplace_back(t, times[index]);
+      else
+        it->second = std::max(it->second, times[index]);
+    }
+    for (auto [t, latest] : latestOn) {
+      tailNoted = true;
+      tailsEnd = std::max(tailsEnd, latest);
+      noteEnd(latest, t);
+    }
   }
 
   mlir::LogicalResult forwardIf(mlir::scf::IfOp branch) {
@@ -6621,6 +6693,7 @@ private:
   template <bool InRound>
   [[gnu::always_inline]] inline mlir::LogicalResult
   forwardIfOf(mlir::scf::IfOp branch) {
+    const BranchFacts &facts = factsOf(branch);
     int64_t savedFloor = floor;
     size_t savedArmFloors = armFloors.size();
     // On several controllers each outcome reaches each controller apart,
@@ -6633,8 +6706,7 @@ private:
         armFloors.push_back(at.readers);
       }
     } else {
-      for (mlir::Value measurement :
-           conditionMeasurements(branch.getCondition(), false))
+      for (mlir::Value measurement : facts.measurements)
         floor = std::max(floor, ready(measurement));
     }
     if (classical)
@@ -6666,10 +6738,12 @@ private:
           it->second = std::max(it->second, time);
       }
     }
-    if (yieldsAfterCondition(branch))
+    if (facts.yieldsAfterCondition) {
       for (auto [index, time] : llvm::enumerate(results))
         time = std::max(
             {time, floor, yieldFloorOf(branch, static_cast<unsigned>(index))});
+      noteYieldTails(branch, facts.tails, results);
+    }
     for (auto [result, time] : llvm::zip(branch.getResults(), results))
       readyAt[result] = time;
     floor = savedFloor;
@@ -7572,6 +7646,7 @@ private:
   }
 
   mlir::LogicalResult backwardIf(mlir::scf::IfOp branch) {
+    const BranchFacts &facts = factsOf(branch);
     int64_t savedArmStart = armStart;
     armStart = kNever;
     ArmStarts savedArmStarts = takeArmStarts();
@@ -7618,13 +7693,12 @@ private:
           bound(branch.getCondition(), earliest);
       }
     } else if (armStart != kNever) {
-      for (mlir::Value measurement :
-           conditionMeasurements(branch.getCondition(), false))
+      for (mlir::Value measurement : facts.measurements)
         bound(measurement, armStart);
       if (classical)
         bound(branch.getCondition(), armStart);
     }
-    if (yieldsAfterCondition(branch)) {
+    if (facts.yieldsAfterCondition) {
       int64_t needed = kNever;
       for (mlir::Value result : branch.getResults())
         needed = std::min(needed, late(result));
@@ -7644,8 +7718,7 @@ private:
                   std::min(bounded, at - yieldExtraOf(branch, place, reader));
           }
         } else
-          for (mlir::Value measurement :
-               conditionMeasurements(branch.getCondition(), false))
+          for (mlir::Value measurement : facts.measurements)
             bound(measurement, needed);
         bound(branch.getCondition(), needed);
       }
@@ -7738,6 +7811,8 @@ private:
       groupCache;
   /// Whether each loop asked reads an answer taken before it.
   llvm::DenseMap<mlir::Operation *, bool> answersBefore;
+  /// What each branch asked reads on every round (factsOf).
+  llvm::DenseMap<mlir::Operation *, std::unique_ptr<BranchFacts>> branchFacts;
   /// The loops whose ops `record` notes the earliest start of, innermost
   /// last.
   llvm::SmallVector<Track *, 2> tracks;
@@ -8977,7 +9052,7 @@ private:
           s = join({s, state.lookup(value)});
       }
       // What a branch on a measurement or an answer yields is there only
-      // once its condition is, as in the flat schedule (yieldsAfterCondition).
+      // once its condition is, as in the flat schedule (BranchFacts).
       mlir::Value condition = branch.getCondition();
       llvm::SmallVector<mlir::Value> measured =
           conditionMeasurements(condition);
