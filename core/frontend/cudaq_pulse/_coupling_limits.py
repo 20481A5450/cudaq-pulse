@@ -425,7 +425,9 @@ class _CoupledPerCall(_CheckedPerCall):
 
     __slots__ = ()
 
-    def _violations(self, view: ScheduledKernel) -> Sequence[str]:
+    _own_check = True
+
+    def _violations(self, view: ScheduledKernel, check: Any = None) -> Sequence[str]:
         return _quiet(_call_violations, view)  # type: ignore[no-any-return]
 
 

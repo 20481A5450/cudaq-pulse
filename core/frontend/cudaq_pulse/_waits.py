@@ -173,6 +173,7 @@ class WaveformLengthValue(_SymbolicNumber):
         rounded = ParameterExpression("cast", ParameterExpression("add", cycles, 0.5), dtype="i64")
         vid: int = builder._get_numeric_vid(rounded, "i64", specializes=False)
         builder.variable_waits.append(WaveformLength(self.name, value, width))
+        builder.waveform_lengths = True
         if builder.wait_grids is not None:
             builder.wait_grids.append(1)
         return vid
@@ -394,9 +395,7 @@ class _WaitLengths:
         tests.extend(shape.test() for shape in self.shapes)
         # Each test once, where it first comes: waits of one length and
         # bounds pass or fail it together, so the others add nothing.
-        self.ok = eval(
-            f"lambda a: {' and '.join(dict.fromkeys(tests)) or 'True'}", {"__builtins__": {}}
-        )
+        self.ok = _computed(" and ".join(dict.fromkeys(tests)) or "True")
 
     def _timed(self) -> tuple[_WaitLength, ...]:
         """The waits the program's length counts at their lowest length."""

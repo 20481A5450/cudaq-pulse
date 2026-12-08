@@ -483,8 +483,10 @@ program lasts to the end of its last operation on the controller's lines,
 so operations that play at the same time on different lines count once,
 and a scheduled program longer than the limit is a ``CompilationError``
 that gives its length. A wait whose length a float sets counts at the
-length each call gives it; a call whose values make the scheduled program
-longer is a ``ValueError`` when it binds them. A wait whose length is known
+length each call gives it, as does a waveform's; a call whose values make
+the scheduled program longer is an ``InvalidValueError`` (a ``ValueError``)
+where the call is scheduled, in the words a compile with those lengths
+gives. A wait whose length is known
 only when the program runs (an answer of a classical call) is scheduled at
 its lowest length and counts at its highest, once for each time it runs,
 for the lines it holds back: those a ``sync`` or a value ties to it. A line
@@ -829,12 +831,18 @@ runtime parameters, so a sweep over a delay compiles once:
   length: ``sync``, ALAP and ASAP placement, loops, branches and called
   kernels see the rounded length, and other lines are not held back by the
   wait. ``lower()`` only binds the values; the schedule, ``mlir()`` and the
-  simulation of a call come from the module with them bound and scheduled
-  again, which takes tens of microseconds, not a compile: such a call is
-  ``rescheduled``. A call whose values set the same lengths as the call
-  before it (only an amplitude, a phase or a frequency changed) is not
-  scheduled again: the module scheduled for those lengths is kept and
-  takes the call's other values, as a waveform's length does too.
+  simulation of a call come from the module scheduled again with its
+  lengths, which takes tens of microseconds, not a compile: such a call is
+  ``rescheduled``. Its other values (amplitudes, phases, frequencies) never
+  change what the program holds -- its ops, its lines and its times depend
+  on the kernel's code and its lengths only (a value that could fold an op
+  away is put in once the program is scheduled): two drives whose amplitudes come out equal stay
+  two, and a phase change by 0 stays a change. The module scheduled for a
+  call's lengths is kept once a second call comes with them, for the latest
+  few lengths: a later call with them that changes only other values takes
+  it and is not scheduled again; what
+  needs its values (an export, ``mlir()``, a simulation) puts them into the
+  kept module. A waveform's length is kept the same way.
 - ``wait(line, length, bounds=(lowest, highest))`` bounds the length, in
   cycles or as times; ``highest`` may be ``None``, and without ``bounds`` the length
   only has to be non-negative. A call whose length is not finite, is
@@ -884,19 +892,28 @@ program again, as a wait's does:
 - The call's program is the program of the kernel with that length written
   in: the same schedule, export and simulation, under every schedule policy,
   with loops kept as loops, pulses in the arms of an ``if`` on a
-  measurement, line delays and the limits of a control system.
+  measurement and line delays. Under the limits of a control system each
+  call's program is checked against them with the call's values, as a
+  wait's is: ``lower``, ``rebind`` and ``generic.bind`` refuse the same
+  calls, with an error that names the limit.
 - Each call checks the length as a compile with it would: a whole number of
   clock cycles (``60.25 * pulse.ns`` is 120.5 cycles at 2 GHz and is
   refused), at least 1 cycle and at most 2**53; for ``gaussian_square``, a
   flat top shorter than the length by an even number of cycles, so that its
-  two edges are equal. A call that breaks one raises ``InvalidValueError``
-  naming the kernel, the waveform and the value, before anything runs.
+  two edges are equal. A call's length is computed in floats, so a length
+  within 1e-9 of a cycle of a whole number of cycles (and, past a million
+  cycles, within the float's own rounding) is that number, where a compile
+  with the length written in converts it exactly. A call that breaks one
+  raises ``InvalidValueError`` naming the kernel, the waveform and the
+  value, before anything runs.
 - A length that needs more than arithmetic (``length // 2``,
   ``int(length)``) still makes the parameter static, with the warning; so
   does the length of ``custom``, whose samples are made while tracing.
-- Under ``replace_idle``, whose idle windows are read from a schedule, a
-  float that sets a waveform's length is static as before: each new value
-  compiles the kernel again, with the warning.
+- Under ``replace_idle``, whose idle windows are read from a schedule, and
+  on a controller that spaces the updates of its buses (``space_updates``),
+  whose compile spaces the schedule it makes, a float that sets a
+  waveform's length is static as before: each new value compiles the kernel
+  again, with the warning.
 
 A float argument of a call is a number: a NaN given to ``k(...)``,
 ``lower(...)`` or ``bind(...)`` raises ``InvalidValueError`` (a

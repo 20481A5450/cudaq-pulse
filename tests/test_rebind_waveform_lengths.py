@@ -16,6 +16,7 @@ line.
 
 from __future__ import annotations
 
+import math
 import pickle
 import re
 import warnings
@@ -33,6 +34,7 @@ from cudaq_pulse.ops import (
     get_drive_line,
     get_readout_line,
     readout,
+    shift_phase,
     square,
     sync,
     tanh_ramp,
@@ -314,6 +316,33 @@ def test_a_call_past_a_limit_is_placed_by_the_limits_as_a_fresh_compile(policy, 
         assert placed <= {policy, {"asap": "rcp", "alap": "alap_rcp"}[policy]}
 
 
+@pytest.mark.parametrize("wait_length", (False, True), ids=("waveform", "wait"))
+def test_a_call_past_the_longest_program_is_refused_as_a_compile_of_it(wait_length):
+    """A call whose schedule outlasts the controller's longest program is an
+    InvalidValueError, in the sentence compile() gives."""
+    machine = pulse.ControlSystem(
+        controllers=[pulse.Controller(max_program_duration=300 * pulse.ns)]
+    )
+    compiled = pulse.compile(_two(wait_length), control_system=machine)
+    call = compiled.lower(Q[0], Q[2], 20.0)
+    lasts = 820 if wait_length else 820 - 20
+    message = (
+        f"kernel 'two' lasts {lasts} cycles, more than controllers[0]'s max_program_duration "
+        "of 300 ns (600 cycles)"
+    )
+    for refused in (
+        lambda: compiled.lower(Q[0], Q[2], 400.0),
+        lambda: call.rebind({"length": 400.0}),
+    ):
+        with pytest.raises(pulse.InvalidValueError) as raised:
+            refused().schedule  # noqa: B018
+        assert str(raised.value).startswith(message)
+    with pytest.raises(pulse.CompilationError) as fresh:
+        pulse.compile(_two(wait_length, 400.0), control_system=machine).lower(Q[0], Q[2], 400.0)
+    assert fresh.value.code == pulse.ErrorCode.LIMIT_EXCEEDED
+    assert "max_program_duration" in str(fresh.value)
+
+
 def test_a_limit_a_length_breaks_is_refused_as_a_fresh_compile_refuses_it():
     machine = pulse.ControlSystem(controllers=[pulse.Controller(waveform_memory_samples=400)])
     call = pulse.compile(_shaped("square"), control_system=machine).lower(Q[0], Q[1], 20.0, 0.1)
@@ -459,6 +488,31 @@ def _scaled(a, b, length: float, amplitude: float):
     drive(d, gaussian(40, 2.0 * amplitude + 0.1, 10.0))
 
 
+def _folding(waveform: bool):
+    """Values that, put in before the schedule, would fold: three drives of
+    one amplitude, zero at 0.1; a phase change, zero at 0 and a whole turn
+    at 2*pi / 10, on a line with nothing else; a drive on a third line."""
+
+    @pulse.kernel
+    def folding(a, b, c, length: float, value: float):
+        da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+        if waveform:
+            drive(da, square(length * pulse.ns, 0.2))
+        else:
+            wait(da, length * pulse.ns)
+        for _ in tuple(range(3)):
+            drive(da, square(26, 0.5 * value - 0.05))
+        drive(dc, square(40, -value))
+        shift_phase(db.tone, value * 10.0)
+
+    return folding
+
+
+# Values each case is called with: equal to the last, an amplitude of zero
+# (0.5 * 0.1 - 0.05), zero of both signs, and a phase of a whole turn.
+_VALUES = (0.3, -0.125, 0.3, 0.1, 0.0, -0.0, math.tau / 10.0, 0.3)
+
+
 def _reused_cases():
     """(name, kernel, compile options, the call's leading arguments) of
     programs whose float values set a length and an amplitude."""
@@ -473,39 +527,53 @@ def _reused_cases():
     cases.append(("echo", _echo, {}, (Q[0],)))
     cases.append(("drag, delayed lines", _shaped("drag"), {"control_system": _delayed()}, pair))
     cases.append(("scaled amplitudes", _scaled, {}, pair))
+    for waveform in (True, False):
+        cases.append((f"folding, waveform {waveform}", _folding(waveform), {}, (*pair, Q[2])))
     return cases
 
 
 @pytest.mark.parametrize("policy", POLICIES)
-@pytest.mark.parametrize("case", range(len(SHAPES) + 7))
+@pytest.mark.parametrize("case", range(len(SHAPES) + 9))
 def test_a_call_that_keeps_the_schedule_has_the_text_of_one_that_makes_it(case, policy):
-    """A call with the lengths of the call before it takes the module kept for
-    them; its text is the text of the same call made first, in one step:
-    the same constants, in the same order."""
+    """A call with the lengths of an earlier call takes the module kept for
+    them; its text, schedule and export are those of the same call made
+    first, on a fresh compile. What the program holds, its ops, lines and
+    times, is the same for every value: equal, zero of either sign, a whole
+    turn."""
     name, kernel, options, lead = _reused_cases()[case]
     length = 68.0
     compiled = pulse.compile(kernel, schedule=policy, **options)
-    compiled.lower(*lead, length, 0.25)
-    for amplitude in (0.3, -0.125, 0.3):
-        kept = compiled.lower(*lead, length, amplitude)
-        first = pulse.compile(kernel, schedule=policy, **options).lower(*lead, length, amplitude)
-        assert kept.mlir() == first.mlir(), name
+    shape = _events(compiled.lower(*lead, length, 0.25))
+    for value in _VALUES:
+        kept = compiled.lower(*lead, length, value)
+        first = pulse.compile(kernel, schedule=policy, **options).lower(*lead, length, value)
+        assert kept.mlir() == first.mlir(), (name, value)
+        assert _events(kept) == _events(first) == shape, (name, value)
+        assert kept.export_to_controller() == first.export_to_controller(), (name, value)
 
 
-def test_a_call_with_the_last_lengths_is_not_scheduled_again():
-    """The second call with a length keeps the module scheduled for it; a
-    call with that length and another amplitude takes it, unscheduled, and
-    is the program a fresh compile of that length gives."""
+def _events(program):
+    return [(e.kind, e.line, e.start_cycles, e.duration_cycles) for e in program.schedule]
+
+
+def test_a_call_with_the_lengths_of_an_earlier_call_is_not_scheduled_again():
+    """A call is scheduled with its lengths, its other values put in after:
+    the module scheduled for a length is kept once a second call comes with
+    it, and a later call with that length and another amplitude takes it,
+    also after calls with another length, and is the program a fresh
+    compile of that length gives."""
     compiled = pulse.compile(_shaped("square"))
     first = compiled.lower(Q[0], Q[1], 68.0, 0.25)
     assert first.rescheduled
-    compiled.lower(Q[0], Q[1], 68.0, 0.3)
+    second = compiled.lower(Q[0], Q[1], 68.0, 0.3)
+    assert second._module is first._module
+    other = compiled.lower(Q[0], Q[1], 70.0, 0.25)
+    assert other._module is compiled.lower(Q[0], Q[1], 70.0, 0.1)._module
     kept = compiled.lower(Q[0], Q[1], 68.0, -0.125)
-    assert not kept.rescheduled
-    assert kept._module is compiled.lower(Q[0], Q[1], 68.0, 0.4)._module
+    assert kept.rescheduled
+    assert kept._module is first._module is compiled.lower(Q[0], Q[1], 68.0, 0.4)._module
     fresh = pulse.compile(_shaped("square", 68.0)).lower(Q[0], Q[1], 68.0, -0.125)
     assert_same(kept, fresh)
-    assert compiled.lower(Q[0], Q[1], 70.0, 0.25).rescheduled
 
 
 def test_a_value_a_limit_bounds_is_checked_at_every_call_with_kept_lengths():
@@ -521,7 +589,6 @@ def test_a_value_a_limit_bounds_is_checked_at_every_call_with_kept_lengths():
 
 def test_a_controller_that_spaces_updates_compiles_a_waveform_length_per_value():
     from cudaq_pulse.controller import UpdateBus
-    from cudaq_pulse.ops import shift_phase
 
     spaced = pulse.ControlSystem(
         controllers=[
@@ -588,8 +655,167 @@ def test_a_flat_top_is_checked_at_every_call_after_kept_calls():
     compiled = pulse.compile(_top_only)
     for amplitude in (0.1, 0.2, 0.3):
         compiled.lower(Q[0], 8.0, amplitude)
-    assert not compiled.lower(Q[0], 8.0, 0.4).rescheduled
+    kept = compiled.lower(Q[0], 8.0, 0.4)
+    assert kept._module is compiled.lower(Q[0], 8.0, 0.5)._module
     with pytest.raises(pulse.InvalidValueError, match="the flat top must be shorter"):
         compiled.lower(Q[0], 40.0, 0.4)
     with pytest.raises(pulse.InvalidValueError, match="their difference must be even"):
         compiled.lower(Q[0], 8.5, 0.4)
+
+
+@pulse.kernel
+def _two_lines(q, r, gap: float, amplitude: float):
+    """#752's after_a_wait with a float amplitude: a gap shorter than the
+    drive on r puts two drives at once."""
+    a, b = get_drive_line(q), get_drive_line(r)
+    wait(a, gap * pulse.ns)
+    drive(a, square(40, amplitude))
+    drive(b, square(40, 0.1))
+
+
+def _call(compiled, first, way, gap, amplitude):
+    if way == "lower":
+        return compiled.lower(Q[0], Q[1], gap, amplitude)
+    if way == "rebind":
+        return first.rebind({"gap": gap, "amplitude": amplitude})
+    return first.generic.bind([gap, amplitude])
+
+
+@pytest.mark.parametrize("way", ["lower", "rebind", "bind"])
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_on_a_control_system_without_controllers_are_those_of_a_fresh_compile(policy, way):
+    """Lanes without a controller: calls that take kept modules, past the
+    lanes or within them, are placed and checked as a fresh compile's."""
+    system = pulse.ControlSystem(max_concurrent_drives=1)
+    compiled = pulse.compile(_two_lines, control_system=system, schedule=policy)
+    first = compiled.lower(Q[0], Q[1], 40.0, 0.05)
+    for gap in (10.0, 40.0):
+        for amplitude in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6):
+            call = _call(compiled, first, way, gap, amplitude)
+            fresh = pulse.compile(_two_lines, control_system=system, schedule=policy).lower(
+                Q[0], Q[1], gap, amplitude
+            )
+            assert_same(call, fresh)
+
+
+@pytest.mark.parametrize("policy", ["asap", "alap"])
+def test_lanes_place_kept_calls_alike_with_a_controller_and_without(policy):
+    placed = []
+    for system in (
+        pulse.ControlSystem(max_concurrent_drives=1),
+        pulse.ControlSystem(controllers=[pulse.Controller()], max_concurrent_drives=1),
+    ):
+        compiled = pulse.compile(_two_lines, control_system=system, schedule=policy)
+        calls = []
+        for gap, amplitude in ((40.0, 0.1), (10.0, 0.2), (40.0, 0.3), *((10.0, a) for a in _AMPS)):
+            call = compiled.lower(Q[0], Q[1], gap, amplitude)
+            calls.append((call.options.schedule, _events(call)))
+        placed.append(calls)
+    assert placed[0] == placed[1]
+    assert placed[0][1][0] == ("rcp" if policy == "asap" else "alap_rcp")
+
+
+_AMPS = (0.4, 0.5, 0.6, 0.7, 0.8)
+
+
+@pytest.mark.parametrize("waveform", [True, False])
+def test_a_call_that_took_a_kept_module_pickles_with_its_schedule(waveform):
+    """Loaded from a pickle, a call has the schedule, duration and export it
+    had; a loaded module takes kept modules again."""
+    kernel = _folding(waveform)
+    compiled = pulse.compile(kernel)
+    lead = (Q[0], Q[1], Q[2])
+    for value in (0.1, 0.2, 0.3):
+        call = compiled.lower(*lead, 20.0, value)
+    loaded = pickle.loads(pickle.dumps(call))
+    assert _events(loaded) == _events(call)
+    assert loaded.duration == call.duration
+    assert loaded.rescheduled == call.rescheduled
+    assert loaded.export_to_controller() == call.export_to_controller()
+    generic = pickle.loads(pickle.dumps(call.generic))
+    again = generic.bind([20.0, 0.4])
+    assert again._module is generic.bind([20.0, 0.5])._module
+    assert _events(again) == _events(call)
+
+
+@pytest.mark.parametrize("waveform", [True, False])
+def test_new_lengths_under_a_limit_that_reads_values_are_those_of_a_fresh_compile(waveform):
+    """Under max_amplitude every call's values are checked, and a call with
+    new lengths is scheduled in one step with them: its program is a fresh
+    compile's, for each new length."""
+    system = pulse.ControlSystem(controllers=[pulse.Controller(max_amplitude=0.9)])
+    kernel = _folding(waveform)
+    compiled = pulse.compile(kernel, control_system=system)
+    lead = (Q[0], Q[1], Q[2])
+    for length in (20.0, 24.0, 30.0, 36.0, 24.0, 44.0, 52.0):
+        call = compiled.lower(*lead, length, 0.3)
+        fresh = pulse.compile(kernel, control_system=system).lower(*lead, length, 0.3)
+        assert_same(call, fresh)
+
+
+def _offset_kernel(waveform: bool):
+    """A phase change by a value in an arm of a measured if, with lengths
+    (of a waveform, or of waits) set by floats too: the READ1 repro."""
+
+    @pulse.kernel
+    def shifted(a, b, c, first: float, second: float, amp: float):
+        da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+        r = get_readout_line(b)
+        if waveform:
+            drive(da, square(first * pulse.ns, amp))
+        else:
+            drive(da, square(32, amp))
+            wait(da, first * pulse.ns)
+        wait(db, second * pulse.ns)
+        shift_phase(dc.tone, amp)
+        sync(r, da, db)
+        m = readout(r, square(80, 0.05))
+        sync(r, da, db)
+        if m:
+            drive(db, square(16, amp - 0.1))
+        else:
+            shift_phase(dc.tone, amp)
+        if waveform:
+            drive(dc, square((first + second) * pulse.ns, 0.2))
+        else:
+            wait(dc, (first + second) * pulse.ns)
+            drive(dc, square(32, 0.2))
+
+    return shifted
+
+
+@pytest.mark.parametrize("waveform", [True, False], ids=["waveform", "wait"])
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_frequency_offset_past_the_limit_is_refused_every_way(policy, waveform):
+    """Under max_frequency_offset_hz, a call whose values take a tone past it
+    is refused by lower, rebind, generic.bind and a fresh compile alike, as
+    the kernel with those numbers written in is."""
+    from tests._handles import ladder_target
+
+    target = ladder_target(8)
+    system = pulse.ControlSystem(controllers=[pulse.Controller(max_frequency_offset_hz=2e7)])
+    kernel = _offset_kernel(waveform)
+    qudits = target.qudits[:3]
+
+    def compiled():
+        return pulse.compile(kernel, quantum_system=target, control_system=system, schedule=policy)
+
+    shared = compiled()
+    first = shared.lower(*qudits, 12.0, 10.0, 0.0)
+    for _ in range(4):
+        # Calls with the first lengths, which keep a module for them.
+        shared.lower(*qudits, 12.0, 10.0, 0.0)
+    past = (60.0, 24.0, 0.45)
+    ways = {
+        "lower": lambda: shared.lower(*qudits, *past),
+        "rebind": lambda: first.rebind(dict(zip(("first", "second", "amp"), past, strict=True))),
+        "generic.bind": lambda: first.generic.bind(list(past)),
+        "fresh lower": lambda: compiled().lower(*qudits, *past),
+    }
+    for way, call in ways.items():
+        with pytest.raises(ControllerLimitError, match="max_frequency_offset_hz"):
+            call().schedule  # noqa: B018
+            pytest.fail(way)
+    # The same lengths with a value within the limit are accepted every way.
+    for _ in range(5):
+        assert shared.lower(*qudits, 60.0, 24.0, 0.0).schedule

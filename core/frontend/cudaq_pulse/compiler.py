@@ -903,6 +903,10 @@ class ScheduledKernel:
         # What exporting each controller's part shares, until every part is
         # exported (``controller._Parts``); unset until the first export.
         "_export_parts",
+        # The last call's lengths and the module kept for them, of a module
+        # whose calls take the module kept for their lengths
+        # (``_kept_lengths``); unset on any other.
+        "_kept_last",
     )
 
     # Its controllers' clocks, when one is not the program clock or they
@@ -923,6 +927,10 @@ class ScheduledKernel:
     # How many values bind takes: set by a generic module's first bind.
     _arity: int
     _export_parts: _Parts
+    _kept_last: list[Any] | None
+    # Whether its calls take the module kept for their lengths
+    # (``_kept_lengths``).
+    _takes_kept: ClassVar[bool] = False
     # A module with list or qudit parameters is a _Placed: what its calls
     # share, and the carrier of each runtime qudit of a call, in slot order.
     _role: _Role | None = None
@@ -1084,15 +1092,17 @@ class ScheduledKernel:
 
     @property
     def rescheduled(self) -> bool:
-        """Whether the call's float values set a wait length, so its times
-        come from scheduling the module again with them bound, rather than
-        from the module's own schedule.
+        """Whether the call's float values set a length (a wait's or a
+        waveform's), so its times come from scheduling the module again with
+        them, rather than from the module's own schedule.
 
-        ``True`` for a call whose float values set a wait length, and for a
-        module that could not be scheduled without values; ``False`` for a
-        call that takes the module kept for its lengths, which is scheduled
-        with them already (a call that repeats the last call's lengths and
-        changes only other values). ``False`` for a
+        ``True`` for a call of a compiled kernel whose float values set a
+        length and stay values, whether its module is scheduled for the call
+        or kept from an earlier call with those lengths, and for a module
+        that could not be scheduled without values. ``False`` where the
+        kernel is compiled for the length instead (``length // 2``,
+        ``custom``, ``replace_idle``, ``space_updates``), for a call of a
+        loaded program, and for a
         module scheduled without values (its waits stand at their lowest
         lengths) and for a call of it whose values move no op, which keeps
         that module's times. Whether the module itself was scheduled again
@@ -1137,6 +1147,8 @@ class ScheduledKernel:
             return self._module
         if self._concrete_module is None:
             arguments: Sequence[float] = self.arguments
+            # Floats and ints whose sum is finite, checked at C speed; any
+            # other, or a sum that is not, goes to the check of each.
             for v in arguments:
                 if v.__class__ is not float and v.__class__ is not int or v - v != 0.0:
                     arguments = self._checked_arguments()
@@ -1610,12 +1622,7 @@ def _rejected_literal(
     if arms:
         located = _different_lines(message, None)
     else:
-        # A program past the longest a controller runs, or a schedule counts,
-        # is past a limit, as its schedule is when a call's values make it so.
-        limit = (
-            "longest program of the controller" in message or "than a schedule counts" in message
-        )
-        located = CompilationError(message, code="limit_exceeded" if limit else "wrong_argument")
+        located = CompilationError(message, code="wrong_argument")
     finder = traced.finder(word)
     try:
         if not finder.locate(fn, trace_args):
@@ -1975,7 +1982,9 @@ def _build(
     try:
         module.schedule(*schedule_args)
     except Exception as e:
-        text = str(e)
+        # A module with a waveform length a float sets is scheduled only with
+        # each call's values: what its schedule without them says is not read.
+        text = "" if vars(builder).get("waveform_lengths") else str(e)
         # Delayed lines take the program past what a schedule counts, with
         # every wait at its lowest length: with any values.
         at = text.find("the program lasts more than 2**60 cycles with its lines delayed")

@@ -86,9 +86,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   operations, under every schedule policy, with loops kept as loops, pulses
   in the arms of an `if` on a measurement, line delays and coupling lines.
   Under a control system's limits, each call's program is checked against
-  them, as a wait's is; a call past a limit is refused where a compile of
-  that number would be, with the error that names the limit, which may be
-  worded otherwise. Each call checks the length as a compile would (a whole
+  them with the call's values, as a wait's is: `lower`, `rebind` and
+  `generic.bind` refuse the same calls, with the error that names the
+  limit. Each call checks the length as a compile would (a whole
   number of cycles, give or take 1e-9 of a cycle, at least 1 and at most
   2**53, and gaussian_square's flat top shorter by an even number of
   cycles), and a length it refuses is an `InvalidValueError` naming the
@@ -100,19 +100,46 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   controller that spaces the updates of its buses (`space_updates`), whose
   compile spaces the schedule it makes. Before, every new length compiled
   the kernel again, with a warning.
-- **A call that changes no length is not scheduled again.** A compiled
-  kernel whose float values set a length (a wait's or a waveform's) and set
-  other things too scheduled its module again on every call with new
-  values, even when only an amplitude changed. The module scheduled for
-  the last call's lengths is now kept, once a call comes with them a second
-  time, and a call with those lengths and other amplitudes, phases or
-  frequencies takes it: its schedule is the kept module's, and what needs
-  its values (an export, its text, a simulation) puts them into the kept
-  module as a compile of those lengths would. Every call gives the program
-  it gave before, the same in text whichever call came first. Under a
-  control system's limits, the limits are checked once for the lengths
-  when they hold whatever the other values are; else each call is checked.
-  A call with new lengths costs what it did.
+- **What a program holds never depends on a value it is called with.** A
+  float that sets an amplitude, a phase or a frequency and could fold an op
+  away (a change of a tone, a scale, a square pulse) is put into the program
+  after it is scheduled. Its ops, its lines and their numbers, and
+  its times come from the kernel's code and its lengths only, so every call
+  with the same lengths has the same schedule. Before, a call's values were
+  put in first and folded: two adjacent drives whose amplitudes came out
+  equal merged into one, a phase change by a value of 0 was dropped (and a
+  line with nothing else on it with it, renumbering the lines after it), and
+  a value of 0 could be exported as -0.0. Now those stay as written: two
+  drives stay two, a change by 0 stays a change, and a zero is exported as
+  0.0. Numbers written in the kernel still fold as before (two equal
+  written squares still merge).
+- **A call with lengths an earlier call had is not scheduled again.** A
+  compiled kernel whose float values set a length (a wait's or a
+  waveform's) and set other things too scheduled its module again on every
+  call with new values, even when only an amplitude changed. A call is now
+  scheduled with its lengths, its other values still parameters, and the
+  module that gives is kept once a second call comes with those lengths,
+  for the latest few (eight): a call with them and other amplitudes, phases
+  or frequencies takes it unscheduled, also when two lengths take turns. Its schedule is the kept
+  module's, and what needs its values (an export, its text, a simulation)
+  puts them into it. `rescheduled` is now `True` for every call of a
+  compiled kernel whose float values set a length and stay values, one that
+  takes a kept module included (it was `False` for a call of a
+  waveform-length kernel and for a call that changed only other values): what
+  reads a call's program, an export or a backend, reads it with the call's
+  values put in. A length the kernel is compiled for (`length // 2`,
+  `custom`, `replace_idle`, `space_updates`) is no value, and a loaded
+  program's call keeps `False`, as before. Such a call pickles with its
+  schedule. Under a control system's limits, a call with lengths no call
+  had lately is scheduled with its values and checked. When no limit reads
+  the values, one within the limits makes every call with its lengths so,
+  and the next ones take the kept module unchecked. When one does
+  (`max_amplitude`, `max_slew_per_ns`, `max_frequency_offset_hz`,
+  `max_frequencies_per_line`, waveform memory, `max_instructions`,
+  `max_pulses`, update buses, persistent tone states), each call is checked
+  with its values, on the kept module once its lengths have come a few
+  times. `lower`, `rebind` and `generic.bind` take one path and refuse the
+  same calls.
 - **A call that asap or alap place past a limit is placed by the limits.**
   Under `max_concurrent_drives` or `max_concurrent_readouts`, a call whose
   float values set a length (a wait's or a waveform's) and that asap or alap
@@ -1682,22 +1709,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   contexts' threads; a load now runs that work in order on the thread that
   calls it, so that it does the same work in every run. What `load` accepts,
   refuses and returns is unchanged.
-- **`replace_idle` refuses a waveform length a float sets.** Such a length
-  is now a value of the module (see Added), so the program's idle windows
-  differ at every call: `replace_idle` refuses it as it refuses a wait
-  length a float sets, and says to annotate the parameter as `int` to
-  compile for each value, which it used to do with a warning.
-
-- **A program past a controller's longest program is a `CompilationError`
-  of code `limit_exceeded`.** A call whose float values (a wait's or a
-  waveform's length) make the scheduled program longer than
-  `Controller.max_program_duration` raised a `ValueError`, and a compile
-  whose program its count op after op already took past it (or past 2**60
-  cycles) raised a `CompilationError` of code `wrong_argument`. Both are now
-  of code `limit_exceeded`, as a compile whose schedule is too long was.
-  Each keeps its sentence: a call gives the schedule's ("kernel 'k' lasts
-  1500 cycles, more than controllers[0]'s max_program_duration ..."), and
-  a compile may give the count's instead.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.

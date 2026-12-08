@@ -886,8 +886,8 @@ time, with the line delays it was last compiled with, the first time it
 is compiled with line delays at all (only a compile with line delays keeps
 its trace), for a kernel with list or qudit parameters, and after a change
 to what the kernel read while it was traced. A call's ``rescheduled`` says
-something else: whether its float values set a wait length (see
-:ref:`wait-lengths`).
+something else: whether its float values set a length and stay values
+(see :ref:`wait-lengths` and :ref:`waveform-lengths`).
 
 .. _control-systems-shared-lines:
 

@@ -593,11 +593,15 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    assert [e.start_cycles for e in stronger.schedule] == [e.start_cycles for e in call.schedule]
 
 ``.rescheduled``
-   Whether a call's float values set a wait length, so its times come from
-   scheduling the module again with them bound (see :ref:`wait-lengths`),
-   read-only: ``False`` for a call whose values move no op, which keeps the
-   module's times, and for a module scheduled without values. Reading it
-   does no work.
+   Whether a call's float values set a length (a wait's or a waveform's)
+   and stay values, so its times come from scheduling the module again with
+   them (see :ref:`wait-lengths` and :ref:`waveform-lengths`), read-only:
+   ``True`` also for a call that takes the module kept from an earlier call
+   with its lengths; ``False`` where the kernel is compiled for the length
+   instead (``length // 2``, ``custom``, ``replace_idle``,
+   ``space_updates``), for a call of a loaded program, for a call whose
+   values move no op, which keeps the module's times, and for a module
+   scheduled without values. Reading it does no work.
 
 ``.rescheduled_for_line_delays``
    Whether the module was compiled again with only other line delays,

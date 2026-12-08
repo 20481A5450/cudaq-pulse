@@ -4401,6 +4401,8 @@ public:
     runSchedule(*module_, true, policy, maxDrives, maxReadouts, readoutLatency,
                 switchPenalty, "pulse scheduling failed");
     verified();
+    noteScheduledAs(policy, maxDrives, maxReadouts, readoutLatency,
+                    switchPenalty);
   }
 
   /// schedule() of a module that holds pulse.call ops: the schedule pass
@@ -7661,12 +7663,28 @@ public:
     }
     // A module that keeps its lengths (kept_module), or one kept for them:
     // the text of what it makes puts its constants in one order.
-    bool lengths = keptFor_;
-    if (!placed && !lengths) {
-      ensureLengths();
-      lengths = lastLengths_->reuses;
-    }
-    auto clonedModule = source().clone();
+    ensureLengths();
+    const LastLengths &last = *lastLengths_;
+    bool lengths = isKept() || (!placed && last.reuses);
+    // The float arguments that set no length (amplitudes, phases,
+    // frequencies, waveform shapes) are put in once the module is
+    // scheduled: what the schedule holds, its ops and its lines, depends on
+    // the kernel's code and its lengths, never on these values.
+    // Values that reach no op a constant could fold away are put in before,
+    // as the program they give is the same either way.
+    const bool values = last.values && last.fixed.size() == f64_args.size();
+    // A module scheduled with these options, unchanged since, whose
+    // lengths are all put in already (the module kept for them, or one
+    // without any), is what scheduling it again gives: its values are put
+    // into a copy.
+    const bool scheduled = values && !placed &&
+                           (isKept() || last.lengths == 0) &&
+                           scheduledAs(schedule, maxDrives, maxReadouts,
+                                       readoutLatency, switchPenalty);
+    // The values are put in after the schedule when the module is scheduled
+    // already, and when one could fold away an op.
+    const bool split = values && (scheduled || last.folds);
+    auto clonedModule = scheduled ? module_->clone() : source().clone();
     auto funcOp = clonedModule.lookupSymbol<mlir::func::FuncOp>("main");
     if (!funcOp)
       throw std::runtime_error("specialize: no 'main' func in module");
@@ -7681,6 +7699,8 @@ public:
     size_t f64Idx = 0, i64Idx = 0;
     auto f64Ty = builder.getF64Type();
     llvm::SmallVector<mlir::Value> bound;
+    // (argument number, value) of the values put in after the schedule.
+    llvm::SmallVector<std::pair<unsigned, double>, 8> later;
 
     for (unsigned i = 0; i < entryBlock.getNumArguments(); ++i) {
       auto arg = entryBlock.getArgument(i);
@@ -7699,6 +7719,10 @@ public:
       } else {
         if (f64Idx >= f64_args.size())
           throw std::runtime_error("specialize: not enough f64 arguments");
+        if (split && !last.fixed[f64Idx]) {
+          later.emplace_back(i, f64_args[f64Idx++]);
+          continue;
+        }
         replacement = mlir::arith::ConstantFloatOp::create(
             builder, loc, f64Ty, llvm::APFloat(f64_args[f64Idx++]));
         bound.push_back(replacement);
@@ -7706,32 +7730,213 @@ public:
       arg.replaceAllUsesWith(replacement);
     }
 
-    dropArguments(funcOp);
+    if (later.empty())
+      dropArguments(funcOp);
 
-    // Fold parameter expressions before deriving concrete durations.
-    foldBinding(clonedModule, bound, placed);
     auto owning = mlir::OwningOpRef<mlir::ModuleOp>(clonedModule);
     PulseModule result(ctx_, std::move(owning));
     result.shape_ = shape_;
     result.saysCouplingLines_ = saysCouplingLines_;
     result.runTime_ = runTime_;
-    result.keepSource();
-    try {
-      runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
-                  readoutLatency, switchPenalty,
-                  "specialize: pass pipeline failed", specialized_.frameChanges,
-                  verifyEverything());
-    } catch (const std::runtime_error &error) {
-      // Values that take the schedule past a controller's longest program
-      // are what is wrong: an error of the values.
-      pulse::rethrowPastProgramLimit(error);
+    if (scheduled) {
+      if (source_) {
+        result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
+        if (placed)
+          bindSlots(*result.source_, slots);
+      }
+    } else {
+      // Fold parameter expressions before deriving concrete durations.
+      foldBinding(*result.module_, bound, placed);
+      if (last.values && !split)
+        positiveZeros(funcOp);
+      result.keepSource();
+      try {
+        runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
+                    readoutLatency, switchPenalty,
+                    "specialize: pass pipeline failed",
+                    specialized_.frameChanges, verifyEverything());
+      } catch (const std::runtime_error &error) {
+        // Values that take the schedule past a controller's longest program
+        // are what is wrong: an error of the values.
+        pulse::rethrowPastProgramLimit(error);
+      }
+    }
+    if (!later.empty()) {
+      if (scheduled && result.source_) {
+        // The module before scheduling takes the values put in before it.
+        auto main = result.source_->lookupSymbol<mlir::func::FuncOp>("main");
+        mlir::Block &entry = main.getBody().front();
+        mlir::OpBuilder at(ctx_.get());
+        at.setInsertionPointToStart(&entry);
+        size_t f = 0, n = 0;
+        for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+          mlir::BlockArgument arg = entry.getArgument(i);
+          if (mlir::isa<pulse::QuditType>(arg.getType()))
+            continue;
+          if (arg.getType().isInteger(64)) {
+            arg.replaceAllUsesWith(
+                mlir::arith::ConstantIntOp::create(at, loc, i64_args[n++], 64));
+            continue;
+          }
+          double value = f64_args[f++];
+          if (!last.fixed[f - 1])
+            continue;
+          arg.replaceAllUsesWith(mlir::arith::ConstantFloatOp::create(
+              at, loc, f64Ty, llvm::APFloat(value)));
+        }
+      }
+      if (result.source_)
+        putValues(*result.source_, later);
+      putValues(*result.module_, later);
+    } else if (scheduled && result.source_) {
+      dropArguments(*result.source_);
     }
     // Its text has the constants in the order the module kept for its
     // lengths gives them too, once it is printed.
-    result.sortOnPrint_ = lengths;
+    if (lengths)
+      result.sortOnPrint_ = true;
     // Verified, or trusted as the verified module it is rescheduled from.
     result.verified();
     return result;
+  }
+
+  /// Put `values` ((argument number, value) of main) into `module`, which
+  /// is scheduled: each becomes a constant, the arithmetic computed from it
+  /// is folded, and no op of the pulse dialect is folded or rewritten, so
+  /// that the program keeps every op and line whatever the values. A zero
+  /// is put in as +0.0. Then main takes no arguments.
+  void putValues(mlir::ModuleOp module,
+                 llvm::ArrayRef<std::pair<unsigned, double>> values) {
+    auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+    mlir::Block &entry = main.getBody().front();
+    mlir::OpBuilder builder(ctx_.get());
+    builder.setInsertionPointToStart(&entry);
+    llvm::SmallVector<mlir::Value, 16> open;
+    for (auto [index, value] : values) {
+      mlir::BlockArgument arg = entry.getArgument(index);
+      if (arg.use_empty())
+        continue;
+      mlir::Value constant = mlir::arith::ConstantFloatOp::create(
+          builder, main.getLoc(), builder.getF64Type(),
+          llvm::APFloat(value == 0.0 ? 0.0 : value));
+      arg.replaceAllUsesWith(constant);
+      open.push_back(constant);
+    }
+    dropArguments(main);
+    // Fold the ops outside the pulse dialect that compute from the values,
+    // each once all its operands are constants; what they fold to is put
+    // at the start of main, a zero as +0.0 (-x of x = 0 gives -0.0).
+    mlir::Dialect *pulseDialect = ctx_->getLoadedDialect<pulse::PulseDialect>();
+    llvm::SmallVector<mlir::Operation *, 32> work;
+    auto reach = [&](mlir::Value value) {
+      for (mlir::Operation *user : value.getUsers())
+        if (user->getDialect() != pulseDialect && user->getNumRegions() == 0)
+          work.push_back(user);
+    };
+    for (mlir::Value value : open)
+      reach(value);
+    llvm::SmallVector<mlir::Attribute, 4> operands;
+    llvm::SmallVector<mlir::OpFoldResult, 2> folded;
+    // Folded and erased: a stale entry of the work list is skipped.
+    llvm::SmallPtrSet<mlir::Operation *, 16> erased;
+    while (!work.empty()) {
+      mlir::Operation *op = work.pop_back_val();
+      if (erased.contains(op))
+        continue;
+      operands.clear();
+      bool constant = true;
+      for (mlir::Value operand : op->getOperands()) {
+        mlir::Attribute attr;
+        if (!mlir::matchPattern(operand, mlir::m_Constant(&attr))) {
+          constant = false;
+          break;
+        }
+        operands.push_back(attr);
+      }
+      folded.clear();
+      if (!constant || mlir::failed(op->fold(operands, folded)) ||
+          folded.size() != op->getNumResults())
+        continue;
+      llvm::SmallVector<mlir::Value, 2> made;
+      for (auto [result, fold] : llvm::zip(op->getResults(), folded)) {
+        if (auto value = llvm::dyn_cast<mlir::Value>(fold)) {
+          if (value == result)
+            break; // folded in place: kept as it is
+          made.push_back(value);
+          continue;
+        }
+        mlir::Attribute attr = llvm::cast<mlir::Attribute>(fold);
+        if (auto real = mlir::dyn_cast<mlir::FloatAttr>(attr);
+            real && real.getValue().isNegZero())
+          attr = mlir::FloatAttr::get(real.getType(), 0.0);
+        mlir::Operation *materialized = op->getDialect()->materializeConstant(
+            builder, attr, result.getType(), op->getLoc());
+        if (!materialized)
+          break;
+        made.push_back(materialized->getResult(0));
+      }
+      if (made.size() != op->getNumResults())
+        continue;
+      for (auto [result, value] : llvm::zip(op->getResults(), made)) {
+        result.replaceAllUsesWith(value);
+        reach(value);
+      }
+      erased.insert(op);
+      op->erase();
+    }
+    positiveZeros(main);
+  }
+
+  /// The zeros that folding put at the start of main as -0.0 (of -x for
+  /// x = 0), as +0.0: a value put in is exported as putValues() puts it.
+  static void positiveZeros(mlir::func::FuncOp main) {
+    // Attributes are unique: a -0.0 of f64 is one attribute of the context,
+    // looked up once per context and thread.
+    mlir::MLIRContext *context = main.getContext();
+    thread_local mlir::MLIRContext *of = nullptr;
+    thread_local mlir::Attribute negative;
+    if (of != context) [[unlikely]] {
+      negative = mlir::Builder(context).getF64FloatAttr(-0.0);
+      of = context;
+    }
+    for (mlir::Operation &op : main.getBody().front()) {
+      auto constant = mlir::dyn_cast<mlir::arith::ConstantOp>(op);
+      if (!constant)
+        break;
+      // The attribute as stored: no cast, no interface lookup.
+      if (mlir::Attribute(constant.getProperties().value) != negative)
+          [[likely]]
+        continue;
+      // A context made where an earlier one was may hold another
+      // attribute where that one's -0.0 was: the value says.
+      auto real = mlir::dyn_cast<mlir::FloatAttr>(constant.getValueAttr());
+      if (real && real.getValue().isNegZero())
+        constant.setValueAttr(mlir::Builder(context).getF64FloatAttr(0.0));
+    }
+  }
+
+  /// Whether the module was scheduled with these options (by schedule() or
+  /// as the module kept for a call's lengths) and is unchanged since.
+  bool scheduledAs(const std::string &schedule, int64_t maxDrives,
+                   int64_t maxReadouts, int64_t readoutLatency,
+                   int64_t switchPenalty) const {
+    if (!keptState_ || !keptState_->scheduledAs ||
+        keptState_->scheduledAs->version != version_.load())
+      return false;
+    bool rcp = schedule == "rcp" || schedule == "alap_rcp";
+    const ScheduledAs &as = *keptState_->scheduledAs;
+    return as.schedule == schedule && as.readoutLatency == readoutLatency &&
+           (!rcp ||
+            (as.maxDrives == maxDrives && as.maxReadouts == maxReadouts &&
+             as.switchPenalty == switchPenalty));
+  }
+
+  void noteScheduledAs(const std::string &schedule, int64_t maxDrives,
+                       int64_t maxReadouts, int64_t readoutLatency,
+                       int64_t switchPenalty) {
+    keptState().scheduledAs =
+        ScheduledAs{schedule,       maxDrives,     maxReadouts,
+                    readoutLatency, switchPenalty, version_.load()};
   }
 
   /// Whether a call of this module may take the module kept for its
@@ -7747,12 +7952,12 @@ public:
   /// depends on some of them (lengths) and not on the others (amplitudes,
   /// phases, frequencies and other waveform parameters): the module with
   /// the call's lengths put in and scheduled, its arguments kept, or None.
-  /// The module is made the second time a call comes with the last call's
-  /// lengths, and kept until a call comes with other lengths: such a call
-  /// needs no schedule, as its module and its specialize() are those of the
-  /// kernel compiled with those lengths. None for a module whose schedule
-  /// depends on none of its values or on all of them, and for values that
-  /// are not finite. Called with the GIL held.
+  /// The latest few are kept (kKeptModules): a call with the lengths of one
+  /// needs no schedule. Its specialize() is the specialize() of this module
+  /// with the call's values, as both put the other values in once the
+  /// module is scheduled. None for a module whose schedule depends on none
+  /// of its values or on all of them, and for values that are not finite.
+  /// Called with the GIL held.
   nb::object kept_module(const std::vector<double> &f64_args,
                          const std::string &schedule, int64_t maxDrives,
                          int64_t maxReadouts, int64_t readoutLatency,
@@ -7781,15 +7986,25 @@ public:
 
   /// kept_module() with the schedule options keep_schedule() gave: those
   /// of every call of a module compiled with one set of options.
-  nb::object kept_call(const std::vector<double> &f64_args) {
+  /// `recurred`: whether calls after the last one that made a module took
+  /// it too (the frontend takes it for them without asking): a module made
+  /// for new lengths is then kept with the latest few.
+  nb::object kept_call(const std::vector<double> &f64_args, bool recurred) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    if (!keptSchedule_) [[unlikely]]
+    if (!keptState_ || !keptState_->keptSchedule) [[unlikely]]
       return nb::none();
     nb::object taken = kept_peek(f64_args);
     if (!taken.is_none())
       return taken;
     LastLengths &last = *lastLengths_;
-    nb::object timed = keptFor(f64_args, *keptSchedule_);
+    if (recurred && !last.fresh.key.empty() && last.callTimed.is_valid() &&
+        last.callTimed.is(last.fresh.timed))
+      keepFresh();
+    // Not held for the last call any more: a module let go here frees its
+    // memory before another is made.
+    last.callTaken = false;
+    last.callTimed = nb::object();
+    nb::object timed = keptFor(f64_args, *keptState_->keptSchedule);
     last.callTaken = !timed.is_none();
     if (last.callTaken) {
       last.callTimed = timed;
@@ -7803,28 +8018,26 @@ public:
     return timed;
   }
 
+  /// Where the lengths are among a call's float arguments, for a module
+  /// whose calls take the module kept for their lengths; else none.
+  std::vector<size_t> length_positions() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    ensureLengths();
+    std::vector<size_t> positions;
+    if (lastLengths_->reuses)
+      for (size_t k = 0; k < lastLengths_->fixed.size(); ++k)
+        if (lastLengths_->fixed[k])
+          positions.push_back(k);
+    return positions;
+  }
+
   /// The schedule options kept_call() schedules with.
   void keep_schedule(const std::string &schedule, int64_t maxDrives,
                      int64_t maxReadouts, int64_t readoutLatency,
                      int64_t switchPenalty) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    keptSchedule_ = KeptSchedule{schedule, maxDrives, maxReadouts,
-                                 readoutLatency, switchPenalty};
-  }
-
-  /// The bytes kept_module() gives with its module, without making or
-  /// keeping anything.
-  nb::bytes kept_module_key(const std::vector<double> &f64_args,
-                            const std::string &schedule, int64_t maxDrives,
-                            int64_t maxReadouts, int64_t readoutLatency,
-                            int64_t switchPenalty) {
-    std::lock_guard<std::recursive_mutex> guard(*lock_);
-    ensureLengths();
-    llvm::SmallString<128> key;
-    lengthsKey(
-        key, f64_args,
-        {schedule, maxDrives, maxReadouts, readoutLatency, switchPenalty});
-    return nb::bytes(key.data(), key.size());
+    keptState().keptSchedule = KeptSchedule{schedule, maxDrives, maxReadouts,
+                                            readoutLatency, switchPenalty};
   }
 
 private:
@@ -7867,33 +8080,72 @@ private:
     llvm::SmallString<128> key;
     if (!lengthsKey(key, f64_args, options))
       return nb::none();
-    // One kept module for each set of schedule options (the key ends with
-    // them): a call placed by the limits keeps its own.
+    // The latest few, by their lengths and options: a call whose lengths
+    // and options one of them has takes it, and a call with others makes
+    // its own, so that lengths that alternate each keep theirs.
     LastLengths &last = *lastLengths_;
-    LastLengths::Kept *slot = nullptr;
-    llvm::StringRef tail = key.str().drop_front(8 * last.lengths);
-    for (LastLengths::Kept &kept : last.kept)
-      if (llvm::StringRef(kept.key).drop_front(8 * last.lengths) == tail)
-        slot = &kept;
-    if (!slot) {
-      if (last.kept.size() == 4)
-        last.kept.erase(last.kept.begin());
-      slot = &last.kept.emplace_back();
+    auto &kept = last.kept;
+    for (auto it = kept.begin(); it != kept.end(); ++it)
+      if (llvm::StringRef(it->key) == key.str()) {
+        std::rotate(it, it + 1, kept.end());
+        return kept.back().timed;
+      }
+    // Whether a call came with these lengths lately, by the key's hash
+    // among the latest lengths seen.
+    size_t hash = llvm::hash_value(key.str()) | 1;
+    auto &seen = last.seen;
+    auto found = std::find(seen.begin(), seen.end(), hash);
+    bool before = found != seen.end();
+    if (!before) {
+      seen[last.nextSeen] = hash;
+      last.nextSeen = (last.nextSeen + 1) % seen.size();
     }
-    if (key.str() != slot->key) {
-      // New lengths are scheduled in one step; once they recur, the module
-      // with them put in is made and kept.
-      slot->key.assign(key.data(), key.size());
-      slot->timed = nb::object();
-      return nb::none();
+    LastLengths::Kept &fresh = last.fresh;
+    if (!fresh.key.empty() && llvm::StringRef(fresh.key) == key.str()) {
+      // Lengths a call had before: kept with the latest few.
+      nb::object timed = fresh.timed;
+      keepFresh();
+      return timed;
     }
-    if (!slot->timed.is_valid())
-      slot->timed =
-          nb::cast(withLengths(f64_args, options.schedule, options.maxDrives,
-                               options.maxReadouts, options.readoutLatency,
-                               options.switchPenalty),
-                   nb::rv_policy::move);
-    return slot->timed;
+    // Lengths no call had lately: the module made for them is held in one
+    // place until a call with other new lengths comes, and kept with the
+    // others if a call comes with them again. The one held before is let
+    // go first. Lengths a call had lately are kept with the others now.
+    fresh.timed = nb::object();
+    fresh.key.clear();
+    nb::object timed =
+        nb::cast(withLengths(f64_args, options.schedule, options.maxDrives,
+                             options.maxReadouts, options.readoutLatency,
+                             options.switchPenalty),
+                 nb::rv_policy::move);
+    fresh.key.assign(key.data(), key.size());
+    fresh.timed = timed;
+    if (before) {
+      *found = 0;
+      keepFresh();
+    }
+    return timed;
+  }
+
+  static constexpr size_t kKeptModules = 8;
+
+  /// Keep the module made for the latest new lengths with the latest few,
+  /// at most kKeptModules and as many as the ops specialize() keeps.
+  /// Called with the lock and the GIL held.
+  void keepFresh() {
+    auto &last = *lastLengths_;
+    countSpecialized();
+    size_t room = kKeptModules;
+    int64_t ops = specialized_.ops.load();
+    if (ops > 0)
+      room = std::min<size_t>(room,
+                              std::max<int64_t>(specialized_.maxOps / ops, 1));
+    auto &kept = last.kept;
+    while (!kept.empty() && kept.size() >= room)
+      kept.erase(kept.begin());
+    kept.push_back({std::move(last.fresh.key), std::move(last.fresh.timed)});
+    last.fresh.key.clear();
+    last.fresh.timed = nb::object();
   }
 
   /// readLengths(), unless this module has not changed since. Called with
@@ -7913,9 +8165,9 @@ private:
   /// (kept_module()). Constants
   /// are pure: they may stand anywhere before their uses.
   /// Put the constants in their one order before the text is made
-  /// (sortOnPrint_). Only where they stand changes, as print() and lowering
-  /// read the module: no op's meaning, so the module stays verified and its
-  /// version stays. Called with the lock held.
+  /// (sortOnPrint_). Only where they stand changes, as print() and
+  /// lowering read the module: no op's meaning, so the module stays verified
+  /// and its version stays. Called with the lock held.
   [[gnu::cold]] void sortedForText() {
     sortConstants(*module_);
     sortOnPrint_ = false;
@@ -8020,11 +8272,11 @@ private:
     // the GIL): no key it makes is empty.
     for (LastLengths::Kept &kept : last.kept)
       kept.key.clear();
+    last.fresh.key.clear();
     last.lengths = 0;
+    last.values = false;
+    last.folds = false;
     last.callTaken = false;
-    // A module kept for its lengths has none left.
-    if (keptFor_)
-      return;
     auto main = source().lookupSymbol<mlir::func::FuncOp>("main");
     if (!main || main.getBody().empty())
       return;
@@ -8056,7 +8308,7 @@ private:
     for (mlir::BlockArgument arg : main.getBody().front().getArguments())
       if (mlir::isa<mlir::FloatType>(arg.getType()))
         floats.push_back(arg);
-    bool fixed = false, kept = false;
+    bool fixed = false, kept = false, folded = false;
     size_t index = 0;
     for (const std::vector<std::string> &roles : parameter_roles()) {
       bool value = !roles.empty() &&
@@ -8065,13 +8317,51 @@ private:
                                   return values.count(role) != 0;
                                 }) &&
                    !integer(floats[index]);
+      folded |= value && foldsAway(floats[index]);
       ++index;
       last.fixed.push_back(!value);
       last.lengths += !value;
       fixed |= !value;
       kept |= value;
     }
-    last.reuses = fixed && kept;
+    last.values = kept;
+    last.folds = folded;
+    // A module kept for its lengths keeps no other.
+    last.reuses = fixed && kept && !isKept();
+  }
+
+  /// Whether a value computed from `arg` reaches an op a constant could
+  /// fold or rewrite away (a change of a tone by 0, a scale by 1, a square
+  /// pulse that fuses with another), or an op outside the pulse, arith and
+  /// math dialects, whose use this does not follow.
+  [[gnu::cold, gnu::noinline]] static bool foldsAway(mlir::Value arg) {
+    mlir::MLIRContext *context = arg.getContext();
+    mlir::Dialect *pulseDialect = context->getLoadedDialect("pulse");
+    mlir::Dialect *arith = context->getLoadedDialect("arith");
+    mlir::Dialect *math = context->getLoadedDialect("math");
+    llvm::SmallVector<mlir::Value> work{arg};
+    llvm::DenseSet<mlir::Value> seen;
+    while (!work.empty()) {
+      mlir::Value value = work.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      for (mlir::Operation *user : value.getUsers()) {
+        mlir::Dialect *dialect = user->getDialect();
+        if (dialect == pulseDialect) {
+          if (mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                        pulse::ShiftFrequencyOp, pulse::SetFrequencyOp,
+                        pulse::PulseScaleOp, pulse::SquarePulseOp>(user))
+            return true;
+          continue;
+        }
+        if ((dialect != arith && dialect != math) || user->getNumRegions())
+          return true;
+        for (mlir::Value result : user->getResults())
+          if (mlir::isa<mlir::FloatType>(result.getType()))
+            work.push_back(result);
+      }
+    }
+    return false;
   }
 
   /// This module with the float arguments readLengths() marks put in as
@@ -8108,7 +8398,7 @@ private:
     result.runTime_ = runTime_;
     // Its specialize() folds as this module's does.
     result.rewrites_ = rewrites_;
-    result.keptFor_ = true;
+    result.keptState().kept = true;
     result.keepSource();
     try {
       runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
@@ -8119,6 +8409,8 @@ private:
       pulse::rethrowPastProgramLimit(error);
     }
     result.verified();
+    result.noteScheduledAs(schedule, maxDrives, maxReadouts, readoutLatency,
+                           switchPenalty);
     return result;
   }
 
@@ -8129,16 +8421,27 @@ private:
     // depends on; whether some do and some do not.
     llvm::SmallVector<bool, 8> fixed;
     bool reuses = false;
+    // Whether some set none (they are put in after the schedule).
+    bool values = false;
+    // Whether one of those reaches an op a constant could fold away: only
+    // then are they put in after the schedule (specialize()).
+    bool folds = false;
     // How many of them there are.
     size_t lengths = 0;
-    // For each set of schedule options: the last call's values of those
-    // arguments with the options (`key`), and the module scheduled with
-    // them once they recur (none before). Held with the GIL.
+    // The modules kept for the latest calls' lengths, least recently used
+    // first: the call's values of those arguments with the schedule
+    // options (`key`), and the module scheduled with them. Held with the
+    // GIL.
     struct Kept {
       std::string key;
       nb::object timed;
     };
-    llvm::SmallVector<Kept, 2> kept;
+    std::vector<Kept> kept;
+    // The module made for the latest lengths no call had before.
+    Kept fresh;
+    // The hashes of the latest lengths not kept yet (0: none).
+    std::array<size_t, 16> seen{};
+    size_t nextSeen = 0;
     // For kept_call(): whether the last call took a kept module, that
     // module and the bits of that call's lengths.
     bool callTaken = false;
@@ -8148,22 +8451,55 @@ private:
   // Made by the first specialize() of the module: a module that is never
   // specialized, such as each one specialize() makes, holds none.
   std::unique_ptr<LastLengths> lastLengths_;
-  // The schedule options kept_call() schedules with (keep_schedule()).
-  std::optional<KeptSchedule> keptSchedule_;
+  // The options the module was last scheduled with, and its version then
+  // (scheduledAs).
+  struct ScheduledAs {
+    std::string schedule;
+    int64_t maxDrives, maxReadouts, readoutLatency, switchPenalty;
+    uint64_t version;
+  };
+  // What a module keeps for calls that take the module kept for their
+  // lengths, and for specialize(): made when one of them is first set, so
+  // that a module that sets none stays as small as it was.
+  struct KeptState {
+    // The schedule options kept_call() schedules with (keep_schedule()).
+    std::optional<KeptSchedule> keptSchedule;
+    // Whether this is the module kept for a call's lengths (kept_module).
+    bool kept = false;
+    // Set by the frontend on a module kept for a call's lengths once the
+    // limits of its control system hold for every call with them,
+    // whatever their other values (_kept_lengths).
+    bool limitsHold = false;
+    // The options the module was last scheduled with (scheduledAs).
+    std::optional<ScheduledAs> scheduledAs;
+    // What the frontend keeps of a kept module's events for its calls.
+    nb::object events;
+  };
+  std::unique_ptr<KeptState> keptState_;
   // Whether specialize() made this module from a module that keeps its last
   // lengths: its text puts its constants in one order (sortConstants), so
-  // that the text does not depend on which of kept_module()'s two ways
-  // made it. Done when it is first printed or lowered, not per call: where
-  // constants stand changes no schedule, export, op number or simulation.
+  // that the text does not depend on which way made it. Done when it is
+  // first printed or lowered, not per call: where constants stand changes no
+  // schedule, export, op number or simulation.
   bool sortOnPrint_ = false;
+  KeptState &keptState() {
+    if (!keptState_) [[unlikely]]
+      keptState_ = std::make_unique<KeptState>();
+    return *keptState_;
+  }
   // Whether this is the module kept for a call's lengths (kept_module).
-  bool keptFor_ = false;
+  bool isKept() const { return keptState_ && keptState_->kept; }
 
 public:
-  // Set by the frontend on a module kept for a call's lengths once the
-  // limits of its control system hold for every call with them, whatever
-  // their other values (_kept_lengths).
-  bool limitsHold_ = false;
+  bool limitsHold() const { return keptState_ && keptState_->limitsHold; }
+  void setLimitsHold(bool hold) { keptState().limitsHold = hold; }
+  nb::object keptEvents() const {
+    return keptState_ && keptState_->events.is_valid() ? keptState_->events
+                                                       : nb::none();
+  }
+  void setKeptEvents(nb::object events) {
+    keptState().events = std::move(events);
+  }
 
 private:
   struct SymbolicParameter {
@@ -13058,22 +13394,24 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("max_readouts") = 2, nb::arg("readout_latency") = 0,
            nb::arg("switch_penalty") = 0,
            "The module kept for the call's lengths, scheduled, or None")
-      .def_rw("limits_hold", &PulseModule::limitsHold_,
-              "Whether the limits hold for every call of this kept module")
+      .def_prop_rw("limits_hold", &PulseModule::limitsHold,
+                   &PulseModule::setLimitsHold,
+                   "Whether the limits hold for every call of this kept module")
+      .def_prop_rw("kept_events", &PulseModule::keptEvents,
+                   &PulseModule::setKeptEvents,
+                   "What the frontend keeps of this kept module's events")
       .def("kept_peek", &PulseModule::kept_peek, nb::arg("f64_args"),
            "The module the last kept_call() took, for a call with its "
            "lengths; else None")
+      .def("length_positions", &PulseModule::length_positions,
+           "Where the lengths are among a call's float arguments")
       .def("kept_call", &PulseModule::kept_call, nb::arg("f64_args"),
+           nb::arg("recurred") = false,
            "kept_module() with the options keep_schedule() gave")
       .def("keep_schedule", &PulseModule::keep_schedule, nb::arg("schedule"),
            nb::arg("max_drives") = 4, nb::arg("max_readouts") = 2,
            nb::arg("readout_latency") = 0, nb::arg("switch_penalty") = 0,
            "The schedule options kept_call() schedules with")
-      .def("kept_module_key", &PulseModule::kept_module_key,
-           nb::arg("f64_args"), nb::arg("schedule"), nb::arg("max_drives") = 4,
-           nb::arg("max_readouts") = 2, nb::arg("readout_latency") = 0,
-           nb::arg("switch_penalty") = 0,
-           "The bytes kept_module() gives, without making or keeping anything")
       .def("with_values", &PulseModule::with_values, nb::arg("f64_args"),
            "This module with its float arguments replaced by these values, "
            "its schedule as it is")
