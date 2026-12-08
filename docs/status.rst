@@ -62,9 +62,8 @@ not in this repository.
        schedule passes, run on a module (``cudaq-pulse-opt`` or a C++
        host), also place calls on lines with a delay, and under limits on
        controllers whose starts are not known exactly. Not available yet:
-       building the block in Python, a new definition in a loaded program
-       without loading it again, and ``pulse.load`` on a control system
-       with ``max_instructions`` or ``max_program_duration``. See
+       building the block in Python and a new definition in a loaded
+       program without loading it again. See
        :doc:`tutorials/by_use_case/calibration_database`.
      - Write the block as data (``QuantumSystem.from_dict`` or a JSON
        file), and load the shot again on the system with the new
