@@ -73,11 +73,16 @@ them in full.
       :doc:`user_guide/compilation`.
 
    line
-      A qudit's drive channel (``get_drive_line(qudit)``) or readout channel
-      (``get_readout_line(qudit)``), on which pulses and waits play in
-      sequence and which ``sync(line1, line2)`` aligns in time with other
-      lines. See :doc:`user_guide/operations` and
-      :doc:`user_guide/kernels`.
+      A channel that pulses and waits play on in sequence and that
+      ``sync(line1, line2)`` aligns in time with other lines, of one of
+      four kinds: a qudit's drive channel (``get_drive_line(qudit)``) or
+      readout channel (``get_readout_line(qudit)``); a coupling line of a
+      control of the quantum system (``get_coupling_line(*qudits)``), which
+      drives a real, baseband waveform and has no tone; or a move line of
+      the control system (``get_move_line(line=...)``), which carries
+      qudits between sites with ``move``. See :doc:`user_guide/operations`
+      and :doc:`user_guide/kernels` for drive, readout and coupling lines,
+      and :doc:`api/ops` for ``get_move_line`` and ``move``.
 
    lower
       To compile and schedule a kernel for one call's arguments without

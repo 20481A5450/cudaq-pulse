@@ -9,6 +9,8 @@ import hashlib
 import importlib.util
 import json
 import re
+import subprocess
+import sys
 import tarfile
 import tomllib
 from pathlib import Path
@@ -757,3 +759,116 @@ def test_mlir_fetch_from_file(fetch_mlir, tmp_path, monkeypatch, capsys):
     target = cache / name
     assert capsys.readouterr().out.strip() == str(target)
     assert (target / _MLIR_CONFIG).is_file()
+
+
+def _native_tree(tmp_path, native=("_cudaq_pulse_native.abi3.so",), walk=("_walk_native.abi3.so",)):
+    """A package tree of empty files named like a built package's libraries."""
+    package = tmp_path / "cudaq_pulse"
+    for folder, names in (("_native", native), ("backends", walk)):
+        (package / folder).mkdir(parents=True)
+        for name in names:
+            (package / folder / name).touch()
+    (package / "lib").mkdir()
+    (package / "lib" / "libcudaq_pulse.so").touch()
+    return tmp_path
+
+
+def _fake_nm(monkeypatch, tool, symbols):
+    """Replace subprocess.run so nm answers the given symbols per library."""
+
+    def run(command, **kwargs):
+        lines = "".join(f"0 T {name}\n" for name in symbols[Path(command[-1]).name])
+        return subprocess.CompletedProcess(command, 0, stdout=lines)
+
+    monkeypatch.setattr(tool.subprocess, "run", run)
+
+
+@pytest.mark.parametrize(
+    "platform, flags",
+    [("linux", ["-D", "--defined-only"]), ("darwin", ["-gU"])],
+)
+def test_exported_symbols_runs_nm_for_the_platform(monkeypatch, platform, flags):
+    tool = _load("check-native-exports")
+    monkeypatch.setattr(tool.sys, "platform", platform)
+    seen = []
+
+    def run(command, **kwargs):
+        seen.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="0 T alpha\n\n0 D beta\n")
+
+    monkeypatch.setattr(tool.subprocess, "run", run)
+    assert tool.exported_symbols(Path("libx.so")) == ["alpha", "beta"]
+    assert seen == [["nm", *flags, "libx.so"]]
+
+
+@pytest.mark.parametrize(
+    "native, walk, name",
+    [
+        ((), ("_walk_native.abi3.so",), "_cudaq_pulse_native"),
+        (
+            ("_cudaq_pulse_native.abi3.so", "_cudaq_pulse_native2.abi3.so"),
+            ("_walk_native.abi3.so",),
+            "_cudaq_pulse_native",
+        ),
+        (("_cudaq_pulse_native.abi3.so",), (), "_walk_native"),
+    ],
+)
+def test_native_exports_main_needs_one_of_each_extension(
+    tmp_path, monkeypatch, capsys, native, walk, name
+):
+    tool = _load("check-native-exports")
+    root = _native_tree(tmp_path, native, walk)
+    monkeypatch.setattr(sys, "argv", ["check-native-exports.py", str(root)])
+    assert tool.main() == 1
+    assert f"expected one {name} extension in" in capsys.readouterr().out
+
+
+def test_native_exports_main_fails_an_extension_over_max_exports(tmp_path, monkeypatch, capsys):
+    tool = _load("check-native-exports")
+    root = _native_tree(tmp_path)
+    _fake_nm(
+        monkeypatch,
+        tool,
+        {
+            "_cudaq_pulse_native.abi3.so": ["a", "b", "c"],
+            "_walk_native.abi3.so": ["d"],
+            # A runtime library may export any number of symbols.
+            "libcudaq_pulse.so": ["x"] * 50,
+        },
+    )
+    monkeypatch.setattr(tool, "import_ms", lambda *args: 0.0)
+    argv = ["check-native-exports.py", str(root), "--max-exports", "2"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert tool.main() == 1
+    out = capsys.readouterr().out
+    assert "FAIL: 3 exports, more than 2" in out
+    assert out.count("FAIL:") == 1
+
+
+def test_native_exports_main_passes_within_max_exports(tmp_path, monkeypatch, capsys):
+    tool = _load("check-native-exports")
+    root = _native_tree(tmp_path)
+    _fake_nm(
+        monkeypatch,
+        tool,
+        {
+            "_cudaq_pulse_native.abi3.so": ["a", "b"],
+            "_walk_native.abi3.so": ["c"],
+            "libcudaq_pulse.so": ["x"] * 50,
+        },
+    )
+    monkeypatch.setattr(tool, "import_ms", lambda *args: 0.0)
+    argv = ["check-native-exports.py", str(root), "--max-exports", "8"]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert tool.main() == 0
+    out = capsys.readouterr().out
+    assert "FAIL:" not in out
+    assert "import cudaq_pulse: 0.0 ms (median)" in out
+
+
+def test_check_native_exports_refuses_a_tree_without_the_extensions(monkeypatch, tmp_path, capsys):
+    tool = _load("check-native-exports")
+    (tmp_path / "cudaq_pulse").mkdir()
+    monkeypatch.setattr(sys, "argv", ["check-native-exports.py", str(tmp_path)])
+    assert tool.main() == 1
+    assert "expected one _cudaq_pulse_native extension" in capsys.readouterr().out
