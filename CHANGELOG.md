@@ -14,9 +14,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 ### Added
 
 - **A scheduled program can be weakly referenced.** `ScheduledKernel`
-  and the programs `lower`, `bind`, `rebind` and `load` give take a
-  `weakref.ref`, so what a backend keeps of a program (a cache of what it
-  emitted) goes when the program goes. The copies the package makes of a
+  and the programs that `lower`, `bind`, `rebind` and `load` give can be
+  weakly referenced (`weakref.ref`), so what a backend keeps of a program
+  (a cache of what it emitted) goes when the program goes. The copies the package makes of a
   program (pickling, a drifting system's view, a loaded program's values)
   have weak references of their own. A program is 16 bytes larger.
 

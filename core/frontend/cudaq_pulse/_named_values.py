@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ._programs import _CheckedPerCall, _ClockedLowered
-from .compiler import ScheduledKernel, _View
+from .compiler import _COPIED, ScheduledKernel, _copied_slots, _View
 
 # The values an i64 argument may take: a signed 64-bit integer.
 _I64 = range(-(2**63), 2**63)
@@ -175,14 +175,14 @@ def loaded(
     else:
         cls = _Loaded
     generic: Any = cls.__new__(cls)
-    for klass in type(program).__mro__:
-        for name in getattr(klass, "__slots__", ()):
-            if name == "__weakref__":
-                continue  # the copy's own weak references
-            try:
-                setattr(generic, name, getattr(program, name))
-            except AttributeError:
-                pass
+    names = _COPIED.get(type(program))
+    if names is None:
+        names = _copied_slots(type(program))
+    for name in names:
+        try:
+            setattr(generic, name, getattr(program, name))
+        except AttributeError:
+            pass
     generic._fixed = {name: number for name, number in given.items() if name not in kept}
     generic._reload = read
     if not kept:

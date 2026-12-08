@@ -1560,6 +1560,24 @@ class _View(ScheduledKernel):
         __init__ = object.__init__
 
 
+# The slots a copy of a program takes over, per class, made once: all but
+# the copy's own weak references (and instance dictionary).
+_COPIED: dict[type, tuple[str, ...]] = {}
+
+
+def _copied_slots(cls: type) -> tuple[str, ...]:
+    """The slots a copy of a *cls* program takes over (``_COPIED``)."""
+    names = _COPIED[cls] = tuple(
+        dict.fromkeys(
+            name
+            for klass in cls.__mro__
+            for name in klass.__dict__.get("__slots__", ())
+            if name not in ("__weakref__", "__dict__")
+        )
+    )
+    return names
+
+
 def _lowered(
     module: Any,
     clocks: _clocks.ClockPlan | None,

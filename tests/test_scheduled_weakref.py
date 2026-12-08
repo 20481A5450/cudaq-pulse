@@ -96,3 +96,15 @@ def test_a_drifting_systems_view_and_a_loaded_copy_are_made_while_weakly_referen
     rebound = loaded.rebind({"amp": 0.3})
     assert weakref.ref(rebound)() is rebound and held() is loaded
     assert rebound.export_to_controller() != loaded.export_to_controller()
+
+
+def test_the_copies_take_over_every_slot_but_the_weak_references(system):
+    from cudaq_pulse.compiler import _copied_slots
+
+    for program in _programs(system).values():
+        names = _copied_slots(type(program))
+        assert "__weakref__" not in names and "__dict__" not in names
+        slots = {
+            name for klass in type(program).__mro__ for name in klass.__dict__.get("__slots__", ())
+        }
+        assert set(names) == slots - {"__weakref__", "__dict__"}
