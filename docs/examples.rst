@@ -154,6 +154,12 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       Source: :example:`29_waveform_envelopes.py <29_waveform_envelopes.py>`
 
+   .. grid-item-card:: ``33_drag_and_custom_readout.py``
+
+      A DRAG x90 built from ``derivative()`` with the operators on waveforms, and a readout built from ``probe()`` and an ``acquire()`` window with I and Q weights and a threshold, as a backend reads them from ``ScheduledKernel.detail()``
+
+      Source: :example:`33_drag_and_custom_readout.py <33_drag_and_custom_readout.py>`
+
    .. grid-item-card:: ``transmon/transmon_surface17_multiplexed_readout.py``
 
       One readout feedline shared by the four X-check ancillas: the tones it plays at once, and each readout's tone slot in the controller export

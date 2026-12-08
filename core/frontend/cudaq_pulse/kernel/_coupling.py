@@ -21,6 +21,7 @@ from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from .._errors import CompilationError, NotFoundError, UnsupportedError
+from ._acquire import _WF_SCALE_COMPLEX
 from .ir_builder import IRValue
 from .packed_ir_builder import (
     _MAX_PAYLOAD,
@@ -28,6 +29,7 @@ from .packed_ir_builder import (
     _WF_ADD,
     _WF_COSINE,
     _WF_CUSTOM_SAMPLES,
+    _WF_DERIVATIVE,
     _WF_DRAG,
     _WF_GAUSS_SQUARE,
     _WF_GAUSSIAN,
@@ -778,13 +780,16 @@ _REAL_SHAPES = frozenset(
     {_WF_GAUSSIAN, _WF_COSINE, _WF_TANH_RAMP, _WF_GAUSS_SQUARE, _WF_CUSTOM_SAMPLES}
 )
 _COMBINED = frozenset({_WF_ADD, _WF_SUB, _WF_MUL})
+# Those of one waveform: [result, waveform, ...].
+_UNARY = frozenset({_WF_NEG, _WF_SCALE, _WF_DERIVATIVE})
 
 
 def _complex_by(b: Any, vid: int) -> str | None:
     """What the waveform *vid* of the packed program is made from that has
     an imaginary part, where the program says: a square with an imaginary
-    amplitude, a DRAG pulse with a beta other than 0, or a sum, difference,
-    product, multiple or negation of one. None for a real waveform and for
+    amplitude, a DRAG pulse with a beta other than 0, a waveform times a
+    complex factor, or a sum, difference, product, multiple, negation or
+    derivative of one. None for a real waveform and for
     one the program does not decide (a beta that is a kernel argument, a
     waveform chosen at run time), which pulse-verify decides. The records
     are read once: each call reads those written since the last."""
@@ -825,8 +830,10 @@ def _complex_by(b: Any, vid: int) -> str | None:
                 found[buf[start]] = f"drag() with beta {beta!r}" if beta != 0.0 else None
         elif opcode in _REAL_SHAPES:
             found[buf[start]] = None
-        elif opcode in _COMBINED or opcode == _WF_NEG or opcode == _WF_SCALE:
-            operands = buf[start + 1 : start + (2 if opcode == _WF_SCALE else length)]
+        elif opcode == _WF_SCALE_COMPLEX:
+            found[buf[start]] = "a waveform times a complex factor"
+        elif opcode in _COMBINED or opcode in _UNARY:
+            operands = buf[start + 1 : start + (2 if opcode in _UNARY else length)]
             reasons = [found.get(v, "") for v in operands]
             by = next((r for r in reasons if r), None)
             if by:

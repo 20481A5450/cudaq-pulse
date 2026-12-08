@@ -53,6 +53,7 @@ it.
 | [`30_control_systems_compared.py`](30_control_systems_compared.py) | One QPU under five control systems defined in the file: the length of an active reset and of a surface-code round, the reset's ground-state population and a data qubit's idle error | CPU, simulates |
 | [`32_qutrit_second_line.py`](32_qutrit_second_line.py) | A qutrit with two named drive lines, the second on its 1-2 transition with its own Rabi rate: the two lines in the export and the 1-2 Rabi oscillation | CPU, simulates |
 | [`29_waveform_envelopes.py`](29_waveform_envelopes.py) | The samples each built-in envelope plays, from `sample_waveform`, printed and plotted | CPU |
+| [`33_drag_and_custom_readout.py`](33_drag_and_custom_readout.py) | A DRAG x90 built from `derivative()`, and a readout built from `probe()` and an `acquire()` window, as a backend reads them from `detail()` | CPU |
 | [`neutral_atom/drive_line_slew.py`](neutral_atom/drive_line_slew.py) | A drive line that limits how fast its output may change: a square pulse refused at compile time, a Gaussian of the same area kept | CPU |
 | [`neutral_atom/control_electronics.py`](neutral_atom/control_electronics.py) | An atom array's electronics as lines of one controller: the global Rydberg laser, a deflector's spots, moving tweezers and the camera, and the schedule they execute | CPU |
 | [`transmon/transmon_surface17_multiplexed_readout.py`](transmon/transmon_surface17_multiplexed_readout.py) | One readout feedline shared by four qudits: the tones it plays at once, and its tone slots in the controller export | CPU |

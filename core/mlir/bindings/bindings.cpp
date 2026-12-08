@@ -41,6 +41,7 @@
 #include "mlir/Conversion/FuncToLLVM/ConvertFuncToLLVMPass.h"
 #include "mlir/Conversion/ReconcileUnrealizedCasts/ReconcileUnrealizedCasts.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Complex/IR/Complex.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -256,6 +257,10 @@ constexpr int kOpDriveCouplingToned = 51;
 constexpr int kOpAllocMove = 52;
 constexpr int kOpMove = 53;
 constexpr int kOpLoopPeriod = 54;
+constexpr int kOpWfDerivative = 55;
+constexpr int kOpWfScaleComplex = 56;
+constexpr int kOpProbe = 57;
+constexpr int kOpAcquire = 58;
 // The attribute on an scf.for that states its period (StatedPeriods.cpp).
 constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 // The payload of a line acquisition that carries the line's own number,
@@ -404,6 +409,39 @@ struct KernelRefused : std::runtime_error {
 };
 
 using pulse::holdsCouplingLine;
+
+/// Refuse the op `op` a kernel made as `kernelName` where its verifier does,
+/// with the verifier's reason in the kernel's names: what the decoder checks
+/// of an op whose operands a kernel may give it unfit (a derivative of
+/// samples, an acquisition of a probe chosen by an if).
+[[gnu::cold, gnu::noinline]] void refuseUnfit(mlir::Operation *op,
+                                              llvm::StringRef kernelName) {
+  std::string why;
+  {
+    mlir::ScopedDiagnosticHandler capture(
+        op->getContext(), [&](mlir::Diagnostic &diagnostic) {
+          if (why.empty())
+            why = diagnostic.str();
+          return mlir::success();
+        });
+    if (mlir::succeeded(mlir::verify(op, /*verifyRecursively=*/false)))
+      return;
+  }
+  std::string opName = "'" + op->getName().getStringRef().str() + "' op ";
+  if (llvm::StringRef(why).starts_with(opName))
+    why = kernelName.str() + "() " + why.substr(opName.size());
+  static constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral>
+      kKernelNames[] = {{"'pulse.custom_samples'", "custom_samples()"},
+                        {"'pulse.derivative'", "derivative()"},
+                        {"'pulse.drag'", "drag()"},
+                        {"'pulse.mul'", "wf_mul()"}};
+  for (const auto &[mlirName, name] : kKernelNames) {
+    size_t at = why.find(mlirName.str());
+    if (at != std::string::npos)
+      why.replace(at, mlirName.size(), name.str());
+  }
+  throw KernelRefused(why);
+}
 
 /// Refuse a program that holds a coupling line where a controller's program
 /// is walked for an export. The check of a controller's limits takes this
@@ -11624,6 +11662,46 @@ public:
         break;
       }
 
+      case kOpWfDerivative: {
+        // [result, waveform]: an op a context registers beside the ops of
+        // coupling lines (pulse::registerCouplingLines), so a program that
+        // takes one, in a context that does not, is decoded again from its
+        // start by the file's second compilation, in one that does; so are
+        // probes and acquisitions.
+#if !PULSE_BINDINGS_COUPLED
+        if (!pulse::holdsCouplingLines(*ctx_)) [[unlikely]]
+          return decodeCoupled(stream, clock_ghz, qudit_count, qubit_freqs,
+                               param_names, param_types, name, slot_count,
+                               readout_freqs);
+#endif
+        requirePayload(2);
+        auto op =
+            pulse::PulseDerivativeOp::create(*builder_, loc, wfTy, look(p[1]));
+        refuseUnfit(op, "derivative");
+        bind(p[0], op.getResult());
+        break;
+      }
+
+      case kOpWfScaleComplex: {
+        // [result, waveform, real part, imaginary part]: a complex factor,
+        // which a context loads the complex dialect for beside coupling
+        // lines (pulse::registerCouplingLines).
+#if !PULSE_BINDINGS_COUPLED
+        if (!pulse::holdsCouplingLines(*ctx_)) [[unlikely]]
+          return decodeCoupled(stream, clock_ghz, qudit_count, qubit_freqs,
+                               param_names, param_types, name, slot_count,
+                               readout_freqs);
+#endif
+        requirePayload(4);
+        auto factor = mlir::complex::CreateOp::create(
+            *builder_, loc, mlir::ComplexType::get(f64Ty), look(p[2]),
+            look(p[3]));
+        auto op = pulse::PulseScaleOp::create(*builder_, loc, wfTy, look(p[1]),
+                                              factor.getResult());
+        bind(p[0], op.getResult());
+        break;
+      }
+
       case kOpDrive: {
         requirePayload(7);
         auto driveOp = pulse::DriveOp::create(
@@ -11648,6 +11726,52 @@ public:
         bind(p[5], roOp.getResult());
         lengthen(waveformCycles(roOp.getPulse()), cur);
         kernelReadouts.push_back(roOp);
+        copyable =
+            copyable || branched ||
+            llvm::any_of(regions, [](const Region &r) { return r.isLoop; });
+        break;
+      }
+
+      case kOpProbe: {
+        // [line, waveform, tone, result line, result tone, probe]
+#if !PULSE_BINDINGS_COUPLED
+        if (!pulse::holdsCouplingLines(*ctx_)) [[unlikely]]
+          return decodeCoupled(stream, clock_ghz, qudit_count, qubit_freqs,
+                               param_names, param_types, name, slot_count,
+                               readout_freqs);
+#endif
+        requirePayload(6);
+        auto probe = pulse::ProbeOp::create(
+            *builder_, loc, readoutTy, toneTy,
+            pulse::ProbeType::get(ctx_.get()), look(p[0]), look(p[1]),
+            look(p[2]), /*start_cycles=*/{}, /*duration_cycles=*/{},
+            /*period_cycles=*/{});
+        bind(p[3], probe.getUpdatedLine());
+        bind(p[4], probe.getUpdatedTone());
+        bind(p[5], probe.getProbe());
+        lengthen(waveformCycles(probe.getPulse()), cur);
+        break;
+      }
+
+      case kOpAcquire: {
+        // [result, probe, weights, offset, n, n x (a, b, c)]
+#if !PULSE_BINDINGS_COUPLED
+        if (!pulse::holdsCouplingLines(*ctx_)) [[unlikely]]
+          return decodeCoupled(stream, clock_ghz, qudit_count, qubit_freqs,
+                               param_names, param_types, name, slot_count,
+                               readout_freqs);
+#endif
+        if (plen < 5 || p[4] < 2 || plen != 5 + 3 * p[4])
+          throw std::invalid_argument("packed: malformed acquire payload");
+        llvm::SmallVector<mlir::Value> levels;
+        for (int64_t j = 0; j < 3 * p[4]; ++j)
+          levels.push_back(look(p[5 + j]));
+        auto acquire = pulse::AcquireOp::create(*builder_, loc, measTy,
+                                                look(p[1]), look(p[3]),
+                                                look(p[2]), levels);
+        refuseUnfit(acquire, "acquire");
+        bind(p[0], acquire.getResult());
+        kernelReadouts.push_back(acquire);
         copyable =
             copyable || branched ||
             llvm::any_of(regions, [](const Region &r) { return r.isLoop; });

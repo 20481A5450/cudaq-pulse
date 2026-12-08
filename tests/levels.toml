@@ -183,6 +183,8 @@
 # test, a linear-time or bounded-memory claim on a large program, or 5 to
 # 20 s per case.
 
+"tests/test_examples.py::test_example_runs[33_drag_and_custom_readout.py]" = "the kernel ops for DRAG and custom readouts, which tests/kernel/test_kernel_waveform_ops.py checks one by one"
+
 [level2.files]
 "tests/classical/test_schedule_matrix.py" = "the cross-product of schedule, callee schedule, placement, link and take"
 "tests/test_controller_rolled_loops.py" = "long rolled loops checked as every iteration, swept over clocks, trips, kernels, schedules and systems"

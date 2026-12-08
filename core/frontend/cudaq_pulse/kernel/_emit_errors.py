@@ -130,7 +130,7 @@ def operand_error(fname: str, call_args: list[Any]) -> CompilationError:
     wanted = " or ".join(_TYPE_WORDS[t] for t in want)
     message = f"{fname}(): argument {index + 1} must be a {wanted}, got {_describe(value)}"
     vtype = value.vtype if value.__class__ is IRValue else None
-    play = fname in ("drive", "readout")
+    play = fname in ("drive", "readout", "probe")
     fix = ""
     if play and index == 0 and vtype == "tone":
         fix = (
@@ -360,14 +360,19 @@ def call_error(
 
 def unknown_op(emitter: Any, fname: str, call_args: list[Any]) -> tuple[Any, ...]:
     """What ``_emit_pulse_call`` does for a name the op table has not:
-    ``"subscript"`` is the read the tracer's loop hands over when Python
-    refused it (a dict keyed by qudit handles read with one of the kernel's
-    qudits gives the handle and its entry, ``_qudit_handles``); any other
-    name is an error."""
+    ``"acquire"`` is traced by kernel/_acquire.py; ``"subscript"`` is the
+    read the tracer's loop hands over when Python refused it (a dict keyed
+    by qudit handles read with one of the kernel's qudits gives the handle
+    and its entry, ``_qudit_handles``); any other name is an error."""
     if fname == "subscript":
         from ._qudit_handles import subscripted
 
         return subscripted(emitter, *call_args)
+    if fname == "acquire":
+        # Its arguments are not those of an op table row (kernel/_acquire.py).
+        from ._acquire import traced_acquire
+
+        return traced_acquire(emitter, call_args)
     raise CompilationError(f"unknown pulse op: {fname}", code="unknown_name")
 
 
