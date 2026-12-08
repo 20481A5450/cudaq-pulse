@@ -102,8 +102,9 @@ limit is in its own clock cycles.
        timeout.
    * - ``max_instructions``
      - ``None``
-     - The operations one program may hold, as the kernel traces them;
-       ``None`` is no limit.
+     - The instructions one program may hold: the events of the
+       controller's export, a rolled loop's body once on a controller that
+       runs loops; ``None`` is no limit.
    * - ``max_program_duration``
      - ``None``
      - The longest program the controller runs, a time or a number of ns;

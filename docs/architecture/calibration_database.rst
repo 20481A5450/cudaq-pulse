@@ -216,8 +216,6 @@ program writes the kernels it calls in place, so it holds no
 
 ``pulse.load`` takes a module and the entry function in it, and in order:
 
-#. refuses a control system that it does not handle yet: a controller
-   with ``max_instructions`` or ``max_program_duration``;
 #. makes the function of each call of a definition, as above;
 #. reads the module and its classical functions, and puts in the values
    ``values=`` gives: a value that sets a length becomes a constant of
@@ -243,11 +241,15 @@ program writes the kernels it calls in place, so it holds no
    written in place, then each line's delay is applied and the tone
    changes are placed again where ``compile`` places them; a function
    that is ``placed`` already is refused;
+#. holds the program, its calls written out, to each controller's
+   ``max_program_duration`` as a compiled one is held, and refuses a longer
+   one with ``compile``'s error;
 #. verifies the schedule, checks its classical calls against their
    latencies and links, and checks the program against what the
-   controllers can run: on a control system with controllers, a schedule
-   as written that drives or reads out more at once than its limits allow
-   is refused.
+   controllers can run, each call's events counted against
+   ``max_instructions`` as written out: on a control system with
+   controllers, a schedule as written that drives or reads out more at
+   once than its limits allow is refused.
 
 The entry may hold coupling lines beside its calls
 (:doc:`../user_guide/compilation`, "Loading a scheduled function"). A

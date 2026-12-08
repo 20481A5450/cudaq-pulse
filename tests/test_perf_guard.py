@@ -1251,6 +1251,36 @@ def test_a_rolled_loop_is_checked_and_exported_rolled_in_constant_time():
 
 
 @pytest.mark.scaling
+@pytest.mark.parametrize("runs_loops", [True, False], ids=["runs_loops", "unrolls_loops"])
+def test_a_kept_loop_is_counted_against_max_instructions_in_constant_time(runs_loops):
+    # A thousand rounds and ten million: the instructions a controller
+    # holds are counted from the walk that keeps the loop rolled, its body
+    # once or times its rounds, as max_pulses counts drives and readouts.
+    supports = (
+        None if runs_loops else [c for c in pulse.Capability if c is not pulse.Capability.LOOP]
+    )
+    most = 100 if runs_loops else 10**8
+    machine = ControlSystem(controllers=[Controller(max_instructions=most, supports=supports)])
+
+    def program(n: int):
+        @pulse.kernel
+        def kernel(q):
+            line = get_drive_line(q)
+            for _ in range(n):
+                drive(line, square(16, 0.1))
+                wait(line, 8)
+
+        return kernel
+
+    compiles = {}
+    for n in (1_000, 10_000_000):
+        kernel = program(n)
+        compiles[n] = lambda k=kernel: pulse.compile(k, control_system=machine).lower(Q[0])
+        compiles[n]()
+    _assert_flat("compile", compiles)
+
+
+@pytest.mark.scaling
 def test_the_segments_of_a_rolled_loop_that_opens_none_are_found_in_constant_time():
     @pulse.classical(max_latency_ns=20, link=0)
     def tune(x: float) -> float:

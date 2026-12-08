@@ -4262,6 +4262,18 @@ public:
   }
 #endif
 
+  /// Check the scheduled main function against the controllers' longest
+  /// programs this module lists (pulse.program_limits), as the schedule
+  /// passes check a program they schedule (pulse::checkScheduledLimits):
+  /// for a function the loader gave as scheduled, or whose calls it wrote
+  /// out once they were placed. `readoutLatency`: the schedule's.
+  void check_program_limits(int64_t readoutLatency) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    DiagnosticCollector diagnostics(ctx_.get());
+    if (mlir::failed(pulse::checkScheduledLimits(*module_, readoutLatency)))
+      diagnostics.fail("pulse scheduling failed");
+  }
+
   /// Keep the selects whose uses all set a parameter of a kind in
   /// `runtime`; run every other op that reads one in both arms of an if.
   /// Returns whether a select is kept.
@@ -4357,6 +4369,13 @@ public:
     programs_.clear();
     keepSource();
     if (shape_.calls) [[unlikely]] {
+      // The schedule passes do not place a call under a controller's
+      // longest program: in a function the loader gave, whose calls are
+      // written out below, the program is checked against it once they are.
+      mlir::Attribute limits;
+      if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main");
+          main && main->hasAttr("pulse.loaded_entry"))
+        limits = (*module_)->removeAttr("pulse.program_limits");
       scheduleWithCalls(policy, maxDrives, maxReadouts, readoutLatency,
                         switchPenalty);
       verified();
@@ -4367,6 +4386,10 @@ public:
         changed();
         programs_.clear();
         noteCalls();
+      }
+      if (limits) {
+        (*module_)->setAttr("pulse.program_limits", limits);
+        check_program_limits(readoutLatency);
       }
       return;
     }
@@ -4541,11 +4564,14 @@ public:
   /// "drive" event with no tone. Every execution is listed, in program
   /// cycles or, with `own`, as controller_program() gives them; a value
   /// the export has no term for is {"unknown": ...}. The exports never read
-  /// this walk: they refuse such a program.
+  /// this walk: they refuse such a program. With `rolled` (and, as there,
+  /// `segments`), the walk that keeps loops rolled, as controller_program()
+  /// gives it, for the count of the instructions a controller holds.
   LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) nb::object
   coupled_controller_program(
       nb::handle parameters, nb::handle amplitudes,
-      std::optional<std::tuple<int64_t, int64_t, int64_t>> own) {
+      std::optional<std::tuple<int64_t, int64_t, int64_t>> own, bool segments,
+      bool rolled) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     if (!saysCouplingLines())
       throw std::invalid_argument("coupled_controller_program: the module "
@@ -4553,7 +4579,7 @@ public:
     cudaq_pulse::CoupledFailure failure;
     PyObject *program = cudaq_pulse::coupledControllerProgram(
         ctx_, *module_, runTime_, parameters.ptr(), amplitudes.ptr(), own,
-        failure);
+        segments, rolled, failure);
     throwCoupled(failure);
     if (!program)
       throw nb::python_error();
@@ -9484,9 +9510,13 @@ public:
     size_t cur = 0;
     // What the program lasts played op after op, in cycles, which no
     // schedule of it exceeds: a loop's body times its trip count, the longer
-    // arm of an if. Past `maxCycles` (the controller's longest program, else
-    // 2**60) it is an error at the record that crosses it.
+    // arm of an if. Past `maxCycles` (2**60) it is an error at the record
+    // that crosses it. Past `mostCycles` (the controller's longest program
+    // times the lines the program takes, else 2**60) the schedule refuses
+    // it, naming the length it lasts; a call's wait lengths are checked
+    // against it (length_).
     int64_t maxCycles = int64_t(1) << 60;
+    int64_t mostCycles = maxCycles;
     bool controllerLimit = false;
     bool loops = false;
     int64_t serialCycles = 0;
@@ -9504,9 +9534,10 @@ public:
     auto tooLong = [&](size_t word) {
       throw PackedValueError(
           controllerLimit
-              ? "the program lasts more than " + std::to_string(maxCycles) +
-                    " cycles, the longest program of the controller "
-                    "(Controller.max_program_duration)"
+              ? std::string("the program lasts more than 2**60 cycles, more "
+                            "than a schedule counts and than the longest "
+                            "program of the controller "
+                            "(Controller.max_program_duration)")
               : std::string("the program lasts more than 2**60 cycles, more "
                             "than a schedule counts"),
           word);
@@ -10886,8 +10917,8 @@ public:
         if (p[0] < 1)
           throw std::invalid_argument(
               "packed: longest program must be positive");
-        controllerLimit = p[0] < maxCycles;
-        maxCycles = std::min(maxCycles, p[0]);
+        controllerLimit = p[0] < mostCycles;
+        mostCycles = std::min(mostCycles, p[0]);
         break;
       }
 
@@ -11103,7 +11134,7 @@ public:
     result.saysCouplingLines_ = 0;
 #endif
     if (!waitRepeats.empty())
-      result.length_ = {serialCycles, maxCycles, controllerLimit ? 1 : 0,
+      result.length_ = {serialCycles, mostCycles, controllerLimit ? 1 : 0,
                         std::move(waitRepeats),
                         waitInIf ? std::move(excess) : std::vector<int64_t>{}};
     return result;
@@ -12036,14 +12067,13 @@ PyObject *cudaq_pulse::coupledControllerProgram(
     const std::shared_ptr<mlir::MLIRContext> &context, mlir::ModuleOp module,
     bool runTime, PyObject *parameters, PyObject *amplitudes,
     const std::optional<std::tuple<int64_t, int64_t, int64_t>> &own,
-    CoupledFailure &failure) {
+    bool segments, bool rolled, CoupledFailure &failure) {
   nb::object program;
   BorrowedModule borrowed(context, module, runTime);
   runCoupled(failure, [&] {
     program = borrowed.held.controller_program(
-        nb::handle(parameters), nb::handle(amplitudes), /*segments=*/false,
-        /*rolled=*/false, nb::none(), own, nb::none(),
-        /*exportable=*/false, nb::none());
+        nb::handle(parameters), nb::handle(amplitudes), segments, rolled,
+        nb::none(), own, nb::none(), /*exportable=*/false, nb::none());
   });
   return program.release().ptr();
 }
@@ -12441,6 +12471,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
           setFrontendError(kExecutionError, PyExc_RuntimeError, e.what());
         } catch (const InvalidValue &e) {
           setFrontendError(kInvalidValueError, PyExc_ValueError, e.what());
+        } catch (const pulse::ValuesPastProgramLimit &e) {
+          setFrontendError(kInvalidValueError, PyExc_ValueError, e.what());
         } catch (const Unsupported &e) {
           cudaq_pulse::raiseUnsupported(e.what());
         } catch (const KernelRefused &e) {
@@ -12490,6 +12522,11 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "Give each coupling line of a loaded function what the control "
            "system and the quantum system say of it, as compile writes it, "
            "and follow its tone")
+      .def("check_program_limits", &PulseModule::check_program_limits,
+           nb::call_guard<nb::gil_scoped_release>(),
+           nb::arg("readout_latency") = 0,
+           "Check the scheduled program against the controllers' longest "
+           "programs (pulse.program_limits), as the schedule passes do")
       .def("lower_selects", &PulseModule::lower_selects,
            nb::call_guard<nb::gil_scoped_release>(), nb::arg("runtime"),
            "Keep the selects of the run-time parameter kinds given; run "
@@ -12618,6 +12655,7 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("coupled_controller_program",
            &PulseModule::coupled_controller_program, nb::arg("parameters"),
            nb::arg("amplitudes"), nb::arg("own").none() = nb::none(),
+           nb::arg("segments") = false, nb::arg("rolled") = false,
            "controller_program() of a program that holds a coupling line, "
            "for the check of its controller's limits")
       .def("controller_check", &PulseModule::controller_check,
