@@ -2354,11 +2354,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   time linear in their number.** Loading looked up the function each call
   runs by walking the module, to keep it, to place the call and to write it
   out, and writing the calls out walked the whole module again for each
-  function it took out: about 4 times the time for each doubling of the
-  functions, 129 s for 2,000. Each function is now looked up in one table
-  of the module, and the uses of every function are counted in one walk:
-  2,000 functions load in 0.2 s and 16,000 in 1.4 s, with the same
-  program. Fixed #671.
+  function it took out, so the time grew with the square of the functions.
+  Each function is now looked up in one table of the module, and the uses
+  of every function are counted in one walk, so the time grows linearly
+  with the number of called functions, with the same program (#671).
 - **A quantum system at a drift age keeps its calibration definitions.**
   `drift(qs, age)` of a quantum system with definitions gave one whose
   `mlir_definitions` was empty and whose `as_dict()` had no
