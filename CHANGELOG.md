@@ -2504,6 +2504,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line may start there earlier than before, as soon as its last pulse has
   ended as played. Programs whose lines have no delay, or whose tones play
   on one line each, are scheduled as before.
+- **A time prints its exact value.** `repr` and `str` of a `pulse.Time`
+  kept six significant digits, so two different times could print the
+  same (`1234567 * pulse.ns` and `1234568 * pulse.ns` were both
+  `1.23457 ms`) and an error message could show a value other than the
+  one given. A time now prints the shortest text that names its exact
+  value, in the unit it printed in before: `1.234567 ms`, `123.4565 us`,
+  `20.0000001 ns`; `20 ns`, `4 us` and `2.5 ms` print as before.
 - **Rounding a time no longer silently drops its unit.** `round(t)`,
   `math.floor(t)` and `math.ceil(t)` raise `UnitError` with guidance to use
   `pulse.round_duration` or explicitly convert to nanoseconds with `float(t)`.
