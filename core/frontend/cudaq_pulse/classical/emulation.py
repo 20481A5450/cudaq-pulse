@@ -536,8 +536,18 @@ def emulate(
         traces: list[CallTrace] = []
         seen: dict[tuple[int, tuple[int, ...]], tuple[int, float]] = {}
         while True:
-            entries = [[index, *iteration, k] for (index, iteration), k in path]
+            # A window of the program (see bind_call) numbers its readouts and
+            # calls from its bases, and is given only its own measurements.
+            readouts, calls_before = module.window_bases()
+            entries = []
+            for (index, iteration), k in reversed(path):
+                if index < readouts:
+                    break
+                entries.append([index - readouts, *iteration, k])
+            entries.reverse()
             found = module.next_measurement(entries)
+            if found is not None:
+                found = (found[0] + readouts, *found[1:])
             call = module.next_call(entries)
             measure_at = math.inf if found is None else found[4]
             call_at = math.inf if call is None else call[1]
@@ -547,13 +557,18 @@ def emulate(
                 link = machine.link(fn.link)
                 # The answer is in time if it arrives the link's feedback
                 # time before it is due, so the pulses that use it can.
-                budget = due_ns[index] - link.feedback_ns
-                known = {key: k for key, k in path}
+                budget = due_ns[calls_before + index] - link.feedback_ns
+                if readouts:
+                    arguments = [
+                        (kind, r + readouts if kind == 0 else r, it, v)
+                        for kind, r, it, v in arguments
+                    ]
+                known = dict(path[len(path) - len(entries) :])
                 point = None
                 if iq_model is not None and takes_iq(fn):
                     model = iq_model
                     drives = {
-                        (i, tuple(it)): (f, a, s)
+                        (i + readouts, tuple(it)): (f, a, s)
                         for i, it, f, a, s in module.readout_drives(entries)
                     }
 
@@ -574,7 +589,7 @@ def emulate(
                     traces.append(
                         CallTrace(callee, start, fn.nominal_latency_ns, budget, True, (), value)
                     )
-                    module = module.bind_call(index, [float(value)], *schedule_args)
+                    module = module.bind_call(index, [float(value)], *schedule_args, entries)
                     continue
                 request = wire.encode_request(fn, inputs, request_id, dispatch_key=keys[callee])
                 answer_bytes, service_ns = call_service(fn, request)
@@ -603,7 +618,7 @@ def emulate(
                 traces.append(CallTrace(callee, start, latency, budget, in_time, inputs, answer))
                 if not answered:
                     result._sent.append((len(result.calls), len(traces) - 1))
-                    module = module.bind_call(index, [], *schedule_args)
+                    module = module.bind_call(index, [], *schedule_args, entries)
                     continue
                 has_timeout = timeout >= 0 or fn.timeout_ns is not None
                 if not ready:
@@ -614,7 +629,7 @@ def emulate(
                     values = _answer_values(fn, answer)
                     if has_timeout:
                         values = [1.0, *values] if in_time else [0.0] * (1 + len(values))
-                module = module.bind_call(index, values, *schedule_args)
+                module = module.bind_call(index, values, *schedule_args, entries)
                 continue
             if found is None:
                 break
