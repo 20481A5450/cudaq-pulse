@@ -45,6 +45,41 @@ def test_a_time_holds_its_exact_value():
     assert pickle.loads(pickle.dumps(0.1 * us)).exact_ns == 100
 
 
+@pytest.mark.parametrize(
+    ("time", "text"),
+    [
+        (lambda: 1234567 * ns, "1.234567 ms"),
+        (lambda: 1234568 * ns, "1.234568 ms"),
+        (lambda: 123456.5 * ns, "123.4565 us"),
+        (lambda: 20.0000001 * ns, "20.0000001 ns"),
+        (lambda: 1000001 * ns, "1.000001 ms"),
+        (lambda: -2.5 * pulse.ms, "-2.5 ms"),
+        (lambda: 0 * ns, "0 ns"),
+        (lambda: 1e300 * ns, "1e+291 s"),
+        (lambda: pulse.Time(Fraction(1, 3)), "0.3333333333333333 ns"),
+    ],
+)
+def test_a_time_prints_its_exact_value(time, text):
+    t = time()
+    assert repr(t) == str(t) == f"{t}" == text
+
+
+def test_times_that_differ_print_differently():
+    pairs = [
+        (1234567 * ns, 1234568 * ns),
+        (123456.5 * ns, 123457 * ns),
+        (20.0000001 * ns, 20 * ns),
+        (1000001 * ns, 1 * pulse.ms),
+    ]
+    for a, b in pairs:
+        assert a != b and repr(a) != repr(b)
+
+
+def test_a_unit_error_shows_the_exact_time():
+    with pytest.raises(TypeError, match=r"^1\.234567 ms \+ 3 mixes"):
+        (1234567 * ns) + 3
+
+
 def test_arithmetic_keeps_the_unit_where_it_means_a_time():
     t = 20 * ns
     for value, want in [

@@ -169,7 +169,7 @@ def test_times_load_no_fractions(tmp_path):
     # Times do their exact arithmetic on ints.
     code = (
         _PLAIN + "t = (0.1 * p.us + 3 * p.ns) / 7 - p.ns\n"
-        "assert repr(t) == '13.7143 ns' and t < low.duration and t // p.ns == 13\n"
+        "assert repr(t) == '13.714285714285714 ns' and t < low.duration and t // p.ns == 13\n"
         "assert (t % p.ns) * 7 == 5 * p.ns and abs(-t) == t\n"
         "dev2 = p.quantum_system('transmon_surface17', clock_ghz=1.5)\n"
         "low2 = p.compile(k).lower(dev2.qudits[0])\n"
