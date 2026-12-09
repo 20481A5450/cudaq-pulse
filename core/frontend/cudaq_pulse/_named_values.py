@@ -151,6 +151,27 @@ class _LoadedChecked(_CheckedPerCall):
         return self._accept(_viewed(ScheduledKernel.bind(self, values)))
 
 
+# By type of program: the slots ``loaded`` copies to the loaded function,
+# all but those often unset: what a program keeps for itself between calls
+# (``_pickling._KEPT``), and ``_arity``, which a generic module's first bind
+# sets.
+_COPIED: dict[type, tuple[str, ...]] = {}
+
+
+def _copied(cls: type) -> tuple[str, ...]:
+    names = _COPIED.get(cls)
+    if names is None:
+        from ._pickling import _KEPT
+
+        found: list[str] = []
+        for klass in cls.__mro__:
+            slots = getattr(klass, "__slots__", ())
+            found.extend(name for name in ((slots,) if isinstance(slots, str) else slots))
+        names = tuple(name for name in found if name not in _KEPT and name != "_arity")
+        _COPIED[cls] = names
+    return names
+
+
 def loaded(
     program: ScheduledKernel,
     given: Mapping[str, int | float],
@@ -175,12 +196,11 @@ def loaded(
     else:
         cls = _Loaded
     generic: Any = cls.__new__(cls)
-    for klass in type(program).__mro__:
-        for name in getattr(klass, "__slots__", ()):
-            try:
-                setattr(generic, name, getattr(program, name))
-            except AttributeError:
-                pass
+    for name in _copied(type(program)):
+        try:
+            setattr(generic, name, getattr(program, name))
+        except AttributeError:
+            pass
     generic._fixed = {name: number for name, number in given.items() if name not in kept}
     generic._reload = read
     if not kept:

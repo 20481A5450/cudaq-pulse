@@ -63,6 +63,7 @@ if TYPE_CHECKING:
 
     from ._system import ControlSystem
     from .gates import Gate
+    from .kernel._kernel import Kernel
     from .quantum_systems.base import (
         Coupling,
         DragPulse,
@@ -881,7 +882,7 @@ class QuantumSystem:
         )
 
     def replace(
-        self, *, mlir_definitions: Mapping[str, str] | None = None, **changes: Any
+        self, *, mlir_definitions: Mapping[str, str | Kernel[...]] | None = None, **changes: Any
     ) -> QuantumSystem:
         """A variant of the quantum system, as ``dataclasses.replace`` makes one:
         the quantum system ``pulse.quantum_system(name=..., qudits=...)`` builds
@@ -894,17 +895,27 @@ class QuantumSystem:
         ``calibration`` of its own, and no drift age.
 
         ``mlir_definitions`` gives the variant's calibration definitions
-        (``mlir_definitions``), all of them: each definition's Pulse MLIR
-        text by its name. Each is checked as ``QuantumSystem.load`` checks
-        the ``"calibrations"`` block of a system file, against the variant's
-        program clock, and a ``QuantumSystemDefinitionError`` lists every
-        problem at the path load gives it (``calibrations.definitions.x``).
-        Given alone, the quantum system is the same in all else, its
-        calibration and registered name kept: equal to the one
+        (``mlir_definitions``), all of them, by name: each a ``@pulse.kernel``
+        or its Pulse MLIR text. A kernel is lowered on the variant to the text
+        the system keeps: each ``float`` parameter a value of the definition
+        and each ``Qudit`` parameter a qudit it acts on, in order, its
+        schedule as it compiles, and the measurements it returns, if any, the
+        definition's results. Each is checked as ``QuantumSystem.load``
+        checks the ``"calibrations"`` block of a system file, against the
+        variant's program clock, and a ``QuantumSystemDefinitionError`` lists
+        every problem at the path load gives it
+        (``calibrations.definitions.x``), a kernel that is not a definition
+        included. Given alone, the quantum system is the same in all else,
+        its calibration and registered name kept: equal to the one
         ``QuantumSystem.from_dict`` reads from its ``as_dict()`` with that
         block. An empty mapping gives a system without the block. ``None``,
         the default, keeps the definitions::
 
+            @pulse.kernel
+            def x(amplitude: float, q: Qudit):
+                drive(get_drive_line(q), square(40, amplitude))
+
+            qs = qs.replace(mlir_definitions={**qs.mlir_definitions, "x": x})
             qs = qs.replace(mlir_definitions={**qs.mlir_definitions, "x": text})
             qs = qs.replace(
                 mlir_definitions={n: t for n, t in qs.mlir_definitions.items() if n != "x"}

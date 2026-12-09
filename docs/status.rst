@@ -61,13 +61,16 @@ not in this repository.
        ``pulse.compile`` reads no definition. ``pulse.load`` and the
        schedule passes, run on a module (``cudaq-pulse-opt`` or a C++
        host), also place calls on lines with a delay, and under limits on
-       controllers whose starts are not known exactly. Not available yet:
-       building the block in Python and a new definition in a loaded
-       program without loading it again. See
-       :doc:`tutorials/by_use_case/calibration_database`.
-     - Write the block as data (``QuantumSystem.from_dict`` or a JSON
-       file), and load the shot again on the system with the new
-       definition.
+       controllers whose starts are not known exactly. A gate is written
+       as a kernel or as text, a gate that gets coupling lines as text for
+       now, and ``QuantumSystem.replace(mlir_definitions=...)`` gives a
+       system its gates. Not available yet: a new definition in a loaded
+       program without loading it again, and a gate that gets coupling
+       lines written as a kernel.
+       See :doc:`tutorials/by_use_case/calibration_database`.
+     - Give the system the new definition
+       (``QuantumSystem.replace(mlir_definitions=...)``), and load the shot
+       again on it.
    * - A backend for a particular controller product
      - Not in this repository
      - The backend interface and its validation ship
