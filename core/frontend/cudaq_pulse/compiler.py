@@ -19,6 +19,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import cached_property
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -767,6 +768,11 @@ class CompileOptions:
             int(m.line_switch_penalty_cycles),
         )
 
+    @cached_property
+    def _scheduler_args(self) -> tuple[str, int, int, int, int]:
+        # schedule_args(), made once: read by each call that is scheduled.
+        return self.schedule_args()
+
 
 # The error for ``bind(values)`` with the wrong number of *values*.
 def _bind_count_error(parameters: tuple[str, ...], values: Any) -> InvalidTypeError:
@@ -926,6 +932,9 @@ class ScheduledKernel:
     # How many values bind takes: set by a generic module's first bind.
     _arity: int
     _export_parts: _Parts
+    # Whether its calls take the module kept for their lengths
+    # (``_kept_lengths``).
+    _takes_kept: ClassVar[bool] = False
     # A module with list or qudit parameters is a _Placed: what its calls
     # share, and the carrier of each runtime qudit of a call, in slot order.
     _role: _Role | None = None
@@ -969,8 +978,9 @@ class ScheduledKernel:
         order; a mapping, a str or a bytes is an ``InvalidTypeError``.
         Too few or too many values are an ``InvalidTypeError`` naming
         the parameters, and a wait length computed from the values that is not
-        a non-negative number of cycles within the wait's bounds an
-        ``InvalidValueError``. A value that is not a real number (a bool, a numpy
+        a non-negative number of cycles within the wait's bounds, or a
+        waveform length that is not a whole number of cycles from 1 to 2**53,
+        an ``InvalidValueError``. A value that is not a real number (a bool, a numpy
         bool or a str) is an ``InvalidTypeError``, and a NaN an
         ``InvalidValueError``, each raised here and naming the parameter, on
         the first bind of a module and on every later one; an infinity is an
@@ -1086,12 +1096,17 @@ class ScheduledKernel:
 
     @property
     def rescheduled(self) -> bool:
-        """Whether the call's float values set a wait length, so its times
-        come from scheduling the module again with them bound, rather than
-        from the module's own schedule.
+        """Whether the call's float values set a length (a wait's or a
+        waveform's), so its times come from scheduling the module again with
+        them, rather than from the module's own schedule.
 
-        ``True`` for a call whose float values set a wait length, and for a
-        module that could not be scheduled without values. ``False`` for a
+        ``True`` for a call of a compiled kernel whose float values set a
+        length and stay values, whether its module is scheduled for the call
+        or kept from an earlier call with those lengths, and for a module
+        that could not be scheduled without values. ``False`` where the
+        kernel is compiled for the length instead (``length // 2``,
+        ``custom``, ``replace_idle``, ``space_updates``), for a call of a
+        loaded program, and for a
         module scheduled without values (its waits stand at their lowest
         lengths) and for a call of it whose values move no op, which keeps
         that module's times. Whether the module itself was scheduled again
@@ -1136,12 +1151,21 @@ class ScheduledKernel:
             return self._module
         if self._concrete_module is None:
             arguments: Sequence[float] = self.arguments
+            # Floats and ints whose sum is finite, checked at C speed; any
+            # other, or a sum that is not, goes to the check of each.
             for v in arguments:
                 if v.__class__ is not float and v.__class__ is not int or v - v != 0.0:
                     arguments = self._checked_arguments()
                     break
+            args = self.options._scheduler_args
+            # A controller with its own clock counts its feedback latency in
+            # its cycles: the scheduler takes it in program cycles.
+            generic = self._generic
+            clocks = (self if generic is None else generic).clocks
+            if clocks is not None and clocks.readout_latency_cycles is not None:
+                args = (*args[:3], clocks.readout_latency_cycles, args[4])
             with self._lock:
-                module = self._module.specialize(list(arguments), [], *self.options.schedule_args())
+                module = self._module.specialize(list(arguments), [], *args)
             self._concrete_module = module
         return self._concrete_module
 
@@ -1511,8 +1535,8 @@ class ScheduledKernel:
         parameters. A module without values (``generic``) takes all of them.
         A name the program does not have is an ``InvalidValueError``.
 
-        A new number for a value that sets a length (a wait's, or a loaded
-        program's waveform length or loop trips) schedules the program
+        A new number for a value that sets a length (a wait's, a waveform's,
+        or a loaded program's loop trips) schedules the program
         again: a compiled kernel's module with the values bound, as
         ``generic.bind(values)`` does, and a program ``load`` scheduled
         (``schedule=``) loaded again with the new number: the first rebind
@@ -1567,13 +1591,12 @@ _COPIED: dict[type, tuple[str, ...]] = {}
 
 def _copied_slots(cls: type) -> tuple[str, ...]:
     """The slots a copy of a *cls* program takes over (``_COPIED``)."""
+    found: list[str] = []
+    for klass in cls.__mro__:
+        slots = klass.__dict__.get("__slots__", ())
+        found.extend((slots,) if isinstance(slots, str) else slots)
     names = _COPIED[cls] = tuple(
-        dict.fromkeys(
-            name
-            for klass in cls.__mro__
-            for name in klass.__dict__.get("__slots__", ())
-            if name not in ("__weakref__", "__dict__")
-        )
+        dict.fromkeys(name for name in found if name not in ("__weakref__", "__dict__"))
     )
     return names
 
@@ -1790,8 +1813,9 @@ def build(
     the program can take longer.
     Returns the module and the builder, whose record of readouts and host
     calls the caller needs. Raises ``SymbolicValueError`` naming the float
-    parameters an integer of the program (a waveform duration, a cast to
-    int) was computed from: the module needs their values.
+    parameters an integer of the program (a cast to int, or a waveform
+    length that is not arithmetic of them) was computed from: the module
+    needs their values.
 
     The cyclic collector waits while it runs: what the trace builds is held
     by the builder until it returns, so a collection meanwhile would only
@@ -1979,14 +2003,16 @@ def _build(
             raise refused from None
     metrics.passes_ms = (time.perf_counter() - t0) * 1000
 
-    # Waveform durations never depend on a float parameter (a float that
-    # reaches one is specialized on); a wait whose length does is scheduled at
-    # its lowest length, and again with each call's values.
+    # A wait whose length a float parameter sets is scheduled at its lowest
+    # length, and again with each call's values; a module with a waveform
+    # whose length one sets is scheduled only with each call's values.
     t0 = time.perf_counter()
     try:
         module.schedule(*schedule_args)
     except Exception as e:
-        text = str(e)
+        # A module with a waveform length a float sets is scheduled only with
+        # each call's values: what its schedule without them says is not read.
+        text = "" if vars(builder).get("waveform_lengths") else str(e)
         # Delayed lines take the program past what a schedule counts, with
         # every wait at its lowest length: with any values.
         at = text.find("the program lasts more than 2**60 cycles with its lines delayed")
@@ -2118,12 +2144,19 @@ def _build(
             scheduled=scheduled,
             waits=waits,
         )
-    if waits is not None and scheduled and not plain and vars(builder).get("moves"):
-        # Each call's values schedule the program again: each schedule is
-        # checked for where the qudits are over time, as the one above.
-        from ._move_lines import checked_waits
+    if waits is not None:
+        if scheduled and not plain and vars(builder).get("moves"):
+            # Each call's values schedule the program again: each schedule
+            # is checked for where the qudits are over time, as the one above.
+            from ._move_lines import checked_waits
 
-        lowered.waits = checked_waits(waits, lowered, vars(builder)["moves"])
+            lowered.waits = checked_waits(waits, lowered, vars(builder)["moves"])
+        elif plain and role is None and module.keeps_lengths():
+            # A call with the last call's lengths takes the module kept for
+            # them (_kept_lengths); a checked one, from _CheckedPerCall.
+            from ._kept_lengths import keep
+
+            lowered = keep(lowered)
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)
@@ -2661,9 +2694,9 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
             raise _limit_error(lowered, violations)
     if exact:
         return lowered
-    from ._programs import _CheckedPerCall, _CheckedPlaced
+    from ._programs import _checked
 
-    return (_CheckedPerCall if lowered._role is None else _CheckedPlaced)(lowered)
+    return _checked(lowered)
 
 
 # ``_check_controller`` of *lowered* on a control system without
@@ -2678,9 +2711,9 @@ def _check_lanes(lowered: ScheduledKernel) -> ScheduledKernel:
             raise _limit_error(lowered, over)
     if exact:
         return lowered
-    from ._programs import _CheckedPerCall, _CheckedPlaced
+    from ._programs import _checked
 
-    return (_CheckedPerCall if lowered._role is None else _CheckedPlaced)(lowered)
+    return _checked(lowered)
 
 
 def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | None:

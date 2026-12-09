@@ -311,6 +311,10 @@ class _SiteOptions(CompileOptions):
 
             hold(builder, self.max_traced_operations)
         checked = CompileOptions.tracer(self, builder, target) if self.units else None
+        # A waveform length that float arguments set is put in for each
+        # value, as a static parameter, with the warning: the windows are
+        # read from a schedule (_waits.WaveformLengthValue).
+        builder.specializes_lengths = True
         assert self._sites is not None
         return self._sites.attach(builder, checked)
 

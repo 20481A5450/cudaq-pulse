@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ._programs import _CheckedPerCall, _ClockedLowered
-from .compiler import _COPIED, ScheduledKernel, _copied_slots, _View
+from .compiler import ScheduledKernel, _copied_slots, _View
 
 # The values an i64 argument may take: a signed 64-bit integer.
 _I64 = range(-(2**63), 2**63)
@@ -151,6 +151,24 @@ class _LoadedChecked(_CheckedPerCall):
         return self._accept(_viewed(ScheduledKernel.bind(self, values)))
 
 
+# By type of program: the slots ``loaded`` copies to the loaded function,
+# those a copy takes over (``compiler._copied_slots``: all but its own weak
+# references) but those often unset: what a program keeps for itself
+# between calls (``_pickling._KEPT``), and ``_arity``, which a generic
+# module's first bind sets.
+_LOADED_COPIED: dict[type, tuple[str, ...]] = {}
+
+
+def _copied(cls: type) -> tuple[str, ...]:
+    names = _LOADED_COPIED.get(cls)
+    if names is None:
+        from ._pickling import _KEPT
+
+        names = tuple(name for name in _copied_slots(cls) if name not in _KEPT and name != "_arity")
+        _LOADED_COPIED[cls] = names
+    return names
+
+
 def loaded(
     program: ScheduledKernel,
     given: Mapping[str, int | float],
@@ -175,9 +193,9 @@ def loaded(
     else:
         cls = _Loaded
     generic: Any = cls.__new__(cls)
-    names = _COPIED.get(type(program))
+    names = _LOADED_COPIED.get(type(program))
     if names is None:
-        names = _copied_slots(type(program))
+        names = _copied(type(program))
     for name in names:
         try:
             setattr(generic, name, getattr(program, name))
