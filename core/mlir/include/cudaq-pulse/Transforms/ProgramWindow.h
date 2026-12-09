@@ -49,7 +49,8 @@ mlir::LogicalResult windowFunction(mlir::Operation *main, int64_t start,
 /// acquisition restart together. Fails where windowFunction
 /// fails, or where a tone's state at `start` is not a number known when the
 /// program compiles (a tone changed in a measured branch, or by a value
-/// known only at run time).
+/// known only at run time), or where the arms of a measured branch before
+/// `start` leave a tone in different states there.
 mlir::OwningOpRef<mlir::ModuleOp>
 programWindow(mlir::ModuleOp module, int64_t start, int64_t end,
               const std::map<int64_t, double> &gapPhases, double restartNs,

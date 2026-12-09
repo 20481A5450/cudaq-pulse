@@ -1157,3 +1157,91 @@ def test_a_loop_whose_lines_drift_apart_is_refused_where_no_split_exists():
     text = str(info.value)
     assert "rounds would be written out" in text
     assert "nor with an earlier place for a cut before it" in text
+
+
+@pulse.kernel(unroll_threshold=0)
+def reset_rounds(q, rounds: int):
+    """Active reset: a measured branch drives the qubit's native tone back
+    to the ground state, and the round then changes that tone's phase."""
+    d, r = get_drive_line(q), get_readout_line(q)
+    for _ in range(rounds):
+        drive(d, gaussian(40, 0.2, 10.0))
+        sync(d, r)
+        m = readout(r, square(200, 0.05))
+        sync(d, r)
+        if m:
+            drive(d, gaussian(40, 0.4, 10.0))
+        sync(d, r)
+        shift_phase(d.tone, 0.4)
+
+
+def test_a_conditional_reset_on_a_native_tone_keeps_its_cut():
+    """Both arms of the reset leave the tone in one state at a round's
+    start, so a split cuts there."""
+    one = Controller(
+        drive_lines=[0],
+        readout_lines=[0],
+        supports=NO_LOOPS,
+        max_line_instructions={"drive": 20},
+        shot=Shot(
+            programs_per_shot=16,
+            program_gap=2000.0,
+            tones_across_programs="continue",
+            cut_at="round",
+        ),
+    )
+    whole = pulse.compile(
+        reset_rounds,
+        quantum_system=LADDER,
+        control_system=dataclasses.replace(one, max_line_instructions=None, shot=None),
+    ).lower(Q[0], 6)
+    stitched, starts = split_phases(reset_rounds, one, "asap", Q[0], 6)
+    assert stitched is not None and len(starts) > 1
+    assert_same_phases(stitched, pulse_phases(whole.export_to_controller()), starts)
+
+
+@pulse.kernel(unroll_threshold=0)
+def branch_then_early_retune(a, b, c):
+    """A drive in a measured branch on db (cycles 60 to 76), then a loop
+    whose changes of db's tone come after it in the program and start at
+    cycle 0: the tone's detuned phase at a later cut depends on whether the
+    branch ran."""
+    da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    rb = get_readout_line(b)
+    sync(db, rb)
+    m = readout(rb, square(60, 0.05))
+    sync(db, rb)
+    if m:
+        drive(db, square(16, 0.07))
+    for _ in range(2):
+        drive(da, square(20, 0.05))
+        shift_phase(db.tone, 2.8236)
+        drive(da, square(48, 0.03))
+        shift_frequency(db.tone, -1.0e6)
+        sync(db, da)
+    drive(db, square(24, 0.02))
+    sync(da, db, dc, rb)
+    drive(da, square(4, 0.01))
+    drive(db, square(4, 0.01))
+    sync(da, db, dc, rb)
+
+
+def test_a_cut_after_a_branch_whose_arms_leave_a_tone_apart_is_refused():
+    lowered = pulse.compile(
+        branch_then_early_retune, quantum_system=LADDER, control_system=THREE, schedule="asap"
+    ).lower(Q[0], Q[1], Q[2])
+    whole = pulse_phases(lowered.export_to_controller())
+    places, _ = legal_cuts(lowered.export_to_controller()["events"], True)
+    refused = 0
+    for place in places:
+        try:
+            pieces = programs_at(lowered, [place], 0.0)
+        except CompilationError as error:
+            assert "depends on the branch's outcome" in str(error) or OUT_OF_ORDER in str(error)
+            refused += "depends on the branch's outcome" in str(error)
+            continue
+        stitched = []
+        for piece, start in zip(pieces, [0, place], strict=True):
+            stitched += pulse_phases(piece.export_to_controller(), start)
+        assert_same_phases(stitched, whole, place)
+    assert refused

@@ -1460,6 +1460,11 @@ far enough in, and is then refused. A schedule may start an operation on
 a tone before one that comes before it in the program (a ``set_phase``
 before the ``shift_phase`` it follows, a drive before the changes of its
 tone in a loop's later rounds); no cut lies between two such operations.
+A measured ``if`` before a cut is walked both ways: where its arms leave
+every tone in one state at the cut (a conditional reset on the qubit's
+own tone does), the next program starts in it; where they do not (a pulse
+in one arm moves its tone's time past a change the schedule starts
+earlier), no cut lies there.
 Each tone played on both sides of a cut starts the
 next program in the state the whole program leaves it in, by a
 ``set_frequency`` and a ``set_phase`` at its start (counted as instructions

@@ -39,7 +39,9 @@ tone it plays, H the time from the shot's start to the program's start
 moved: its probe and its acquisition restart together. A cut never lies
 between two operations of one tone that the schedule starts out of program
 order (a set_phase before the shift it follows, a drive before the changes
-of its tone that come before it): the window there is refused.
+of its tone that come before it): the window there is refused. A measured
+branch before a cut is walked both ways; a cut where its arms leave a tone
+in different states is refused.
 """
 
 from __future__ import annotations
@@ -306,8 +308,13 @@ class _Cutter:
     def tones_at(self, cut: int) -> dict[int, tuple[float, int]]:
         found = self.tones.get(cut)
         if found is None:
-            with self.lowered._lock:
-                found = self.tones[cut] = self.module.window_tones(cut)
+            try:
+                with self.lowered._lock:
+                    found = self.tones[cut] = self.module.window_tones(cut)
+            except ValueError as error:
+                raise CompilationError(
+                    f"the program cannot be cut at cycle {cut}: {error}", code="controller_limit"
+                ) from None
         return found
 
     def piece(self, starts: Sequence[int], end: int) -> ScheduledKernel:

@@ -708,31 +708,78 @@ bool tonesAt(mlir::ModuleOp whole, int64_t start, double clockGHz,
             "state there is known only when the program runs";
     return false;
   }
-  ExecutionWalker walker(clockGHz, Path{});
-  if (!walker.run(first)) {
-    error = "the tones' state at the cut: " + walker.error;
-    return false;
-  }
+  // Each tone's state at the cut on the path that gives every measurement
+  // `outcome` (nullopt: none, so the walk skips each measured branch).
   const double startNs = static_cast<double>(start) / clockGHz;
-  for (auto &[root, tone] : walker.toneStates()) {
-    if (!root)
-      continue;
-    auto id = root->getAttrOfType<mlir::IntegerAttr>(kWindowRootAttr);
-    if (!id)
-      continue;
-    if (!tone.frequencyHz.isConstant() || !tone.frameFrequencyHz.isConstant() ||
-        !tone.phase.isConstant()) {
-      error = "a tone's state at the cut is not a number known when the "
-              "program compiles";
+  auto statesOn = [&](std::optional<int64_t> outcome,
+                      std::map<int64_t, ToneAt> &found,
+                      bool &branched) -> bool {
+    Path path;
+    for (int pass = 0;; ++pass) {
+      ExecutionWalker walker(clockGHz, path);
+      if (!walker.run(first)) {
+        error = "the tones' state at the cut: " + walker.error;
+        return false;
+      }
+      if (!walker.undecided.empty() && outcome && pass < 64) {
+        for (const MeasurementKey &key : walker.undecided)
+          path[key] = *outcome;
+        continue;
+      }
+      branched = !walker.undecided.empty();
+      for (auto &[root, tone] : walker.toneStates()) {
+        if (!root)
+          continue;
+        auto id = root->getAttrOfType<mlir::IntegerAttr>(kWindowRootAttr);
+        if (!id)
+          continue;
+        if (!tone.frequencyHz.isConstant() ||
+            !tone.frameFrequencyHz.isConstant() || !tone.phase.isConstant()) {
+          error = "a tone's state at the cut is not a number known when the "
+                  "program compiles";
+          return false;
+        }
+        double detuning =
+            tone.frequencyHz.constant - tone.frameFrequencyHz.constant;
+        double phase = tone.phase.constant + detuning * (2.0 * M_PI) * 1.0e-9 *
+                                                 (startNs - tone.timeNs);
+        found[id.getInt()] = {tone.frequencyHz.constant,
+                              tone.frameFrequencyHz.constant,
+                              std::remainder(phase, 2.0 * M_PI)};
+      }
+      return true;
+    }
+  };
+  bool undecided = false;
+  if (!statesOn(std::nullopt, tones, undecided))
+    return false;
+  if (undecided) {
+    // A measured branch before the cut: walk its arms both ways. A pulse in
+    // one moves its tone's time, which a change after it that the schedule
+    // starts earlier then takes effect at. Where the arms leave every tone
+    // in one state, the next program starts in it; else the cut is refused.
+    std::map<int64_t, ToneAt> taken, skipped;
+    bool unused = false;
+    if (!statesOn(1, taken, unused) || !statesOn(0, skipped, unused))
+      return false;
+    auto same = [](const ToneAt &x, const ToneAt &y) {
+      return std::abs(x.frequencyHz - y.frequencyHz) < 1.0e-6 &&
+             std::abs(x.frameFrequencyHz - y.frameFrequencyHz) < 1.0e-6 &&
+             std::abs(std::remainder(x.phase - y.phase, 2.0 * M_PI)) < 1.0e-9;
+    };
+    bool agree = taken.size() == skipped.size();
+    for (auto &[id, tone] : taken) {
+      auto other = skipped.find(id);
+      agree = agree && other != skipped.end() && same(tone, other->second);
+    }
+    if (!agree) {
+      error = "a measured branch before the cut leaves a tone in a state at "
+              "the cut that depends on the branch's outcome (a pulse in one "
+              "arm moves the tone's time past a change the schedule starts "
+              "earlier)";
       return false;
     }
-    double detuning =
-        tone.frequencyHz.constant - tone.frameFrequencyHz.constant;
-    double phase = tone.phase.constant +
-                   detuning * (2.0 * M_PI) * 1.0e-9 * (startNs - tone.timeNs);
-    tones[id.getInt()] = {tone.frequencyHz.constant,
-                          tone.frameFrequencyHz.constant,
-                          std::remainder(phase, 2.0 * M_PI)};
+    tones = std::move(taken);
   }
   // The last set_phase of each tone before the cut: from there the tone's
   // phase is what it was set to, whatever the gaps before added.
