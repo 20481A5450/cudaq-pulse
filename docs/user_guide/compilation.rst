@@ -220,7 +220,7 @@ Options, all keyword-only:
    ``MERGE_WAITS`` (join constant waits in a row on one line),
    ``SIMPLIFY_CONTROL_FLOW`` (remove syncs that order nothing, inline blocks
    that take no time, remove loops that run once or never), ``FOLD_PHASES``
-   (fold frame changes into drives), ``FUSE_PULSES`` (merge square pulses in
+   (fold tone changes into drives), ``FUSE_PULSES`` (merge square pulses in
    a row) and ``HOIST_LOOP_INVARIANTS`` (move loop-invariant operations out
    of loops). An unknown name is a ``ValueError`` that names the closest. See
    :doc:`../architecture/mlir_passes`.
@@ -335,7 +335,7 @@ busy), in any iteration of the loops around them. A window is such a stretch of 
 least ``threshold``, an ``int`` of clock cycles or a time
 (``100 * pulse.ns``); a stretch of exactly the threshold is one. A window
 ends at the next operation on the line or at the qudit's tone, where a
-``sync`` of the line meets, and where the kernel changes the tone's frame.
+``sync`` of the line meets, and where the kernel changes the tone's state.
 A ``wait`` the kernel writes is an operation and is kept: only the gaps the
 schedule made are windows. The idle before a qudit's first operation and
 after its last is left alone unless the rule says ``leading=True`` or
@@ -431,7 +431,7 @@ the operation. What the report says is what the program plays: compiling
 checks that every fill plays a pulse and runs as many times as the rounds
 of the windows it fills. A phase shift of the kernel in front of a window is folded,
 as the passes fold it, into the pulse after it, which may be the fill's:
-the fill plays in the shifted frame. Each gap is
+the fill plays at the shifted phase of the tone. Each gap is
 written to the cycle, so one fill gives one program under every schedule
 policy. Under ``"rcp"`` and ``"alap_rcp"`` a fill's pulses take drive lanes
 like any pulse, and those policies give each lane one time it is free from:
