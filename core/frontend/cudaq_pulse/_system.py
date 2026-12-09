@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from functools import partial
 from itertools import repeat
-from operator import attrgetter, itemgetter
+from operator import attrgetter, itemgetter, methodcaller
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -3626,12 +3626,30 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _component_kinds() -> dict[str, Mapping[str, type[Any]]]:
+def _atoms(load: bool) -> Any:
+    """The neutral-atom module, loaded when *load* is true; else the module
+    if a program has loaded it, or None: a value of its types exists only
+    once it is loaded, so a file without atoms never loads it."""
+    import sys
+
+    module = sys.modules.get(f"{__package__}.quantum_systems.neutral_atom")
+    if module is None and load:
+        from .quantum_systems import neutral_atom as module
+    return module
+
+
+def _component_kinds(load: bool = False) -> dict[str, Mapping[str, Any]]:
     """The modality components of a qudit a system file holds, by the member
-    they set and the kind it writes."""
+    they set and the kind it writes; with *load*, the neutral-atom ones are
+    loaded (else ``None`` until a program loads them)."""
     from .quantum_systems.base import _DRIVE_KINDS, DispersiveReadout
 
-    return {"drive": _DRIVE_KINDS, "readout": {"dispersive": DispersiveReadout}}
+    atoms = _atoms(load)
+    fluorescence = None if atoms is None else atoms.FluorescenceReadout
+    return {
+        "drive": _DRIVE_KINDS,
+        "readout": {"dispersive": DispersiveReadout, "fluorescence": fluorescence},
+    }
 
 
 def _component_data(member: str, component: Any) -> dict[str, Any] | None:
@@ -3681,25 +3699,44 @@ def _qudit_data(q: Any) -> dict[str, Any]:
     return data
 
 
-def _model_kinds() -> dict[str, type]:
-    """The simulation models a system file holds, by the kind it writes."""
+def _model_kinds(load: bool = False) -> dict[str, Any]:
+    """The simulation models a system file holds, by the kind it writes;
+    with *load*, the neutral-atom one is loaded (else ``None`` until a
+    program loads it)."""
     from .quantum_systems.models import SimulationModel, TransmonModel
 
-    return {"transmon": TransmonModel, "generic": SimulationModel}
+    atoms = _atoms(load)
+    return {
+        "transmon": TransmonModel,
+        "generic": SimulationModel,
+        "neutral_atom": None if atoms is None else atoms.NeutralAtomModel,
+    }
+
+
+# The keys a model of each kind holds besides its kind: the levels it gives
+# qudits, or the keywords it is made with.
+_MODEL_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {"transmon": ("levels",), "generic": ("levels",), "neutral_atom": ("c6_hz_um6",)}
+)
 
 
 def _model_data(model: Any) -> dict[str, Any] | None:
-    """A simulation model as data: its kind and the levels it gives qudits."""
+    """A simulation model as data: its kind and the levels it gives qudits,
+    or the keywords it is made with."""
     if model is None:
         return None
-    kind = next((k for k, cls in _model_kinds().items() if type(model) is cls), None)
+    kinds = _model_kinds()
+    kind = next((k for k, cls in kinds.items() if type(model) is cls), None)
     if kind is None:
         raise InvalidValueError(
-            f"a system file holds the simulation models transmon and generic only; "
-            f"{type(model).__name__} is neither, so give the quantum system by registered name"
+            f"a system file holds the simulation models {', '.join(kinds)} only; "
+            f"{type(model).__name__} is none of them, so give the quantum system by "
+            "registered name"
         )
     data: dict[str, Any] = {"kind": kind}
-    if model._levels:
+    if kind == "neutral_atom":
+        data["c6_hz_um6"] = model.c6_hz_um6
+    elif model._levels:
         data["levels"] = {str(q): n for q, n in model._levels.items()}
     return data
 
@@ -3729,7 +3766,8 @@ def _quantum_data(target: _Description) -> dict[str, Any]:
 # of a frequency in Hz (or of none given; _device adds a float type it has
 # looked at, as numpy.float64), and whether some types are all among them.
 _READOUT = itemgetter("readout")
-_READOUT_HZ = itemgetter("frequency_hz")
+# A readout without a frequency (a FluorescenceReadout) writes none.
+_READOUT_HZ = methodcaller("get", "frequency_hz")
 _HZ_TYPES = {float, int, type(None)}
 _ONLY_HZ = _HZ_TYPES.issuperset
 
@@ -3911,11 +3949,11 @@ class _Reader:
     def component(self, data: Any, path: str, member: str) -> Any:
         """A qudit's *member* (``drive`` or ``readout``): the component of the
         kind *data* names, with its fields."""
-        kinds = _component_kinds()[member]
         if not isinstance(data, Mapping):
             self.problem(path, f"must be a mapping, got {type(data).__name__}", data)
             return None
         kind = data.get("kind")
+        kinds = _component_kinds(load=kind == "fluorescence")[member]
         made = kinds.get(kind) if isinstance(kind, str) else None
         if made is None:
             self.problem(
@@ -3926,7 +3964,7 @@ class _Reader:
             )
             return None
         known = made._fields
-        if member == "readout" and not {"error_1to0", "error_0to1"}.isdisjoint(data):
+        if kind == "dispersive" and not {"error_1to0", "error_0to1"}.isdisjoint(data):
             # Written before the readout stated its confusion matrix: its two
             # assignment errors are that matrix of two levels.
             data = _two_level_confusion(data, path, self)
@@ -4099,14 +4137,27 @@ class _Reader:
     def model(self, data: Any, path: str) -> Any:
         if data is None:
             return None
-        entry = self.mapping(data, path, ("kind", "levels"))
+        if not isinstance(data, Mapping):
+            self.problem(path, f"must be a mapping, got {type(data).__name__}", data)
+            return None
+        kind = data.get("kind")
+        kinds = _model_kinds(load=kind == "neutral_atom")
+        cls = kinds.get(kind) if isinstance(kind, str) else None
+        if cls is None:
+            self.problem(f"{path}.kind", f"must be one of {', '.join(kinds)}", kind)
+            return None
+        entry = self.mapping(data, path, ("kind", *_MODEL_KEYS[str(kind)]))
         if entry is None:
             return None
-        kinds = _model_kinds()
-        cls = kinds.get(str(entry.get("kind")))
-        if cls is None:
-            self.problem(f"{path}.kind", f"must be one of {', '.join(kinds)}", entry.get("kind"))
-            return None
+        if kind == "neutral_atom":
+            if "c6_hz_um6" not in entry:
+                self.problem(
+                    f"{path}.c6_hz_um6",
+                    "is missing",
+                    fix="give the van der Waals coefficient C6 / h in Hz um^6",
+                )
+                return None
+            return self.build(f"{path}.c6_hz_um6", cls, c6_hz_um6=entry["c6_hz_um6"])
         levels = entry.get("levels")
         if isinstance(levels, Mapping):
             try:
