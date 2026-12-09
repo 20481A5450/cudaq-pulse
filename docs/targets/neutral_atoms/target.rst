@@ -260,7 +260,7 @@ covers itself. A system file holds the model as
 "error_0to1": ...}``. The pair terms add: the state with every atom in its
 Rydberg level turns at their sum. When ``dt_ns`` is left out, the default
 step is shortened to a twentieth of the period of the sum of all pair
-terms; a ``dt_ns`` given is used as given, with a warning that names that
+terms or less, a whole fraction of a clock cycle; a ``dt_ns`` given is used as given, with a warning that names that
 sum and the strongest pair when it is longer.
 
 How fast a drive line's output may change

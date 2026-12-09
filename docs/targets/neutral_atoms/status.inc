@@ -42,6 +42,11 @@
      - Built
      - ``FluorescenceReadout(error_1to0=..., error_0to1=...)``, a readout
        reported through its two assignment errors.
+   * - A shipped system: an array of atoms in a row or on a grid
+     - Built
+     - ``pulse.quantum_system("atom_array:N")`` (``"atom_array:N:grid"``),
+       or ``quantum_systems.neutral_atom.atom_array(n)``, with illustrative
+       values; :doc:`/targets/neutral_atoms/atom_array`.
    * - How fast a drive line's output may change
      - Built
      - ``DriveLine(i, max_slew_per_ns=...)`` or the controller's
@@ -57,4 +62,3 @@ Coming next, with no date given:
   to atom;
 - for many atoms, dropping the states a blockade makes unreachable;
 - an atom lost from its trap while it is imaged;
-- a shipped neutral-atom system, and its page.

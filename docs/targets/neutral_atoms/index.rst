@@ -10,7 +10,8 @@ atom's ground levels and a Rydberg level above them through which two atoms
 interact. The target is in development: an atom's levels and their
 carriers, its decay per transition, the blockade of two atoms and the
 limits of its drive lines run today, and :doc:`target` says what comes
-next. It has no shipped system yet.
+next. The shipped system ``atom_array:N`` is an array of such atoms, with
+illustrative values.
 
 .. list-table:: The pages of this target
    :header-rows: 1
@@ -22,6 +23,10 @@ next. It has no shipped system yet.
      - The atom and its lines, each part that runs today shown by an
        example and what it prints, how it maps onto the library, and the
        table of what runs today and what comes next.
+   * - :doc:`atom_array`
+     - The shipped system ``atom_array:N``: its sites, its interaction, its
+       coherence and imaging, how a program addresses it and a control
+       system for it, read from the system itself.
    * - Tutorials, below
      - The tutorials that run on this target, under their use cases.
    * - Examples, below
@@ -72,3 +77,4 @@ against closed forms:
    :hidden:
 
    target
+   atom_array

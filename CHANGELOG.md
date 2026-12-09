@@ -30,6 +30,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   kernel that gets a coupling line and takes its qudits as `Qudit`
   parameters does not compile yet, and is a problem at its path. The file
   format and its keys are unchanged.
+- **A shipped neutral-atom system, `atom_array:N`.**
+  `pulse.quantum_system("atom_array:16")` (or `"atom_array:16:grid"`, and
+  `cudaq_pulse.quantum_systems.neutral_atom.atom_array(16)`) is an array of
+  atoms 5 um apart under `NeutralAtomModel`, each with a 2 MHz Rabi rate at
+  amplitude 1, a `FluorescenceReadout`, a Rydberg lifetime of 150 us and a
+  ground-Rydberg T2* of 4 us. The values are illustrative, of the order the
+  public literature reports, as its `attribution` says. It ships no control
+  system. Its page is `docs/targets/neutral_atoms/atom_array.rst`. The
+  neutral-atom module is loaded only when the name is looked up.
 - **A system file holds atoms.** `as_dict()` writes a `NeutralAtomModel`
   as `{"kind": "neutral_atom", "c6_hz_um6": ...}` and a `FluorescenceReadout` as `{"kind": "fluorescence", "error_1to0":
   ..., "error_0to1": ...}`, the keywords each is made with, and
