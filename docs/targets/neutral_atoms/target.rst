@@ -252,9 +252,12 @@ term for each pair of atoms a program simulates, while it simulates: the
 system, its compiled programs and their exports hold no pair terms, so a
 program on atoms compiles and exports the same with or without the model.
 It simulates on the CPU, two levels per atom, and refuses by name more
-levels, the GPU, two or more atoms without sites, a system file, and a
+levels, the GPU, two or more atoms without sites, and a
 ``residual_zz`` entry of the system with ``levels=(1, 1)`` on a pair it
-covers itself. The pair terms add: the state with every atom in its
+covers itself. A system file holds the model as
+``{"kind": "neutral_atom", "c6_hz_um6": ...}``, and a qudit's
+``FluorescenceReadout`` as ``{"kind": "fluorescence", "error_1to0": ...,
+"error_0to1": ...}``. The pair terms add: the state with every atom in its
 Rydberg level turns at their sum. When ``dt_ns`` is left out, the default
 step is shortened to a twentieth of the period of the sum of all pair
 terms; a ``dt_ns`` given is used as given, with a warning that names that
