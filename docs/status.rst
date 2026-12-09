@@ -62,9 +62,11 @@ not in this repository.
        schedule passes, run on a module (``cudaq-pulse-opt`` or a C++
        host), also place calls on lines with a delay, and under limits on
        controllers whose starts are not known exactly. A gate is written
-       as a kernel or as text, and ``QuantumSystem.replace(mlir_definitions=...)``
-       gives a system its gates. Not available yet: a new definition in a
-       loaded program without loading it again.
+       as a kernel or as text, a gate that gets coupling lines as text for
+       now, and ``QuantumSystem.replace(mlir_definitions=...)`` gives a
+       system its gates. Not available yet: a new definition in a loaded
+       program without loading it again, and a gate that gets coupling
+       lines written as a kernel.
        See :doc:`tutorials/by_use_case/calibration_database`.
      - Give the system the new definition
        (``QuantumSystem.replace(mlir_definitions=...)``), and load the shot

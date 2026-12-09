@@ -26,7 +26,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is not a definition (a parameter neither `float` nor `Qudit`, a float it
   needs while it traces, a return other than measurements, a loop it keeps)
   is a problem at `calibrations.definitions.<name>`, listed with the
-  others. The file format and its keys are unchanged.
+  others. A gate that gets coupling lines is written as text for now: a
+  kernel that gets a coupling line and takes its qudits as `Qudit`
+  parameters does not compile yet, and is a problem at its path. The file
+  format and its keys are unchanged.
 - **Coupling lines in calibration definitions.** A definition in a system
   file's `"calibrations"` block may get coupling lines
   (`pulse.get_coupling_line` of one or more of its qudits) and drive them at
