@@ -3638,12 +3638,15 @@ def _atoms(load: bool) -> Any:
     return module
 
 
+_CATS = f"{__package__}.quantum_systems.cat"
+
+
 def _cats_module(load: bool) -> Any:
     """The cat-qubit module, loaded when *load* is true; else the module if
     a program has loaded it, or None (as ``_atoms``)."""
     import sys
 
-    module = sys.modules.get(f"{__package__}.quantum_systems.cat")
+    module = sys.modules.get(_CATS)
     if module is None and load:
         from .quantum_systems import cat as module
     return module
@@ -3743,6 +3746,15 @@ def _model_data(model: Any) -> dict[str, Any] | None:
     or the keywords it is made with."""
     if model is None:
         return None
+    from .quantum_systems.models import SimulationModel, TransmonModel
+
+    made = type(model)
+    if made is TransmonModel or made is SimulationModel:
+        # The models every installation has: no other kind is looked up.
+        plain: dict[str, Any] = {"kind": "transmon" if made is TransmonModel else "generic"}
+        if model._levels:
+            plain["levels"] = {str(q): n for q, n in model._levels.items()}
+        return plain
     kinds = _model_kinds()
     kind = next((k for k, cls in kinds.items() if type(model) is cls), None)
     if kind is None:
@@ -4217,11 +4229,14 @@ class _Reader:
         def by_qudit(key: str, value: Any) -> Any:
             if not isinstance(value, Mapping):
                 return value
-            try:
-                return {int(q): v for q, v in value.items()}
-            except ValueError:
+            # Qudit indices as written by as_dict: "0", never " 0" or "00".
+            if not all(
+                isinstance(q, str) and q.isascii() and q.isdigit() and q == str(int(q))
+                for q in value
+            ):
                 self.problem(f"{path}.{key}", "keys must be qudit indices", value)
                 return None
+            return {int(q): v for q, v in value.items()}
 
         missing = False
         for key, fix in (

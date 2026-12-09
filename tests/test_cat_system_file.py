@@ -109,7 +109,7 @@ def test_a_model_it_cannot_make_is_refused_by_name(kwargs, error, message):
 
 
 def test_a_cat_coupling_that_names_its_buffer_first_is_refused():
-    with pytest.raises(pulse.InvalidValueError, match="names its storage first"):
+    with pytest.raises(QuantumSystemDefinitionError, match="names its storage first"):
         _cat(couplings=[Coupling((1, 0), 0.0, control=_PUMP)])
 
 
@@ -178,3 +178,72 @@ def test_a_file_with_cats_loads_the_cat_module(tmp_path):
         "assert qs.couplings[0].operator.__name__ == 'two_photon_exchange'\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_a_new_model_takes_the_couplings_as_they_were_given():
+    from cudaq_pulse.quantum_systems import TransmonModel
+    from cudaq_pulse.quantum_systems.cat import cat_chain
+
+    chain = cat_chain(2)
+    transmons = chain.replace(model=TransmonModel(levels={0: 3, 1: 3, 2: 3, 3: 3, 4: 2}))
+    assert [c.operator for c in transmons.couplings] == [None, None]
+    assert [c.control for c in transmons.couplings] == [c.control for c in chain.couplings]
+    transmons.as_dict()
+    one = chain.replace(model=CatModel(cats={2: 3}, photons=4.0))
+    assert [c.operator for c in one.couplings] == [None, two_photon_exchange]
+    back = one.replace(model=chain.model)
+    assert back == chain and back.fingerprint == chain.fingerprint
+
+
+@pytest.mark.parametrize(
+    ("cats", "couplings", "path", "message"),
+    [
+        ({0: 1, 2: 40}, None, "model.cats", "names the buffer 40, which is not a qudit"),
+        ({7: 1}, None, "model.cats", "names the storage 7"),
+        ({0: 1}, [], "model.cats", "names the cat of storage 0 and buffer 1, which no coupling"),
+    ],
+)
+def test_cats_the_system_does_not_hold_are_refused(cats, couplings, path, message):
+    with pytest.raises(QuantumSystemDefinitionError) as error:
+        _cat(CatModel(cats=cats, photons=4.0), couplings=couplings)
+    found = {p.path: p.message for p in error.value.problems}
+    assert path in found and message in found[path], found
+
+
+def test_a_file_whose_cats_name_a_qudit_it_does_not_hold_is_refused():
+    from cudaq_pulse.quantum_systems.cat import cat_chain
+
+    data = _through_json(cat_chain(2).as_dict())
+    data["model"]["cats"] = {"0": 1, "2": 40}
+    with pytest.raises(QuantumSystemDefinitionError) as error:
+        pulse.QuantumSystem.from_dict(data)
+    assert [p.path for p in error.value.problems] == ["model.cats"]
+
+
+def test_a_cat_coupling_that_names_its_buffer_first_is_refused_at_its_path_in_a_file():
+    from cudaq_pulse.quantum_systems.cat import cat_chain
+
+    data = _through_json(cat_chain(2).as_dict())
+    data["couplings"][0]["qudits"] = [1, 0]
+    data["controls"][0]["qudits"] = [1, 0]
+    with pytest.raises(QuantumSystemDefinitionError) as error:
+        pulse.QuantumSystem.from_dict(data)
+    found = {p.path: p.message for p in error.value.problems}
+    assert list(found) == ["couplings[0].qudits"], found
+    assert "names the buffer 1 first" in found["couplings[0].qudits"]
+
+
+def test_a_model_class_that_needs_arguments_is_named():
+    with pytest.raises(
+        pulse.InvalidTypeError, match=r"model=CatModel is a class .* model=CatModel\(\.\.\.\)"
+    ):
+        _cat(CatModel)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("key", [" 0", "00", "0 ", "+0"])
+def test_a_file_s_cats_keys_are_qudit_indices_as_written(key):
+    data = _through_json(_cat().as_dict())
+    data["model"]["cats"] = {key: 1}
+    with pytest.raises(QuantumSystemDefinitionError) as error:
+        pulse.QuantumSystem.from_dict(data)
+    assert "model.cats" in {p.path for p in error.value.problems}

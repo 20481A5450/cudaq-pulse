@@ -56,15 +56,21 @@ class CatModel(_TrajectoryOscillatorModel):
     qudit's code states are its levels 0 and 1.
 
     ``levels`` sets qudits' levels as ``OscillatorModel`` does; the storage's
-    anharmonicity is its self-Kerr. A register of at most ``dense_up_to``
-    levels in all is simulated as a density matrix, a larger one by quantum
+    anharmonicity is its self-Kerr. With the buffer modeled (the default,
+    ``buffer="modeled"``), a register of at most ``dense_up_to`` levels in
+    all is simulated as a density matrix, a larger one by quantum
     trajectories, one per shot, each mean with its stated error.
 
-    ``buffer="eliminated"`` simulates each buffer as left out (it needs
-    ``kappa_b`` much larger than g2): each pumped storage then loses photon
-    pairs through ``sqrt(kappa_b) (g2 a^2 + eps_d) / Gamma``, Gamma the
-    buffer's coherence decay rate, read from the same program; the default
-    ``"modeled"`` keeps the buffer as a qudit.
+    ``buffer="eliminated"`` leaves each buffer out of the simulation, for
+    a buffer that loses its photons much faster than the pump moves them:
+    each storage then loses photon pairs through ``sqrt(2 Gamma / (Gamma^2 +
+    w^2)) F_w``, with ``F_w`` the pump's ``g2 a^2`` and the drive's ``eps_d``
+    turning at ``w`` against the buffer and Gamma the buffer's coherence
+    decay rate, read from the same program (``2 (g2 a^2 + eps_d) /
+    sqrt(kappa_b)`` on resonance). A pump that reaches ``4 g2^2 / kappa_b^2
+    > 0.25`` is refused. The storages and the other qudits are simulated as
+    a density matrix on the CPU, up to ``dense_up_to`` levels without the
+    buffers (larger registers are refused), without measurements or shots.
 
     Example::
 
@@ -147,26 +153,74 @@ class CatModel(_TrajectoryOscillatorModel):
         magnitude = np.exp(-(alpha**2) / 2 + n * math.log(alpha) - log_factorial / 2)
         return np.stack([magnitude, magnitude * (-1.0) ** n]).astype(np.complex128)
 
-    def _couples(self, couplings: Sequence[Any]) -> tuple[Any, ...]:
+    def _couples(self, couplings: Sequence[Any], qudits: Mapping[int, Any]) -> tuple[Any, ...]:
         """*couplings* with each one between a storage and its buffer, given
-        no operator, made the two-photon exchange; the others as given."""
+        no operator, made the two-photon exchange; the others as given. Each
+        storage and buffer must be a qudit of the system, and each cat must
+        have its storage-buffer coupling: a ``QuantumSystemDefinitionError``
+        names every one that is not."""
+        from .._errors import Problem, QuantumSystemDefinitionError
+
+        problems = []
+        for storage, buffer in self._cats.items():
+            for role, qudit in (("storage", storage), ("buffer", buffer)):
+                if qudit not in qudits:
+                    problems.append(
+                        Problem(
+                            f"names the {role} {qudit}, which is not a qudit of the system",
+                            path="model.cats",
+                            value=dict(self._cats),
+                            fix="give the qudit indices of each cat's storage and buffer",
+                        )
+                    )
         found = []
-        for coupling in couplings:
-            if (
-                isinstance(coupling, Coupling)
-                and coupling.operator is None
-                and len(coupling.qudits) == 2
-            ):
+        joined: set[int] = set()
+        for i, coupling in enumerate(couplings):
+            if isinstance(coupling, Coupling) and len(coupling.qudits) == 2:
                 a, b = coupling.qudits
                 if self._cats.get(b) == a:
-                    raise InvalidValueError(
-                        f"the coupling of qudits {a} and {b} names the buffer {a} first; a "
-                        f"cat's coupling names its storage first: Coupling(({b}, {a}), ...)"
+                    joined.add(b)
+                    problems.append(
+                        Problem(
+                            f"names the buffer {a} first; a cat's coupling names its storage first",
+                            path=f"couplings[{i}].qudits",
+                            value=[a, b],
+                            fix=f"Coupling(({b}, {a}), ...)",
+                        )
                     )
-                if self._cats.get(a) == b:
-                    coupling = _exchanged(coupling)
+                elif self._cats.get(a) == b:
+                    joined.add(a)
+                    if coupling.operator is None:
+                        coupling = _exchanged(coupling)
             found.append(coupling)
+        for storage, buffer in self._cats.items():
+            if storage not in joined and storage in qudits and buffer in qudits:
+                problems.append(
+                    Problem(
+                        f"names the cat of storage {storage} and buffer {buffer}, which no "
+                        "coupling of the system joins",
+                        path="model.cats",
+                        fix=f"give the cat its exchange: Coupling(({storage}, {buffer}), 0.0, "
+                        "control=...)",
+                    )
+                )
+        if problems:
+            raise QuantumSystemDefinitionError(
+                f"{len(problems)} problem{'s' if len(problems) > 1 else ''} with the cats of the "
+                "CatModel",
+                problems=problems,
+            )
         return tuple(found)
+
+    def _uncouples(self, couplings: Sequence[Any]) -> tuple[Any, ...]:
+        """*couplings* as given before ``_couples`` made them the two-photon
+        exchange, for another model to decide their operator."""
+        return tuple(
+            _plain(c)
+            if c.operator is two_photon_exchange and self._cats.get(c.qudits[0]) == c.qudits[1]
+            else c
+            for c in couplings
+        )
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name in ("_cats", "_photons", "_buffer"):
@@ -214,7 +268,10 @@ class CatModel(_TrajectoryOscillatorModel):
             from ._cat_eliminated import simulate_eliminated
 
             return simulate_eliminated(compiled, target, **options)
-        return _TrajectoryOscillatorModel._simulate(self, compiled, target, **options)
+        found = _TrajectoryOscillatorModel._simulate(self, compiled, target, **options)
+        # Kept on the result, for code_state's code states.
+        vars(found)["_model"] = self
+        return found
 
 
 def _cats(given: Any) -> dict[int, int]:
@@ -259,6 +316,19 @@ def _size(value: Any, where: str) -> float:
             f"{where} must be a positive finite number of photons, got {value!r}"
         )
     return size
+
+
+def _plain(coupling: Any) -> Any:
+    """*coupling* without its operator, with its calibrations and control."""
+    from .base import _NO_CALIBRATIONS
+
+    # The operator's identity rides on its calibrations' content: a plain
+    # dict of them leaves it behind.
+    calibrations = dict(coupling._calibrations) or _NO_CALIBRATIONS
+    control = coupling.control
+    if control is None:
+        return Coupling(coupling.qudits, coupling.strength_hz, calibrations)
+    return Coupling(coupling.qudits, coupling.strength_hz, calibrations, None, control)
 
 
 def _exchanged(coupling: Any) -> Any:

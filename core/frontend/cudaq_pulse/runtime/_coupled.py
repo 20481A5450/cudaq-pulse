@@ -107,9 +107,19 @@ def simulate_coupled(
     if traced:
         dims, _ = _level_attributes(target, lowered.qudits, options["levels"])
         if math.prod(dims) > target.model._dense_up_to:
-            return simulate_trajectories(
+            found = simulate_trajectories(
                 lowered, target, mapping=functools.partial(_Mapping, target=system), **options
             )
+        else:
+            try:
+                found = _compiled(system, lowered)(lowered, target, **options)
+            except _simulate._DivergedError as error:
+                raise diverged(error) from None
+        if getattr(target.model, "code_states", None) is not None:
+            # A model whose qudits encode their qubit in states of its own
+            # (CatModel) keeps itself on its results, for code_state.
+            vars(found)["_model"] = target.model
+        return found
     try:
         return _compiled(system, lowered)(lowered, target, **options)
     except _simulate._DivergedError as error:

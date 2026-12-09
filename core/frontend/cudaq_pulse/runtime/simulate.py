@@ -711,83 +711,6 @@ def _simulate_lowered(
             dt_ns=step,
             clock_ghz=compiled_for.clock_ghz,
         )
-    if getattr(simulates, "code_states", None) is not None:
-        # A model whose qudits encode their qubit in states of its own
-        # (CatModel) keeps itself on its results, for code_state.
-        found = _simulated(
-            lowered,
-            target,
-            simulates,
-            levels=levels,
-            initial_state=initial_state,
-            shots_count=shots_count,
-            seed=seed,
-            backend=backend,
-            t_start=t_start,
-            t_end=t_end,
-            dt_ns=dt_ns,
-            step=step,
-            integrator=integrator,
-            dephasing=dephasing,
-            handlers=handlers,
-            readout=readout,
-            latency_branching=latency_branching,
-            branches=branches,
-            quantum_system=quantum_system,
-            compiled_for=compiled_for,
-        )
-        vars(found)["_model"] = simulates
-        return found
-    return _simulated(
-        lowered,
-        target,
-        simulates,
-        levels=levels,
-        initial_state=initial_state,
-        shots_count=shots_count,
-        seed=seed,
-        backend=backend,
-        t_start=t_start,
-        t_end=t_end,
-        dt_ns=dt_ns,
-        step=step,
-        integrator=integrator,
-        dephasing=dephasing,
-        handlers=handlers,
-        readout=readout,
-        latency_branching=latency_branching,
-        branches=branches,
-        quantum_system=quantum_system,
-        compiled_for=compiled_for,
-    )
-
-
-def _simulated(
-    lowered: Any,
-    target: Any,
-    simulates: Any,
-    *,
-    levels: Any,
-    initial_state: Any,
-    shots_count: Any,
-    seed: Any,
-    backend: str,
-    t_start: float,
-    t_end: Any,
-    dt_ns: Any,
-    step: float,
-    integrator: str,
-    dephasing: str,
-    handlers: Any,
-    readout: Any,
-    latency_branching: bool,
-    branches: Any,
-    quantum_system: Any,
-    compiled_for: Any,
-) -> SimulationResult:
-    """The simulation of *lowered* on *target* by its model *simulates*,
-    or by the path a program that takes expectations or holds a coupling
-    line takes."""
     model: Callable[..., SimulationResult] = simulates._simulate
     try:
         return model(
@@ -816,7 +739,7 @@ def _simulated(
         # them refused it before anything was evolved.
         from ._expectations import simulated
 
-        return simulated(
+        held: SimulationResult = simulated(
             lowered,
             target,
             levels=levels,
@@ -834,6 +757,11 @@ def _simulated(
             readout=readout,
             branches=branches,
         )
+        if getattr(simulates, "code_states", None) is not None:
+            # A model whose qudits encode their qubit in states of its own
+            # (CatModel) keeps itself on its results, for code_state.
+            vars(held)["_model"] = simulates
+        return held
     except UnsupportedError as refused:
         # A program that holds a coupling line is refused by the lowering
         # every other program takes, and simulated by the module that maps

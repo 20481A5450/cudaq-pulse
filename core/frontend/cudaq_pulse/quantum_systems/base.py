@@ -2199,14 +2199,20 @@ class _Description:
         if not clock_ghz > 0:
             raise InvalidValueError(f"clock_ghz must be positive, got {clock_ghz}")
         if isinstance(model, type) and issubclass(model, SimulationModel):
-            model = model()
+            try:
+                model = model()
+            except TypeError as error:
+                raise InvalidTypeError(
+                    f"model={model.__name__} is a class that needs arguments ({error}); "
+                    f"give an instance, as model={model.__name__}(...)"
+                ) from None
         elif model is not None and not isinstance(model, SimulationModel):
             raise InvalidTypeError(
                 "model must be a SimulationModel class or instance, such as TransmonModel, "
                 f"or None; got {model!r}"
             )
         if model is not None and model._couples is not None:
-            couplings = model._couples(couplings)
+            couplings = model._couples(couplings, qudits)
         set_ = object.__setattr__
         set_(self, "name", name)
         set_(self, "qudits", MappingProxyType(dict(qudits)))
@@ -2256,6 +2262,10 @@ class _Description:
                 'qudit of a system with couplings at its dressed frequency, "bare" at its '
                 "frequency_hz"
             )
+        if self.model is not None and self.model._couples is not None:
+            # The operators a model gave its couplings are its own: a new
+            # model, or new couplings, start from the couplings as given.
+            values["couplings"] = self.model._uncouples(self.couplings)
         if "readout_crosstalk" in changes:
             made = _crossed(values, changes, frames)
         else:
