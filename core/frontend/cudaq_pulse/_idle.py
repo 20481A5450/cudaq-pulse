@@ -423,7 +423,10 @@ class _SiteOptions(CompileOptions):
 
 class _IdleKernel:
     """*kernel*, as a dispatcher of a kernel whose idle windows are
-    replaced sees it: each specialization is ``specialize``'s."""
+    replaced sees it: each specialization is ``specialize``'s, or, once
+    its fill was seen to read out (``_seen_reading``), the other way's
+    (``_idle_fills._handed_over``), which gives ``specialize``'s program
+    for a program where it reads nothing."""
 
     __slots__ = ("_kernel",)
 
@@ -437,15 +440,55 @@ class _IdleKernel:
         setattr(self._kernel, name, value)
 
     def _specialize(self, values: tuple[Any, ...], target: Any, options: CompileOptions) -> _Entry:
-        try:
-            return specialize(self._kernel, values, target, options)
-        except NotPlainError as error:
-            branch = error.branch
+        if _seen_reading(options):
+            branch = True
+        else:
+            try:
+                return specialize(self._kernel, values, target, options)
+            except NotPlainError as error:
+                branch = error.branch
         # The fill does more than drive and wait: compiled the other way.
         from ._idle_fills import _handed_over
 
         entry: _Entry = _handed_over(self, values, target, options, branch)
         return entry
+
+
+# By fill function: the guard of what it read when a program of it was seen
+# to read out, sync, branch or send a request (``_idle_fills._handed_over``).
+# While the guard holds, its programs go the other way at once.
+_READ_OUT: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+
+
+def _fills_of(rule: Any) -> list[Any]:
+    """The fill functions of *rule* (one rule, or several)."""
+    rules = getattr(rule, "rules", (rule,))
+    return [one.fill.__pulse_kernel_fn__ for one in rules if one.fill is not None]
+
+
+def _seen_reading(options: CompileOptions) -> bool:
+    """Whether a fill of the rule of *options* was seen to read out, and
+    what it reads is unchanged since."""
+    rule = getattr(options, "idle_replacement", None)
+    if rule is None or not _READ_OUT:
+        return False
+    for fn in _fills_of(rule):
+        guard = _READ_OUT.get(fn)
+        if guard is not None:
+            if guard.check():
+                return True
+            del _READ_OUT[fn]
+    return False
+
+
+def _saw_reading(fns: Any) -> None:
+    """Note that programs of the fill functions *fns* read out
+    (``_seen_reading``)."""
+    from .kernel._guard import build_guard
+
+    for fn in fns:
+        if fn not in _READ_OUT:
+            _READ_OUT[fn] = build_guard(fn)
 
 
 class _FillNames:
@@ -798,57 +841,58 @@ def _found(gaps: Any, lines: list[Any], items: list[Any], options: Any, module: 
     return found
 
 
-# By fill function: whether its code reads its window's length, and by
-# what else its trace depends on (``_read_key``), whether it does more
-# than drive and wait there (``_reads_at_a_branch``). Weak, so that it
-# keeps no fill alive.
-_READS: weakref.WeakKeyDictionary[Any, tuple[bool, dict[tuple[Any, ...], bool]]] = (
-    weakref.WeakKeyDictionary()
-)
+# By fill function: whether its code reads its window's length, the guard
+# of what else its trace reads (globals, closures, attributes: when it
+# fails the answers are dropped), by qudit, length, colour, alignment and
+# system whether it does more than drive and wait there
+# (``_reads_at_a_branch``), and the (system, qudit, length) it was found
+# to (``_reads_there``). Weak, so that it keeps no fill alive.
+_READS: weakref.WeakKeyDictionary[Any, list[Any]] = weakref.WeakKeyDictionary()
 
 
 def _reads_window(fn: Any) -> bool:
-    """Whether the code of fill function *fn* loads its second parameter,
+    """Whether the code of fill function *fn* reads its second parameter,
     the window's length, anywhere (a function it defines included, which
-    takes it as a cell): if not, its trace is the same at every length."""
-    import opcode
+    takes it as a cell), as the tracer decodes it: if not, its trace is
+    the same at every length. Not knowing is reading."""
+    from .kernel import _bytecode_normalize as bc
 
     code = fn.__code__
     if code.co_argcount < 2:
-        return False
-    if code.co_varnames[1] in code.co_cellvars:
         return True
-    singles = {opcode.opmap[name] for name in _LOADS if name in opcode.opmap}
-    pairs = {opcode.opmap[name] for name in _PAIRED_LOADS if name in opcode.opmap}
-    raw = code.co_code
-    extended = opcode.opmap["EXTENDED_ARG"]
-    high = 0
-    for at in range(0, len(raw), 2):
-        op, arg = raw[at], raw[at + 1] | high
-        high = arg << 8 if op == extended else 0
-        if op in singles and arg == 1:
-            return True
-        if op in pairs and 1 in (arg >> 4, arg & 15):
-            return True
-    return False
+    name = code.co_varnames[1]
+    if name in code.co_cellvars:
+        return True
+    return any(
+        arg == name and op in (bc.LOAD_FAST, bc.LOAD_FAST_AND_CLEAR, bc.DELETE_FAST)
+        for op, arg in bc.decode(code).instrs
+    )
 
 
-# The opcodes that load a local variable by its index, and those that load
-# two (each index in four bits), in the Pythons this runs on.
-_LOADS = ("LOAD_FAST", "LOAD_FAST_CHECK", "LOAD_FAST_AND_CLEAR", "LOAD_FAST_BORROW")
-_PAIRED_LOADS = ("LOAD_FAST_LOAD_FAST", "LOAD_FAST_BORROW_LOAD_FAST_BORROW")
+def _may_be_written(gap: Any, part: tuple[int, int], rule: Any) -> bool:
+    """Whether the other way of compiling (``_idle_fills``) can write a
+    fill into the idle part *part* of *gap*, which ``branched``: only where
+    the op the gap ends at is in an arm and nothing else of it is, and not
+    in the idle before the qudit's first op unless the rule asks for it
+    (as ``_idle_windows.kept`` says; a part it would leave alone may be
+    asked about, which costs a trace)."""
+    from ._idle_windows import _ON_QUDIT
 
-
-def _read_key(fn: Any, rest: tuple[Any, ...]) -> tuple[Any, ...] | None:
-    """What a probe of fill function *fn* is cached by: *rest* and what its
-    closure holds, or None where that cannot be a key."""
-    cells = tuple(cell.cell_contents for cell in fn.__closure__ or ())
-    key = (*rest, cells)
-    try:
-        hash(key)
-    except (TypeError, ValueError):
-        return None
-    return key
+    hi = gap.hi
+    if hi is None or not hi.arms:
+        return False
+    if any(
+        event is not None and event.arms
+        for event in (gap.lo, *(event for event, _, _, _ in gap.inner))
+    ):
+        return False
+    return not (
+        gap.first
+        and not rule.leading
+        and not gap.repeats_op
+        and not gap.read_before
+        and not any(what in _ON_QUDIT and a < part[0] for _, a, _, what in gap.inner)
+    )
 
 
 def _reads_at_a_branch(
@@ -859,19 +903,21 @@ def _reads_at_a_branch(
     target: Any,
     options: Any,
 ) -> bool:
-    """Whether the fill of a qudit with a window next to an arm of a branch
-    (``branched``) does more than drive and wait in a window of that
-    length: next to a branch only such a fill may be written, by the other
-    way of compiling (``_idle_fills``). Each fill is traced alone into a
-    window of each such length (``_idle_windows.reads_at``; one length for
-    a fill that does not read its window's length), once: the answer is
-    kept by the fill, its closure, the length, the colour, the alignment
-    and the system (traced on the first qudit that asks)."""
+    """Whether the fill of a qudit with a gap next to an arm of a branch
+    that the other way of compiling can write (``_may_be_written``) does
+    more than drive and wait in a window of that length: there only such a
+    fill is written, by that way (``_idle_fills``). The fill is traced
+    alone into such a window (``_idle_windows.reads_at``; at one length for
+    a fill that does not read its window's length). The answer is kept by
+    the fill, the qudit, the length, the colour, the alignment and the
+    system, while the fill's guard holds (what else it reads)."""
     from ._idle_windows import reads_at
+    from .kernel._guard import build_guard
 
     per = getattr(rule, "per", None)
     chosen = _chosen(rule) if per is None else None
     system: Any = None
+    checked: dict[Any, list[Any]] = {}
     for qudit, listed in found.items():
         if per is not None:
             if qudit not in per:
@@ -882,36 +928,58 @@ def _reads_at_a_branch(
         else:
             own, cycles = rule, threshold
         fn = own.fill.__pulse_kernel_fn__
-        entry = _READS.get(fn)
+        entry = checked.get(fn)
         if entry is None:
-            entry = _READS[fn] = (_reads_window(fn), {})
-        by_length, known = entry
+            # Once per fill and call: its guard asked here.
+            entry = _READS.get(fn)
+            if entry is None or not entry[1].check():
+                entry = _READS[fn] = [_reads_window(fn), build_guard(fn), {}, set()]
+            checked[fn] = entry
+        by_length, _, known, reading = entry
         if system is None:
-            system = (target.fingerprint, id(options.machine))
+            system = target.fingerprint
         colour = None if colours is None else colours[0].get(qudit)
-        if not by_length:
-            # One answer for every length: once known to be no, the
-            # qudit's gaps need not be looked at.
-            key = _read_key(fn, (*system, None, colour, own.align))
-            if key is not None and known.get(key) is False:
-                continue
+        if not by_length and known.get((system, qudit, None, colour, own.align)) is False:
+            # One answer for every length of the qudit's windows, known.
+            continue
         lengths = {
-            b - a for gap in listed if gap.branched() for a, b in gap.idle() if b - a >= cycles
+            b - a
+            for gap in listed
+            if gap.branched()
+            for a, b in gap.idle()
+            if b - a >= cycles and _may_be_written(gap, (a, b), own)
         }
         if not lengths:
             continue
         if not by_length:
             lengths = {min(lengths)}
         for length in sorted(lengths):
-            key = _read_key(fn, (*system, length if by_length else None, colour, own.align))
-            answer = None if key is None else known.get(key)
+            key = (system, qudit, length if by_length else None, colour, own.align)
+            answer = known.get(key)
             if answer is None:
-                answer = reads_at(rule, target.qudits[qudit], length, colours, target, options)
-                if key is not None:
-                    known[key] = answer
+                answer = known[key] = reads_at(
+                    rule, target.qudits[qudit], length, colours, target, options
+                )
             if answer:
+                reading.add((system, qudit, key[2]))
                 return True
     return False
+
+
+def _reads_there(rule: Any, target: Any, qudit: int, cycles: int) -> bool:
+    """Whether the fill *rule* gives *qudit* was traced alone
+    (``_reads_at_a_branch``) and found to read out in a window of *cycles*
+    on *target*, while what it reads is unchanged."""
+    per = getattr(rule, "per", None)
+    own = rule if per is None else per.get(qudit, (None,))[0]
+    if own is None or own.fill is None:
+        return False
+    entry = _READS.get(own.fill.__pulse_kernel_fn__)
+    if entry is None:
+        return False
+    reading = entry[3]
+    system = target.fingerprint
+    return (system, qudit, cycles if entry[0] else None) in reading
 
 
 def _cycles(threshold: int | Time, clock_ghz: float) -> int:

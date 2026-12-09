@@ -59,8 +59,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   meet, for every fill. A fill that only drives and waits, whatever names its
   code uses, compiles to the same program as before: a window next to an
   arm of a branch is left alone for it, as it was. Whether a fill reads out
-  there is found by tracing it alone, once per fill and window length (once
-  in all for a fill that does not read its window's length).
+  there is found by tracing it alone into such a window it could fill; the
+  answer is kept by the fill, the qudit, the window's length (where the
+  fill's code reads it), the colour, the alignment and the quantum system,
+  for as long as what else the fill reads (globals, closures, attributes)
+  is unchanged.
 - **Several idle-replacement rules at once: `compiled.replace_idle(rule_a,
   rule_b)`.** Rules that each name their own qudits (`qudits=[...]`, no
   qudit in two) fill one program: the windows are found once, each qudit's

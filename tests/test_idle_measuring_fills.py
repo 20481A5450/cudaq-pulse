@@ -7,12 +7,23 @@ each, and what stays refused."""
 
 from __future__ import annotations
 
+import sys
+import weakref
+
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import ControlSystem, _idle, _idle_fills, _idle_windows
 from cudaq_pulse.classical import Link
 
 from tests._handles import Q
+
+
+@pytest.fixture(autouse=True)
+def _nothing_seen_before(monkeypatch):
+    """Each test starts with no fill seen to read out in an earlier one
+    (``_idle._READ_OUT``): what it counts does not depend on the order."""
+    monkeypatch.setattr(_idle, "_READ_OUT", weakref.WeakKeyDictionary())
+
 
 _MACHINE = ControlSystem(links={"host": Link(fixed_ns=100), "narrow": Link(fixed_ns=100, slots=1)})
 _POLICIES = ["asap", "alap", "rcp", "alap_rcp"]
@@ -272,11 +283,12 @@ def test_a_fill_that_reads_out_is_compiled_once_more_and_one_that_drives_is_not(
     )
     compiled.lower(Q[0], Q[1])
     assert traces == ["Sites", "Sites", "FillSites", "FillSites", "FillSites"]
-    # Each program starts again as a fill that only drives: what one
-    # program does decides nothing for the next (no way is kept).
+    # The compiled kernel knows from then on that its fill reads out: the
+    # other way at once (which gives specialize's program for a program
+    # where the fill reads nothing).
     del traces[:]
     compiled.lower(Q[1], Q[0])
-    assert traces == ["Sites", "Sites", "FillSites", "FillSites", "FillSites"]
+    assert traces == ["FillSites", "FillSites", "FillSites"]
 
 
 def test_a_fill_that_reads_out_fills_every_round_of_a_rolled_loop():
@@ -792,6 +804,7 @@ def test_only_a_fill_that_reads_out_is_compiled_a_third_time(monkeypatch):
 
     def compilations(fill, schedule, align):
         del traces[:]
+        _idle._READ_OUT.clear()
         _program(host, Q[0], Q[1], fill=fill, schedule=schedule, align=align)
         return traces[:]
 
@@ -803,6 +816,11 @@ def test_only_a_fill_that_reads_out_is_compiled_a_third_time(monkeypatch):
             # A wait given as a time is not what a fill always did either;
             # its length is not read from the schedule.
             assert compilations(timed_wait, schedule, align) == ["Sites"] * 2 + ["FillSites"] * 2
+    # Once seen to read out, a fill's next program goes the other way at once.
+    _program(host, Q[0], Q[1], fill=measure)
+    del traces[:]
+    _program(host, Q[1], Q[0], fill=measure)
+    assert traces == ["FillSites"] * 3
     # A program whose idle windows are not replaced traces none of this.
     del traces[:]
     _plain(host, Q[0], Q[1])
@@ -2058,6 +2076,8 @@ def test_only_a_compilation_error_of_the_length_reading_leaves_a_window_alone(mo
         return entry
 
     monkeypatch.setattr(kernel_class, "_specialize", failing)
+    # Each program found to read out as the first one is.
+    monkeypatch.setattr(_idle, "_saw_reading", lambda fns: None)
     # A policy each: nothing is taken from an earlier compilation.
     for fault, schedule in (
         (pulse.UnsupportedError("not built yet"), "asap"),
@@ -4008,10 +4028,9 @@ def maybe_a_branch(a, b, branch: int):
     drive(da, square(40, 0.1))
 
 
-def test_what_one_program_needed_is_not_kept_for_the_next(monkeypatch):
-    # A program of a reading fill compiled the other way, then one of the
-    # same compiled kernel: compiled as a fill that only drives first again.
-    # And a fill that only drives is not compiled the other way at all.
+def test_only_a_fill_seen_reading_out_keeps_the_other_way(monkeypatch):
+    # A fill that only drives is not compiled the other way at all, whatever
+    # the program before it was.
     calls = []
     real = _idle_fills._specialize_fills
 
@@ -4031,6 +4050,10 @@ def test_what_one_program_needed_is_not_kept_for_the_next(monkeypatch):
     assert len(calls) == 1
     assert plain.lower(Q[0], Q[1], 0).idle_windows[0].filled
     assert len(calls) == 1
+    # A fill seen to read out keeps the other way for its later programs;
+    # the drive-only rule's programs never take it.
+    reading.lower(Q[1], Q[0], 0)
+    assert len(calls) == 2
 
 
 @pulse.kernel
@@ -4062,3 +4085,241 @@ def test_a_fill_that_reads_out_only_in_long_windows_is_asked_at_each_length():
     assert sum(e.kind == "readout" for e in program.schedule) == 2
     assert _idle._reads_window(reads_when_long.__pulse_kernel_fn__)
     assert not _idle._reads_window(drives_and_waits_named.__pulse_kernel_fn__)
+
+
+# -- What the answer of the trace alone is kept by ----------------------------------
+
+
+@pulse.kernel
+def flip_after(a, b, c, n: int):
+    """As flip_on_another, with a's window n cycles long."""
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    rc = get_readout_line(c)
+    drive(da, square(40, 0.1))
+    drive(db, square(40, 0.1))
+    sync(da, db, dc, ra, rc)
+    outcome = readout(rc, square(200, 0.05))
+    drive(db, square(n, 0.01))
+    sync(da, db, dc, ra, rc)
+    if outcome:
+        drive(da, square(40, 0.2))
+    sync(da, db, dc, ra, rc)
+    drive(da, square(40, 0.1))
+
+
+@pulse.kernel
+def two_flips(a, b, c):
+    """a and b idle while c is read out and driven, then both are flipped
+    on c's outcome."""
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    dc = get_drive_line(c)
+    ra = get_readout_line(a)
+    rb = get_readout_line(b)
+    rc = get_readout_line(c)
+    drive(da, square(40, 0.1))
+    drive(db, square(40, 0.1))
+    sync(da, db, dc, ra, rb, rc)
+    outcome = readout(rc, square(200, 0.05))
+    drive(dc, square(2000, 0.01))
+    sync(da, db, dc, ra, rb, rc)
+    if outcome:
+        drive(da, square(40, 0.2))
+        drive(db, square(40, 0.2))
+    sync(da, db, dc, ra, rb, rc)
+    drive(da, square(40, 0.1))
+    drive(db, square(40, 0.1))
+
+
+@pulse.kernel
+def reset_body(qudit):
+    line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    sync(line, readout_line)
+    outcome = readout(readout_line, square(200, 0.05))
+    sync(line, readout_line)
+    if outcome:
+        drive(line, square(40, 0.2))
+    sync(line, readout_line)
+
+
+@pulse.kernel
+def echo_body(qudit):
+    line = get_drive_line(qudit)
+    drive(line, square(40, 0.1))
+    wait(line, 100)
+    drive(line, square(40, 0.1))
+
+
+AUXILIARY = {Q[0]: False, Q[1]: True}
+
+
+@pulse.kernel
+def by_role(qudit, window):
+    """Resets an auxiliary, echoes a data qudit."""
+    if AUXILIARY[qudit]:
+        reset_body(qudit)
+    else:
+        echo_body(qudit)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+@pytest.mark.parametrize("auxiliary", [0, 1])
+def test_the_answer_is_kept_per_qudit(monkeypatch, schedule, auxiliary):
+    monkeypatch.setitem(AUXILIARY, Q[0], auxiliary == 0)
+    monkeypatch.setitem(AUXILIARY, Q[1], auxiliary == 1)
+    rule = pulse.IdleReplacement(by_role, threshold=300, qudits=[Q[0], Q[1]])
+    compiled = pulse.compile(two_flips, schedule=schedule, control_system=_MACHINE)
+    program = compiled.replace_idle(rule).lower(Q[0], Q[1], Q[2])
+    assert {w.qudit: w.filled for w in program.idle_windows} == {
+        auxiliary: True,
+        1 - auxiliary: False,
+    }
+    assert sum(e.kind == "readout" for e in program.schedule) == 2
+
+
+READ = False
+
+
+@pulse.kernel
+def by_global(qudit, window):
+    """Resets when the module's READ is set, else echoes."""
+    if READ:
+        reset_body(qudit)
+    else:
+        echo_body(qudit)
+
+
+class _Settings:
+    read = False
+
+
+def _by_closure(settings):
+    @pulse.kernel
+    def by_closure(qudit, window):
+        if settings.read:
+            reset_body(qudit)
+        else:
+            echo_body(qudit)
+
+    return by_closure
+
+
+def _flipped(fill):
+    program = _program(
+        flip_after,
+        Q[0],
+        Q[1],
+        Q[2],
+        2000,
+        fill=fill,
+        control=_MACHINE,
+        threshold=300,
+        qudits=[Q[0]],
+    )
+    return [w.result for w in program.idle_windows]
+
+
+def test_the_answer_is_asked_again_when_what_the_fill_reads_changes(monkeypatch):
+    # A global, and an attribute of an object its closure holds: as any
+    # kernel's guard sees them, between two compilations.
+    global READ
+    monkeypatch.setattr(sys.modules[__name__], "READ", False)
+    assert _flipped(by_global) == ["left alone: in or next to an arm of a branch"]
+    READ = True
+    assert _flipped(by_global) == ["filled by by_global()"]
+    settings = _Settings()
+    fill = _by_closure(settings)
+    assert _flipped(fill) == ["left alone: in or next to an arm of a branch"]
+    settings.read = True
+    assert _flipped(fill) == ["filled by by_closure()"]
+
+
+def long_resets_shapes():
+    """Fills that reset in a window of 1000 cycles or more, reading the
+    window's length in the shapes that Python 3.13 and later compile into a
+    superinstruction with a store."""
+
+    @pulse.kernel
+    def in_a_comprehension(qudit, window):
+        fits = [w for w in (1000,) if window >= w]
+        if fits:
+            reset_body(qudit)
+        else:
+            echo_body(qudit)
+
+    @pulse.kernel
+    def after_a_store(qudit, window):
+        line = get_drive_line(qudit)
+        lead = window - 1000
+        if lead >= 0:
+            reset_body(qudit)
+        else:
+            drive(line, square(40, 0.1))
+
+    @pulse.kernel
+    def in_a_loop(qudit, window):
+        n = 0
+        for _ in range(2):
+            n = window
+        if n >= 1000:
+            reset_body(qudit)
+        else:
+            echo_body(qudit)
+
+    return [in_a_comprehension, after_a_store, in_a_loop]
+
+
+@pytest.mark.parametrize("fill", long_resets_shapes(), ids=lambda fill: fill.__name__)
+def test_a_fill_that_reads_its_windows_length_is_asked_at_each_length(fill):
+    assert _idle._reads_window(fill.__pulse_kernel_fn__)
+    short = _program(
+        flip_after,
+        Q[0],
+        Q[1],
+        Q[2],
+        400,
+        fill=fill,
+        control=_MACHINE,
+        threshold=300,
+        qudits=[Q[0]],
+    )
+    assert not any(w.filled for w in short.idle_windows)
+    assert _flipped(fill) == [f"filled by {fill.__name__}()"]
+
+
+@pulse.kernel
+def arm_then_idle(a, b):
+    """a's idle starts in an arm of a branch on b's outcome and ends at a
+    sync: no way of compiling writes it."""
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    ra = get_readout_line(a)
+    rb = get_readout_line(b)
+    drive(da, square(40, 0.1))
+    sync(da, db, ra, rb)
+    m = readout(rb, square(200, 0.05))
+    if m:
+        drive(da, square(40, 0.1))
+    drive(db, square(2000, 0.1))
+    sync(da, db, ra, rb)
+    drive(da, square(40, 0.1))
+
+
+def test_a_gap_no_way_writes_is_not_traced_for(monkeypatch):
+    calls = []
+    real = _idle_windows.reads_at
+
+    def counted(*args, **kwargs):
+        calls.append(args[2])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_idle_windows, "reads_at", counted)
+    program = _program(arm_then_idle, Q[0], Q[1], fill=measure, qudits=[Q[0]], threshold=300)
+    assert [w.result for w in program.idle_windows] == [
+        "left alone: in or next to an arm of a branch"
+    ]
+    assert calls == []

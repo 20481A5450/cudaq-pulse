@@ -3317,6 +3317,10 @@ def _back_to_back(final: list[Any], name: str, forward: bool) -> None:
                 key=lambda event: event.end,
                 default=None,
             )
+            if item.site is not None and item.site < 0:
+                met.update(item.lines)
+            elif met:
+                met.difference_update(item.lines)
             for line in item.lines:
                 if not forward and line in tiled and ends[line] != meet:
                     raise moved(
@@ -3324,10 +3328,6 @@ def _back_to_back(final: list[Any], name: str, forward: bool) -> None:
                         f"written up to, at {meet}"
                     )
                 ends[line] = meet
-                if item.site is not None and item.site < 0:
-                    met.add(line)
-                elif met:
-                    met.discard(line)
                 # The sync is the op after what was written before it: what
                 # follows it on the line is another stretch, which a gap
                 # that ends at a sync may have left unwritten.

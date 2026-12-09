@@ -237,7 +237,7 @@ class FillSites:
         def submitted(*args: Any, **kwargs: Any) -> Any:
             if self.filling is not None:
                 # A request the fill sends; its answer is not taken there.
-                _seen.more = True
+                _saw(self.filling.fn)
                 self.calls += 1
                 if self.inserting is not None:
                     self.requests[self.inserting] = self.requests.get(self.inserting, 0) + 1
@@ -383,6 +383,7 @@ class _ReadingFilling:
         "shifted",
         "driven",
         "opened",
+        "fn",
     )
 
     def __init__(
@@ -408,6 +409,8 @@ class _ReadingFilling:
         # The partner lines a sync with the fill's own drive line has
         # opened: the fill may play on them from there.
         self.opened: set[Any] = set()
+        # The fill's function (``_saw``), once it is traced.
+        self.fn: Any = None
         self.line = line
         self.tone = tone
         # The qudit's readout line, if the kernel holds it; whether the
@@ -921,6 +924,7 @@ class _FillTracer:
         filling = sites.filling = _ReadingFilling(
             name, line, tone, *self._readout_channel(qudit), partners=partners
         )
+        filling.fn = fill.__pulse_kernel_fn__
         if filling.readout is not None:
             sites.readout_lines[filling.readout] = qudit
         for chan, (partner, _) in partners.items():
@@ -959,7 +963,7 @@ class _FillTracer:
                 f"leaves its tone's phase shifted by {phase:g} rad (its shifts must add up to zero)"
             )
         if filling.spans:
-            _seen.more = True
+            _saw(filling.fn)
             if filling.loops:
                 # A rolled loop of the fill is read from the schedule for
                 # two of its iterations only.
@@ -2892,32 +2896,84 @@ def _handed_over(
     ``specialize`` compiles without handing over, as for any fill that only
     drives and waits: that way's error, or its program where it compiles,
     is the answer only where ``specialize`` cannot compile the fill either.
-    So which way a program takes changes its cost, not what it is. Each
-    call starts again with ``specialize``."""
+    So which way a program takes changes its cost, not what it is. A
+    program whose fill was seen to read out comes here from then on
+    (``_idle._seen_reading``), as for *branch*. There, a window that
+    ``specialize`` leaves alone next to a branch says what this way found
+    of it, where that is more (``_more_exact``)."""
     _seen.more = False
+    _seen.fns = set()
     failed: Exception | None = None
     entry: _Entry | None = None
     try:
         entry = _specialize_fills(wrapper._kernel, values, target, options)
     except (CompilationError, InternalError, UnsupportedError) as error:
         failed = error
+    if getattr(_seen, "more", False):
+        _driver._saw_reading(_seen.fns)
     if not branch or getattr(_seen, "more", False):
         if failed is not None:
             raise failed
         assert entry is not None
         return entry
     try:
-        return _driver.specialize(wrapper._kernel, values, target, options, hand_over=False)
+        plain = _driver.specialize(wrapper._kernel, values, target, options, hand_over=False)
     except NotPlainError:
         if failed is not None:
             raise failed from None
         assert entry is not None
         return entry
+    if entry is not None:
+        rule = _driver._at_clock(getattr(options, "idle_replacement", None), target)
+        _more_exact(plain, entry, rule, target)
+    return plain
+
+
+# What ``specialize`` says of a window next to a branch, which it does not
+# try to fill.
+_AT_A_BRANCH = "left alone: in or next to an arm of a branch"
+
+
+def _more_exact(plain: _Entry, other: _Entry, rule: Any, target: Any) -> None:
+    """Give each window of *plain*'s program that ``specialize`` left alone
+    next to a branch, where its fill (*rule*'s) was found to read out
+    (``_idle._reads_there``), the reason the other way's program (*other*)
+    gives it, where that is another: what was found by trying it. A
+    window of a fill that only drives says what ``specialize`` says."""
+    rows = getattr(plain.lowered.metrics, "idle_windows", None)
+    found = getattr(other.lowered.metrics, "idle_windows", None)
+    if not rows or not found:
+        return
+    said = {(w.qudit, w.start, w.end): w.result for w in found if not w.filled}
+    changed = False
+    out = []
+    for row in rows:
+        reason = said.get((row.qudit, row.start, row.end))
+        if (
+            row.result == _AT_A_BRANCH
+            and reason is not None
+            and reason != row.result
+            and _driver._reads_there(rule, target, row.qudit, row.end - row.start)
+        ):
+            row = dataclasses.replace(row, result=reason)
+            changed = True
+        out.append(row)
+    if changed:
+        plain.lowered.metrics.idle_windows = type(rows)(out)  # type: ignore[attr-defined]
 
 
 # Whether a fill traced by ``_specialize_fills`` read out, synced, branched
-# or sent a request (``more``), for ``_handed_over``.
+# or sent a request (``more``), and the functions of those that did
+# (``fns``), for ``_handed_over``.
 _seen = threading.local()
+
+
+def _saw(fn: Any) -> None:
+    """A fill of function *fn* read out, synced, branched or sent a request."""
+    _seen.more = True
+    fns = getattr(_seen, "fns", None)
+    if fns is not None:
+        fns.add(fn)
 
 
 # ``gaps`` and ``prove`` of ``_idle_windows`` with what this module has for
