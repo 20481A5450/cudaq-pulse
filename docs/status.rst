@@ -99,8 +99,11 @@ not in this repository.
    * - Simulation of neutral atoms
      - In development
      - Two-level atoms at sites, their van der Waals interaction and the
-       global laser run today on the CPU with ``NeutralAtomModel``; zones,
-       moves, local detuning and a shipped system are planned.
+       global laser run today on the CPU with ``NeutralAtomModel``, and the
+       shipped system ``atom_array:N``, sites, zones and moves (moves
+       compile, schedule and simulate; no export yet); lines that reach a
+       zone, an export of moves, local detuning and a three-level model are
+       planned.
      - The parts of the neutral-atom target that are built; see
        :doc:`targets/neutral_atoms/target`.
    * - GPU simulation

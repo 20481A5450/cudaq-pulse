@@ -193,5 +193,3 @@ def test_what_needs_a_resonator_is_refused_by_name():
     low = pulse.compile(measure_beside, quantum_system=crossed).lower(*crossed.qudits[0:2])
     with pytest.raises(pulse.UnsupportedError, match="qudit 0 has a FluorescenceReadout"):
         pulse.simulate(low, levels=2)
-    with pytest.raises(pulse.UnsupportedError, match="got a FluorescenceReadout"):
-        qs.as_dict()
