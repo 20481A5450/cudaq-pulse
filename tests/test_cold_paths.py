@@ -493,6 +493,32 @@ def test_a_system_without_drift_loads_no_drift_module(tmp_path):
     assert _loaded(drifting, tmp_path, modules) == list(modules)
 
 
+def test_a_system_without_sites_loads_no_sites_module(tmp_path):
+    # Sites and zones are loaded only by a system built with them.
+    modules = ("cudaq_pulse.quantum_systems._sited", "cudaq_pulse._sites")
+    built = (
+        "from cudaq_pulse.quantum_systems import PhysicalQudit as Q\n"
+        "qs = p.quantum_system(name='q', qudits={0: Q(0, 5e9, 0.0, 0.0)})\n"
+        "p.QuantumSystem.from_dict(qs.as_dict())\n"
+    )
+    code = _PLAIN + built + "p.simulate(low)\nlow.export_to_controller()\n"
+    assert _loaded(code, tmp_path, modules) == []
+    sited = _PLAIN + (
+        "from cudaq_pulse.quantum_systems import PhysicalQudit as Q\n"
+        "p.quantum_system(name='q', qudits={0: Q(0, 5e9, 0.0, 0.0, site=0)}, sites=[(0, 0)])\n"
+    )
+    assert _loaded(sited, tmp_path, modules) == [modules[0]]
+
+
+def test_a_program_without_atoms_loads_no_neutral_atom_module(tmp_path):
+    # The neutral-atom target is loaded only by the code that imports it.
+    modules = ("cudaq_pulse.quantum_systems.neutral_atom",)
+    code = _PLAIN + "p.simulate(low, shots_count=10, seed=1, readout='model')\n"
+    assert _loaded(code + "low.export_to_controller()\n", tmp_path, modules) == []
+    imaged = code + "from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout\n"
+    assert _loaded(imaged, tmp_path, modules) == list(modules)
+
+
 def test_simulating_loads_no_numpy_typing(tmp_path):
     # numpy.typing compiles regular expressions on import; the simulator
     # names its types for checkers only.
