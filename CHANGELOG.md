@@ -2623,6 +2623,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`Pass.MERGE_WAITS` keeps two waits apart when a tone change is made
+  between them.** It merged them, so the merged wait started from the line
+  before both and the change was made before it: a frequency shift meant
+  for the second wait acted during the first too, and every later pulse on
+  the tone had the wrong phase. The waits now stay as they are, and the
+  change is made after the first.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
   trip, "the program has no statement to write it before or after", while
