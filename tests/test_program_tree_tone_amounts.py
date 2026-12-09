@@ -518,18 +518,29 @@ def shifted_after_a_sync_in_rounds(a, b, df: float):
     drive(d0, square(16, 0.1))
 
 
-@_AFTER_A_WAIT_OR_SYNC
+# Those that agree already are tested as they are.
 @pytest.mark.parametrize(
     "kernel",
-    (shifted_after_waits, set_after_a_wait_in_rounds, shifted_after_a_sync_in_rounds),
+    (
+        pytest.param(shifted_after_waits, marks=_AFTER_A_WAIT_OR_SYNC),
+        pytest.param(set_after_a_wait_in_rounds, marks=_AFTER_A_WAIT_OR_SYNC),
+        shifted_after_a_sync_in_rounds,
+    ),
     ids=lambda kernel: kernel.__name__,
 )
 def test_a_change_after_a_wait_or_a_sync_gives_the_exports_phases(kernel):
     _check_phases(kernel, 2.0e6)
 
 
-@_AFTER_A_WAIT_OR_SYNC
-@pytest.mark.parametrize("seed", (0, 6, 11, 23))
+@pytest.mark.parametrize(
+    "seed",
+    (
+        0,
+        pytest.param(6, marks=_AFTER_A_WAIT_OR_SYNC),
+        pytest.param(11, marks=_AFTER_A_WAIT_OR_SYNC),
+        pytest.param(23, marks=_AFTER_A_WAIT_OR_SYNC),
+    ),
+)
 def test_random_changes_after_waits_and_syncs_give_the_exports_phases(seed, tmp_path):
     """The random programs above, each change where it falls: these seeds
     write one after a wait or a sync on its line."""
