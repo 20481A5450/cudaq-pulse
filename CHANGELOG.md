@@ -2493,6 +2493,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`OscillatorModel` and `TransmonModel` document their own energies.**
+  Their `energies_hz` showed `SimulationModel`'s docstring, which says the
+  levels are evenly spaced. Each now states its ladder,
+  `k f01 + k (k - 1) / 2 alpha`, and `TransmonModel`'s says which qudits
+  have every level at 0 Hz and which raise `InvalidValueError`; the API
+  reference lists both.
 - **A tone played on lines of other delays keeps its pulses apart.** The
   schedule kept a tone's pulses apart before the lines' delays moved them,
   so a qudit's tone driven on another qudit's delayed line could still be
