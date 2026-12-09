@@ -137,8 +137,9 @@ struct InlineUntimedScheduleBlock
                   mlir::PatternRewriter &rewriter) const override {
     bool timed = block.getBody()
                      .walk([](mlir::Operation *op) {
-                       return mlir::isa<pulse::DriveOp, pulse::ReadoutOp,
-                                        pulse::WaitOp, pulse::MoveOp>(op)
+                       return pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp,
+                                             pulse::ProbeOp, pulse::WaitOp,
+                                             pulse::MoveOp>(op)
                                   ? mlir::WalkResult::interrupt()
                                   : mlir::WalkResult::advance();
                      })

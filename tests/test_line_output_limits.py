@@ -624,8 +624,10 @@ def test_the_export_lists_every_field_of_a_controller_but_these():
 
     names = [f.name for f in dataclasses.fields(pulse.Controller)]
     # The analog limits of its lines, its move lines, whose rules are code,
-    # and what a shot costs it beside its program: no export lists them.
+    # and what a shot costs it beside its program (its shot, and the dead
+    # time after each acquisition window): no export lists them.
     limits = (
+        "acquisition_stop_dead_cycles",
         "max_slew_per_ns",
         "max_frequency_offset_hz",
         "move_lines",

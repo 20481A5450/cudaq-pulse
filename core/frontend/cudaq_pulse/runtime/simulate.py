@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import numpy as np
 
+from .. import _named_values
 from .._errors import (
     ExecutionError,
     InvalidTypeError,
@@ -1297,19 +1298,27 @@ _VALUES_PUT_IN: dict[tuple[int, bytes], tuple[Any, Any]] = {}
 _VALUES_PUT_IN_LOCK = threading.Lock()
 
 
-def _with_values(compiled: Any, arguments: Sequence[float]) -> Any:
+def _with_values(compiled: Any, arguments: Sequence[Any]) -> Any:
     """*compiled*'s module with *arguments* put in and its schedule as it
     is (``with_values``, ``fold_arithmetic``), shared by the calls that put
     in the same values."""
+    from .._named_values import put_in
     from .._programs import _bits
 
     module = compiled._module
-    key = (id(module), _bits(tuple(arguments)))
+    # A waveform value's samples are keyed by their text (repr tells -0.0
+    # from 0.0), the numbers by their bits.
+    key = (
+        id(module),
+        repr(tuple(arguments)).encode()
+        if _named_values._SAMPLES_GIVEN and tuple in map(type, arguments)
+        else _bits(tuple(arguments)),
+    )
     found = _VALUES_PUT_IN.get(key)
     if found is not None and found[0] is module:
         return found[1]
     with compiled._lock:
-        made = module.with_values(list(arguments))
+        made = put_in(module, arguments)
     # Each interval lowers the module: its arithmetic of values done once.
     made.fold_arithmetic()
     with _VALUES_PUT_IN_LOCK:
@@ -1372,7 +1381,11 @@ def _simulate_compiled(
         )
         arguments = []
         lock = threading.RLock()
-    elif values_put_in and compiled.waits is None and arguments:
+    elif (values_put_in and compiled.waits is None and arguments) or (
+        _named_values._SAMPLES_GIVEN and tuple in map(type, arguments)
+    ):
+        # A waveform value's samples are put in: the simulator reads a
+        # waveform from its ops, not from an argument.
         module = _with_values(compiled, arguments)
         arguments = []
     elif backend == "gpu" or compiled.waits is not None:

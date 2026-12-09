@@ -40,6 +40,7 @@ target_link_libraries(cudaq-pulse-opt PRIVATE
   MLIRArithDialect
   MLIRSCFDialect
   MLIRUBDialect
+  MLIRComplexDialect
   MLIRArithToLLVM
   MLIRFuncToLLVM
   MLIRLLVMDialect

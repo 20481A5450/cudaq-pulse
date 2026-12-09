@@ -372,7 +372,7 @@ def _read_out(module: Any) -> set[int]:
     while stack:
         for node in stack.pop():
             kind = node[0]
-            if kind == "readout":
+            if kind in ("readout", "probe"):
                 if node[2] >= 0:
                     found.add(lines[node[2]][1])
                 else:
