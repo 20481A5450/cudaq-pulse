@@ -38,6 +38,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parameters, is centred (`align` other than `"center"` is an
   `InvalidValueError`), and the rule's equality, hash, repr and pickle
   carry the stagger.
+- **Example: a surface-code memory experiment as three pulse gadgets.**
+  `examples/transmon/transmon_surface17_memory_gadgets.py` writes
+  `prepare_zero`, `syndrome_extraction` and `measure_z_with_syndrome` as
+  pulse kernels on `transmon_surface17`, each gate kind described once and
+  given each qudit's pulses by a calibration argument, and chains them into
+  a distance-3 memory experiment whose number of rounds (two or more) is an
+  argument of the kernel.
 - **A device's gates written as kernels.** `QuantumSystem.replace(
   mlir_definitions=...)` takes a `@pulse.kernel` wherever it takes a
   definition's text: `qs.replace(mlir_definitions={"x": x, "mz": mz})`. The

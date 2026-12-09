@@ -84,6 +84,7 @@ decoders and estimators.
 | [`08_readout_and_branching.py`](08_readout_and_branching.py) | Readout and branching on a measurement result | CPU, simulates |
 | [`19_classical_calls.py`](19_classical_calls.py) | Classical calls at QPU runtime: decoding with feed-forward, slack and latency reports | CPU, simulates |
 | [`transmon/transmon_surface17_surface_code_cycle.py`](transmon/transmon_surface17_surface_code_cycle.py) | The timeline of one surface-code cycle | CPU |
+| [`transmon/transmon_surface17_memory_gadgets.py`](transmon/transmon_surface17_memory_gadgets.py) | A distance-3 surface-code memory experiment as three pulse gadgets, the number of rounds a parameter | CPU |
 | [`27_realtime_decoding.py`](27_realtime_decoding.py) | Real-time QEC decoding with a deadline and a fallback table: the syndrome extracted with cross-resonance pulses on a five-transmon chain, and a CUDA-Q QEC decoder called with CUDA-Q QEC's own functions | CUDA-Q QEC (Linux) and an NVIDIA GPU for its decoder, simulates |
 | [`28_t_state_injection.py`](28_t_state_injection.py) | T-state preparation with the virtual-Z `pulse.gates.T`, tomography, a herald repeated until it succeeds, and injection into a three-qubit repetition code with cross-resonance CNOTs on a custom chain | CPU, simulates |
 
