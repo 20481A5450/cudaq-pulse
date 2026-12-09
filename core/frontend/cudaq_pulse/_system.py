@@ -4177,6 +4177,7 @@ class _Reader:
             self.problem(path, f"must be a mapping, got {type(data).__name__}", data)
             return None
         kind = data.get("kind")
+        cls: Any
         if kind == "transmon" or kind == "generic":
             # The models every installation has: no other kind is looked up.
             from .quantum_systems.models import SimulationModel, TransmonModel

@@ -289,7 +289,7 @@ def _evolve(
     has_coupled = False
     driven: list[tuple[int, Any, _Op]] = []
     # By (buffer mode, rate): the static and the driven parts of F_w.
-    raised: dict[tuple[int, float], list[tuple[int, Any, _Op, complex]]] = {}
+    raised: dict[tuple[int, float], list[Any]] = {}
     for re, im, kind, params, factors in hamiltonian:
         on_buffer = [f for f in factors if f[0] in buffer_modes]
         if not kind and re == 0.0 and im == 0.0:
@@ -364,7 +364,7 @@ def _evolve(
     # rate of its own drive, which the pump follows (a moved storage tone
     # turns the pump by twice its offset, a gauge of the storage); a part
     # that is on throughout (a coupling's static strength) keeps its rate.
-    buffers: dict[int, list[tuple[int, Any, _Op, complex, float]]] = {}
+    buffers: dict[int, list[Any]] = {}
     row = 0
     for (mode, rate), parts in raised.items():
         for kind, params, part, up in parts:
@@ -374,10 +374,12 @@ def _evolve(
                     continue  # zero throughout, as a coupling of strength 0
                 row += 1
             buffers.setdefault(mode, []).append((kind, params, part, up, rate))
-    for mode, parts in buffers.items():
-        drives = [(_propagate.support(p[1]), p[4]) for p in parts if p[0] and p[2].matrix is None]
-        seen = []
-        for kind, params, part, up, rate in parts:
+    for mode, seen_parts in buffers.items():
+        drives = [
+            (_propagate.support(p[1]), p[4]) for p in seen_parts if p[0] and p[2].matrix is None
+        ]
+        seen: list[Any] = []
+        for kind, params, part, up, rate in seen_parts:
             if kind and part.matrix is not None:
                 start, end = _propagate.support(params)
                 if end < 1e300:
@@ -431,10 +433,10 @@ def _evolve(
     # Parts the buffer sees within a few linewidths of each other act
     # together, one coherent jump; parts far apart in frequency turn apart
     # and act as separate jumps (their cross terms average out).
-    clustered = []
-    for mode, parts in sorted(buffers.items()):
+    clustered: list[Any] = []
+    for mode, buffer_parts in sorted(buffers.items()):
         gamma = coherence[mode]
-        ordered = sorted(parts, key=lambda p: p[4])
+        ordered = sorted(buffer_parts, key=lambda p: p[4])
         cluster = [ordered[0]]
         for p in ordered[1:]:
             if p[4] - cluster[-1][4] > _APART * gamma:
@@ -467,7 +469,7 @@ def _evolve(
             if driven_parts:
                 peak = values(driven_parts, probe_times, probe_steps)
                 for k in range(len(driven_parts)):
-                    series = series + peak[k] * weighted[k][0, two]
+                    series = series + peak[k] * np.asarray(weighted)[k][0, two]
             g2 = float(np.max(np.abs(series), initial=0.0)) * gamma / math.sqrt(2)
             ratio = 4 * g2**2 / lost[mode] ** 2
             if ratio > _MOST_PUMP * (1 + 1e-9):
@@ -495,7 +497,8 @@ def _evolve(
     for _, gamma, fixed, _fixed_w, driven_parts, raw, _weighted in prepared:
         peak = values(driven_parts, probe_times, probe_steps)
         largest = _spectral(fixed) + sum(
-            float(np.max(np.abs(peak[k]))) * _spectral(raw[k]) for k in range(len(driven_parts))
+            float(np.max(np.abs(peak[k]))) * _spectral(np.asarray(raw)[k])
+            for k in range(len(driven_parts))
         )
         norm += 3 * largest**2 / gamma
         fastest = max(fastest, *(abs(_rate(p[0], p[1])) for p in driven_parts), 0.0)
@@ -555,7 +558,7 @@ def _evolve(
             if op.mode == mode:
                 m = op.matrix
                 lin.append((k, -1j * (np.kron(m, eye) - np.kron(eye, m.T))))
-        quad = []
+        quad: list[tuple[int, Any]] = []
         for index, (on, gamma, fixed, fixed_w, raw, weighted, _) in enumerate(jumps):
             if on != mode:
                 continue
