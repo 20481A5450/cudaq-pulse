@@ -210,9 +210,12 @@ void rebuild(mlir::scf::ForOp loop, llvm::ArrayRef<Rounds> parts) {
     if (part.last <= part.first)
       continue;
     if (!part.written) {
-      auto made = mlir::scf::ForOp::create(
-          b, loc, index(lb + part.first * step), index(lb + part.last * step),
-          loop.getStep(), current);
+      // The bounds one after the other: the order of a call's arguments is
+      // the compiler's.
+      mlir::Value lower = index(lb + part.first * step);
+      mlir::Value upper = index(lb + part.last * step);
+      auto made = mlir::scf::ForOp::create(b, loc, lower, upper, loop.getStep(),
+                                           current);
       for (mlir::NamedAttribute attribute : loop->getAttrs())
         made->setAttr(attribute.getName(), attribute.getValue());
       mlir::Block *into = made.getBody();

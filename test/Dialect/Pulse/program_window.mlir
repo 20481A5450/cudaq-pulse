@@ -19,8 +19,7 @@
 // ROUNDS-LABEL: func.func @rounds
 // ROUNDS-NOT: pulse.shift_frequency
 // ROUNDS: %[[UB:.*]] = arith.constant 3 : index
-// ROUNDS-NEXT: %[[LB:.*]] = arith.constant 1 : index
-// ROUNDS-NEXT: scf.for %{{.*}} = %[[LB]] to %[[UB]] step
+// ROUNDS-NEXT: scf.for %{{.*}} = %c1{{(_[0-9]+)?}} to %[[UB]] step
 // ROUNDS: pulse.drive {{.*}}<{duration_cycles = 40 : i64, period_cycles = array<i64: 100>, start_cycles = 0 : i64}>
 // ROUNDS: pulse.shift_phase {{.*}}<{duration_cycles = 0 : i64, period_cycles = array<i64: 100>, start_cycles = 40 : i64}>
 // ROUNDS-NEXT: scf.yield
@@ -30,8 +29,7 @@
 // Rounds 2 and 3, from cycle 50, then the drive after the loop.
 // TAIL-LABEL: func.func @rounds
 // TAIL: %[[UB:.*]] = arith.constant 4 : index
-// TAIL-NEXT: %[[LB:.*]] = arith.constant 2 : index
-// TAIL-NEXT: scf.for %{{.*}} = %[[LB]] to %[[UB]] step
+// TAIL-NEXT: scf.for %{{.*}} = %c2{{(_[0-9]+)?}} to %[[UB]] step
 // TAIL: pulse.drive {{.*}}<{duration_cycles = 40 : i64, period_cycles = array<i64: 100>, start_cycles = 50 : i64}>
 // TAIL: scf.yield
 // TAIL-NEXT: }
