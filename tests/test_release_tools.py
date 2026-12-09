@@ -31,6 +31,54 @@ def _load(name):
     return module
 
 
+@pytest.mark.parametrize("name", ["release-meta", "release-notes"])
+@pytest.mark.parametrize("flag", ["--help", "-h"])
+def test_release_tools_print_help(name, flag, monkeypatch, capsys):
+    tool = _load(name)
+    monkeypatch.setattr(sys, "argv", [f"{name}.py", flag])
+    assert tool.main() == 0
+    output = capsys.readouterr()
+    assert "Usage:" in output.out and f"{name}.py" in output.out
+    assert output.err == ""
+
+
+@pytest.mark.parametrize("name", ["release-meta", "release-notes"])
+@pytest.mark.parametrize("args", [["-x"], ["0.1.0", "-x"]])
+def test_release_tools_reject_unknown_options(name, args, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", [f"{name}.py", *args])
+    assert _load(name).main() == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert len(output.err.splitlines()) == 1 and "-x" in output.err
+
+
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        (["v0.1.0"], "0.1.0"),
+        (["--prerelease", "v0.1.0"], "false"),
+        (["--prerelease", "v0.1.0rc1"], "true"),
+        (["v0.1.0rc1", "--prerelease"], "true"),
+    ],
+)
+def test_release_meta_keeps_its_workflow_arguments(args, expected, monkeypatch, capsys):
+    tool = _load("release-meta")
+    monkeypatch.setattr(tool, "release_blockers", lambda: [])
+    monkeypatch.setattr(sys, "argv", ["release-meta.py", *args])
+    assert tool.main() == 0
+    assert capsys.readouterr() == (expected + "\n", "")
+
+
+def test_release_notes_keeps_its_workflow_argument(tmp_path, monkeypatch, capsys):
+    tool = _load("release-notes")
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text("## [0.1.0] - 2026-11-02\n\n- First thing.\n")
+    monkeypatch.setattr(tool, "_CHANGELOG", changelog)
+    monkeypatch.setattr(sys, "argv", ["release-notes.py", "0.1.0"])
+    assert tool.main() == 0
+    assert capsys.readouterr() == ("- First thing.\n", "")
+
+
 def test_limited_api_reads_project_setting():
     import tomllib
 
