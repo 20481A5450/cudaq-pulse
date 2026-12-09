@@ -2623,6 +2623,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`OscillatorModel` and `TransmonModel` document their own energies.**
+  Their `energies_hz` showed `SimulationModel`'s docstring, which says the
+  levels are evenly spaced. Each now states its ladder,
+  `k f01 + k (k - 1) / 2 alpha`, and `TransmonModel`'s says which qudits
+  have every level at 0 Hz and which raise `InvalidValueError`; the API
+  reference lists both.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
   trip, "the program has no statement to write it before or after", while
