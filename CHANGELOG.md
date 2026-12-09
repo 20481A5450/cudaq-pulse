@@ -2554,6 +2554,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   called a definition. A module that calls no function is now loaded as on
   the system without definitions, and one that calls a definition is read
   with the ops `load` reads it with.
+- **`Controller.clock_ghz` refuses a clock that is not a positive finite
+  number.** An infinite clock and `True` were accepted, and a string or a list
+  failed inside the comparison with a raw `TypeError`. A value that is not a
+  number, or a bool, now raises `pulse.InvalidTypeError`, and a NaN, an
+  infinity, zero or a negative number `pulse.InvalidValueError`; both messages
+  name the value, as `Controller.clock_ghz must be a positive number or None,
+  got inf`. `None`, every positive finite number and NumPy numbers are still
+  accepted.
 - **`simulate(handlers=)` and `emulate(handlers=)` refuse a key the program does not
   call.** A misspelled handler name was kept and never read, so the function's
   body answered instead, or the later error said the function "has no handler".
