@@ -27,7 +27,9 @@ namespace cudaq_pulse {
 /// holds pulse.call ops. `values` are the values a call binds to the main
 /// function's arguments, as ScheduledKernel._concrete() gives them to
 /// PulseModule.specialize(): one for each argument that is neither a qudit
-/// nor an integer, in order (none for a module they are bound in).
+/// nor an integer, in order (none for a module they are bound in). Values
+/// of another count, or values for a module with no main function, raise
+/// ValueError.
 ///
 /// `lines` and `nodes` are PulseModule::site_tree()'s, read from the
 /// functions no call runs:
@@ -49,8 +51,10 @@ namespace cudaq_pulse {
 ///   them; None where it is known only when the program runs (computed from
 ///   a readout or an answer, carried from one round of a loop to the next,
 ///   or changing with a loop's round) and, in a function a call runs, where
-///   it is an argument of the function. So a backend integrates a tone's
-///   frequency exactly over any interval from the nodes alone;
+///   it is an argument of the function. So a backend follows the frequency
+///   and phase changes of a tone from the nodes alone. A phase change the
+///   compiler folds into the next drive's phase offset, and a change by 0,
+///   have no node;
 /// - ("sync", op, lines);
 /// - ("for", trips, nodes) for a loop, `trips` being its number of rounds,
 ///   or None where that number is known only when the program runs (where

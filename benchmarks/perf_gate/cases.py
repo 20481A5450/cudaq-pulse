@@ -643,6 +643,48 @@ def _rebind_amplitude() -> Op:
     return lambda i: program.rebind({"x_amplitude": 0.001 * (i + 1)})
 
 
+class _Walker:
+    """A backend as the walk's tree takes it: one that plays no coupling or
+    move line."""
+
+    name = "perf-gate-walker"
+
+
+def _tree_nodes(tree: Any) -> dict[str, int]:
+    def count(nodes: Any) -> int:
+        total = 0
+        for node in nodes:
+            total += 1
+            if node[0] == "for":
+                total += count(node[2])
+            elif node[0] == "if":
+                total += count(node[1]) + count(node[2])
+        return total
+
+    return {"tree_nodes": count(tree[1])}
+
+
+def _walk_tree_tone_changes() -> Op:
+    # 64 qudits, 40 rounds each written out of a drive, a frequency shift
+    # computed from a bound value and a phase shift by one: the tree reads
+    # each change's amount (2 * 2,560 of them).
+    @pulse.kernel
+    def rounds(qs, detuning: float, phase: float):
+        for q in qs:
+            d = get_drive_line(q)
+            for k in range(40):
+                drive(d, square(16, 0.1))
+                shift_frequency(d.tone, detuning * 0.5 + k)
+                shift_phase(d.tone, phase)
+                wait(d, 8)
+
+    from cudaq_pulse import backends
+
+    lowered = pulse.compile(rounds, quantum_system=_DEVICE).lower(Q[0:64], 1.0e6, 0.1)
+    walker = _Walker()
+    return lambda i: backends._program_tree(walker, lowered)
+
+
 def _workload(name: str) -> Callable[[], Op]:
     kernel, n = _WORKLOADS[name]
     return _compile(kernel, tuple(Q[i] for i in range(n)))
@@ -807,6 +849,13 @@ CASES: tuple[Case, ...] = (
         _rebind_amplitude,
         200,
         sizes=_op_count,
+    ),
+    Case(
+        "walk_tree_tone_changes",
+        "the walk's tree of 64 qudits x 40 rounds, two bound tone changes a round",
+        _walk_tree_tone_changes,
+        3,
+        sizes=_tree_nodes,
     ),
 )
 

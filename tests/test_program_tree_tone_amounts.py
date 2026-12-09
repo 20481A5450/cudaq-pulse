@@ -310,10 +310,12 @@ def test_the_tree_still_agrees_with_site_tree_but_for_the_amounts():
 # ── Integration: the export's phases from the tree's frequencies ────────────
 
 
-def _random_kernel(seed: int, folder: Path) -> Any:
+def _random_kernel(seed: int, folder: Path, after_a_drive: bool = True) -> Any:
     """A kernel of random drives, waits, syncs, frequency changes (literal
     or the bound ``df``) and loops on two qudits, written to a file of its
-    own so that it is traced as any kernel is."""
+    own so that it is traced as any kernel is. With *after_a_drive*, each
+    change is written right after a drive on its line; else where it falls,
+    after a wait or a sync too."""
     rng = random.Random(seed)
     body: list[str] = []
 
@@ -328,11 +330,8 @@ def _random_kernel(seed: int, folder: Path) -> Any:
             elif pick < 0.55:
                 body.append(f"{indent}sync(d0, d1)")
             elif pick < 0.8:
-                # Each change right after a drive on its line, where the
-                # export makes it take effect at its start_cycles. Written
-                # after a wait, the export can make it take effect later
-                # than its start_cycles, which is not this test's matter.
-                body.append(f"{indent}drive({line}, square(16, 0.1))")
+                if after_a_drive:
+                    body.append(f"{indent}drive({line}, square(16, 0.1))")
                 if pick < 0.7:
                     hz = rng.choice(("df", "-df", "df / 4", f"{rng.uniform(-5e6, 5e6):.1f}"))
                     body.append(f"{indent}shift_frequency({line}.tone, {hz})")
@@ -364,7 +363,7 @@ def _random_kernel(seed: int, folder: Path) -> Any:
             "",
         ]
     )
-    path = folder / f"random_tone_program_{seed}.py"
+    path = folder / f"random_tone_program_{seed}_{int(after_a_drive)}.py"
     path.write_text(source)
     spec = importlib.util.spec_from_file_location(path.stem, path)
     assert spec is not None and spec.loader is not None
@@ -421,17 +420,13 @@ def _same_angle(a: float, b: float) -> bool:
     return abs(math.remainder(a - b, 2 * math.pi)) < 1e-6
 
 
-@pytest.mark.parametrize("seed", range(24))
-def test_the_tree_frequencies_give_the_exports_phases(seed, tmp_path):
-    """On random programs, ``2*pi * detuning * duration`` summed from the
-    tree's frequency amounts gives the phase the controller export lists
-    for each drive, loops kept rolled or written out."""
-    kernel = _random_kernel(seed, tmp_path)
-    rng = random.Random(1000 + seed)
-    df = rng.uniform(-3e6, 3e6)
+def _check_phases(kernel: Any, *values: float) -> None:
+    """Each drive's phase in the controller export of *kernel* (on Q[0] and
+    Q[1], with *values*) is the phase rebuilt from the tree's frequency
+    amounts, loops kept rolled and written out."""
     for threshold in (0, None):
         options = {} if threshold is None else {"unroll_threshold": threshold}
-        scheduled = pulse.compile(kernel, **options).lower(Q[0], Q[1], df)
+        scheduled = pulse.compile(kernel, **options).lower(Q[0], Q[1], *values)
         exported = scheduled.export_to_controller()
         tree = _tree(scheduled)
         lines = tree[0]
@@ -450,7 +445,96 @@ def test_the_tree_frequencies_give_the_exports_phases(seed, tmp_path):
         for event in drives:
             want = event["phase_rad"]
             got = from_tree[(event["line"], event["start_cycles"])]
-            assert _same_angle(got, want), (seed, threshold, event, got)
+            assert _same_angle(got, want), (threshold, event, got)
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_the_tree_frequencies_give_the_exports_phases(seed, tmp_path):
+    """On random programs whose changes each follow a drive on their line,
+    ``2*pi * detuning * duration`` summed from the tree's frequency amounts
+    gives the phase the controller export lists for each drive, loops kept
+    rolled or written out."""
+    _check_phases(_random_kernel(seed, tmp_path), random.Random(1000 + seed).uniform(-3e6, 3e6))
+
+
+# A change written after a wait or a sync on its tone's line takes effect
+# once its line gets there, as the export and the simulator apply it; the
+# scheduler times it from its tone alone, so its start_cycles can be earlier.
+# The fix in the scheduler (a change starts no earlier than its line is
+# ready) makes these pass: then take the mark off.
+_AFTER_A_WAIT_OR_SYNC = pytest.mark.xfail(
+    strict=True,
+    reason="a tone change after a wait or a sync starts before its line is ready (scheduler)",
+)
+
+
+@pulse.kernel
+def shifted_after_waits(a, b, df: float):
+    # Random program 23, written out: the shifts of d1's tone follow waits.
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    for _ in range(1):
+        wait(d1, 32)
+        drive(d0, square(40, 0.1))
+        wait(d0, 56)
+        for _ in range(1):
+            wait(d1, 32)
+            set_frequency(d0.tone, 5002264818.8)
+            shift_frequency(d0.tone, df / 4)
+            shift_frequency(d1.tone, df / 4)
+            shift_frequency(d1.tone, 729855.9)
+        drive(d1, square(64, 0.1))
+        shift_frequency(d0.tone, -df)
+    sync(d0, d1)
+    drive(d0, square(16, 0.1))
+    drive(d1, square(16, 0.1))
+
+
+@pulse.kernel
+def set_after_a_wait_in_rounds(a, b, df: float):
+    # Rolled, set_frequency of d0's tone starts before the drive before it.
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    wait(d0, 32)
+    drive(d0, square(24, 0.1))
+    for _ in range(2):
+        wait(d1, 32)
+        set_frequency(d0.tone, 5.1e9 + 3852375.2)
+        shift_frequency(d1.tone, -df)
+    drive(d0, square(16, 0.1))
+    drive(d1, square(16, 0.1))
+
+
+@pulse.kernel
+def shifted_after_a_sync_in_rounds(a, b, df: float):
+    d0 = get_drive_line(a)
+    d1 = get_drive_line(b)
+    drive(d0, square(16, 0.1))
+    for _ in range(2):
+        drive(d1, square(24, 0.1))
+        sync(d0, d1)
+        shift_frequency(d0.tone, df / 4)
+        wait(d1, 8)
+    drive(d0, square(16, 0.1))
+
+
+@_AFTER_A_WAIT_OR_SYNC
+@pytest.mark.parametrize(
+    "kernel",
+    (shifted_after_waits, set_after_a_wait_in_rounds, shifted_after_a_sync_in_rounds),
+    ids=lambda kernel: kernel.__name__,
+)
+def test_a_change_after_a_wait_or_a_sync_gives_the_exports_phases(kernel):
+    _check_phases(kernel, 2.0e6)
+
+
+@_AFTER_A_WAIT_OR_SYNC
+@pytest.mark.parametrize("seed", (0, 6, 11, 23))
+def test_random_changes_after_waits_and_syncs_give_the_exports_phases(seed, tmp_path):
+    """The random programs above, each change where it falls: these seeds
+    write one after a wait or a sync on its line."""
+    kernel = _random_kernel(seed, tmp_path, after_a_drive=False)
+    _check_phases(kernel, random.Random(1000 + seed).uniform(-3e6, 3e6))
 
 
 def test_a_module_written_by_hand_has_its_amounts():
@@ -476,3 +560,107 @@ module {{
     module = native.MLIRPipeline().parse_to_module(text)
     module.schedule("asap")
     assert _changes(read(module).tree()[1]) == [("shift_frequency", 2.5e6), ("set_phase", -0.75)]
+
+
+def _main_with(body: str, arguments: str) -> Any:
+    """A module whose main takes *arguments*, computes ``%hz`` in *body*
+    and shifts a drive tone by it, scheduled."""
+    text = f"""
+module {{
+  func.func @main({arguments}) {{
+    %q = pulse.qudit_alloc {{qudit = 0 : i64}} : !pulse.qudit
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> ({_T})
+{body}
+    %t9 = pulse.shift_frequency %t, %hz : !pulse.tone, f64 -> !pulse.tone
+    %n = arith.constant 40 : i64
+    %amp = arith.constant 0.25 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t10 = pulse.drive %d, %w, %t9 : {_DRIVE} -> {_T}
+    return
+  }}
+}}
+"""
+    module = native.MLIRPipeline().parse_to_module(text)
+    module.schedule("asap")
+    return module
+
+
+# Amounts the walk computes through folds that give an operand, through
+# compares and selects (i1) and through narrower integers: each the number
+# the module with the values put in applies.
+_FOLDED = {
+    "p - r, r = 0": ("    %hz = arith.subf %arg0, %arg1 : f64", [2.5e6, 0.0], 2.5e6),
+    "p * r, r = 1": ("    %hz = arith.mulf %arg0, %arg1 : f64", [2.5e6, 1.0], 2.5e6),
+    "a select on a constant condition": (
+        "    %b = arith.constant true\n"
+        "    %two = arith.constant 2.0e6 : f64\n"
+        "    %hz = arith.select %b, %arg0, %two : f64",
+        [3.0e6, 0.0],
+        3.0e6,
+    ),
+    "a clamp: cmpf and select": (
+        "    %lim = arith.constant 1.0e6 : f64\n"
+        "    %big = arith.cmpf ogt, %arg0, %lim : f64\n"
+        "    %hz = arith.select %big, %lim, %arg0 : f64",
+        [3.0e6, 0.0],
+        1.0e6,
+    ),
+    "through an i32": (
+        "    %x = arith.fptosi %arg0 : f64 to i32\n    %hz = arith.sitofp %x : i32 to f64",
+        [3.0e6, 0.0],
+        3.0e6,
+    ),
+    "an i64 above 2**53": (
+        "    %x = arith.fptosi %arg0 : f64 to i64\n"
+        "    %c1 = arith.constant 1 : i64\n"
+        "    %y = arith.addi %x, %c1 : i64\n"
+        "    %z = arith.subi %y, %x : i64\n"
+        "    %hz = arith.sitofp %z : i64 to f64",
+        [9007199254740992.0, 0.0],
+        1.0,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", _FOLDED)
+def test_an_amount_folded_to_an_operand_or_through_other_types_is_known(case):
+    body, values, expected = _FOLDED[case]
+    module = _main_with(body, "%arg0: f64, %arg1: f64")
+    assert _changes(read(module).tree(values)[1]) == [("shift_frequency", expected)]
+    # The module with the values put in, folded, applies the same number.
+    specialized = module.specialize(values, [], "asap")
+    assert _changes(read(specialized).tree()[1]) == [("shift_frequency", expected)]
+
+
+@pulse.kernel
+def offset_from_a_base(q, p: float, r: float):
+    d = get_drive_line(q)
+    shift_frequency(d.tone, p * 3 - r)
+    drive(d, square(40, 0.1))
+
+
+def test_a_zero_offset_bound_by_the_call_is_known():
+    """``p * 3 - r`` with ``r`` bound to 0 (a fold that gives its operand)
+    and ``p`` to 0 is 0, not None."""
+    for values, expected in (((0.0, 0.0), 0.0), ((1e6, 0.0), 3e6), ((1e6, 5e5), 2.5e6)):
+        scheduled = offset_from_a_base.lower(Q[0], *values)
+        assert _changes(_tree(scheduled)[1]) == [("shift_frequency", expected)]
+
+
+def test_values_of_another_count_than_mains_arguments_are_refused():
+    """``tree(values)`` binds one value to each argument of main that is
+    neither a qudit nor an integer: too few or too many raise; none binds
+    nothing."""
+    module = _main_with(
+        "    %hz = arith.addf %arg0, %arg1 : f64", "%arg0: f64, %k: i64, %arg1: f64"
+    )
+    program = read(module)
+    assert _changes(program.tree([1e6, 5e5])[1]) == [("shift_frequency", 1.5e6)]
+    assert _changes(program.tree()[1]) == [("shift_frequency", None)]
+    for values in ([1e6], [1e6, 5e5, 7.0]):
+        with pytest.raises(ValueError, match="neither a qudit nor an integer: 2, not"):
+            program.tree(values)
+    # A module with no main has nothing to bind values to.
+    with pytest.raises(ValueError, match="no main function"):
+        read(kept(_detune_calls())).tree([1.0])

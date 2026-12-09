@@ -22,9 +22,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   It is None where the amount is known only when the program runs:
   computed from a readout or an answer, or carried from one round of a loop
   kept rolled to the next; and, in a function a kept call runs, where it is
-  that function's argument. So a backend integrates a tone's frequency
-  exactly over any interval from the tree alone, and can pad the arms of a
-  branch on a measurement that change a tone. The other nodes, the first
+  that function's argument. So a backend follows a tone's frequency from the
+  tree alone, and can pad the arms of a branch on a measurement that change
+  a tone. `Program.tree(values)` refuses values of another count than the
+  main function's arguments it binds them to. The other nodes, the first
   eight elements of a tone change and the controller export are unchanged.
 - **Coupling lines in calibration definitions.** A definition in a system
   file's `"calibrations"` block may get coupling lines

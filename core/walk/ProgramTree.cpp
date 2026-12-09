@@ -16,10 +16,10 @@
 #include "ProgramTree.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/bit.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Location.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Visitors.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -52,6 +52,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 
 namespace {
@@ -92,10 +93,6 @@ Ref number(std::optional<int64_t> value) {
   return value ? number(*value) : none();
 }
 
-Ref number(std::optional<double> value) {
-  return value ? Ref(PyFloat_FromDouble(*value)) : none();
-}
-
 Ref truth(bool value) {
   PyObject *object = value ? Py_True : Py_False;
   Py_INCREF(object);
@@ -133,37 +130,31 @@ struct Number {
   int64_t at = 0;
 };
 
-/// The number a value is where the program is specialised, if it is one.
+/// What the walk knows of a value where the program is specialised: that it
+/// is known only when the program runs (Unknown), an f64 number (Real), or
+/// a constant of another type (Other: an integer of any width, or a float
+/// of another width), kept as its attribute so that it folds exactly.
 struct Amount {
-  double value = 0.0;
-  bool known = false;
+  enum State : uint8_t { Unknown, Real, Other };
+  State state = Unknown;
+  double real = 0.0;
+  mlir::Attribute other;
 };
 
-/// The number of a constant integer or float attribute.
-std::optional<double> numberOf(mlir::Attribute attribute) {
+/// A node kind's Python str (Tree::word()), and the length of its text.
+struct Word {
+  PyObject *object = nullptr;
+  size_t size = 0;
+};
+
+/// The Amount of a constant attribute.
+Amount amountOfAttribute(mlir::Attribute attribute) {
   if (auto real = mlir::dyn_cast_if_present<mlir::FloatAttr>(attribute))
-    return real.getValueAsDouble();
-  if (auto whole = mlir::dyn_cast_if_present<mlir::IntegerAttr>(attribute))
-    if (whole.getType().isIndex() ||
-        whole.getType().getIntOrFloatBitWidth() > 1)
-      return static_cast<double>(whole.getValue().getSExtValue());
-  return std::nullopt;
-}
-
-/// `known` as a constant attribute of `type`, or null where it is none.
-mlir::Attribute attributeOf(mlir::Type type, double known) {
-  if (auto real = mlir::dyn_cast<mlir::FloatType>(type))
-    return mlir::FloatAttr::get(real, known);
-  auto whole = static_cast<int64_t>(known);
-  if ((type.isIndex() || type.isSignlessInteger(64)) &&
-      static_cast<double>(whole) == known)
-    return mlir::IntegerAttr::get(type, whole);
+    if (real.getType().isF64())
+      return Amount{Amount::Real, real.getValueAsDouble(), {}};
+  if (mlir::isa_and_present<mlir::FloatAttr, mlir::IntegerAttr>(attribute))
+    return Amount{Amount::Other, 0.0, attribute};
   return {};
-}
-
-bool isToneChange(mlir::Operation &op) {
-  return mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
-                   pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op);
 }
 
 /// The number of the operation `op` that a packed site record (a
@@ -212,6 +203,15 @@ public:
         if (auto source = module.lookupSymbol<mlir::func::FuncOp>(from))
           called.try_emplace(source.getOperation());
       }
+  }
+
+  Tree(const Tree &) = delete;
+  Tree &operator=(const Tree &) = delete;
+  ~Tree() {
+    for (auto &entry : floats)
+      Py_DECREF(entry.second);
+    for (auto &entry : words)
+      Py_XDECREF(entry.second.object);
   }
 
   Ref read() {
@@ -277,6 +277,12 @@ public:
       if (PyDict_SetItem(definitions.get(), name.get(), nodes.get()) != 0)
         throw PythonFailed();
     }
+    if (!values.empty() && !bound) {
+      PyErr_SetString(PyExc_ValueError,
+                      "tree() was given values, and the program has no main "
+                      "function to bind them to");
+      throw PythonFailed();
+    }
     return tuple(std::move(lines), std::move(root), std::move(definitions));
   }
 
@@ -289,75 +295,156 @@ private:
     if (values.empty() || !function || function.isExternal() ||
         function.getSymName() != "main")
       return;
-    size_t next = 0;
+    llvm::SmallVector<mlir::BlockArgument, 4> taking;
     for (mlir::BlockArgument argument : function.getArguments()) {
       mlir::Type type = argument.getType();
-      if (mlir::isa<pulse::QuditType>(type) || type.isInteger(64))
-        continue;
-      if (next == values.size())
-        break;
-      amounts[argument] = Amount{values[next++], true};
+      if (!mlir::isa<pulse::QuditType>(type) && !type.isInteger(64))
+        taking.push_back(argument);
     }
+    if (taking.size() != values.size()) {
+      std::string message =
+          "tree() takes a value for each argument of main that is neither a "
+          "qudit nor an integer: " +
+          std::to_string(taking.size()) + ", not " +
+          std::to_string(values.size());
+      PyErr_SetString(PyExc_ValueError, message.c_str());
+      throw PythonFailed();
+    }
+    // specialize() binds each as an f64 constant.
+    for (size_t k = 0; k < taking.size(); ++k)
+      if (taking[k].getType().isF64())
+        amounts[taking[k]] = Amount{Amount::Real, values[k], {}};
+    bound = true;
   }
 
-  /// The number `value` is where the program is specialised: a constant,
-  /// a value the call binds (bind()), or what an op without side effects
-  /// folds such numbers to; none where it is known only when the program
-  /// runs: computed from a readout or an answer, carried from one round of
-  /// a loop to the next, or changing with a loop's round. Each value is
-  /// evaluated once.
-  std::optional<double> amountOf(mlir::Value value, unsigned depth = 0) {
+  /// What `value` is where the program is specialised: a constant, a
+  /// value the call binds (bind()), or what an op without side effects
+  /// computes or folds from such values; Unknown where it is known only
+  /// when the program runs: computed from a readout or an answer, carried
+  /// from one round of a loop to the next, or changing with a loop's round.
+  /// Each value is evaluated once.
+  Amount amountOf(mlir::Value value, unsigned depth = 0) {
+    mlir::Operation *op = value.getDefiningOp();
+    if (!op) {
+      // An argument: known only where bind() bound it.
+      if (!bound)
+        return {};
+      auto found = amounts.find(value);
+      return found == amounts.end() ? Amount{} : found->second;
+    }
+    if (auto constant = mlir::dyn_cast<mlir::arith::ConstantOp>(op)) {
+      // Read once per constant: few, and used by many changes.
+      mlir::Attribute attribute = constant.getValue();
+      auto [at, added] = constants.try_emplace(attribute);
+      if (added)
+        at->second = amountOfAttribute(attribute);
+      return at->second;
+    }
+    // A value of one use is asked for by that use alone, once: only one
+    // that several ops use is kept.
+    if (value.hasOneUse())
+      return evaluate(value, depth);
     if (auto found = amounts.find(value); found != amounts.end())
-      return found->second.known ? std::optional(found->second.value)
-                                 : std::nullopt;
-    std::optional<double> amount = evaluate(value, depth);
-    amounts[value] = Amount{amount.value_or(0.0), amount.has_value()};
+      return found->second;
+    Amount amount = evaluate(value, depth);
+    amounts[value] = amount;
     return amount;
   }
 
-  std::optional<double> evaluate(mlir::Value value, unsigned depth) {
-    mlir::Attribute constant;
-    if (mlir::matchPattern(value, mlir::m_Constant(&constant)))
-      return numberOf(constant);
+  Amount evaluate(mlir::Value value, unsigned depth) {
     mlir::Operation *op = value.getDefiningOp();
-    if (!op || depth > 32 || op->getNumResults() != 1 ||
-        op->getNumRegions() != 0 || !mlir::isPure(op))
-      return std::nullopt;
-    llvm::SmallVector<mlir::Attribute, 2> operands;
-    for (mlir::Value operand : op->getOperands()) {
-      std::optional<double> known = amountOf(operand, depth + 1);
-      if (!known)
-        return std::nullopt;
-      operands.push_back(attributeOf(operand.getType(), *known));
-      if (!operands.back())
-        return std::nullopt;
+    if (!op || depth > 64)
+      return {};
+    // The common arithmetic on f64 numbers, as its folds compute it.
+    if (mlir::isa<mlir::arith::AddFOp, mlir::arith::SubFOp, mlir::arith::MulFOp,
+                  mlir::arith::DivFOp>(op)) {
+      // Known only at run time if an operand is: no fold of these gives a
+      // number from an unknown operand.
+      Amount a = amountOf(op->getOperand(0), depth + 1);
+      if (a.state == Amount::Unknown)
+        return {};
+      Amount b = amountOf(op->getOperand(1), depth + 1);
+      if (b.state == Amount::Unknown)
+        return {};
+      if (a.state == Amount::Real && b.state == Amount::Real) {
+        double r = mlir::isa<mlir::arith::AddFOp>(op)   ? a.real + b.real
+                   : mlir::isa<mlir::arith::SubFOp>(op) ? a.real - b.real
+                   : mlir::isa<mlir::arith::MulFOp>(op) ? a.real * b.real
+                                                        : a.real / b.real;
+        return Amount{Amount::Real, r, {}};
+      }
+    } else if (mlir::isa<mlir::arith::NegFOp>(op)) {
+      Amount a = amountOf(op->getOperand(0), depth + 1);
+      if (a.state == Amount::Unknown)
+        return {};
+      if (a.state == Amount::Real)
+        return Amount{Amount::Real, -a.real, {}};
     }
+    // Any other op without side effects: its fold, with the constants known
+    // for its operands (null for the others, which some folds need not
+    // know: a select on a known condition). A fold to one of its operands is
+    // that operand's value. An op that may reorder its operands when it
+    // folds (a commutative one) is folded only when all are known.
+    if (op->getNumResults() != 1 || op->getNumRegions() != 0 ||
+        !mlir::isPure(op))
+      return {};
+    llvm::SmallVector<mlir::Attribute, 3> operands;
+    bool all = true;
+    for (mlir::Value operand : op->getOperands()) {
+      Amount known = amountOf(operand, depth + 1);
+      if (known.state == Amount::Real)
+        operands.push_back(mlir::FloatAttr::get(operand.getType(), known.real));
+      else
+        operands.push_back(known.other);
+      all &= known.state != Amount::Unknown;
+    }
+    if (!all && op->hasTrait<mlir::OpTrait::IsCommutative>())
+      return {};
     llvm::SmallVector<mlir::OpFoldResult, 1> folded;
     if (mlir::failed(op->fold(operands, folded)) || folded.size() != 1)
-      return std::nullopt;
-    return numberOf(mlir::dyn_cast_if_present<mlir::Attribute>(folded[0]));
+      return {};
+    if (auto same = mlir::dyn_cast_if_present<mlir::Value>(folded[0]))
+      return same == value ? Amount{} : amountOf(same, depth + 1);
+    return amountOfAttribute(
+        mlir::dyn_cast_if_present<mlir::Attribute>(folded[0]));
   }
 
-  /// Appends `node`, the timed node of `op`; for a tone change, with a 9th
-  /// element: its amount, in Hz or rad (amountOf()), or None.
-  void timed(mlir::Operation &op, Ref &out, Ref node) {
-    if (!isToneChange(op)) {
-      append(out, std::move(node));
-      return;
+  /// The Python str of a node's kind, one per kind: every node of a kind
+  /// shares it. `value` is a literal or an operation's name, whose text
+  /// stays where it is while the tree is made.
+  Ref word(llvm::StringRef value) {
+    Word &known = words[value.data()];
+    if (!known.object || known.size != value.size()) [[unlikely]] {
+      Ref made = text(value);
+      Py_XDECREF(known.object);
+      known = Word{made.release(), value.size()};
     }
-    Ref changed(PyTuple_New(9));
-    for (Py_ssize_t k = 0; k < 8; ++k) {
-      PyObject *item = PyTuple_GetItem(node.get(), k);
-      if (!item)
-        throw PythonFailed();
-      Py_INCREF(item);
-      if (PyTuple_SetItem(changed.get(), k, item) != 0)
-        throw PythonFailed();
-    }
-    if (PyTuple_SetItem(changed.get(), 8,
-                        number(amountOf(op.getOperand(1))).release()) != 0)
-      throw PythonFailed();
-    append(out, std::move(changed));
+    Py_INCREF(known.object);
+    return Ref(known.object);
+  }
+
+  /// A tone change's amount as a Python number: a float, or None.
+  Ref amountNode(mlir::Value value) {
+    Amount amount = amountOf(value);
+    if (amount.state == Amount::Real)
+      return floatOf(amount.real);
+    if (auto real = mlir::dyn_cast_if_present<mlir::FloatAttr>(amount.other))
+      return floatOf(real.getValueAsDouble());
+    return none();
+  }
+
+  /// A Python float of `value`, one per number: a program changes its tones
+  /// by few numbers, many times.
+  Ref floatOf(double value) {
+    uint64_t bits = llvm::bit_cast<uint64_t>(value);
+    // The two keys DenseMap keeps for itself are NaNs.
+    if (bits >= llvm::DenseMapInfo<uint64_t>::getTombstoneKey()) [[unlikely]]
+      return Ref(PyFloat_FromDouble(value));
+    PyObject *&object = floats[bits];
+    if (!object)
+      object = Ref(PyFloat_FromDouble(value)).release();
+    Py_INCREF(object);
+    return Ref(object);
   }
 
   /// In `inside`: the place of the argument a line or tone value is a
@@ -465,7 +552,7 @@ private:
         auto [start, shifts] = timing(op);
         append(
             out,
-            tuple(text("drive"), opNumberOf(op),
+            tuple(word("drive"), opNumberOf(op),
                   number(indexOf(op.getOperand(0))), number(int64_t{-1}),
                   std::move(start), number(pulse::scheduledDuration(&op)),
                   std::move(shifts),
@@ -489,7 +576,7 @@ private:
         for (int64_t site : move.getToSites())
           append(to, number(site));
         append(out,
-               tuple(text("move"), opNumberOf(op),
+               tuple(word("move"), opNumberOf(op),
                      number(indexOf(op.getOperand(0))), number(int64_t{-1}),
                      std::move(start), number(pulse::scheduledDuration(&op)),
                      std::move(shifts),
@@ -504,30 +591,40 @@ private:
           mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
                     pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op)) {
         auto [start, shifts] = timing(op);
-        timed(op, out,
-              tuple(text(op.getName().stripDialect()), opNumberOf(op),
-                    number(pulsed || wait ? indexOf(op.getOperand(0))
-                                          : int64_t{-1}),
-                    number(wait ? int64_t{-1}
-                                : indexOf(op.getOperand(pulsed ? 2 : 0))),
-                    std::move(start), number(pulse::scheduledDuration(&op)),
-                    std::move(shifts),
-                    truth(static_cast<bool>(op.getDiscardableAttr(variable)))));
+        Ref kind = word(op.getName().stripDialect());
+        Ref line =
+            number(pulsed || wait ? indexOf(op.getOperand(0)) : int64_t{-1});
+        Ref tone =
+            number(wait ? int64_t{-1} : indexOf(op.getOperand(pulsed ? 2 : 0)));
+        Ref duration = number(pulse::scheduledDuration(&op));
+        Ref varying = truth(static_cast<bool>(op.getDiscardableAttr(variable)));
+        // A tone change has a 9th element: its amount, in rad or Hz
+        // (amountNode()), or None.
+        append(out,
+               pulsed || wait
+                   ? tuple(std::move(kind), opNumberOf(op), std::move(line),
+                           std::move(tone), std::move(start),
+                           std::move(duration), std::move(shifts),
+                           std::move(varying))
+                   : tuple(std::move(kind), opNumberOf(op), std::move(line),
+                           std::move(tone), std::move(start),
+                           std::move(duration), std::move(shifts),
+                           std::move(varying), amountNode(op.getOperand(1))));
       } else if (mlir::isa<pulse::SyncOp>(op)) {
         Ref joined = list();
         for (mlir::Value line : op.getOperands())
           append(joined, number(indexOf(line)));
-        append(out, tuple(text("sync"), opNumberOf(op), std::move(joined)));
+        append(out, tuple(word("sync"), opNumberOf(op), std::move(joined)));
       } else if (mlir::isa<classical::SubmitOp>(op)) {
         auto [start, shifts] = timing(op);
         append(out,
-               tuple(text("submit"), opNumberOf(op), number(linkOf(op)),
+               tuple(word("submit"), opNumberOf(op), number(linkOf(op)),
                      std::move(start), number(pulse::scheduledDuration(&op)),
                      std::move(shifts)));
       } else if (mlir::isa<classical::WaitOp>(op)) {
         auto [start, shifts] = timing(op);
         append(out,
-               tuple(text("answer"), opNumberOf(op), number(linkOf(op)),
+               tuple(word("answer"), opNumberOf(op), number(linkOf(op)),
                      std::move(start), std::move(shifts), text(waitMode(op))));
       } else if (auto call = mlir::dyn_cast<pulse::CallOp>(op)) {
         Ref taken = list(), shifts = list();
@@ -537,7 +634,7 @@ private:
         llvm::ArrayRef<int64_t> periods = call.getPeriodCycles();
         for (size_t k = 0; k < iteration.size(); ++k)
           append(shifts, k < periods.size() ? number(periods[k]) : none());
-        append(out, tuple(text("call"), text(call.getCallee()),
+        append(out, tuple(word("call"), text(call.getCallee()),
                           number(call.getStartCycles()), std::move(shifts),
                           Ref(PyList_AsTuple(taken.get()))));
       } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
@@ -547,13 +644,13 @@ private:
         iteration.push_back(0);
         build(*loop.getBody(), body);
         iteration.pop_back();
-        append(out, tuple(text("for"), number(trips), std::move(body)));
+        append(out, tuple(word("for"), number(trips), std::move(body)));
       } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
         Ref then = list(), other = list();
         build(branch.getThenRegion().front(), then);
         if (!branch.getElseRegion().empty())
           build(branch.getElseRegion().front(), other);
-        append(out, tuple(text("if"), std::move(then), std::move(other)));
+        append(out, tuple(word("if"), std::move(then), std::move(other)));
       } else {
         for (mlir::Region &region : op.getRegions())
           for (mlir::Block &nested : region)
@@ -571,6 +668,14 @@ private:
   llvm::DenseMap<mlir::Operation *, Number> lineIndex;
   llvm::DenseMap<mlir::Value, Number> places;
   llvm::DenseMap<mlir::Value, Amount> amounts;
+  /// The kinds' Python strs, by their text's address (word()).
+  llvm::DenseMap<const char *, Word> words;
+  /// The Amount of each constant attribute read (amountOf()).
+  llvm::DenseMap<mlir::Attribute, Amount> constants;
+  /// The Python float of each amount given, by its bits (floatOf()).
+  llvm::DenseMap<uint64_t, PyObject *> floats;
+  /// Whether `values` were bound to main's arguments.
+  bool bound = false;
   llvm::SmallVector<int64_t, 2> iteration;
   pulse::AllocationTracer trace;
   /// The function a call runs whose nodes are being made, or null.

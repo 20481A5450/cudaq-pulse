@@ -359,10 +359,12 @@ def _program_tree(backend: Any, scheduled: Any) -> Any:
     computed from a readout or an answer, carried from one round of a loop
     to the next, or changing with a loop's round; and, in the nodes of a
     function a kept call runs, where it is an argument of that function.
-    With it a backend integrates a tone's frequency exactly over any
-    interval: a tone detuned by ``detuning_hz`` from its line's native
-    frequency from cycle ``a`` to cycle ``b`` gains a phase of
-    ``2*pi * detuning_hz * (b - a) / (clock_ghz * 1e9)``.
+    With it a backend follows the frequency of a tone through the program:
+    a tone detuned by ``detuning_hz`` from its line's native frequency from
+    cycle ``a`` to cycle ``b`` gains a phase of
+    ``2*pi * detuning_hz * (b - a) / (clock_ghz * 1e9)``. A phase change
+    the compiler folds into the next drive's phase offset, and a change by
+    0, have no node.
 
     A program that holds a coupling line (a ``("coupling", qudits)`` entry
     in ``lines``) is given only to a backend that says it plays them, with
