@@ -1948,6 +1948,15 @@ class _LaneGapError(Exception):
         self.reason = reason
 
 
+# Why a window is left alone whose fill uses a line the kernel fetches and
+# never uses.
+_UNUSED_LINE = (
+    "left alone: {}() uses a line that {}() fetches and never uses, so the program without the "
+    "fill does not have it (a sync of that line with the qudit's drive line in the kernel, "
+    "before the window, is enough)"
+)
+
+
 # Why a window whose fill reads out, syncs or branches was not kept.
 _MOVES = (
     "left alone: with its fill written in, the program does not keep its times (another "
@@ -2801,13 +2810,10 @@ def _filled_fills(
             # Not a fill out of place: an error of the proof itself.
             raise
         if "has other lines" in str(error):
-            raise CompilationError(
-                f"idle replacement: fill {rule.fill.__name__}() plays on a line that "
-                f"{kernel.__name__}() fetches and never uses, so the program without the fill "
-                "does not have it",
-                fix="use the line in the kernel before the window: a sync of it with the "
-                "qudit's drive line is enough",
-                code="unsupported_construct",
+            # The window is optional: left alone, and says why (tried one
+            # by one, so that only those whose fills use such a line are).
+            raise _LaneGapError(
+                True, _UNUSED_LINE.format(rule.fill.__name__, kernel.__name__)
             ) from None
         # The filled program has another shape than the plan's: with fills
         # that sync their lines the schedule can hold them where the plan
@@ -2898,9 +2904,7 @@ def _handed_over(
     is the answer only where ``specialize`` cannot compile the fill either.
     So which way a program takes changes its cost, not what it is. A
     program whose fill was seen to read out comes here from then on
-    (``_idle._seen_reading``), as for *branch*. There, a window that
-    ``specialize`` leaves alone next to a branch says what this way found
-    of it, where that is more (``_more_exact``)."""
+    (``_idle._seen_reading``), as for *branch*."""
     _seen.more = False
     _seen.fns = set()
     failed: Exception | None = None
@@ -2923,43 +2927,7 @@ def _handed_over(
             raise failed from None
         assert entry is not None
         return entry
-    if entry is not None:
-        rule = _driver._at_clock(getattr(options, "idle_replacement", None), target)
-        _more_exact(plain, entry, rule, target)
     return plain
-
-
-# What ``specialize`` says of a window next to a branch, which it does not
-# try to fill.
-_AT_A_BRANCH = "left alone: in or next to an arm of a branch"
-
-
-def _more_exact(plain: _Entry, other: _Entry, rule: Any, target: Any) -> None:
-    """Give each window of *plain*'s program that ``specialize`` left alone
-    next to a branch, where its fill (*rule*'s) was found to read out
-    (``_idle._reads_there``), the reason the other way's program (*other*)
-    gives it, where that is another: what was found by trying it. A
-    window of a fill that only drives says what ``specialize`` says."""
-    rows = getattr(plain.lowered.metrics, "idle_windows", None)
-    found = getattr(other.lowered.metrics, "idle_windows", None)
-    if not rows or not found:
-        return
-    said = {(w.qudit, w.start, w.end): w.result for w in found if not w.filled}
-    changed = False
-    out = []
-    for row in rows:
-        reason = said.get((row.qudit, row.start, row.end))
-        if (
-            row.result == _AT_A_BRANCH
-            and reason is not None
-            and reason != row.result
-            and _driver._reads_there(rule, target, row.qudit, row.end - row.start)
-        ):
-            row = dataclasses.replace(row, result=reason)
-            changed = True
-        out.append(row)
-    if changed:
-        plain.lowered.metrics.idle_windows = type(rows)(out)  # type: ignore[attr-defined]
 
 
 # Whether a fill traced by ``_specialize_fills`` read out, synced, branched

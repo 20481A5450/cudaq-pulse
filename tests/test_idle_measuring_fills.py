@@ -7,6 +7,7 @@ each, and what stays refused."""
 
 from __future__ import annotations
 
+import os
 import sys
 import weakref
 
@@ -2750,11 +2751,11 @@ def test_a_readout_line_the_kernel_fetches_and_never_uses_is_said_so():
         sync(da, db)
         drive(da, square(40, 0.1))
 
-    with pytest.raises(pulse.CompilationError) as raised:
-        _program(fetched_only, Q[0], Q[1], fill=measure, qudits=[Q[0]])
-    assert str(raised.value).startswith(
-        "idle replacement: fill measure() plays on a line that fetched_only() fetches and "
-        "never uses"
+    # The window is left alone and says so; the program is not refused.
+    program = _program(fetched_only, Q[0], Q[1], fill=measure, qudits=[Q[0]])
+    (window,) = program.idle_windows
+    assert window.result.startswith(
+        "left alone: measure() uses a line that fetched_only() fetches and never uses"
     )
 
     @pulse.kernel
@@ -4323,3 +4324,185 @@ def test_a_gap_no_way_writes_is_not_traced_for(monkeypatch):
         "left alone: in or next to an arm of a branch"
     ]
     assert calls == []
+
+
+# -- Rows, guards and threads of the trace alone --------------------------------------
+
+
+@pulse.kernel
+def rounds_then_flips(a, b, c, d):
+    da = get_drive_line(a)
+    ra = get_readout_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    dc = get_drive_line(c)
+    rc = get_readout_line(c)
+    dd = get_drive_line(d)
+    rd = get_readout_line(d)
+    for _ in range(2):
+        sync(db, rb)
+        m0 = readout(rb, square(200, 0.05))
+        sync(dc, rc)
+        wait(dd, 200)
+        if m0:
+            drive(da, square(40, 0.2))
+    sync(da, db, dc, dd, ra, rb, rc, rd)
+    sync(da, db, dc, dd)
+    drive(db, square(120, 0.05))
+    drive(db, square(120, 0.05))
+    drive(dc, square(400, 0.05))
+    drive(da, square(200, 0.05))
+    wait(dd, 400)
+    sync(db, rb)
+    m1 = readout(rb, square(200, 0.05))
+    for _ in range(3):
+        sync(db, rb)
+        readout(rb, square(200, 0.05))
+        if m1:
+            drive(db, square(40, 0.2))
+        drive(dc, square(200, 0.05))
+        drive(db, square(400, 0.05))
+
+
+def _rounds_rows():
+    rule = pulse.IdleReplacement(
+        reset_body_fill, threshold=100, align="end", leading=True, trailing=True, qudits=[Q[0]]
+    )
+    compiled = pulse.compile(rounds_then_flips, schedule="alap", unroll_threshold=2)
+    program = compiled.replace_idle(rule).lower(Q[0], Q[1], Q[2], Q[3])
+    return [(w.qudit, w.start, w.end, w.result) for w in program.idle_windows]
+
+
+@pulse.kernel
+def reset_body_fill(qudit, window):
+    reset_body(qudit)
+
+
+def test_a_windows_reason_does_not_depend_on_what_was_compiled_before():
+    fresh = _rounds_rows()
+    # The fill seen to read out in another program, and its traces alone kept.
+    _flipped(reset_body_fill)
+    assert _rounds_rows() == fresh
+    _idle._READS.clear()
+    _idle._saw_reading([reset_body_fill.__pulse_kernel_fn__])
+    assert _rounds_rows() == fresh
+
+
+class _Config:
+    def __init__(self):
+        self._read = False
+
+    def reads(self):
+        return self._read
+
+
+CONFIG = _Config()
+
+
+@pulse.kernel
+def by_method(qudit, window):
+    """Resets when CONFIG.reads(), else echoes."""
+    if CONFIG.reads():
+        reset_body(qudit)
+    else:
+        echo_body(qudit)
+
+
+@pulse.kernel
+def by_environment(qudit, window):
+    """Resets when an environment variable says so, else echoes."""
+    if os.environ.get("CUDAQ_PULSE_TEST_FILL_READS") == "1":
+        reset_body(qudit)
+    else:
+        echo_body(qudit)
+
+
+def test_the_answer_is_asked_again_when_a_method_or_the_environment_says_otherwise(
+    monkeypatch,
+):
+    # A method's result, and a host call whose result can change: as a
+    # kernel's own guard sees them.
+    monkeypatch.setattr(CONFIG, "_read", False)
+    assert _flipped(by_method) == ["left alone: in or next to an arm of a branch"]
+    CONFIG._read = True
+    assert _flipped(by_method) == ["filled by by_method()"]
+    monkeypatch.setenv("CUDAQ_PULSE_TEST_FILL_READS", "0")
+    assert _flipped(by_environment) == ["left alone: in or next to an arm of a branch"]
+    monkeypatch.setenv("CUDAQ_PULSE_TEST_FILL_READS", "1")
+    assert _flipped(by_environment) == ["filled by by_environment()"]
+
+
+def test_two_threads_that_find_a_fills_guard_failed_both_go_on():
+    # Both drop the fill's entry; neither fails for the other having done so.
+    import threading
+    import time
+
+    class Slow:
+        def check(self):
+            time.sleep(0.05)
+            return False
+
+    _idle._READ_OUT[reset_body_fill.__pulse_kernel_fn__] = Slow()
+    options = _idle._IdleOptions(
+        idle_replacement=pulse.IdleReplacement(reset_body_fill, threshold=300)
+    )
+    errors, answers = [], []
+
+    def ask():
+        try:
+            answers.append(_idle._seen_reading(options))
+        except Exception as error:  # noqa: BLE001
+            errors.append(error)
+
+    threads = [threading.Thread(target=ask) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+    assert answers == [False, False]
+
+
+def test_only_a_gap_that_ends_at_an_op_in_an_arm_is_looked_at(monkeypatch):
+    looked = []
+    real = _idle._may_be_written
+
+    def counted(gap):
+        looked.append(gap)
+        return real(gap)
+
+    monkeypatch.setattr(_idle, "_may_be_written", counted)
+    program = _program(host, Q[0], Q[1], fill=reset_body_fill, qudits=[Q[0]])
+    assert [w.result for w in program.idle_windows] == ["filled by reset_body_fill()"]
+    assert looked == []
+    _idle._READ_OUT.clear()
+    assert _flipped(reset_body_fill) == ["filled by reset_body_fill()"]
+    assert looked
+
+
+@pulse.kernel
+def fetches_and_never_uses(a, b):
+    """a's readout line is fetched and never used; a idles while b plays."""
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    get_readout_line(a)
+    drive(da, square(40, 0.1))
+    drive(db, square(40, 0.1))
+    sync(da, db)
+    drive(db, square(2000, 0.01))
+    sync(da, db)
+    drive(da, square(40, 0.1))
+
+
+@pytest.mark.parametrize("schedule", _POLICIES)
+def test_a_reading_fill_on_a_line_the_kernel_never_uses_leaves_its_window_alone(schedule):
+    plain = _plain(fetches_and_never_uses, Q[0], Q[1], schedule=schedule)
+    program = _program(
+        fetches_and_never_uses, Q[0], Q[1], fill=measure, schedule=schedule, qudits=[Q[0]]
+    )
+    assert [w.result for w in program.idle_windows] == [
+        "left alone: measure() uses a line that fetches_and_never_uses() fetches and never "
+        "uses, so the program without the fill does not have it (a sync of that line with "
+        "the qudit's drive line in the kernel, before the window, is enough)"
+    ]
+    assert _events(program) == _events(plain)

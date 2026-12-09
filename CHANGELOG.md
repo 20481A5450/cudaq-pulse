@@ -62,8 +62,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   there is found by tracing it alone into such a window it could fill; the
   answer is kept by the fill, the qudit, the window's length (where the
   fill's code reads it), the colour, the alignment and the quantum system,
-  for as long as what else the fill reads (globals, closures, attributes)
-  is unchanged.
+  and is asked again once what that trace read changes, as a compiled
+  kernel's guard sees it (a global, a closure, an item or attribute it
+  read; a trace that called a function whose result can change is never
+  kept).
 - **Several idle-replacement rules at once: `compiled.replace_idle(rule_a,
   rule_b)`.** Rules that each name their own qudits (`qudits=[...]`, no
   qudit in two) fill one program: the windows are found once, each qudit's

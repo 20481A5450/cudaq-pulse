@@ -707,9 +707,13 @@ _PROBED: dict[type[Any], type[Any]] = {}
 
 
 class _ProbeSites(Sites):
-    """``Sites`` of a probe: its tracer stops once the trace is done."""
+    """``Sites`` of a probe: its tracer stops once the trace is done, and
+    the trace's builder is kept (``builder``), for what the trace read."""
+
+    builder: Any = None
 
     def attach(self, builder: Any, tracer: type[PulseIREmitter] | None) -> type[PulseIREmitter]:
+        self.builder = builder
         sited = super().attach(builder, tracer)
         probed = _PROBED.get(sited)
         if probed is None:
@@ -738,17 +742,23 @@ def _probe_kernel() -> Any:
 
 def reads_at(
     rule: Any,
+    fn: Any,
     qudit: Any,
     window: int,
     colours: tuple[dict[int, int], int] | None,
     target: Any,
     options: Any,
-) -> bool:
-    """Whether *rule*'s fill, traced alone into a window of *window* cycles
-    on *qudit* (a qudit of *target*) as ``specialize`` traces it, does more
-    than drive and wait: it raises ``NotPlainError`` exactly there. The
-    trace is all that is made; an error of the fill there says nothing of
-    more, and is the answer no."""
+) -> tuple[bool, Any]:
+    """Whether *rule*'s fill (of function *fn*), traced alone into a window
+    of *window* cycles on *qudit* (a qudit of *target*) as ``specialize``
+    traces it, does more than drive and wait: it raises ``NotPlainError``
+    exactly there. The trace is all that is made; an error of the fill
+    there says nothing of more, and is the answer no. With the answer, the
+    guard it holds while: for no, built from what the trace read, as a
+    kernel's own (an impure trace's never holds); for yes, the fill's own
+    (a yes that no longer holds only costs a compilation)."""
+    from .kernel._guard import build_guard
+
     planned = Plan()
     planned.add("end", 0, qudit.index, [("fill", window)], ())
     sites = _ProbeSites(planned, rule)
@@ -756,10 +766,18 @@ def reads_at(
     try:
         _probe_kernel()._specialize((qudit,), target, options.traced(sites))
     except NotPlainError:
-        return True
+        return True, build_guard(fn)
     except Exception:  # noqa: BLE001 (the trace's own end, or an error of the fill)
-        return False
-    return False
+        pass
+    builder = sites.builder
+    if builder is None:
+        return False, build_guard(fn, impure=True)
+    return False, build_guard(
+        fn,
+        impure=builder.impure,
+        dict_items=builder.dict_items,
+        dict_whole=builder.dict_whole,
+    )
 
 
 # ---------------------------------------------------------------- reading the schedule

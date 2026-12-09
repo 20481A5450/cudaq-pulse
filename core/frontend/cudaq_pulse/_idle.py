@@ -477,7 +477,8 @@ def _seen_reading(options: CompileOptions) -> bool:
         if guard is not None:
             if guard.check():
                 return True
-            del _READ_OUT[fn]
+            # Another thread may have dropped it already.
+            _READ_OUT.pop(fn, None)
     return False
 
 
@@ -841,12 +842,10 @@ def _found(gaps: Any, lines: list[Any], items: list[Any], options: Any, module: 
     return found
 
 
-# By fill function: whether its code reads its window's length, the guard
-# of what else its trace reads (globals, closures, attributes: when it
-# fails the answers are dropped), by qudit, length, colour, alignment and
-# system whether it does more than drive and wait there
-# (``_reads_at_a_branch``), and the (system, qudit, length) it was found
-# to (``_reads_there``). Weak, so that it keeps no fill alive.
+# By fill function: whether its code reads its window's length, and by
+# system, qudit, length, colour and alignment whether it does more than
+# drive and wait there, with the guard that answer holds while
+# (``_reads_at_a_branch``). Weak, so that it keeps no fill alive.
 _READS: weakref.WeakKeyDictionary[Any, list[Any]] = weakref.WeakKeyDictionary()
 
 
@@ -869,24 +868,26 @@ def _reads_window(fn: Any) -> bool:
     )
 
 
-def _may_be_written(gap: Any, part: tuple[int, int], rule: Any) -> bool:
+def _may_be_written(gap: Any) -> bool:
     """Whether the other way of compiling (``_idle_fills``) can write a
-    fill into the idle part *part* of *gap*, which ``branched``: only where
-    the op the gap ends at is in an arm and nothing else of it is, and not
-    in the idle before the qudit's first op unless the rule asks for it
-    (as ``_idle_windows.kept`` says; a part it would leave alone may be
-    asked about, which costs a trace)."""
+    fill into *gap*, which ends at an op in an arm of a branch (``gap.hi``
+    has arms): only where nothing else of it is in an arm (as
+    ``_idle_windows.kept`` says)."""
+    lo = gap.lo
+    if lo is not None and lo.arms:
+        return False
+    for event, _, _, _ in gap.inner:
+        if event is not None and event.arms:
+            return False
+    return True
+
+
+def _leading(gap: Any, part: tuple[int, int], rule: Any) -> bool:
+    """Whether the idle part *part* of *gap* is before the qudit's first op
+    and left alone for it by *rule* (``_idle_windows.kept``)."""
     from ._idle_windows import _ON_QUDIT
 
-    hi = gap.hi
-    if hi is None or not hi.arms:
-        return False
-    if any(
-        event is not None and event.arms
-        for event in (gap.lo, *(event for event, _, _, _ in gap.inner))
-    ):
-        return False
-    return not (
+    return bool(
         gap.first
         and not rule.leading
         and not gap.repeats_op
@@ -903,21 +904,20 @@ def _reads_at_a_branch(
     target: Any,
     options: Any,
 ) -> bool:
-    """Whether the fill of a qudit with a gap next to an arm of a branch
-    that the other way of compiling can write (``_may_be_written``) does
-    more than drive and wait in a window of that length: there only such a
-    fill is written, by that way (``_idle_fills``). The fill is traced
-    alone into such a window (``_idle_windows.reads_at``; at one length for
-    a fill that does not read its window's length). The answer is kept by
-    the fill, the qudit, the length, the colour, the alignment and the
-    system, while the fill's guard holds (what else it reads)."""
+    """Whether the fill of a qudit with a gap the other way of compiling
+    can write (it ends at an op in an arm of a branch, ``_may_be_written``)
+    does more than drive and wait in a window of that length: there only
+    such a fill is written, by that way (``_idle_fills``). The fill is
+    traced alone into such a window (``_idle_windows.reads_at``; at one
+    length for a fill that does not read its window's length). The answer
+    is kept by the fill, the qudit, the length, the colour, the alignment
+    and the system, while the guard it came with holds: for no, what that
+    trace read, as a kernel's own guard."""
     from ._idle_windows import reads_at
-    from .kernel._guard import build_guard
 
     per = getattr(rule, "per", None)
     chosen = _chosen(rule) if per is None else None
     system: Any = None
-    checked: dict[Any, list[Any]] = {}
     for qudit, listed in found.items():
         if per is not None:
             if qudit not in per:
@@ -928,58 +928,46 @@ def _reads_at_a_branch(
         else:
             own, cycles = rule, threshold
         fn = own.fill.__pulse_kernel_fn__
-        entry = checked.get(fn)
+        entry = _READS.get(fn)
         if entry is None:
-            # Once per fill and call: its guard asked here.
-            entry = _READS.get(fn)
-            if entry is None or not entry[1].check():
-                entry = _READS[fn] = [_reads_window(fn), build_guard(fn), {}, set()]
-            checked[fn] = entry
-        by_length, _, known, reading = entry
+            entry = _READS[fn] = [_reads_window(fn), {}]
+        by_length, known = entry
         if system is None:
             system = target.fingerprint
         colour = None if colours is None else colours[0].get(qudit)
-        if not by_length and known.get((system, qudit, None, colour, own.align)) is False:
-            # One answer for every length of the qudit's windows, known.
-            continue
-        lengths = {
-            b - a
-            for gap in listed
-            if gap.branched()
-            for a, b in gap.idle()
-            if b - a >= cycles and _may_be_written(gap, (a, b), own)
-        }
-        if not lengths:
-            continue
         if not by_length:
-            lengths = {min(lengths)}
+            # One answer for every length of the qudit's windows.
+            held = known.get((system, qudit, None, colour, own.align))
+            if held is not None and held[0] is False and held[1].check():
+                continue
+        writable = [
+            gap for gap in listed if gap.hi is not None and gap.hi.arms and _may_be_written(gap)
+        ]
+        if not writable:
+            continue
+        if by_length:
+            lengths = {
+                b - a
+                for gap in writable
+                for a, b in gap.idle()
+                if b - a >= cycles and not _leading(gap, (a, b), own)
+            }
+            if not lengths:
+                continue
+        else:
+            # Its trace is the same at every length: traced at the
+            # threshold's, once for the qudit.
+            lengths = {cycles}
         for length in sorted(lengths):
             key = (system, qudit, length if by_length else None, colour, own.align)
-            answer = known.get(key)
-            if answer is None:
-                answer = known[key] = reads_at(
-                    rule, target.qudits[qudit], length, colours, target, options
+            held = known.get(key)
+            if held is None or not held[1].check():
+                held = known[key] = reads_at(
+                    rule, fn, target.qudits[qudit], length, colours, target, options
                 )
-            if answer:
-                reading.add((system, qudit, key[2]))
+            if held[0]:
                 return True
     return False
-
-
-def _reads_there(rule: Any, target: Any, qudit: int, cycles: int) -> bool:
-    """Whether the fill *rule* gives *qudit* was traced alone
-    (``_reads_at_a_branch``) and found to read out in a window of *cycles*
-    on *target*, while what it reads is unchanged."""
-    per = getattr(rule, "per", None)
-    own = rule if per is None else per.get(qudit, (None,))[0]
-    if own is None or own.fill is None:
-        return False
-    entry = _READS.get(own.fill.__pulse_kernel_fn__)
-    if entry is None:
-        return False
-    reading = entry[3]
-    system = target.fingerprint
-    return (system, qudit, cycles if entry[0] else None) in reading
 
 
 def _cycles(threshold: int | Time, clock_ghz: float) -> int:
