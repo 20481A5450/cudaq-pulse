@@ -447,7 +447,7 @@ compiled program whose colours that changes is compiled again at its next
 ``lower``.
 A pair whose rate is under a millihertz is not coloured apart; a pair whose
 rate is not known (a coupling with ``strength_hz=None``, or two-excitation
-states so mixed that no eigenstate holds most of |11>) weighs as the
+states so mixed that no eigenstate holds most of ``|11>``) weighs as the
 largest known one; and when no rate is known every pair weighs alike.
 Among qudits with as many colours around them, the one whose couplings
 weigh most is coloured first, then the first by index. Only direct
