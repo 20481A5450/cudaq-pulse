@@ -23,7 +23,7 @@ import math
 import numbers
 import sys
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn, SupportsIndex
 
 from ._errors import InvalidTypeError, InvalidValueError
 
@@ -189,6 +189,25 @@ class Time(float):
 
     def __format__(self, spec: str) -> str:
         return repr(self) if not spec else float.__format__(self, spec)
+
+    def __round__(self, ndigits: SupportsIndex | None = None, /) -> NoReturn:
+        args = f"{self}" if ndigits is None else f"{self}, {ndigits}"
+        raise UnitError(
+            f"round({args}) would give a bare number, which a duration reads as clock cycles; "
+            "use pulse.round_duration(line, t) in a kernel or float(t) for nanoseconds"
+        )
+
+    def __floor__(self) -> NoReturn:
+        raise UnitError(
+            f"floor({self}) would give a bare number, which a duration reads as clock cycles; "
+            "use pulse.round_duration(line, t) in a kernel or float(t) for nanoseconds"
+        )
+
+    def __ceil__(self) -> NoReturn:
+        raise UnitError(
+            f"ceil({self}) would give a bare number, which a duration reads as clock cycles; "
+            "use pulse.round_duration(line, t) in a kernel or float(t) for nanoseconds"
+        )
 
     # ── Arithmetic that keeps the unit ──────────────────────────────────
 

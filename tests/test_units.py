@@ -5,6 +5,7 @@ of the quantum system's clock exactly when the kernel compiles."""
 
 from __future__ import annotations
 
+import math
 import pickle
 import re
 from decimal import Decimal
@@ -96,6 +97,29 @@ def test_arithmetic_keeps_the_unit_where_it_means_a_time():
     assert t // (3 * ns) == 6 and (t % (3 * ns)).exact_ns == 2
     assert 4 * ns < t <= 20 * ns and t > 0 * ns and t == 20 * ns and t != 4 * ns
     assert float(t) == 20.0 and float(2 * us) == 2000.0
+
+
+@pytest.mark.parametrize(
+    ("operation", "name"),
+    [
+        (round, "round"),
+        (lambda t: round(t, 1), "round"),
+        (math.floor, "floor"),
+        (math.ceil, "ceil"),
+    ],
+)
+def test_rounding_a_time_refuses_to_drop_its_unit(operation, name):
+    t = 25.4 * ns
+    with pytest.raises(TypeError, match=rf"{name}.*pulse\.round_duration.*float\(t\)") as error:
+        operation(t)
+    assert error.type.__name__ == "UnitError"
+
+
+def test_explicit_numeric_conversion_of_a_time_still_works():
+    t = 25.4 * ns
+    assert float(t) == 25.4
+    assert int(t) == 25
+    assert t // ns == 25
 
 
 def test_divmod_of_two_times_agrees_with_floor_division_and_modulo():

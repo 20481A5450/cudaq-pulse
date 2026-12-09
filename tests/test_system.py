@@ -161,6 +161,33 @@ def test_a_controller_delay_or_tolerance_error_names_the_value(kwargs, error, me
         pulse.Controller(drive_lines=[0], readout_lines=[0], **kwargs)
 
 
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        ("2", pulse.InvalidTypeError),
+        ([2], pulse.InvalidTypeError),
+        (True, pulse.InvalidTypeError),
+        (math.inf, InvalidValueError),
+        (math.nan, InvalidValueError),
+        (np.float64("nan"), InvalidValueError),
+        (0, InvalidValueError),
+        (-1, InvalidValueError),
+    ],
+    ids=["string", "list", "bool", "inf", "nan", "np-nan", "zero", "negative"],
+)
+def test_a_controller_clock_error_names_the_value(value, error):
+    message = f"Controller.clock_ghz must be a positive number or None, got {value!r}"
+    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+        pulse.Controller(clock_ghz=value)
+
+
+@pytest.mark.parametrize(
+    "value", [None, 1.0, np.float64(2.0), np.int64(2)], ids=["none", "float", "np-float", "np-int"]
+)
+def test_a_controller_keeps_a_positive_finite_clock(value):
+    assert pulse.Controller(clock_ghz=value).clock_ghz == value
+
+
 _CYCLE_COUNTS = ["instruction_cycles", "min_idle_cycles", "detector_recovery_cycles"]
 
 
