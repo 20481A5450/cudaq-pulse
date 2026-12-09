@@ -101,25 +101,40 @@ kappa_b``, while its own single photons go at ``kappa_1``:
    kappa_1: 1.59 kHz, kappa_1 / kappa_2: 0.0040
    storage Kerr: -10 kHz
 
-The pump drives its line at the line's own tone, at the frequency the exchange
-turns at, twice the storage's less the buffer's: 1 GHz for cat 0, and
-0.2 GHz more for each cat after it, so no two cats share a pump tone.
+The pump drives its line at the line's own tone, at the frequency the
+exchange turns at, twice the storage's less the buffer's, so no two cats
+share a pump tone:
+
+.. code-block:: python
+
+   for k in range(3):
+       s, b = system.physical_qudits[2 * k], system.physical_qudits[2 * k + 1]
+       pump_hz = 2 * s.frequency_hz - b.frequency_hz
+       print(f"cat {k}: pump tone at {pump_hz / 1e9:g} GHz")
+
+.. code-block:: text
+   :class: output
+
+   cat 0: pump tone at 1 GHz
+   cat 1: pump tone at 1.2 GHz
+   cat 2: pump tone at 1.4 GHz
 
 Hold a cat
 ----------
 
 With the pump on, a drive of the buffer at ``eps_d`` holds the storage at
-``|alpha|^2 = eps_d / g2`` photons. A drive of amplitude 1 on a storage's
-or a buffer's line is ``eps / 2 pi`` of 10 MHz, so the hold of a cat of 4
-photons drives the buffer at 0.4; its sign puts alpha on the real axis,
-where the code states are. The hold is a kernel of the storage and the
-buffer, with its values passed in:
+``|alpha|^2 = eps_d / g2`` photons. A drive of amplitude ``A`` on a
+buffer's line is ``(A s / 2)(b + b^dagger)``, ``s`` the line's drive scale,
+so the hold of a cat sets ``A = 2 photons g2 / s``; its sign puts alpha on
+the real axis, where the code states are. The hold is a kernel of the
+storage and the buffer, with its values passed in:
 
 .. code-block:: python
 
    one = pulse.quantum_system("cat_chain:1")
    c0, b0 = one.qudit("C0"), one.qudit("B0")
-   drive_hz = 10.0e6
+   scale = one.physical_qudits[1].drive.amplitude_scale_rad_per_ns
+   drive_hz = scale / 2 / (2 * math.pi) * 1e9  # eps / 2 pi at amplitude 1
    buffer_amplitude = -one.model.photons * g2_hz / drive_hz
 
 
@@ -155,7 +170,7 @@ The pump's tone follows the tones of the storage and the buffer. A phase
 change of the storage tone by pi, the cat's ``X``, turns the pump by two
 pi and leaves the hold as it was. A frequency change of the buffer's tone
 moves the pump's tone with it: the buffer is then driven off its own
-frequency, and the hold makes the cat more slowly.
+frequency, which changes the hold.
 
 The buffer left out
 -------------------

@@ -61,8 +61,9 @@
        its statistical error
      - Built
      - ``CatModel(..., dense_up_to=512)``: a register of at most that many
-       levels in all is a density matrix, a larger one is simulated by
-       trajectories, one per shot, each mean with its stated error.
+       levels in all is a density matrix. With the buffer modeled, a larger
+       one is simulated by trajectories, one per shot, each mean with its
+       stated error; with ``buffer="eliminated"`` it is refused.
    * - ``expectation(q, operator)`` in a kernel, and
        ``result.code_state(qudit)``
      - Built, outside loops and ifs
