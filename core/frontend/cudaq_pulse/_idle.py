@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from ._device import Qudit
+    from ._idle_fills import FillSites
     from ._idle_windows import IdleWindows, Plan, Sites
     from ._units import Time
     from .kernel._kernel import Kernel, _Entry
@@ -180,7 +181,11 @@ class IdleReplacement:
     starts and ends the window with its own, and the window is left alone
     when one of those lines is busy in it, when the fills of two windows
     drive one line in one of its idle stretches, or when it is that line's
-    own window (another window's fill drives it there). *threshold* is the
+    own window (another window's fill drives it there). Where the kernel
+    holds the qudit's readout line, the fill may also read the qudit out,
+    sync the lines it plays on, wait on the readout line and branch on what
+    it read, and it may send requests to classical functions, whose answers
+    it does not take; its readouts are readouts of the program. *threshold* is the
     shortest idle that is a window, an ``int`` of clock cycles or a time
     (``100 * pulse.ns``); an idle of exactly that length is one. *qudits*
     keeps the rule to those qudits. The idle before a qudit's first
@@ -366,7 +371,7 @@ class _IdleOptions(CompileOptions):
             return limited(plain, self.max_traced_operations)
         return plain
 
-    def traced(self, sites: Sites, keeps_schedule: bool = False) -> CompileOptions:
+    def traced(self, sites: Sites | FillSites, keeps_schedule: bool = False) -> CompileOptions:
         """The options of one of the compilations an idle replacement makes
         of the program: no rule, and the record *sites* its trace keeps;
         with *keeps_schedule*, the schedule asap or alap gives, past a
@@ -394,7 +399,7 @@ class _SiteOptions(CompileOptions):
 
     units: bool = False
     max_traced_operations: int = MAX_TRACED_OPERATIONS
-    _sites: Sites | None = None
+    _sites: Sites | FillSites | None = None
     #: A compilation of the program with fills keeps the schedule asap or
     #: alap gives, past a limit too (compiler._placed_by_limits).
     keeps_schedule: bool = False
@@ -431,7 +436,16 @@ class _IdleKernel:
         setattr(self._kernel, name, value)
 
     def _specialize(self, values: tuple[Any, ...], target: Any, options: CompileOptions) -> _Entry:
-        return specialize(self._kernel, values, target, options)
+        try:
+            return specialize(self._kernel, values, target, options)
+        except NotPlainError as error:
+            window = getattr(error, "window", False)
+        # The fill does more than drive and wait, or (*window*) a window
+        # ends where a branch on its qudit begins: compiled the other way.
+        from ._idle_fills import _handed_over
+
+        entry: _Entry = _handed_over(self, values, target, options, window)
+        return entry
 
 
 class _FillNames:
@@ -529,6 +543,31 @@ def _fill_of(rule: Any, qudit: int) -> Any:
     """The fill that fills *qudit*'s windows under *rule*."""
     per = getattr(rule, "per", None)
     return rule.fill if per is None else per[qudit][0].fill
+
+
+def _at_clock(rule: Any, target: Any) -> Any:
+    """*rule* as a compilation for *target* reads it: several rules on its
+    clock (``_RulesAt``), one rule as it is."""
+    return rule.at(target.clock_ghz) if rule.__class__ is _Rules else rule
+
+
+def _rule_of(rule: Any, qudit: int | None) -> Any:
+    """The rule that fills *qudit*'s windows: *rule*, or with several
+    rules (``_RulesAt``) the qudit's own."""
+    per = getattr(rule, "per", None)
+    return rule if per is None else per[qudit][0]
+
+
+def _as_before(rule: Any, kind: type[Any]) -> Any:
+    """*rule* (or each of several rules) as an instance of *kind*, a
+    subclass of ``IdleReplacement`` that says how the compilation reads it
+    (``_idle_fills._AsBefore``)."""
+    if rule.__class__ is _Rules:
+        return _Rules(tuple(_as_before(one, kind) for one in rule.rules))
+    same = object.__new__(kind)
+    for name in IdleReplacement.__slots__:
+        object.__setattr__(same, name, getattr(rule, name))
+    return same
 
 
 def _several(rules: tuple[IdleReplacement, ...]) -> IdleReplacement | _Rules:
@@ -630,6 +669,24 @@ class IdledKernel(CompiledKernel):  # type: ignore[type-arg]
 
 # The most windows the rcp fallback tries one at a time (one compilation each).
 _TRIALS = 64
+
+
+class NotPlainError(CompilationError):
+    """Raised while a program is compiled as one whose fill only drives
+    and waits on its qudit's drive line (``specialize``; ``Sites``,
+    ``_Filling`` and ``_SiteTracer`` of ``_idle_windows``: what such a
+    fill has always been compiled by), where that is not the case: the
+    fill reads its qudit out, syncs, branches, waits on its readout line
+    or a length given as a time, or sends a request; or (``window``) a
+    window ends where a branch on its qudit begins. ``_IdleKernel`` then
+    compiles the program the other way (``_idle_fills``), where such a
+    fill is checked and placed, or refused by name."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "idle replacement: the fill does more than drive and wait on its qudit's drive line",
+            code="unsupported_construct",
+        )
 
 
 class _EmptyFillError(Exception):
@@ -748,7 +805,11 @@ def _chosen(rule: IdleReplacement) -> frozenset[int] | None:
 
 
 def _traced(
-    kernel: Kernel[...], values: tuple[Any, ...], target: Any, options: _IdleOptions, sites: Sites
+    kernel: Kernel[...],
+    values: tuple[Any, ...],
+    target: Any,
+    options: _IdleOptions,
+    sites: Sites | FillSites,
 ) -> _Entry:
     """*kernel* compiled for *values* without the rule, its trace recorded
     in *sites*. An error is the one the program raises without the rule:
@@ -1310,6 +1371,7 @@ def _guard_fill(entry: Any, rule: Any) -> None:
     for one in rules:
         assert one.fill is not None
         host, fill = entry.guard, build_guard(one.fill.__pulse_kernel_fn__)
+
         def check(host: Any = host, fill: Any = fill) -> bool:
             return bool(host.check() and fill.check())
 

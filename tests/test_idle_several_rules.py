@@ -154,3 +154,52 @@ def test_a_replaced_kernel_takes_no_more_rules():
     idled = compiled.replace_idle(pulse.IdleReplacement(flips, threshold=400, qudits=[Q[0]]))
     with pytest.raises(pulse.InvalidValueError, match="replaced already"):
         idled.replace_idle(pulse.IdleReplacement(echo, threshold=400, qudits=[Q[1]]))
+
+
+@pulse.kernel
+def held(a, b, c):
+    """a and b idle from 40 to 3040 while c drives; both readout lines held."""
+    la = get_drive_line(a)
+    lb = get_drive_line(b)
+    lc = get_drive_line(c)
+    ra = get_readout_line(a)
+    rb = get_readout_line(b)
+    drive(la, square(40, 0.1))
+    drive(lb, square(40, 0.1))
+    drive(lc, square(40, 0.1))
+    sync(la, lb, lc, ra, rb)
+    drive(lc, square(3000, 0.01))
+    sync(la, lb, lc, ra, rb)
+    drive(la, square(40, 0.1))
+    drive(lb, square(40, 0.1))
+
+
+@pulse.kernel
+def reset(qudit, window):
+    line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    sync(line, readout_line)
+    outcome = readout(readout_line, square(200, 0.05))
+    sync(line, readout_line)
+    if outcome:
+        drive(line, square(40, 0.2))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+def test_a_rule_whose_fill_reads_out_beside_one_that_only_drives(schedule):
+    compiled = pulse.compile(held, schedule=schedule)
+    rule_a = pulse.IdleReplacement(flips, threshold=400, qudits=[Q[0]], align="start")
+    rule_b = pulse.IdleReplacement(reset, threshold=400, qudits=[Q[1]], align="start")
+    both = compiled.replace_idle(rule_a, rule_b).lower(Q[0], Q[1], Q[2])
+    alone_a = compiled.replace_idle(rule_a).lower(Q[0], Q[1], Q[2])
+    alone_b = compiled.replace_idle(rule_b).lower(Q[0], Q[1], Q[2])
+    plain = compiled.lower(Q[0], Q[1], Q[2])
+    assert _rows(both) == [
+        (0, 40, 3040, True, "filled by flips()"),
+        (1, 40, 3040, True, "filled by reset()"),
+    ]
+    assert set(_pulses(both)) == set(_pulses(alone_a)) | set(_pulses(alone_b))
+    assert set(_pulses(plain)) <= set(_pulses(both))
+    assert both.duration == plain.duration
+    # The reset's readout is a readout of the program.
+    assert sum(e.kind == "readout" for e in both.schedule) == 1

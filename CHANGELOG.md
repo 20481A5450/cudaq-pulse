@@ -38,6 +38,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parameters, is centred (`align` other than `"center"` is an
   `InvalidValueError`), and the rule's equality, hash, repr and pickle
   carry the stagger.
+- **Idle fills that read out, and fills over several qudits.** A fill of
+  `compiled.replace_idle(rule)` may now read its qudit out, `sync` its lines,
+  wait on its readout line and branch on what it read (an active reset is a
+  fill), where the kernel holds the qudit's readout line, and may send
+  requests to classical functions. It may also drive, read out and wait on
+  the lines other qudits have in the kernel, between a `sync` of its own
+  drive line with them and a last one, so that one qudit's window holds a
+  round over a patch (a syndrome extraction while a decoder answer is
+  pending). A fill's readout is a readout of the program: results list it
+  with the kernel's in the order readouts end, so a kernel readout after a
+  filled window is one column later; `result.returned` is unchanged.
+  Compiling reads such a fill's length from the schedule and checks that
+  every operation of the kernel keeps its time, that the fill lies in its
+  window, that its requests are sent there on their links, and that the
+  kernel's calls are sent, due and answered as before; a window where that
+  does not hold is left alone and says why. Above 64 pairs, the check that
+  no written pulse plays while its qudit is busy asks only the pairs that can
+  meet, for every fill. A fill that only drives and waits on its own lines
+  compiles to the same program as before.
 - **Several idle-replacement rules at once: `compiled.replace_idle(rule_a,
   rule_b)`.** Rules that each name their own qudits (`qudits=[...]`, no
   qudit in two) fill one program: the windows are found once, each qudit's

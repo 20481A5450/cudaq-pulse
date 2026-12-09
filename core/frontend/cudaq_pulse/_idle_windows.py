@@ -13,14 +13,16 @@ idles through, and ``report`` lists the windows.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from copy import copy as _copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ._errors import CompilationError, InternalError, UnsupportedError
+from ._idle import NotPlainError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
     from .kernel._emitter import PulseIREmitter
 
@@ -153,7 +155,7 @@ class Sites:
 
         def submitted(*args: Any, **kwargs: Any) -> Any:
             if self.filling is not None:
-                raise self.filling.refuse("calls a classical function")
+                raise NotPlainError  # it sends a request
             return submit(*args, **kwargs)
 
         def waited(*args: Any, **kwargs: Any) -> Any:
@@ -267,8 +269,8 @@ class _Filling:
 
     def refuse(self, what: str) -> CompilationError:
         return CompilationError(
-            f"idle replacement: fill {self.name}() {what}; in this version a fill drives and "
-            "waits on drive lines, each at that line's tone, and nothing else",
+            f"idle replacement: fill {self.name}() {what}; in this version a fill plays on "
+            "drive lines and its own qudit's readout line and nothing else",
             code="unsupported_construct",
         )
 
@@ -308,10 +310,13 @@ class _Filling:
             chan = operands[0].chan
             other = None
             if chan is not self.line:
+                held = None if chan is None else chan.held
+                if held is None or len(held.key) != 2 or held.key[1] != "get_drive_line":
+                    raise NotPlainError  # on its readout line, or it is refused there
                 other = self._other(chan, "waits on a line that is not a drive line")
             cycles = attrs.get("duration", 0)
             if cycles.__class__ is not int or attrs.get("bounds") is not None:
-                raise self.refuse("waits a length that is not a whole number of cycles")
+                raise NotPlainError  # a wait given as a time, or it is refused there
             self.ops.append((mark, "length", cycles, other))
         elif kind == "pulse.shift_phase":
             phase = attrs.get("phase_rad", 0.0)
@@ -332,7 +337,7 @@ class _Filling:
         elif kind == "scf.yield":
             pass
         elif kind in _LETTERS or kind.startswith("scf.") or kind in _ACQUIRING:
-            raise self.refuse(f"uses {kind.removeprefix('pulse.').removeprefix('scf.')}")
+            raise NotPlainError  # a readout, a sync, a branch, or it is refused there
 
     def reached(self) -> set[int]:
         """The other qudits on whose drive lines it plays or waits."""
@@ -641,7 +646,7 @@ class _SiteTracer:
         finally:
             sites.filling = None
         if len(builder.classical) != calls or builder._n_readouts != readouts:
-            raise filling.refuse("calls a classical function or reads out")
+            raise NotPlainError
         reached: dict[int, int] = {}
         for other in sorted(filling.reached() - {qudit}):
             cycles, shifted = filling.totals(other)
@@ -899,6 +904,8 @@ class Gap:
     tone's frequency before it. ``rounds`` counts the executions the gap
     stands for."""
 
+    contested: bool
+
     __slots__ = (
         "qudit",
         "lo",
@@ -920,6 +927,7 @@ class Gap:
         "read_before",
         "read_after",
         "repeats_op",
+        "contested",
     )
 
     def __init__(
@@ -969,6 +977,9 @@ class Gap:
         # its own: that op is before it and after it in other rounds, so it
         # is neither leading nor trailing.
         self.repeats_op = False
+        # ``contested``, whether it ends at an op in an arm of a branch
+        # whose other arm is on the line too, is set by ``mark_contested``,
+        # which the other way runs (``_idle_fills``); ``kept`` asks for it.
 
     def key(self) -> tuple[Any, ...]:
         """What the executions of one gap of the kernel share."""
@@ -1581,6 +1592,10 @@ class IdleWindow:
     before: str | None
     filled: bool
     result: str
+    # The qudits of a group's window, in the rule's order: a row of a rule
+    # with ``group=`` has it as a field (``_idle_fills``); the window of
+    # one qudit has none. Not annotated: it is no field of this row.
+    group = None
 
     @property
     def cycles(self) -> int:
@@ -1745,7 +1760,29 @@ def kept(gap: Gap, part: tuple[int, int], rule: Any, log: list[Site], forward: b
         ):
             return "left alone: after the qudit's last operation (trailing=True fills it)"
     if gap.branched():
-        return "left alone: in or next to an arm of a branch"
+        # A gap that ends where a branch on the qudit itself begins (only
+        # the op it ends at lies in an arm) is filled: what is written is
+        # written before the branch. One that starts in an arm, or has an
+        # arm's op at the qudit's tone inside it, is left alone.
+        hi = gap.hi
+        if hi is None or not hi.arms:
+            return "left alone: in or next to an arm of a branch"
+        others = [gap.lo, *(event for event, _, _, _ in gap.inner)]
+        if any(e is not None and e.arms for e in others):
+            return "left alone: in or next to an arm of a branch"
+        try:
+            contested = gap.contested
+        except AttributeError:
+            if getattr(rule, "as_before", False):
+                # Asked again by the other way of compiling, for what a
+                # fill that only drives has always got (``_idle_fills``).
+                return "left alone: in or next to an arm of a branch"
+            ends_at_a_branch = NotPlainError()
+            ends_at_a_branch.window = True  # type: ignore[attr-defined]
+            raise ends_at_a_branch from None
+        if contested:
+            # Both arms are on the line: they need not start together.
+            return "left alone: in or next to an arm of a branch"
     if gap.barrier:
         return "left alone: after a wait whose length is known only when the program runs"
     if gap.detuned:
@@ -1794,7 +1831,16 @@ class Tile:
     line: waits and fills back to back, as ``("wait", cycles)`` and
     ``("fill", cycles)``, in the region *scope*."""
 
-    __slots__ = ("qudit", "items", "scope", "number")
+    # Set by ``plan``, for fills that read out (``_idle_fills``): ``parts``,
+    # the windows its fills fill, (start, end) as the report gives them, in
+    # the order of its "fill" items; ``first``, each one's bounds in its
+    # first execution, which is longer than the reported one where a loop's
+    # first round idles more; ``gap``, the gap it is a piece of (its
+    # identity), None where it is not a window's own gap.
+    __slots__ = ("qudit", "items", "scope", "number", "parts", "first", "gap")
+    parts: list[tuple[int, int]]
+    first: list[tuple[int, int]]
+    gap: int | None
 
     def __init__(
         self, qudit: int, items: list[tuple[str, int]], scope: tuple[int, ...], number: int
@@ -1803,6 +1849,9 @@ class Tile:
         self.items = items
         self.scope = scope
         self.number = number
+        self.parts = []
+        self.first = []
+        self.gap = None
 
 
 class _UncomparedError(Exception):
@@ -1889,7 +1938,7 @@ class Plan:
         items: list[tuple[str, int]],
         scope: Any,
         runs: int = 0,
-    ) -> None:
+    ) -> Tile:
         tile = Tile(qudit, items, scope, self.tiles)
         if runs and any(kind == "fill" for kind, _ in items):
             self.runs[self.tiles] = runs
@@ -1899,6 +1948,7 @@ class Plan:
             points = self.before if where == "before" else self.after
             points.setdefault(site, []).append(tile)
         self.tiles += 1
+        return tile
 
 
 def _site(event: _Event | None, log: list[Site]) -> Site | None:
@@ -1945,8 +1995,9 @@ def _point(
 
 def _tiles(
     gap: Gap, fills: set[tuple[int, int]], log: list[Site]
-) -> list[tuple[str, int, list[tuple[str, int]], tuple[int, ...]]] | None:
-    """The whole of *gap* as waits and fills (its idle parts in *fills*),
+) -> list[tuple[str, int, list[tuple[str, int]], tuple[int, ...], list[tuple[int, int]]]] | None:
+    """The whole of *gap* as waits and fills (its idle parts in *fills*,
+    last in each piece the parts its fills fill),
     cut where the kernel plays or changes the qudit's tone: each piece with
     the point it is written at, or None if one has none. The whole gap is
     written so that its line has no slack left: every piece then stays
@@ -1974,6 +2025,7 @@ def _tiles(
         if b <= a:
             continue
         items: list[tuple[str, int]] = []
+        filled: list[tuple[int, int]] = []
 
         def wait(cycles: int, items: list[tuple[str, int]] = items) -> None:
             if items and items[-1][0] == "wait":
@@ -1989,6 +2041,7 @@ def _tiles(
                 wait(u - at)
             if (u, v) in fills:
                 items.append(("fill", v - u))
+                filled.append((u, v))
             else:
                 wait(v - u)
             at = v
@@ -1997,7 +2050,7 @@ def _tiles(
         where = _point(points[k], points[k + 1], region, log, gap.hi is None)
         if where is None:
             return None
-        out.append((*where, items, region))
+        out.append((*where, items, region, filled))
     return out
 
 
@@ -2119,8 +2172,11 @@ def _last_round(
         return _NO_POINT
     runs = gap.rounds + after.rounds
     qudit = gap.qudit
-    for where, at, items, region in tiles:
-        planned.add(where, at, qudit, items, region, runs)  # type: ignore[union-attr]
+    for where, at, items, region, filled in tiles:
+        tile = planned.add(where, at, qudit, items, region, runs)  # type: ignore[union-attr]
+        tile.parts = filled
+        tile.first = _first_bounds(gap, filled)
+        tile.gap = id(gap)
     taken[place] = rest
     return runs
 
@@ -2138,6 +2194,7 @@ def _after_unwritten(
     forward: bool,
     name: str,
     nothing: frozenset[tuple[int, int]],
+    unfit: dict[tuple[int, int, int], str] | None = None,
 ) -> None:
     """Plan *whole*, the gap after the last round of a loop whose window
     between the rounds has no statement to be written at, so that nothing
@@ -2172,6 +2229,10 @@ def _after_unwritten(
                     f"of {part[1] - part[0]} cycles"
                 )
                 empty.add(part)
+    if unfit:
+        for part in parts:
+            if reasons[part] is None and (qudit, *part) in unfit:
+                reasons[part] = unfit[qudit, part[0], part[1]]
     # No window is held back here for a plan of chosen windows: such a plan
     # fills between a loop's rounds only what the plan of every window
     # filled, which had a point, so _last_round() hands it no such gap.
@@ -2183,8 +2244,10 @@ def _after_unwritten(
     if tiles is None:
         reasons.update(dict.fromkeys(fills, _NO_POINT))
     else:
-        for where, site, items, region in tiles:
-            planned.add(where, site, qudit, items, region, rest.rounds)
+        for where, site, items, region, filled in tiles:
+            tile = planned.add(where, site, qudit, items, region, rest.rounds)
+            tile.parts = tile.first = filled
+            tile.gap = id(rest)
     # The unwritten cycles are listed when the plan's windows are the
     # program's (``listed``): before the windows of the rest, the first
     # of which they run on into unless it is filled or the fill was
@@ -2241,7 +2304,7 @@ def _in_outer_loops(
     taken: dict[int, Any],
     planned: Plan,
     gap: Gap,
-    tiles: list[tuple[str, int, list[tuple[str, int]], tuple[int, ...]]],
+    tiles: list[tuple[str, int, list[tuple[str, int]], tuple[int, ...], list[tuple[int, int]]]],
 ) -> int | str:
     """Write *tiles*, those of *gap* (``_last_round``), at the end of the
     body of a loop inside other loops. What is written runs after the
@@ -2265,8 +2328,11 @@ def _in_outer_loops(
     taken.update(places)
     planned.passed = (listed, places, gap, planned.passed)
     runs = gap.rounds + more
-    for where, at, items, region in tiles:
-        planned.add(where, at, gap.qudit, items, region, runs)
+    for where, at, items, region, filled in tiles:
+        tile = planned.add(where, at, gap.qudit, items, region, runs)
+        tile.parts = filled
+        tile.first = _first_bounds(gap, filled)
+        tile.gap = id(gap)
     return runs
 
 
@@ -2308,6 +2374,18 @@ UNTRIED = (
 )
 
 
+def _first_bounds(gap: Gap, filled: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Each idle part in *filled* (as ``gap.idle()`` gives them) as it is in
+    the gap's first execution, which is longer than the reported one where
+    a loop's first round idles more: what a fill that reads out is held to
+    (``Tile.first``)."""
+    opening = gap.executions[0].idle() if gap.executions else []
+    listed = gap.idle()
+    if len(opening) != len(listed):
+        return list(filled)
+    return [opening[listed.index(part)] for part in filled]
+
+
 def plan(
     found: dict[int, list[Gap]],
     rule: Any,
@@ -2322,6 +2400,7 @@ def plan(
     nothing: frozenset[tuple[int, int]] = frozenset(),
     busy: dict[tuple[int, int], str] | None = None,
     colours: tuple[dict[int, int], int] | None = None,
+    unfit: dict[tuple[int, int, int], str] | None = None,
 ) -> tuple[Plan, IdleWindows]:
     """What to write for *rule* into the gaps *found*, and the windows with
     what is done in each (with *colours*, a staggered rule's colouring,
@@ -2333,7 +2412,9 @@ def plan(
     not fill) for that reason, any other as not tried (``UNTRIED``). A window whose length the fill
     writes nothing for on its qudit (*nothing*, as (qudit, cycles)) is left
     alone and says so, and so is one in *busy* (by (qudit, end), with the
-    reason: what ``reaching`` found of the other qudits its fill drives)."""
+    reason: what ``reaching`` found of the other qudits its fill drives), and
+    so is one in *unfit* (by (qudit, start, end), with the reason: found by
+    compiling with the fills of fills that read out, ``_idle_fills``)."""
     planned = Plan(pads)
     if colours is not None:
         planned.colours = colours
@@ -2381,6 +2462,7 @@ def plan(
                         forward,
                         name,
                         nothing,
+                        unfit,
                     )
                     continue
             parts = [part for part in gap.idle() if part[1] - part[0] >= threshold]
@@ -2396,6 +2478,10 @@ def plan(
                 for part in parts:
                     if reasons[part] is None and (qudit, part[1]) in busy:
                         reasons[part] = busy[qudit, part[1]]
+            if unfit:
+                for part in parts:
+                    if reasons[part] is None and (qudit, *part) in unfit:
+                        reasons[part] = unfit[qudit, part[0], part[1]]
             fills = {part for part in parts if reasons[part] is None}
             held = False
             if allowed is not None:
@@ -2439,8 +2525,11 @@ def plan(
                     # Not after a loop's gap: _last_round() found its place.
                     reasons.update(dict.fromkeys(fills, _NO_POINT))
                 else:
-                    for where, site, items, region in tiles:
-                        planned.add(where, site, qudit, items, region, rounds)
+                    for where, site, items, region, filled in tiles:
+                        tile = planned.add(where, site, qudit, items, region, rounds)
+                        tile.parts = filled
+                        tile.first = _first_bounds(gap, filled)
+                        tile.gap = id(gap)
             for part in parts:
                 reason = reasons[part]
                 rows.append(
@@ -2921,7 +3010,7 @@ def _runs_as_reported(final: list[Any], runs: dict[int, int], loops: set[int], n
             after = place
             continue
         tile = -1 - item.site
-        if item.kind == "drive":
+        if item.kind in _PLAYS:
             played.add(tile)
         where = (after, *(entry for entry in item.path if entry[0] in loops))
         if tile not in runs or where in seen.setdefault(tile, set()):
@@ -2959,6 +3048,67 @@ def _meets(offset: int, terms: list[tuple[int, int, int]], low: int, high: int) 
         # Loops whose periods do not nest: more cases than are worth trying.
         return True
     return any(_meets(offset + m * step, rest, low, high) for m in range(first, last + 1))
+
+
+# The number of pairs (gaps and readouts of a qudit, written pulses and
+# busy ops of a qudit) above which the pairs to look at are found from an
+# index of intervals instead of being all looked at. Below it the index
+# costs more than it saves.
+_INDEX_FROM = 64
+
+
+class _Spans:
+    """Intervals [low, high) by their place in a list, to ask which of
+    them can meet a given interval: those with ``low < top`` and
+    ``high > bottom``, as places in the list's order. A superset is never
+    wrong here: what is asked of the places found is the exact question."""
+
+    __slots__ = ("lows", "highs", "tops", "places")
+
+    def __init__(self, spans: list[tuple[int, int]]) -> None:
+        order = sorted(range(len(spans)), key=lambda place: spans[place][0])
+        self.places = order
+        self.lows = [spans[place][0] for place in order]
+        self.highs = [spans[place][1] for place in order]
+        # The highest end among the intervals up to each one.
+        tops = []
+        top = None
+        for high in self.highs:
+            top = high if top is None or high > top else top
+            tops.append(top)
+        self.tops = tops
+
+    def meeting(self, bottom: int, top: int) -> list[int]:
+        right = bisect_left(self.lows, top)
+        left = bisect_right(self.tops, bottom)
+        highs, places = self.highs, self.places
+        return sorted(places[at] for at in range(left, right) if highs[at] > bottom)
+
+
+def _reach(event: _Event) -> tuple[int, int]:
+    """From the start of the first execution of *event* to the end of its
+    last, over every iteration of the loops around it: where ``_overlap``
+    can find it."""
+    first = event.start
+    last = 0
+    for (_, copy, trips), shift in zip(event.path, event.shifts, strict=True):
+        first -= copy * shift
+        if shift > 0:
+            last += shift * (trips - 1)
+    return first, first + last + event.end - event.start
+
+
+def _first_clash(pulses: list[_Event], others: Sequence[_Event]) -> tuple[_Event, _Event] | None:
+    """The first of *others*, and the first of *pulses* for it, that
+    ``_overlap``: the pair that looking at every pair in that order finds
+    first. Only the pulses that can reach an op are asked about it."""
+    spans = _Spans([_reach(pulse) for pulse in pulses])
+    for other in others:
+        bottom, top = _reach(other)
+        for place in spans.meeting(bottom, top):
+            if _overlap(pulses[place], other):
+                return pulses[place], other
+    return None
 
 
 def _overlap(a: _Event, b: _Event) -> bool:
@@ -3014,7 +3164,8 @@ def _clear_of_the_qudit(
             continue
         role, qudit = lines[item.line] if item.line >= 0 else ("", -1)
         if item.site is not None and item.site < 0:
-            if role == "drive":
+            # A fill's pulses, and its readouts of its own qudit.
+            if role in ("drive", "readout"):
                 written.setdefault(qudit, []).append(item)
         elif item.kind == "readout" and role in ("readout", "coupling"):
             busy.setdefault(qudit, []).append(item)
@@ -3023,24 +3174,34 @@ def _clear_of_the_qudit(
             if tone_role == "drive":
                 busy.setdefault(owner, []).append(item)
     for qudit, pulses in written.items():
-        for other in busy.get(qudit, ()):
-            for pulse in pulses:
-                if _overlap(pulse, other):
-                    what = (
-                        "a move carries it"
-                        if other.kind == "move"
-                        else "its own readout runs"
-                        if other.line == readout_of.get(qudit)
-                        else "a coupling line that reaches it plays"
-                        if lines[other.line][0] == "coupling"
-                        else "its tone plays from another line"
-                    )
-                    raise InternalError(
-                        f"idle replacement: a pulse written into an idle window of {name}() "
-                        f"on qudit {qudit} (first at cycle {pulse.start}) plays while {what} "
-                        f"(first at cycle {other.start}); until this is fixed, qudits= can "
-                        "leave the qudit out"
-                    )
+        others = busy.get(qudit, ())
+        clash: tuple[_Event, _Event] | None = None
+        if len(pulses) * len(others) > _INDEX_FROM:
+            # Only the pairs that can meet are asked about: the same first
+            # clash as asking every pair.
+            clash = _first_clash(pulses, others)
+        else:
+            clash = next(
+                ((pulse, other) for other in others for pulse in pulses if _overlap(pulse, other)),
+                None,
+            )
+        if clash is not None:
+            pulse, other = clash
+            what = (
+                "a move carries it"
+                if other.kind == "move"
+                else "its own readout runs"
+                if other.line == readout_of.get(qudit)
+                else "a coupling line that reaches it plays"
+                if lines[other.line][0] == "coupling"
+                else "its tone plays from another line"
+            )
+            raise InternalError(
+                f"idle replacement: a pulse written into an idle window of {name}() "
+                f"on qudit {qudit} (first at cycle {pulse.start}) plays while {what} "
+                f"(first at cycle {other.start}); until this is fixed, qudits= can "
+                "leave the qudit out"
+            )
 
 
 def _back_to_back(final: list[Any], name: str, forward: bool) -> None:
@@ -3054,6 +3215,8 @@ def _back_to_back(final: list[Any], name: str, forward: bool) -> None:
     ends: dict[int, int] = {}
     latest: dict[int, _Event] = {}
     tiled: set[int] = set()
+    # The lines whose last op is a sync that was written.
+    met: set[int] = set()
 
     def moved(what: str) -> CompilationError:
         return CompilationError(
@@ -3086,6 +3249,10 @@ def _back_to_back(final: list[Any], name: str, forward: bool) -> None:
                         f"written up to, at {meet}"
                     )
                 ends[line] = meet
+                if item.site is not None and item.site < 0:
+                    met.add(line)
+                else:
+                    met.discard(line)
                 # The sync is the op after what was written before it: what
                 # follows it on the line is another stretch, which a gap
                 # that ends at a sync may have left unwritten.
@@ -3101,7 +3268,15 @@ def _back_to_back(final: list[Any], name: str, forward: bool) -> None:
         line = item.line
         written = item.site is not None and item.site < 0
         expected = ends.get(line, 0)
-        if (written if forward else line in tiled) and item.start != expected:
+        # An op in an arm of a fill's own branch starts where the branch's
+        # condition is known, and one after a fill's sync where the sync
+        # meets: a controller's feedback time puts both after the readout
+        # before them. Their place is the schedule's, inside the fill,
+        # whose length was read with it; within_windows() holds them to
+        # the window.
+        late_arm = written and item.start > expected and (bool(item.arms) or line in met)
+        met.discard(line)
+        if (written if forward else line in tiled) and item.start != expected and not late_arm:
             raise moved(
                 f"a {item.kind} on line {line} starts at cycle {item.start}, not at "
                 f"{expected} where the operation before it ends"

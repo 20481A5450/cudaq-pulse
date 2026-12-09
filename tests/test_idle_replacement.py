@@ -483,12 +483,43 @@ def test_idle_before_the_first_operation_and_after_the_last_is_left_alone_unless
     assert _windows(uneven, Q[0], Q[1], 1, trailing=True)[-1].result == _OPEN
 
 
-def test_the_gap_before_a_branch_is_a_window_and_one_that_ends_in_an_arm_is_not():
+def test_the_gap_before_a_branch_and_one_that_ends_where_a_branch_on_the_qudit_begins_are_windows():
     (window,) = _windows(before_a_branch, Q[0], Q[1])
     assert (window.start, window.end, window.result) == (40, 640, _OPEN)
     (window,) = _windows(into_a_branch, Q[0], Q[1])
-    assert (window.start, window.end) == (40, 600)
-    assert window.result == "left alone: in or next to an arm of a branch"
+    assert (window.start, window.end, window.result) == (40, 600, _OPEN)
+
+
+@pulse.kernel
+def out_of_a_branch(a, b):
+    """a's idle starts in an arm of a branch."""
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    drive(da, square(40, 0.1))
+    m = readout(rb, square(200, 0.05))
+    if m:
+        drive(da, square(40, 0.1))
+    drive(db, square(600, 0.1))
+    sync(da, db)
+    drive(da, square(40, 0.1))
+
+
+def test_a_gap_that_starts_in_an_arm_of_a_branch_is_left_alone():
+    # The idle before the branch is a window; the one after its arm is not.
+    assert [w.result for w in _windows(out_of_a_branch, Q[0], Q[1])] == [
+        _OPEN,
+        "left alone: in or next to an arm of a branch",
+    ]
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+def test_a_window_that_ends_where_a_branch_on_the_qudit_begins_is_filled(schedule):
+    settings = {"leading": True} if schedule in ("alap", "alap_rcp") else {}
+    program = _kept(into_a_branch, Q[0], Q[1], schedule=schedule, **settings)
+    filled = [w for w in program.idle_windows if w.filled]
+    assert [w.result for w in filled] == ["filled by pi()"]
+    assert program.mlir().count("scf.if") == 1
 
 
 @pulse.kernel
@@ -762,8 +793,11 @@ def _fill_that(body):
 @pytest.mark.parametrize(
     ("body", "what"),
     [
-        (["readout(get_readout_line(qudit), square(100, 0.05))"], "uses get_readout_line"),
-        (["sync(line, line)"], "uses sync"),
+        (
+            ["readout(get_readout_line(qudit), square(100, 0.05))"],
+            "fetches a readout line the kernel does not hold (fetch the qudit's readout line "
+            "in the kernel, before the window)",
+        ),
         (["shift_frequency(tone, 1.0e6)"], "uses shift_frequency"),
         (["set_phase(tone, 0.5)"], "uses set_phase"),
         (
@@ -772,7 +806,7 @@ def _fill_that(body):
         ),
     ],
 )
-def test_a_fill_drives_and_waits_on_its_own_line_and_nothing_else(body, what):
+def test_a_fill_plays_on_its_own_qudits_lines_and_nothing_else(body, what):
     with pytest.raises(pulse.CompilationError) as raised:
         _filled(host, Q[0], Q[1], fill=_fill_that(body))
     assert str(raised.value).startswith(f"idle replacement: fill odd() {what}; in this version")
@@ -1744,7 +1778,7 @@ def test_a_fill_that_runs_other_than_its_windows_report_is_an_internal_error(mon
     add = Plan.add
 
     def under(self, where, site, qudit, items, scope, runs=0):
-        add(self, where, site, qudit, items, scope, runs and runs + 1)
+        return add(self, where, site, qudit, items, scope, runs and runs + 1)
 
     monkeypatch.setattr(Plan, "add", under)
     with pytest.raises(InternalError, match="runs 1 times where the windows it fills report 2"):
@@ -3544,7 +3578,7 @@ def test_two_pulses_of_a_fill_that_fuse_stay_apart_from_the_kernels():
     assert _events(program)[3:5] == [("drive", 0, 40, 80), ("wait", 0, 80, 640)]
 
 
-def test_a_fill_that_calls_a_classical_function_the_kernel_already_calls_is_refused():
+def test_a_fill_whose_request_is_sent_before_its_window_is_refused():
     from tests.classical import _schedule_matrix as matrix
 
     link = next(iter(matrix.LINKS))
@@ -3571,8 +3605,11 @@ def test_a_fill_that_calls_a_classical_function_the_kernel_already_calls_is_refu
             pulse.IdleReplacement(submits, threshold=100)
         ).lower(Q[0], Q[1])
     assert str(raised.value).startswith(
-        "idle replacement: fill submits() calls a classical function; in this version"
+        "idle replacement: fill submits() sends its request to tau_controller_result() at "
+        "cycle 8, outside the window it fills: a request is sent as soon as its arguments "
+        "are ready"
     )
+    assert raised.value.code == pulse.ErrorCode.TIMING
 
 
 def test_qudits_of_another_quantum_system_are_refused():
