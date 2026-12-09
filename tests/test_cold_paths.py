@@ -620,7 +620,12 @@ _FIRST_COMPILE = {
     # (a qudit with a carrier per transition) carries the transition's levels
     # after its frequency and phase, in a branch of its own, so that a tone
     # of a qudit with a ladder writes its three words as before.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_267,
+    # And 41 nodes (12,267 -> 12,308): a waveform length that float
+    # arguments may set is handed, as it is traced, to
+    # _waits.WaveformLengthValue, loaded there, which keeps it a value of the
+    # module (a duration's and a flat top's import and call, and where the
+    # integer of a value would make it static, the test for one).
+    "cudaq_pulse.kernel.packed_ir_builder": 12_308,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
