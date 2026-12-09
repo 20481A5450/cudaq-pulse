@@ -2484,6 +2484,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Rounding a time no longer silently drops its unit.** `round(t)`,
+  `math.floor(t)` and `math.ceil(t)` raise `UnitError` with guidance to use
+  `pulse.round_duration` or explicitly convert to nanoseconds with `float(t)`.
 - **The timeline labels each row with its line's role and qudits, in line order.**
   `plot_schedule` of a scheduled kernel labelled rows only `line 0`, `line 1`,
   ... in the order each line first played, so a figure did not say which row
