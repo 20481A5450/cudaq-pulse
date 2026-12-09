@@ -39,9 +39,10 @@ tone it plays, H the time from the shot's start to the program's start
 moved: its probe and its acquisition restart together. A cut never lies
 between two operations of one tone that the schedule starts out of program
 order (a set_phase before the shift it follows, a drive before the changes
-of its tone that come before it): the window there is refused. A measured
-branch before a cut is walked both ways; a cut where its arms leave a tone
-in different states is refused.
+of its tone that come before it): the window there is refused. Nor after a
+pulse in a measured branch followed by a change of its tone's frequency (or
+a set_phase of a tone that may be detuned) that starts before the pulse
+ends: the tone's phase there depends on the outcomes.
 """
 
 from __future__ import annotations

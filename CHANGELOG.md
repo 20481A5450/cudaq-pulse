@@ -67,7 +67,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tone's line makes until that program starts; readouts, whose
   acquisition restarts with them, are not moved. No cut lies between two
   operations of one tone that the schedule starts out of program order, nor
-  after a measured `if` whose arms leave a tone in different states. Without a
+  where a tone's phase depends on a measured `if`'s outcome. Without a
   fact a split needs, the program is refused, naming it. No export key changes.
 
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate

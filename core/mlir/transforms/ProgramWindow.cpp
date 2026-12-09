@@ -681,6 +681,93 @@ struct ToneAt {
   int64_t lastSetPhase = -1;
 };
 
+/// Whether some round of `later` starts before a round of `earlier` that
+/// comes before it in the program ends: the same rounds of the loops they
+/// share where `follows` (`later` comes after `earlier` in their body), or
+/// a later round of one of those loops.
+bool startsBeforeEnd(mlir::Operation *earlier, mlir::Operation *later,
+                     bool follows) {
+  auto outer = enclosingLoops(earlier), inner = enclosingLoops(later);
+  size_t shared = 0;
+  while (shared < outer.size() && shared < inner.size() &&
+         outer[shared] == inner[shared])
+    ++shared;
+  // In the same round of every shared loop (where `later` follows in the
+  // body), over the rounds of the loops they do not share.
+  mlir::Operation *root = shared ? outer[shared - 1].getOperation() : nullptr;
+  std::optional<Span> e = spanOf(earlier, shared, root);
+  std::optional<Span> l = spanOf(later, shared, root);
+  if (!e || !l)
+    return false;
+  if (follows && l->lo < e->hi)
+    return true;
+  // In a later round of a shared loop: round r' > r.
+  llvm::ArrayRef<int64_t> pe = periodCycles(earlier), pl = periodCycles(later);
+  for (size_t j = 0; j < shared; ++j) {
+    mlir::Operation *at = outer[j].getOperation();
+    std::optional<Span> ej = spanOf(earlier, j + 1, at);
+    std::optional<Span> lj = spanOf(later, j + 1, at);
+    std::optional<int64_t> trips = constantTripCount(outer[j]);
+    if (!ej || !lj || !trips || *trips < 2 || j >= pe.size() || j >= pl.size())
+      continue;
+    // The smallest start of round r + 1 of `later` less the end of round r
+    // of `earlier`, over r in [0, trips - 2].
+    int64_t step = pl[j] - pe[j];
+    int64_t r = step >= 0 ? 0 : *trips - 2;
+    if (lj->lo + (r + 1) * pl[j] < ej->hi + r * pe[j])
+      return true;
+  }
+  return false;
+}
+
+/// Why the tones' state at the end of `first` depends on the outcomes of
+/// its measured branches, or nothing: a pulse in a branch followed by a
+/// change of its tone's frequency, or a set_phase of it where it may be
+/// detuned, that the schedule starts before the pulse ends.
+std::string outcomeDependentTone(mlir::func::FuncOp first) {
+  ToneRoots roots;
+  llvm::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>> pulses;
+  llvm::SmallVector<std::pair<mlir::Operation *, mlir::Operation *>> changes;
+  llvm::SmallPtrSet<mlir::Operation *, 8> retuned;
+  // Program order: neither op holds the other, so the walk's order is it.
+  llvm::DenseMap<mlir::Operation *, size_t> order;
+  first.walk([&](mlir::Operation *op) {
+    size_t next = order.size();
+    order[op] = next;
+    if (auto drive = mlir::dyn_cast<DriveOp>(op)) {
+      if (op->getParentOfType<mlir::scf::IfOp>())
+        pulses.push_back({op, roots(drive.getTone())});
+      return;
+    }
+    if (mlir::isa<ShiftFrequencyOp, SetFrequencyOp, SetPhaseOp>(op)) {
+      mlir::Operation *root = roots(op->getOperand(0));
+      changes.push_back({op, root});
+      if (!mlir::isa<SetPhaseOp>(op))
+        retuned.insert(root);
+    }
+  });
+  for (auto [pulse, root] : pulses)
+    for (auto [change, of] : changes) {
+      if (of != root)
+        continue;
+      // A set_phase moves nothing on a line's own tone that is never
+      // retuned: it is at its line's frequency throughout.
+      if (mlir::isa<SetPhaseOp>(change) && root &&
+          mlir::isa<GetDriveLineOp, GetReadoutLineOp>(root) &&
+          !retuned.contains(root))
+        continue;
+      if (!startsBeforeEnd(pulse, change, order[change] > order[pulse]))
+        continue;
+      return "a pulse in a measured branch before the cut ends at cycle " +
+             std::to_string(spanOf(pulse).value_or(Span{}).hi) +
+             ", after a later change of its tone starts (cycle " +
+             std::to_string(spanOf(change).value_or(Span{}).lo) +
+             "), so the tone's state at the cut depends on the branch's "
+             "outcome";
+    }
+  return "";
+}
+
 /// Each tone's state at `start` of the prepared `whole`, by its number: the
 /// end of a walk of the window before it. False, with `error`, where a state
 /// is known only when the program runs.
@@ -708,78 +795,42 @@ bool tonesAt(mlir::ModuleOp whole, int64_t start, double clockGHz,
             "state there is known only when the program runs";
     return false;
   }
-  // Each tone's state at the cut on the path that gives every measurement
-  // `outcome` (nullopt: none, so the walk skips each measured branch).
-  const double startNs = static_cast<double>(start) / clockGHz;
-  auto statesOn = [&](std::optional<int64_t> outcome,
-                      std::map<int64_t, ToneAt> &found,
-                      bool &branched) -> bool {
-    Path path;
-    for (int pass = 0;; ++pass) {
-      ExecutionWalker walker(clockGHz, path);
-      if (!walker.run(first)) {
-        error = "the tones' state at the cut: " + walker.error;
-        return false;
-      }
-      if (!walker.undecided.empty() && outcome && pass < 64) {
-        for (const MeasurementKey &key : walker.undecided)
-          path[key] = *outcome;
-        continue;
-      }
-      branched = !walker.undecided.empty();
-      for (auto &[root, tone] : walker.toneStates()) {
-        if (!root)
-          continue;
-        auto id = root->getAttrOfType<mlir::IntegerAttr>(kWindowRootAttr);
-        if (!id)
-          continue;
-        if (!tone.frequencyHz.isConstant() ||
-            !tone.frameFrequencyHz.isConstant() || !tone.phase.isConstant()) {
-          error = "a tone's state at the cut is not a number known when the "
-                  "program compiles";
-          return false;
-        }
-        double detuning =
-            tone.frequencyHz.constant - tone.frameFrequencyHz.constant;
-        double phase = tone.phase.constant + detuning * (2.0 * M_PI) * 1.0e-9 *
-                                                 (startNs - tone.timeNs);
-        found[id.getInt()] = {tone.frequencyHz.constant,
-                              tone.frameFrequencyHz.constant,
-                              std::remainder(phase, 2.0 * M_PI)};
-      }
-      return true;
-    }
-  };
-  bool undecided = false;
-  if (!statesOn(std::nullopt, tones, undecided))
+  // A pulse in a measured branch moves its tone's time when the branch
+  // runs, and a change of that tone after it in the program that the
+  // schedule starts before the pulse ends then takes effect at the pulse's
+  // end. Where that change is of the tone's frequency, or sets the phase of
+  // a tone that may be detuned there, the tone's phase at the cut depends
+  // on the outcomes: the cut is refused. (A shift_phase adds the same
+  // whenever it takes effect.)
+  if (std::string why = outcomeDependentTone(first); !why.empty()) {
+    error = why;
     return false;
-  if (undecided) {
-    // A measured branch before the cut: walk its arms both ways. A pulse in
-    // one moves its tone's time, which a change after it that the schedule
-    // starts earlier then takes effect at. Where the arms leave every tone
-    // in one state, the next program starts in it; else the cut is refused.
-    std::map<int64_t, ToneAt> taken, skipped;
-    bool unused = false;
-    if (!statesOn(1, taken, unused) || !statesOn(0, skipped, unused))
-      return false;
-    auto same = [](const ToneAt &x, const ToneAt &y) {
-      return std::abs(x.frequencyHz - y.frequencyHz) < 1.0e-6 &&
-             std::abs(x.frameFrequencyHz - y.frameFrequencyHz) < 1.0e-6 &&
-             std::abs(std::remainder(x.phase - y.phase, 2.0 * M_PI)) < 1.0e-9;
-    };
-    bool agree = taken.size() == skipped.size();
-    for (auto &[id, tone] : taken) {
-      auto other = skipped.find(id);
-      agree = agree && other != skipped.end() && same(tone, other->second);
-    }
-    if (!agree) {
-      error = "a measured branch before the cut leaves a tone in a state at "
-              "the cut that depends on the branch's outcome (a pulse in one "
-              "arm moves the tone's time past a change the schedule starts "
-              "earlier)";
+  }
+  ExecutionWalker walker(clockGHz, Path{});
+  if (!walker.run(first)) {
+    error = "the tones' state at the cut: " + walker.error;
+    return false;
+  }
+  const double startNs = static_cast<double>(start) / clockGHz;
+  for (auto &[root, tone] : walker.toneStates()) {
+    if (!root)
+      continue;
+    auto id = root->getAttrOfType<mlir::IntegerAttr>(kWindowRootAttr);
+    if (!id)
+      continue;
+    if (!tone.frequencyHz.isConstant() || !tone.frameFrequencyHz.isConstant() ||
+        !tone.phase.isConstant()) {
+      error = "a tone's state at the cut is not a number known when the "
+              "program compiles";
       return false;
     }
-    tones = std::move(taken);
+    double detuning =
+        tone.frequencyHz.constant - tone.frameFrequencyHz.constant;
+    double phase = tone.phase.constant +
+                   detuning * (2.0 * M_PI) * 1.0e-9 * (startNs - tone.timeNs);
+    tones[id.getInt()] = {tone.frequencyHz.constant,
+                          tone.frameFrequencyHz.constant,
+                          std::remainder(phase, 2.0 * M_PI)};
   }
   // The last set_phase of each tone before the cut: from there the tone's
   // phase is what it was set to, whatever the gaps before added.

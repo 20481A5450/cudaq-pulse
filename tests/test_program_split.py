@@ -24,7 +24,7 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse import Capability, CompilationError, Controller
-from cudaq_pulse._program_pieces import legal_cuts, programs_at, window
+from cudaq_pulse._program_pieces import at_round_starts, legal_cuts, programs_at, window
 from cudaq_pulse.controller import ControllerLimitError, ReadoutLine, Shot, check
 from cudaq_pulse.ops import (
     drive,
@@ -1245,3 +1245,103 @@ def test_a_cut_after_a_branch_whose_arms_leave_a_tone_apart_is_refused():
             stitched += pulse_phases(piece.export_to_controller(), start)
         assert_same_phases(stitched, whole, place)
     assert refused
+
+
+@pulse.kernel(unroll_threshold=0)
+def reset_first(q, rounds: int):
+    """An active reset whose arm is the tone's first pulse."""
+    d, r = get_drive_line(q), get_readout_line(q)
+    for _ in range(rounds):
+        sync(d, r)
+        m = readout(r, square(200, 0.05))
+        sync(d, r)
+        if m:
+            drive(d, gaussian(40, 0.4, 10.0))
+        sync(d, r)
+
+
+def test_a_reset_that_is_its_tone_s_first_pulse_keeps_every_round_cut():
+    one = Controller(drive_lines=[0], readout_lines=[0], supports=NO_LOOPS)
+    lowered = pulse.compile(reset_first, quantum_system=LADDER, control_system=one).lower(Q[0], 4)
+    whole = pulse_phases(lowered.export_to_controller())
+    places, _ = legal_cuts(lowered.export_to_controller()["events"], True)
+    rounds = at_round_starts(lowered, places)
+    assert len(rounds) >= 3
+    for place in rounds:
+        stitched = cut_or_refused(lowered, [place])
+        assert stitched is not None, place
+        assert_same_phases(stitched, whole, place)
+    small = dataclasses.replace(
+        one,
+        max_line_instructions={"drive": 8},
+        shot=Shot(programs_per_shot=16, program_gap=2000.0, tones_across_programs="continue"),
+    )
+    stitched, starts = split_phases(reset_first, small, "asap", Q[0], 4)
+    assert stitched is not None and len(starts) > 1
+    assert_same_phases(stitched, whole, starts)
+
+
+@pulse.kernel(unroll_threshold=0)
+def two_arms_then_retune(a, b, c):
+    """Two measured arms drive db (they end at different cycles); a loop
+    after them retunes db's tone at a cycle before they end."""
+    da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    rb, rc = get_readout_line(b), get_readout_line(c)
+    sync(db, rb, rc)
+    m1 = readout(rb, square(60, 0.05))
+    m2 = readout(rc, square(60, 0.05))
+    sync(db, rb, rc)
+    if m1:
+        drive(db, square(40, 0.07))
+    if m2:
+        drive(db, square(56, 0.07))
+    for _ in range(1):
+        drive(da, square(20, 0.05))
+        shift_frequency(db.tone, -12820512.821)
+        sync(db, da)
+    drive(db, square(24, 0.02))
+    sync(da, db, dc, rb, rc)
+    drive(da, square(4, 0.01))
+    drive(db, square(4, 0.01))
+    sync(da, db, dc, rb, rc)
+
+
+@pulse.kernel(unroll_threshold=0)
+def reset_rounds_then_retune(a, b, c):
+    """An active reset in two rounds, each ending at its own cycle; a loop
+    after them retunes db's tone at a cycle before they end."""
+    da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    rb = get_readout_line(b)
+    for _ in range(2):
+        sync(db, rb)
+        m = readout(rb, square(60, 0.05))
+        sync(db, rb)
+        if m:
+            drive(db, square(40, 0.07))
+        sync(db, rb)
+    for _ in range(1):
+        drive(da, square(20, 0.05))
+        shift_frequency(db.tone, -10.0e6)
+        sync(db, da)
+    drive(db, square(24, 0.02))
+    sync(da, db, dc, rb)
+    drive(da, square(4, 0.01))
+    drive(db, square(4, 0.01))
+    sync(da, db, dc, rb)
+
+
+@pytest.mark.parametrize("kernel", [two_arms_then_retune, reset_rounds_then_retune])
+def test_no_cut_lies_where_a_tone_s_phase_depends_on_the_outcomes(kernel):
+    """The retune takes effect at the end of the last arm that ran, so the
+    tone's phase at a cut after the arms depends on every outcome: each
+    such cut is refused."""
+    lowered = pulse.compile(
+        kernel, quantum_system=LADDER, control_system=THREE, schedule="asap"
+    ).lower(Q[0], Q[1], Q[2])
+    events = lowered.export_to_controller()["events"]
+    arms_end = max(e["end_cycles"] for e in events if e.get("conditions"))
+    after = [p for p in legal_cuts(events, True)[0] if p >= arms_end]
+    assert after
+    for place in after:
+        with pytest.raises(CompilationError, match="depends on the branch's outcome"):
+            programs_at(lowered, [place], 0.0)
