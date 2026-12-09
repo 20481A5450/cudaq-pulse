@@ -9,6 +9,16 @@ Each GitHub release takes its notes from the section for its version, so
 every change worth telling users about goes in the top section, the next
 release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
+### Changed
+
+- **`@pulse.classical` and `@pulse.classical.external` name themselves when
+  an option is missing or unknown.** Leaving out `max_latency_ns`, or
+  misspelling an option, raised Python's `TypeError` about
+  `ClassicalFunction.__init__()`, a constructor nobody called. They now
+  raise an `InvalidTypeError` (still a `TypeError`) that names the decorator
+  and the fix, or the unknown option, the closest option name and the
+  options there are.
+
 ## [0.1.1] - Unreleased
 
 ### Added
