@@ -13,6 +13,64 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
+  Coupled qudits get different colours, and each window's fill is traced as
+  `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
+  different fills: orthogonal Walsh flip trains keep none of the ZZ between
+  two coupled qudits whose windows coincide, or one flip train offset by
+  colour keeps a part of it. `stagger=True` colours each qudit;
+  `stagger=[(a, b), (c, d)]` gives each group one colour (its qudits flip
+  alike). The colours come from the quantum system's couplings and
+  `residual_zz` entries, weighted by each pair's ZZ rate, E11 - E10 - E01 +
+  E00 of the pair's own Hamiltonian (three levels each under the exchange,
+  eleven and twelve under a coupling's own `operator=`, kept when the two
+  agree, read again when the matrix that operator gives at twelve levels
+  changes, and a compiled program recoloured at its next `lower`); a pair
+  under a millihertz is not coloured apart, one of unknown rate (a coupling
+  with `strength_hz=None`) weighs as the largest known, and with no rate
+  known every pair weighs alike. A ZZ mediated by a coupler or bus listed
+  as a qudit of its own belongs in `residual_zz`. Only the qudits whose
+  lines the program uses (those with idle windows) and the rule may fill
+  are coloured, ties going to the more coupled qudit, then the first. Each
+  window's `result` names its colour: `"filled by walsh(), colour 1 of
+  2"`, and a fill with fewer patterns than colours fails with an error
+  naming the colour and the count. A staggered fill takes three
+  parameters, is centred (`align` other than `"center"` is an
+  `InvalidValueError`), and the rule's equality, hash, repr and pickle
+  carry the stagger.
+- **A device's gates written as kernels.** `QuantumSystem.replace(
+  mlir_definitions=...)` takes a `@pulse.kernel` wherever it takes a
+  definition's text: `qs.replace(mlir_definitions={"x": x, "mz": mz})`. The
+  kernel's `float` parameters are the definition's values and its `Qudit`
+  parameters the qudits it acts on, in order; it is scheduled as it
+  compiles on the quantum system, and the measurements it returns, if any,
+  are the definition's results. The system keeps the kernel's Pulse MLIR
+  text, the function named after the gate, which `mlir_definitions` gives
+  and the system file holds as any other definition, and a shot that calls
+  it loads as one that calls the same gate written as text. A kernel that
+  is not a definition (a parameter neither `float` nor `Qudit`, a float it
+  needs while it traces, a return other than measurements, a loop it keeps)
+  is a problem at `calibrations.definitions.<name>`, listed with the
+  others. A gate that gets coupling lines is written as text for now: a
+  kernel that gets a coupling line and takes its qudits as `Qudit`
+  parameters does not compile yet, and is a problem at its path. The file
+  format and its keys are unchanged.
+- **A shipped neutral-atom system, `atom_array:N`.**
+  `pulse.quantum_system("atom_array:16")` (or `"atom_array:16:grid"`, and
+  `cudaq_pulse.quantum_systems.neutral_atom.atom_array(16)`) is an array of
+  atoms 5 um apart under `NeutralAtomModel`, each with a 2 MHz Rabi rate at
+  amplitude 1, a `FluorescenceReadout`, a Rydberg lifetime of 150 us and a
+  ground-Rydberg T2* of 4 us. The values are illustrative, of the order the
+  public literature reports, as its `attribution` says. It ships no control
+  system. Its page is `docs/targets/neutral_atoms/atom_array.rst`. The
+  neutral-atom module is loaded only when the name is looked up.
+- **A system file holds atoms.** `as_dict()` writes a `NeutralAtomModel`
+  as `{"kind": "neutral_atom", "c6_hz_um6": ...}` and a `FluorescenceReadout` as `{"kind": "fluorescence", "error_1to0":
+  ..., "error_0to1": ...}`, the keywords each is made with, and
+  `QuantumSystem.from_dict` and `load` read them back equal, with the same
+  fingerprint. The format stays `cudaq-pulse.system/1`: a cudaq-pulse
+  before this one refuses either kind by name. A file without atoms loads
+  none of the neutral-atom module.
 - **Coupling lines in calibration definitions.** A definition in a system
   file's `"calibrations"` block may get coupling lines
   (`pulse.get_coupling_line` of one or more of its qudits) and drive them at
@@ -75,9 +133,81 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   reads it again). Loading itself takes no longer. A loop that states no
   period follows the new length. A program loaded without `schedule=` keeps
   the starts its writer placed, so a new length for it is still refused,
-  with the reason. In a compiled kernel, a float that sets a waveform's
-  length still compiles the kernel again for each new number, with the
-  warning that says so.
+  with the reason.
+- **A waveform's length is a value of a compiled kernel.** A float that
+  sets the length of `square`, `gaussian`, `drag`, `cosine`, `tanh_ramp` or
+  `gaussian_square` (its length and its flat top) through `+ - * /` stays a
+  runtime parameter: the kernel compiles once, and a new length, from
+  `lower`, `generic.bind` or `rebind({"length": 68.0})`, only schedules the
+  program again, as a wait's length does. The program is the one the kernel
+  with that number written in gives: the same schedule, export and
+  operations, under every schedule policy, with loops kept as loops, pulses
+  in the arms of an `if` on a measurement, line delays and coupling lines.
+  Under a control system's limits, each call's program is checked against
+  them with the call's values, as a wait's is: `lower`, `rebind` and
+  `generic.bind` refuse the same calls, with the error that names the
+  limit. Each call checks the length as a compile would (a whole
+  number of cycles, give or take 1e-9 of a cycle, at least 1 and at most
+  2**53, and gaussian_square's flat top shorter by an even number of
+  cycles), and a length it refuses is an `InvalidValueError` naming the
+  kernel, the waveform and the value, where it was a `CompilationError`
+  from compiling again. `custom` still compiles again for each length, and
+  a length that needs more than arithmetic (`length // 2`) still warns and
+  compiles again, and so does every waveform length under `replace_idle`,
+  which reads the program's idle windows from a schedule, and on a
+  controller that spaces the updates of its buses (`space_updates`), whose
+  compile spaces the schedule it makes. Before, every new length compiled
+  the kernel again, with a warning.
+- **What a program holds never depends on a value it is called with.** A
+  float that sets an amplitude, a phase or a frequency and could fold an op
+  away (a change of a tone, a scale, a square pulse) is put into the program
+  after it is scheduled. Its ops, its lines and their numbers, and
+  its times come from the kernel's code and its lengths only, so every call
+  with the same lengths has the same schedule. Before, a call's values were
+  put in first and folded: two adjacent drives whose amplitudes came out
+  equal merged into one, a phase change by a value of 0 was dropped (and a
+  line with nothing else on it with it, renumbering the lines after it), and
+  a value of 0 could be exported as -0.0. Now those stay as written: two
+  drives stay two, a change by 0 stays a change, and a zero is exported as
+  0.0. Numbers written in the kernel still fold as before (two equal
+  written squares still merge).
+- **A call with lengths an earlier call had is not scheduled again.** A
+  compiled kernel whose float values set a length (a wait's or a
+  waveform's) and set other things too scheduled its module again on every
+  call with new values, even when only an amplitude changed. A call is now
+  scheduled with its lengths, its other values still parameters, and the
+  module that gives is kept once a second call comes with those lengths,
+  for the latest 64 lengths (fewer for a large program), so that a sweep
+  that repeats its lengths with new amplitudes keeps one for each: a call with them and other amplitudes, phases
+  or frequencies takes it unscheduled, also when two lengths take turns. Its schedule is the kept
+  module's, and what needs its values (an export, its text, a simulation)
+  puts them into it. `rescheduled` is now `True` for every call of a
+  compiled kernel whose float values set a length and stay values, one that
+  takes a kept module included (it was `False` for a call of a
+  waveform-length kernel and for a call that changed only other values): what
+  reads a call's program, an export or a backend, reads it with the call's
+  values put in. A length the kernel is compiled for (`length // 2`,
+  `custom`, `replace_idle`, `space_updates`) is no value, and a loaded
+  program's call keeps `False`, as before. Such a call pickles with its
+  schedule. Under a control system's limits, a call with lengths no call
+  had lately is scheduled with its values and checked. When no limit reads
+  the values, one within the limits makes every call with its lengths so,
+  and the next ones take the kept module unchecked. Only a controller's
+  clocks, op and line timings, wiring and names are known to read no
+  values; any other limit it states (`max_amplitude`, `max_slew_per_ns`,
+  `max_frequency_offset_hz`, of the controller or of a drive line,
+  `max_frequencies_per_line`, waveform memory, `max_instructions`,
+  `max_pulses`, update buses, persistent tone states, and any limit added
+  later) is taken to read them, and each call is checked with its values,
+  on the kept module once its lengths have come a few times. `lower`, `rebind` and `generic.bind` take one path and refuse the
+  same calls.
+- **A call that asap or alap place past a limit is placed by the limits.**
+  Under `max_concurrent_drives` or `max_concurrent_readouts`, a call whose
+  float values set a length (a wait's or a waveform's) and that asap or alap
+  place past the limit was refused (`ControllerLimitError`); compiling the
+  program with those lengths places it as rcp or alap_rcp do. The call is
+  now placed the same way, and is that program, `options.schedule`
+  included.
 - **A function a call runs is timed again for another length.** A gate
   definition in a system file, or a function of a loaded module that a call
   runs, is timed at the numbers it is written with. A call that passes it
@@ -468,9 +598,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   photons onto a camera. `readout="model"` reports through its two
   assignment errors as it does a `DispersiveReadout`'s, and
   `"model_with_decay"` adds relaxation during the readout window. It has no
-  resonator: IQ points and readout crosstalk from it are refused by name, as
-  is writing it to a system file. The module is loaded only by code that
-  imports it.
+  resonator: IQ points and readout crosstalk from it are refused by name.
+  The module is loaded only by code that imports it, or by a system file
+  that holds one of its types.
 - **A drive line states how fast its output may change and how far its tone
   may move.** `DriveLine(0, max_slew_per_ns=0.2)` lets a drive's envelope
   change by at most 0.2 of full scale per ns on that line, and
@@ -2501,6 +2631,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   now says the call "runs on the line's own tone" and "1 positional
   argument" (#776).
 
+- **`replace_idle` fills a rolled loop of one round.** A window bounded by
+  syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
+  trip, "the program has no statement to write it before or after", while
+  two or more trips filled every round: the sync's shift per round was read
+  only from a second copy of the loop, which a loop of one round has none
+  of. The one round is now filled as each round of more is. So a window
+  in such a loop's body that ends the program is now filled at one round,
+  also with `trailing=False`, as it always was at two or more: a window in
+  a loop body where the qudit has an operation of its own is neither
+  leading nor trailing.
 - **A tone played on lines of other delays keeps its pulses apart.** The
   schedule kept a tone's pulses apart before the lines' delays moved them,
   so a qudit's tone driven on another qudit's delayed line could still be
@@ -2687,6 +2827,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   filled and played past them. The scheduling guide's policy comparison
   shows `"asap"` and `"alap"` on a control system with no lanes for their
   own placement.
+- **A call's length on a controller with its own clock waits out its
+  feedback latency in program cycles.** A controller whose `clock_ghz` is
+  not the program clock states `feedback_latency_cycles` in its own cycles.
+  A compile schedules with that latency in program cycles, but a call whose
+  float values set a wait's length was scheduled with the controller's
+  number as program cycles, so on a slower controller the drive after a
+  measurement came too early and the call was refused
+  (`ControllerLimitError`). Each call is now scheduled with the latency the
+  compile uses, and is the program the kernel with that length written in
+  gives.
+- **A compiled program that holds a coupling line and whose float values
+  set a length is checked per call.** The check of a call's controller
+  limits walked the program as an export does, which refuses a coupling
+  line, so such a call (a wait or a waveform on a coupling line whose length
+  a float sets, under a control system) raised that refusal. It is now
+  checked by the coupling lines' own check, as such a program is when it
+  compiles.
+- **`pulse.load` says when `asap` and `alap` keep to the limits.** Its
+  docstring said that a function `asap` or `alap` places past a limit on
+  how many drives or readouts play at once is scheduled with `rcp` or
+  `alap_rcp` instead. That holds, for `load` as for `compile`, on a control
+  system with controllers, which also refuses a schedule as written past
+  the limit; on one without controllers nothing checks the limits, and only
+  `rcp` and `alap_rcp` keep to them. The docstring now says so, and tests
+  hold `load` to what `compile` does on both.
 - **A bare `round_duration(...)` in a kernel says to write
   `pulse.round_duration(...)`.** It is not a pulse operation, so the call
   raised `unknown pulse op: round_duration` and named nothing to write

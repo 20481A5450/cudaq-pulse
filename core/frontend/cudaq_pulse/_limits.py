@@ -255,7 +255,7 @@ _FORMS: list[tuple[_Form, Callable[[re.Match[str]], Record]]] = [
         _Form(
             (".max_slew_per_ns)",),
             r"line (\d+) \(.+? of qudit .+?\): the .+? at (\d+) (?:changes by (\S+) per ns .+?|"
-            r"has an envelope .+?); the line plays at most (\S+) per ns \(\w+\.max_slew_per_ns\)",
+            r"has an envelope .+?); the line drives at most (\S+) per ns \(\w+\.max_slew_per_ns\)",
         ),
         lambda m: (
             None,

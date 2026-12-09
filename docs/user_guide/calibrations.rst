@@ -11,6 +11,52 @@ program then states which gates it applies, in which order, and with which
 numbers; the definitions say what each gate plays, and the schedule passes
 place the calls.
 
+Write a gate as a kernel
+------------------------
+
+A gate is written as any program is, as a ``@pulse.kernel``, and
+``QuantumSystem.replace(mlir_definitions=...)`` gives a quantum system its
+gates by name. Each ``float`` parameter is a value of the gate and each
+``Qudit`` parameter a qudit it acts on, in order; what the kernel returns,
+here ``mz``'s measurement, the gate returns.
+
+.. code-block:: python
+
+   import cudaq_pulse as pulse
+   from cudaq_pulse import Qudit
+   from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square
+
+
+   @pulse.kernel
+   def x(amplitude: float, q: Qudit):
+       drive(get_drive_line(q), square(40, amplitude))
+
+
+   @pulse.kernel
+   def mz(amplitude: float, q: Qudit):
+       return readout(get_readout_line(q), square(64, amplitude))
+
+
+   device = pulse.quantum_system("transmon_surface17").replace(
+       mlir_definitions={"x": x, "mz": mz}
+   )
+   print(list(device.mlir_definitions))
+   signature = device.mlir_definitions["mz"].splitlines()[1]
+   print(signature.split(" attributes")[0].strip())
+
+.. code-block:: text
+   :class: output
+
+   ['mz', 'x']
+   func.func @mz(%arg0: f64, %arg1: !pulse.qudit) -> !pulse.measurement
+
+The quantum system keeps each kernel as the Pulse MLIR text of its
+definition, below, scheduled as the kernel compiles on it: a function named
+after the gate. A kernel whose parameters are not ``float`` values and
+``Qudit`` qudits, that needs a float while it traces (a length, or a Python
+``if``), returns anything but measurements, or keeps a loop, is not a
+definition, and ``replace`` refuses it by its name, as it refuses a text.
+
 The block in a system file
 --------------------------
 
@@ -56,15 +102,15 @@ writes it so, and a system without the block as ``cudaq-pulse.system/1``,
 as before. A file that states ``cudaq-pulse.system/1``, or no format, and
 holds the block is refused at ``calibrations``.
 
-Read the definitions
---------------------
+Write a definition as text
+--------------------------
 
-``QuantumSystem.mlir_definitions`` gives the definitions, by name, read-only:
-list them, or read one's text.
+A definition from another tool, or one no kernel writes, is given as its
+text, in the same mapping as kernels. ``QuantumSystem.mlir_definitions``
+gives the definitions, by name, read-only: list them, or read one's text.
+``QuantumSystem.from_dict`` reads the same block from a system file.
 
 .. code-block:: python
-
-   import cudaq_pulse as pulse
 
    TIMED = "attributes {pulse.schedule_state = #pulse.schedule_state<timed>}"
    X = f"""module {{
@@ -91,13 +137,9 @@ list them, or read one's text.
      }}
    }}"""
 
-   data = pulse.quantum_system("transmon_surface17").as_dict()
-   data["format"] = "cudaq-pulse.system/2"
-   data["calibrations"] = {
-       "format": "cudaq-pulse.calibrations/1",
-       "definitions": {"x": X, "mz": MZ},
-   }
-   system = pulse.QuantumSystem.from_dict(data)
+   system = pulse.quantum_system("transmon_surface17").replace(
+       mlir_definitions={"x": X, "mz": MZ}
+   )
    print(list(system.mlir_definitions))
    print(system.as_dict()["format"])
 
@@ -125,7 +167,8 @@ its qudit's drive line too, even when it plays nothing on it, so that the
 readout follows the qudit's gates: here ``mz`` reads out where ``x`` ends,
 not at cycle 0 beside it. The shot's numbers are its values, which the
 module names and ``values=`` gives, so the same shot loads with any
-system's numbers.
+system's numbers. It loads the same on ``device``, whose gates are the
+kernels, and on ``system``, whose gates are the texts.
 
 .. code-block:: python
 
@@ -146,7 +189,7 @@ system's numbers.
    program = pulse.load(
        SHOT,
        entry="shot",
-       qudits=[system.qudits[0]],
+       qudits=[device.qudits[0]],
        schedule="asap",
        values={"q0.x_amplitude": 0.25, "q0.readout_amplitude": 0.1},
    )
