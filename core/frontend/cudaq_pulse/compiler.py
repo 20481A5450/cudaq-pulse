@@ -1987,6 +1987,10 @@ def _build(
     # length, and again with each call's values; a module with a waveform
     # whose length one sets is scheduled only with each call's values.
     t0 = time.perf_counter()
+    if machine._line_delays and role is None:
+        # A compile for other line delays schedules this trace again
+        # (with_line_delays): from the module before scheduling.
+        module.keep_unscheduled()
     try:
         module.schedule(*schedule_args)
     except Exception as e:

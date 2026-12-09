@@ -2633,6 +2633,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   also with `trailing=False`, as it always was at two or more: a window in
   a loop body where the qudit has an operation of its own is neither
   leading nor trailing.
+- **A float parameter that reaches nothing moves no drive.** A call of a
+  kernel with such a parameter was scheduled again when its values were put
+  in, though it sets no length (`rescheduled` is False), and the copy
+  scheduled lost the results of its branches and loops that nothing reads.
+  Under `rcp` and `alap_rcp` that copy could be placed otherwise: on delayed
+  lines, `alap_rcp` gave it the forward schedule when the kernel ended in a
+  measured branch, so `export_to_controller()` and the simulation on a GPU
+  put drives where the module, `schedule` and the program tree did not. Such
+  a call now keeps the module's schedule, as a call whose values reach only
+  amplitudes, phases and frequencies does.
+- **A kernel compiled again for other line delays is what a fresh compile
+  is.** The compile scheduled the module it had scheduled for the earlier
+  delays a second time, and a tone change after a measured branch could
+  land at another cycle than a fresh compile puts it, so the export gave its
+  drives other phases, and a call of it that is scheduled again (a float
+  that sets a length) skipped the pattern passes the program ran, so its
+  adjacent drives were not fused. It now schedules the module from before
+  scheduling, its values' uses in their order, a call of it keeps that
+  schedule, and a call scheduled again is folded as a fresh compile's is.
 - **A tone played on lines of other delays keeps its pulses apart.** The
   schedule kept a tone's pulses apart before the lines' delays moved them,
   so a qudit's tone driven on another qudit's delayed line could still be
