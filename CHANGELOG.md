@@ -2493,6 +2493,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
+  the error for a `drive` or `readout` with the wrong number of positional
+  arguments, use the API's words.** They said "play" for the drive and
+  "frame phase" for the tone's phase; the error said the call "plays on the
+  line's own tone" and counted one argument as "1 positional arguments". It
+  now says the call "runs on the line's own tone" and "1 positional
+  argument" (#776).
+
 - **A tone played on lines of other delays keeps its pulses apart.** The
   schedule kept a tone's pulses apart before the lines' delays moved them,
   so a qudit's tone driven on another qudit's delayed line could still be

@@ -60,6 +60,19 @@ def test_wrong_operands_name_the_argument(body, message):
         pulse.compile(kernel).lower(Q[0])
 
 
+@pytest.mark.parametrize("fname", ["drive", "readout"])
+def test_one_positional_argument_is_counted_in_the_singular(fname):
+    getter = "get_drive_line" if fname == "drive" else "get_readout_line"
+    namespace: dict = {}
+    exec(f"def k(q):\n    {fname}({getter}(q))\n", namespace)
+    with pytest.raises(CompilationError) as caught:
+        pulse.compile(pulse.kernel(namespace["k"])).lower(Q[0])
+    message = str(caught.value)
+    assert message.startswith(f"{fname}() takes a line and a waveform, and a tone only by keyword")
+    assert f"{fname}(line, waveform) runs on the line's own tone" in message
+    assert message.endswith("; got 1 positional argument")
+
+
 def test_correct_operands_still_compile():
     @pulse.kernel
     def k(q):
