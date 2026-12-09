@@ -198,8 +198,13 @@ with a new number for one of them. Nothing is loaded or scheduled again:
    [0, 40]
 
 ``program`` itself is unchanged. A value that sets a length, such as the
-number of cycles of a wait, is put into the program when it is loaded;
-:ref:`loaded-values` says what ``rebind`` does with a new number for one.
+number of cycles of a wait, is put into the program when it is loaded.
+This shot was loaded with ``schedule="asap"``, so ``rebind`` takes a new
+number for such a value too: it loads the program again with that number
+and schedules it, and gives the program ``pulse.load`` gives with it. A
+program loaded without ``schedule=`` refuses a new number for a length,
+naming the value, as its writer placed every operation;
+:ref:`loaded-values` says how each case runs.
 
 Give a gate a new shape
 -----------------------
