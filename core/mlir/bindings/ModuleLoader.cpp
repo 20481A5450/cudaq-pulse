@@ -689,7 +689,8 @@ public:
     for (auto function : module.getOps<mlir::func::FuncOp>())
       if (function != main)
         kept &= mlir::succeeded(pulse::checkCalledFunction(function));
-    if (!kept || mlir::failed(pulse::expandCalls(module, /*callSites=*/false)))
+    if (!kept ||
+        mlir::failed(pulse::expandCallsMarked(module, main.getOperation())))
       diagnostics.fail("load: the calls of " + entry +
                        " cannot be written in its place");
     // The loaded module is the entry alone: a called function that
@@ -1588,10 +1589,14 @@ private:
   static std::string printedAsCallee(mlir::func::FuncOp function) {
     std::string name = function.getSymName().str();
     function.setSymName("callee");
+    // The function a copy was made of is not part of what it runs.
+    mlir::Attribute from = function->removeAttr(pulse::kMadeFromAttr);
     std::string text;
     llvm::raw_string_ostream os(text);
     function->print(os, mlir::OpPrintingFlags().useLocalScope());
     function.setSymName(name);
+    if (from)
+      function->setAttr(pulse::kMadeFromAttr, from);
     return text;
   }
   /// The function `call` runs of `callee`: `callee` itself where the call
@@ -1716,6 +1721,9 @@ private:
       return existing;
     }
     copy.setSymName(symbol);
+    // A copy of a callee made of a definition names that definition.
+    if (!copy->hasAttr(pulse::kMadeFromAttr))
+      copy->setAttr(pulse::kMadeFromAttr, callee.getSymNameAttr());
     copy.setPrivate();
     symbols.insert(copy);
     copies.made[key] = copy;
