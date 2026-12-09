@@ -360,14 +360,14 @@ waits: centred by default, or at the window's start or end with
 ``CompilationError`` that gives both lengths; shorten the fill or raise the
 threshold. (A fill that reads out takes the length the schedule gives it,
 which no threshold foresees: where that is longer than the window, the
-window is left alone and says so.) A fill drives and waits on drive lines, each at that line's
-tone, and may shift those tones' phases by constants that add up to zero on
-each. Where the kernel holds the qudit's readout line (it fetched it before
-the window), the fill may also read the qudit out, ``sync`` its lines, wait
-on the readout line and branch on what it read, and it may send requests
-to classical functions (below). A change of frequency, a coupling line, a
-readout line the kernel does not hold or the answer of a classical call in
-a fill is a ``CompilationError``.
+window is left alone and says so, under every policy.) A fill drives and
+waits on drive lines, each at that line's tone, and may shift those tones'
+phases by constants that add up to zero on each. Where the kernel holds the
+qudit's readout line (it fetched it before the window), the fill may also
+read the qudit out, ``sync`` its lines, wait on the readout line and branch
+on what it read, and it may send requests to classical functions (below). A
+change of frequency, a coupling line, a readout line the kernel does not
+hold or the answer of a classical call in a fill is a ``CompilationError``.
 
 **A fill that reads out.** An active reset is a fill:
 
@@ -417,13 +417,12 @@ program with the fills of several windows does not compile, the windows
 are tried one after another, each with those kept before it, and those
 whose fills compile are kept. A window that ends where a branch on a
 measurement of the qudit itself begins is filled by a fill that reads out,
-the fill written before the branch, where that changes nothing else; a
-fill that reads nothing out leaves it alone, as it always did. With
+the fill written before the branch, where that changes nothing else; a fill
+that reads nothing out leaves it alone, as it always did. With
 ``stagger=``, such a fill is given its qudit's colour as any fill is. A
-fill that reads out writes
-its loops out (``unroll_threshold``); a rolled loop of such a fill, a pulse
-in the ``else`` arm of its branch and a phase shift in a branch are
-``CompilationError``\ s.
+fill that reads out writes its loops out (``unroll_threshold``); a rolled
+loop of such a fill, a pulse in the ``else`` arm of its branch and a phase
+shift in a branch are ``CompilationError``\ s.
 
 A fill may send requests to classical functions
 (``enqueue.submit([outcome])``) and may not take their answers. Compiling

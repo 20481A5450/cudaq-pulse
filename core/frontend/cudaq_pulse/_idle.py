@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import weakref
 from typing import TYPE_CHECKING, Any
 
 from ._errors import (
@@ -438,12 +439,12 @@ class _IdleKernel:
     def _specialize(self, values: tuple[Any, ...], target: Any, options: CompileOptions) -> _Entry:
         try:
             return specialize(self._kernel, values, target, options)
-        except NotPlainError:
-            pass
+        except NotPlainError as error:
+            branch = error.branch
         # The fill does more than drive and wait: compiled the other way.
         from ._idle_fills import _handed_over
 
-        entry: _Entry = _handed_over(self, values, target, options)
+        entry: _Entry = _handed_over(self, values, target, options, branch)
         return entry
 
 
@@ -669,6 +670,10 @@ class NotPlainError(CompilationError):
     fill is checked and placed, or refused by name. A fill that only
     drives and waits never gets there."""
 
+    # Whether it was raised for a window next to an arm of a branch, which
+    # ``specialize`` leaves alone, and not by a fill it traced.
+    branch = False
+
     def __init__(self) -> None:
         super().__init__(
             "idle replacement: the fill does more than drive and wait on its qudit's drive line",
@@ -793,72 +798,119 @@ def _found(gaps: Any, lines: list[Any], items: list[Any], options: Any, module: 
     return found
 
 
-# The names a fill's code may use and still be one that only drives and
-# waits on drive lines (``_only_drives``): any other name (a readout, a
-# sync, a kernel or a function it calls, a time) may make it more.
-_DRIVING = frozenset(
-    {
-        "get_drive_line",
-        "drive",
-        "wait",
-        "shift_phase",
-        "gaussian",
-        "square",
-        "drag",
-        "cosine",
-        "tanh_ramp",
-        "gaussian_square",
-        "custom",
-        "range",
-        "len",
-        "int",
-        "float",
-        "min",
-        "max",
-        "abs",
-        "round",
-    }
+# By fill function: whether its code reads its window's length, and by
+# what else its trace depends on (``_read_key``), whether it does more
+# than drive and wait there (``_reads_at_a_branch``). Weak, so that it
+# keeps no fill alive.
+_READS: weakref.WeakKeyDictionary[Any, tuple[bool, dict[tuple[Any, ...], bool]]] = (
+    weakref.WeakKeyDictionary()
 )
-# By the code of a fill: whether it only drives and waits (``_only_drives``).
-_DRIVES_ONLY: dict[Any, bool] = {}
 
 
-def _only_drives(fill: Any) -> bool:
-    """Whether *fill*'s code names nothing but what drives and waits on
-    drive lines (``_DRIVING``): then it is no fill that reads out, syncs,
-    branches on what it read or sends a request. False is not knowing."""
-    code = getattr(getattr(fill, "__pulse_kernel_fn__", None), "__code__", None)
-    if code is None:
+def _reads_window(fn: Any) -> bool:
+    """Whether the code of fill function *fn* loads its second parameter,
+    the window's length, anywhere (a function it defines included, which
+    takes it as a cell): if not, its trace is the same at every length."""
+    import opcode
+
+    code = fn.__code__
+    if code.co_argcount < 2:
         return False
-    known = _DRIVES_ONLY.get(code)
-    if known is None:
-        names: set[str] = set()
-        codes = [code]
-        while codes:
-            each = codes.pop()
-            names.update(each.co_names)
-            codes.extend(c for c in each.co_consts if c.__class__ is code.__class__)
-        known = _DRIVES_ONLY[code] = names <= _DRIVING
-    return known
+    if code.co_varnames[1] in code.co_cellvars:
+        return True
+    singles = {opcode.opmap[name] for name in _LOADS if name in opcode.opmap}
+    pairs = {opcode.opmap[name] for name in _PAIRED_LOADS if name in opcode.opmap}
+    raw = code.co_code
+    extended = opcode.opmap["EXTENDED_ARG"]
+    high = 0
+    for at in range(0, len(raw), 2):
+        op, arg = raw[at], raw[at + 1] | high
+        high = arg << 8 if op == extended else 0
+        if op in singles and arg == 1:
+            return True
+        if op in pairs and 1 in (arg >> 4, arg & 15):
+            return True
+    return False
 
 
-def _may_read_at_a_branch(rule: Any, found: dict[int, list[Any]]) -> bool:
-    """Whether a qudit has a gap next to an arm of a branch (``branched``)
-    and *rule* fills its windows with a fill that may do more than drive
-    and wait (``_only_drives``): such a fill may be written where a branch
-    on the qudit begins (``_idle_fills``)."""
+# The opcodes that load a local variable by its index, and those that load
+# two (each index in four bits), in the Pythons this runs on.
+_LOADS = ("LOAD_FAST", "LOAD_FAST_CHECK", "LOAD_FAST_AND_CLEAR", "LOAD_FAST_BORROW")
+_PAIRED_LOADS = ("LOAD_FAST_LOAD_FAST", "LOAD_FAST_BORROW_LOAD_FAST_BORROW")
+
+
+def _read_key(fn: Any, rest: tuple[Any, ...]) -> tuple[Any, ...] | None:
+    """What a probe of fill function *fn* is cached by: *rest* and what its
+    closure holds, or None where that cannot be a key."""
+    cells = tuple(cell.cell_contents for cell in fn.__closure__ or ())
+    key = (*rest, cells)
+    try:
+        hash(key)
+    except (TypeError, ValueError):
+        return None
+    return key
+
+
+def _reads_at_a_branch(
+    rule: Any,
+    found: dict[int, list[Any]],
+    threshold: int,
+    colours: tuple[dict[int, int], int] | None,
+    target: Any,
+    options: Any,
+) -> bool:
+    """Whether the fill of a qudit with a window next to an arm of a branch
+    (``branched``) does more than drive and wait in a window of that
+    length: next to a branch only such a fill may be written, by the other
+    way of compiling (``_idle_fills``). Each fill is traced alone into a
+    window of each such length (``_idle_windows.reads_at``; one length for
+    a fill that does not read its window's length), once: the answer is
+    kept by the fill, its closure, the length, the colour, the alignment
+    and the system (traced on the first qudit that asks)."""
+    from ._idle_windows import reads_at
+
     per = getattr(rule, "per", None)
-    if per is None and _only_drives(rule.fill):
-        return False
     chosen = _chosen(rule) if per is None else None
+    system: Any = None
     for qudit, listed in found.items():
         if per is not None:
-            if qudit not in per or _only_drives(per[qudit][0].fill):
+            if qudit not in per:
                 continue
+            own, cycles = per[qudit]
         elif chosen is not None and qudit not in chosen:
             continue
-        if any(gap.branched() for gap in listed):
-            return True
+        else:
+            own, cycles = rule, threshold
+        fn = own.fill.__pulse_kernel_fn__
+        entry = _READS.get(fn)
+        if entry is None:
+            entry = _READS[fn] = (_reads_window(fn), {})
+        by_length, known = entry
+        if system is None:
+            system = (target.fingerprint, id(options.machine))
+        colour = None if colours is None else colours[0].get(qudit)
+        if not by_length:
+            # One answer for every length: once known to be no, the
+            # qudit's gaps need not be looked at.
+            key = _read_key(fn, (*system, None, colour, own.align))
+            if key is not None and known.get(key) is False:
+                continue
+        lengths = {
+            b - a for gap in listed if gap.branched() for a, b in gap.idle() if b - a >= cycles
+        }
+        if not lengths:
+            continue
+        if not by_length:
+            lengths = {min(lengths)}
+        for length in sorted(lengths):
+            key = _read_key(fn, (*system, length if by_length else None, colour, own.align))
+            answer = None if key is None else known.get(key)
+            if answer is None:
+                answer = reads_at(rule, target.qudits[qudit], length, colours, target, options)
+                if key is not None:
+                    known[key] = answer
+            if answer:
+                return True
     return False
 
 
@@ -896,13 +948,20 @@ def _traced(
 
 
 def specialize(
-    kernel: Kernel[...], values: tuple[Any, ...], target: Any, options: CompileOptions
+    kernel: Kernel[...],
+    values: tuple[Any, ...],
+    target: Any,
+    options: CompileOptions,
+    hand_over: bool = True,
 ) -> _Entry:
     """Compile *kernel* for *values* on *target* with the idle windows of
     its schedule replaced as the rule of *options* says.
 
     The program without the rule is compiled first, as any program: its
-    schedule is where the windows are read from.
+    schedule is where the windows are read from. A fill that does more
+    than drive and wait raises ``NotPlainError`` (``_IdleKernel`` compiles
+    it the other way), as does, with *hand_over*, one that does so in a
+    window next to an arm of a branch.
     """
     assert isinstance(options, _IdleOptions)
     if kernel._relocatable:
@@ -953,12 +1012,8 @@ def specialize(
     module = lowered._module
     lines, items = read(module)
     found = _found(gaps, lines, items, options, module)
-    if rule.fill is not None and _may_read_at_a_branch(rule, found):
-        # Next to a branch only a fill that reads out, syncs or branches
-        # may be written, which this way does not compile: the other way
-        # finds out, and leaves the window alone for any other fill.
-        raise NotPlainError
     threshold, chosen = _cycles(rule.threshold, target.clock_ghz), _chosen(rule)
+    made = None
     if rule.stagger:
         import functools
 
@@ -966,7 +1021,18 @@ def specialize(
 
         # The qudits the program drives are coloured, and every plan names
         # each window's colour.
-        plan = functools.partial(plan, colours=colours(target, rule, found))
+        made = colours(target, rule, found)
+        plan = functools.partial(plan, colours=made)
+    if (
+        hand_over
+        and rule.fill is not None
+        and _reads_at_a_branch(rule, found, threshold, made, target, options)
+    ):
+        # Next to a branch only a fill that reads out, syncs or branches
+        # is written, which this way does not compile: the other way does.
+        at_a_branch = NotPlainError()
+        at_a_branch.branch = True
+        raise at_a_branch
     forward = options.schedule in ("asap", "rcp")
     if rule.fill is None:
         windows = report(found, rule, sites.log, threshold, chosen, forward)

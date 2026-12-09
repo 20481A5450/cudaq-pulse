@@ -35,6 +35,7 @@ from ._errors import (
 )
 from ._idle import (
     _TRIALS,
+    NotPlainError,
     _chosen,
     _cycles,
     _EmptyFillError,
@@ -236,6 +237,7 @@ class FillSites:
         def submitted(*args: Any, **kwargs: Any) -> Any:
             if self.filling is not None:
                 # A request the fill sends; its answer is not taken there.
+                _seen.more = True
                 self.calls += 1
                 if self.inserting is not None:
                     self.requests[self.inserting] = self.requests.get(self.inserting, 0) + 1
@@ -957,6 +959,7 @@ class _FillTracer:
                 f"leaves its tone's phase shifted by {phase:g} rad (its shifts must add up to zero)"
             )
         if filling.spans:
+            _seen.more = True
             if filling.loops:
                 # A rolled loop of the fill is read from the schedule for
                 # two of its iterations only.
@@ -2738,13 +2741,15 @@ def _filled_fills(
                     values, target, options.traced(filling, keeps_schedule=True)
                 )
             except CompilationError as error:
+                alone = getattr(error, "left_alone", None)
+                if alone is not None:
+                    # Longer than its window where the schedule placed it,
+                    # under every policy: left alone, and says so.
+                    raise LeftAloneError(dict([alone])) from None
                 if lanes and error.code == "invalid_duration":
                     # A length read where the policy's lanes displaced the
                     # fill: the window is one the lanes cannot hold.
                     raise _LaneGapError() from None
-                alone = getattr(error, "left_alone", None)
-                if alone is not None:
-                    raise LeftAloneError(dict([alone])) from None
                 raise
             filling.finish()
     except ControllerLimitError:
@@ -2814,12 +2819,6 @@ def _filled_fills(
     # The kernel's own calls, whether or not a fill sends a request: a
     # fill can move the time an answer is taken at without moving a pulse.
     was = _rows(plain) if plain.classical else []
-    if filling.calls and any(role == "coupling" for role, _ in lines):
-        raise UnsupportedError(
-            f"idle replacement: fill {rule.fill.__name__}() sends a request, and "
-            f"{kernel.__name__}() holds a coupling line: a fill's requests are checked on the "
-            "controller's program, which a program that holds a coupling line does not have yet"
-        )
     if was or filling.calls:
         links = _links_of(lowered, filling) if filling.calls else set()
         left = kernel_calls_kept(was, _rows(lowered), links, rule.fill.__name__, kernel.__name__)
@@ -2881,23 +2880,44 @@ def _handed_over(
     values: tuple[Any, ...],
     target: Any,
     options: CompileOptions,
+    branch: bool = False,
 ) -> _Entry:
     """Compile for a rule that ``specialize`` gave up on (``NotPlainError``):
-    its fill does more than drive and wait. The program is compiled the
-    other way, and so is every later program of the same compiled
-    kernel."""
-    object.__setattr__(wrapper, "__class__", _FillsIdleKernel)
-    return _specialize_fills(wrapper._kernel, values, target, options)
+    its fill does more than drive and wait, in a window it fills, or
+    (*branch*) in one next to an arm of a branch that it would leave alone.
+    The program is compiled the other way.
+
+    For *branch*, where none of the fills traced that way reads out, syncs,
+    branches or sends a request (``_seen``), the program is the one
+    ``specialize`` compiles without handing over, as for any fill that only
+    drives and waits: that way's error, or its program where it compiles,
+    is the answer only where ``specialize`` cannot compile the fill either.
+    So which way a program takes changes its cost, not what it is. Each
+    call starts again with ``specialize``."""
+    _seen.more = False
+    failed: Exception | None = None
+    entry: _Entry | None = None
+    try:
+        entry = _specialize_fills(wrapper._kernel, values, target, options)
+    except (CompilationError, InternalError, UnsupportedError) as error:
+        failed = error
+    if not branch or getattr(_seen, "more", False):
+        if failed is not None:
+            raise failed
+        assert entry is not None
+        return entry
+    try:
+        return _driver.specialize(wrapper._kernel, values, target, options, hand_over=False)
+    except NotPlainError:
+        if failed is not None:
+            raise failed from None
+        assert entry is not None
+        return entry
 
 
-class _FillsIdleKernel(_IdleKernel):
-    """``_IdleKernel`` for a rule whose fill
-    turned out to do more than drive and wait on its qudit's drive line."""
-
-    __slots__ = ()
-
-    def _specialize(self, values: tuple[Any, ...], target: Any, options: CompileOptions) -> _Entry:
-        return _specialize_fills(self._kernel, values, target, options)
+# Whether a fill traced by ``_specialize_fills`` read out, synced, branched
+# or sent a request (``more``), for ``_handed_over``.
+_seen = threading.local()
 
 
 # ``gaps`` and ``prove`` of ``_idle_windows`` with what this module has for

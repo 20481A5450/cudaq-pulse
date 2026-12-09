@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import cudaq_pulse as pulse
 import pytest
-from cudaq_pulse import ControlSystem, _idle_fills, _idle_windows
+from cudaq_pulse import ControlSystem, _idle, _idle_fills, _idle_windows
 from cudaq_pulse.classical import Link
 
 from tests._handles import Q
@@ -272,10 +272,11 @@ def test_a_fill_that_reads_out_is_compiled_once_more_and_one_that_drives_is_not(
     )
     compiled.lower(Q[0], Q[1])
     assert traces == ["Sites", "Sites", "FillSites", "FillSites", "FillSites"]
-    # The compiled kernel knows from then on: no trace is left again.
+    # Each program starts again as a fill that only drives: what one
+    # program does decides nothing for the next (no way is kept).
     del traces[:]
     compiled.lower(Q[1], Q[0])
-    assert traces == ["FillSites", "FillSites", "FillSites"]
+    assert traces == ["Sites", "Sites", "FillSites", "FillSites", "FillSites"]
 
 
 def test_a_fill_that_reads_out_fills_every_round_of_a_rolled_loop():
@@ -302,12 +303,7 @@ def test_a_fill_longer_than_its_window_on_its_two_lines_leaves_the_window_alone(
     # every policy the window is left alone, and the program is the plain one.
     program = _program(host, Q[0], Q[1], fill=long, schedule=schedule, qudits=[Q[0]])
     (window,) = program.idle_windows
-    if schedule in ("asap", "alap"):
-        assert window.result == (
-            "left alone: long() takes 2040 cycles here, 40 more than the window"
-        )
-    else:
-        assert not window.filled
+    assert window.result == "left alone: long() takes 2040 cycles here, 40 more than the window"
     assert _events(program) == _events(_plain(host, Q[0], Q[1], schedule=schedule))
 
 
@@ -489,7 +485,7 @@ def test_a_reset_fills_every_round_of_a_rolled_loop():
     assert text.count("scf.for ") == 1 and text.count("scf.if") == 1
 
 
-def test_a_branch_that_plays_in_its_else_arm_is_refused():
+def test_a_branch_that_drives_in_its_else_arm_is_refused():
     @pulse.kernel
     def both(qudit, window):
         line = get_drive_line(qudit)
@@ -3828,11 +3824,10 @@ def test_a_reset_the_controllers_feedback_time_makes_too_long_leaves_its_window_
     assert window.filled is filled
     if not filled:
         assert _events(program) == _events(compiled.lower(q[0], q[1]))
-        if schedule in ("asap", "alap"):
-            assert window.result == (
-                f"left alone: reset() takes {240 + latency} cycles here, {latency - 40} more "
-                "than the window"
-            )
+        assert window.result == (
+            f"left alone: reset() takes {240 + latency} cycles here, {latency - 40} more "
+            "than the window"
+        )
 
 
 # -- A drive-only rule beside a reading one: what it always got ---------------------
@@ -3913,3 +3908,157 @@ def test_a_reading_fill_whose_comparison_is_not_made_leaves_its_window_alone(mon
     program = _program(host, Q[0], Q[1], fill=measure, qudits=[Q[0]])
     assert [w.result for w in program.idle_windows] == ["left alone: not compared"]
     assert _events(program) == _events(_plain(host, Q[0], Q[1]))
+
+
+# -- Which way a fill is compiled decides its cost, never its program --------------
+
+LONG = 196
+
+
+@pulse.kernel
+def drives_and_waits_named(qudit, window):
+    """drives_and_waits() with its wait a module constant."""
+    line = get_drive_line(qudit)
+    drive(line, square(40, 0.1))
+    wait(line, LONG)
+    drive(line, square(40, 0.1))
+
+
+@pytest.mark.parametrize("schedule", _POLICIES)
+def test_a_fill_that_only_drives_whatever_it_names_leaves_a_short_window_before_a_branch_alone(
+    schedule,
+):
+    # Too long for the window before the branch, which is never tried: the
+    # program compiles as with the literal, and is that program.
+    literal = _program(
+        short_idle_before_a_branch, Q[0], Q[1], fill=drives_and_waits, schedule=schedule
+    )
+    named = _program(
+        short_idle_before_a_branch, Q[0], Q[1], fill=drives_and_waits_named, schedule=schedule
+    )
+    assert [(w.cycles, w.result) for w in named.idle_windows if w.qudit == 0][:2] == [
+        (2000, "filled by drives_and_waits_named()"),
+        (150, "left alone: in or next to an arm of a branch"),
+    ]
+    assert named.export_to_controller() == literal.export_to_controller()
+
+
+def _through_a_closure():
+    helper = measure
+
+    @pulse.kernel
+    def via_closure(qudit, window):
+        helper(qudit, window)
+
+    return via_closure
+
+
+@pulse.kernel
+def custom(qudit):
+    """A helper kernel of this module named like a waveform: it reads out."""
+    line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    drive(line, square(40, 0.1))
+    sync(line, readout_line)
+    readout(readout_line, square(200, 0.05))
+    sync(line, readout_line)
+
+
+@pulse.kernel
+def shadowed(qudit, window):
+    custom(qudit)
+
+
+@pytest.mark.parametrize("schedule", _POLICIES)
+@pytest.mark.parametrize("fill", [_through_a_closure(), shadowed])
+def test_a_fill_that_reads_out_through_a_helper_is_written_before_a_branch(fill, schedule):
+    # Whatever names its code uses: tracing it says that it reads out.
+    program = _program(
+        flip_on_another,
+        Q[0],
+        Q[1],
+        Q[2],
+        fill=fill,
+        schedule=schedule,
+        control=_MACHINE,
+        threshold=300,
+        qudits=[Q[0]],
+    )
+    assert [(w.start, w.end, w.result) for w in program.idle_windows] == [
+        (40, 2040, f"filled by {fill.__name__}()")
+    ]
+    assert sum(e.kind == "readout" for e in program.schedule) == 2
+
+
+@pulse.kernel
+def maybe_a_branch(a, b, branch: int):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    ra = get_readout_line(a)
+    rb = get_readout_line(b)
+    drive(da, square(40, 0.1))
+    drive(db, square(40, 0.1))
+    sync(da, db, ra, rb)
+    outcome = readout(rb, square(200, 0.05))
+    drive(db, square(2000, 0.01))
+    sync(da, db, ra, rb)
+    if branch:
+        if outcome:
+            drive(da, square(40, 0.2))
+    drive(da, square(40, 0.1))
+
+
+def test_what_one_program_needed_is_not_kept_for_the_next(monkeypatch):
+    # A program of a reading fill compiled the other way, then one of the
+    # same compiled kernel: compiled as a fill that only drives first again.
+    # And a fill that only drives is not compiled the other way at all.
+    calls = []
+    real = _idle_fills._specialize_fills
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_idle_fills, "_specialize_fills", counted)
+    compiled = pulse.compile(maybe_a_branch, schedule="rcp")
+    plain = compiled.replace_idle(pulse.IdleReplacement(drives_and_waits_named, threshold=100))
+    for branch in (1, 0, 1):
+        program = plain.lower(Q[0], Q[1], branch)
+        assert program.idle_windows[0].filled is (branch == 0)
+    assert calls == []
+    reading = compiled.replace_idle(pulse.IdleReplacement(measure, threshold=100, qudits=[Q[0]]))
+    assert reading.lower(Q[0], Q[1], 0).idle_windows[0].filled
+    assert len(calls) == 1
+    assert plain.lower(Q[0], Q[1], 0).idle_windows[0].filled
+    assert len(calls) == 1
+
+
+@pulse.kernel
+def reads_when_long(qudit, window):
+    """Reads out only in a window longer than 1000 cycles."""
+    line = get_drive_line(qudit)
+    if window > 1000:
+        readout_line = get_readout_line(qudit)
+        sync(line, readout_line)
+        readout(readout_line, square(200, 0.05))
+        sync(line, readout_line)
+    else:
+        drive(line, square(40, 0.1))
+
+
+def test_a_fill_that_reads_out_only_in_long_windows_is_asked_at_each_length():
+    # Its trace depends on the window's length: each length is asked.
+    program = _program(
+        flip_on_another,
+        Q[0],
+        Q[1],
+        Q[2],
+        fill=reads_when_long,
+        control=_MACHINE,
+        threshold=300,
+        qudits=[Q[0]],
+    )
+    assert [w.result for w in program.idle_windows] == ["filled by reads_when_long()"]
+    assert sum(e.kind == "readout" for e in program.schedule) == 2
+    assert _idle._reads_window(reads_when_long.__pulse_kernel_fn__)
+    assert not _idle._reads_window(drives_and_waits_named.__pulse_kernel_fn__)

@@ -56,9 +56,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   does not hold is left alone and says why, as is one where the schedule
   makes the fill longer than its window. Above 64 pairs, the check that no
   written pulse plays while its qudit is busy asks only the pairs that can
-  meet, for every fill. A fill that only drives and waits compiles to the
-  same program as before, at the same cost: a window next to an arm of a
-  branch is left alone for it, as it was.
+  meet, for every fill. A fill that only drives and waits, whatever names its
+  code uses, compiles to the same program as before: a window next to an
+  arm of a branch is left alone for it, as it was. Whether a fill reads out
+  there is found by tracing it alone, once per fill and window length (once
+  in all for a fill that does not read its window's length).
 - **Several idle-replacement rules at once: `compiled.replace_idle(rule_a,
   rule_b)`.** Rules that each name their own qudits (`qudits=[...]`, no
   qudit in two) fill one program: the windows are found once, each qudit's

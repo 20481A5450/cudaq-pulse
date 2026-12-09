@@ -811,7 +811,7 @@ def _fill_that(body):
         ),
     ],
 )
-def test_a_fill_plays_on_its_own_qudits_lines_and_nothing_else(body, what):
+def test_a_fill_drives_and_waits_on_its_own_line_and_nothing_else(body, what):
     with pytest.raises(pulse.CompilationError) as raised:
         _filled(host, Q[0], Q[1], fill=_fill_that(body))
     assert str(raised.value).startswith(f"idle replacement: fill odd() {what}; in this version")

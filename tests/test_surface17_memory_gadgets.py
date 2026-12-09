@@ -88,7 +88,30 @@ def _lower(example, schedule, *rules, rounds=2):
     return compiled.replace_idle(*rules).lower(qudits[:17], example.calibration(example.qs), rounds)
 
 
-def test_a_drive_only_fill_of_the_auxiliaries_is_compiled_as_it_always_was(gadgets, monkeypatch):
+AMP = 0.1
+
+
+@pulse.kernel
+def dd_named(qudit, window):
+    line = get_drive_line(qudit)
+    drive(line, square(40, AMP))
+    wait(line, 100)
+    drive(line, square(40, AMP))
+
+
+@pulse.kernel
+def dd_calibrated(qudit, window):
+    line = get_drive_line(qudit)
+    flip = line.get_calibration(pulse.gates.X)
+    drive(line, flip)
+    wait(line, 100)
+    drive(line, flip)
+
+
+@pytest.mark.parametrize("fill", [dd, dd_named, dd_calibrated])
+def test_a_drive_only_fill_of_the_auxiliaries_is_compiled_as_it_always_was(
+    gadgets, monkeypatch, fill
+):
     # Every active reset ends an auxiliary's idle where a branch on it
     # begins: those windows are left alone, and the program is never
     # compiled the other way (one compilation per window tried under rcp).
@@ -99,9 +122,11 @@ def test_a_drive_only_fill_of_the_auxiliaries_is_compiled_as_it_always_was(gadge
 
     monkeypatch.setattr(_idle_fills, "_specialize_fills", never)
     auxiliaries = [gadgets.qs.qudits[i] for i in gadgets.AUXILIARIES]
-    program = _lower(gadgets, "rcp", pulse.IdleReplacement(dd, threshold=200, qudits=auxiliaries))
+    program = _lower(gadgets, "rcp", pulse.IdleReplacement(fill, threshold=200, qudits=auxiliaries))
     windows = program.idle_windows
-    assert (sum(w.filled for w in windows), len(windows)) == (6, 59)
+    assert len(windows) == 59
+    if fill is not dd_calibrated:
+        assert sum(w.filled for w in windows) == 6
     assert sum(w.result == "left alone: in or next to an arm of a branch" for w in windows) > 0
 
 

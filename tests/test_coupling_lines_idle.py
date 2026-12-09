@@ -407,3 +407,26 @@ def test_a_reading_fill_in_a_program_with_a_coupling_line_leaves_its_window_alon
         pulse.IdleReplacement(waits_on_its_readout_line, threshold=100, qudits=[A])
     ).lower(A, D)
     assert not any("coupling line" in w.result for w in waiting.idle_windows)
+
+
+@pulse.classical(max_latency_ns=0, link="host")
+def note(value: int) -> None: ...
+
+
+@pulse.kernel
+def sends(qudit, window):
+    line = get_drive_line(qudit)
+    drive(line, square(40, 0.1))
+    note.submit(2)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+def test_a_fill_that_sends_a_request_in_a_program_with_a_coupling_line_is_refused(schedule):
+    # By the compiler, as any classical call beside a coupling line is.
+    from cudaq_pulse.classical import Link
+
+    machine = pulse.ControlSystem(links={"host": Link(fixed_ns=100)})
+    compiled = pulse.compile(coupled, quantum_system=QS, schedule=schedule, control_system=machine)
+    rule = pulse.IdleReplacement(sends, threshold=100, qudits=[A])
+    with pytest.raises(pulse.PulseError, match="cannot hold a classical call"):
+        compiled.replace_idle(rule).lower(A, D)

@@ -687,6 +687,81 @@ class _SiteTracer:
 _SITED: dict[type[Any], type[Any]] = {}
 
 
+class _ProbedError(Exception):
+    """The trace of a probe (``reads_at``) has ended: nothing more of it
+    is compiled."""
+
+
+class _ProbeTracer:
+    """Ends the probe's compilation once its trace, the fill written at its
+    end included, is done."""
+
+    __slots__ = ()
+
+    def trace(self, prog: Any) -> Any:
+        super().trace(prog)  # type: ignore[misc]
+        raise _ProbedError
+
+
+_PROBED: dict[type[Any], type[Any]] = {}
+
+
+class _ProbeSites(Sites):
+    """``Sites`` of a probe: its tracer stops once the trace is done."""
+
+    def attach(self, builder: Any, tracer: type[PulseIREmitter] | None) -> type[PulseIREmitter]:
+        sited = super().attach(builder, tracer)
+        probed = _PROBED.get(sited)
+        if probed is None:
+            probed = _PROBED[sited] = type(
+                f"Probe{sited.__name__}", (_ProbeTracer, sited), {"__slots__": ()}
+            )
+        return probed
+
+
+# The kernel a probe traces: the qudit's drive line, then the fill.
+_PROBE_KERNEL: list[Any] = []
+
+
+def _probe_kernel() -> Any:
+    if not _PROBE_KERNEL:
+        from .kernel.decorator import kernel
+        from .ops import get_drive_line
+
+        @kernel
+        def idle_probe(qudit):  # type: ignore[no-untyped-def]
+            get_drive_line(qudit)
+
+        _PROBE_KERNEL.append(idle_probe)
+    return _PROBE_KERNEL[0]
+
+
+def reads_at(
+    rule: Any,
+    qudit: Any,
+    window: int,
+    colours: tuple[dict[int, int], int] | None,
+    target: Any,
+    options: Any,
+) -> bool:
+    """Whether *rule*'s fill, traced alone into a window of *window* cycles
+    on *qudit* (a qudit of *target*) as ``specialize`` traces it, does more
+    than drive and wait: it raises ``NotPlainError`` exactly there. The
+    trace is all that is made; an error of the fill there says nothing of
+    more, and is the answer no."""
+    planned = Plan()
+    planned.add("end", 0, qudit.index, [("fill", window)], ())
+    sites = _ProbeSites(planned, rule)
+    sites.colours = colours
+    try:
+        _probe_kernel()._specialize((qudit,), target, options.traced(sites))
+    except NotPlainError:
+        return True
+    except Exception:  # noqa: BLE001 (the trace's own end, or an error of the fill)
+        return False
+    return False
+
+
 # ---------------------------------------------------------------- reading the schedule
 
 
