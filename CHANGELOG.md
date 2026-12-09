@@ -13,6 +13,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Each tone change in the walk's tree carries its amount.** A change of a
+  tone's phase or frequency (`shift_phase`, `set_phase`, `shift_frequency`,
+  `set_frequency`) in the tree a backend walks
+  (`backends._program_tree`) has a 9th element: what it shifts the tone by
+  or sets it to, in rad for a phase and in Hz for a frequency, with the
+  call's values bound, also where the kernel computes the amount from them.
+  It is None where the amount is known only when the program runs:
+  computed from a readout or an answer, or carried from one round of a loop
+  kept rolled to the next; and, in a function a kept call runs, where it is
+  that function's argument. So a backend integrates a tone's frequency
+  exactly over any interval from the tree alone, and can pad the arms of a
+  branch on a measurement that change a tone. The other nodes, the first
+  eight elements of a tone change and the controller export are unchanged.
 - **Coupling lines in calibration definitions.** A definition in a system
   file's `"calibrations"` block may get coupling lines
   (`pulse.get_coupling_line` of one or more of its qudits) and drive them at

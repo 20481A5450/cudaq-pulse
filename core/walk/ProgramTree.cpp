@@ -19,8 +19,10 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Location.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Visitors.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 // The dialects' generated classes, in the order their definitions need,
 // and after them the headers that read a program's lines and times.
@@ -90,6 +92,10 @@ Ref number(std::optional<int64_t> value) {
   return value ? number(*value) : none();
 }
 
+Ref number(std::optional<double> value) {
+  return value ? Ref(PyFloat_FromDouble(*value)) : none();
+}
+
 Ref truth(bool value) {
   PyObject *object = value ? Py_True : Py_False;
   Py_INCREF(object);
@@ -127,6 +133,39 @@ struct Number {
   int64_t at = 0;
 };
 
+/// The number a value is where the program is specialised, if it is one.
+struct Amount {
+  double value = 0.0;
+  bool known = false;
+};
+
+/// The number of a constant integer or float attribute.
+std::optional<double> numberOf(mlir::Attribute attribute) {
+  if (auto real = mlir::dyn_cast_if_present<mlir::FloatAttr>(attribute))
+    return real.getValueAsDouble();
+  if (auto whole = mlir::dyn_cast_if_present<mlir::IntegerAttr>(attribute))
+    if (whole.getType().isIndex() ||
+        whole.getType().getIntOrFloatBitWidth() > 1)
+      return static_cast<double>(whole.getValue().getSExtValue());
+  return std::nullopt;
+}
+
+/// `known` as a constant attribute of `type`, or null where it is none.
+mlir::Attribute attributeOf(mlir::Type type, double known) {
+  if (auto real = mlir::dyn_cast<mlir::FloatType>(type))
+    return mlir::FloatAttr::get(real, known);
+  auto whole = static_cast<int64_t>(known);
+  if ((type.isIndex() || type.isSignlessInteger(64)) &&
+      static_cast<double>(whole) == known)
+    return mlir::IntegerAttr::get(type, whole);
+  return {};
+}
+
+bool isToneChange(mlir::Operation &op) {
+  return mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                   pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op);
+}
+
 /// The number of the operation `op` that a packed site record (a
 /// "pulse.site" location) gave it, if any, as PulseModule::siteOf reads it.
 Ref opNumberOf(mlir::Operation &op) {
@@ -150,9 +189,10 @@ bool isTone(mlir::Type type) { return mlir::isa<pulse::ToneType>(type); }
 
 class Tree {
 public:
-  Tree(mlir::ModuleOp module, bool calls)
-      : module(module), variable(mlir::StringAttr::get(module->getContext(),
-                                                       "classical.variable")),
+  Tree(mlir::ModuleOp module, bool calls, llvm::ArrayRef<double> values)
+      : module(module), values(values),
+        variable(
+            mlir::StringAttr::get(module->getContext(), "classical.variable")),
         device(
             mlir::StringAttr::get(module->getContext(), "classical.device")) {
     if (!calls)
@@ -219,6 +259,7 @@ public:
     Ref definitions(PyDict_New());
     for (mlir::Operation &top : *module.getBody()) {
       if (!called.contains(&top)) {
+        bind(top);
         for (mlir::Region &region : top.getRegions())
           for (mlir::Block &block : region)
             build(block, root);
@@ -240,6 +281,85 @@ public:
   }
 
 private:
+  /// The values a call binds to the arguments of `top`, the kernel's main
+  /// function, in the order in which ScheduledKernel._concrete() gives them
+  /// to it: one per argument that is neither a qudit nor an integer.
+  void bind(mlir::Operation &top) {
+    auto function = mlir::dyn_cast<mlir::func::FuncOp>(top);
+    if (values.empty() || !function || function.isExternal() ||
+        function.getSymName() != "main")
+      return;
+    size_t next = 0;
+    for (mlir::BlockArgument argument : function.getArguments()) {
+      mlir::Type type = argument.getType();
+      if (mlir::isa<pulse::QuditType>(type) || type.isInteger(64))
+        continue;
+      if (next == values.size())
+        break;
+      amounts[argument] = Amount{values[next++], true};
+    }
+  }
+
+  /// The number `value` is where the program is specialised: a constant,
+  /// a value the call binds (bind()), or what an op without side effects
+  /// folds such numbers to; none where it is known only when the program
+  /// runs: computed from a readout or an answer, carried from one round of
+  /// a loop to the next, or changing with a loop's round. Each value is
+  /// evaluated once.
+  std::optional<double> amountOf(mlir::Value value, unsigned depth = 0) {
+    if (auto found = amounts.find(value); found != amounts.end())
+      return found->second.known ? std::optional(found->second.value)
+                                 : std::nullopt;
+    std::optional<double> amount = evaluate(value, depth);
+    amounts[value] = Amount{amount.value_or(0.0), amount.has_value()};
+    return amount;
+  }
+
+  std::optional<double> evaluate(mlir::Value value, unsigned depth) {
+    mlir::Attribute constant;
+    if (mlir::matchPattern(value, mlir::m_Constant(&constant)))
+      return numberOf(constant);
+    mlir::Operation *op = value.getDefiningOp();
+    if (!op || depth > 32 || op->getNumResults() != 1 ||
+        op->getNumRegions() != 0 || !mlir::isPure(op))
+      return std::nullopt;
+    llvm::SmallVector<mlir::Attribute, 2> operands;
+    for (mlir::Value operand : op->getOperands()) {
+      std::optional<double> known = amountOf(operand, depth + 1);
+      if (!known)
+        return std::nullopt;
+      operands.push_back(attributeOf(operand.getType(), *known));
+      if (!operands.back())
+        return std::nullopt;
+    }
+    llvm::SmallVector<mlir::OpFoldResult, 1> folded;
+    if (mlir::failed(op->fold(operands, folded)) || folded.size() != 1)
+      return std::nullopt;
+    return numberOf(mlir::dyn_cast_if_present<mlir::Attribute>(folded[0]));
+  }
+
+  /// Appends `node`, the timed node of `op`; for a tone change, with a 9th
+  /// element: its amount, in Hz or rad (amountOf()), or None.
+  void timed(mlir::Operation &op, Ref &out, Ref node) {
+    if (!isToneChange(op)) {
+      append(out, std::move(node));
+      return;
+    }
+    Ref changed(PyTuple_New(9));
+    for (Py_ssize_t k = 0; k < 8; ++k) {
+      PyObject *item = PyTuple_GetItem(node.get(), k);
+      if (!item)
+        throw PythonFailed();
+      Py_INCREF(item);
+      if (PyTuple_SetItem(changed.get(), k, item) != 0)
+        throw PythonFailed();
+    }
+    if (PyTuple_SetItem(changed.get(), 8,
+                        number(amountOf(op.getOperand(1))).release()) != 0)
+      throw PythonFailed();
+    append(out, std::move(changed));
+  }
+
   /// In `inside`: the place of the argument a line or tone value is a
   /// version of, among the function's arguments of its kind, or -1. Each
   /// value is traced once.
@@ -384,16 +504,15 @@ private:
           mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
                     pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op)) {
         auto [start, shifts] = timing(op);
-        append(
-            out,
-            tuple(text(op.getName().stripDialect()), opNumberOf(op),
-                  number(pulsed || wait ? indexOf(op.getOperand(0))
-                                        : int64_t{-1}),
-                  number(wait ? int64_t{-1}
-                              : indexOf(op.getOperand(pulsed ? 2 : 0))),
-                  std::move(start), number(pulse::scheduledDuration(&op)),
-                  std::move(shifts),
-                  truth(static_cast<bool>(op.getDiscardableAttr(variable)))));
+        timed(op, out,
+              tuple(text(op.getName().stripDialect()), opNumberOf(op),
+                    number(pulsed || wait ? indexOf(op.getOperand(0))
+                                          : int64_t{-1}),
+                    number(wait ? int64_t{-1}
+                                : indexOf(op.getOperand(pulsed ? 2 : 0))),
+                    std::move(start), number(pulse::scheduledDuration(&op)),
+                    std::move(shifts),
+                    truth(static_cast<bool>(op.getDiscardableAttr(variable)))));
       } else if (mlir::isa<pulse::SyncOp>(op)) {
         Ref joined = list();
         for (mlir::Value line : op.getOperands())
@@ -444,11 +563,14 @@ private:
   }
 
   mlir::ModuleOp module;
+  /// The values a call binds to the main function's arguments (bind()).
+  llvm::ArrayRef<double> values;
   mlir::StringAttr variable, device;
   /// The functions a call runs.
   llvm::DenseMap<mlir::Operation *, Number> called;
   llvm::DenseMap<mlir::Operation *, Number> lineIndex;
   llvm::DenseMap<mlir::Value, Number> places;
+  llvm::DenseMap<mlir::Value, Amount> amounts;
   llvm::SmallVector<int64_t, 2> iteration;
   pulse::AllocationTracer trace;
   /// The function a call runs whose nodes are being made, or null.
@@ -458,23 +580,25 @@ private:
 } // namespace
 
 #if PULSE_COUPLED
-PyObject *cudaq_pulse::coupledProgramTree(mlir::ModuleOp module, bool calls) {
+PyObject *cudaq_pulse::coupledProgramTree(mlir::ModuleOp module, bool calls,
+                                          llvm::ArrayRef<double> values) {
   try {
-    return Tree(module, calls).read().release();
+    return Tree(module, calls, values).read().release();
   } catch (const PythonFailed &) {
     return nullptr;
   }
 }
 #else
-PyObject *cudaq_pulse::programTree(mlir::ModuleOp module, bool calls) {
+PyObject *cudaq_pulse::programTree(mlir::ModuleOp module, bool calls,
+                                   llvm::ArrayRef<double> values) {
   // A module that holds a coupling line or takes a move line is read by the
   // variant that knows their ops; the attributes are asked only once a
   // context has registered them.
   if (pulse::saysCouplingLines(module) || pulse::saysMoveLines(module))
       [[unlikely]]
-    return coupledProgramTree(module, calls);
+    return coupledProgramTree(module, calls, values);
   try {
-    return Tree(module, calls).read().release();
+    return Tree(module, calls, values).read().release();
   } catch (const PythonFailed &) {
     return nullptr;
   }

@@ -350,6 +350,20 @@ def _program_tree(backend: Any, scheduled: Any) -> Any:
     """The scheduled program of *scheduled* (a ``ScheduledKernel``) as the
     walk's tree ``(lines, nodes, definitions)``, for *backend*.
 
+    A change of a tone's phase or frequency is ``(kind, op, -1, tone,
+    start_cycles, duration_cycles, shifts, variable, amount)``, *kind*
+    being ``"shift_phase"``, ``"set_phase"``, ``"shift_frequency"`` or
+    ``"set_frequency"`` and ``amount`` what it shifts the tone by or sets it
+    to, in rad for a phase and in Hz for a frequency, with the call's values
+    bound. ``amount`` is None where it is known only when the program runs:
+    computed from a readout or an answer, carried from one round of a loop
+    to the next, or changing with a loop's round; and, in the nodes of a
+    function a kept call runs, where it is an argument of that function.
+    With it a backend integrates a tone's frequency exactly over any
+    interval: a tone detuned by ``detuning_hz`` from its line's native
+    frequency from cycle ``a`` to cycle ``b`` gains a phase of
+    ``2*pi * detuning_hz * (b - a) / (clock_ghz * 1e9)``.
+
     A program that holds a coupling line (a ``("coupling", qudits)`` entry
     in ``lines``) is given only to a backend that says it plays them, with
     ``coupling_lines = True``: a drive on such a line is the line's own
@@ -380,8 +394,15 @@ def _program_tree(backend: Any, scheduled: Any) -> Any:
     module = (
         scheduled._concrete() if scheduled.rescheduled or scheduled.carriers else scheduled._module
     )
+    # The call's values, which the walk binds to the arguments of a module
+    # the schedule did not specialise (a specialised one has none).
+    values: Any = () if module is not scheduled._module else scheduled.arguments
+    for v in values:
+        if v.__class__ is not float and v.__class__ is not int:
+            values = scheduled._checked_arguments()
+            break
     with scheduled._lock:
-        tree: Any = read(module).tree()
+        tree: Any = read(module).tree(values)
     coupled = False
     for index, line in enumerate(tree[0]):
         if line[0] != "coupling":
