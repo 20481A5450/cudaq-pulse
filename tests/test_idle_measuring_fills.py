@@ -20,10 +20,12 @@ from tests._handles import Q
 
 
 @pytest.fixture(autouse=True)
-def _nothing_seen_before(monkeypatch):
+def _nothing_seen_before():
     """Each test starts with no fill seen to read out in an earlier one
     (``_idle._READ_OUT``): what it counts does not depend on the order."""
-    monkeypatch.setattr(_idle, "_READ_OUT", weakref.WeakKeyDictionary())
+    _idle._READ_OUT.clear()
+    yield
+    _idle._READ_OUT.clear()
 
 
 _MACHINE = ControlSystem(links={"host": Link(fixed_ns=100), "narrow": Link(fixed_ns=100, slots=1)})
@@ -283,7 +285,8 @@ def test_a_fill_that_reads_out_is_compiled_once_more_and_one_that_drives_is_not(
         pulse.IdleReplacement(measure, threshold=100, align="start")
     )
     compiled.lower(Q[0], Q[1])
-    assert traces == ["Sites", "Sites", "FillSites", "FillSites", "FillSites"]
+    # Then the fill alone where it read out, to know when to ask again.
+    assert traces == ["Sites", "Sites", "FillSites", "FillSites", "FillSites", "Sites"]
     # The compiled kernel knows from then on that its fill reads out: the
     # other way at once (which gives specialize's program for a program
     # where the fill reads nothing).
@@ -812,8 +815,11 @@ def test_only_a_fill_that_reads_out_is_compiled_a_third_time(monkeypatch):
     for schedule in _POLICIES:
         for align in _ALIGNS:
             assert compilations(timed_drive, schedule, align) == ["Sites", "Sites"]
-            # The trace that the fill's first readout ends, then three.
-            assert compilations(measure, schedule, align) == ["Sites"] * 2 + ["FillSites"] * 3
+            # The trace that the fill's first readout ends, then three
+            # (then the fill alone where it did).
+            assert compilations(measure, schedule, align) == (
+                ["Sites"] * 2 + ["FillSites"] * 3 + ["Sites"]
+            )
             # A wait given as a time is not what a fill always did either;
             # its length is not read from the schedule.
             assert compilations(timed_wait, schedule, align) == ["Sites"] * 2 + ["FillSites"] * 2
@@ -2078,7 +2084,7 @@ def test_only_a_compilation_error_of_the_length_reading_leaves_a_window_alone(mo
 
     monkeypatch.setattr(kernel_class, "_specialize", failing)
     # Each program found to read out as the first one is.
-    monkeypatch.setattr(_idle, "_saw_reading", lambda fns: None)
+    monkeypatch.setattr(_idle, "_saw_reading", lambda *args: None)
     # A policy each: nothing is taken from an earlier compilation.
     for fault, schedule in (
         (pulse.UnsupportedError("not built yet"), "asap"),
@@ -4384,8 +4390,15 @@ def test_a_windows_reason_does_not_depend_on_what_was_compiled_before():
     _flipped(reset_body_fill)
     assert _rounds_rows() == fresh
     _idle._READS.clear()
-    _idle._saw_reading([reset_body_fill.__pulse_kernel_fn__])
+    _idle._READ_OUT[reset_body_fill.__pulse_kernel_fn__] = _Holds()
     assert _rounds_rows() == fresh
+
+
+class _Holds:
+    """A guard that holds."""
+
+    def check(self):
+        return True
 
 
 class _Config:
@@ -4506,3 +4519,55 @@ def test_a_reading_fill_on_a_line_the_kernel_never_uses_leaves_its_window_alone(
         "the qudit's drive line in the kernel, before the window, is enough)"
     ]
     assert _events(program) == _events(plain)
+
+
+def test_a_fill_seen_to_read_out_is_asked_again_once_what_it_read_changes(monkeypatch):
+    # The flag turned off after a program that read out: the next program
+    # is compiled as for a fill that only drives, not handed over.
+    handed = []
+    real = _idle_fills._handed_over
+
+    def counted(*args, **kwargs):
+        handed.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_idle_fills, "_handed_over", counted)
+    monkeypatch.setattr(CONFIG, "_read", True)
+    assert _flipped(by_method) == ["filled by by_method()"]
+    assert handed
+    CONFIG._read = False
+    handed.clear()
+    assert _flipped(by_method) == ["left alone: in or next to an arm of a branch"]
+    assert handed == []
+
+
+def _held_by_what_it_reads(read):
+    """A fill that reads a flag of its own config object, which holds the
+    fill: what its trace read refers back to it."""
+    import types
+
+    box = types.SimpleNamespace(read=read)
+
+    @pulse.kernel
+    def by_box(qudit, window):
+        if box.read:
+            reset_body(qudit)
+        else:
+            echo_body(qudit)
+
+    box.me = by_box
+    return by_box
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_a_dropped_fill_is_freed_whatever_was_kept_of_its_trace(read):
+    import gc
+
+    alive = []
+    for _ in range(5):
+        fill = _held_by_what_it_reads(read)
+        _flipped(fill)
+        alive.append(weakref.ref(fill.__pulse_kernel_fn__))
+        del fill
+    gc.collect()
+    assert [ref() for ref in alive] == [None] * 5

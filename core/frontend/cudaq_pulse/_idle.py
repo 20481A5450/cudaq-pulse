@@ -457,7 +457,49 @@ class _IdleKernel:
 # By fill function: the guard of what it read when a program of it was seen
 # to read out, sync, branch or send a request (``_idle_fills._handed_over``).
 # While the guard holds, its programs go the other way at once.
-_READ_OUT: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+class _OnTheFill:
+    """A map keyed by fill function whose values are kept on the function
+    itself (in its ``__dict__``, under *name*): a dropped fill and what
+    its value refers to (a guard holds the objects its trace read, which
+    may refer back to the fill) are freed together, as a kernel's own
+    cache is. The functions with a value are known weakly, to be cleared."""
+
+    __slots__ = ("_name", "_keys")
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._keys: weakref.WeakSet[Any] = weakref.WeakSet()
+
+    def get(self, fn: Any, default: Any = None) -> Any:
+        return fn.__dict__.get(self._name, default)
+
+    def __setitem__(self, fn: Any, value: Any) -> None:
+        fn.__dict__[self._name] = value
+        self._keys.add(fn)
+
+    def __getitem__(self, fn: Any) -> Any:
+        return fn.__dict__[self._name]
+
+    def pop(self, fn: Any, default: Any = None) -> Any:
+        self._keys.discard(fn)
+        return fn.__dict__.pop(self._name, default)
+
+    def __contains__(self, fn: Any) -> bool:
+        return self._name in fn.__dict__
+
+    def __len__(self) -> int:
+        return len(self._keys)
+
+    def keys(self) -> list[Any]:
+        return list(self._keys)
+
+    def clear(self) -> None:
+        for fn in list(self._keys):
+            fn.__dict__.pop(self._name, None)
+        self._keys.clear()
+
+
+_READ_OUT = _OnTheFill("_pulse_idle_read_out")
 
 
 def _fills_of(rule: Any) -> list[Any]:
@@ -482,14 +524,20 @@ def _seen_reading(options: CompileOptions) -> bool:
     return False
 
 
-def _saw_reading(fns: Any) -> None:
-    """Note that programs of the fill functions *fns* read out
-    (``_seen_reading``)."""
-    from .kernel._guard import build_guard
+def _saw_reading(seen: Any, rule: Any, target: Any, options: Any) -> None:
+    """Note that programs of the fill functions in *seen* (each with the
+    qudit and window it read out in, and the colours given) read out
+    (``_seen_reading``): while what its trace alone reads there holds
+    (``_idle_windows.reads_at``'s guard), so that a "yes" that changes is
+    asked again. One whose trace alone reads nothing is not noted."""
+    from ._idle_windows import reads_at
 
-    for fn in fns:
-        if fn not in _READ_OUT:
-            _READ_OUT[fn] = build_guard(fn)
+    for fn, ((qudit, window), colours) in seen.items():
+        if fn in _READ_OUT or qudit < 0:
+            continue
+        answer, guard = reads_at(rule, fn, target.qudits[qudit], window, colours, target, options)
+        if answer:
+            _READ_OUT[fn] = guard
 
 
 class _FillNames:
@@ -846,7 +894,7 @@ def _found(gaps: Any, lines: list[Any], items: list[Any], options: Any, module: 
 # system, qudit, length, colour and alignment whether it does more than
 # drive and wait there, with the guard that answer holds while
 # (``_reads_at_a_branch``). Weak, so that it keeps no fill alive.
-_READS: weakref.WeakKeyDictionary[Any, list[Any]] = weakref.WeakKeyDictionary()
+_READS = _OnTheFill("_pulse_idle_reads")
 
 
 def _reads_window(fn: Any) -> bool:
@@ -956,7 +1004,14 @@ def _reads_at_a_branch(
                 continue
         else:
             # Its trace is the same at every length: traced at the
-            # threshold's, once for the qudit.
+            # threshold's, once for the qudit, where it has such a window
+            # (a fill that only drives is not traced for a qudit without).
+            if not any(
+                b - a >= cycles and not _leading(gap, (a, b), own)
+                for gap in writable
+                for a, b in gap.idle()
+            ):
+                continue
             lengths = {cycles}
         for length in sorted(lengths):
             key = (system, qudit, length if by_length else None, colour, own.align)

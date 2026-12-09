@@ -144,3 +144,37 @@ def test_each_window_of_several_rules_names_its_own_qudits_fill(gadgets):
         other = "dd()" if own[w.qudit] == "check()" else "check()"
         assert " and " not in w.result and other not in w.result, w
     assert any(own[w.qudit] in w.result and not w.filled for w in program.idle_windows)
+
+
+@pulse.kernel
+def reset(qudit, window):
+    line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    sync(line, readout_line)
+    outcome = readout(readout_line, square(200, 0.05))
+    sync(line, readout_line)
+    if outcome:
+        drive(line, square(40, 0.2))
+    sync(line, readout_line)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+def test_a_reading_fill_with_no_window_at_a_branch_is_not_handed_over(
+    gadgets, monkeypatch, schedule
+):
+    # The auxiliaries' gaps that end at a reset's flip are no window of the
+    # rule (too short, or before the qudit's first op): compiled as any
+    # fill, once.
+    from cudaq_pulse import _idle_fills
+
+    handed = []
+    real = _idle_fills._handed_over
+
+    def counted(*args, **kwargs):
+        handed.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_idle_fills, "_handed_over", counted)
+    auxiliaries = [gadgets.qs.qudits[i] for i in gadgets.AUXILIARIES]
+    _lower(gadgets, schedule, pulse.IdleReplacement(reset, threshold=200, qudits=auxiliaries))
+    assert handed == []

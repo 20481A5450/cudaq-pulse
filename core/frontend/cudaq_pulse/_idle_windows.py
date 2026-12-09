@@ -686,6 +686,10 @@ class _SiteTracer:
 
 _SITED: dict[type[Any], type[Any]] = {}
 
+# Whether the fills proved may write syncs (``_back_to_back``): those of
+# ``_idle_fills`` may, which proves with its own copy, where it is True.
+_FILLS_SYNC = False
+
 
 class _ProbedError(Exception):
     """The trace of a probe (``reads_at``) has ended: nothing more of it
@@ -754,25 +758,26 @@ def reads_at(
     traces it, does more than drive and wait: it raises ``NotPlainError``
     exactly there. The trace is all that is made; an error of the fill
     there says nothing of more, and is the answer no. With the answer, the
-    guard it holds while: for no, built from what the trace read, as a
-    kernel's own (an impure trace's never holds); for yes, the fill's own
-    (a yes that no longer holds only costs a compilation)."""
+    guard it holds while, built from what the trace read, as a kernel's
+    own (an impure trace's never holds)."""
     from .kernel._guard import build_guard
 
     planned = Plan()
     planned.add("end", 0, qudit.index, [("fill", window)], ())
     sites = _ProbeSites(planned, rule)
     sites.colours = colours
+    answer = False
     try:
         _probe_kernel()._specialize((qudit,), target, options.traced(sites))
     except NotPlainError:
-        return True, build_guard(fn)
+        answer = True
     except Exception:  # noqa: BLE001 (the trace's own end, or an error of the fill)
         pass
+    # Either answer is kept while what the trace read holds.
     builder = sites.builder
     if builder is None:
-        return False, build_guard(fn, impure=True)
-    return False, build_guard(
+        return answer, build_guard(fn, impure=True)
+    return answer, build_guard(
         fn,
         impure=builder.impure,
         dict_items=builder.dict_items,
@@ -3308,8 +3313,10 @@ def _back_to_back(final: list[Any], name: str, forward: bool) -> None:
     ends: dict[int, int] = {}
     latest: dict[int, _Event] = {}
     tiled: set[int] = set()
-    # The lines whose last op is a sync that was written.
+    # The lines whose last op is a sync that was written: only fills that
+    # sync write one (``_idle_fills`` proves with ``_FILLS_SYNC``).
     met: set[int] = set()
+    synced = _FILLS_SYNC
 
     def moved(what: str) -> CompilationError:
         return CompilationError(
@@ -3335,10 +3342,11 @@ def _back_to_back(final: list[Any], name: str, forward: bool) -> None:
                 key=lambda event: event.end,
                 default=None,
             )
-            if item.site is not None and item.site < 0:
-                met.update(item.lines)
-            elif met:
-                met.difference_update(item.lines)
+            if synced:
+                if item.site is not None and item.site < 0:
+                    met.update(item.lines)
+                elif met:
+                    met.difference_update(item.lines)
             for line in item.lines:
                 if not forward and line in tiled and ends[line] != meet:
                     raise moved(
@@ -3380,7 +3388,7 @@ def _back_to_back(final: list[Any], name: str, forward: bool) -> None:
             tiled.add(line)
         else:
             tiled.discard(line)
-        if met:
+        if synced and met:
             met.discard(line)
         ends[line] = item.end
         latest[line] = item

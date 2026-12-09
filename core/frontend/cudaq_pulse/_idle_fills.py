@@ -237,7 +237,7 @@ class FillSites:
         def submitted(*args: Any, **kwargs: Any) -> Any:
             if self.filling is not None:
                 # A request the fill sends; its answer is not taken there.
-                _saw(self.filling.fn)
+                _saw(self.filling, self.colours)
                 self.calls += 1
                 if self.inserting is not None:
                     self.requests[self.inserting] = self.requests.get(self.inserting, 0) + 1
@@ -384,6 +384,7 @@ class _ReadingFilling:
         "driven",
         "opened",
         "fn",
+        "at",
     )
 
     def __init__(
@@ -409,8 +410,10 @@ class _ReadingFilling:
         # The partner lines a sync with the fill's own drive line has
         # opened: the fill may play on them from there.
         self.opened: set[Any] = set()
-        # The fill's function (``_saw``), once it is traced.
+        # The fill's function, and the qudit and window it is traced into
+        # (``_saw``).
         self.fn: Any = None
+        self.at: tuple[int, int] = (-1, 0)
         self.line = line
         self.tone = tone
         # The qudit's readout line, if the kernel holds it; whether the
@@ -925,6 +928,7 @@ class _FillTracer:
             name, line, tone, *self._readout_channel(qudit), partners=partners
         )
         filling.fn = fill.__pulse_kernel_fn__
+        filling.at = (qudit, window)
         if filling.readout is not None:
             sites.readout_lines[filling.readout] = qudit
         for chan, (partner, _) in partners.items():
@@ -963,7 +967,7 @@ class _FillTracer:
                 f"leaves its tone's phase shifted by {phase:g} rad (its shifts must add up to zero)"
             )
         if filling.spans:
-            _saw(filling.fn)
+            _saw(filling, sites.colours)
             if filling.loops:
                 # A rolled loop of the fill is read from the schedule for
                 # two of its iterations only.
@@ -2906,15 +2910,20 @@ def _handed_over(
     program whose fill was seen to read out comes here from then on
     (``_idle._seen_reading``), as for *branch*."""
     _seen.more = False
-    _seen.fns = set()
+    _seen.fns = {}
     failed: Exception | None = None
     entry: _Entry | None = None
     try:
         entry = _specialize_fills(wrapper._kernel, values, target, options)
     except (CompilationError, InternalError, UnsupportedError) as error:
         failed = error
+    seen, _seen.fns = _seen.fns, None
     if getattr(_seen, "more", False):
-        _driver._saw_reading(_seen.fns)
+        # Each fill that did is traced alone where it did, and goes the
+        # other way at once while what that trace read holds.
+        rule = _driver._at_clock(getattr(options, "idle_replacement", None), target)
+        _driver._saw_reading(seen, rule, target, options)
+    del seen
     if not branch or getattr(_seen, "more", False):
         if failed is not None:
             raise failed
@@ -2931,17 +2940,19 @@ def _handed_over(
 
 
 # Whether a fill traced by ``_specialize_fills`` read out, synced, branched
-# or sent a request (``more``), and the functions of those that did
-# (``fns``), for ``_handed_over``.
+# or sent a request (``more``), and the functions of those that did, each
+# with where (``fns``), for ``_handed_over``.
 _seen = threading.local()
 
 
-def _saw(fn: Any) -> None:
-    """A fill of function *fn* read out, synced, branched or sent a request."""
+def _saw(filling: _ReadingFilling, colours: Any) -> None:
+    """The fill being traced (*filling*) read out, synced, branched or sent
+    a request: noted by its function, with the qudit and window it did so
+    in and the colours given (``_idle._saw_reading``)."""
     _seen.more = True
     fns = getattr(_seen, "fns", None)
     if fns is not None:
-        fns.add(fn)
+        fns.setdefault(filling.fn, (filling.at, colours))
 
 
 # ``gaps`` and ``prove`` of ``_idle_windows`` with what this module has for
@@ -2951,7 +2962,7 @@ _gaps_near = _rebound(gaps, _lay=_lay_near)
 # ``prove`` of ``_idle_windows`` and the checks it runs, the same code,
 # raising the internal error the proof of these fills marks as misplaced
 # (``_misplaced``), where a fill is not where the plan put it.
-_back_to_back = _rebound(_windows._back_to_back, InternalError=_misplaced)
+_back_to_back = _rebound(_windows._back_to_back, InternalError=_misplaced, _FILLS_SYNC=True)
 _clear_of_the_qudit = _rebound(_windows._clear_of_the_qudit, InternalError=_misplaced)
 _runs_as_reported = _rebound(_windows._runs_as_reported, InternalError=_misplaced)
 _in_other_loops = _rebound(_windows._in_other_loops, InternalError=_misplaced)

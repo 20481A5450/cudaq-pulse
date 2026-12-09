@@ -411,8 +411,10 @@ writes after the window would meet before the window ends; the window
 shares its stretch of idle with another; the kernel has read the qudit out
 and has yet to act on the outcome (the fill would read it out again, or
 change it, in between; in a loop this is asked of the whole loop); the
-program holds a coupling line, where that cannot be read yet; or, with the
-fill written in, an operation of the kernel would move. Where the
+program holds a coupling line, where that cannot be read yet; the fill
+uses a line the kernel fetches and never uses (a sync of that line with
+the qudit's drive line in the kernel, before the window, is enough); or,
+with the fill written in, an operation of the kernel would move. Where the
 program with the fills of several windows does not compile, the windows
 are tried one after another, each with those kept before it, and those
 whose fills compile are kept. A window that ends where a branch on a
