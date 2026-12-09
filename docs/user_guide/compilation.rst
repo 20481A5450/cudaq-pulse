@@ -464,6 +464,25 @@ train offset by a lead per colour keeps 1/3 of the ZZ at three colours,
 and none at two. A staggered fill is centred in its window (``align``
 other than ``"center"`` is an ``InvalidValueError``).
 
+**Several rules.** ``compiled.replace_idle(rule_a, rule_b, ...)`` takes
+rules that each name their own qudits, such as a dynamical-decoupling fill
+on the qudits of a state that waits and another fill on its neighbours:
+
+.. code-block:: python
+
+   filled = compiled.replace_idle(
+       pulse.IdleReplacement(dd, threshold=256, qudits=held),
+       pulse.IdleReplacement(cpmg4, threshold=512, qudits=neighbours),
+   )
+
+The windows are found once, on the program without fills; each qudit's
+windows take its own rule's threshold, fill, alignment and ``leading`` or
+``trailing``; and the program with all the fills is checked once, as for
+one rule. Every rule names its qudits (``qudits=[...]``) and no qudit is
+named twice, or ``replace_idle`` raises ``InvalidValueError``; a rule
+without a fill, which only lists windows, is given alone, and so, in this
+version, is a staggered one (``UnsupportedError``).
+
 **Loops.** A window in a loop is written once, in the loop's body, and the
 loop stays rolled: a thousand rounds compile as nine do. A ``sync`` of the
 qudit's line in a loop ends a window in every round alike, so the stretch

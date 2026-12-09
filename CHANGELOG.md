@@ -38,6 +38,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parameters, is centred (`align` other than `"center"` is an
   `InvalidValueError`), and the rule's equality, hash, repr and pickle
   carry the stagger.
+- **Several idle-replacement rules at once: `compiled.replace_idle(rule_a,
+  rule_b)`.** Rules that each name their own qudits (`qudits=[...]`, no
+  qudit in two) fill one program: the windows are found once, each qudit's
+  are filled as its own rule says (threshold, fill, alignment, leading and
+  trailing), and the filled program is checked once. A rule without a fill
+  and a staggered rule are given alone.
 - **Example: a surface-code memory experiment as three pulse gadgets.**
   `examples/transmon/transmon_surface17_memory_gadgets.py` writes
   `prepare_zero`, `syndrome_extraction` and `measure_z_with_syndrome` as

@@ -512,6 +512,9 @@ class _SiteTracer:
             self._emit_pulse_call("wait", [line.value, window])
             return
         qudit = builder._qref_to_qudit.get(held.key[0])
+        per = getattr(rule, "per", None)
+        if per is not None:
+            rule = per[qudit][0]
         key = (qudit, window)
         length = None
         if rule.align != "start":
@@ -605,7 +608,9 @@ class _SiteTracer:
 
         builder: Any = self.b  # type: ignore[attr-defined]
         sites: Sites = builder._sites
-        fill = sites.rule.fill
+        rule = sites.rule
+        per = getattr(rule, "per", None)
+        fill = rule.fill if per is None else per[qudit][0].fill
         name = fill.__name__
         line, tone = held.cells
         calls, readouts = len(builder.classical), builder._n_readouts
@@ -2332,10 +2337,17 @@ def plan(
     planned = Plan(pads)
     if colours is not None:
         planned.colours = colours
+    # Several rules (``_idle._RulesAt``): each qudit's own rule and threshold.
+    per = getattr(rule, "per", None)
     plain = "a wait" if pads else f"{rule.fill.__name__}()"
     rows: list[IdleWindow] = []
     for qudit in sorted(found):
-        if chosen is not None and qudit not in chosen:
+        if per is not None:
+            if qudit not in per:
+                continue
+            rule, threshold = per[qudit]
+            plain = "a wait" if pads else f"{rule.fill.__name__}()"
+        elif chosen is not None and qudit not in chosen:
             continue
         name = plain
         if colours is not None and qudit in colours[0]:
