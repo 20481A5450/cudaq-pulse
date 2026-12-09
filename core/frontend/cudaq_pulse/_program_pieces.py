@@ -18,7 +18,8 @@ it after it; with ``Shot.cut_at == "round"`` (the default), inside a loop
 only where a round of its outermost loop starts, so each value the loop
 carries from round to round is complete through the gap. Each cut is the
 latest such cycle at which the program from the cut before it still fits
-every line (the fewest programs, cut greedily); where the program from a cut
+every line (cut greedily: the fewest programs where a later cut never makes a
+program hold more); where the program from a cut
 fits to no later place, the cuts before it move to earlier places, for a
 bounded number of windows. A cut through a loop whose lines repeat at
 different periods writes out the rounds that lie across it, 256 at most,
@@ -31,12 +32,14 @@ whole program leaves it in at the cut, set by a ``set_frequency`` and a
 oscillators that run on (``Shot.tones_across_programs == "continue"``) a
 tone detuned from its line's frequency gains the phase of each gap since
 its last ``set_phase``, at its detuning in that gap. On oscillators that
-restart at phase 0 with each program (``"restart"``), every drive tone a
-program plays starts, and every ``set_phase`` on it sets, 2 pi f H further
-on: f the line's frequency, H the time from the shot's start to the
-program's start (its start in the whole program plus the gaps before it).
-A readout tone is not moved: its probe and its acquisition restart
-together.
+restart at phase 0 with each program (``"restart"``), every drive a
+program plays is 2 pi f H further on: f the frequency of the line whose
+tone it plays, H the time from the shot's start to the program's start
+(its start in the whole program plus the gaps before it). A readout is not
+moved: its probe and its acquisition restart together. A cut never lies
+between two operations of one tone that the schedule starts out of program
+order (a set_phase before the shift it follows, a drive before the changes
+of its tone that come before it): the window there is refused.
 """
 
 from __future__ import annotations

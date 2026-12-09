@@ -20,9 +20,9 @@
 //    as the whole's. A round written out may hold loops of its own: they
 //    are split in turn.
 // 2. Every top-level operation is then before the window, in it, or after
-//    it. One that runs across an edge fails the window. A change of a tone
-//    that the schedule starts before the operation before it on its tone
-//    lies where that operation lies, so each program keeps program order.
+//    it. One that runs across an edge fails the window, and so does an
+//    edge between two operations on one tone that the schedule starts out
+//    of program order.
 // 3. Each operation outside the window is removed and hands its lines and
 //    tones on: what used a line or a tone it gave uses the one it took. A
 //    loop or a branch outside the window is removed whole. An outcome that
@@ -420,33 +420,53 @@ llvm::DenseMap<mlir::Operation *, Span> placeOps(mlir::Block &body) {
   return place;
 }
 
-/// Each top-level change of a tone (a shift or a set of its phase or its
-/// frequency, which takes no time) where the operation before it on its
-/// tone lies later: there, and it starts there. A schedule may start a
-/// change that does not read what the one before it did (a set_phase after
-/// a shift_phase) earlier than that one; the program still runs them in
-/// program order, and a tone's time only moves forward, so the change takes
-/// effect where the earlier one lies. So a cut never puts it in an earlier
-/// program than the operation before it on its tone.
-void keepToneOrder(mlir::Block &body,
-                   llvm::DenseMap<mlir::Operation *, Span> &place) {
+/// Whether each operation on a tone lies in no earlier part than the one
+/// before it on that tone (parts: before the window, in it, after it). A
+/// schedule may start an operation on a tone before one that comes before
+/// it in program order (a set_phase before the shift_phase it follows, a
+/// drive before the rounds of a loop that change its tone): a walk of each
+/// program runs its operations in program order, so a cut between two such
+/// operations would run them in the wrong order, and fails the window.
+mlir::LogicalResult
+keepsToneOrder(mlir::Block &body,
+               const llvm::DenseMap<mlir::Operation *, Span> &place,
+               int64_t start, int64_t end, std::string &error) {
+  auto part = [&](mlir::Operation *op) -> std::optional<int> {
+    auto it = place.find(op);
+    if (it == place.end())
+      return std::nullopt;
+    return it->second.lo < start ? -1 : (it->second.lo >= end ? 1 : 0);
+  };
   for (mlir::Operation &op : body.without_terminator()) {
-    if (!mlir::isa<ShiftPhaseOp, SetPhaseOp, ShiftFrequencyOp, SetFrequencyOp>(
-            op))
+    std::optional<int> here = part(&op);
+    if (!here)
       continue;
-    auto it = place.find(&op);
-    mlir::Operation *defining = op.getOperand(0).getDefiningOp();
-    mlir::Operation *before =
-        defining ? body.findAncestorOpInBlock(*defining) : nullptr;
-    if (it == place.end() || !before)
-      continue;
-    auto prior = place.find(before);
-    if (prior == place.end() || prior->second.lo <= it->second.lo)
-      continue;
-    int64_t at = prior->second.lo;
-    it->second.lo = it->second.last = it->second.hi = at;
-    setStartCycles(&op, at);
+    mlir::WalkResult found = op.walk([&](mlir::Operation *inner) {
+      for (mlir::Value operand : inner->getOperands()) {
+        if (!mlir::isa<ToneType>(operand.getType()))
+          continue;
+        mlir::Operation *defining = operand.getDefiningOp();
+        mlir::Operation *before =
+            defining ? body.findAncestorOpInBlock(*defining) : nullptr;
+        if (!before || before == &op)
+          continue;
+        std::optional<int> there = part(before);
+        if (there && *there > *here) {
+          error = "an operation on a tone starts at cycle " +
+                  std::to_string(place.find(&op)->second.lo) +
+                  ", before one that comes before it in the program at "
+                  "cycle " +
+                  std::to_string(place.find(before)->second.lo) +
+                  ", and the cut lies between them";
+          return mlir::WalkResult::interrupt();
+        }
+      }
+      return mlir::WalkResult::advance();
+    });
+    if (found.wasInterrupted())
+      return mlir::failure();
   }
+  return mlir::success();
 }
 
 /// The value `value` (a result of top-level `op`, a line or a tone) is a
@@ -583,7 +603,8 @@ mlir::LogicalResult windowFunction(mlir::Operation *main, int64_t start,
   if (mlir::failed(splitLoops(body, start, end, error)))
     return mlir::failure();
   llvm::DenseMap<mlir::Operation *, Span> place = placeOps(body);
-  keepToneOrder(body, place);
+  if (mlir::failed(keepsToneOrder(body, place, start, end, error)))
+    return mlir::failure();
   llvm::SmallVector<mlir::Operation *> outside;
   for (mlir::Operation &op : body.without_terminator()) {
     auto it = place.find(&op);
@@ -775,24 +796,19 @@ programWindow(mlir::ModuleOp module, int64_t start, int64_t end,
   const bool restarts = !std::isnan(restartNs);
   // A line's oscillator that restarts at phase 0 where the program starts
   // lags the one that ran from the shot's start by its turns since then:
-  // every phase the program sets on a tone of that line moves on by them.
-  // Not on a readout tone: its probe and the acquisition that integrates
-  // it restart together, so the IQ the program measures is the whole
-  // program's, and turning the probe alone would turn the IQ.
-  llvm::SmallPtrSet<mlir::Operation *, 8> readoutTones;
-  if (restarts) {
-    ToneRoots roots;
-    main.walk([&](ReadoutOp op) {
-      if (mlir::Operation *root = roots(op.getTone()))
-        readoutTones.insert(root);
-    });
-  }
-  auto lag = [&](mlir::Operation *root, double lineHz) {
-    if (!restarts || mlir::isa<GetReadoutLineOp>(root) ||
-        readoutTones.contains(root))
-      return 0.0;
-    return std::remainder(2.0 * M_PI * lineHz * restartNs * 1.0e-9, 2.0 * M_PI);
+  // every drive the program plays at a tone of that line moves on by them.
+  // A readout does not: its probe and the acquisition that integrates it
+  // restart together, so the IQ the program measures is the whole
+  // program's, and turning the probe alone would turn the IQ. A tone starts
+  // moved on (`lags`) unless a readout line gives it; a drive or a readout
+  // that plays a tone moved otherwise than it needs is turned by the
+  // difference while it plays (`turns`).
+  auto lag = [&](double lineHz) {
+    return restarts ? std::remainder(2.0 * M_PI * lineHz * restartNs * 1.0e-9,
+                                     2.0 * M_PI)
+                    : 0.0;
   };
+  llvm::DenseMap<mlir::Operation *, double> turns;
   llvm::DenseMap<mlir::Operation *, double> lags;
   bool unknown = false;
   main.walk([&](mlir::Operation *op) {
@@ -802,18 +818,21 @@ programWindow(mlir::ModuleOp module, int64_t start, int64_t end,
     op->removeAttr(kWindowRootAttr);
     auto [resetFrequency, resetPhase] = resetOf(op);
     double frequency = resetFrequency, phase = resetPhase;
-    double moved = lag(op, resetFrequency);
+    double turned = lag(resetFrequency);
     auto at = tones.find(id.getInt());
     if (at != tones.end()) {
       frequency = at->second.frequencyHz;
       phase = at->second.phase;
-      moved = lag(op, at->second.frameFrequencyHz);
+      turned = lag(at->second.frameFrequencyHz);
     }
+    double moved = mlir::isa<GetReadoutLineOp>(op) ? 0.0 : turned;
     if (auto gap = gapPhases.find(id.getInt()); gap != gapPhases.end())
       phase += gap->second;
     phase = std::remainder(phase + moved, 2.0 * M_PI);
-    if (restarts)
+    if (restarts) {
       lags[op] = moved;
+      turns[op] = turned;
+    }
     double setFrequency = frequency != resetFrequency
                               ? frequency
                               : std::numeric_limits<double>::quiet_NaN();
@@ -849,6 +868,59 @@ programWindow(mlir::ModuleOp module, int64_t start, int64_t end,
               "cannot be moved onto an oscillator that restarts with the "
               "program";
       return nullptr;
+    }
+    // Each drive and readout played at a tone moved otherwise than it
+    // needs: turned by the difference while it plays.
+    llvm::SmallVector<std::pair<mlir::Operation *, double>> turned;
+    main.walk([&](mlir::Operation *op) {
+      bool drives = mlir::isa<DriveOp>(op);
+      if (!drives && !mlir::isa<ReadoutOp>(op))
+        return;
+      mlir::Value tone = drives ? mlir::cast<DriveOp>(op).getTone()
+                                : mlir::cast<ReadoutOp>(op).getTone();
+      mlir::Operation *root = roots(tone);
+      auto has = lags.find(root);
+      if (has == lags.end())
+        return;
+      double by = (drives ? turns[root] : 0.0) - has->second;
+      if (std::remainder(by, 2.0 * M_PI) != 0.0)
+        turned.push_back({op, by});
+    });
+    for (auto [op, by] : turned) {
+      std::optional<int64_t> at = startCycles(op);
+      llvm::SmallVector<int64_t> periods(periodCycles(op));
+      mlir::Location loc = op->getLoc();
+      auto shift = [&](mlir::OpBuilder &b, mlir::Value tone, double value,
+                       std::optional<int64_t> when) {
+        mlir::Value number =
+            mlir::arith::ConstantOp::create(b, loc, b.getF64FloatAttr(value));
+        mlir::OperationState state(loc, ShiftPhaseOp::getOperationName());
+        state.addOperands({tone, number});
+        state.addTypes(tone.getType());
+        mlir::Operation *made = b.create(state);
+        setTiming(made, when, 0, periods);
+        return made->getResult(0);
+      };
+      mlir::OpOperand *operand = nullptr;
+      for (mlir::OpOperand &use : op->getOpOperands())
+        if (mlir::isa<ToneType>(use.get().getType()))
+          operand = &use;
+      mlir::OpResult result;
+      for (mlir::OpResult r : op->getResults())
+        if (mlir::isa<ToneType>(r.getType()))
+          result = r;
+      if (!operand || !result)
+        continue;
+      mlir::OpBuilder b(op);
+      operand->set(shift(b, operand->get(), by, at));
+      b.setInsertionPointAfter(op);
+      std::optional<int64_t> after;
+      if (at)
+        after = *at + durationCycles(op).value_or(0);
+      mlir::Value back = shift(b, result, -by, after);
+      result.replaceUsesWithIf(back, [&](mlir::OpOperand &use) {
+        return use.getOwner() != back.getDefiningOp();
+      });
     }
   }
   startTones(main.getBody().front());

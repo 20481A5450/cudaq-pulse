@@ -886,61 +886,213 @@ def set_after_shift(a, b, c):
     sync(da, db, dc, rb)
 
 
-def drive_phases(program, offset=0):
+def pulse_phases(program, offset=0):
+    """Each drive and readout: (cycle, qudit, kind, phase)."""
     qudit = {line["line"]: line["qudit"] for line in program["lines"]}
     return [
-        (event["start_cycles"] + offset, qudit[event["line"]], event["phase_rad"])
+        (event["start_cycles"] + offset, qudit[event["line"]], event["kind"], event["phase_rad"])
         for event in program["events"]
-        if event["kind"] == "drive"
+        if event["kind"] in ("drive", "readout")
     ]
 
 
 def assert_same_phases(stitched, whole, where):
     stitched, whole = sorted(stitched), sorted(whole)
-    assert [x[:2] for x in stitched] == [x[:2] for x in whole], where
-    for (_, _, a), (_, _, b) in zip(stitched, whole, strict=True):
-        assert abs(math.remainder(a - b, 2 * math.pi)) < 1e-9, where
+    assert [x[:3] for x in stitched] == [x[:3] for x in whole], where
+    for x, y in zip(stitched, whole, strict=True):
+        assert abs(math.remainder(x[3] - y[3], 2 * math.pi)) < 1e-9, (where, x, y)
 
 
-def test_a_cut_keeps_a_tone_s_changes_in_program_order():
-    """A change of a tone that the schedule starts before the change that
-    comes before it on that tone goes to no earlier program than that one:
-    each program then runs them in program order, as the whole does."""
+OUT_OF_ORDER = "before one that comes before it in the program"
+
+
+def cut_or_refused(lowered, cuts):
+    """The pieces' pulses at *cuts* (gap 0), or None where the window pass
+    refuses a cut between two operations of one tone out of program order."""
+    try:
+        pieces = programs_at(lowered, cuts, 0.0)
+    except CompilationError as error:
+        assert OUT_OF_ORDER in str(error), str(error)
+        return None
+    stitched = []
+    for piece, start in zip(pieces, [0, *cuts], strict=True):
+        stitched += pulse_phases(piece.export_to_controller(), start)
+    return stitched
+
+
+def test_no_cut_lies_between_a_tone_s_operations_out_of_program_order():
+    """ALAP starts the set_phase (cycle 52) before the shift that comes
+    before it on dc's tone (cycle 128). A cut between them would run them in
+    the wrong order: the window pass refuses it, and every other cut gives
+    the whole program's phases."""
     lowered = pulse.compile(
         set_after_shift, quantum_system=LADDER, control_system=THREE, schedule="alap"
     ).lower(Q[0], Q[1], Q[2])
-    whole = sorted(drive_phases(lowered.export_to_controller()))
-    assert [phase for _, qudit, phase in whole if qudit == 2][1:] == pytest.approx([-2.7772] * 2)
+    whole = pulse_phases(lowered.export_to_controller())
+    dc = [phase for _, qudit, kind, phase in sorted(whole) if qudit == 2 and kind == "drive"]
+    assert dc[1:] == pytest.approx([-2.7772] * 2)
     places, _ = legal_cuts(lowered.export_to_controller()["events"], True)
     assert 56 in places
     for cuts in [[place] for place in places] + [places]:
-        pieces = programs_at(lowered, cuts, 0.0)
-        stitched = []
-        for piece, start in zip(pieces, [0, *cuts], strict=True):
-            stitched += drive_phases(piece.export_to_controller(), start)
-        assert_same_phases(stitched, whole, cuts)
+        stitched = cut_or_refused(lowered, cuts)
+        if stitched is None:
+            assert any(52 < cut <= 128 for cut in cuts), cuts
+        else:
+            assert not any(52 < cut <= 128 for cut in cuts), cuts
+            assert_same_phases(stitched, whole, cuts)
+
+
+def split_phases(kernel, control_system, schedule, *args):
+    """The split program's pulses, put back at their starts, or None where
+    it is refused."""
+    try:
+        split = pulse.compile(
+            kernel, quantum_system=LADDER, control_system=control_system, schedule=schedule
+        ).lower(*args)
+    except ControllerLimitError:
+        return None, ()
+    stitched = []
+    for piece, start in zip(split.programs or (split,), split.program_starts, strict=True):
+        stitched += pulse_phases(piece.export_to_controller(), start)
+    return stitched, split.program_starts
 
 
 @pytest.mark.parametrize("cut_at", ["idle", "round"])
-def test_a_split_keeps_a_tone_s_changes_in_program_order(cut_at):
-    """The loop around the pair runs one round, so either way a cut falls
-    between the set_phase (cycle 52) and the shift before it (cycle 128)."""
+def test_a_split_keeps_a_tone_s_operations_in_program_order(cut_at):
     shot = Shot(
         programs_per_shot=16, program_gap=2000.0, tones_across_programs="continue", cut_at=cut_at
     )
-    small = dataclasses.replace(THREE, max_line_instructions={"drive": 6}, shot=shot)
     whole = pulse.compile(
         set_after_shift, quantum_system=LADDER, control_system=THREE, schedule="alap"
     ).lower(Q[0], Q[1], Q[2])
-    split = pulse.compile(
-        set_after_shift, quantum_system=LADDER, control_system=small, schedule="alap"
+    split_some = False
+    for most in range(3, 20):
+        small = dataclasses.replace(THREE, max_line_instructions={"drive": most}, shot=shot)
+        stitched, starts = split_phases(set_after_shift, small, "alap", Q[0], Q[1], Q[2])
+        if stitched is None:
+            continue
+        split_some = split_some or len(starts) > 1
+        assert not any(52 < start <= 128 for start in starts), starts
+        assert_same_phases(stitched, pulse_phases(whole.export_to_controller()), starts)
+    assert split_some
+
+
+@pulse.kernel(unroll_threshold=0)
+def readout_then_changes(a, b, c):
+    """ALAP starts rb's set_phase and shift_frequency at cycle 0, before the
+    readout (cycle 16) that comes before them on that tone."""
+    da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    rb = get_readout_line(b)
+    drive(db, square(40, 0.05))
+    readout(rb, square(60, 0.05))
+    for _ in range(1):
+        drive(da, square(12, 0.02))
+        set_phase(rb.tone, 1.0)
+        drive(da, square(64, 0.03))
+        shift_frequency(rb.tone, -7.5e6)
+        sync(rb, da)
+        wait(da, 4)
+    readout(rb, square(60, 0.05))
+    sync(da, db, dc, rb)
+    drive(da, square(4, 0.01))
+    sync(da, db, dc, rb)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+def test_a_cut_where_no_tone_runs_out_of_order_keeps_every_phase(schedule):
+    """Changes the schedule starts before the readout they follow stay
+    where they start in every window (a cut at 76, after both, gives the
+    readout at 76 its phase); a cut between them is refused."""
+    lowered = pulse.compile(
+        readout_then_changes, quantum_system=LADDER, control_system=THREE, schedule=schedule
     ).lower(Q[0], Q[1], Q[2])
-    assert len(split.programs) > 1
-    assert any(52 < start <= 128 for start in split.program_starts)
-    stitched = []
-    for piece, start in zip(split.programs, split.program_starts, strict=True):
-        stitched += drive_phases(piece.export_to_controller(), start)
-    assert_same_phases(stitched, drive_phases(whole.export_to_controller()), split.program_starts)
+    whole = pulse_phases(lowered.export_to_controller())
+    places, _ = legal_cuts(lowered.export_to_controller()["events"], True)
+    kept = 0
+    for place in places:
+        stitched = cut_or_refused(lowered, [place])
+        if stitched is not None:
+            kept += 1
+            assert_same_phases(stitched, whole, place)
+    assert kept
+    if schedule in ("alap", "alap_rcp"):
+        assert 76 in places and cut_or_refused(lowered, [76]) is not None
+
+
+@pulse.kernel(unroll_threshold=0)
+def drive_before_rounds(a, b, c):
+    """ASAP starts dc's drive at cycle 9, before rounds 1 and 2 of the loop
+    whose shifts of dc's tone come before it."""
+    da, db, dc = get_drive_line(a), get_drive_line(b), get_drive_line(c)
+    rb = get_readout_line(b)
+    for _ in range(3):
+        drive(da, square(20, 0.05))
+        shift_phase(dc.tone, 0.7758)
+    wait(dc, 9)
+    drive(da, square(4, 0.01))
+    drive(db, square(4, 0.01))
+    drive(dc, square(4, 0.01))
+    sync(da, db, dc, rb)
+
+
+@pytest.mark.parametrize("cut_at", ["idle", "round"])
+def test_a_pulse_started_before_the_changes_it_follows_is_not_cut_from_them(cut_at):
+    whole = pulse.compile(
+        drive_before_rounds, quantum_system=LADDER, control_system=THREE, schedule="asap"
+    ).lower(Q[0], Q[1], Q[2])
+    expected = pulse_phases(whole.export_to_controller())
+    assert [p for t, q, k, p in expected if q == 2] == pytest.approx([3 * 0.7758])
+    shot = Shot(
+        programs_per_shot=16, program_gap=0.0, tones_across_programs="continue", cut_at=cut_at
+    )
+    small = dataclasses.replace(THREE, max_line_instructions={"drive": 2}, shot=shot)
+    stitched, _ = split_phases(drive_before_rounds, small, "asap", Q[0], Q[1], Q[2])
+    assert stitched is None
+    for place in legal_cuts(whole.export_to_controller()["events"], True)[0]:
+        stitched = cut_or_refused(whole, [place])
+        if stitched is not None:
+            assert_same_phases(stitched, expected, place)
+
+
+@pulse.kernel(unroll_threshold=0)
+def drive_at_readout_tone(a, b):
+    db, rb = get_drive_line(b), get_readout_line(b)
+    for _ in range(4):
+        drive(db, gaussian(40, 0.05, 10.0))
+        drive(db, square(16, 0.02), tone=rb.tone)
+        sync(db, rb)
+        readout(rb, square(60, 0.05))
+        sync(db, rb)
+
+
+@pulse.kernel(unroll_threshold=0)
+def readout_at_drive_tone(a, b):
+    db, rb = get_drive_line(b), get_readout_line(b)
+    for _ in range(4):
+        drive(db, gaussian(40, 0.05, 10.0))
+        sync(db, rb)
+        readout(rb, square(60, 0.05), tone=db.tone)
+        sync(db, rb)
+
+
+@pytest.mark.parametrize("kernel", [drive_at_readout_tone, readout_at_drive_tone])
+def test_on_oscillators_that_restart_each_drive_moves_on_and_no_readout_does(kernel):
+    """A tone that both a drive and a readout play: under restart each
+    drive's phase moves on by 2 pi f H_k (f its tone's frequency) and each
+    readout's does not."""
+    lowered = pulse.compile(kernel, quantum_system=LADDER, control_system=THREE).lower(Q[0], Q[1])
+    places, _ = legal_cuts(lowered.export_to_controller()["events"], True)
+    cuts = [places[len(places) // 3], places[2 * len(places) // 3]]
+    ran_on = programs_at(lowered, cuts, 1999.93)
+    restarted = programs_at(lowered, cuts, 1999.93, restart=True)
+    for k, (a, b) in enumerate(zip(ran_on, restarted, strict=True)):
+        h_ns = [0, *cuts][k] / LADDER.clock_ghz + k * 1999.93
+        pa = [e for e in a.export_to_controller()["events"] if e["kind"] in ("drive", "readout")]
+        pb = [e for e in b.export_to_controller()["events"] if e["kind"] in ("drive", "readout")]
+        assert len(pa) == len(pb)
+        for x, y in zip(pa, pb, strict=True):
+            turns = 2 * math.pi * y["frequency_hz"] * h_ns * 1e-9 if y["kind"] == "drive" else 0.0
+            assert abs(math.remainder(y["phase_rad"] - x["phase_rad"] - turns, 2 * math.pi)) < 1e-6
 
 
 def test_the_cut_search_goes_back_where_the_latest_cut_leads_nowhere(monkeypatch):

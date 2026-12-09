@@ -1443,7 +1443,8 @@ in the same order, so results put together program by program, each in
 its readouts' order, are the whole program's. A program is
 cut at the latest cycle at which every line is idle, no readout lies before
 the cut with a branch on it after it, and the program from the cut before
-still fits, so it splits into the fewest programs; a loop the cut falls in
+still fits, so it splits into few programs (the fewest wherever a later
+cut never makes a program hold more); a loop the cut falls in
 is split by its rounds. Inside a loop a program is cut only where a round
 starts, so every value the loop carries from round to round is complete
 through the gap (``Shot(cut_at="round")``, the default);
@@ -1455,18 +1456,23 @@ A loop whose lines repeat at different periods (a drive every 20 cycles on
 one line, every 60 on another) is cut by writing out the rounds that lie
 across the cut, at most 256 of them; such rounds drift further apart the
 later the cut, so a long loop of that kind may have no place to cut it
-far enough in, and is then refused. Each tone played on both sides of a cut starts the
+far enough in, and is then refused. A schedule may start an operation on
+a tone before one that comes before it in the program (a ``set_phase``
+before the ``shift_phase`` it follows, a drive before the changes of its
+tone in a loop's later rounds); no cut lies between two such operations.
+Each tone played on both sides of a cut starts the
 next program in the state the whole program leaves it in, by a
 ``set_frequency`` and a ``set_phase`` at its start (counted as instructions
 of its line), and a tone detuned from its line's frequency gains the phase
 of each gap since its last ``set_phase``, at its detuning in that gap.
-With ``"restart"``, every drive tone a program plays starts, and every
-``set_phase`` on it sets, :math:`2\pi f H_k` further on, :math:`f` the
-line's frequency and :math:`H_k` the time from the start of the shot to
-the start of program k (its start in the whole program plus the gaps
-before it); that needs the quantum system's absolute frequencies. A
-readout tone is not moved: its probe and the acquisition that integrates
-it restart together, so each readout measures as in the whole program. Without
+With ``"restart"``, every drive a program plays is :math:`2\pi f H_k`
+further on, :math:`f` the frequency of the line whose tone it plays and
+:math:`H_k` the time from the start of the shot to the start of program k
+(its start in the whole program plus the gaps before it); that needs the
+quantum system's absolute frequencies. A readout is not moved, also one
+played at a drive line's tone: its probe and the acquisition that
+integrates it restart together, so each readout measures as in the whole
+program. Without
 a fact a split needs, or with ``tones_across_programs`` not stated where a
 tone plays on both sides of every cut, the program is refused, the refusal
 naming the fact.
