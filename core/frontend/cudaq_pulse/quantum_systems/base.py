@@ -2205,6 +2205,8 @@ class _Description:
                 "model must be a SimulationModel class or instance, such as TransmonModel, "
                 f"or None; got {model!r}"
             )
+        if model is not None and model._couples is not None:
+            couplings = model._couples(couplings)
         set_ = object.__setattr__
         set_(self, "name", name)
         set_(self, "qudits", MappingProxyType(dict(qudits)))

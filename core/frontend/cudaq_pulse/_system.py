@@ -3638,6 +3638,17 @@ def _atoms(load: bool) -> Any:
     return module
 
 
+def _cats_module(load: bool) -> Any:
+    """The cat-qubit module, loaded when *load* is true; else the module if
+    a program has loaded it, or None (as ``_atoms``)."""
+    import sys
+
+    module = sys.modules.get(f"{__package__}.quantum_systems.cat")
+    if module is None and load:
+        from .quantum_systems import cat as module
+    return module
+
+
 def _component_kinds(load: bool = False) -> dict[str, Mapping[str, Any]]:
     """The modality components of a qudit a system file holds, by the member
     they set and the kind it writes; with *load*, the neutral-atom ones are
@@ -3699,24 +3710,31 @@ def _qudit_data(q: Any) -> dict[str, Any]:
     return data
 
 
-def _model_kinds(load: bool = False) -> dict[str, Any]:
+def _model_kinds(load: str | None = None) -> dict[str, Any]:
     """The simulation models a system file holds, by the kind it writes;
-    with *load*, the neutral-atom one is loaded (else ``None`` until a
-    program loads it)."""
+    the neutral-atom and the cat one are ``None`` until a program loads
+    their module, which *load*, a kind, loads."""
     from .quantum_systems.models import SimulationModel, TransmonModel
 
-    atoms = _atoms(load)
+    atoms = _atoms(load == "neutral_atom")
+    cats = _cats_module(load == "cat")
     return {
         "transmon": TransmonModel,
         "generic": SimulationModel,
         "neutral_atom": None if atoms is None else atoms.NeutralAtomModel,
+        "cat": None if cats is None else cats.CatModel,
     }
 
 
 # The keys a model of each kind holds besides its kind: the levels it gives
 # qudits, or the keywords it is made with.
 _MODEL_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {"transmon": ("levels",), "generic": ("levels",), "neutral_atom": ("c6_hz_um6",)}
+    {
+        "transmon": ("levels",),
+        "generic": ("levels",),
+        "neutral_atom": ("c6_hz_um6",),
+        "cat": ("cats", "photons", "levels", "dense_up_to", "buffer"),
+    }
 )
 
 
@@ -3736,9 +3754,32 @@ def _model_data(model: Any) -> dict[str, Any] | None:
     data: dict[str, Any] = {"kind": kind}
     if kind == "neutral_atom":
         data["c6_hz_um6"] = model.c6_hz_um6
+    elif kind == "cat":
+        data["cats"] = {str(s): b for s, b in model.cats.items()}
+        photons = model.photons
+        data["photons"] = (
+            photons if photons.__class__ is float else {str(s): n for s, n in photons.items()}
+        )
+        if model._levels:
+            data["levels"] = {str(q): n for q, n in model._levels.items()}
+        data["dense_up_to"] = model.dense_up_to
+        data["buffer"] = model.buffer
     elif model._levels:
         data["levels"] = {str(q): n for q, n in model._levels.items()}
     return data
+
+
+def _model_operator(model: Any, coupling: Any) -> bool:
+    """Whether *coupling*'s operator is the one *model* gives it (a
+    ``CatModel`` storage-buffer pair): written as a plain coupling, which
+    the model makes that operator again when the file is read."""
+    cats = _cats_module(False)
+    return (
+        cats is not None
+        and type(model) is cats.CatModel
+        and coupling.operator is cats.two_photon_exchange
+        and model.cats.get(coupling.qudits[0]) == coupling.qudits[1]
+    )
 
 
 def _quantum_data(target: _Description) -> dict[str, Any]:
@@ -3749,7 +3790,7 @@ def _quantum_data(target: _Description) -> dict[str, Any]:
         "couplings": [
             {"qudits": list(c.qudits), "strength_hz": c.strength_hz}
             | ({"calibrations": _calibration_data(c._calibrations)} if c._calibrations else {})
-            if c.operator is None
+            if c.operator is None or _model_operator(target.model, c)
             # A coupling that states its own operator holds a function,
             # which a system file cannot: refused, naming each.
             else c._refused_in_file(target)  # type: ignore[attr-defined]
@@ -4141,7 +4182,7 @@ class _Reader:
             self.problem(path, f"must be a mapping, got {type(data).__name__}", data)
             return None
         kind = data.get("kind")
-        kinds = _model_kinds(load=kind == "neutral_atom")
+        kinds = _model_kinds(kind if kind in ("neutral_atom", "cat") else None)
         cls = kinds.get(kind) if isinstance(kind, str) else None
         if cls is None:
             self.problem(f"{path}.kind", f"must be one of {', '.join(kinds)}", kind)
@@ -4158,6 +4199,8 @@ class _Reader:
                 )
                 return None
             return self.build(f"{path}.c6_hz_um6", cls, c6_hz_um6=entry["c6_hz_um6"])
+        if kind == "cat":
+            return self._cat_model(entry, path, cls)
         levels = entry.get("levels")
         if isinstance(levels, Mapping):
             try:
@@ -4166,6 +4209,37 @@ class _Reader:
                 self.problem(f"{path}.levels", "keys must be qudit indices", levels)
                 return None
         return self.build(path, cls, levels=levels)
+
+    def _cat_model(self, entry: Mapping[str, Any], path: str, cls: Any) -> Any:
+        """A ``CatModel`` from its keywords in a file: ``cats`` and
+        ``photons`` by storage (keys are qudit indices as strings)."""
+
+        def by_qudit(key: str, value: Any) -> Any:
+            if not isinstance(value, Mapping):
+                return value
+            try:
+                return {int(q): v for q, v in value.items()}
+            except ValueError:
+                self.problem(f"{path}.{key}", "keys must be qudit indices", value)
+                return None
+
+        missing = False
+        for key, fix in (
+            ("cats", 'give each storage\'s buffer by qudit index, as {"0": 1}'),
+            ("photons", "give |alpha|^2 of the code states, as 4.0"),
+        ):
+            if key not in entry:
+                self.problem(f"{path}.{key}", "is missing", fix=fix)
+                missing = True
+        if missing:
+            return None
+        given = {
+            key: by_qudit(key, entry[key]) for key in ("cats", "photons", "levels") if key in entry
+        }
+        if any(value is None for key, value in given.items() if entry.get(key) is not None):
+            return None
+        given.update({key: entry[key] for key in ("dense_up_to", "buffer") if key in entry})
+        return self.build(path, cls, **given)
 
     def controller(self, data: Any, path: str) -> Controller | None:
         known = [f.name for f in fields(Controller)]

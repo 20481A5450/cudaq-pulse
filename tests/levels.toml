@@ -209,6 +209,8 @@
 "tests/test_examples.py::test_example_runs[24_pipelined_calibration.py]" = "a slow example"
 "tests/test_examples.py::test_example_runs[25_precompiled_branches.py]" = "a slow example"
 "tests/test_examples.py::test_example_runs[26_drift_following.py]" = "a slow example"
+"tests/test_examples.py::test_example_runs[cat/stabilized_cat.py]" = "a slow example: a cat held for 1 us with its buffer modeled"
+"tests/test_cat_chain_page.py::test_the_page_runs_and_prints_what_it_shows" = "the cat_chain page simulates a cat held for 1 us with its buffer modeled"
 "tests/test_controller_structured.py::test_unrolling_each_program_an_example_lowers_gives_its_flat_export" = "every example run again to compare the two export formats of what it lowers; a sweep"
 "tests/test_conventions.py::test_the_page_runs_and_prints_its_comments" = "runs the conventions page's snippets, as the tutorial tests run theirs"
 "tests/test_parametric.py::TestE2ESweeps::test_performance_specialize_vs_recompile" = "compares the time of specializing with the time of recompiling"

@@ -1,0 +1,180 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""``CatModel`` and its system file: ``{"kind": "cat", "cats": ...,
+"photons": ..., "levels": ..., "dense_up_to": ..., "buffer": ...}``, the
+keywords it is made with, in format ``cudaq-pulse.system/1``. A coupling
+between a storage and its buffer is written as a plain coupling, its pump
+under ``"controls"``, and is the two-photon exchange again when read. A
+file without cats loads none of the cat module."""
+
+from __future__ import annotations
+
+import json
+import pickle
+import subprocess
+import sys
+
+import cudaq_pulse as pulse
+import numpy as np
+import pytest
+from cudaq_pulse import QuantumSystemDefinitionError
+from cudaq_pulse.quantum_systems import Coupling, OscillatorModel, PhysicalQudit
+from cudaq_pulse.quantum_systems.cat import CatModel, two_photon_exchange
+from cudaq_pulse.quantum_systems.tuning import Table
+
+_PUMP = Table((-1.0, 0.0, 1.0), (-1.0e6, 0.0, 1.0e6))
+
+
+def _cat(model=None, couplings=None):
+    return pulse.quantum_system(
+        name="one-cat",
+        qudits={
+            0: PhysicalQudit(0, 4.0e9, 100.0, 150.0, anharmonicity_hz=-1.0e4, label="C0"),
+            1: PhysicalQudit(1, 7.0e9, 0.016, 0.032, label="B0"),
+        },
+        couplings=[Coupling((0, 1), 0.0, control=_PUMP)] if couplings is None else couplings,
+        model=CatModel(cats={0: 1}, photons=4.0, levels={0: 12, 1: 3}) if model is None else model,
+    )
+
+
+def _through_json(data):
+    return json.loads(json.dumps(data))
+
+
+@pytest.mark.level0
+def test_the_model_round_trips_and_the_pump_is_the_two_photon_exchange_again():
+    qs = _cat(CatModel(cats={0: 1}, photons={0: 3.0}, levels={0: 12, 1: 3}, buffer="eliminated"))
+    assert qs.couplings[0].operator is two_photon_exchange
+    assert qs.couplings[0].control == _PUMP
+    data = _through_json(qs.as_dict())
+    assert data["format"] == "cudaq-pulse.system/1"
+    assert data["model"] == {
+        "kind": "cat",
+        "cats": {"0": 1},
+        "photons": 3.0,
+        "levels": {"0": 12, "1": 3},
+        "dense_up_to": 512,
+        "buffer": "eliminated",
+    }
+    assert data["couplings"] == [{"qudits": [0, 1], "strength_hz": 0.0}]
+    assert data["controls"][0]["kind"] == "table"
+    read = pulse.QuantumSystem.from_dict(data)
+    assert read == qs and read.fingerprint == qs.fingerprint
+    assert read.couplings[0].operator is two_photon_exchange
+
+
+def test_photons_by_storage_are_written_by_storage():
+    model = CatModel(cats={0: 1, 2: 3}, photons={0: 2.0, 2: 3.0})
+    assert model.photons == {0: 2.0, 2: 3.0}
+    assert CatModel(cats={0: 1, 2: 3}, photons={0: 2.0, 2: 2.0}).photons == 2.0
+
+
+def test_the_model_is_read_only_compares_by_value_and_pickles():
+    model = CatModel(cats={0: 1}, photons=4.0, levels={0: 12}, dense_up_to=64)
+    assert model == CatModel(cats={0: 1}, photons=4.0, levels={0: 12}, dense_up_to=64)
+    assert model != CatModel(
+        cats={0: 1}, photons=4.0, levels={0: 12}, dense_up_to=64, buffer="eliminated"
+    )
+    assert hash(model) == hash(CatModel(cats={0: 1}, photons=4.0, levels={0: 12}, dense_up_to=64))
+    assert pickle.loads(pickle.dumps(model)) == model
+    assert repr(model) == "CatModel(cats={0: 1}, photons=4.0, levels={0: 12}, dense_up_to=64)"
+    assert isinstance(model, OscillatorModel)
+    with pytest.raises(AttributeError):
+        model._cats = {}  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        model.cats[0] = 2  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        ({"cats": [0, 1], "photons": 4.0}, pulse.InvalidTypeError, "maps each storage"),
+        ({"cats": {}, "photons": 4.0}, pulse.InvalidValueError, "names no cat"),
+        ({"cats": {0: 0}, "photons": 4.0}, pulse.InvalidValueError, "names qudit 0 twice"),
+        ({"cats": {0: -1}, "photons": 4.0}, pulse.InvalidValueError, "qudit indices"),
+        ({"cats": {0: 1}, "photons": 0.0}, pulse.InvalidValueError, "positive finite"),
+        ({"cats": {0: 1}, "photons": "4"}, pulse.InvalidTypeError, "a number of photons"),
+        ({"cats": {0: 1}, "photons": {2: 4.0}}, pulse.InvalidValueError, "the cats are"),
+        ({"cats": {0: 1}, "photons": 4.0, "buffer": "gone"}, pulse.InvalidValueError, "eliminated"),
+        (
+            {"cats": {0: 1}, "photons": 4.0, "dense_up_to": -1},
+            pulse.InvalidValueError,
+            "dense_up_to",
+        ),
+    ],
+)
+def test_a_model_it_cannot_make_is_refused_by_name(kwargs, error, message):
+    with pytest.raises(error, match=message):
+        CatModel(**kwargs)
+
+
+def test_a_cat_coupling_that_names_its_buffer_first_is_refused():
+    with pytest.raises(pulse.InvalidValueError, match="names its storage first"):
+        _cat(couplings=[Coupling((1, 0), 0.0, control=_PUMP)])
+
+
+def test_a_coupling_given_its_own_operator_keeps_it():
+    def cross_kerr(a, b):
+        return a.conj().T @ a @ b.conj().T @ b
+
+    qs = _cat(couplings=[Coupling((0, 1), 1.0e3, operator=cross_kerr)])
+    assert qs.couplings[0].operator is cross_kerr
+    with pytest.raises(QuantumSystemDefinitionError, match="cannot hold"):
+        qs.as_dict()
+
+
+def test_code_states_are_the_two_coherent_states_of_a_storage():
+    model = CatModel(cats={0: 1}, photons=4.0)
+    plus, minus = model.code_states(0, 30)
+    n = np.arange(30)
+    assert np.allclose(minus, plus * (-1.0) ** n)
+    assert abs(np.vdot(plus, plus) - 1.0) < 1e-9
+    assert abs(np.vdot(plus, minus) - np.exp(-2 * 4.0)) < 1e-9
+    assert np.allclose(model.code_states(2, 3), np.eye(2, 3))
+    with pytest.raises(pulse.InvalidValueError, match="is a buffer"):
+        model.code_states(1, 3)
+
+
+@pytest.mark.parametrize(
+    ("change", "path", "message"),
+    [
+        (lambda d: d["model"].pop("cats"), "model.cats", "is missing"),
+        (lambda d: d["model"].pop("photons"), "model.photons", "is missing"),
+        (lambda d: d["model"].update(photons=-1.0), "model", "positive finite"),
+        (lambda d: d["model"].update(cats={"zero": 1}), "model.cats", "qudit indices"),
+        (lambda d: d["model"].update(buffer="gone"), "model", "eliminated"),
+        (lambda d: d["model"].update(c6_hz_um6=1.0), "model.c6_hz_um6", "is not a known key"),
+        (lambda d: d["model"].update(kind="cats"), "model.kind", "must be one of"),
+    ],
+)
+def test_a_file_s_cat_problems_are_named_at_their_paths(change, path, message):
+    data = _through_json(_cat().as_dict())
+    change(data)
+    with pytest.raises(QuantumSystemDefinitionError) as error:
+        pulse.QuantumSystem.from_dict(data)
+    found = {p.path: p for p in error.value.problems}
+    assert path in found, list(found)
+    assert message in found[path].message or message in str(error.value)
+
+
+def test_a_file_without_cats_loads_no_cat_module(tmp_path):
+    path = tmp_path / "transmons.json"
+    path.write_text(json.dumps(pulse.quantum_system("transmon_lattice:2").as_dict()))
+    code = (
+        "import sys, cudaq_pulse as pulse\n"
+        f"pulse.QuantumSystem.load({str(path)!r}).as_dict()\n"
+        "assert 'cudaq_pulse.quantum_systems.cat' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_a_file_with_cats_loads_the_cat_module(tmp_path):
+    path = tmp_path / "cat.json"
+    path.write_text(json.dumps(_cat().as_dict()))
+    code = (
+        "import sys, cudaq_pulse as pulse\n"
+        f"qs = pulse.QuantumSystem.load({str(path)!r})\n"
+        "assert type(qs.model).__name__ == 'CatModel'\n"
+        "assert qs.couplings[0].operator.__name__ == 'two_photon_exchange'\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)

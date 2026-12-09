@@ -13,6 +13,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`CatModel` and the shipped cat-qubit system `cat_chain:N`.**
+  `quantum_systems.cat.CatModel(cats={storage: buffer}, photons=...)`
+  makes each coupling between a storage and its buffer the two-photon
+  exchange `g2 (a^2 b^dagger + h.c.)` (`two_photon_exchange`), its
+  `control` the pump on the pair's coupling line, and builds the code
+  states: `result.code_state(storage)` gives the cat in `|+alpha>` and
+  `|-alpha>`, `alpha = sqrt(photons)`. A register of at most `dense_up_to`
+  levels in all (512 by default) is simulated as a density matrix, a larger
+  one by trajectories. `buffer="eliminated"` leaves each buffer out of the
+  simulation and gives its storage the jump operator `sqrt(kappa_b) F /
+  Gamma` the buffer makes, `F` the pump's and the drive's part that raises
+  the buffer, read from the same program at every step (CPU, density
+  matrix, no measurements, shots or classical calls). A system file holds
+  the model as `{"kind": "cat", "cats", "photons", "levels",
+  "dense_up_to", "buffer"}` and a storage-buffer coupling as a plain
+  coupling, its pump under `"controls"`, in format `cudaq-pulse.system/1`;
+  a reader before this release refuses the kind by name. `cat_chain:N` is
+  N cats and N - 1 transmon ancillas, each shifted by its two neighbours'
+  storages to read their joint parity, with illustrative values of the
+  order the public literature reports; its page,
+  `docs/targets/cat_qubits/cat_chain.rst`, prints every number from the
+  system, and `examples/cat/stabilized_cat.py` holds a cat on it. The
+  module loads when a cat is first used: programs, systems and files
+  without cats are unchanged.
+
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
