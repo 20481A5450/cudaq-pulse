@@ -1747,6 +1747,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A small job's first run in a process does less work.** An idle
+  replacement with no control system no longer imports the control
+  systems' module. Each operation an idle replacement's trace records reads
+  where the innermost kernel is, not every frame being traced, so traces
+  that fill idle windows (and the compiles that run them) take less time.
+  What every program, schedule, export and error says is unchanged. The perf
+  gate counts a new case, `first_idle_replacement`: a small job's first
+  idle replacement in a process, never warmed.
 - **Compiling costs the same on any machine from 4 hardware threads up.**
   Each MLIR context the compiler makes ran its passes on threads of its own,
   one per hardware thread, and its first compile copied the pass pipeline

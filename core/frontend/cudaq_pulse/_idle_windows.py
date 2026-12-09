@@ -13,6 +13,8 @@ idles through, and ``report`` lists the windows.
 
 from __future__ import annotations
 
+import sys
+import types
 from copy import copy as _copy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -46,25 +48,25 @@ _SITE_CALLS = frozenset(kind.removeprefix("pulse.") for kind in _LETTERS)
 
 
 class Site:
-    """One numbered op of a trace: its kind (the op's name), where its
-    record starts in the packed buffer, the regions open when it was
-    emitted, the kernel instructions being traced then (innermost first),
-    its length in cycles when the trace knows it, and the regions in which
-    the tracer was between two kernel statements right before it
-    (``enter``) and right after it (``leave``): the points where something
-    can be written next to it, in its own region and, for the first or
-    last op of a called kernel, in the caller's. ``number`` is its place
-    among the kernel's own ops, or, for an op written into an idle window,
-    a negative number."""
+    """One numbered op of a trace: its kind (the op's name), where its record
+    starts in the packed buffer, the regions open when it was emitted, the
+    kernel instruction being traced then (the innermost kernel's, as
+    ``(code, index)``; None outside a kernel), its length in cycles when the
+    trace knows it, and the regions in which the tracer was between two
+    kernel statements right before it (``enter``) and right after it
+    (``leave``): the points where something can be written next to it, in
+    its own region and, for the first or last op of a called kernel, in the
+    caller's. ``number`` is its place among the kernel's own ops, or, for an
+    op written into an idle window, a negative number."""
 
-    __slots__ = ("kind", "mark", "scope", "frames", "cycles", "enter", "leave", "number")
+    __slots__ = ("kind", "mark", "scope", "at", "cycles", "enter", "leave", "number")
 
     def __init__(
         self,
         kind: str,
         mark: int,
         scope: tuple[int, ...],
-        frames: Any,
+        at: tuple[Any, int] | None,
         cycles: int | None,
         enter: set[tuple[int, ...]],
         number: int,
@@ -72,7 +74,7 @@ class Site:
         self.kind = kind
         self.mark = mark
         self.scope = scope
-        self.frames = frames
+        self.at = at
         self.cycles = cycles
         self.enter = enter
         self.leave: set[tuple[int, ...]] = set()
@@ -81,9 +83,9 @@ class Site:
     def describe(self) -> str:
         """``drive() at line 12 of cycle()``."""
         name = f"{self.kind.removeprefix('pulse.')}()"
-        if not self.frames:
+        if self.at is None:
             return name
-        prog, index = self.frames[0]
+        prog, index = self.at
         line = prog.location(index)[1]
         where = f"{prog.code.co_name}()"
         return f"{name} at line {line} of {where}" if line else f"{name} in {where}"
@@ -131,8 +133,15 @@ class Sites:
         """Record what *builder* is given from here on; returns the tracer
         to trace with, which is *tracer* (or the one *builder*'s sample
         rates take) and notes the points between statements."""
-        from .kernel._emitter import tracing_frames
+        from .kernel._emitter import PulseIREmitter
         from .kernel.packed_ir_builder import _SITE
+
+        # The tracer's main function: its innermost frame is tracing the
+        # instruction an op is written for. Only that one is read, as
+        # tracing_frames()[0] would name it: reading a frame's locals copies
+        # them all, and the outer frames' are never used.
+        loop = PulseIREmitter._loop.__code__
+        getframe = sys._getframe
 
         # A kernel is traced again when a float parameter turns out to set
         # a length: the record starts over with each trace.
@@ -189,7 +198,14 @@ class Sites:
             else:
                 number = -1 - self.inserting
                 enter = set()
-            log.append(Site(kind, mark, scope, tracing_frames(), cycles, enter, number))
+            frame: types.FrameType | None = getframe(1)
+            while frame is not None and frame.f_code is not loop:
+                frame = frame.f_back
+            at = None
+            if frame is not None:
+                local = frame.f_locals
+                at = (local["prog"], local["pc"] - 1)
+            log.append(Site(kind, mark, scope, at, cycles, enter, number))
             # The op's number travels with it in the packed buffer, so the
             # module is built with it, before any pass runs.
             builder._record(_SITE, [number, _SITE_KINDS[_LETTERS[kind]]])
