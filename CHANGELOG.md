@@ -55,6 +55,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   kernel that gets a coupling line and takes its qudits as `Qudit`
   parameters does not compile yet, and is a problem at its path. The file
   format and its keys are unchanged.
+- **A shipped neutral-atom system, `atom_array:N`.**
+  `pulse.quantum_system("atom_array:16")` (or `"atom_array:16:grid"`, and
+  `cudaq_pulse.quantum_systems.neutral_atom.atom_array(16)`) is an array of
+  atoms 5 um apart under `NeutralAtomModel`, each with a 2 MHz Rabi rate at
+  amplitude 1, a `FluorescenceReadout`, a Rydberg lifetime of 150 us and a
+  ground-Rydberg T2* of 4 us. The values are illustrative, of the order the
+  public literature reports, as its `attribution` says. It ships no control
+  system. Its page is `docs/targets/neutral_atoms/atom_array.rst`. The
+  neutral-atom module is loaded only when the name is looked up.
+- **A system file holds atoms.** `as_dict()` writes a `NeutralAtomModel`
+  as `{"kind": "neutral_atom", "c6_hz_um6": ...}` and a `FluorescenceReadout` as `{"kind": "fluorescence", "error_1to0":
+  ..., "error_0to1": ...}`, the keywords each is made with, and
+  `QuantumSystem.from_dict` and `load` read them back equal, with the same
+  fingerprint. The format stays `cudaq-pulse.system/1`: a cudaq-pulse
+  before this one refuses either kind by name. A file without atoms loads
+  none of the neutral-atom module.
 - **Coupling lines in calibration definitions.** A definition in a system
   file's `"calibrations"` block may get coupling lines
   (`pulse.get_coupling_line` of one or more of its qudits) and drive them at
@@ -582,9 +598,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   photons onto a camera. `readout="model"` reports through its two
   assignment errors as it does a `DispersiveReadout`'s, and
   `"model_with_decay"` adds relaxation during the readout window. It has no
-  resonator: IQ points and readout crosstalk from it are refused by name, as
-  is writing it to a system file. The module is loaded only by code that
-  imports it.
+  resonator: IQ points and readout crosstalk from it are refused by name.
+  The module is loaded only by code that imports it, or by a system file
+  that holds one of its types.
 - **A drive line states how fast its output may change and how far its tone
   may move.** `DriveLine(0, max_slew_per_ns=0.2)` lets a drive's envelope
   change by at most 0.2 of full scale per ns on that line, and

@@ -1179,12 +1179,14 @@ def test_a_system_file_refuses_an_unknown_component_kind_or_field():
         name="ro", qudits={0: PhysicalQudit(0, 5.0e9, 50.0, 30.0, anharmonicity_hz=-2e8)}
     ).as_dict()
     qudit = data["qudits"][0]
-    qudit["readout"] = {"kind": "fluorescence"}
+    qudit["readout"] = {"kind": "absorption"}
     qudit["drive"] = {"kind": "microwave", "amplitude_scale": 0.2}
     with pytest.raises(QuantumSystemDefinitionError) as found:
         pulse.QuantumSystem.from_dict(data)
     message = str(found.value)
-    assert "qudits[0].readout.kind" in message and "the kinds are dispersive" in message
+    assert (
+        "qudits[0].readout.kind" in message and "the kinds are dispersive, fluorescence" in message
+    )
     qudit["drive"] = {"kind": "optical"}
     with pytest.raises(QuantumSystemDefinitionError, match="the kinds are microwave, drive"):
         pulse.QuantumSystem.from_dict(data)
@@ -1445,7 +1447,8 @@ def test_a_system_file_keeps_the_simulation_model():
     assert pulse.QuantumSystem.from_dict(data).model is None
     data["model"] = {"kind": "fluxonium"}
     with pytest.raises(
-        QuantumSystemDefinitionError, match="model.kind: must be one of transmon, generic"
+        QuantumSystemDefinitionError,
+        match="model.kind: must be one of transmon, generic, neutral_atom",
     ):
         pulse.QuantumSystem.from_dict(data)
 
@@ -1461,5 +1464,5 @@ def test_a_system_file_names_a_model_it_cannot_hold():
         },
         model=Custom,
     )
-    with pytest.raises(InvalidValueError, match="Custom is neither"):
+    with pytest.raises(InvalidValueError, match="Custom is none of them"):
         target.as_dict()
