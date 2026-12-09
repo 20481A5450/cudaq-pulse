@@ -247,8 +247,8 @@ In a kernel, ``fn.submit(...)`` sends the request and returns a future, and
 
 With ``timeout`` the result starts with a flag that is true when the
 answer came in time; the other values are zero when it did not, and the
-program takes its fallback. ``timeout`` is a duration like any other: an
-``int`` number of program cycles, or a time such as ``4 * pulse.us``,
+program takes its fallback. ``timeout`` is a time such as ``4 * pulse.us``,
+or a number of nanoseconds, of whole program cycles,
 which converts once when the kernel compiles. A future is taken in the loop iteration that
 submitted it. It may be passed to a kernel the program calls, or returned
 from one, and taken there; an answer taken inside a kernel called with its
