@@ -13,6 +13,10 @@ idles through, and ``report`` lists the windows.
 
 from __future__ import annotations
 
+import builtins
+import dis
+import enum
+import numbers
 import sys
 import types
 from copy import copy as _copy
@@ -128,6 +132,20 @@ class Sites:
         # A staggered rule's colour of each qudit and the number of
         # colours: its fill is traced as fill(qudit, window, colour).
         self.colours: tuple[dict[int, int], int] | None = None
+        # By (qudit, window, colour): what tracing the fill there gave the
+        # builder (_FillRecord), written again for each later window of the
+        # qudit of that length (and colour) in this trace in place of
+        # tracing the fill again.
+        self.records: dict[tuple[int, int, int | None], _FillRecord] = {}
+        # While a fill is traced to be recorded, the calls the builder is
+        # given, each as (kind, operands, result types, attrs, results, its
+        # first and next cursor, where it was traced).
+        self.recording: list[tuple[Any, ...]] | None = None
+        # The record those calls go to.
+        self.open_record: _FillRecord | None = None
+        # While a record is written again: where its call was traced.
+        self.replaying = False
+        self.replay_at: tuple[Any, int] | None = None
 
     def attach(self, builder: Any, tracer: type[PulseIREmitter] | None) -> type[PulseIREmitter]:
         """Record what *builder* is given from here on; returns the tracer
@@ -153,6 +171,10 @@ class Sites:
         self.lengths.clear()
         self.nothing.clear()
         self.reached.clear()
+        self.records.clear()
+        self.recording = None
+        self.open_record = None
+        self.replaying = False
         self.busy = False
         self.inserting = self.filling = None
         emit = builder.emit
@@ -176,12 +198,18 @@ class Sites:
             result_types: tuple[str, ...] = (),
             attrs: dict[str, Any] | None = None,
         ) -> tuple[Any, ...]:
+            recording = self.recording
+            mark = builder._cur
             filling = self.filling
             if filling is not None:
-                filling.take(kind, operands, attrs or {}, builder._cur, self.durations)
+                filling.take(kind, operands, attrs or {}, mark, self.durations)
             if kind not in _LETTERS:
-                return emit(kind, operands, result_types, attrs)  # type: ignore[no-any-return]
-            mark = builder._cur
+                results = emit(kind, operands, result_types, attrs)
+                if recording is not None:
+                    recording.append(
+                        (kind, operands, result_types, attrs, results, mark, builder._cur, None)
+                    )
+                return results  # type: ignore[no-any-return]
             scope = tuple(builder._scope)
             results = emit(kind, operands, result_types, attrs)
             cycles = None
@@ -198,23 +226,33 @@ class Sites:
             else:
                 number = -1 - self.inserting
                 enter = set()
-            frame: types.FrameType | None = getframe(1)
-            while frame is not None and frame.f_code is not loop:
-                frame = frame.f_back
-            at = None
-            if frame is not None:
-                local = frame.f_locals
-                at = (local["prog"], local["pc"] - 1)
+            if self.replaying:
+                at = self.replay_at
+            else:
+                frame: types.FrameType | None = getframe(1)
+                while frame is not None and frame.f_code is not loop:
+                    frame = frame.f_back
+                at = None
+                if frame is not None:
+                    local = frame.f_locals
+                    at = (local["prog"], local["pc"] - 1)
             log.append(Site(kind, mark, scope, at, cycles, enter, number))
             # The op's number travels with it in the packed buffer, so the
             # module is built with it, before any pass runs.
             builder._record(_SITE, [number, _SITE_KINDS[_LETTERS[kind]]])
+            if recording is not None:
+                recording.append(
+                    (kind, operands, result_types, attrs, results, mark, builder._cur, at)
+                )
             return results  # type: ignore[no-any-return]
 
         def rolled_back(checkpoint: tuple[Any, ...]) -> None:
             # A loop body traced again: what it emitted is gone.
             rollback(checkpoint)
             cursor = checkpoint[0]
+            recording = self.recording
+            while recording and recording[-1][5] >= cursor:
+                recording.pop()
             while log and log[-1].mark >= cursor:
                 if log.pop().number >= 0:
                     self.hosts -= 1
@@ -434,6 +472,26 @@ class _SiteTracer:
         # in the caller's region (the kernel may be scheduled on its own).
         builder: Any = self.b  # type: ignore[attr-defined]
         sites: Sites = builder._sites
+        record = sites.open_record
+        if (
+            record is None
+            and sites.records
+            and getattr(callable_val, "__pulse_kernel_fn__", None) is None
+            and not _same_each_time(callable_val)
+        ):
+            # The program calls what may rebind what a fill reads (a global,
+            # an attribute, a cell): fills are traced again from here.
+            sites.records.clear()
+        if record is not None:
+            kernel = getattr(callable_val, "__pulse_kernel_fn__", None)
+            if kernel is not None:
+                # Its code is read when the record is kept (_fixed_code).
+                record.functions.append(kernel)
+            elif not _same_each_time(callable_val):
+                # A fill that calls what may give another result each time (a
+                # function of its own, next(), a method of a list) is traced
+                # each time.
+                record.varies = True
         if sites.busy or getattr(callable_val, "__pulse_kernel_fn__", None) is None:
             super()._dispatch_call(callable_val, call_args, kwargs)  # type: ignore[misc]
             return
@@ -614,11 +672,55 @@ class _SiteTracer:
         line, _ = self._emit_pulse_call("get_drive_line", [IRValue(vid, "qref")])
         return line.chan
 
+    def _written(self, record: _FillRecord, builder: Any) -> _FillRecord | None:
+        """Write *record* here; None, with nothing written, if the builder
+        refuses one of its calls (the fill is then traced, so that the
+        error names the fill's own line)."""
+        from .kernel._emitter import _channel_values, _restore_channels
+
+        channels = self._lines.held  # type: ignore[attr-defined]
+        count, values = len(channels), _channel_values(channels)
+        checkpoint = builder.checkpoint()
+        try:
+            record.write(self, builder)
+        except Exception:
+            builder.rollback(checkpoint)
+            _restore_channels(channels, count, values)
+            self._refresh_lines()  # type: ignore[attr-defined]
+            return None
+        return record
+
+    def _traced_call(self, fill: Any, held: Any, window: int, qudit: int) -> None:
+        """Trace ``fill(qudit, window)`` here, or ``fill(qudit, window,
+        colour)`` for a staggered rule, whose errors name the colour."""
+        from .kernel.ir_builder import IRValue
+
+        builder: Any = self.b  # type: ignore[attr-defined]
+        sites: Sites = builder._sites
+        arguments: list[Any] = [IRValue(held.key[0], "qref"), window]
+        if sites.colours is None:
+            self._dispatch_call(fill, arguments, None)
+        else:
+            colour, count = sites.colours[0][qudit], sites.colours[1]
+            arguments.append(colour)
+            try:
+                self._dispatch_call(fill, arguments, None)
+            except CompilationError as error:
+                # A fill with fewer patterns than there are colours,
+                # say: the error names the colour it was given.
+                text, *rest = error.args
+                error.args = (
+                    f"{text} (while tracing {fill.__name__}(qudit {qudit}, window {window}, "
+                    f"colour {colour}); the qudits of this program take {count} colours, 0 to "
+                    f"{count - 1})",
+                    *rest,
+                )
+                raise
+        self.stack.pop()  # type: ignore[attr-defined]
+
     def _traced_fill(self, held: Any, window: int, qudit: int) -> int:
         """Trace the fill here; its length in cycles on its own line. The
         other qudits whose lines it drives are noted in ``Sites.reached``."""
-        from .kernel.ir_builder import IRValue
-
         builder: Any = self.b  # type: ignore[attr-defined]
         sites: Sites = builder._sites
         fill = sites.rule.fill
@@ -626,29 +728,25 @@ class _SiteTracer:
         line, tone = held.cells
         calls, readouts = len(builder.classical), builder._n_readouts
         filling = sites.filling = _Filling(name, line, tone, builder._qref_to_qudit)
+        colour = None if sites.colours is None else sites.colours[0][qudit]
+        key = (qudit, window, colour)
+        record = sites.records.get(key)
         try:
             if getattr(fill, "schedule", None) is not None:
                 raise filling.refuse("has a schedule= of its own")
-            arguments: list[Any] = [IRValue(held.key[0], "qref"), window]
-            if sites.colours is None:
-                self._dispatch_call(fill, arguments, None)
+            if record is not None and record.writes(self, held):
+                record = self._written(record, builder)
             else:
-                colour, count = sites.colours[0][qudit], sites.colours[1]
-                arguments.append(colour)
+                record = None
+            if record is None:
+                record = _FillRecord(self, builder, held)
+                sites.recording, sites.open_record = record.calls, record
                 try:
-                    self._dispatch_call(fill, arguments, None)
-                except CompilationError as error:
-                    # A fill with fewer patterns than there are colours,
-                    # say: the error names the colour it was given.
-                    text, *rest = error.args
-                    error.args = (
-                        f"{text} (while tracing {name}(qudit {qudit}, window {window}, colour "
-                        f"{colour}); the qudits of this program take {count} colours, 0 to "
-                        f"{count - 1})",
-                        *rest,
-                    )
-                    raise
-            self.stack.pop()  # type: ignore[attr-defined]
+                    self._traced_call(fill, held, window, qudit)
+                finally:
+                    sites.recording = sites.open_record = None
+                if record.finish(self, builder):
+                    sites.records[key] = record
         finally:
             sites.filling = None
         if len(builder.classical) != calls or builder._n_readouts != readouts:
@@ -691,6 +789,319 @@ class _SiteTracer:
 
 
 _SITED: dict[type[Any], type[Any]] = {}
+
+
+class _FillRecord:
+    """What tracing a fill into a window gave the builder: its calls, in
+    order, and what they leave the trace's channels holding; written again
+    (``write``) for a later window of the same qudit and length in the same
+    trace, it gives the builder the same calls, each operand the one that
+    stands where the recorded one stood, so the program is the one tracing
+    the fill again gives. A fill whose trace did anything else (made a
+    line, took a value from outside but its qudit and the channels' values,
+    evaluated a host call that may change, wrote the buffer or took a value
+    id other than by these calls) is not recorded, and is traced each
+    time."""
+
+    __slots__ = (
+        "calls",
+        "held",
+        "keys",
+        "scope",
+        "cells",
+        "values",
+        "shared",
+        "starts",
+        "first_cursor",
+        "first_vid",
+        "plan",
+        "ends",
+        "durations",
+        "depth",
+        "varies",
+        "functions",
+    )
+
+    def __init__(self, tracer: Any, builder: Any, held: Any) -> None:
+        self.calls: list[tuple[Any, ...]] = []
+        self.held = held
+        channels = tracer._lines.held
+        self.keys = tuple(channels)
+        # The regions open, and the number the next one takes: the fill's
+        # own loops are numbered from it.
+        self.scope = (tuple(builder._scope), builder._next_scope)
+        self.cells = [cell for h in channels.values() for cell in h.cells]
+        # The values the channels hold as the fill starts (kept, so that
+        # their identities stay theirs), and their places by identity.
+        self.values = [cell.value for cell in self.cells]
+        self.shared = [cell.shared for cell in self.cells]
+        # Only the fill's own line and tone are taken as their channels'
+        # values: another qudit's line may reach the fill as a value its
+        # channel no longer holds.
+        own = (held.cells[0], held.cells[1])
+        self.starts = {
+            id(cell.value): index for index, cell in enumerate(self.cells) if cell in own
+        }
+        self.first_cursor = builder._cur
+        self.first_vid = builder._next_id
+        self.plan: list[tuple[Any, ...]] = []
+        self.ends: list[tuple[Any, bool | None]] = []
+        self.durations: dict[int, Any] = {}
+        # How deep in called kernels the window is written.
+        self.depth = tracer._depth
+        # Whether the fill's trace may differ another time: set when it
+        # calls something that may give another result (_SiteTracer). A
+        # trace that checks units, whose warnings a write would not give,
+        # or one that looks for a record the extension refused (by the
+        # instructions being traced), is not recorded either.
+        from .kernel.packed_ir_builder import _RecordFinder
+
+        self.varies = hasattr(tracer, "_warn_time") or isinstance(builder, _RecordFinder)
+        # The kernels the trace ran (the fill and those it called).
+        self.functions: list[types.FunctionType] = []
+
+    def finish(self, tracer: Any, builder: Any) -> bool:
+        """Whether the trace just recorded can be written again; if so, keep
+        what writing it needs."""
+        if self.varies or builder.impure or tuple(tracer._lines.held) != self.keys:
+            return False
+        if not all(map(_fixed_code, self.functions)):
+            return False
+        cursor, vid = self.first_cursor, self.first_vid
+        qudits = builder._qref_to_qudit
+        made: dict[int, tuple[int, int]] = {}
+        plan = []
+        for number, (kind, operands, types_, attrs, results, mark, end, at) in enumerate(
+            self.calls
+        ):
+            if mark != cursor:
+                return False
+            operand_places: list[tuple[int, Any]] = []
+            for value in operands:
+                place = made.get(value.vid)
+                if place is not None:
+                    operand_places.append((0, place))
+                elif id(value) in self.starts and value.vid < self.first_vid:
+                    operand_places.append((1, self.starts[id(value)]))
+                elif value.vid in qudits and value.vid < self.first_vid:
+                    operand_places.append((2, value))
+                else:
+                    return False
+            for index, result in enumerate(results):
+                if result.vid != vid:
+                    return False
+                made[vid] = (number, index)
+                vid += 1
+            plan.append((kind, operand_places, types_, attrs, results, at))
+            cursor = end
+        if cursor != builder._cur or vid != builder._next_id:
+            return False
+        ends: list[tuple[Any, bool | None]] = []
+        own = set(self.starts.values())
+        for index, (cell, value, shared) in enumerate(
+            zip(self.cells, self.values, self.shared, strict=True)
+        ):
+            if cell.value is value:
+                # Left as it was: another qudit's channel must be left whole.
+                if index not in own:
+                    if cell.shared != shared:
+                        return False
+                    # Another qudit's channel: left as a later write finds it.
+                    ends.append(((1, index), None))
+                else:
+                    ends.append(((1, index), cell.shared))
+            else:
+                # Only its own line and tone take values the fill made.
+                place = made.get(cell.value.vid)
+                if place is None or index not in own:
+                    return False
+                ends.append(((0, place), cell.shared))
+        durations = tracer._durations
+        self.durations = {v: durations[v] for v in range(self.first_vid, vid) if v in durations}
+        self.plan, self.ends = plan, ends
+        self.calls = []
+        return True
+
+    def writes(self, tracer: Any, held: Any) -> bool:
+        """Whether this record writes the fill for *held*'s window now: the
+        trace holds the same channels as when it was recorded."""
+        builder = tracer.b
+        return (
+            held is self.held
+            and tracer._depth == self.depth
+            and tuple(tracer._lines.held) == self.keys
+            and (tuple(builder._scope), builder._next_scope) == self.scope
+        )
+
+    def write(self, tracer: Any, builder: Any) -> None:
+        """Give the builder the recorded calls again."""
+        sites: Sites = builder._sites
+        cells = self.cells
+        durations = tracer._durations
+        # The values the fill's line and tone hold now, as the kernel's
+        # lists may hold them: a trace moves such a list slot along.
+        slots = tracer._slots
+        before = [
+            (cell, cell.value, slots.get(id(cell.value)))
+            for cell, ((k, _), shared) in zip(cells, self.ends, strict=True)
+            if k == 0
+        ]
+        recorded = self.durations
+        made: list[tuple[Any, ...]] = []
+        sites.replaying = True
+        try:
+            for kind, places, types_, attrs, results, at in self.plan:
+                operands = tuple(
+                    made[p[0]][p[1]] if k == 0 else cells[p].value if k == 1 else p
+                    for k, p in places
+                )
+                sites.replay_at = at
+                new = builder.emit(kind, operands, types_, None if attrs is None else dict(attrs))
+                for old, value in zip(results, new, strict=True):
+                    value.chan = old.chan
+                    value.name = old.name
+                    length = recorded.get(old.vid, _NO_LENGTH)
+                    if length is not _NO_LENGTH:
+                        durations[value.vid] = length
+                    else:
+                        durations.pop(value.vid, None)
+                made.append(new)
+        finally:
+            sites.replaying = False
+            sites.replay_at = None
+        ends = [
+            (made[p[0]][p[1]] if k == 0 else cells[p].value, shared) for (k, p), shared in self.ends
+        ]
+        for cell, (value, shared) in zip(cells, ends, strict=True):
+            if shared is None:
+                continue
+            cell.value = value
+            value.chan = cell
+            cell.shared = shared
+        for cell, value, slot in before:
+            if slot is not None and slot[2] is value and _held_at(slot):
+                slot[0][slot[1]] = cell.value
+                slots.pop(id(value), None)
+                slots[id(cell.value)] = (slot[0], slot[1], cell.value)
+
+
+_NO_LENGTH = object()
+
+# What a fill may call and still trace the same way each time: kernels, the
+# package's own functions and methods, and these.
+_SAME_EACH_TIME = frozenset(
+    (int, float, complex, bool, abs, round, min, max, len, divmod, pow, range, sum)
+    + (enumerate, zip, reversed, tuple, isinstance)
+)
+
+
+def _held_at(slot: tuple[list[Any], int, Any]) -> bool:
+    try:
+        return slot[0][slot[1]] is slot[2]
+    except IndexError:
+        return False
+
+
+# What a fill's kernel may read from its globals and closure and still trace
+# the same way each time: numbers, strings and other values that cannot
+# change, modules, functions, classes and enum members (pulse.gates.X).
+_FIXED: tuple[type, ...] = (
+    types.ModuleType,
+    types.FunctionType,
+    types.BuiltinFunctionType,
+    type,
+    enum.Enum,
+)
+# The instructions by which a function changes what outlives its call.
+_STORES = frozenset(
+    dis.opmap[name]
+    for name in (
+        "STORE_SUBSCR",
+        "DELETE_SUBSCR",
+        "STORE_ATTR",
+        "DELETE_ATTR",
+        "STORE_GLOBAL",
+        "DELETE_GLOBAL",
+        "STORE_SLICE",
+    )
+    if name in dis.opmap
+)
+_DEREF_STORE = frozenset((dis.opmap["STORE_DEREF"],))
+
+
+def _fixed_value(value: Any) -> bool:
+    """Whether *value* is one that cannot change (see ``_FIXED``)."""
+    from .kernel._guard import _immutable
+
+    return (
+        _immutable(value)
+        or isinstance(value, _FIXED)
+        or (isinstance(value, numbers.Number) and not hasattr(value, "__dict__"))
+        or getattr(value, "__pulse_kernel_fn__", None) is not None
+    )
+
+
+def _fixed_code(fn: types.FunctionType) -> bool:
+    """Whether the kernel *fn* traces the same way whenever its arguments
+    are the same: it changes nothing outside its call (no item, attribute,
+    global or enclosing name is set), its defaults cannot change, and every
+    global or closure value it reads, in its own code or code nested in it
+    (a generator expression), and every attribute of one it reads, is one
+    that cannot change."""
+    from .kernel._guard import _reads
+
+    defaults = (*(fn.__defaults__ or ()), *(fn.__kwdefaults__ or {}).values())
+    if not all(map(_fixed_value, defaults)):
+        return False
+    code = fn.__code__
+    codes = [code]
+    for nested in codes:
+        # Opcodes are the even bytes of the code (an EXTENDED_ARG prefix is
+        # an opcode of its own). Any write to an enclosing cell counts, of
+        # a function that has one.
+        stores = _STORES | _DEREF_STORE if nested.co_freevars else _STORES
+        if not stores.isdisjoint(nested.co_code[::2]):
+            return False
+        codes.extend(c for c in nested.co_consts if isinstance(c, types.CodeType))
+    cells = dict(zip(code.co_freevars, fn.__closure__ or (), strict=True))
+    for nested in codes:
+        for kind, name, chain, _ in _reads(nested):
+            if kind == "g":
+                if name in fn.__globals__:
+                    value = fn.__globals__[name]
+                elif name in vars(builtins):
+                    value = vars(builtins)[name]
+                else:
+                    continue  # a name of the kernel language
+            else:
+                cell = cells.get(name)
+                if cell is None:
+                    continue  # a name of the kernel's own, in nested code
+                try:
+                    value = cell.cell_contents
+                except ValueError:
+                    return False
+            for attribute in (None, *chain):
+                if attribute is not None:
+                    try:
+                        value = getattr(value, attribute)
+                    except Exception:
+                        return False
+                if not _fixed_value(value):
+                    return False
+    return True
+
+
+def _same_each_time(fn: Any) -> bool:
+    if getattr(fn, "__pulse_kernel_fn__", None) is not None:
+        return True
+    try:
+        if fn in _SAME_EACH_TIME:
+            return True
+    except TypeError:
+        return False
+    module = getattr(fn, "__module__", None) or ""
+    return module in ("math", "cmath", "cudaq_pulse") or module.startswith("cudaq_pulse.")
 
 
 # ---------------------------------------------------------------- reading the schedule
