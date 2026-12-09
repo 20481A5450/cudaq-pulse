@@ -105,8 +105,6 @@ if TYPE_CHECKING:
 _WAVEFORMS = frozenset(
     {"gaussian", "square", "drag", "cosine", "tanh_ramp", "gaussian_square", "custom"}
 )
-# The waveform constructors whose wrong arguments name their parameters.
-_WAVEFORM_CONSTRUCTORS = _WAVEFORMS - {"custom"}
 _WAVEFORM_ARITHMETIC = frozenset({"wf_add", "wf_sub", "wf_mul", "wf_scale", "wf_neg"})
 _MAKES_WAVEFORM = _WAVEFORMS | _WAVEFORM_ARITHMETIC | {"custom_samples"}
 # The names of the kernel language: KERNEL_OPS's, and get_move_line and
@@ -3677,12 +3675,6 @@ class PulseIREmitter:
                     op_fn = getattr(ops, name, None) if name in _PULSE_OP_NAMES else None
                     if op_fn is None:
                         raise self._unknown_name(name)
-                    if name in _WAVEFORM_CONSTRUCTORS:
-                        from ._emit_errors import unexpected_keyword
-
-                        error = unexpected_keyword(name, OP_TABLE[name][1], kwargs)
-                        if error is not None:
-                            raise error
                     call_args = _bind_positional(op_fn, call_args, kwargs)
                 elif name in _PLAYS and len(call_args) > 2:
                     from ._emit_errors import play_arity_error
@@ -4393,15 +4385,9 @@ class PulseIREmitter:
                             from ._emit_errors import no_broadcast_line
 
                             raise no_broadcast_line(len(call_args))
-                        if fname in _WAVEFORM_CONSTRUCTORS:
-                            from ._emit_errors import waveform_arity_error
+                        from ._emit_errors import arity_error
 
-                            raise waveform_arity_error(fname, attr_names, len(call_args))
-                        raise CompilationError(
-                            f"{fname}: expected {value_count + len(attr_names)} args, "
-                            f"got {len(call_args)}",
-                            code="wrong_argument",
-                        )
+                        raise arity_error(fname, value_count, attr_names, len(call_args))
                     optional = (last, call_args[-1])
                     call_args = call_args[:-1]
             # Operands must have their op's types. A line or tone read from a
@@ -4821,7 +4807,9 @@ def _bound(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal]) -> inspec
     try:
         bound = hit[1].bind(*args, **kwargs)
     except TypeError as e:
-        raise CompilationError(f"{getattr(fn, '__name__', fn)}: {e}", code="wrong_argument") from e
+        from ._emit_errors import bind_error
+
+        raise bind_error(fn, kwargs, e) from e
     bound.apply_defaults()
     return bound
 

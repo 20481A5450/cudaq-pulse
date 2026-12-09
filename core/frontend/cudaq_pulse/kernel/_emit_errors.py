@@ -18,6 +18,7 @@ from ._emitter import (
     _TONE,
     _TYPE_WORDS,
     _WAVEFORM,
+    _WAVEFORMS,
     _describe,
     _find_choice,
     _Loop,
@@ -25,7 +26,7 @@ from ._emitter import (
     _unrolled_loops,
     _widest,
 )
-from .ir_builder import KERNEL_OPS, CompilationError, IRValue, SymbolicValueError
+from .ir_builder import KERNEL_OPS, OP_TABLE, CompilationError, IRValue, SymbolicValueError
 
 
 def unknown(
@@ -169,6 +170,38 @@ def operand_error(fname: str, call_args: list[Any]) -> CompilationError:
         else:
             fix = "pass one of the kernel's qudit arguments"
     return CompilationError(message, code="wrong_argument", fix=fix)
+
+
+# The waveform constructors whose wrong arguments name their parameters.
+_WAVEFORM_CONSTRUCTORS = _WAVEFORMS - {"custom"}
+
+
+def arity_error(
+    fname: str, value_count: int, params: tuple[str, ...], count: int
+) -> CompilationError:
+    """The error for op *fname*, which takes *value_count* values and the
+    attributes *params*, given *count* positional arguments."""
+    if fname in _WAVEFORM_CONSTRUCTORS:
+        return waveform_arity_error(fname, params, count)
+    return CompilationError(
+        f"{fname}: expected {value_count + len(params)} args, got {count}",
+        code="wrong_argument",
+    )
+
+
+def bind_error(fn: Any, kwargs: dict[str, Any], error: TypeError) -> CompilationError:
+    """The error for a call of *fn* whose arguments Python does not bind
+    (*error*): for a waveform constructor, its first unknown keyword, with
+    the closest of its parameters."""
+    name = getattr(fn, "__name__", fn)
+    if name in _WAVEFORM_CONSTRUCTORS:
+        from .. import ops
+
+        if getattr(ops, name) is fn:
+            unknown = unexpected_keyword(name, OP_TABLE[name][1], kwargs)
+            if unknown is not None:
+                return unknown
+    return CompilationError(f"{name}: {error}", code="wrong_argument")
 
 
 def waveform_arity_error(fname: str, params: tuple[str, ...], count: int) -> CompilationError:
