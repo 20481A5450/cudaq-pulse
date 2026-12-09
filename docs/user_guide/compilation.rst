@@ -400,6 +400,70 @@ of its idle stretches (both are), when it is that line's own window (a window
 whose line another window's fill drives is not filled again), and when the
 filled program would move an operation of the kernel.
 
+**Staggered fills.** Two coupled qudits that idle together keep the ZZ
+between them when their flips line up: each flip toggles both states' signs
+at once, and their product never changes. ``stagger=True`` colours the
+qudits so that coupled ones differ, and traces each window's fill with its
+qudit's colour, ``fill(qudit, window, colour)``. Fills whose sign patterns
+are orthogonal, as Walsh functions are, keep none of the ZZ between two
+coupled qudits whose windows coincide (the same start and length), however
+many colours there are:
+
+.. code-block:: python
+
+   # The sixteenths of the window where each colour's Walsh function changes sign.
+   WALSH = ((4, 12), (2, 6, 10, 14), (2, 4, 6, 10, 12, 14))
+
+   @pulse.kernel
+   def walsh(qudit, window, colour):
+       line = get_drive_line(qudit)
+       flip = line.get_calibration(pulse.gates.X)
+       at = 0
+       for k in WALSH[colour]:
+           start = window * k // 16 - 40   # the X flip lasts 80 cycles
+           wait(line, start - at)
+           drive(line, flip)
+           at = start + 80
+       wait(line, window - at)
+
+   rule = pulse.IdleReplacement(walsh, threshold=800, stagger=True)
+
+On a square grid of qudits that is two colours, two and four flips. The
+fill needs a pattern for each colour there is, and this one has three: a
+program whose qudits take four fails to compile with an error that names
+the colour the fill was given and how many there are. Over windows that
+only overlap, the fills' sign patterns are no longer orthogonal, and the
+two qudits keep some of their ZZ over the overlap.
+
+The colours come from the quantum system's couplings and ``residual_zz``
+entries, weighted by each pair's ZZ rate, E11 - E10 - E01 + E00 of the two
+qudits' own Hamiltonian: three levels each under the model's exchange, and
+under a coupling's own ``operator=`` eleven and twelve, the rate at twelve
+kept when the two agree to 1% (an operator that is zero at twelve levels
+counts only if it is zero at twenty-four too, and adds nothing; otherwise
+its rate is not known). An operator may read values that change: its rates
+are read again when the matrix it gives at twelve levels changes, and a
+compiled program whose colours that changes is compiled again at its next
+``lower``.
+A pair whose rate is under a millihertz is not coloured apart; a pair whose
+rate is not known (a coupling with ``strength_hz=None``, or two-excitation
+states so mixed that no eigenstate holds most of |11>) weighs as the
+largest known one; and when no rate is known every pair weighs alike.
+Among qudits with as many colours around them, the one whose couplings
+weigh most is coloured first, then the first by index. Only direct
+couplings and ``residual_zz`` entries count: a coupler or bus that the
+system lists as a qudit of its own, and the program does not use, joins
+nothing, so the ZZ it mediates between two qudits belongs in
+``residual_zz``. Only the qudits whose lines the program uses (those with
+idle windows) and the rule may fill are coloured. Groups,
+``stagger=[(a, b), (c, d)]``, give each group one colour, so its qudits flip
+alike and keep the ZZ among them; two groups differ when any coupling joins
+them. Each window's ``result`` names its colour, ``"filled by walsh(),
+colour 1 of 2"``. A fill may use the colour any way it likes: one flip
+train offset by a lead per colour keeps 1/3 of the ZZ at three colours,
+and none at two. A staggered fill is centred in its window (``align``
+other than ``"center"`` is an ``InvalidValueError``).
+
 **Loops.** A window in a loop is written once, in the loop's body, and the
 loop stays rolled: a thousand rounds compile as nine do. A ``sync`` of the
 qudit's line in a loop ends a window in every round alike, so the stretch
