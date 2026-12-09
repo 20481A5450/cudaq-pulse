@@ -66,9 +66,11 @@ Annotations decide what a compilation depends on:
   qudit parameter to compile once for every placement. A time passed to a
   ``float`` parameter, or in a runtime ``list[float]``, is a ``TypeError``;
   see :ref:`durations`.
-- A ``float`` the program needs while it compiles -- one that sets a
-  waveform duration, goes through ``int()``, decides an ``if`` or bounds a
-  loop -- is specialized on as well. ``kernel.static_parameters`` and
+- A ``float`` the program needs while it compiles -- one that goes through
+  ``int()``, decides an ``if``, bounds a loop or sets the length of a
+  ``custom`` waveform -- is specialized on as well. One that sets the length
+  of a wait or of another waveform stays a runtime parameter
+  (:ref:`waveform-lengths`). ``kernel.static_parameters`` and
   ``kernel.runtime_parameters`` show the split.
 
 Return values
@@ -575,14 +577,14 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    kernel names its float parameters. A name the program does not have is
    refused.
 
-   A new number for a value that sets a length (a wait's, or a loaded
-   program's waveform length or loop trips) schedules the program again,
+   A new number for a value that sets a length (a wait's, a waveform's, or
+   a loaded program's loop trips) schedules the program again,
    from the module it holds: what follows the length moves, and the result
    is the program a fresh ``lower`` or ``load`` with that number gives, under
    every policy and control system. A loop that states no period follows
    the new length. A compiled kernel's float that sets a waveform's length
-   is specialized on, so it is no value of the program: give it to
-   ``lower``, which compiles the kernel again for it.
+   is a value of the program as a wait's is (:ref:`waveform-lengths`): a
+   new number schedules the program again and does not compile it again.
 
 .. code-block:: python
 
@@ -591,11 +593,15 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    assert [e.start_cycles for e in stronger.schedule] == [e.start_cycles for e in call.schedule]
 
 ``.rescheduled``
-   Whether a call's float values set a wait length, so its times come from
-   scheduling the module again with them bound (see :ref:`wait-lengths`),
-   read-only: ``False`` for a call whose values move no op, which keeps the
-   module's times, and for a module scheduled without values. Reading it
-   does no work.
+   Whether a call's float values set a length (a wait's or a waveform's)
+   and stay values, so its times come from scheduling the module again with
+   them (see :ref:`wait-lengths` and :ref:`waveform-lengths`), read-only:
+   ``True`` also for a call that takes the module kept from an earlier call
+   with its lengths; ``False`` where the kernel is compiled for the length
+   instead (``length // 2``, ``custom``, ``replace_idle``,
+   ``space_updates``), for a call of a loaded program, for a call whose
+   values move no op, which keeps the module's times, and for a module
+   scheduled without values. Reading it does no work.
 
 ``.rescheduled_for_line_delays``
    Whether the module was compiled again with only other line delays,

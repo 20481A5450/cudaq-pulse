@@ -797,3 +797,27 @@ module attributes {{pulse.param_names = ["gap", "amp"]}} {{
             schedule="asap",
             values={"gap": 8.0, "amp": 0.1},
         )
+
+
+def test_a_load_copies_its_program_without_catching_an_error(system):
+    """``load`` copies the slots of the loaded program it gives the values
+    to; those a program keeps for itself between calls (often unset) are not
+    copied, so no AttributeError is raised and caught for them."""
+    import sys
+
+    caught: list[str] = []
+
+    def local(frame, event, arg):
+        if event == "exception":
+            caught.append(arg[0].__name__)
+        return local
+
+    def tracer(frame, event, arg):
+        return local if frame.f_code.co_name == "loaded" else None
+
+    sys.settrace(tracer)
+    try:
+        load(system, shot(), values=FIRST)
+    finally:
+        sys.settrace(None)
+    assert caught == []
