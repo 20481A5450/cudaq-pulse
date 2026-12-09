@@ -364,11 +364,11 @@ def _evolve(
         if small[storage] <= 2:
             continue
         element = sum((complex(o[0, two]) for p, o in zip(parts, ops, strict=True) if not p[0]), 0j)
-        driven_parts = [(p, o) for p, o in zip(parts, ops, strict=True) if p[0]]
+        pairs = [(p, o) for p, o in zip(parts, ops, strict=True) if p[0]]
         series = np.full((probe_steps, 3), element, dtype=np.complex128)
-        if driven_parts:
-            peak = values([p for p, _ in driven_parts], probe_times, probe_steps)
-            for row, (_, o) in enumerate(driven_parts):
+        if pairs:
+            peak = values([p for p, _ in pairs], probe_times, probe_steps)
+            for row, (_, o) in enumerate(pairs):
                 series = series + peak[row] * o[0, two]
         g2 = float(np.max(np.abs(series), initial=0.0)) / math.sqrt(2)
         ratio = 4 * g2**2 / lost[mode] ** 2
