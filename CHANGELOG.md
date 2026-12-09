@@ -2623,6 +2623,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop that states its period is no longer refused for a line it
+  leaves on time.** The check that each line and tone leaves such a loop
+  once its last round is done with it (in the schedule pass and in
+  `pulse-verify`) read a phase or frequency change in a placed program
+  without its line's delay, and a call on a delayed line from its start to
+  the end of the copy it runs, on every line it takes: a line could seem
+  held a few cycles past the last round, and a schedule that keeps the
+  period was refused where the op after the loop is read (a drive or call
+  written out) and passed where it is a loop. Each change is now read on
+  its line's own timeline, never before cycle 0, a call on each line from
+  where the function it runs first drives on it to where it last does, and
+  a line and its tone each on its own. `LoopTiming.held_cycles`, read the
+  same way, no longer counts a line's delay on such a change or call, nor a
+  call's idle cycles before its first drive: a loop whose rounds repeat
+  every 252 cycles was said to hold a line for 257, and a period as short
+  as what a round holds is accepted.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
