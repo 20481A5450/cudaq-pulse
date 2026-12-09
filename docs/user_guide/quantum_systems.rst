@@ -560,9 +560,11 @@ argument returns the process quantum system, whose handles the script then
 passes to its kernels; a kernel call with no qudit handles always raises
 ``NoQuantumSystemError``.
 
-Registered names are ``transmon_surface17`` and ``transmon_lattice:N``
+Registered names are ``transmon_surface17``, ``transmon_lattice:N``
 (``transmon_lattice:N:ring`` and ``transmon_lattice:N:grid`` for the other
-topologies), and a system's ``name`` is the name it is registered under:
+topologies) and ``atom_array:N`` (``atom_array:N:grid``), an array of
+neutral atoms (:doc:`../targets/neutral_atoms/atom_array`), and a system's
+``name`` is the name it is registered under:
 ``transmon_lattice(4).name`` is ``"transmon_lattice:4"``.
 ``cudaq_pulse.quantum_systems.register_quantum_system`` adds more.
 
