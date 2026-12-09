@@ -30,6 +30,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 
 #include "llvm/ADT/StringMap.h"
@@ -103,6 +104,7 @@
 #include "CoupledSites.h"
 #include "DetectorLeases.h"
 #include "HoldWaits.h"
+#include "InPlacePool.h"
 #include "LengthInference.h"
 #include "Lines.h"
 #include "ModuleLoader.h"
@@ -146,6 +148,14 @@ namespace nb = nanobind;
 
 // Generated at build time by cmake/write_build_stamp.cmake.
 extern const char *const cudaqPulseBuildStamp;
+
+namespace pulse {
+/// One round of each scf.for of `module`, before line delays
+/// (StatedPeriods.cpp).
+void readLoopRounds(
+    mlir::ModuleOp module,
+    llvm::function_ref<void(mlir::scf::ForOp, int64_t, int64_t, int64_t)> each);
+} // namespace pulse
 
 namespace {
 
@@ -244,6 +254,9 @@ constexpr int kOpCouplingTone = 50;
 constexpr int kOpDriveCouplingToned = 51;
 constexpr int kOpAllocMove = 52;
 constexpr int kOpMove = 53;
+constexpr int kOpLoopPeriod = 54;
+// The attribute on an scf.for that states its period (StatedPeriods.cpp).
+constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 // The payload of a line acquisition that carries the line's own number,
 // frequency, Rabi scale and transition.
 constexpr int64_t kNamedLinePayload = 7;
@@ -961,12 +974,24 @@ struct AttrNames {
 /// of the parent's threads, so it starts a pool of its own and moves the
 /// contexts it kept onto it (ContextStore::handleForks); the parent's is
 /// abandoned.
+///
+/// The contexts load() reads modules into run theirs on the thread that
+/// asks for them (Pool::Load, InPlacePool.h): a loaded module holds its entry
+/// and the functions its calls run, which MLIR verifies and schedules side by
+/// side on a context's threads, and where those threads ran, and how long
+/// the caller waited for them, decided what a load counted, which then
+/// differed from run to run. Run where they are asked for, the tasks run in
+/// order, and the context keeps its uniquers' locks, which a context made
+/// without threading does not have, for the Python threads that share it.
 class CompileThreads {
 public:
   static constexpr unsigned kMaxThreads = 4;
+  enum class Pool { Compile, Load };
 
   /// The pool, made on first use.
-  static llvm::ThreadPoolInterface &pool() {
+  static llvm::ThreadPoolInterface &pool(Pool which = Pool::Compile) {
+    if (which == Pool::Load)
+      return cudaq_pulse::inPlacePool();
     std::lock_guard<std::mutex> guard(lock());
     llvm::ThreadPoolInterface *&current = slot();
     if (!current) {
@@ -979,8 +1004,8 @@ public:
   }
 
   /// Run `context`'s passes on the pool. `context` has threading disabled.
-  static void share(mlir::MLIRContext &context) {
-    context.setThreadPool(pool());
+  static void share(mlir::MLIRContext &context, Pool which = Pool::Compile) {
+    context.setThreadPool(pool(which));
   }
 
   /// In a forked child, where nothing else runs: the next pool() is a new
@@ -1022,7 +1047,11 @@ public:
   using Options =
       std::tuple<std::string, int64_t, int64_t, int64_t, int64_t, bool, bool>;
 
-  explicit ContextStore(mlir::MLIRContext *context) : context(context) {
+  /// `pool` is the pool `context` runs its passes on (CompileThreads).
+  explicit ContextStore(
+      mlir::MLIRContext *context,
+      CompileThreads::Pool pool = CompileThreads::Pool::Compile)
+      : context(context), pool(pool) {
     std::lock_guard<std::mutex> guard(lock());
     contexts()[context] = this;
   }
@@ -1183,15 +1212,15 @@ public:
   }
 
   /// The lock is held across fork, so that a child inherits it unlocked.
-  /// The child runs every context's passes on a pool of its own: the
-  /// parent's threads are not in it.
+  /// The child runs every context's passes on a pool of its own, of the
+  /// same kind: the parent's threads are not in it.
   static void handleForks() {
     pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
                    [] {
                      CompileThreads::forgetInChild();
                      for (auto &entry : contexts()) {
                        entry.first->disableMultithreading();
-                       CompileThreads::share(*entry.first);
+                       CompileThreads::share(*entry.first, entry.second->pool);
                      }
                      lock().unlock();
                    });
@@ -1200,6 +1229,7 @@ public:
 private:
   static constexpr size_t kMaxKept = 4;
   mlir::MLIRContext *context;
+  CompileThreads::Pool pool;
   std::vector<std::pair<Options, std::unique_ptr<mlir::PassManager>>> kept;
   std::vector<
       std::pair<std::vector<std::string>, std::unique_ptr<mlir::PassManager>>>
@@ -1417,18 +1447,20 @@ canonicalPatternsFor(mlir::MLIRContext *context, mlir::ModuleOp module) {
 }
 
 /// A new context with `registry`'s dialects and its ContextStore, destroyed
-/// before it, that runs its passes on CompileThreads' pool.
+/// before it, that runs its passes on CompileThreads' pool `pool`.
 std::shared_ptr<mlir::MLIRContext>
-makeContext(const mlir::DialectRegistry &registry) {
+makeContext(const mlir::DialectRegistry &registry,
+            CompileThreads::Pool pool = CompileThreads::Pool::Compile) {
   struct Owner {
-    explicit Owner(const mlir::DialectRegistry &registry)
-        : context(registry, mlir::MLIRContext::Threading::DISABLED) {
-      CompileThreads::share(context);
+    Owner(const mlir::DialectRegistry &registry, CompileThreads::Pool pool)
+        : context(registry, mlir::MLIRContext::Threading::DISABLED),
+          store(&context, pool) {
+      CompileThreads::share(context, pool);
     }
     mlir::MLIRContext context;
-    ContextStore store{&context};
+    ContextStore store;
   };
-  auto owner = std::make_shared<Owner>(registry);
+  auto owner = std::make_shared<Owner>(registry, pool);
   return std::shared_ptr<mlir::MLIRContext>(owner, &owner->context);
 }
 
@@ -4086,6 +4118,8 @@ public:
 
   std::string print() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (sortOnPrint_) [[unlikely]]
+      sortedForText();
     std::string result;
     llvm::raw_string_ostream os(result);
     mlir::OpPrintingFlags flags;
@@ -4231,6 +4265,18 @@ public:
   }
 #endif
 
+  /// Check the scheduled main function against the controllers' longest
+  /// programs this module lists (pulse.program_limits), as the schedule
+  /// passes check a program they schedule (pulse::checkScheduledLimits):
+  /// for a function the loader gave as scheduled, or whose calls it wrote
+  /// out once they were placed. `readoutLatency`: the schedule's.
+  void check_program_limits(int64_t readoutLatency) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    DiagnosticCollector diagnostics(ctx_.get());
+    if (mlir::failed(pulse::checkScheduledLimits(*module_, readoutLatency)))
+      diagnostics.fail("pulse scheduling failed");
+  }
+
   /// Keep the selects whose uses all set a parameter of a kind in
   /// `runtime`; run every other op that reads one in both arms of an if.
   /// Returns whether a select is kept.
@@ -4295,6 +4341,8 @@ public:
 
   std::string run_full_lowering() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (sortOnPrint_) [[unlikely]]
+      sortedForText();
     if (saysCouplingLines()) [[unlikely]]
       refuseSimulatedCouplingLines(*module_);
     // Lower a copy so inspection does not consume the scheduled Pulse module;
@@ -4326,6 +4374,13 @@ public:
     programs_.clear();
     keepSource();
     if (shape_.calls) [[unlikely]] {
+      // The schedule passes do not place a call under a controller's
+      // longest program: in a function the loader gave, whose calls are
+      // written out below, the program is checked against it once they are.
+      mlir::Attribute limits;
+      if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main");
+          main && main->hasAttr("pulse.loaded_entry"))
+        limits = (*module_)->removeAttr("pulse.program_limits");
       scheduleWithCalls(policy, maxDrives, maxReadouts, readoutLatency,
                         switchPenalty);
       verified();
@@ -4337,11 +4392,17 @@ public:
         programs_.clear();
         noteCalls();
       }
+      if (limits) {
+        (*module_)->setAttr("pulse.program_limits", limits);
+        check_program_limits(readoutLatency);
+      }
       return;
     }
     runSchedule(*module_, true, policy, maxDrives, maxReadouts, readoutLatency,
                 switchPenalty, "pulse scheduling failed");
     verified();
+    noteScheduledAs(policy, maxDrives, maxReadouts, readoutLatency,
+                    switchPenalty);
   }
 
   /// schedule() of a module that holds pulse.call ops: the schedule pass
@@ -4440,6 +4501,13 @@ public:
   /// one: where event_tree(limit) is events(), the readout events() refuses
   /// is refused here, with its error. None for more events than an int64_t
   /// counts.
+  /// Whether the module holds a pulse.call: what load asks of a module it
+  /// reads as written, whose calls a rebind of a length times again.
+  bool holds_call() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return pulse::moduleHasCalls(*module_);
+  }
+
   std::optional<int64_t> event_count(int64_t limit) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     // The first readout events() refuses, in the order it lists them: it
@@ -4510,11 +4578,14 @@ public:
   /// "drive" event with no tone. Every execution is listed, in program
   /// cycles or, with `own`, as controller_program() gives them; a value
   /// the export has no term for is {"unknown": ...}. The exports never read
-  /// this walk: they refuse such a program.
+  /// this walk: they refuse such a program. With `rolled` (and, as there,
+  /// `segments`), the walk that keeps loops rolled, as controller_program()
+  /// gives it, for the count of the instructions a controller holds.
   LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) nb::object
   coupled_controller_program(
       nb::handle parameters, nb::handle amplitudes,
-      std::optional<std::tuple<int64_t, int64_t, int64_t>> own) {
+      std::optional<std::tuple<int64_t, int64_t, int64_t>> own, bool segments,
+      bool rolled) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     if (!saysCouplingLines())
       throw std::invalid_argument("coupled_controller_program: the module "
@@ -4522,7 +4593,7 @@ public:
     cudaq_pulse::CoupledFailure failure;
     PyObject *program = cudaq_pulse::coupledControllerProgram(
         ctx_, *module_, runTime_, parameters.ptr(), amplitudes.ptr(), own,
-        failure);
+        segments, rolled, failure);
     throwCoupled(failure);
     if (!program)
       throw nb::python_error();
@@ -6232,6 +6303,47 @@ public:
     return cudaq_pulse::timingBreaks(*module_);
   }
 
+  /// One row per scf.for of the module, each before the loops in it: its
+  /// trips (-1 when not a constant), the period it states (0: none), where
+  /// its first round starts (-1: nothing in it runs), the cycles between
+  /// the starts of its rounds as scheduled, the cycles one round spans, the
+  /// row of the loop around it (-1: none), and the file and line of its
+  /// place ("" and 0: none). Each op is read where the schedule passes
+  /// shaped it, before line delays (pulse::readLoopRounds). Each loop's body
+  /// is read once, in its first round, however often it runs.
+  std::vector<std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
+                         std::string, int64_t>>
+  loop_timings() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    std::vector<std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
+                           std::string, int64_t>>
+        rows;
+    llvm::DenseMap<mlir::Operation *, int64_t> rowOf;
+    pulse::readLoopRounds(*module_, [&](mlir::scf::ForOp loop, int64_t first,
+                                        int64_t span, int64_t repeat) {
+      int64_t parent = -1;
+      for (mlir::Operation *up = loop->getParentOp(); up;
+           up = up->getParentOp())
+        if (auto found = rowOf.find(up); found != rowOf.end()) {
+          parent = found->second;
+          break;
+        }
+      rowOf[loop] = static_cast<int64_t>(rows.size());
+      int64_t stated = 0;
+      if (auto attr = loop->getAttrOfType<mlir::IntegerAttr>(kStatedPeriodAttr))
+        stated = attr.getInt();
+      std::string file;
+      int64_t line = 0;
+      if (auto place = mlir::dyn_cast<mlir::FileLineColLoc>(loop.getLoc())) {
+        file = place.getFilename().str();
+        line = place.getLine();
+      }
+      rows.emplace_back(pulse::constantTripCount(loop).value_or(-1), stated,
+                        first, repeat, span, parent, std::move(file), line);
+    });
+    return rows;
+  }
+
   /// The segment of each event of `events()` (with `syncs`, of
   /// `controller_program()` not rolled), in the same order.
   std::vector<int64_t> event_segments(bool syncs) {
@@ -7549,7 +7661,30 @@ public:
       result.verified();
       return result;
     }
-    auto clonedModule = source().clone();
+    // A module that keeps its lengths (kept_module), or one kept for them:
+    // the text of what it makes puts its constants in one order.
+    ensureLengths();
+    const LastLengths &last = *lastLengths_;
+    bool lengths = isKept() || (!placed && last.reuses);
+    // The float arguments that set no length (amplitudes, phases,
+    // frequencies, waveform shapes) are put in once the module is
+    // scheduled: what the schedule holds, its ops and its lines, depends on
+    // the kernel's code and its lengths, never on these values.
+    // Values that reach no op a constant could fold away are put in before,
+    // as the program they give is the same either way.
+    const bool values = last.values && last.fixed.size() == f64_args.size();
+    // A module scheduled with these options, unchanged since, whose
+    // lengths are all put in already (the module kept for them, or one
+    // without any), is what scheduling it again gives: its values are put
+    // into a copy.
+    const bool scheduled = values && !placed &&
+                           (isKept() || last.lengths == 0) &&
+                           scheduledAs(schedule, maxDrives, maxReadouts,
+                                       readoutLatency, switchPenalty);
+    // The values are put in after the schedule when the module is scheduled
+    // already, and when one could fold away an op.
+    const bool split = values && (scheduled || last.folds);
+    auto clonedModule = scheduled ? module_->clone() : source().clone();
     auto funcOp = clonedModule.lookupSymbol<mlir::func::FuncOp>("main");
     if (!funcOp)
       throw std::runtime_error("specialize: no 'main' func in module");
@@ -7564,6 +7699,8 @@ public:
     size_t f64Idx = 0, i64Idx = 0;
     auto f64Ty = builder.getF64Type();
     llvm::SmallVector<mlir::Value> bound;
+    // (argument number, value) of the values put in after the schedule.
+    llvm::SmallVector<std::pair<unsigned, double>, 8> later;
 
     for (unsigned i = 0; i < entryBlock.getNumArguments(); ++i) {
       auto arg = entryBlock.getArgument(i);
@@ -7582,6 +7719,10 @@ public:
       } else {
         if (f64Idx >= f64_args.size())
           throw std::runtime_error("specialize: not enough f64 arguments");
+        if (split && !last.fixed[f64Idx]) {
+          later.emplace_back(i, f64_args[f64Idx++]);
+          continue;
+        }
         replacement = mlir::arith::ConstantFloatOp::create(
             builder, loc, f64Ty, llvm::APFloat(f64_args[f64Idx++]));
         bound.push_back(replacement);
@@ -7589,15 +7730,677 @@ public:
       arg.replaceAllUsesWith(replacement);
     }
 
-    dropArguments(funcOp);
+    if (later.empty())
+      dropArguments(funcOp);
 
-    // Fold parameter expressions before deriving concrete durations.
-    foldBinding(clonedModule, bound, placed);
     auto owning = mlir::OwningOpRef<mlir::ModuleOp>(clonedModule);
     PulseModule result(ctx_, std::move(owning));
     result.shape_ = shape_;
     result.saysCouplingLines_ = saysCouplingLines_;
     result.runTime_ = runTime_;
+    if (scheduled) {
+      if (source_) {
+        result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
+        if (placed)
+          bindSlots(*result.source_, slots);
+      }
+    } else {
+      // Fold parameter expressions before deriving concrete durations.
+      foldBinding(*result.module_, bound, placed);
+      if (last.values && !split)
+        positiveZeros(funcOp);
+      result.keepSource();
+      try {
+        runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
+                    readoutLatency, switchPenalty,
+                    "specialize: pass pipeline failed",
+                    specialized_.frameChanges, verifyEverything());
+      } catch (const std::runtime_error &error) {
+        // Values that take the schedule past a controller's longest program
+        // are what is wrong: an error of the values.
+        pulse::rethrowPastProgramLimit(error);
+      }
+    }
+    if (!later.empty()) {
+      if (scheduled && result.source_) {
+        // The module before scheduling takes the values put in before it.
+        auto main = result.source_->lookupSymbol<mlir::func::FuncOp>("main");
+        mlir::Block &entry = main.getBody().front();
+        mlir::OpBuilder at(ctx_.get());
+        at.setInsertionPointToStart(&entry);
+        size_t f = 0, n = 0;
+        for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+          mlir::BlockArgument arg = entry.getArgument(i);
+          if (mlir::isa<pulse::QuditType>(arg.getType()))
+            continue;
+          if (arg.getType().isInteger(64)) {
+            arg.replaceAllUsesWith(
+                mlir::arith::ConstantIntOp::create(at, loc, i64_args[n++], 64));
+            continue;
+          }
+          double value = f64_args[f++];
+          if (!last.fixed[f - 1])
+            continue;
+          arg.replaceAllUsesWith(mlir::arith::ConstantFloatOp::create(
+              at, loc, f64Ty, llvm::APFloat(value)));
+        }
+      }
+      if (result.source_)
+        putValues(*result.source_, later);
+      putValues(*result.module_, later);
+    } else if (scheduled && result.source_) {
+      dropArguments(*result.source_);
+    }
+    // Its text has the constants in the order the module kept for its
+    // lengths gives them too, once it is printed.
+    if (lengths)
+      result.sortOnPrint_ = true;
+    // Verified, or trusted as the verified module it is rescheduled from.
+    result.verified();
+    return result;
+  }
+
+  /// Put `values` ((argument number, value) of main) into `module`, which
+  /// is scheduled: each becomes a constant, the arithmetic computed from it
+  /// is folded, and no op of the pulse dialect is folded or rewritten, so
+  /// that the program keeps every op and line whatever the values. A zero
+  /// is put in as +0.0. Then main takes no arguments.
+  void putValues(mlir::ModuleOp module,
+                 llvm::ArrayRef<std::pair<unsigned, double>> values) {
+    auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+    mlir::Block &entry = main.getBody().front();
+    mlir::OpBuilder builder(ctx_.get());
+    builder.setInsertionPointToStart(&entry);
+    llvm::SmallVector<mlir::Value, 16> open;
+    for (auto [index, value] : values) {
+      mlir::BlockArgument arg = entry.getArgument(index);
+      if (arg.use_empty())
+        continue;
+      mlir::Value constant = mlir::arith::ConstantFloatOp::create(
+          builder, main.getLoc(), builder.getF64Type(),
+          llvm::APFloat(value == 0.0 ? 0.0 : value));
+      arg.replaceAllUsesWith(constant);
+      open.push_back(constant);
+    }
+    dropArguments(main);
+    // Fold the ops outside the pulse dialect that compute from the values,
+    // each once all its operands are constants; what they fold to is put
+    // at the start of main, a zero as +0.0 (-x of x = 0 gives -0.0).
+    mlir::Dialect *pulseDialect = ctx_->getLoadedDialect<pulse::PulseDialect>();
+    llvm::SmallVector<mlir::Operation *, 32> work;
+    auto reach = [&](mlir::Value value) {
+      for (mlir::Operation *user : value.getUsers())
+        if (user->getDialect() != pulseDialect && user->getNumRegions() == 0)
+          work.push_back(user);
+    };
+    for (mlir::Value value : open)
+      reach(value);
+    llvm::SmallVector<mlir::Attribute, 4> operands;
+    llvm::SmallVector<mlir::OpFoldResult, 2> folded;
+    // Folded and erased: a stale entry of the work list is skipped.
+    llvm::SmallPtrSet<mlir::Operation *, 16> erased;
+    while (!work.empty()) {
+      mlir::Operation *op = work.pop_back_val();
+      if (erased.contains(op))
+        continue;
+      operands.clear();
+      bool constant = true;
+      for (mlir::Value operand : op->getOperands()) {
+        mlir::Attribute attr;
+        if (!mlir::matchPattern(operand, mlir::m_Constant(&attr))) {
+          constant = false;
+          break;
+        }
+        operands.push_back(attr);
+      }
+      folded.clear();
+      if (!constant || mlir::failed(op->fold(operands, folded)) ||
+          folded.size() != op->getNumResults())
+        continue;
+      llvm::SmallVector<mlir::Value, 2> made;
+      for (auto [result, fold] : llvm::zip(op->getResults(), folded)) {
+        if (auto value = llvm::dyn_cast<mlir::Value>(fold)) {
+          if (value == result)
+            break; // folded in place: kept as it is
+          made.push_back(value);
+          continue;
+        }
+        mlir::Attribute attr = llvm::cast<mlir::Attribute>(fold);
+        if (auto real = mlir::dyn_cast<mlir::FloatAttr>(attr);
+            real && real.getValue().isNegZero())
+          attr = mlir::FloatAttr::get(real.getType(), 0.0);
+        mlir::Operation *materialized = op->getDialect()->materializeConstant(
+            builder, attr, result.getType(), op->getLoc());
+        if (!materialized)
+          break;
+        made.push_back(materialized->getResult(0));
+      }
+      if (made.size() != op->getNumResults())
+        continue;
+      for (auto [result, value] : llvm::zip(op->getResults(), made)) {
+        result.replaceAllUsesWith(value);
+        reach(value);
+      }
+      erased.insert(op);
+      op->erase();
+    }
+    positiveZeros(main);
+  }
+
+  /// The zeros that folding put at the start of main as -0.0 (of -x for
+  /// x = 0), as +0.0: a value put in is exported as putValues() puts it.
+  static void positiveZeros(mlir::func::FuncOp main) {
+    // Attributes are unique: a -0.0 of f64 is one attribute of the context,
+    // looked up once per context and thread.
+    mlir::MLIRContext *context = main.getContext();
+    thread_local mlir::MLIRContext *of = nullptr;
+    thread_local mlir::Attribute negative;
+    if (of != context) [[unlikely]] {
+      negative = mlir::Builder(context).getF64FloatAttr(-0.0);
+      of = context;
+    }
+    for (mlir::Operation &op : main.getBody().front()) {
+      auto constant = mlir::dyn_cast<mlir::arith::ConstantOp>(op);
+      if (!constant)
+        break;
+      // The attribute as stored: no cast, no interface lookup.
+      if (mlir::Attribute(constant.getProperties().value) != negative)
+          [[likely]]
+        continue;
+      // A context made where an earlier one was may hold another
+      // attribute where that one's -0.0 was: the value says.
+      auto real = mlir::dyn_cast<mlir::FloatAttr>(constant.getValueAttr());
+      if (real && real.getValue().isNegZero())
+        constant.setValueAttr(mlir::Builder(context).getF64FloatAttr(0.0));
+    }
+  }
+
+  /// Whether the module was scheduled with these options (by schedule() or
+  /// as the module kept for a call's lengths) and is unchanged since.
+  bool scheduledAs(const std::string &schedule, int64_t maxDrives,
+                   int64_t maxReadouts, int64_t readoutLatency,
+                   int64_t switchPenalty) const {
+    if (!keptState_ || !keptState_->scheduledAs ||
+        keptState_->scheduledAs->version != version_.load())
+      return false;
+    bool rcp = schedule == "rcp" || schedule == "alap_rcp";
+    const ScheduledAs &as = *keptState_->scheduledAs;
+    return as.schedule == schedule && as.readoutLatency == readoutLatency &&
+           (!rcp ||
+            (as.maxDrives == maxDrives && as.maxReadouts == maxReadouts &&
+             as.switchPenalty == switchPenalty));
+  }
+
+  void noteScheduledAs(const std::string &schedule, int64_t maxDrives,
+                       int64_t maxReadouts, int64_t readoutLatency,
+                       int64_t switchPenalty) {
+    keptState().scheduledAs =
+        ScheduledAs{schedule,       maxDrives,     maxReadouts,
+                    readoutLatency, switchPenalty, version_.load()};
+  }
+
+  /// Whether a call of this module may take the module kept for its
+  /// lengths (kept_module): its schedule depends on some of its float
+  /// arguments (lengths) and not on all of them.
+  bool keeps_lengths() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    ensureLengths();
+    return lastLengths_->reuses;
+  }
+
+  /// For a call with float arguments `f64_args`, of a module whose schedule
+  /// depends on some of them (lengths) and not on the others (amplitudes,
+  /// phases, frequencies and other waveform parameters): the module with
+  /// the call's lengths put in and scheduled, its arguments kept, or None.
+  /// The latest few are kept (kKeptModules): a call with the lengths of one
+  /// needs no schedule. Its specialize() is the specialize() of this module
+  /// with the call's values, as both put the other values in once the
+  /// module is scheduled. None for a module whose schedule depends on none
+  /// of its values or on all of them, and for values that are not finite.
+  /// Called with the GIL held.
+  nb::object kept_module(const std::vector<double> &f64_args,
+                         const std::string &schedule, int64_t maxDrives,
+                         int64_t maxReadouts, int64_t readoutLatency,
+                         int64_t switchPenalty) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return keptFor(f64_args, {schedule, maxDrives, maxReadouts, readoutLatency,
+                              switchPenalty});
+  }
+
+  /// The module the last kept_call() took when this call's lengths are
+  /// that call's, else None; it makes and keeps nothing. Called with the GIL
+  /// held.
+  nb::object kept_peek(const std::vector<double> &f64_args) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    ensureLengths();
+    LastLengths &last = *lastLengths_;
+    if (!last.callTaken || f64_args.size() != last.fixed.size())
+      return nb::none();
+    size_t j = 0;
+    for (size_t k = 0; k < f64_args.size(); ++k)
+      if (last.fixed[k] &&
+          std::bit_cast<uint64_t>(f64_args[k]) != last.callLengths[j++])
+        return nb::none();
+    return last.callTimed;
+  }
+
+  /// kept_module() with the schedule options keep_schedule() gave: those
+  /// of every call of a module compiled with one set of options.
+  /// `recurred`: whether calls after the last one that made a module took
+  /// it too (the frontend takes it for them without asking): a module made
+  /// for new lengths is then kept with the latest few.
+  nb::object kept_call(const std::vector<double> &f64_args, bool recurred) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (!keptState_ || !keptState_->keptSchedule) [[unlikely]]
+      return nb::none();
+    nb::object taken = kept_peek(f64_args);
+    if (!taken.is_none())
+      return taken;
+    LastLengths &last = *lastLengths_;
+    if (recurred && !last.fresh.key.empty() && last.callTimed.is_valid() &&
+        last.callTimed.is(last.fresh.timed))
+      keepFresh();
+    // Not held for the last call any more: a module let go here frees its
+    // memory before another is made.
+    last.callTaken = false;
+    last.callTimed = nb::object();
+    nb::object timed = keptFor(f64_args, *keptState_->keptSchedule);
+    last.callTaken = !timed.is_none();
+    if (last.callTaken) {
+      last.callTimed = timed;
+      last.callLengths.clear();
+      for (size_t k = 0; k < f64_args.size(); ++k)
+        if (last.fixed[k])
+          last.callLengths.push_back(std::bit_cast<uint64_t>(f64_args[k]));
+    } else {
+      last.callTimed = nb::object();
+    }
+    return timed;
+  }
+
+  /// Where the lengths are among a call's float arguments, for a module
+  /// whose calls take the module kept for their lengths; else none.
+  std::vector<size_t> length_positions() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    ensureLengths();
+    std::vector<size_t> positions;
+    if (lastLengths_->reuses)
+      for (size_t k = 0; k < lastLengths_->fixed.size(); ++k)
+        if (lastLengths_->fixed[k])
+          positions.push_back(k);
+    return positions;
+  }
+
+  /// The schedule options kept_call() schedules with.
+  void keep_schedule(const std::string &schedule, int64_t maxDrives,
+                     int64_t maxReadouts, int64_t readoutLatency,
+                     int64_t switchPenalty) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    keptState().keptSchedule = KeptSchedule{schedule, maxDrives, maxReadouts,
+                                            readoutLatency, switchPenalty};
+  }
+
+private:
+  /// Into `key`, a call's lengths (the float arguments readLengths() marks)
+  /// and its schedule options; false, and nothing, for a module whose calls
+  /// cannot take a kept module. Called with the lock held, after
+  /// ensureLengths().
+  struct KeptSchedule {
+    std::string schedule;
+    int64_t maxDrives, maxReadouts, readoutLatency, switchPenalty;
+  };
+
+  bool lengthsKey(llvm::SmallString<128> &key,
+                  const std::vector<double> &f64_args,
+                  const KeptSchedule &options) const {
+    const LastLengths &last = *lastLengths_;
+    if (!last.reuses || f64_args.size() != last.fixed.size())
+      return false;
+    auto put = [&key](const void *data, size_t size) {
+      key.append(static_cast<const char *>(data),
+                 static_cast<const char *>(data) + size);
+    };
+    for (size_t k = 0; k < f64_args.size(); ++k)
+      if (last.fixed[k])
+        put(&f64_args[k], 8);
+    int64_t numbers[4] = {options.maxDrives, options.maxReadouts,
+                          options.readoutLatency, options.switchPenalty};
+    put(numbers, sizeof numbers);
+    key += options.schedule;
+    return true;
+  }
+
+  /// kept_module() for `options`. Called with the lock and the GIL held.
+  nb::object keptFor(const std::vector<double> &f64_args,
+                     const KeptSchedule &options) {
+    ensureLengths();
+    for (double value : f64_args)
+      if (!std::isfinite(value)) [[unlikely]]
+        return nb::none();
+    llvm::SmallString<128> key;
+    if (!lengthsKey(key, f64_args, options))
+      return nb::none();
+    // The latest few, by their lengths and options: a call whose lengths
+    // and options one of them has takes it, and a call with others makes
+    // its own, so that lengths that alternate each keep theirs.
+    LastLengths &last = *lastLengths_;
+    auto &kept = last.kept;
+    for (auto it = kept.begin(); it != kept.end(); ++it)
+      if (llvm::StringRef(it->key) == key.str()) {
+        std::rotate(it, it + 1, kept.end());
+        return kept.back().timed;
+      }
+    // Whether a call came with these lengths lately, by the key's hash
+    // among the latest lengths seen.
+    size_t hash = llvm::hash_value(key.str()) | 1;
+    auto &seen = last.seen;
+    auto found = std::find(seen.begin(), seen.end(), hash);
+    bool before = found != seen.end();
+    if (!before) {
+      seen[last.nextSeen] = hash;
+      last.nextSeen = (last.nextSeen + 1) % seen.size();
+    }
+    LastLengths::Kept &fresh = last.fresh;
+    if (!fresh.key.empty() && llvm::StringRef(fresh.key) == key.str()) {
+      // Lengths a call had before: kept with the latest few.
+      nb::object timed = fresh.timed;
+      keepFresh();
+      return timed;
+    }
+    // Lengths no call had lately: the module made for them is held in one
+    // place until a call with other new lengths comes, and kept with the
+    // others if a call comes with them again. The one held before is let
+    // go first. Lengths a call had lately are kept with the others now.
+    fresh.timed = nb::object();
+    fresh.key.clear();
+    nb::object timed =
+        nb::cast(withLengths(f64_args, options.schedule, options.maxDrives,
+                             options.maxReadouts, options.readoutLatency,
+                             options.switchPenalty),
+                 nb::rv_policy::move);
+    fresh.key.assign(key.data(), key.size());
+    fresh.timed = timed;
+    if (before) {
+      *found = 0;
+      keepFresh();
+    }
+    return timed;
+  }
+
+  // As many as a sweep that repeats its lengths has, past the
+  // specializations a module keeps (CUDAQ_PULSE_CACHE_SIZE).
+  static constexpr size_t kKeptModules = 64;
+
+  /// Keep the module made for the latest new lengths with the latest few,
+  /// at most kKeptModules and as many as the ops specialize() keeps.
+  /// Called with the lock and the GIL held.
+  void keepFresh() {
+    auto &last = *lastLengths_;
+    countSpecialized();
+    size_t room = kKeptModules;
+    int64_t ops = specialized_.ops.load();
+    if (ops > 0)
+      room = std::min<size_t>(room,
+                              std::max<int64_t>(specialized_.maxOps / ops, 1));
+    auto &kept = last.kept;
+    while (!kept.empty() && kept.size() >= room)
+      kept.erase(kept.begin());
+    kept.push_back({std::move(last.fresh.key), std::move(last.fresh.timed)});
+    last.fresh.key.clear();
+    last.fresh.timed = nb::object();
+  }
+
+  /// readLengths(), unless this module has not changed since. Called with
+  /// the lock held.
+  void ensureLengths() {
+    if (!lastLengths_) [[unlikely]]
+      lastLengths_ = std::make_unique<LastLengths>();
+    if (lastLengths_->version != version_.load()) [[unlikely]]
+      readLengths();
+  }
+
+  /// Put the constants of main's body at its start in one order, by type
+  /// and then by value, one of each and none that no op uses. Where they
+  /// stand, and whether a fold left a second of one, depends on the order
+  /// the values were folded in, which differs between a module specialized
+  /// in one step and one specialized from the module kept for its lengths
+  /// (kept_module()). Constants
+  /// are pure: they may stand anywhere before their uses.
+  /// Put the constants in their one order before the text is made
+  /// (sortOnPrint_). Only where they stand changes, as print() and
+  /// lowering read the module: no op's meaning, so the module stays verified
+  /// and its version stays. Called with the lock held.
+  [[gnu::cold]] void sortedForText() {
+    sortConstants(*module_);
+    sortOnPrint_ = false;
+  }
+
+  static void sortConstants(mlir::ModuleOp module) {
+    // main, found without making its name an attribute.
+    mlir::func::FuncOp main;
+    for (auto function : module.getOps<mlir::func::FuncOp>())
+      if (function.getSymName() == "main") {
+        main = function;
+        break;
+      }
+    if (!main || main.getBody().empty())
+      return;
+    mlir::Block &entry = main.getBody().front();
+    // A constant's place in the order: its kind (index, integer, float or
+    // another, printed in `printed`), its width and its bits.
+    struct Key {
+      unsigned kind, width;
+      uint64_t bits;
+      size_t printed; // in `printed`, for another kind
+      mlir::Operation *op;
+    };
+    llvm::SmallVector<Key, 32> constants;
+    llvm::SmallVector<std::string, 0> printed;
+    for (mlir::Operation &op : llvm::make_early_inc_range(entry)) {
+      auto constant = mlir::dyn_cast<mlir::arith::ConstantOp>(op);
+      if (!constant)
+        continue;
+      if (op.use_empty()) {
+        op.erase();
+        continue;
+      }
+      mlir::Attribute value = constant.getValue();
+      if (auto integer = mlir::dyn_cast<mlir::IntegerAttr>(value);
+          integer && integer.getValue().getBitWidth() <= 64) {
+        const llvm::APInt &bits = integer.getValue();
+        constants.push_back(
+            {mlir::isa<mlir::IndexType>(integer.getType()) ? 0u : 1u,
+             bits.getBitWidth(), bits.getZExtValue(), 0, &op});
+      } else if (auto real = mlir::dyn_cast<mlir::FloatAttr>(value);
+                 real && llvm::APFloat::getSizeInBits(
+                             real.getValue().getSemantics()) <= 64) {
+        // By the bits, so that -0.0 and 0.0 are told apart.
+        llvm::APInt bits = real.getValue().bitcastToAPInt();
+        constants.push_back(
+            {2, bits.getBitWidth(), bits.getZExtValue(), 0, &op});
+      } else {
+        std::string text;
+        llvm::raw_string_ostream os(text);
+        op.getResult(0).getType().print(os);
+        os << ' ';
+        value.print(os);
+        printed.push_back(std::move(text));
+        constants.push_back({3, 0, 0, printed.size() - 1, &op});
+      }
+    }
+    auto less = [&printed](const Key &a, const Key &b) {
+      if (a.kind != b.kind)
+        return a.kind < b.kind;
+      if (a.kind == 3)
+        return printed[a.printed] < printed[b.printed];
+      return std::tie(a.width, a.bits) < std::tie(b.width, b.bits);
+    };
+    // Equal keys keep their order: the first of them is the one kept.
+    if (!std::is_sorted(constants.begin(), constants.end(), less))
+      std::stable_sort(constants.begin(), constants.end(), less);
+    // One of each, in that order at the start of the body.
+    mlir::Operation *previous = nullptr;
+    const Key *kept = nullptr;
+    for (const Key &key : constants) {
+      mlir::Operation *op = key.op;
+      if (kept && !less(*kept, key)) {
+        op->getResult(0).replaceAllUsesWith(previous->getResult(0));
+        op->erase();
+        continue;
+      }
+      if (previous ? op->getPrevNode() != previous : op != &entry.front()) {
+        if (previous)
+          op->moveAfter(previous);
+        else
+          op->moveBefore(&entry.front());
+      }
+      previous = op;
+      kept = &key;
+    }
+  }
+
+  /// Which float arguments of main set something the schedule depends on:
+  /// all but those that reach only amplitudes, phases, frequencies and
+  /// other waveform parameters (parameter_roles()), and are never made an
+  /// integer (as gaussian_square's flat top is, in its edge, which each
+  /// call checks). They are put into the
+  /// module kept_module() keeps. No argument of another type is taken.
+  [[gnu::cold]] void readLengths() {
+    LastLengths &last = *lastLengths_;
+    last.version = version_.load();
+    last.fixed.clear();
+    last.reuses = false;
+    // Its kept modules are let go by the next kept_module() (which holds
+    // the GIL): no key it makes is empty.
+    for (LastLengths::Kept &kept : last.kept)
+      kept.key.clear();
+    last.fresh.key.clear();
+    last.lengths = 0;
+    last.values = false;
+    last.folds = false;
+    last.callTaken = false;
+    auto main = source().lookupSymbol<mlir::func::FuncOp>("main");
+    if (!main || main.getBody().empty())
+      return;
+    for (mlir::Type type : main.getArgumentTypes())
+      if (!mlir::isa<mlir::FloatType, pulse::QuditType>(type))
+        return;
+    static const std::set<std::string> values = {"amplitude", "phase",
+                                                 "frequency", "shape"};
+    // Whether a value computed from `arg` is an integer: a length (a
+    // waveform's duration, gaussian_square's edge), which each call checks.
+    auto integer = [](mlir::Value arg) {
+      llvm::SmallVector<mlir::Value> work{arg};
+      llvm::DenseSet<mlir::Value> seen;
+      while (!work.empty()) {
+        mlir::Value value = work.pop_back_val();
+        if (!seen.insert(value).second)
+          continue;
+        for (mlir::Operation *user : value.getUsers())
+          for (mlir::Value result : user->getResults()) {
+            if (mlir::isa<mlir::IntegerType, mlir::IndexType>(result.getType()))
+              return true;
+            if (mlir::isa<mlir::FloatType>(result.getType()))
+              work.push_back(result);
+          }
+      }
+      return false;
+    };
+    llvm::SmallVector<mlir::Value> floats;
+    for (mlir::BlockArgument arg : main.getBody().front().getArguments())
+      if (mlir::isa<mlir::FloatType>(arg.getType()))
+        floats.push_back(arg);
+    bool fixed = false, kept = false, folded = false;
+    size_t index = 0;
+    for (const std::vector<std::string> &roles : parameter_roles()) {
+      bool value = !roles.empty() &&
+                   llvm::all_of(roles,
+                                [](const std::string &role) {
+                                  return values.count(role) != 0;
+                                }) &&
+                   !integer(floats[index]);
+      folded |= value && foldsAway(floats[index]);
+      ++index;
+      last.fixed.push_back(!value);
+      last.lengths += !value;
+      fixed |= !value;
+      kept |= value;
+    }
+    last.values = kept;
+    last.folds = folded;
+    // A module kept for its lengths keeps no other.
+    last.reuses = fixed && kept && !isKept();
+  }
+
+  /// Whether a value computed from `arg` reaches an op a constant could
+  /// fold or rewrite away (a change of a tone by 0, a scale by 1, a square
+  /// pulse that fuses with another), or an op outside the pulse, arith and
+  /// math dialects, whose use this does not follow.
+  [[gnu::cold, gnu::noinline]] static bool foldsAway(mlir::Value arg) {
+    mlir::MLIRContext *context = arg.getContext();
+    mlir::Dialect *pulseDialect = context->getLoadedDialect("pulse");
+    mlir::Dialect *arith = context->getLoadedDialect("arith");
+    mlir::Dialect *math = context->getLoadedDialect("math");
+    llvm::SmallVector<mlir::Value> work{arg};
+    llvm::DenseSet<mlir::Value> seen;
+    while (!work.empty()) {
+      mlir::Value value = work.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      for (mlir::Operation *user : value.getUsers()) {
+        mlir::Dialect *dialect = user->getDialect();
+        if (dialect == pulseDialect) {
+          if (mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                        pulse::ShiftFrequencyOp, pulse::SetFrequencyOp,
+                        pulse::PulseScaleOp, pulse::SquarePulseOp>(user))
+            return true;
+          continue;
+        }
+        if ((dialect != arith && dialect != math) || user->getNumRegions())
+          return true;
+        for (mlir::Value result : user->getResults())
+          if (mlir::isa<mlir::FloatType>(result.getType()))
+            work.push_back(result);
+      }
+    }
+    return false;
+  }
+
+  /// This module with the float arguments readLengths() marks put in as
+  /// constants and scheduled, its arguments kept (those put in unused), so
+  /// that it takes every value a call of this module takes.
+  [[gnu::cold]] PulseModule withLengths(const std::vector<double> &f64_args,
+                                        const std::string &schedule,
+                                        int64_t maxDrives, int64_t maxReadouts,
+                                        int64_t readoutLatency,
+                                        int64_t switchPenalty) {
+    auto cloned = source().clone();
+    auto funcOp = cloned.lookupSymbol<mlir::func::FuncOp>("main");
+    mlir::Block &entry = funcOp.getBody().front();
+    mlir::OpBuilder builder(ctx_.get());
+    builder.setInsertionPointToStart(&entry);
+    llvm::SmallVector<mlir::Value> bound;
+    size_t k = 0;
+    for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+      mlir::BlockArgument arg = entry.getArgument(i);
+      if (mlir::isa<pulse::QuditType>(arg.getType()))
+        continue;
+      if (!lastLengths_->fixed[k++])
+        continue;
+      mlir::Value constant = mlir::arith::ConstantFloatOp::create(
+          builder, funcOp.getLoc(), builder.getF64Type(),
+          llvm::APFloat(f64_args[k - 1]));
+      arg.replaceAllUsesWith(constant);
+      bound.push_back(constant);
+    }
+    foldBinding(cloned, bound, false);
+    PulseModule result(ctx_, mlir::OwningOpRef<mlir::ModuleOp>(cloned));
+    result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
+    result.runTime_ = runTime_;
+    // Its specialize() folds as this module's does.
+    result.rewrites_ = rewrites_;
+    result.keptState().kept = true;
     result.keepSource();
     try {
       runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
@@ -7605,13 +8408,99 @@ public:
                   "specialize: pass pipeline failed", specialized_.frameChanges,
                   verifyEverything());
     } catch (const std::runtime_error &error) {
-      // Values that take the schedule past a controller's longest program
-      // are what is wrong: an error of the values.
       pulse::rethrowPastProgramLimit(error);
     }
-    // Verified, or trusted as the verified module it is rescheduled from.
     result.verified();
+    result.noteScheduledAs(schedule, maxDrives, maxReadouts, readoutLatency,
+                           switchPenalty);
     return result;
+  }
+
+  struct LastLengths {
+    uint64_t version =
+        UINT64_MAX; // of this module when its arguments were read
+    // By float argument of main: whether it sets something the schedule
+    // depends on; whether some do and some do not.
+    llvm::SmallVector<bool, 8> fixed;
+    bool reuses = false;
+    // Whether some set none (they are put in after the schedule).
+    bool values = false;
+    // Whether one of those reaches an op a constant could fold away: only
+    // then are they put in after the schedule (specialize()).
+    bool folds = false;
+    // How many of them there are.
+    size_t lengths = 0;
+    // The modules kept for the latest calls' lengths, least recently used
+    // first: the call's values of those arguments with the schedule
+    // options (`key`), and the module scheduled with them. Held with the
+    // GIL.
+    struct Kept {
+      std::string key;
+      nb::object timed;
+    };
+    std::vector<Kept> kept;
+    // The module made for the latest lengths no call had before.
+    Kept fresh;
+    // The hashes of the latest lengths not kept yet (0: none).
+    std::array<size_t, 2 * kKeptModules> seen{};
+    size_t nextSeen = 0;
+    // For kept_call(): whether the last call took a kept module, that
+    // module and the bits of that call's lengths.
+    bool callTaken = false;
+    nb::object callTimed;
+    llvm::SmallVector<uint64_t, 4> callLengths;
+  };
+  // Made by the first specialize() of the module: a module that is never
+  // specialized, such as each one specialize() makes, holds none.
+  std::unique_ptr<LastLengths> lastLengths_;
+  // The options the module was last scheduled with, and its version then
+  // (scheduledAs).
+  struct ScheduledAs {
+    std::string schedule;
+    int64_t maxDrives, maxReadouts, readoutLatency, switchPenalty;
+    uint64_t version;
+  };
+  // What a module keeps for calls that take the module kept for their
+  // lengths, and for specialize(): made when one of them is first set, so
+  // that a module that sets none stays as small as it was.
+  struct KeptState {
+    // The schedule options kept_call() schedules with (keep_schedule()).
+    std::optional<KeptSchedule> keptSchedule;
+    // Whether this is the module kept for a call's lengths (kept_module).
+    bool kept = false;
+    // Set by the frontend on a module kept for a call's lengths once the
+    // limits of its control system hold for every call with them,
+    // whatever their other values (_kept_lengths).
+    bool limitsHold = false;
+    // The options the module was last scheduled with (scheduledAs).
+    std::optional<ScheduledAs> scheduledAs;
+    // What the frontend keeps of a kept module's events for its calls.
+    nb::object events;
+  };
+  std::unique_ptr<KeptState> keptState_;
+  // Whether specialize() made this module from a module that keeps its last
+  // lengths: its text puts its constants in one order (sortConstants), so
+  // that the text does not depend on which way made it. Done when it is
+  // first printed or lowered, not per call: where constants stand changes no
+  // schedule, export, op number or simulation.
+  bool sortOnPrint_ = false;
+  KeptState &keptState() {
+    if (!keptState_) [[unlikely]]
+      keptState_ = std::make_unique<KeptState>();
+    return *keptState_;
+  }
+  // Whether this is the module kept for a call's lengths (kept_module).
+  bool isKept() const { return keptState_ && keptState_->kept; }
+
+public:
+  bool limitsHold() const { return keptState_ && keptState_->limitsHold; }
+  void setLimitsHold(bool hold) { keptState().limitsHold = hold; }
+  nb::object keptEvents() const {
+    return keptState_ && keptState_->events.is_valid() ? keptState_->events
+                                                       : nb::none();
+  }
+  void setKeptEvents(nb::object events) {
+    keptState().events = std::move(events);
   }
 
 private:
@@ -8433,6 +9322,9 @@ private:
 
   std::shared_ptr<mlir::MLIRContext> ctx_;
   mlir::OwningOpRef<mlir::ModuleOp> module_;
+  // For a module read_module() read: the bytes of its text, which a load of
+  // it charges its context's budget.
+  Py_ssize_t readBytes_ = 0;
   // The version_ at which the module was last verified (verified()): none
   // yet for a module just built or copied.
   uint64_t verified_ = UINT64_MAX;
@@ -8666,12 +9558,36 @@ public:
     return pool.current;
   }
 
+  /// acquire() for a module load() reads: a context that runs its work on
+  /// the thread that asks for it (CompileThreads::Pool::Load), retired at
+  /// the same limits, with the ops of coupling lines for a module that holds
+  /// one (as acquireCoupled gives them).
+  static std::shared_ptr<mlir::MLIRContext> acquireForLoad(bool coupled) {
+    const Budget limits = budget();
+    std::lock_guard<std::mutex> guard(lock());
+    auto &pool = loadState();
+    pool.coupled |= coupled;
+    if (!pool.current ||
+        (pool.coupled && !pulse::holdsCouplingLines(*pool.current)) ||
+        ++pool.uses > limits.modules || pool.words >= limits.words) {
+      pool.current = makeContext(cudaq_pulse::sharedContextDialects(),
+                                 CompileThreads::Pool::Load);
+      pool.current->loadAllAvailableDialects();
+      if (pool.coupled)
+        pulse::registerCouplingLines(*pool.current);
+      pool.uses = 1;
+      pool.words = 0;
+      ++pool.created;
+    }
+    return pool.current;
+  }
+
   /// Count a program of `words` packed words against `context`'s budget.
   static void charge(const mlir::MLIRContext *context, int64_t words) {
     std::lock_guard<std::mutex> guard(lock());
-    auto &pool = state();
-    if (pool.current.get() == context)
-      pool.words += words;
+    for (State *pool : {&state(), &loadState()})
+      if (pool->current.get() == context)
+        pool->words += words;
   }
 
   /// The current context, or null before the first; not counted as a use.
@@ -8695,12 +9611,13 @@ public:
   static void handleForks() {
     pthread_atfork([] { lock().lock(); }, [] { lock().unlock(); },
                    [] {
-                     auto &pool = state();
-                     if (pool.current)
-                       new std::shared_ptr<mlir::MLIRContext>(
-                           std::move(pool.current));
-                     pool.uses = 0;
-                     pool.words = 0;
+                     for (State *pool : {&state(), &loadState()}) {
+                       if (pool->current)
+                         new std::shared_ptr<mlir::MLIRContext>(
+                             std::move(pool->current));
+                       pool->uses = 0;
+                       pool->words = 0;
+                     }
                      lock().unlock();
                    });
   }
@@ -8739,6 +9656,11 @@ private:
   // Never destroyed: the last context must not be torn down during static
   // destruction, after LLVM's own statics.
   static State &state() {
+    static auto *pool = new State();
+    return *pool;
+  }
+  // acquireForLoad's.
+  static State &loadState() {
     static auto *pool = new State();
     return *pool;
   }
@@ -8997,6 +9919,56 @@ LLVM_ATTRIBUTE_NOINLINE static void markTransitionTone(mlir::ModuleOp module,
   module->setAttr(pulse::kTransitionTonesAttr, builder.getUnitAttr());
 }
 
+/// A period a loop of a packed program states (pulse.round_period): the
+/// depth of its loop among the open regions, the period, and the kernel line
+/// that states it (0: none known).
+struct StatedPeriod {
+  size_t depth;
+  int64_t period, line;
+  std::string file;
+};
+
+/// The periods the open loops of the program this thread reads state,
+/// innermost last; made where a program first states one.
+std::vector<StatedPeriod> &statedPeriods() {
+  thread_local std::vector<StatedPeriod> stated;
+  return stated;
+}
+
+/// Notes the period that a kOpLoopPeriod record (`plen` words at `p`) states
+/// for the loop at `depth`: [period, kernel line, the length of the kernel's
+/// file name in bytes, the name eight bytes to a word]; `first` where it is
+/// the program's first, which drops what a program that failed left.
+[[gnu::cold, gnu::noinline]] void
+noteLoopPeriod(bool first, size_t depth, const int64_t *p, int64_t plen) {
+  if (plen < 3 || p[0] <= 0 || p[2] < 0 || plen != 3 + (p[2] + 7) / 8)
+    throw std::invalid_argument("packed: malformed loop period");
+  std::vector<StatedPeriod> &stated = statedPeriods();
+  if (first)
+    stated.clear();
+  stated.push_back({depth, p[0], p[1],
+                    std::string(reinterpret_cast<const char *>(p + 3),
+                                static_cast<size_t>(p[2]))});
+}
+
+/// Gives `loop`, the loop at `depth` made where it closed, the period stated
+/// for it, if one is, and the kernel line that states it as its place.
+[[gnu::cold, gnu::noinline]] void applyLoopPeriod(size_t depth,
+                                                  mlir::scf::ForOp loop) {
+  std::vector<StatedPeriod> &stated = statedPeriods();
+  if (stated.empty() || stated.back().depth != depth)
+    return;
+  const StatedPeriod &found = stated.back();
+  mlir::MLIRContext *context = loop.getContext();
+  loop->setAttr(kStatedPeriodAttr,
+                mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64),
+                                       found.period));
+  if (found.line > 0)
+    loop->setLoc(mlir::FileLineColLoc::get(
+        context, found.file, static_cast<unsigned>(found.line), 0));
+  stated.pop_back();
+}
+
 class PulseModuleBuilder {
 public:
   PulseModuleBuilder() : ctx_(SharedContextPool::acquire()) {
@@ -9248,6 +10220,8 @@ public:
     // of once every record is read.
     llvm::SmallPtrSet<mlir::Operation *, 2> runsOut;
     llvm::SmallVector<mlir::Operation *, 2> runOut;
+    // Whether a loop of the program states its period (pulse.round_period).
+    bool periodsStated = false;
     // A record that fails leaves regions open, whose blocks use values of
     // the blocks around them, and a vector frees its elements in no set
     // order: every open block drops its uses before any is freed.
@@ -9327,9 +10301,13 @@ public:
     size_t cur = 0;
     // What the program lasts played op after op, in cycles, which no
     // schedule of it exceeds: a loop's body times its trip count, the longer
-    // arm of an if. Past `maxCycles` (the controller's longest program, else
-    // 2**60) it is an error at the record that crosses it.
+    // arm of an if. Past `maxCycles` (2**60) it is an error at the record
+    // that crosses it. Past `mostCycles` (the controller's longest program
+    // times the lines the program takes, else 2**60) the schedule refuses
+    // it, naming the length it lasts; a call's wait lengths are checked
+    // against it (length_).
     int64_t maxCycles = int64_t(1) << 60;
+    int64_t mostCycles = maxCycles;
     bool controllerLimit = false;
     bool loops = false;
     int64_t serialCycles = 0;
@@ -9347,9 +10325,10 @@ public:
     auto tooLong = [&](size_t word) {
       throw PackedValueError(
           controllerLimit
-              ? "the program lasts more than " + std::to_string(maxCycles) +
-                    " cycles, the longest program of the controller "
-                    "(Controller.max_program_duration)"
+              ? std::string("the program lasts more than 2**60 cycles, more "
+                            "than a schedule counts and than the longest "
+                            "program of the controller "
+                            "(Controller.max_program_duration)")
               : std::string("the program lasts more than 2**60 cycles, more "
                             "than a schedule counts"),
           word);
@@ -9575,6 +10554,8 @@ public:
             bind(p[1 + 2 * n + i], loop.getResult(argOf[i]));
         for (auto [device, index] : carriedLinks)
           links[device] = loop.getResult(index);
+        if (periodsStated) [[unlikely]]
+          applyLoopPeriod(regions.size() + 1, loop);
         break;
       }
       case kOpIfBegin: {
@@ -10727,8 +11708,8 @@ public:
         if (p[0] < 1)
           throw std::invalid_argument(
               "packed: longest program must be positive");
-        controllerLimit = p[0] < maxCycles;
-        maxCycles = std::min(maxCycles, p[0]);
+        controllerLimit = p[0] < mostCycles;
+        mostCycles = std::min(mostCycles, p[0]);
         break;
       }
 
@@ -10895,6 +11876,17 @@ public:
         break;
       }
 
+      case kOpLoopPeriod: {
+        // The period the loop whose body holds the record states
+        // (pulse.round_period); the loop gets it where it closes.
+        if (regions.empty() || !regions.back().isLoop)
+          throw std::invalid_argument(
+              "packed: a loop's period is stated outside the body of a loop");
+        noteLoopPeriod(!periodsStated, regions.size(), p, plen);
+        periodsStated = true;
+        break;
+      }
+
       default:
         throw std::invalid_argument("packed: unknown opcode " +
                                     std::to_string(opcode));
@@ -10933,7 +11925,7 @@ public:
     result.saysCouplingLines_ = 0;
 #endif
     if (!waitRepeats.empty())
-      result.length_ = {serialCycles, maxCycles, controllerLimit ? 1 : 0,
+      result.length_ = {serialCycles, mostCycles, controllerLimit ? 1 : 0,
                         std::move(waitRepeats),
                         waitInIf ? std::move(excess) : std::vector<int64_t>{}};
     return result;
@@ -10991,18 +11983,18 @@ public:
       throw nb::python_error();
     return nb::steal(made);
   }
-  /// The context another compiler's module is read into: this builder's,
-  /// or for a module that names a coupling line or a move line, one that
-  /// registers their ops (pulse/CouplingLines.h).
-  std::shared_ptr<mlir::MLIRContext> foreignContext(nb::handle module) {
+  /// The context another compiler's module is read into: one that runs its
+  /// work on the thread that asks for it (SharedContextPool::acquireForLoad),
+  /// which for a module that names a coupling line or a move line registers
+  /// their ops (pulse/CouplingLines.h).
+  static std::shared_ptr<mlir::MLIRContext> foreignContext(nb::handle module) {
     char *data = nullptr;
     Py_ssize_t size = 0;
-    if (PyBytes_Check(module.ptr()) &&
-        PyBytes_AsStringAndSize(module.ptr(), &data, &size) == 0 &&
-        (llvm::StringRef(data, size).contains("coupling_line") ||
-         llvm::StringRef(data, size).contains("move_line"))) [[unlikely]]
-      return SharedContextPool::acquireCoupled();
-    return ctx_;
+    bool coupled = PyBytes_Check(module.ptr()) &&
+                   PyBytes_AsStringAndSize(module.ptr(), &data, &size) == 0 &&
+                   (llvm::StringRef(data, size).contains("coupling_line") ||
+                    llvm::StringRef(data, size).contains("move_line"));
+    return SharedContextPool::acquireForLoad(coupled);
   }
   /// `read(context)`, again in a context with the simulation dialect (which
   /// registers coupling lines too) where the module holds an expectation and
@@ -11016,17 +12008,46 @@ public:
     }
     return read(context);
   }
-  nb::object load_callables(nb::handle module) {
-    return reading(foreignContext(module), [&](const auto &context) {
-      return loaded(
-          cudaq_pulse::loader::callables(context.get(), module.ptr()));
-    });
+  /// The module load() is given, read once (`held`) for load_callables,
+  /// load_link_names, load_function and load_function_from: parsed in the
+  /// context foreignContext picks and verified, with each call of a
+  /// definition of `definitions` that it does not hold resolved in place
+  /// (resolveDefinitionsIn; `lines` as it takes them). A rebind of a length
+  /// keeps it and loads copies of it (load_function_from).
+  PulseModule read_module(nb::handle module,
+                          const std::map<std::string, std::string> &definitions,
+                          const std::string &entry,
+                          const std::vector<std::pair<bool, bool>> &lines) {
+    // A call of a definition names a function the module does not hold
+    // until it is resolved: the module is verified after that.
+    const bool resolve = !definitions.empty();
+    PulseModule held =
+        reading(foreignContext(module), [&](const auto &context) {
+          return PulseModule(
+              context,
+              cudaq_pulse::loader::read(context.get(), module.ptr(), !resolve));
+        });
+    held.readBytes_ =
+        PyBytes_Check(module.ptr()) ? PyBytes_Size(module.ptr()) : 0;
+    if (resolve) {
+      nb::gil_scoped_release release;
+      if (!cudaq_pulse::resolveDefinitionsIn(*held.module_, definitions, entry,
+                                             lines))
+        cudaq_pulse::loader::verify(*held.module_);
+    }
+    return held;
   }
-  nb::object load_link_names(nb::handle module) {
-    return reading(foreignContext(module), [&](const auto &context) {
-      return loaded(
-          cudaq_pulse::loader::linkNames(context.get(), module.ptr()));
-    });
+  /// Whether `held`, a module read_module() read, is in the context a load
+  /// of `module` would read it into now: one the pool has retired is read
+  /// again, so that loads use contexts the pool retires.
+  bool held_here(PulseModule &held, nb::handle module) {
+    return held.ctx_ == foreignContext(module);
+  }
+  nb::object load_callables(PulseModule &held) {
+    return loaded(cudaq_pulse::loader::callables(*heldModule(held)));
+  }
+  nb::object load_link_names(PulseModule &held) {
+    return loaded(cudaq_pulse::loader::linkNames(*heldModule(held)));
   }
   nb::object load_submissions(nb::handle module) {
     return reading(foreignContext(module), [&](const auto &context) {
@@ -11034,71 +12055,57 @@ public:
           cudaq_pulse::loader::submissions(context.get(), module.ptr()));
     });
   }
-  /// load_function() of `held`, the module parse_foreign() read from
-  /// `module`, in its context: it is copied and loaded, and not parsed
-  /// again.
-  PulseModule load_function_from(PulseModule &held, nb::handle module,
-                                 nb::handle entry, double clock_ghz,
-                                 int64_t qudits, nb::handle latencies,
-                                 nb::handle keys, nb::handle devices) {
-    Py_ssize_t size =
-        PyBytes_Check(module.ptr()) ? PyBytes_Size(module.ptr()) : 0;
-    {
-      SharedContextPool::charge(held.ctx_.get(),
-                                static_cast<int64_t>(size / 8));
-      mlir::OwningOpRef<mlir::ModuleOp> copy;
-      {
-        // Without the GIL while it waits for the module's lock, as every
-        // other use of the lock does.
-        nb::gil_scoped_release release;
-        std::lock_guard<std::recursive_mutex> guard(*held.lock_);
-        copy = mlir::OwningOpRef<mlir::ModuleOp>(held.module_->clone());
-      }
-      PulseModule loaded(held.ctx_,
-                         cudaq_pulse::loader::function(
-                             held.ctx_.get(), module.ptr(), entry.ptr(),
-                             clock_ghz, qudits, latencies.ptr(), keys.ptr(),
-                             devices.ptr(), std::move(copy)));
-      loaded.noteCalls();
-      return loaded;
-    }
-  }
-  PulseModule load_function(nb::handle module, nb::handle entry,
+  /// The scheduled function `entry` of `held`, which it takes
+  /// (ModuleLoader.h, function).
+  PulseModule load_function(PulseModule &held, nb::handle entry,
                             double clock_ghz, int64_t qudits,
                             nb::handle latencies, nb::handle keys,
                             nb::handle devices) {
-    Py_ssize_t size =
-        PyBytes_Check(module.ptr()) ? PyBytes_Size(module.ptr()) : 0;
-    SharedContextPool::charge(ctx_.get(), static_cast<int64_t>(size / 8));
-    return reading(foreignContext(module), [&](const auto &context) {
-      PulseModule loaded(context, cudaq_pulse::loader::function(
-                                      context.get(), module.ptr(), entry.ptr(),
-                                      clock_ghz, qudits, latencies.ptr(),
-                                      keys.ptr(), devices.ptr()));
-      loaded.noteCalls();
-      return loaded;
-    });
+    heldModule(held);
+    return loadFunction(held, std::move(held.module_), entry, clock_ghz, qudits,
+                        latencies, keys, devices);
   }
-  /// `held`, a module parse_foreign() read from `module`, where it is still
-  /// in the context a load of `module` would read it into now; else
-  /// `module` parsed again there, so that its loads use contexts the pool
-  /// retires, as loads do.
-  nb::object held_here(nb::object held, nb::handle module) {
-    std::shared_ptr<mlir::MLIRContext> context = foreignContext(module);
-    if (nb::inst_ptr<PulseModule>(held)->ctx_ == context)
-      return held;
-    return nb::cast(parse_foreign(module), nb::rv_policy::move);
-  }
-  /// A module (assembly or bytecode) parsed as load_function() reads it, for
-  /// load_function(source=) to load again with other values.
-  PulseModule parse_foreign(nb::handle module) {
-    return reading(foreignContext(module), [&](const auto &context) {
-      return PulseModule(
-          context, cudaq_pulse::loader::parsed(context.get(), module.ptr()));
-    });
+  /// load_function() of a copy of `held`, which it keeps.
+  PulseModule load_function_from(PulseModule &held, nb::handle entry,
+                                 double clock_ghz, int64_t qudits,
+                                 nb::handle latencies, nb::handle keys,
+                                 nb::handle devices) {
+    heldModule(held);
+    mlir::OwningOpRef<mlir::ModuleOp> copy;
+    {
+      // Without the GIL while it waits for the module's lock, as every
+      // other use of the lock does.
+      nb::gil_scoped_release release;
+      std::lock_guard<std::recursive_mutex> guard(*held.lock_);
+      copy = mlir::OwningOpRef<mlir::ModuleOp>(held.module_->clone());
+    }
+    return loadFunction(held, std::move(copy), entry, clock_ghz, qudits,
+                        latencies, keys, devices);
   }
 
 private:
+  /// The module of `held`, which read_module() read; refused once
+  /// load_function() took it.
+  static mlir::OwningOpRef<mlir::ModuleOp> &heldModule(PulseModule &held) {
+    if (!held.module_)
+      throw std::invalid_argument("load: the module read was loaded already");
+    return held.module_;
+  }
+  static PulseModule loadFunction(PulseModule &held,
+                                  mlir::OwningOpRef<mlir::ModuleOp> module,
+                                  nb::handle entry, double clock_ghz,
+                                  int64_t qudits, nb::handle latencies,
+                                  nb::handle keys, nb::handle devices) {
+    SharedContextPool::charge(held.ctx_.get(),
+                              static_cast<int64_t>(held.readBytes_ / 8));
+    PulseModule loaded(held.ctx_,
+                       cudaq_pulse::loader::function(
+                           std::move(module), entry.ptr(), clock_ghz, qudits,
+                           latencies.ptr(), keys.ptr(), devices.ptr()));
+    loaded.noteCalls();
+    return loaded;
+  }
+
   /// Each expectation of `module` lets go of the lines that nothing but
   /// statements touch (fetched, and used by nothing after them): the program
   /// then holds the lines it would hold without them, which the passes drop
@@ -11851,14 +12858,13 @@ PyObject *cudaq_pulse::coupledControllerProgram(
     const std::shared_ptr<mlir::MLIRContext> &context, mlir::ModuleOp module,
     bool runTime, PyObject *parameters, PyObject *amplitudes,
     const std::optional<std::tuple<int64_t, int64_t, int64_t>> &own,
-    CoupledFailure &failure) {
+    bool segments, bool rolled, CoupledFailure &failure) {
   nb::object program;
   BorrowedModule borrowed(context, module, runTime);
   runCoupled(failure, [&] {
     program = borrowed.held.controller_program(
-        nb::handle(parameters), nb::handle(amplitudes), /*segments=*/false,
-        /*rolled=*/false, nb::none(), own, nb::none(),
-        /*exportable=*/false, nb::none());
+        nb::handle(parameters), nb::handle(amplitudes), segments, rolled,
+        nb::none(), own, nb::none(), /*exportable=*/false, nb::none());
   });
   return program.release().ptr();
 }
@@ -12256,6 +13262,8 @@ NB_MODULE(_cudaq_pulse_native, m) {
           setFrontendError(kExecutionError, PyExc_RuntimeError, e.what());
         } catch (const InvalidValue &e) {
           setFrontendError(kInvalidValueError, PyExc_ValueError, e.what());
+        } catch (const pulse::ValuesPastProgramLimit &e) {
+          setFrontendError(kInvalidValueError, PyExc_ValueError, e.what());
         } catch (const Unsupported &e) {
           cudaq_pulse::raiseUnsupported(e.what());
         } catch (const KernelRefused &e) {
@@ -12305,6 +13313,11 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "Give each coupling line of a loaded function what the control "
            "system and the quantum system say of it, as compile writes it, "
            "and follow its tone")
+      .def("check_program_limits", &PulseModule::check_program_limits,
+           nb::call_guard<nb::gil_scoped_release>(),
+           nb::arg("readout_latency") = 0,
+           "Check the scheduled program against the controllers' longest "
+           "programs (pulse.program_limits), as the schedule passes do")
       .def("lower_selects", &PulseModule::lower_selects,
            nb::call_guard<nb::gil_scoped_release>(), nb::arg("runtime"),
            "Keep the selects of the run-time parameter kinds given; run "
@@ -12321,6 +13334,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "Schedule pulse operations", nb::arg("policy"),
            nb::arg("max_drives") = 4, nb::arg("max_readouts") = 2,
            nb::arg("readout_latency") = 0, nb::arg("switch_penalty") = 0)
+      .def("holds_call", &PulseModule::holds_call,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "Whether the module holds a pulse.call")
       .def("event_count", &PulseModule::event_count, nb::arg("limit"),
            "The number of events event_tree(limit) lists or stands for, "
            "refusing what it refuses")
@@ -12372,6 +13388,32 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("fold_arithmetic", &PulseModule::fold_arithmetic,
            nb::call_guard<nb::gil_scoped_release>(),
            "Fold the arithmetic of constants in place; the schedule stays")
+      .def("keeps_lengths", &PulseModule::keeps_lengths,
+           "Whether a call may take the module kept for its lengths: the "
+           "schedule depends on some float arguments and not on all")
+      .def("kept_module", &PulseModule::kept_module, nb::arg("f64_args"),
+           nb::arg("schedule"), nb::arg("max_drives") = 4,
+           nb::arg("max_readouts") = 2, nb::arg("readout_latency") = 0,
+           nb::arg("switch_penalty") = 0,
+           "The module kept for the call's lengths, scheduled, or None")
+      .def_prop_rw("limits_hold", &PulseModule::limitsHold,
+                   &PulseModule::setLimitsHold,
+                   "Whether the limits hold for every call of this kept module")
+      .def_prop_rw("kept_events", &PulseModule::keptEvents,
+                   &PulseModule::setKeptEvents,
+                   "What the frontend keeps of this kept module's events")
+      .def("kept_peek", &PulseModule::kept_peek, nb::arg("f64_args"),
+           "The module the last kept_call() took, for a call with its "
+           "lengths; else None")
+      .def("length_positions", &PulseModule::length_positions,
+           "Where the lengths are among a call's float arguments")
+      .def("kept_call", &PulseModule::kept_call, nb::arg("f64_args"),
+           nb::arg("recurred") = false,
+           "kept_module() with the options keep_schedule() gave")
+      .def("keep_schedule", &PulseModule::keep_schedule, nb::arg("schedule"),
+           nb::arg("max_drives") = 4, nb::arg("max_readouts") = 2,
+           nb::arg("readout_latency") = 0, nb::arg("switch_penalty") = 0,
+           "The schedule options kept_call() schedules with")
       .def("with_values", &PulseModule::with_values, nb::arg("f64_args"),
            "This module with its float arguments replaced by these values, "
            "its schedule as it is")
@@ -12433,6 +13475,7 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("coupled_controller_program",
            &PulseModule::coupled_controller_program, nb::arg("parameters"),
            nb::arg("amplitudes"), nb::arg("own").none() = nb::none(),
+           nb::arg("segments") = false, nb::arg("rolled") = false,
            "controller_program() of a program that holds a coupling line, "
            "for the check of its controller's limits")
       .def("controller_check", &PulseModule::controller_check,
@@ -12487,6 +13530,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "iteration around it, rounds started, whether the loop was left)")
       .def("segment_boundaries", &PulseModule::segment_boundaries,
            "The variable and blocking waits that start new segments")
+      .def("loop_timings", &PulseModule::loop_timings,
+           "(trips, stated period or 0, first start, cycles between round "
+           "starts, cycles a round spans, enclosing row or -1, file, line) "
+           "of each scf.for, outer loops first")
       .def("timing_breaks", &PulseModule::timing_breaks,
            "The lines, the points where timing can move, one per kernel "
            "line, and the time reserved for each function's answers")
@@ -12647,36 +13694,39 @@ NB_MODULE(_cudaq_pulse_native, m) {
           "Read a PulseModule from what PulseModule.serialize returned",
           nb::arg("module"), nb::arg("source"), nb::arg("run_time"),
           nb::arg("rewrites"))
+      .def("read_module", &PulseModuleBuilder::read_module,
+           "A module (assembly or bytecode) read once for load_callables, "
+           "load_link_names, load_function and load_function_from, with each "
+           "call of a definition it does not hold resolved",
+           nb::arg("module"), nb::arg("definitions"), nb::arg("entry"),
+           nb::arg("lines"))
+      .def("held_here", &PulseModuleBuilder::held_here,
+           "Whether a module read_module read is in the context a load of "
+           "`module` reads into now",
+           nb::arg("held"), nb::arg("module"))
       .def("load_link_names", &PulseModuleBuilder::load_link_names,
-           "The names a module (assembly or bytecode) gives its links, by id",
-           nb::arg("module"))
+           "The names a module read_module read gives its links, by id",
+           nb::arg("held"))
       .def("load_submissions", &PulseModuleBuilder::load_submissions,
            "Every submission of a module (assembly or bytecode): its function, "
            "the cycles its schedule gives it and the cycles its link takes",
            nb::arg("module"))
       .def("load_callables", &PulseModuleBuilder::load_callables,
-           "The classical functions a module (assembly or bytecode) declares",
-           nb::arg("module"))
+           "The classical functions a module read_module read declares",
+           nb::arg("held"))
       .def("load_function", &PulseModuleBuilder::load_function,
-           "The scheduled function `entry` of a module (assembly or bytecode) "
-           "as a module whose main takes the function's qudits as slots",
-           nb::arg("module"), nb::arg("entry"), nb::arg("clock_ghz"),
+           "The scheduled function `entry` of a module read_module read, which "
+           "it takes, as a module whose main takes the function's qudits as "
+           "slots",
+           nb::arg("held"), nb::arg("entry"), nb::arg("clock_ghz"),
            nb::arg("qudits"), nb::arg("latencies"), nb::arg("keys"),
            nb::arg("devices"))
       .def("load_function_from", &PulseModuleBuilder::load_function_from,
-           "load_function of a module parse_foreign read, without parsing "
-           "it again",
-           nb::arg("held"), nb::arg("module"), nb::arg("entry"),
-           nb::arg("clock_ghz"), nb::arg("qudits"), nb::arg("latencies"),
-           nb::arg("keys"), nb::arg("devices"))
-      .def("held_here", &PulseModuleBuilder::held_here,
-           "A module parse_foreign read from `module`, or `module` parsed "
-           "again where its context is retired",
-           nb::arg("held"), nb::arg("module"))
-      .def("parse_foreign", &PulseModuleBuilder::parse_foreign,
-           "A module (assembly or bytecode) parsed as load_function reads it: "
-           "load_function_from loads a copy of it without parsing again",
-           nb::arg("module"));
+           "load_function of a copy of a module read_module read, which it "
+           "keeps",
+           nb::arg("held"), nb::arg("entry"), nb::arg("clock_ghz"),
+           nb::arg("qudits"), nb::arg("latencies"), nb::arg("keys"),
+           nb::arg("devices"));
 
   m.def(
       "build_stamp", [] { return std::string(cudaqPulseBuildStamp); },

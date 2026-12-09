@@ -10,6 +10,7 @@ import typing
 from collections.abc import Sequence
 
 import cudaq_pulse as pulse
+import numpy as np
 import pytest
 from cudaq_pulse import ControlSystem, classical
 from cudaq_pulse.classical import Link, wire
@@ -81,6 +82,26 @@ def test_dispatch_key_and_random_index_check_the_name(call, error, message):
     with pytest.raises(error, match=f"^a classical function name {message}"):
         call()
     assert classical.dispatch_key("_syndromes__3") == 0xABFCD049
+
+
+@pytest.mark.parametrize(
+    ("value", "error", "message"),
+    [
+        ("3", pulse.InvalidTypeError, "takes an int number of values, got '3'"),
+        (4.0, pulse.InvalidTypeError, "takes an int number of values, got 4.0"),
+        (True, pulse.InvalidTypeError, "takes an int number of values, got True"),
+        (None, pulse.InvalidTypeError, "takes an int number of values, got None"),
+        (1, pulse.InvalidValueError, "needs at least 2 values, got 1"),
+    ],
+)
+def test_random_index_validates_n(value, error, message):
+    with pytest.raises(error, match=message):
+        classical.random_index(value)
+
+
+def test_random_index_accepts_numpy_int():
+    fn = classical.random_index(np.int64(4))
+    assert isinstance(fn, classical.ClassicalFunction)
 
 
 def test_declaration_keeps_the_schema_and_timing():
@@ -415,6 +436,15 @@ def test_calling_outside_a_kernel_runs_the_body():
     with pytest.raises(TypeError, match="takes 1 positional arguments"):
         double(1, 2)
     assert echo([1]) == [1]
+
+
+def test_an_answer_shows_its_value_in_its_repr():
+    @pulse.classical(max_latency_ns=100)
+    def pair(x: float) -> tuple[float, int]:
+        return (2 * x, 1)
+
+    assert repr(double.submit(2.0)) == "<Answer 4.0>"
+    assert repr(pair.submit(1.5)) == "<Answer (3.0, 1)>"
 
 
 def test_external_function_has_no_body():

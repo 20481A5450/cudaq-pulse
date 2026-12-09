@@ -29,6 +29,8 @@ Each name is documented with its class or module:
   of format ``cudaq-pulse.system/2``; :meth:`cudaq_pulse.QuantumSystem.replace`
   keeps the definitions, and checks them again when it changes the program
   clock.
+- ``QuantumSystem.replace(mlir_definitions=...)`` gives the quantum system
+  other definitions, each a kernel or its text (see below).
 - :func:`cudaq_pulse.load` runs a definition where the module calls it by
   name and holds no function of that name; ``values=`` gives the values
   the module names in ``pulse.param_names``, and ``schedule=`` places the
@@ -37,6 +39,62 @@ Each name is documented with its class or module:
 - :meth:`cudaq_pulse.ScheduledKernel.rebind` gives a loaded program new
   numbers for its float values, nothing placed again, and new numbers for
   the values that set a length, scheduled again as a fresh load with them.
+
+Building the definitions
+------------------------
+
+``qs.replace(mlir_definitions=definitions)`` is the quantum system *qs* with
+*definitions*, all of them, by name: each a ``@pulse.kernel`` or its Pulse
+MLIR text. Adding, replacing and removing one are operations on the
+mapping ``qs.mlir_definitions`` reads, and ``as_dict()`` gives the system
+file to save:
+
+.. code-block:: python
+   :class: fragment
+
+   @pulse.kernel
+   def x(amplitude: float, q: Qudit):
+       drive(get_drive_line(q), square(40, amplitude))
+
+
+   @pulse.kernel
+   def mz(amplitude: float, q: Qudit):
+       return readout(get_readout_line(q), square(64, amplitude))
+
+
+   qs = qs.replace(mlir_definitions={**qs.mlir_definitions, "x": x, "mz": mz})
+   qs = qs.replace(mlir_definitions={**qs.mlir_definitions, "x": x_longer})
+   qs = qs.replace(
+       mlir_definitions={n: t for n, t in qs.mlir_definitions.items() if n != "mz"}
+   )
+   with open("my_device.json", "w") as file:
+       json.dump(qs.as_dict(), file, indent=1)
+
+A kernel is lowered on the new quantum system to the text the system keeps
+and ``mlir_definitions`` gives: its ``float`` parameters are the
+definition's ``f64`` values and its ``Qudit`` parameters the qudits it acts
+on, in order; it is scheduled as it compiles, and what it returns, nothing,
+a measurement or a tuple of measurements, are the definition's results.
+The function is named after the gate, and the module states the program
+clock and the values' names (``pulse.param_names``). A kernel that is not a
+definition is a problem at its path: a parameter that is neither ``float``
+nor ``Qudit``, a float the kernel needs while it traces (a length, or a
+Python ``if``), a return of anything but measurements, and what the check
+below refuses of its text, such as a loop it keeps. Text is taken as it is:
+a definition from another tool, or one no kernel writes.
+
+Each definition is checked as :meth:`cudaq_pulse.QuantumSystem.load` checks
+the block below, against the program clock: what reading the file would
+refuse is refused here, with a :class:`cudaq_pulse.QuantumSystemDefinitionError`
+that lists each problem at the path the file would give it. Given alone,
+the keyword keeps the rest of the quantum system, its calibration and
+registered name too, so the result equals the system
+:meth:`cudaq_pulse.QuantumSystem.from_dict` reads from its ``as_dict()``.
+An empty mapping gives a system without the block. Given with other
+changes, the definitions are checked on the variant's program clock. Given
+alone, the keyword refuses a quantum system at a drift age: it has the
+definitions of the system it drifts from, so give them to that one and drift
+it.
 
 The system-file block
 ---------------------

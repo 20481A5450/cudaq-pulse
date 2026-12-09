@@ -66,9 +66,11 @@ Annotations decide what a compilation depends on:
   qudit parameter to compile once for every placement. A time passed to a
   ``float`` parameter, or in a runtime ``list[float]``, is a ``TypeError``;
   see :ref:`durations`.
-- A ``float`` the program needs while it compiles -- one that sets a
-  waveform duration, goes through ``int()``, decides an ``if`` or bounds a
-  loop -- is specialized on as well. ``kernel.static_parameters`` and
+- A ``float`` the program needs while it compiles -- one that goes through
+  ``int()``, decides an ``if``, bounds a loop or sets the length of a
+  ``custom`` waveform -- is specialized on as well. One that sets the length
+  of a wait or of another waveform stays a runtime parameter
+  (:ref:`waveform-lengths`). ``kernel.static_parameters`` and
   ``kernel.runtime_parameters`` show the split.
 
 Return values
@@ -575,14 +577,14 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    kernel names its float parameters. A name the program does not have is
    refused.
 
-   A new number for a value that sets a length (a wait's, or a loaded
-   program's waveform length or loop trips) schedules the program again,
+   A new number for a value that sets a length (a wait's, a waveform's, or
+   a loaded program's loop trips) schedules the program again,
    from the module it holds: what follows the length moves, and the result
    is the program a fresh ``lower`` or ``load`` with that number gives, under
    every policy and control system. A loop that states no period follows
    the new length. A compiled kernel's float that sets a waveform's length
-   is specialized on, so it is no value of the program: give it to
-   ``lower``, which compiles the kernel again for it.
+   is a value of the program as a wait's is (:ref:`waveform-lengths`): a
+   new number schedules the program again and does not compile it again.
 
 .. code-block:: python
 
@@ -591,11 +593,15 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
    assert [e.start_cycles for e in stronger.schedule] == [e.start_cycles for e in call.schedule]
 
 ``.rescheduled``
-   Whether a call's float values set a wait length, so its times come from
-   scheduling the module again with them bound (see :ref:`wait-lengths`),
-   read-only: ``False`` for a call whose values move no op, which keeps the
-   module's times, and for a module scheduled without values. Reading it
-   does no work.
+   Whether a call's float values set a length (a wait's or a waveform's)
+   and stay values, so its times come from scheduling the module again with
+   them (see :ref:`wait-lengths` and :ref:`waveform-lengths`), read-only:
+   ``True`` also for a call that takes the module kept from an earlier call
+   with its lengths; ``False`` where the kernel is compiled for the length
+   instead (``length // 2``, ``custom``, ``replace_idle``,
+   ``space_updates``), for a call of a loaded program, for a call whose
+   values move no op, which keeps the module's times, and for a module
+   scheduled without values. Reading it does no work.
 
 ``.rescheduled_for_line_delays``
    Whether the module was compiled again with only other line delays,
@@ -717,8 +723,18 @@ lines or tones of two qudits, two tones made apart or two links as one
 result is refused, and so is a loop that yields another than it takes in:
 what follows would play on a line that depends on the path. A qudit picked
 by an operation such as ``arith.select``, or passed through a branch or a
-loop, is refused too. A controller with ``max_instructions`` or
-``max_program_duration`` is refused: ``load`` does not check those yet.
+loop, is refused too. The program is held to each controller's
+``max_program_duration`` as a compiled one is: the schedule, as written or
+as ``schedule=`` makes it, to the end of its last operation on that
+controller's lines, with the lines' delays, the feedback latency it waits
+after a readout, every round of a loop and the operations of every call;
+a longer one is refused with the error ``compile`` gives for it
+(``kernel 'shot' lasts 1004 cycles, more than controllers[0]'s
+max_program_duration of 500 ns (1000 cycles); ...``). It is held to each
+controller's ``max_instructions`` as a compiled one is: the events the
+controller's export lists, a rolled loop's body once on a controller that
+runs loops, each call's events written out; a program with more is refused
+(``ControllerLimitError``) with the words ``compile`` gives.
 
 On a control system with line delays (a line's ``delay_ns``, see
 :ref:`line-delays`) the schedule as written is in scheduled time, before
@@ -769,7 +785,13 @@ an ``scf.if``, a loop's carried value or the argument of a function a
 ``pulse.call`` runs. A schedule block, and a select whose condition no
 measurement gives (a value argument compared, say) and is not a constant,
 beside a coupling line are refused by name. Its exports
-are refused as a compiled program's are.
+are refused as a compiled program's are; a backend reads its pulses on
+coupling lines through the walk of the scheduled program. A call may hand
+its function coupling lines, as it hands drive and readout lines: a
+calibration definition that gets coupling lines (a flux CZ) is called with
+the coupling lines of its qudits, and the call is placed, with and without
+``schedule=``, by the function's use of each of its lines
+(:doc:`../architecture/calibration_database`).
 
 Assembly is the form to pass between different builds: it holds an
 operation's properties by name. Bytecode holds them by position, in the

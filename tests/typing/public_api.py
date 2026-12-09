@@ -44,6 +44,7 @@ from cudaq_pulse.quantum_systems import (
     ResidualZZ,
     VirtualZ,
 )
+from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
 from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
 from cudaq_pulse.summary import summary
@@ -64,6 +65,24 @@ assert_type(
 assert_type(pulse.QuantumSystem.from_dict(dev.as_dict()), pulse.QuantumSystem)
 assert_type(pulse.QuantumSystem.load("qpu.json"), pulse.QuantumSystem)
 assert_type(dev.mlir_definitions, Mapping[str, str])
+# A quantum system with other calibration definitions, by name.
+assert_type(dev.replace(mlir_definitions={"x": "module {}"}), pulse.QuantumSystem)
+assert_type(dev.replace(mlir_definitions={**dev.mlir_definitions}), pulse.QuantumSystem)
+dev.replace(mlir_definitions=["x"])  # type: ignore[arg-type]
+
+
+# A definition written as a kernel, beside definitions as text.
+@pulse.kernel
+def x_gate(amplitude: float, q: pulse.Qudit) -> None:
+    pulse.ops.drive(pulse.ops.get_drive_line(q), pulse.ops.square(40, amplitude))
+
+
+assert_type(dev.replace(mlir_definitions={"x": x_gate}), pulse.QuantumSystem)
+assert_type(
+    dev.replace(mlir_definitions={**dev.mlir_definitions, "x": x_gate, "y": "module {}"}),
+    pulse.QuantumSystem,
+)
+dev.replace(mlir_definitions={"x": 3})  # type: ignore[dict-item]
 pulse.quantum_system({"name": "transmon_surface17"})  # type: ignore[arg-type]
 pulse.quantum_system("transmon_surface17", [4, 5])  # type: ignore[call-arg, arg-type]
 assert_type(dev.qudits[0], pulse.Qudit)
@@ -94,6 +113,14 @@ rabi.lower(dev.qudits[0], ampl=0.5)  # type: ignore[call-arg]
 @pulse.kernel
 def spread(tau: float, *qudits: pulse.Qudit, amp: float = 0.1) -> None:
     pass
+
+
+@pulse.kernel(unroll_threshold=0)
+def periodic(q: pulse.Qudit) -> None:
+    for _ in range(3):
+        pulse.round_period(72)
+        pulse.round_period(36 * pulse.ns)
+        pulse.round_period(72.0)  # type: ignore[arg-type]
 
 
 spread(1.0)
@@ -320,6 +347,16 @@ assert_type(readout.replace(linewidth_hz=2.0e6), DispersiveReadout)
 DispersiveReadout(7.0e9)  # type: ignore[call-arg]
 DispersiveReadout(photon_number=4.0)  # type: ignore[call-arg]
 readout.linewidth_hz = 2.0e6  # type: ignore[misc]
+imaged = FluorescenceReadout(error_1to0=0.01, error_0to1=0.002)
+assert_type(imaged.error_1to0, float)
+assert_type(imaged.replace(error_0to1=0.0), FluorescenceReadout)
+FluorescenceReadout(0.01)  # type: ignore[call-arg]
+imaged.error_1to0 = 0.0  # type: ignore[misc]
+atoms_model = NeutralAtomModel(c6_hz_um6=862.69e9)
+assert_type(atoms_model.c6_hz_um6, float)
+assert_type(atoms_model.interaction_hz(5.0), float)
+assert_type(atoms_model.blockade_radius_um(1.0e6), float)
+atoms_model.c6_hz_um6 = 1.0  # type: ignore[misc]
 MicrowaveDrive(x_amplitude=0.2)  # type: ignore[call-arg]
 assert_type(Drive(amplitude_scale_rad_per_ns=0.2).amplitude_scale_rad_per_ns, float | None)
 assert_type(MicrowaveDrive().replace(amplitude_scale_rad_per_ns=0.2), MicrowaveDrive)
@@ -361,6 +398,15 @@ assert_type(pulse.quantum_systems.Offset(1.5e8) + 1.0, float)
 assert_type(pulse.quantum_systems.Offset(1.5e8) < pulse.quantum_systems.Offset(2.0e8), bool)
 PhysicalQudit(1, pulse.quantum_systems.Offset(1.5e8), 50.0, 30.0)
 assert_type(qpu.frequency_frame, str)
+assert_type(qpu.sites, tuple[tuple[float, ...], ...])
+assert_type(qpu.zones, Mapping[str, frozenset[int]])
+assert_type(PhysicalQudit(0, None, 0.0, 0.0, site=3).site, int | None)
+pulse.quantum_system(
+    name="zoned",
+    qudits={0: PhysicalQudit(0, None, 0.0, 0.0, site=0)},
+    sites=[(0.0, 0.0), (4.0, 0.0)],
+    zones={"entangling": range(1, 2)},
+)
 assert_type(qpu.qudits[0].get_calibration(pulse.gates.X90), DragPulse)
 gate: pulse.gates.Gate = pulse.gates.CZ
 
