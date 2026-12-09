@@ -1118,6 +1118,18 @@ def test_the_load_and_rebind_cases_measure_the_programs_they_say():
         return max(e.start_cycles + e.duration_cycles for e in program.schedule)
 
     assert end(rcp) > end(asap)
+    # 116 calls on drive lines of other delays, written out where they are
+    # placed, no two pulses of a line at once.
+    delayed = by_name["load_calls_delayed"].setup()(0)
+    assert cases._shot(4, 16).count("pulse.call @") == 116
+    assert "pulse.call" not in delayed.mlir()
+    for line in {e.line for e in delayed.schedule}:
+        spans = sorted(
+            (e.start_cycles, e.duration_cycles)
+            for e in delayed.schedule
+            if e.line == line and e.kind != "wait"
+        )
+        assert all(a + n <= b for (a, n), (b, _) in zip(spans, spans[1:], strict=False))
     loop = by_name["load_kept_loop"].setup()(0)
     text = loop.mlir()
     assert text.count("scf.for") == 1 and text.count("scf.if") == 1

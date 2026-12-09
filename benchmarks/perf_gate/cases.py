@@ -220,6 +220,14 @@ def _amplitude(q, amp: float):
     drive(d, gaussian(44, amp, 10.0))
 
 
+@pulse.kernel
+def _length_and_amplitude(q, tau: float, amp: float):
+    d = get_drive_line(q)
+    drive(d, gaussian(40, amp, 10.0))
+    wait(d, tau * pulse.ns)
+    drive(d, square(tau * pulse.ns, amp))
+
+
 def _tone_list(iteration_count: int) -> Any:
     # tests/kernel/ir_corpus.py: tone_list_loop.
     @pulse.kernel
@@ -348,6 +356,15 @@ def _specialize_amplitude() -> Op:
     compiled = pulse.compile(_amplitude, quantum_system=_DEVICE)
     compiled.lower(Q[0], 0.1)
     return lambda i: compiled.lower(Q[0], 0.01 * (i + 1)).mlir()
+
+
+def _specialize_length_and_amplitude() -> Op:
+    compiled = pulse.compile(_length_and_amplitude, quantum_system=_DEVICE)
+    compiled.lower(Q[0], 8.0, 0.1)
+    compiled.lower(Q[0], 12.0, 0.1)
+    # Two lengths in turn, each call with a new amplitude: a call takes the
+    # module kept for its lengths and puts its amplitude in.
+    return lambda i: compiled.lower(Q[0], 8.0 + 4.0 * (i % 2), 0.01 * (i + 1)).mlir()
 
 
 def _submit() -> Op:
@@ -560,6 +577,38 @@ def _load_calls_rcp() -> Op:
     return _load_calls("rcp", machine)
 
 
+# 4 qudits, 16 rounds: 116 calls, on lines of other delays.
+_DELAYED_ROUNDS = 16
+
+
+def _load_calls_delayed() -> Op:
+    # The drive lines of qudits 1 and 3 play late, by other delays: a
+    # call's footprint is as played on its own lines, measured once for each
+    # definition and each delays of the lines a call is given.
+    from cudaq_pulse.controller import DriveLine
+
+    system = _calibrated()
+    machine = ControlSystem(
+        controllers=[
+            Controller(
+                clock_ghz=_DEVICE.clock_ghz,
+                drive_lines=[0, DriveLine(1, delay_ns=2.0), 2, DriveLine(3, delay_ns=5.0)],
+                readout_lines=[0, 1, 2, 3],
+            )
+        ]
+    )
+    text = _shot(_SHOT_QUDITS, _DELAYED_ROUNDS)
+    qudits = system.qudits[:_SHOT_QUDITS]
+    return lambda i: pulse.load(
+        text,
+        entry="shot",
+        qudits=qudits,
+        control_system=machine,
+        schedule="asap",
+        values=_SHOT_VALUES,
+    )
+
+
 def _kept_loop(trips: int) -> str:
     """A loop of *trips* rounds, kept as a loop: a drive on qudit 0, a
     readout of qudit 1 after it, and a drive on qudit 0 if the readout's
@@ -695,6 +744,13 @@ CASES: tuple[Case, ...] = (
         sizes=_mlir_bytes,
     ),
     Case(
+        "specialize_length_and_amplitude",
+        "a call's MLIR text with a kept length and a new amplitude (two lengths in turn)",
+        _specialize_length_and_amplitude,
+        20,
+        sizes=_mlir_bytes,
+    ),
+    Case(
         "submit",
         "a classical function's submit().result() outside a kernel (1 bit + 5 floats)",
         _submit,
@@ -752,6 +808,13 @@ CASES: tuple[Case, ...] = (
         "load_calls_rcp",
         "load the same shot under one drive at a time (rcp)",
         _load_calls_rcp,
+        3,
+        sizes=_op_count,
+    ),
+    Case(
+        "load_calls_delayed",
+        "load a shot of 116 calls on drive lines of other delays (asap)",
+        _load_calls_delayed,
         3,
         sizes=_op_count,
     ),

@@ -69,6 +69,20 @@ assert_type(dev.mlir_definitions, Mapping[str, str])
 assert_type(dev.replace(mlir_definitions={"x": "module {}"}), pulse.QuantumSystem)
 assert_type(dev.replace(mlir_definitions={**dev.mlir_definitions}), pulse.QuantumSystem)
 dev.replace(mlir_definitions=["x"])  # type: ignore[arg-type]
+
+
+# A definition written as a kernel, beside definitions as text.
+@pulse.kernel
+def x_gate(amplitude: float, q: pulse.Qudit) -> None:
+    pulse.ops.drive(pulse.ops.get_drive_line(q), pulse.ops.square(40, amplitude))
+
+
+assert_type(dev.replace(mlir_definitions={"x": x_gate}), pulse.QuantumSystem)
+assert_type(
+    dev.replace(mlir_definitions={**dev.mlir_definitions, "x": x_gate, "y": "module {}"}),
+    pulse.QuantumSystem,
+)
+dev.replace(mlir_definitions={"x": 3})  # type: ignore[dict-item]
 pulse.quantum_system({"name": "transmon_surface17"})  # type: ignore[arg-type]
 pulse.quantum_system("transmon_surface17", [4, 5])  # type: ignore[call-arg, arg-type]
 assert_type(dev.qudits[0], pulse.Qudit)
