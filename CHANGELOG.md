@@ -13,6 +13,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
+  Coupled qudits get different colours, and each window's fill is traced as
+  `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
+  different fills: orthogonal Walsh flip trains keep none of the ZZ between
+  two coupled qudits whose windows coincide, or one flip train offset by
+  colour keeps a part of it. `stagger=True` colours each qudit;
+  `stagger=[(a, b), (c, d)]` gives each group one colour (its qudits flip
+  alike). The colours come from the quantum system's couplings and
+  `residual_zz` entries, weighted by each pair's ZZ rate, E11 - E10 - E01 +
+  E00 of the pair's own Hamiltonian (three levels each under the exchange,
+  eleven and twelve under a coupling's own `operator=`, kept when the two
+  agree, read again when the matrix that operator gives at twelve levels
+  changes, and a compiled program recoloured at its next `lower`); a pair
+  under a millihertz is not coloured apart, one of unknown rate (a coupling
+  with `strength_hz=None`) weighs as the largest known, and with no rate
+  known every pair weighs alike. A ZZ mediated by a coupler or bus listed
+  as a qudit of its own belongs in `residual_zz`. Only the qudits whose
+  lines the program uses (those with idle windows) and the rule may fill
+  are coloured, ties going to the more coupled qudit, then the first. Each
+  window's `result` names its colour: `"filled by walsh(), colour 1 of
+  2"`, and a fill with fewer patterns than colours fails with an error
+  naming the colour and the count. A staggered fill takes three
+  parameters, is centred (`align` other than `"center"` is an
+  `InvalidValueError`), and the rule's equality, hash, repr and pickle
+  carry the stagger.
 - **A device's gates written as kernels.** `QuantumSystem.replace(
   mlir_definitions=...)` takes a `@pulse.kernel` wherever it takes a
   definition's text: `qs.replace(mlir_definitions={"x": x, "mz": mz})`. The
@@ -2582,6 +2607,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`replace_idle` fills a rolled loop of one round.** A window bounded by
+  syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
+  trip, "the program has no statement to write it before or after", while
+  two or more trips filled every round: the sync's shift per round was read
+  only from a second copy of the loop, which a loop of one round has none
+  of. The one round is now filled as each round of more is. So a window
+  in such a loop's body that ends the program is now filled at one round,
+  also with `trailing=False`, as it always was at two or more: a window in
+  a loop body where the qudit has an operation of its own is neither
+  leading nor trailing.
 - **A tone played on lines of other delays keeps its pulses apart.** The
   schedule kept a tone's pulses apart before the lines' delays moved them,
   so a qudit's tone driven on another qudit's delayed line could still be
