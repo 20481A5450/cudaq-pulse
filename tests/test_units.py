@@ -351,7 +351,9 @@ def test_a_float_argument_compiled_into_a_duration_follows_the_same_rule():
         drive(d, square(tau, 0.1))
 
     assert k.lower(Q[0], 8.0) is not None
-    with pytest.raises(pulse.CompilationError, match="duration is 0 cycles; a waveform lasts"):
+    # The length is the call's: each call checks it.
+    message = "= 0.0 clock cycles; a waveform lasts at least 1 cycle"
+    with pytest.raises(pulse.InvalidValueError, match=message):
         k.lower(Q[0], 0.0)
 
 
@@ -569,9 +571,8 @@ def test_a_list_float_element_can_be_a_duration_like_a_float_parameter():
         drive(d, square(widths[0], 0.1))
         wait(d, widths[1])
 
-    with pytest.warns(pulse.PulseWarning, match="'widths'"):
-        assert _events(k.lower(Q[0], [16.0, 8.0])) == [("drive", 0, 16), ("wait", 16, 8)]
-    assert "widths" in k.static_parameters
+    assert _events(k.lower(Q[0], [16.0, 8.0])) == [("drive", 0, 16), ("wait", 16, 8)]
+    assert "widths" in k.runtime_parameters
     assert _events(k.lower(Q[0], [12.0, 4.0])) == [("drive", 0, 12), ("wait", 12, 4)]
 
 

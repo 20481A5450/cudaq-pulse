@@ -120,7 +120,7 @@ Neutral atoms
 -------------
 
 .. automodule:: cudaq_pulse.quantum_systems.neutral_atom
-   :members: NeutralAtomModel, FluorescenceReadout
+   :members: NeutralAtomModel, FluorescenceReadout, atom_array
 
 Calibrations and the transmon circuit model
 -------------------------------------------
