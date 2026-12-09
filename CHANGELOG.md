@@ -2623,6 +2623,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A number a measured `if` chooses gets the answer of the classical call
+  it is sent to.** The call ran in each arm of an `if` on the measurement,
+  but its answer was taken after the `if`, where nothing that reads a call
+  looks for it: simulation played the answer as 0, `classical_report()`
+  gave `taken_cycles=None`, and the schedule ignored `result(timeout=...)`
+  and placed the answer at the function's `max_latency_ns`. The call now
+  takes its answer in each arm, with the ops up to the last that uses it,
+  as a kernel that writes the call in both arms does.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
   trip, "the program has no statement to write it before or after", while
