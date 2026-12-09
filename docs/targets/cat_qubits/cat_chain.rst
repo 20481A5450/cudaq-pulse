@@ -151,13 +151,20 @@ loss flips the cat's parity at ``kappa_1 |alpha|^2`` and takes the
 coherence down, to 0.470 after 1 us; the cat stays in its two code
 states, as the small leakage shows.
 
+The pump's tone follows the tones of the storage and the buffer. A phase
+change of the storage tone by pi, the cat's ``X``, turns the pump by two
+pi and leaves the hold as it was. A frequency change of the buffer's tone
+moves the pump's tone with it: the buffer is then driven off its own
+frequency, and the hold makes the cat more slowly.
+
 The buffer left out
 -------------------
 
-The buffer loses its photons ten times faster than the pump moves them,
-so it follows the storage: ``CatModel(..., buffer="eliminated")`` leaves
-it out and gives the storage the jump operator ``sqrt(kappa_2) (a^2 -
-alpha^2)`` that the buffer makes, read from the same program. The
+The buffer loses its photons faster than the pump moves them, so it
+follows the storage: ``CatModel(..., buffer="eliminated")`` leaves it out
+and gives the storage the jump operator ``sqrt(kappa_2) (a^2 - alpha^2)``
+that the buffer makes, read from the same program. It is refused where the
+pump is too strong for that, past ``4 g2^2 / kappa_b^2 = 0.25``. The
 register is then the storage alone:
 
 .. code-block:: python
@@ -167,6 +174,7 @@ register is then the storage alone:
    )
    e0, f0 = reduced.qudit("C0"), reduced.qudit("B0")
    eliminated = pulse.simulate(hold, e0, f0, 1.0, buffer_amplitude, 1 * pulse.us)
+   print(f"kappa_b / g2: {kappa_b_hz / g2_hz:.2f}, 4 g2^2 / kappa_b^2: {kappa_2_hz / kappa_b_hz:.3f}")
    for name, result, qudit in (("modeled", held, c0), ("eliminated", eliminated, e0)):
        state = result.code_state(qudit)
        print(
@@ -177,12 +185,75 @@ register is then the storage alone:
 .. code-block:: text
    :class: output
 
+   kappa_b / g2: 9.95, 4 g2^2 / kappa_b^2: 0.040
    modeled: levels (20, 4), leakage 0.0014, coherence 0.470
    eliminated: levels (20,), leakage 0.0011, coherence 0.469
 
 The two agree to the order of what the elimination leaves out, the
-buffer's own share of the photons. A chain of three cats is 512,000 levels with its
-buffers and 8,000 without them.
+buffer's own share of the photons. The register without the buffers is
+simulated as a density matrix only, up to the model's ``dense_up_to``
+levels; with the buffers modeled, a larger register is simulated by
+trajectories. For the whole of ``cat_chain:3``:
+
+.. code-block:: python
+
+   counts = {q: model.levels_of(q) for q in system.physical_qudits}
+   buffers = set(model.cats.values())
+   with_buffers = math.prod(counts.values())
+   without = math.prod(n for q, n in counts.items() if q not in buffers)
+   print(f"cat_chain:3 with its buffers: {with_buffers:,} levels")
+   print(f"cat_chain:3 without them: {without:,} levels, dense_up_to {model.dense_up_to}")
+
+.. code-block:: text
+   :class: output
+
+   cat_chain:3 with its buffers: 2,048,000 levels
+   cat_chain:3 without them: 32,000 levels, dense_up_to 512
+
+A program on a few of its qudits simulates only those. Two cats of
+``cat_chain:2`` held at once, with their buffers left out, are a register of
+their two storages:
+
+.. code-block:: python
+
+   two = pulse.quantum_system("cat_chain:2")
+   two = two.replace(
+       model=CatModel(
+           cats={0: 1, 2: 3}, photons=4.0, levels={0: 20, 1: 4, 2: 20, 3: 4, 4: 2},
+           buffer="eliminated",
+       )
+   )
+
+
+   @pulse.kernel
+   def hold_both(s0, b0, s1, b1, buffer_drive: float, duration):
+       p0, p1 = get_coupling_line(s0, b0), get_coupling_line(s1, b1)
+       d0, d1 = get_drive_line(b0), get_drive_line(b1)
+       sync(get_drive_line(s0), d0, p0, get_drive_line(s1), d1, p1)
+       drive(p0, square(duration, 1.0), tone=p0.tone)
+       drive(d0, square(duration, buffer_drive))
+       drive(p1, square(duration, 1.0), tone=p1.tone)
+       drive(d1, square(duration, buffer_drive))
+
+
+   cats = [two.qudit(label) for label in ("C0", "B0", "C1", "B1")]
+   both = pulse.simulate(hold_both, *cats, buffer_amplitude, 1 * pulse.us)
+   print(f"levels {both.dims}")
+   for label, storage in (("C0", cats[0]), ("C1", cats[2])):
+       state = both.code_state(storage)
+       coherence = state.density_matrix[0, 1].real
+       print(f"{label}: leakage {state.leakage:.4f}, coherence {coherence:.3f}")
+
+.. code-block:: text
+   :class: output
+
+   levels (20, 20)
+   C0: leakage 0.0011, coherence 0.469
+   C1: leakage 0.0011, coherence 0.469
+
+With the buffers modeled, the same program is a register of each storage
+and its buffer, above ``dense_up_to``, and is simulated by trajectories,
+each mean with its statistical error.
 
 Parity checks
 -------------

@@ -198,7 +198,8 @@ The gates, and how each is driven
      - A phase change of the storage tone by pi: every later pulse sees
        ``|alpha>`` as ``|-alpha>``. The stabilization, at twice the
        frequency, turns by 2 pi and is unchanged. It takes no time.
-     - The phase change is built (below), and turns a held cat's tone too.
+     - The phase change is built (below). The pump's tone follows it, so a
+       held cat stays held.
    * - Prepare ``|+>``
      - Switch the stabilization on with the storage empty: the two-photon
        process keeps the parity and makes the even cat.
@@ -688,7 +689,9 @@ is one stochastic state vector, and every value a simulation returns is a
 mean over shots with its statistical error. A transmon program keeps the
 density matrix. ``CatModel(..., buffer="eliminated")`` leaves each buffer
 out and gives its storage the two-photon loss the buffer makes, which
-takes the buffer's factor of |c-buffer-levels| out of every register.
+takes the buffer's factor of |c-buffer-levels| out of every register; it
+simulates the rest as a density matrix only, up to ``dense_up_to``
+levels, and refuses larger registers.
 
 How it maps onto the library
 ----------------------------

@@ -22,10 +22,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `|-alpha>`, `alpha = sqrt(photons)`. A register of at most `dense_up_to`
   levels in all (512 by default) is simulated as a density matrix, a larger
   one by trajectories. `buffer="eliminated"` leaves each buffer out of the
-  simulation and gives its storage the jump operator `sqrt(kappa_b) F /
-  Gamma` the buffer makes, `F` the pump's and the drive's part that raises
-  the buffer, read from the same program at every step (CPU, density
-  matrix, no measurements, shots or classical calls). A system file holds
+  simulation and gives its storage the jump operator `sqrt(2 Gamma /
+  (Gamma^2 + w^2)) F_w` and the shift the buffer makes, `F_w` the pump's
+  and the drive's part that raises the buffer turning at `w` against it and
+  Gamma its coherence decay rate, read from the same program at every step.
+  It refuses a pump past `4 g2^2 / kappa_b^2 = 0.25`, and simulates a
+  density matrix of at most `dense_up_to` levels without the buffers, on
+  the CPU, with a step chosen from the terms it keeps; no measurements,
+  shots or classical calls. A system file holds
   the model as `{"kind": "cat", "cats", "photons", "levels",
   "dense_up_to", "buffer"}` and a storage-buffer coupling as a plain
   coupling, its pump under `"controls"`, in format `cudaq-pulse.system/1`;

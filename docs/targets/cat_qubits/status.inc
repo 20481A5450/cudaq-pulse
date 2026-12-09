@@ -80,8 +80,8 @@
      - ``CatModel(cats={storage: buffer}, photons=...)`` makes each
        storage-buffer coupling the two-photon exchange and builds the code
        states; ``buffer="eliminated"`` simulates the storages alone, with
-       the two-photon loss the buffer makes, on the CPU, without
-       measurements. A system file holds it (``"kind": "cat"``).
+       the two-photon loss the buffer makes, as a density matrix of at most
+       ``dense_up_to`` levels on the CPU, without measurements. A system file holds it (``"kind": "cat"``).
        ``cat_chain:N`` is N cats and N - 1 parity ancillas
        (:doc:`/targets/cat_qubits/cat_chain`); its hold is a kernel with its values passed
        in (:example:`cat/stabilized_cat.py`).
