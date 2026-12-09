@@ -80,6 +80,8 @@ nanobind_add_module(
   # Last of all: cutting a program into windows (pulse-program-window), which
   # only a program too long for its controller runs.
   $<TARGET_OBJECTS:CudaqPulseProgramWindow>
+  # Last too: what backends._drive_tones reads.
+  DriveTones.cpp
 )
 
 # It derives from an LLVM class, whose type information an LLVM built

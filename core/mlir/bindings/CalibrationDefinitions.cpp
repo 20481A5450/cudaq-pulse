@@ -221,6 +221,76 @@ std::map<std::string, std::string> checkDefinitions(const Definitions &given,
   return found;
 }
 
+/// The definition `name` that the module a kernel compiles to, `text` (its
+/// runtime qudits and float values the function's arguments), makes: its one
+/// function, named `name`, returning the measurements of the readouts
+/// numbered `returned`, in that order, as the kernel returns them; of the
+/// module's attributes only its program clock and the names of its float
+/// values kept, and none on the arguments.
+std::string definitionOfKernel(const std::string &text, const std::string &name,
+                               const std::vector<int64_t> &returned) {
+  Scratch scratch;
+  mlir::ParserConfig config(&scratch.context);
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
+  if (!module)
+    throw std::invalid_argument("the kernel's module does not parse:" +
+                                scratch.taken());
+  std::string why;
+  mlir::func::FuncOp definition = definitionOf(*module, why);
+  if (!definition)
+    throw std::invalid_argument("the kernel's module " + why);
+  if (definition.isExternal())
+    throw std::invalid_argument("the kernel's function has no body");
+
+  // A definition holds a few readouts: each found by a scan of them.
+  llvm::SmallVector<std::pair<int64_t, mlir::Value>> measured;
+  definition.walk([&](pulse::ReadoutOp readout) {
+    // As cudaq-pulse/Analysis/Timing.h numbers readouts (kReadoutNumberAttr).
+    auto number =
+        readout->getAttrOfType<mlir::IntegerAttr>("pulse.readout_number");
+    int64_t place = static_cast<int64_t>(measured.size());
+    measured.emplace_back(number ? number.getInt() : place,
+                          readout->getResult(2));
+  });
+  llvm::SmallVector<mlir::Value> results;
+  for (int64_t number : returned) {
+    mlir::Value found;
+    for (const auto &[at, value] : measured)
+      if (at == number)
+        found = value;
+    if (!found)
+      throw std::invalid_argument("the kernel returns readout " +
+                                  std::to_string(number) +
+                                  ", which its function does not hold");
+    results.push_back(found);
+  }
+  mlir::Operation *end = definition.getBody().back().getTerminator();
+  end->setOperands(results);
+  definition.setFunctionType(
+      mlir::FunctionType::get(&scratch.context, definition.getArgumentTypes(),
+                              mlir::ValueRange(results).getTypes()));
+  definition.removeArgAttrsAttr();
+  definition.removeResAttrsAttr();
+  definition.setSymName(name);
+
+  mlir::NamedAttrList kept;
+  if (auto system = pulse::controlSystemOf(*module)) {
+    auto clock = pulse::controlSystemAt(&scratch.context, system.clockGHz());
+    kept.set(pulse::kControlSystemAttr, clock ? clock : system);
+  }
+  if (mlir::Attribute names = (*module)->getAttr("pulse.param_names"))
+    kept.set("pulse.param_names", names);
+  module->setSymNameAttr({});
+  (*module)->setDiscardableAttrs(kept.getDictionary(&scratch.context));
+  if (mlir::failed(mlir::verify(*module)))
+    throw std::invalid_argument("the kernel's definition does not verify:" +
+                                scratch.taken());
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  module->print(os);
+  return out;
+}
+
 /// The value `value` is the next version of, or null: through a loop's
 /// iteration argument and result, an if's result (its `then` arm), a sync,
 /// and any other op's result of a line's type (its operand of that type in
@@ -740,6 +810,17 @@ void registerCalibrationDefinitions(nb::module_ &m) {
       nb::arg("definitions"), nb::arg("clock_ghz"),
       "Per definition of a system file's calibrations, by name, why the "
       "callee step does not take it, or an empty string");
+  m.def(
+      "definition_of_kernel",
+      [](const std::string &text, const std::string &name,
+         const std::vector<int64_t> &returned) {
+        nb::gil_scoped_release release;
+        return definitionOfKernel(text, name, returned);
+      },
+      nb::arg("module"), nb::arg("name"), nb::arg("returned"),
+      "The text of the definition `name` a kernel's module with runtime "
+      "qudits makes, returning the measurements of the readouts numbered "
+      "`returned`");
   m.def(
       "resolve_definitions",
       [](nb::bytes module, const Definitions &given, const std::string &entry,

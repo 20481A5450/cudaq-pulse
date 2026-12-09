@@ -687,7 +687,11 @@ class PackedIRBuilder:
                 if width_raw.__class__ is not int or width_raw < 0 or width_raw > MAX_CYCLES:
                     self._times(wf_name, a)
                     width_raw = a.get("width", 0)
-                    if not is_symbolic(width_raw):
+                    if is_symbolic(width_raw):
+                        from .._waits import WaveformLengthValue
+
+                        width_raw = WaveformLengthValue(wf_name, 0, width_raw)
+                    else:
                         width_raw = _as_i64(width_raw, "gaussian_square flat-top width")
                 if not is_symbolic(dur) and not is_symbolic(width_raw):
                     if width_raw < 0 or width_raw >= dur:
@@ -1339,6 +1343,10 @@ class PackedIRBuilder:
                 )
             )
         ):
+            # A waveform's length: kept a value of the module (_waits).
+            length = getattr(value, "length_vid", None)
+            if length is not None:
+                return length(self)  # type: ignore[no-any-return]
             names = parameter_names(value)
             located = self.locate_structural
             if located and not located.isdisjoint(names) and not self.structural.issuperset(names):
@@ -1592,7 +1600,12 @@ class PackedIRBuilder:
         if wf_name != "custom_samples":
             self._times(wf_name, attrs)
         dur_raw = attrs.get("duration", 0)
-        return dur_raw if is_symbolic(dur_raw) else _as_i64(dur_raw, f"{wf_name} duration")
+        if is_symbolic(dur_raw):
+            # A length float arguments may set (_waits.WaveformLengthValue).
+            from .._waits import WaveformLengthValue
+
+            return WaveformLengthValue(wf_name, dur_raw)
+        return _as_i64(dur_raw, f"{wf_name} duration")
 
     # *value*, a waveform's shape time (sigma or beta) in operand *slot*,
     # in program cycles.

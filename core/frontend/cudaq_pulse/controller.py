@@ -737,6 +737,10 @@ def _failed(what: str) -> ExecutionError:
     return ExecutionError(f"the controller fails the run: {what}")
 
 
+# sample_waveform's rates as fractions, by the float of the rate.
+_RATE_FRACTIONS: dict[float, Any] = {}
+
+
 def sample_waveform(
     node: Mapping[str, Any], duration_cycles: int, samples_per_cycle: float = 1
 ) -> npt.NDArray[np.complex128]:
@@ -779,9 +783,14 @@ def sample_waveform(
             f"samples_per_cycle must be a positive finite number, got {samples_per_cycle!r}"
         )
     # The rate as the decimal it is written as, so that rates such as 2.4
-    # samples per cycle divide exactly.
+    # samples per cycle divide exactly; made once for each rate.
+    fraction = _RATE_FRACTIONS.get(rate)
+    if fraction is None:
+        if len(_RATE_FRACTIONS) >= 64:
+            _RATE_FRACTIONS.clear()
+        fraction = _RATE_FRACTIONS[rate] = Fraction(repr(rate))
     try:
-        return _sample(node, cycles, Fraction(repr(rate)), np.empty)
+        return _sample(node, cycles, fraction, np.empty)
     except (TypeError, LookupError, AttributeError):
         error = _first_not_a_node(node)
         if error is None:
@@ -1075,7 +1084,7 @@ def _walk(
                     exportable=values,
                 )
     if own is not None:
-        from . import _clocks
+        _clocks = _CLOCKS or _load_clocks()
 
         if waveforms and ratio != 1:
             # The events of one op share its waveform's parameters.
@@ -1086,7 +1095,7 @@ def _walk(
                 if tree is not None:
                     _clocks._scale(tree, factor, scaled)
         if _computes_at_run_time(lowered):
-            from . import _clocks
+            _clocks = _CLOCKS or _load_clocks()
 
             for event in events:
                 if event["kind"] in _clocks._GRIDDED:
@@ -4066,10 +4075,33 @@ def _compile_check(
     return found, not unresolved
 
 
+# The _clocks module, imported once _walk first needs it.
+_CLOCKS: Any = None
+
+
+def _load_clocks() -> Any:
+    global _CLOCKS
+    from . import _clocks
+
+    _CLOCKS = _clocks
+    return _clocks
+
+
+# compiler._over_concurrency, imported once it is first needed.
+_OVER_CONCURRENCY: Any = None
+
+
+def _load_over_concurrency() -> Any:
+    global _OVER_CONCURRENCY
+    from .compiler import _over_concurrency as over
+
+    _OVER_CONCURRENCY = over
+    return over
+
+
 def _call_violations(lowered: ScheduledKernel) -> Sequence[str]:
     """The limits one call's values exceed, as its export checks them."""
-    from .compiler import _over_concurrency
-
+    over_concurrency = _OVER_CONCURRENCY or _load_over_concurrency()
     found = _system_call_violations(lowered)
     machine = lowered.options.machine
     counted = _instruction_violations(lowered, machine.controller, machine._system)
@@ -4080,7 +4112,7 @@ def _call_violations(lowered: ScheduledKernel) -> Sequence[str]:
             from ._loops import joined
 
             found = joined(found, counted)
-    over = _over_concurrency(lowered)[0]
+    over = over_concurrency(lowered)[0]
     if over and type(over) is not list:
         from ._loops import joined
 
