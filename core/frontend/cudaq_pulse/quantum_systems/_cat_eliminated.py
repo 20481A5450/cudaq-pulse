@@ -4,28 +4,31 @@
 
 A buffer that loses its photons much faster than the pump and its drive
 move them follows them. Write the Hamiltonian's terms that raise the buffer
-as ``F_w b^dagger + h.c.``, ``F_w`` turning at ``w`` in the buffer's
-reference (the pump's ``g2 a^2`` and the drive's ``eps_d``, both at ``w =
-0`` on resonance), and let Gamma be the decay rate of the buffer's 0-1
-coherence (``kappa_b / 2`` without pure dephasing). The buffer then sits at
-``b = -i F_w / (Gamma + i Delta)`` and is excited at the rate ``2 Gamma
-|F_w|^2 / (Gamma^2 + w^2)``, every excitation leaving through its loss: the
-storage gets the jump operator ``sqrt(2 Gamma / (Gamma^2 + w^2)) F_w`` for
-each ``w`` and the shift ``-w F_w^dagger F_w / (Gamma^2 + w^2)``. On
-resonance and without pure dephasing the jump is ``2 (g2 a^2 + eps_d) /
-sqrt(kappa_b)``: ``kappa_2 = 4 g2^2 / kappa_b``. ``F_w`` is read from the
-same lowered program the modeled buffer simulates, at each step, so a pump
-or a drive that changes in time, or a buffer tone moved in frequency (which
-the pump's tone follows), changes the jump operator with it.
+as ``F b^dagger + h.c.``, ``F = sum_w F_w`` with ``F_w`` the parts the
+buffer sees turning at ``w`` (the pump's ``g2 a^2`` and the drive's
+``eps_d``, both at ``w = 0`` on resonance), and let Gamma be the decay rate
+of the buffer's 0-1 coherence (``kappa_b / 2`` without pure dephasing).
+The buffer then sits at ``B = -i sum_w F_w / (Gamma + i w)``: the storage
+gets the one jump operator ``sqrt(2 Gamma) B`` and the Hamiltonian
+``(F^dagger B + B^dagger F) / 2``. On resonance and without pure dephasing
+the jump is ``2 (g2 a^2 + eps_d) / sqrt(kappa_b)``: ``kappa_2 = 4 g2^2 /
+kappa_b``. ``F_w`` is read from the same lowered program the modeled buffer
+simulates, at each step. A pulse at a tone turns with the tones of the
+storage and the buffer, and the buffer sees it at its own drive's rate: a
+moved buffer tone detunes the buffer, a moved storage tone (which the pump
+follows at twice its offset) turns the storage. A part that is on
+throughout, as a coupling's static strength, keeps its own rate.
 
 The elimination holds while the pump moves the storage's photons slowly
 against the buffer's loss: a program whose pump reaches ``4 g2^2 /
 kappa_b^2 > 0.25`` is refused. The register is the program's qudits without
 the buffers, simulated as a density matrix with fixed RK4 steps on the CPU,
 up to the model's ``dense_up_to`` levels; the step is chosen from the terms
-kept, not from the buffer's. A program that measures, calls classical code,
-takes shots or reads out with errors is refused, as is a term that reaches a
-buffer and is neither its drive nor the pump.
+kept and at most a ``dt_ns`` given to ``simulate``, and a stretch of
+constant pulses is propagated exactly. A program that measures, calls
+classical code, takes shots, reads out with errors or asks another
+integrator is refused, as is a term that reaches a buffer and is neither
+its drive nor the pump.
 """
 
 from __future__ import annotations
@@ -51,6 +54,14 @@ _MOST_PUMP = 0.25
 # turns, and at most this much of the generator's norm per step.
 _PER_PERIOD = 20
 _NORM_STEP = 0.5
+# Registers of at most this many levels propagate a stretch of constant
+# pulses whole, when something couples their modes.
+_WHOLE_UP_TO = 48
+# Parts of a buffer further apart in frequency than this many of its
+# coherence decay rates are separate jumps.
+_APART = 10.0
+# The most memory the products of a buffer's parts may take, built once.
+_MOST_PIECES_BYTES = 64 * 2**20
 # The sign of a detuned part's shift against the rate its coefficient turns at
 # (header entry 9, the qudit's frequency less the tone's), checked against the
 # buffer modeled with its tone moved both ways.
@@ -78,6 +89,11 @@ def simulate_eliminated(compiled: Any, target: Any, mapping: Any = None, **optio
         raise _refused("readout errors")
     if getattr(compiled, "classical", ()):
         raise _refused("a program with classical calls")
+    if options.get("integrator", "rk4") != "rk4":
+        raise _refused(
+            f"with integrator={options['integrator']!r}: it propagates stretches of constant "
+            "pulses exactly and steps the rest by RK4"
+        )
     model = target.model
     qudits: tuple[int, ...] = compiled.qudits
     buffers = {b: s for s, b in model.cats.items()}
@@ -137,6 +153,11 @@ def simulate_eliminated(compiled: Any, target: Any, mapping: Any = None, **optio
     rho = np.asarray(rho, dtype=np.complex128)
 
     if t_end > t_start:
+        # A step given to simulate() bounds the RK4 steps; the default step,
+        # set by terms the buffer's elimination drops, does not.
+        given_dt = float(options["dt_ns"])
+        if given_dt == _simulate._step(compiled, target, options["levels"], None):
+            given_dt = math.inf
         rho = _evolve(
             module,
             system,
@@ -144,6 +165,7 @@ def simulate_eliminated(compiled: Any, target: Any, mapping: Any = None, **optio
             base,
             rho,
             (t_start, t_end),
+            given_dt,
             1.0 / clock_ghz,
             small,
             reduced,
@@ -246,6 +268,7 @@ def _evolve(
     base: str,
     rho: Any,
     span: tuple[float, float],
+    given_dt: float,
     cycle_ns: float,
     small: tuple[int, ...],
     reduced: dict[int, int],
@@ -332,21 +355,51 @@ def _evolve(
 
     probe_steps = max(1, math.ceil((t1 - t0) / cycle_ns))
     probe_times = _simulate._step_times(t0, (t1 - t0) / probe_steps, 0, probe_steps).tolist()
-    groups = []
-    for (mode, w), parts in sorted(raised.items()):
-        driven_parts = [p for p in parts if p[0]]
-        peak = values(driven_parts, probe_times, probe_steps)
-        if not np.any(peak) and not any(p[0] == 0 and p[3] != 0 for p in parts):
-            continue  # a part that is zero throughout, as a coupling of strength 0
-        groups.append((mode, w, parts))
+    peaks = values(
+        [p for parts in raised.values() for p in parts if p[0]], probe_times, probe_steps
+    )
 
-    # The ops of each F_w: on the storage alone when every part is, else whole.
+    # Each buffer's parts, as the buffer sees them: a pulse at a tone turns
+    # with the tones of the storage and the buffer, and the buffer sees the
+    # rate of its own drive, which the pump follows (a moved storage tone
+    # turns the pump by twice its offset, a gauge of the storage); a part
+    # that is on throughout (a coupling's static strength) keeps its rate.
+    buffers: dict[int, list[tuple[int, Any, _Op, complex, float]]] = {}
+    row = 0
+    for (mode, rate), parts in raised.items():
+        for kind, params, part, up in parts:
+            if kind:
+                if not np.any(peaks[row]):
+                    row += 1
+                    continue  # zero throughout, as a coupling of strength 0
+                row += 1
+            buffers.setdefault(mode, []).append((kind, params, part, up, rate))
+    for mode, parts in buffers.items():
+        drives = [(_propagate.support(p[1]), p[4]) for p in parts if p[0] and p[2].matrix is None]
+        seen = []
+        for kind, params, part, up, rate in parts:
+            if kind and part.matrix is not None:
+                start, end = _propagate.support(params)
+                if end < 1e300:
+                    rates = {r for (a, b), r in drives if a < end and start < b}
+                    if len(rates) > 1:
+                        raise _refused(
+                            f"a pump on buffer qudit mode {mode} while its drive turns at "
+                            f"{len(rates)} rates at once"
+                        )
+                    if rates:
+                        rate = rates.pop()
+            seen.append((kind, params, part, up, rate))
+        buffers[mode] = seen
+
+    # The ops of each buffer's parts: on its storage alone when every part
+    # is, else on the whole register.
     def form(parts: list[Any]) -> tuple[int | None, list[Any]]:
         on = {p[2].mode for p in parts if p[2].matrix is not None}
         mode = next(iter(on)) if len(on) == 1 and None not in on else None
         size = small[mode] if mode is not None else dim
         ops = []
-        for _, _, part, up in parts:
+        for _, _, part, up, _ in parts:
             if part.matrix is None:
                 ops.append(up * np.eye(size, dtype=np.complex128))
             elif mode is None:
@@ -355,59 +408,98 @@ def _evolve(
                 ops.append(up * part.matrix)
         return mode, ops
 
-    # The elimination is trusted while 4 g2^2 / kappa_b^2 stays small: g2
-    # read as F_w's element between 2 photons and none of its storage.
-    for mode, _w, parts in groups:
-        on, ops = form(parts)
-        storage = reduced[storage_of[mode]]
-        two = 2 if on is not None else 2 * math.prod(small[:storage])
-        if small[storage] <= 2:
-            continue
-        element = sum((complex(o[0, two]) for p, o in zip(parts, ops, strict=True) if not p[0]), 0j)
-        pairs = [(p, o) for p, o in zip(parts, ops, strict=True) if p[0]]
-        series = np.full((probe_steps, 3), element, dtype=np.complex128)
-        if pairs:
-            peak = values([p for p, _ in pairs], probe_times, probe_steps)
-            for row, (_, o) in enumerate(pairs):
-                series = series + peak[row] * o[0, two]
-        g2 = float(np.max(np.abs(series), initial=0.0)) / math.sqrt(2)
-        ratio = 4 * g2**2 / lost[mode] ** 2
-        if ratio > _MOST_PUMP:
-            raise _refused(
-                f"a pump that reaches g2 / 2 pi = {g2 / (2 * math.pi) * 1e3:.4g} MHz on a "
-                f"buffer of kappa_b / 2 pi = {lost[mode] / (2 * math.pi) * 1e3:.4g} MHz: "
-                f"4 g2^2 / kappa_b^2 = {ratio:.3g}, above {_MOST_PUMP}, where leaving the "
-                "buffer out is not a good approximation"
+    # Parts that all turn at one rate turn together: that common phase is
+    # taken out (the jump and the shift do not see it), so that a stretch
+    # of constant pulses on a moved buffer tone is constant too.
+    def common(parts: list[Any]) -> list[Any]:
+        rates = {p[4] for p in parts}
+        if len(rates) != 1 or any(not p[0] or p[0] & _SUM for p in parts):
+            return parts
+        rate = rates.pop()
+        if rate == 0.0:
+            return parts
+        out = []
+        for kind, params, part, up, _ in parts:
+            turned = list(params)
+            turned[7] -= params[9] * (params[0] - t0)
+            turned[9] = 0.0
+            out.append(
+                (kind, turned if params.__class__ is list else tuple(turned), part, up, rate)
             )
+        return out
+
+    # Parts the buffer sees within a few linewidths of each other act
+    # together, one coherent jump; parts far apart in frequency turn apart
+    # and act as separate jumps (their cross terms average out).
+    clustered = []
+    for mode, parts in sorted(buffers.items()):
+        gamma = coherence[mode]
+        ordered = sorted(parts, key=lambda p: p[4])
+        cluster = [ordered[0]]
+        for p in ordered[1:]:
+            if p[4] - cluster[-1][4] > _APART * gamma:
+                clustered.append((mode, cluster))
+                cluster = []
+            cluster.append(p)
+        clustered.append((mode, cluster))
+
+    prepared = []
+    for mode, parts in clustered:
+        parts = common(parts)
+        on, ops = form(parts)
+        gamma = coherence[mode]
+        weights = [1.0 / (gamma + 1j * p[4]) for p in parts]
+        driven_rows = [i for i, p in enumerate(parts) if p[0]]
+        raw = np.stack([ops[i] for i in driven_rows]) if driven_rows else None
+        weighted = np.stack([ops[i] * weights[i] for i in driven_rows]) if driven_rows else None
+        fixed = sum((ops[i] for i, p in enumerate(parts) if not p[0]), np.zeros_like(ops[0]))
+        fixed_w = sum(
+            (ops[i] * weights[i] for i, p in enumerate(parts) if not p[0]), np.zeros_like(ops[0])
+        )
+        driven_parts = [parts[i] for i in driven_rows]
+        # The elimination is trusted while 4 g2^2 / kappa_b^2 stays small,
+        # g2 read from the buffer's response: each part weighed by the
+        # rate the buffer sees it at.
+        storage = reduced[storage_of[mode]]
+        if small[storage] > 2:
+            two = 2 if on is not None else 2 * math.prod(small[:storage])
+            series = np.full((probe_steps, 3), complex(fixed_w[0, two]), dtype=np.complex128)
+            if driven_parts:
+                peak = values(driven_parts, probe_times, probe_steps)
+                for k in range(len(driven_parts)):
+                    series = series + peak[k] * weighted[k][0, two]
+            g2 = float(np.max(np.abs(series), initial=0.0)) * gamma / math.sqrt(2)
+            ratio = 4 * g2**2 / lost[mode] ** 2
+            if ratio > _MOST_PUMP * (1 + 1e-9):
+                pumped = any(p[2].matrix is not None for p in driven_parts)
+                raise _refused(
+                    f"{'a pump' if pumped else 'a term that raises the buffer'} that reaches "
+                    f"g2 / 2 pi = {g2 / (2 * math.pi) * 1e3:.4g} MHz on a buffer of "
+                    f"kappa_b / 2 pi = {lost[mode] / (2 * math.pi) * 1e3:.4g} MHz: "
+                    f"4 g2^2 / kappa_b^2 = {ratio:.4g}, past {_MOST_PUMP}, where leaving the "
+                    "buffer out is not a good approximation"
+                )
+        prepared.append((on, gamma, fixed, fixed_w, driven_parts, raw, weighted))
 
     # The step, for stretches whose coefficients change: from the kept
-    # terms' rates and the generator's norm.
+    # terms' rates and the generator's norm, at most a step simulate() was
+    # given.
     norm = sum(_spectral(m) for m in static_mode) + _spectral(coupled)
     norm += sum(_spectral(j.matrix) ** 2 for j in static_jumps)
     fastest = 0.0
     if driven:
         peak = values(driven, probe_times, probe_steps)
-        for row, (kind, params, op) in enumerate(driven):
-            norm += float(np.max(np.abs(peak[row]))) * _spectral(op.matrix)
+        for k, (kind, params, op) in enumerate(driven):
+            norm += float(np.max(np.abs(peak[k]))) * _spectral(op.matrix)
             fastest = max(fastest, abs(_rate(kind, params)))
-    prepared = []
-    for mode, w, parts in groups:
-        on, ops = form(parts)
-        gamma = coherence[mode]
-        scale = math.sqrt(2 * gamma / (gamma**2 + w**2))
-        shift = _SHIFT_SIGN * w / (gamma**2 + w**2)
-        driven_parts = [p for p in parts if p[0]]
-        driven_ops = [o for p, o in zip(parts, ops, strict=True) if p[0]]
-        fixed = sum((o for p, o in zip(parts, ops, strict=True) if not p[0]), np.zeros_like(ops[0]))
+    for _, gamma, fixed, _fixed_w, driven_parts, raw, _weighted in prepared:
         peak = values(driven_parts, probe_times, probe_steps)
         largest = _spectral(fixed) + sum(
-            float(np.max(np.abs(peak[row]))) * _spectral(o) for row, o in enumerate(driven_ops)
+            float(np.max(np.abs(peak[k]))) * _spectral(raw[k]) for k in range(len(driven_parts))
         )
-        norm += (scale**2 + abs(shift)) * largest**2
-        prepared.append(
-            (on, scale, shift, fixed, driven_parts, np.stack(driven_ops) if driven_ops else None)
-        )
-    bound = _NORM_STEP / norm if norm > 0 else cycle_ns
+        norm += 3 * largest**2 / gamma
+        fastest = max(fastest, *(abs(_rate(p[0], p[1])) for p in driven_parts), 0.0)
+    bound = min(_NORM_STEP / norm if norm > 0 else cycle_ns, given_dt)
     if fastest > 0:
         bound = min(bound, 2 * math.pi / (_PER_PERIOD * fastest))
     per_cycle = max(1, math.ceil(cycle_ns / bound - 1e-9))
@@ -417,40 +509,93 @@ def _evolve(
 
     driven_values = values(driven, times, steps)
     jumps = [
-        (on, scale, shift, fixed, ops, values(parts, times, steps))
-        for on, scale, shift, fixed, parts, ops in prepared
+        (on, gamma, fixed, fixed_w, raw, weighted, values(parts, times, steps))
+        for on, gamma, fixed, fixed_w, parts, raw, weighted in prepared
     ]
-    whole_driven = [row for row, (_, _, op) in enumerate(driven) if op.mode is None]
+    whole_driven = [k for k, (_, _, op) in enumerate(driven) if op.mode is None]
     whole_jumps = [j.matrix for j in static_jumps if j.mode is None]
     whole_groups = [j for j in jumps if j[0] is None]
     separable = not (has_coupled or whole_driven or whole_jumps or whole_groups)
 
-    def superoperator(mode: int, step: int, at: int) -> Any:
-        """The generator's part on *mode* alone, as a matrix on the mode's
-        (row, column) pair, the row index first."""
+    def buffer_terms(j: Any, step: int, at: int) -> tuple[Any, Any]:
+        """The jump of a buffer's elimination and the generator's
+        non-Hermitian part it adds, ``-L^dagger L / 2 - i H``."""
+        _, gamma, fixed, fixed_w, raw, weighted, coefficients = j
+        f, w = fixed, fixed_w
+        if raw is not None:
+            c = coefficients[:, step, at]
+            f = fixed + np.tensordot(c, raw, axes=1)
+            w = fixed_w + np.tensordot(c, weighted, axes=1)
+        jump = math.sqrt(2 * gamma) * w
+        fd_w = f.conj().T @ w
+        # H = (F^dagger B + B^dagger F) / 2 with B = -i W.
+        shift = 0.5j * (w.conj().T @ f) - 0.5j * fd_w
+        return jump, -0.5 * (jump.conj().T @ jump) - 1j * shift
+
+    # Each mode's part of the generator is a sum of fixed matrices on the
+    # mode's (row, column) pair weighed by the pulses' coefficients, the
+    # buffers' parts by products of two: built once, combined per step.
+    fixed_parts: list[Any] = []
+    linear: list[list[tuple[int, Any]]] = []
+    quadratic: list[list[tuple[int, Any]]] = []
+    for mode in range(n):
         d = small[mode]
         eye = np.eye(d)
-        hm = static_mode[mode].copy()
-        for row, (_, _, op) in enumerate(driven):
-            if op.mode == mode:
-                hm += driven_values[row, step, at] * op.matrix
-        out = -1j * (np.kron(hm, eye) - np.kron(eye, hm.T))
+        hm = static_mode[mode]
+        base_sup = -1j * (np.kron(hm, eye) - np.kron(eye, hm.T))
         for j in static_jumps:
             if j.mode == mode:
                 c = j.matrix
                 cc = c.conj().T @ c
-                out += np.kron(c, c.conj()) - 0.5 * (np.kron(cc, eye) + np.kron(eye, cc.T))
-        for on, scale, shift, fixed, ops, coefficients in jumps:
+                base_sup = (
+                    base_sup + np.kron(c, c.conj()) - 0.5 * (np.kron(cc, eye) + np.kron(eye, cc.T))
+                )
+        lin = []
+        for k, (_, _, op) in enumerate(driven):
+            if op.mode == mode:
+                m = op.matrix
+                lin.append((k, -1j * (np.kron(m, eye) - np.kron(eye, m.T))))
+        quad = []
+        for index, (on, gamma, fixed, fixed_w, raw, weighted, _) in enumerate(jumps):
             if on != mode:
                 continue
-            f = (
-                fixed
-                if ops is None
-                else fixed + np.tensordot(coefficients[:, step, at], ops, axes=1)
-            )
-            jump = scale * f
-            g = -0.5 * (jump.conj().T @ jump) - 1j * shift * (f.conj().T @ f)
-            out += np.kron(jump, jump.conj()) + np.kron(g, eye) + np.kron(eye, g.conj())
+            fs = [fixed] + ([] if raw is None else list(raw))
+            ws = [fixed_w] + ([] if weighted is None else list(weighted))
+            if len(fs) ** 2 * d**4 * 16 > _MOST_PIECES_BYTES:
+                quad.append((index, None))
+                continue
+            pieces = np.empty((len(fs), len(fs), d * d, d * d), dtype=np.complex128)
+            for a in range(len(fs)):
+                for b in range(len(fs)):
+                    wab = ws[a].conj().T @ ws[b]
+                    shift = 0.5j * (ws[a].conj().T @ fs[b] - fs[a].conj().T @ ws[b])
+                    g = -gamma * wab - 1j * shift
+                    pieces[a, b] = (
+                        2 * gamma * np.kron(ws[a], ws[b].conj())
+                        + np.kron(g, eye)
+                        + np.kron(eye, g.conj())
+                    )
+            quad.append((index, pieces))
+        fixed_parts.append(base_sup)
+        linear.append(lin)
+        quadratic.append(quad)
+
+    def superoperator(mode: int, step: int, at: int) -> Any:
+        """The generator's part on *mode* alone, as a matrix on the mode's
+        (row, column) pair, the row index first."""
+        out = fixed_parts[mode].copy()
+        for k, sup in linear[mode]:
+            out += driven_values[k, step, at] * sup
+        for index, pieces in quadratic[mode]:
+            if pieces is None:
+                d = small[mode]
+                eye = np.eye(d)
+                jump, g = buffer_terms(jumps[index], step, at)
+                out += np.kron(jump, jump.conj()) + np.kron(g, eye) + np.kron(eye, g.conj())
+                continue
+            coefficients = jumps[index][6]
+            c = np.concatenate(([1.0], coefficients[:, step, at]))
+            out += np.tensordot(np.outer(c, c), pieces, axes=2)
         return out
 
     shape = tuple(reversed(small)) * 2
@@ -463,54 +608,88 @@ def _evolve(
         )
         return np.moveaxis(moved, [0, 1], [row, column]).reshape(dim, dim)
 
+    # What couples modes is most often a diagonal Hamiltonian (an
+    # ancilla's ZZ with its neighbours), applied entrywise.
+    coupled_diagonal = (
+        np.diag(coupled).copy()
+        if not (whole_driven or whole_jumps or whole_groups)
+        and not np.count_nonzero(coupled - np.diag(np.diag(coupled)))
+        else None
+    )
+
     def whole(r: Any, step: int, at: int) -> Any:
+        if coupled_diagonal is not None:
+            d = coupled_diagonal
+            return -1j * (d[:, None] * r - r * d.conj()[None, :])
         hm = coupled.copy()
-        for row in whole_driven:
-            hm += driven_values[row, step, at] * driven[row][2].matrix
+        for k in whole_driven:
+            hm += driven_values[k, step, at] * driven[k][2].matrix
         out = -1j * (hm @ r - r @ hm.conj().T)
         for c in whole_jumps:
             cc = c.conj().T @ c
             out += c @ r @ c.conj().T - 0.5 * (cc @ r + r @ cc)
-        for _, scale, shift, fixed, ops, coefficients in whole_groups:
-            f = (
-                fixed
-                if ops is None
-                else fixed + np.tensordot(coefficients[:, step, at], ops, axes=1)
-            )
-            jump = scale * f
-            g = -0.5 * (jump.conj().T @ jump) - 1j * shift * (f.conj().T @ f)
+        for j in whole_groups:
+            jump, g = buffer_terms(j, step, at)
             out += jump @ r @ jump.conj().T + g @ r + r @ g.conj().T
         return out
 
-    def generator(r: Any, step: int, at: int) -> Any:
-        out = sum((apply(m, superoperator(m, step, at), r) for m in range(n)), np.zeros_like(r))
+    def generator(r: Any, step: int, at: int, kept: Any = None) -> Any:
+        sups = kept if kept is not None else [superoperator(m, step, at) for m in range(n)]
+        out = sum((apply(m, sups[m], r) for m in range(n)), np.zeros_like(r))
         if not separable:
             out += whole(r, step, at)
         return out
 
-    # Stretches on which every coefficient holds: propagated exactly, mode
-    # by mode, when no part couples modes.
-    rows = [driven_values] + [j[5] for j in jumps]
-    stacked = (
-        np.concatenate([v for v in rows if v.size], axis=0)
-        if any(v.size for v in rows)
-        else np.zeros((0, steps, 3))
-    )
+    def liouvillian(step: int) -> Any:
+        """The whole generator on row-major vectorized density matrices of a
+        small register, built column by column."""
+        kept = [superoperator(m, step, 0) for m in range(n)]
+        total = np.empty((dim * dim, dim * dim), dtype=np.complex128)
+        unit = np.zeros(dim * dim, dtype=np.complex128)
+        for column in range(dim * dim):
+            unit[column] = 1.0
+            total[:, column] = generator(unit.reshape(dim, dim), step, 0, kept).reshape(-1)
+            unit[column] = 0.0
+        return total
+
+    # Stretches on which every coefficient holds are propagated exactly:
+    # mode by mode when nothing couples modes, else whole on a small
+    # register; other stretches by RK4, each mode's part built once per
+    # stretch of constant coefficients.
+    rows = [driven_values] + [j[6] for j in jumps]
+    sized = [v for v in rows if v.size]
+    stacked = np.concatenate(sized, axis=0) if sized else np.zeros((0, steps, 3))
     flat = np.all(stacked == stacked[:, :, :1], axis=(0, 2))
     same = np.zeros(steps, dtype=bool)
     same[1:] = flat[1:] & flat[:-1] & np.all(stacked[:, 1:, 0] == stacked[:, :-1, 0], axis=0)
+    small_register = dim <= _WHOLE_UP_TO
     start_rho = rho
     with np.errstate(over="ignore", invalid="ignore"):
         step = 0
         while step < steps:
             end = step + 1
-            if separable and flat[step]:
+            if flat[step]:
                 while end < steps and same[end]:
                     end += 1
-                for m in range(n):
-                    rho = apply(
-                        m, _propagate.expm(superoperator(m, step, 0) * (h * (end - step))), rho
+                span_ns = h * (end - step)
+                if separable:
+                    for m in range(n):
+                        rho = apply(m, _propagate.expm(superoperator(m, step, 0) * span_ns), rho)
+                    step = end
+                    continue
+                if small_register:
+                    rho = (_propagate.expm(liouvillian(step) * span_ns) @ rho.reshape(-1)).reshape(
+                        dim, dim
                     )
+                    step = end
+                    continue
+                kept = [superoperator(m, step, 0) for m in range(n)]
+                for _ in range(end - step):
+                    k1 = generator(rho, step, 0, kept)
+                    k2 = generator(rho + 0.5 * h * k1, step, 0, kept)
+                    k3 = generator(rho + 0.5 * h * k2, step, 0, kept)
+                    k4 = generator(rho + h * k3, step, 0, kept)
+                    rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
                 step = end
                 continue
             k1 = generator(rho, step, 0)

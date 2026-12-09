@@ -2152,7 +2152,7 @@ class _Description:
 
     # _sited: the positions of a description's sites and its zones, set only
     # on one of a class made in quantum_systems/_sited.py.
-    __slots__ = (*_DESCRIPTION_FIELDS, "_sited", "__weakref__")
+    __slots__ = (*_DESCRIPTION_FIELDS, "_sited", "_made_by_model", "__weakref__")
 
     # Where its qudits can be (index -> position in um) and its named sets of
     # those places: none here; a description with sites is of a subclass made
@@ -2198,7 +2198,10 @@ class _Description:
     ) -> None:
         if not clock_ghz > 0:
             raise InvalidValueError(f"clock_ghz must be positive, got {clock_ghz}")
-        if isinstance(model, type) and issubclass(model, SimulationModel):
+        set_ = object.__setattr__
+        if isinstance(model, SimulationModel):
+            couples = model._couples
+        elif isinstance(model, type) and issubclass(model, SimulationModel):
             made = model
             try:
                 model = made()
@@ -2207,14 +2210,18 @@ class _Description:
                     f"model={made.__name__} is a class that needs arguments ({error}); "
                     f"give an instance, as model={made.__name__}(...)"
                 ) from None
-        elif model is not None and not isinstance(model, SimulationModel):
+            couples = model._couples
+        elif model is not None:
             raise InvalidTypeError(
                 "model must be a SimulationModel class or instance, such as TransmonModel, "
                 f"or None; got {model!r}"
             )
-        if model is not None and model._couples is not None:
-            couplings = model._couples(couplings, qudits)
-        set_ = object.__setattr__
+        else:
+            couples = None
+        if couples is not None:
+            # The couplings whose operator the model decided, by index.
+            couplings, made_by_model = couples(couplings, qudits)
+            set_(self, "_made_by_model", made_by_model)
         set_(self, "name", name)
         set_(self, "qudits", MappingProxyType(dict(qudits)))
         set_(self, "couplings", tuple(couplings))
@@ -2263,11 +2270,14 @@ class _Description:
                 'qudit of a system with couplings at its dressed frequency, "bare" at its '
                 "frequency_hz"
             )
-        uncouples = None if self.model is None else self.model._uncouples
-        if uncouples is not None:
-            # The operators a model gave its couplings are its own: a new
-            # model, or new couplings, start from the couplings as given.
-            values["couplings"] = uncouples(self.couplings)
+        made_by_model = None
+        if self.model is not None and self.model._uncouples is not None:
+            # The operators the model gave couplings are its own: a new model
+            # starts from the couplings as given; otherwise they stay its.
+            made_by_model = getattr(self, "_made_by_model", ())
+            if "model" in changes:
+                values["couplings"] = self.model._uncouples(self.couplings, made_by_model)
+                made_by_model = None
         if "readout_crosstalk" in changes:
             made = _crossed(values, changes, frames)
         else:
@@ -2277,6 +2287,8 @@ class _Description:
             # default description.
             if frames == "bare" and _exchange_pairs(made):
                 made = _BareDescription(**values)
+        if made_by_model and "couplings" not in changes:
+            object.__setattr__(made, "_made_by_model", made_by_model)
         if not self.sites and any(q.site is not None for q in made.qudits.values()):
             # A qudit with a site on a system without sites: refused as
             # pulse.quantum_system(...) refuses it. A description with sites

@@ -269,10 +269,11 @@ def test_a_buffer_tone_moved_in_frequency_is_followed_by_the_pump(offset_hz):
     assert photons < 1.7
 
 
-def _two_modes_in_the_tone_reference(qs, detuning, duration_ns, steps=6000):
+def _two_modes_in_the_tone_reference(qs, detuning, duration_ns, steps=6000, storage=0.0):
     """Storage and buffer in numpy, the buffer's reference turning with its
     tone moved by *detuning* (rad/ns), the pump and the drive static: the
     buffer sits at -detuning."""
+    storage_detuning = storage
     storage, buffer = qs.physical_qudits[0], qs.physical_qudits[1]
     ns_, nb_ = qs.model.levels_of(0), qs.model.levels_of(1)
     a = np.kron(np.eye(nb_), np.diag(np.sqrt(np.arange(1, ns_)), 1)).astype(complex)
@@ -284,7 +285,7 @@ def _two_modes_in_the_tone_reference(qs, detuning, duration_ns, steps=6000):
     h = kerr / 2 * n @ (n - np.eye(len(n))) + g2 * (
         a @ a @ b.conj().T + a.conj().T @ a.conj().T @ b
     )
-    h = h - 0.2 * eps * (b + b.conj().T) - detuning * (b.conj().T @ b)
+    h = h - 0.2 * eps * (b + b.conj().T) - detuning * (b.conj().T @ b) - storage_detuning * n
     kappa_1 = 1.0 / (storage.t1_us * 1e3)
     gamma_phi = 1.0 / (storage.t2_star_us * 1e3) - kappa_1 / 2
     kappa_b = 1.0 / (buffer.t1_us * 1e3)
@@ -358,11 +359,14 @@ def test_a_hold_leaves_no_native_object_behind_at_exit():
     import subprocess
     import sys
 
+    # The shipped name and the hold of the cat_chain page.
     code = (
         "import cudaq_pulse as pulse\n"
-        "from tests.physics.test_cat_model import _cat, _held\n"
-        "r = _held(_cat(levels=(6, 3)), 2.0, 20)\n"
-        "r.code_state(0)\n"
+        "from tests.physics.test_cat_model import _hold\n"
+        "one = pulse.quantum_system('cat_chain:1')\n"
+        "c0, b0 = one.qudit('C0'), one.qudit('B0')\n"
+        "r = pulse.simulate(_hold, c0, b0, 1.0, -0.4, 20 * pulse.ns, dt_ns=0.5)\n"
+        "r.code_state(c0)\n"
     )
     from pathlib import Path
 
@@ -374,3 +378,84 @@ def test_a_hold_leaves_no_native_object_behind_at_exit():
         cwd=Path(__file__).resolve().parents[2],
     )
     assert "leaked" not in done.stderr, done.stderr
+
+
+@pulse.kernel
+def _storage_shifted_hold(
+    storage, buffer, pump: float, buffer_drive: float, offset: float, duration
+):
+    storage_line, buffer_line = get_drive_line(storage), get_drive_line(buffer)  # noqa: F821
+    pump_line = get_coupling_line(storage, buffer)  # noqa: F821
+    sync(storage_line, buffer_line, pump_line)  # noqa: F821
+    shift_frequency(storage_line.tone, offset)  # noqa: F821
+    drive(pump_line, square(duration, pump), tone=pump_line.tone)  # noqa: F821
+    drive(buffer_line, square(duration, buffer_drive))  # noqa: F821
+
+
+@pytest.mark.level2
+@pytest.mark.parametrize("offset_hz", [1.0e6, -1.0e6])
+def test_a_storage_tone_moved_in_frequency_is_followed_by_the_pump(offset_hz):
+    # The pump turns at twice the storage's offset, a gauge of the storage:
+    # in the tones' references the pump is static and the storage sits at
+    # -offset. The buffer left out sees its drive's rate.
+    full, reduced = _cat(levels=(12, 3)), _cat(buffer="eliminated", levels=(12, 3))
+    args = (1.0, -0.2, offset_hz, 600 * pulse.ns)
+    modeled = pulse.simulate(_storage_shifted_hold, full.qudit("C0"), full.qudit("B0"), *args)
+    eliminated = pulse.simulate(
+        _storage_shifted_hold, reduced.qudit("C0"), reduced.qudit("B0"), *args
+    )
+    reference = _two_modes_in_the_tone_reference(
+        full, 0.0, 600, storage=2 * math.pi * offset_hz * 1e-9
+    )
+    rho, photons, _ = _storage(modeled)
+    assert np.abs(np.diag(rho) - np.diag(reference)).max() < 1e-6
+    _agree(modeled, eliminated, photons=0.05, parity=0.005)
+    assert photons > 0.1
+
+
+@pytest.mark.level2
+@pytest.mark.parametrize("strength_hz", [0.3e6, 1.0e6])
+def test_parts_of_a_buffer_close_in_frequency_are_one_jump(strength_hz):
+    # A static exchange turning at 1 MHz beside the resonant pump: the
+    # buffer sees both within its linewidth, and they act together.
+    one = pulse.quantum_system("cat_chain:1")
+    qudits = dict(one.physical_qudits)
+    storage = qudits[0]
+    qudits[1] = qudits[1].replace(frequency_hz=2 * storage.frequency_hz - 1.0e6)
+    from cudaq_pulse.quantum_systems import Coupling
+    from cudaq_pulse.quantum_systems.tuning import Table
+
+    pump = Table((-1.0, 0.0, 1.0), (strength_hz - _G2_HZ, strength_hz, strength_hz + _G2_HZ))
+    systems = [
+        one.replace(
+            qudits=qudits,
+            couplings=[Coupling((0, 1), strength_hz, control=pump)],
+            model=CatModel(cats={0: 1}, photons=2.0, levels={0: 12, 1: 4}, buffer=buffer),
+        )
+        for buffer in ("modeled", "eliminated")
+    ]
+    modeled, eliminated = (_held(qs, 2.0, 600) for qs in systems)
+    _agree(modeled, eliminated, photons=0.06, parity=0.01)
+
+
+def test_a_far_term_is_not_a_pump_and_the_limit_itself_is_allowed():
+    # 3 MHz turning at 1 GHz is a ten-thousandth of a resonant pump.
+    far = _cat(buffer="eliminated", strength_hz=3.0e6)
+    pulse.simulate(_wait, far.qudit("C0"), far.qudit("B0"), 20 * pulse.ns)
+    # 4 g2^2 / kappa_b^2 = 0.25 exactly: kappa_b = 4 g2.
+    t1_us = 1e6 / (2 * math.pi * 4 * _G2_HZ)
+    edge = _cat(buffer="eliminated", buffer_t1_us=t1_us)
+    _held(edge, 2.0, 20)
+    with pytest.raises(pulse.UnsupportedError, match="past 0.25"):
+        _held(_cat(buffer="eliminated", buffer_t1_us=t1_us * 1.01), 2.0, 20)
+
+
+def test_the_buffer_left_out_refuses_another_integrator_and_honours_a_step():
+    qs = _cat(buffer="eliminated", levels=(8, 3))
+    c0, b0 = qs.qudit("C0"), qs.qudit("B0")
+    with pytest.raises(pulse.UnsupportedError, match="integrator='magnus'"):
+        pulse.simulate(_hold, c0, b0, 1.0, -0.2, 50 * pulse.ns, integrator="magnus")
+    args = (1.0, -0.2, 1.0e6, 50 * pulse.ns)
+    coarse = pulse.simulate(_storage_shifted_hold, c0, b0, *args)
+    fine = pulse.simulate(_storage_shifted_hold, c0, b0, *args, dt_ns=0.01)
+    assert np.abs(np.asarray(coarse.density_matrix) - np.asarray(fine.density_matrix)).max() < 1e-5

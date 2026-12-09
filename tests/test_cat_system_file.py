@@ -247,3 +247,16 @@ def test_a_file_s_cats_keys_are_qudit_indices_as_written(key):
     with pytest.raises(QuantumSystemDefinitionError) as error:
         pulse.QuantumSystem.from_dict(data)
     assert "model.cats" in {p.path for p in error.value.problems}
+
+
+def test_an_exchange_the_user_gave_stays_when_the_model_changes():
+    from cudaq_pulse.quantum_systems import OscillatorModel
+
+    given = _cat(
+        OscillatorModel(levels={0: 12, 1: 3}),
+        couplings=[Coupling((0, 1), 0.0, operator=two_photon_exchange, control=_PUMP)],
+    )
+    there = given.replace(model=CatModel(cats={0: 1}, photons=4.0))
+    back = there.replace(model=OscillatorModel(levels={0: 12, 1: 3}))
+    assert back.couplings[0].operator is two_photon_exchange
+    assert back == given

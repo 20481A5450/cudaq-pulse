@@ -1318,6 +1318,13 @@ def _with_values(compiled: Any, arguments: Sequence[float]) -> Any:
     # Each interval lowers the module: its arithmetic of values done once.
     made.fold_arithmetic()
     with _VALUES_PUT_IN_LOCK:
+        if not _VALUES_PUT_IN:
+            # The kept modules are native objects: given back before the
+            # interpreter shuts the native module down, which otherwise
+            # reports them as leaked.
+            import atexit
+
+            atexit.register(_VALUES_PUT_IN.clear)
         while len(_VALUES_PUT_IN) >= 4:
             del _VALUES_PUT_IN[next(iter(_VALUES_PUT_IN))]
         _VALUES_PUT_IN[key] = (module, made)

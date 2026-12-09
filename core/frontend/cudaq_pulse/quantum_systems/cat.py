@@ -118,7 +118,8 @@ class CatModel(_TrajectoryOscillatorModel):
     @property
     def dense_up_to(self) -> int:
         """The largest register, in levels in all, simulated as a density
-        matrix; larger ones are simulated by trajectories."""
+        matrix. With the buffer modeled a larger one is simulated by
+        trajectories; with ``buffer="eliminated"`` it is refused."""
         return self._dense_up_to
 
     @property
@@ -153,7 +154,9 @@ class CatModel(_TrajectoryOscillatorModel):
         magnitude = np.exp(-(alpha**2) / 2 + n * math.log(alpha) - log_factorial / 2)
         return np.stack([magnitude, magnitude * (-1.0) ** n]).astype(np.complex128)
 
-    def _couples(self, couplings: Sequence[Any], qudits: Mapping[int, Any]) -> tuple[Any, ...]:
+    def _couples(
+        self, couplings: Sequence[Any], qudits: Mapping[int, Any]
+    ) -> tuple[tuple[Any, ...], tuple[int, ...]]:
         """*couplings* with each one between a storage and its buffer, given
         no operator, made the two-photon exchange; the others as given. Each
         storage and buffer must be a qudit of the system, and each cat must
@@ -174,6 +177,7 @@ class CatModel(_TrajectoryOscillatorModel):
                         )
                     )
         found = []
+        made = []
         joined: set[int] = set()
         for i, coupling in enumerate(couplings):
             if isinstance(coupling, Coupling) and len(coupling.qudits) == 2:
@@ -192,6 +196,7 @@ class CatModel(_TrajectoryOscillatorModel):
                     joined.add(a)
                     if coupling.operator is None:
                         coupling = _exchanged(coupling)
+                        made.append(i)
             found.append(coupling)
         for storage, buffer in self._cats.items():
             if storage not in joined and storage in qudits and buffer in qudits:
@@ -210,17 +215,71 @@ class CatModel(_TrajectoryOscillatorModel):
                 "CatModel",
                 problems=problems,
             )
-        return tuple(found)
+        return tuple(found), tuple(made)
 
-    def _uncouples(self, couplings: Sequence[Any]) -> tuple[Any, ...]:
-        """*couplings* as given before ``_couples`` made them the two-photon
-        exchange, for another model to decide their operator."""
-        return tuple(
-            _plain(c)
-            if c.operator is two_photon_exchange and self._cats.get(c.qudits[0]) == c.qudits[1]
-            else c
-            for c in couplings
+    def _uncouples(self, couplings: Sequence[Any], made: Sequence[int]) -> tuple[Any, ...]:
+        """*couplings* as given before ``_couples`` made those at the
+        indices *made* the two-photon exchange, for another model to decide
+        their operator; an operator the user gave stays."""
+        return tuple(_plain(c) if i in made else c for i, c in enumerate(couplings))
+
+    def _made_operator(self, coupling: Any) -> bool:
+        """Whether this model made *coupling*'s operator (a storage-buffer
+        pair given no operator): a system file writes it as given."""
+        return (
+            coupling.operator is two_photon_exchange
+            and self._cats.get(coupling.qudits[0]) == coupling.qudits[1]
         )
+
+    def _file_data(self) -> dict[str, Any]:
+        """The keywords a system file holds of the model, beside its kind."""
+        photons = self.photons
+        data: dict[str, Any] = {
+            "cats": {str(s): b for s, b in self._cats.items()},
+            "photons": photons
+            if photons.__class__ is float
+            else {str(s): n for s, n in self._photons.items()},
+        }
+        if self._levels:
+            data["levels"] = {str(q): n for q, n in self._levels.items()}
+        data["dense_up_to"] = self._dense_up_to
+        data["buffer"] = self._buffer
+        return data
+
+    @classmethod
+    def _from_file(cls, reader: Any, entry: Mapping[str, Any], path: str) -> Any:
+        """The model a system file's *entry* gives, its problems noted on
+        *reader*: ``cats`` and ``photons`` by storage, keys written as
+        ``as_dict`` writes them ("0", never " 0" or "00")."""
+
+        def by_qudit(key: str, value: Any) -> Any:
+            if not isinstance(value, Mapping):
+                return value
+            if not all(
+                isinstance(q, str) and q.isascii() and q.isdigit() and q == str(int(q))
+                for q in value
+            ):
+                reader.problem(f"{path}.{key}", "keys must be qudit indices", value)
+                return None
+            return {int(q): v for q, v in value.items()}
+
+        missing = False
+        for key, fix in (
+            ("cats", 'give each storage\'s buffer by qudit index, as {"0": 1}'),
+            ("photons", "give |alpha|^2 of the code states, as 4.0"),
+        ):
+            if key not in entry:
+                reader.problem(f"{path}.{key}", "is missing", fix=fix)
+                missing = True
+        if missing:
+            return None
+        given = {
+            key: by_qudit(key, entry[key]) for key in ("cats", "photons", "levels") if key in entry
+        }
+        if any(value is None for key, value in given.items() if entry.get(key) is not None):
+            return None
+        given.update({key: entry[key] for key in ("dense_up_to", "buffer") if key in entry})
+        return reader.build(path, cls, **given)
 
     def __setattr__(self, name: str, value: Any) -> None:
         if name in ("_cats", "_photons", "_buffer"):
