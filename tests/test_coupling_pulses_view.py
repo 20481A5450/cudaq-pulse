@@ -200,6 +200,37 @@ def test_a_call_in_a_loop_is_listed_once_with_the_loops_rounds(policy):
     ]
 
 
+def test_a_mark_written_in_the_loaded_text_names_no_call():
+    """Only a call the loader writes out names one: a pulse the program
+    writes with a pulse.from_call of its own is the program's."""
+    marked = '<{duration_cycles = 8 : i64, start_cycles = 0 : i64}> {pulse.from_call = ["cz", 0]}'
+    own = (
+        "    %w0 = pulse.square %n0, %coupler, %z0 : i64, f64, f64 -> !pulse.waveform\n"
+        f"    %cab0 = pulse.drive_baseband %cab, %w0 {marked}\n"
+        f"        : {cz.CL}, !pulse.waveform -> {cz.CL}\n"
+    )
+    text = cz.calling(starts=True)
+    text = text.replace(
+        "    %ca = pulse.get_coupling_line",
+        "    %n0 = arith.constant 8 : i64\n    %z0 = arith.constant 0.0 : f64\n"
+        + own
+        + "    %ca = pulse.get_coupling_line",
+        1,
+    )
+    text = text.replace("%d2, %t2, %d1, %t1, %cab, %ca)", "%d2, %t2, %d1, %t1, %cab0, %ca)")
+    program = cz.loaded(cz.control_system(), None, text=text)
+    pulses = same_as_tree(program)
+    assert [(p[0], p[1], p[5]) for p in pulses] == [
+        (2, 0, None),
+        (2, 16, ("cz", 0)),
+        (3, 16, ("cz", 0)),
+    ]
+    # Without a call in the program, too.
+    alone = text.split("    %d2, %t2 = pulse.call @x", 1)[0] + "    return\n  }\n}"
+    program = cz.loaded(cz.control_system(), None, text=alone)
+    assert [p[5] for p in backends._coupling_pulses(FluxBackend(), program)[1]] == [None]
+
+
 # ── Copies of a definition the schedule made ────────────────────────────────
 
 

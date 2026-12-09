@@ -943,6 +943,13 @@ public:
       }
     auto main = mlir::cast<mlir::func::FuncOp>(found->clone());
     module->push_back(main);
+    // Only a call the loader writes out names the call a pulse came from
+    // (pulse::expandCallsMarked): a pulse.from_call the module writes is
+    // not read.
+    if ((*source)->hasAttr(pulse::kCouplingLinesAttr)) [[unlikely]]
+      main.walk([](pulse::DriveBasebandOp baseband) {
+        baseband->removeAttr(pulse::kFromCallAttr);
+      });
     // What the calls wrote starts a call's start later, each level adding
     // its own: it is held to the range again.
     bool keepsCalls = false, wrote = false, written = false;

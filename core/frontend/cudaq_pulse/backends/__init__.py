@@ -486,13 +486,14 @@ def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
     program with no coupling line has no such pulse. A program that moves
     qudits is read through ``_program_tree``.
     """
+    lines = scheduled.lines
+    if not any(line.role == "coupling" for line in lines):
+        return lines, []
     module = scheduled._concrete()
     with scheduled._lock:
         found: Any = module.coupling_pulses()
     if found is None:
-        if not module.moves:
-            return scheduled.lines, []
-        return scheduled.lines, _tree_pulses(backend, scheduled)
+        return lines, _tree_pulses(backend, scheduled)
     _playable(backend, found[0])
     from ..controller import _tree, sample_waveform
 
@@ -508,7 +509,7 @@ def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
                 samples = _real(sample_waveform(waveform, duration))
                 sampled[key] = samples
         pulses.append((line, start, samples, trips, arms, call))
-    return scheduled.lines, pulses
+    return lines, pulses
 
 
 def _real(values: Any) -> Any:
