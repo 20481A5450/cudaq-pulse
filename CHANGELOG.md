@@ -2493,6 +2493,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`drive()` and `readout()` with the waveform first say that the line comes
+  first.** `drive(waveform, line)` named the wrong argument but gave no fix;
+  it now ends with `the line comes first: drive(line, waveform)`, and the
+  same for `readout` (#779).
+
 - **Rounding a time no longer silently drops its unit.** `round(t)`,
   `math.floor(t)` and `math.ceil(t)` raise `UnitError` with guidance to use
   `pulse.round_duration` or explicitly convert to nanoseconds with `float(t)`.
