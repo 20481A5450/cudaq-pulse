@@ -60,6 +60,62 @@ def test_wrong_operands_name_the_argument(body, message):
         pulse.compile(kernel).lower(Q[0])
 
 
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            "gaussian(20 * pulse.ns, 0.1)",
+            "gaussian(duration, amplitude, sigma) takes 3 arguments, got 2: sigma is missing",
+        ),
+        (
+            "drag(20 * pulse.ns, 0.1, 5 * pulse.ns)",
+            "drag(duration, amplitude, sigma, beta) takes 4 arguments, got 3: beta is missing",
+        ),
+        (
+            "square(20 * pulse.ns)",
+            "square(duration, amplitude) takes 2 arguments, got 1: amplitude is missing",
+        ),
+        ("square(20 * pulse.ns, 0.1, 0.2)", "square(duration, amplitude) takes 2 arguments, got 3"),
+        (
+            "gaussian(20 * pulse.ns, 0.1, sgima=5 * pulse.ns)",
+            "gaussian() got an unexpected keyword argument 'sgima'; did you mean 'sigma'?",
+        ),
+    ],
+    ids=["gaussian-2", "drag-3", "square-1", "square-3", "misspelled-keyword"],
+)
+def test_wrong_waveform_arguments_name_the_parameters(body, message):
+    namespace: dict = {"pulse": pulse}
+    exec(f"def k(q):\n    drive(get_drive_line(q), {body})\n", namespace)
+    with pytest.raises(CompilationError) as caught:
+        pulse.compile(pulse.kernel(namespace["k"])).lower(Q[0])
+    assert str(caught.value) == message
+    assert caught.value.code == "wrong_argument"
+
+
+@pytest.mark.parametrize(
+    ("name", "form", "missing"),
+    [
+        ("gaussian", "gaussian(duration, amplitude, sigma)", "amplitude and sigma are"),
+        ("square", "square(duration, amplitude)", "amplitude is"),
+        ("drag", "drag(duration, amplitude, sigma, beta)", "amplitude, sigma and beta are"),
+        ("cosine", "cosine(duration, amplitude)", "amplitude is"),
+        ("tanh_ramp", "tanh_ramp(duration, amplitude, sigma)", "amplitude and sigma are"),
+        (
+            "gaussian_square",
+            "gaussian_square(duration, amplitude, sigma, width)",
+            "amplitude, sigma and width are",
+        ),
+    ],
+)
+def test_each_waveform_constructor_names_its_missing_parameters(name, form, missing):
+    namespace: dict = {"pulse": pulse}
+    exec(f"def k(q):\n    drive(get_drive_line(q), {name}(20 * pulse.ns))\n", namespace)
+    with pytest.raises(CompilationError) as caught:
+        pulse.compile(pulse.kernel(namespace["k"])).lower(Q[0])
+    count = form.count(",") + 1
+    assert str(caught.value) == f"{form} takes {count} arguments, got 1: {missing} missing"
+
+
 def test_correct_operands_still_compile():
     @pulse.kernel
     def k(q):

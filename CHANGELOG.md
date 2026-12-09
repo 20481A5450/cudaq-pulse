@@ -2493,6 +2493,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A waveform called with the wrong arguments in a kernel names its
+  parameters.** A wrong count gave only the counts (`gaussian: expected 3
+  args, got 2`), and a misspelled keyword was reported as the missing
+  parameter. A wrong count now gives the call form and what is missing or
+  extra (`gaussian(duration, amplitude, sigma) takes 3 arguments, got 2:
+  sigma is missing`), and an unknown keyword is named with a close
+  parameter (`gaussian() got an unexpected keyword argument 'sgima'; did you
+  mean 'sigma'?`). This covers `gaussian`, `square`, `drag`, `cosine`,
+  `tanh_ramp` and `gaussian_square`; the code stays `wrong_argument` (#778).
+
 - **Rounding a time no longer silently drops its unit.** `round(t)`,
   `math.floor(t)` and `math.ceil(t)` raise `UnitError` with guidance to use
   `pulse.round_duration` or explicitly convert to nanoseconds with `float(t)`.
