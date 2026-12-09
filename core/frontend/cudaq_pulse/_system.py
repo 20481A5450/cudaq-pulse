@@ -1353,8 +1353,16 @@ class Controller:
                 raise InvalidValueError(
                     f"Controller.{name} must be a bool, got {getattr(self, name)!r}"
                 )
-        if self.clock_ghz is not None and not self.clock_ghz > 0:
-            raise InvalidValueError(f"Controller.clock_ghz must be positive, got {self.clock_ghz}")
+        clock = self.clock_ghz
+        if clock is not None:
+            if isinstance(clock, bool) or not isinstance(clock, numbers.Real):
+                raise InvalidTypeError(
+                    f"Controller.clock_ghz must be a positive number or None, got {clock!r}"
+                )
+            if not (math.isfinite(clock) and clock > 0):
+                raise InvalidValueError(
+                    f"Controller.clock_ghz must be a positive number or None, got {clock!r}"
+                )
         from .controller import WaveformMemoryScope
 
         try:

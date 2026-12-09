@@ -2488,9 +2488,39 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   bare `ValueError`, which is not a `PulseError`. They now raise
   `InvalidValueError` with the same messages; it is a `ValueError`, so
   existing handlers keep working (#565).
+- **An answer taken outside a kernel shows its value.** Calling
+  `fn.submit(...)` outside a kernel runs the body at once and gives an
+  answer, which printed as the default
+  `<cudaq_pulse.classical.Answer object at 0x...>`. It now prints the
+  value it holds, `<Answer 2>`, or `<Answer (3.0, 1)>` when the function
+  answers a tuple. Its `done()` and `result()` now carry docstrings:
+  `done()` is always true outside a kernel, and `result()` gives the
+  declared results, or `(in_time, *results)` with a timeout. What they
+  return is unchanged (#786).
 
 ### Fixed
 
+- **A tone played on lines of other delays keeps its pulses apart.** The
+  schedule kept a tone's pulses apart before the lines' delays moved them,
+  so a qudit's tone driven on another qudit's delayed line could still be
+  playing there when it started on its own line: with a 7-cycle delay, a
+  40-cycle drive placed at 0 played until 47, and the tone's next drive
+  started at 40. Each pulse of a tone now starts, as played, once the
+  tone's last pulse ends as played, under every policy, in loops, in
+  schedule blocks and across calls. A tone that moves to a more delayed
+  line may start there earlier than before, as soon as its last pulse has
+  ended as played. Programs whose lines have no delay, or whose tones play
+  on one line each, are scheduled as before.
+- **A time prints its exact value.** `repr` and `str` of a `pulse.Time`
+  kept six significant digits, so two different times could print the
+  same (`1234567 * pulse.ns` and `1234568 * pulse.ns` were both
+  `1.23457 ms`) and an error message could show a value other than the
+  one given. A time now prints the shortest text that names its exact
+  value, in the unit it printed in before: `1.234567 ms`, `123.4565 us`,
+  `20.0000001 ns`; `20 ns`, `4 us` and `2.5 ms` print as before.
+- **Rounding a time no longer silently drops its unit.** `round(t)`,
+  `math.floor(t)` and `math.ceil(t)` raise `UnitError` with guidance to use
+  `pulse.round_duration` or explicitly convert to nanoseconds with `float(t)`.
 - **The timeline labels each row with its line's role and qudits, in line order.**
   `plot_schedule` of a scheduled kernel labelled rows only `line 0`, `line 1`,
   ... in the order each line first played, so a figure did not say which row
@@ -2561,6 +2591,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   called a definition. A module that calls no function is now loaded as on
   the system without definitions, and one that calls a definition is read
   with the ops `load` reads it with.
+- **`Controller.clock_ghz` refuses a clock that is not a positive finite
+  number.** An infinite clock and `True` were accepted, and a string or a list
+  failed inside the comparison with a raw `TypeError`. A value that is not a
+  number, or a bool, now raises `pulse.InvalidTypeError`, and a NaN, an
+  infinity, zero or a negative number `pulse.InvalidValueError`; both messages
+  name the value, as `Controller.clock_ghz must be a positive number or None,
+  got inf`. `None`, every positive finite number and NumPy numbers are still
+  accepted.
 - **`simulate(handlers=)` and `emulate(handlers=)` refuse a key the program does not
   call.** A misspelled handler name was kept and never read, so the function's
   body answered instead, or the later error said the function "has no handler".
