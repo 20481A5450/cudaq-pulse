@@ -228,6 +228,12 @@ machine. It holds:
       interaction of two atoms in their Rydberg level; with one atom it
       does not enter.
 
+      .. themed-figure:: figures/atom_levels.svg
+         :alt: The two levels the simulator keeps for the atom: the ground level 0 and the Rydberg level 1, joined by the laser at a Rabi rate of 2 MHz at amplitude 1; the Rydberg level decays with a T1 of 150 microseconds.
+         :width: 60%
+
+         The two levels the simulator keeps for the atom.
+
 Write a pulse kernel
 --------------------
 
@@ -349,6 +355,12 @@ Each qudit has two lines:
         laser pulse ends;
       - the image is 10 µs here, far shorter than a real one, to keep the
         simulation short; the kernel returns its outcome.
+
+      .. themed-figure:: figures/atom_rabi_pulse.svg
+         :alt: The laser pulse of the rabi kernel at amplitude 1: a square pulse 250 ns long, at one height from its start to its end.
+         :width: 100%
+
+         The laser pulse at amplitude 1, on the atom's drive line.
 
 Inside a kernel, the operations are used by their bare names. Editors that
 use Pylance or pyright complete and check them with no setup (see
@@ -509,6 +521,12 @@ evolves it on the CPU, with the qudit's relaxation and dephasing included.
          level 0: 0.079
          level 1: 0.921
 
+      .. themed-figure:: figures/atom_rabi_levels.svg
+         :alt: The population of each level of the atom after the pulse at amplitude 1: level 0, 0.079; level 1, 0.921.
+         :width: 100%
+
+         The population of each level after the pulse.
+
       What to notice: the π pulse does not reach the Rydberg level
       entirely. The atom dephases during the pulse, at its ``t2_star_us``
       of 4 µs, and its Rydberg level decays during the image, at its
@@ -627,6 +645,13 @@ An experiment repeats the program over a range of amplitudes:
          amplitude 1.0: Rydberg population 0.921
          amplitude 1.5: Rydberg population 0.471
          amplitude 2.0: Rydberg population 0.015
+
+      .. themed-figure:: figures/atom_rabi_sweep.svg
+         :alt: Simulated Rydberg population of the atom after the 250 ns laser pulse, for amplitudes from 0 to 2, with a cosine fit. The population rises from 0.00 to 0.92; the fit puts the pi pulse at amplitude 1.005, and the population falls back to 0.01 at 2, a full turn.
+         :width: 100%
+
+         The Rydberg population after the pulse, for each amplitude, with a
+         cosine fit.
 
       What to notice: the population turns once from amplitude 0 to 2, a
       π pulse at 1 and a full turn at 2.
@@ -751,6 +776,13 @@ evolution.
 
       ``records`` holds one row per shot and one column per readout, here
       the kernel's single image.
+
+      .. themed-figure:: figures/atom_shots.svg
+         :alt: What 1000 shots of the pi pulse read through the imaging's errors: the Rydberg population is 0.921; reporting a Rydberg atom as 0 with probability 0.02 and a ground atom as 1 with probability 0.01, the expected fraction that reads 1 is 0.903, and the shots read 1 in 0.892 of cases.
+         :width: 100%
+
+         The Rydberg population, the fraction expected to read 1 through
+         the imaging's errors, and the fraction the shots read 1.
 
       What to notice: the fraction that read 1 falls below the Rydberg
       population, as the readout's ``error_1to0`` reports some atoms in
@@ -896,6 +928,13 @@ Then draw and save the schedule:
 
          figure = scheduled.timeline()
          figure.savefig("atom_rabi_schedule.svg")
+
+      .. themed-figure:: figures/atom_rabi_schedule.svg
+         :alt: Timeline of one call of the rabi kernel on the atom: a 250 ns square laser pulse on its drive line, then, where sync puts it, the image on its readout line, shown for its first 1500 ns of 10 microseconds.
+         :width: 100%
+
+         The schedule of one call, in nanoseconds; the image goes on past
+         the right edge.
 
 The same program as MLIR
 ------------------------
