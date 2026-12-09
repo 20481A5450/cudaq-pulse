@@ -418,12 +418,12 @@ using pulse::holdsCouplingLine;
                                               llvm::StringRef kernelName) {
   std::string why;
   {
-    mlir::ScopedDiagnosticHandler capture(
-        op->getContext(), [&](mlir::Diagnostic &diagnostic) {
-          if (why.empty())
-            why = diagnostic.str();
-          return mlir::success();
-        });
+    mlir::ScopedDiagnosticHandler capture(op->getContext(),
+                                          [&](mlir::Diagnostic &diagnostic) {
+                                            if (why.empty())
+                                              why = diagnostic.str();
+                                            return mlir::success();
+                                          });
     if (mlir::succeeded(mlir::verify(op, /*verifyRecursively=*/false)))
       return;
   }
@@ -1792,6 +1792,20 @@ numbersOf(std::optional<llvm::DenseMap<mlir::Operation *, int64_t>> &made,
   return *made;
 }
 
+/// Refuse a waveform op's number `value` that is infinite: what a division
+/// by a value bound to 0 gives (`w / x` with x 0), whose samples are not
+/// numbers. ScheduledKernel's walks (the export, detail(), the controller
+/// checks) raise it as an InvalidValueError.
+[[noreturn, gnu::cold, gnu::noinline]] void
+refuseInfiniteWaveform(mlir::Operation *op, double value) {
+  throw std::invalid_argument(
+      "a waveform's " + op->getName().stripDialect().str() + " is " +
+      (value > 0 ? "inf" : "-inf") +
+      ", so its samples are not finite: a value of the program makes it so "
+      "(a division by a value bound to 0?); give values that keep every "
+      "waveform finite");
+}
+
 /// The walk behind PulseModule::controller_events(), a check's walk of a
 /// module that computes nothing at run time (its events are those of
 /// ControllerWalk::Walk::Every): every timed op, sync and classical call once
@@ -2471,6 +2485,8 @@ struct ControllerEventWalk : ControllerExpressions {
       if (parts) {
         real = parts->real ? numberOf(parts->real) : parts->constantReal;
         imag = parts->imag ? numberOf(parts->imag) : parts->constantImag;
+        if (std::isinf(real) || std::isinf(imag)) [[unlikely]]
+          refuseInfiniteWaveform(def, std::isinf(real) ? real : imag);
       }
       double cycles = kUnknown;
       for (mlir::Value w = scale.getPulse();
@@ -2496,10 +2512,14 @@ struct ControllerEventWalk : ControllerExpressions {
     std::vector<double> numbers;
     std::vector<int64_t> children;
     for (mlir::Value operand : def->getOperands()) {
-      if (mlir::isa<pulse::WaveformType>(operand.getType()))
+      if (mlir::isa<pulse::WaveformType>(operand.getType())) {
         children.push_back(waveform(operand, nodes));
-      else
-        numbers.push_back(numberOf(operand));
+      } else {
+        double value = numberOf(operand);
+        if (std::isinf(value)) [[unlikely]]
+          refuseInfiniteWaveform(def, value);
+        numbers.push_back(value);
+      }
     }
     if (auto samples = def->getAttrOfType<mlir::ArrayAttr>("samples"))
       for (mlir::Attribute sample : samples)
@@ -11766,9 +11786,8 @@ public:
         llvm::SmallVector<mlir::Value> levels;
         for (int64_t j = 0; j < 3 * p[4]; ++j)
           levels.push_back(look(p[5 + j]));
-        auto acquire = pulse::AcquireOp::create(*builder_, loc, measTy,
-                                                look(p[1]), look(p[3]),
-                                                look(p[2]), levels);
+        auto acquire = pulse::AcquireOp::create(
+            *builder_, loc, measTy, look(p[1]), look(p[3]), look(p[2]), levels);
         refuseUnfit(acquire, "acquire");
         bind(p[0], acquire.getResult());
         kernelReadouts.push_back(acquire);

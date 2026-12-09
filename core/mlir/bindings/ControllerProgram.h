@@ -1243,6 +1243,8 @@ struct ControllerWalk : ControllerExpressions {
       if (parts) {
         real = parts->real ? number(parts->real) : parts->constantReal;
         imag = parts->imag ? number(parts->imag) : parts->constantImag;
+        if (std::isinf(real) || std::isinf(imag)) [[unlikely]]
+          refuseInfiniteWaveform(def, std::isinf(real) ? real : imag);
       }
       double cycles = kUnknown;
       for (mlir::Value w = scale.getPulse();
@@ -1268,10 +1270,14 @@ struct ControllerWalk : ControllerExpressions {
     std::vector<double> numbers;
     std::vector<int64_t> children;
     for (mlir::Value operand : def->getOperands()) {
-      if (mlir::isa<pulse::WaveformType>(operand.getType()))
+      if (mlir::isa<pulse::WaveformType>(operand.getType())) {
         children.push_back(waveform(operand, nodes, number));
-      else
-        numbers.push_back(number(operand));
+      } else {
+        double value = number(operand);
+        if (std::isinf(value)) [[unlikely]]
+          refuseInfiniteWaveform(def, value);
+        numbers.push_back(value);
+      }
     }
     if (auto samples = def->getAttrOfType<mlir::ArrayAttr>("samples"))
       for (mlir::Attribute sample : samples)

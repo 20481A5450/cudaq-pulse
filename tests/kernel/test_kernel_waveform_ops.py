@@ -218,6 +218,29 @@ def test_a_factor_that_is_not_finite_is_refused_whatever_its_class(scaled):
         lowered(namespace["k"])
 
 
+@pytest.mark.parametrize("scaled", ["w / x", "wf_scale(w, 1.0 / x)"])
+def test_a_value_that_makes_a_waveform_infinite_is_refused(scaled):
+    """A float argument bound or rebound to 0 that a waveform is divided by
+    gives samples that are not finite: the export and detail() refuse them,
+    naming the waveform's op."""
+    namespace: dict = {}
+    exec(  # noqa: S102 - a kernel per case
+        "import cudaq_pulse as pulse\n"
+        "@pulse.kernel\n"
+        "def k(qudit, x: float):\n"
+        "    w = square(8, 0.5)\n"
+        f"    drive(get_drive_line(qudit), {scaled})\n",
+        namespace,
+    )
+    kernel = namespace["k"]
+    with pytest.raises(pulse.InvalidValueError, match="a waveform's scale is inf"):
+        lowered(kernel, 0.0).export_to_controller()
+    program = lowered(kernel, 2.0)
+    assert np.allclose(sample_waveform(drive_waveform(program), 8), 0.25)
+    with pytest.raises(pulse.InvalidValueError, match="a waveform's scale is inf"):
+        program.rebind({"x": 0.0}).detail()
+
+
 def drive_waveform_of(exported: dict, index: int) -> dict:
     first = [e["waveform"] for e in exported["events"] if e["kind"] == "drive"][index]
     # a + b: its first term is a.
