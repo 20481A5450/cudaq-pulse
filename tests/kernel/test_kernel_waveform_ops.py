@@ -342,6 +342,34 @@ def test_an_acquisitions_index_is_the_measurement_the_kernel_and_the_simulator_n
         assert ends[window.index] == pytest.approx(end)
 
 
+@pulse.kernel
+def branch_on_each_window(qudit):
+    drive_line = get_drive_line(qudit)
+    p = probe(get_readout_line(qudit), square(16, 0.1))
+    a = acquire(p, 8, square(8, 1.0))
+    b = acquire(p, -2, square(8, 1.0))
+    if a:
+        drive(drive_line, square(8, 0.1))
+    if b:
+        drive(drive_line, square(8, 0.2))
+
+
+def test_each_branch_names_the_window_it_tests():
+    """Two windows of one probe, a branch on each: the conditions' readouts
+    name the probe, and their measurements each its own window's index."""
+    detail = lowered(branch_on_each_window).detail()
+    a, b = detail.acquisitions
+    assert (a.offset_cycles, b.offset_cycles) == (8, -2)
+    drives = {
+        e.waveform["params"]["amplitude"]: e.conditions[0]
+        for e in detail.events
+        if getattr(e, "kind", None) == "drive"
+    }
+    assert drives[0.1]["readouts"] == drives[0.2]["readouts"] == [a.probe.index]
+    assert (drives[0.1]["measurements"], drives[0.2]["measurements"]) == ([a.index], [b.index])
+    assert a.index != b.index
+
+
 @pytest.mark.parametrize(
     ("call", "message"),
     [
