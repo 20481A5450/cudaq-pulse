@@ -2623,6 +2623,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`serve_udp` keeps serving after a request it cannot answer.** A handler
+  that raised, a function with no handler, or a request at no served
+  dispatch key ended the server thread, and every later request timed out.
+  It now answers such a request with the wire's status for it
+  (`INTERNAL_ERROR`, with the handler's traceback on stderr, or
+  `BAD_REQUEST`), which `emulate` reports as the call's failure, and serves
+  on. A function without a handler is served by its body, as `emulate`
+  does, and one with neither is refused when the server starts.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
   trip, "the program has no statement to write it before or after", while

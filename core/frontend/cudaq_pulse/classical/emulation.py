@@ -208,11 +208,42 @@ def serve_udp(
     import socket
 
     by_key = _by_dispatch_key(functions, dispatch_keys or {})
+    # Each function's handler, else its body.
+    served: dict[str, Callable[..., Any]] = {}
+    for fn in functions:
+        handler = handlers.get(fn.name) or handlers.get(fn.base_name) or fn.implementation
+        if handler is None:
+            raise NotFoundError(
+                f"classical function {fn.base_name!r} is external and has no handler; pass "
+                f"serve_udp(..., {{{fn.base_name!r}: handler}})"
+            )
+        served[fn.name] = handler
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind((host, port))
     sock.settimeout(0.05)
     running = threading.Event()
     running.set()
+
+    def answer(data: bytes) -> bytes | None:
+        """The datagram that answers *data*: the answer and the service's
+        time, or a status that says the request was not served. None for a
+        datagram too short to be a request."""
+        if len(data) < wire.HEADER_BYTES:
+            return None
+        _, key, length, request_id, timestamp = wire._REQUEST.unpack_from(data)
+        try:
+            fn = _served(by_key, key, length, data)
+            args = wire.decode_request(fn, data, key)[2]
+        except Exception:
+            return wire._status_answer(request_id, timestamp, _BAD_REQUEST)
+        try:
+            reply, service_ns = _reply(fn, served[fn.name], args, request_id, timestamp)
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+            return wire._status_answer(request_id, timestamp, _INTERNAL_ERROR)
+        return reply + _TIMING.pack(_TIMING_TAG, service_ns)
 
     def loop() -> None:
         while running.is_set():
@@ -222,12 +253,9 @@ def serve_udp(
                 continue
             except OSError:
                 return
-            key, length = struct.unpack_from("<II", data, 4)
-            fn = _served(by_key, key, length, data)
-            request_id, timestamp, args = wire.decode_request(fn, data, key)
-            handler = handlers.get(fn.name) or handlers[fn.base_name]
-            reply, service_ns = _reply(fn, handler, args, request_id, timestamp)
-            sock.sendto(reply + _TIMING.pack(_TIMING_TAG, service_ns), peer)
+            reply = answer(data)
+            if reply is not None:
+                sock.sendto(reply, peer)
 
     thread = threading.Thread(target=loop, daemon=True)
     thread.start()
@@ -305,6 +333,10 @@ def device_call_text(lowered: Any) -> str:
 # What serve_udp sends after an answer: the tag 'CUQT' and the service's time in ns.
 _TIMING = struct.Struct("<IQ")
 _TIMING_TAG = 0x43555154
+# The statuses of an answer to a request a server cannot serve: one it cannot
+# read, and one whose handler failed (the CUDA-Q realtime wire's).
+_BAD_REQUEST = 2
+_INTERNAL_ERROR = 3
 
 
 class UdpChannel:
