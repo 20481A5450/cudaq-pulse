@@ -438,13 +438,12 @@ class _IdleKernel:
     def _specialize(self, values: tuple[Any, ...], target: Any, options: CompileOptions) -> _Entry:
         try:
             return specialize(self._kernel, values, target, options)
-        except NotPlainError as error:
-            window = getattr(error, "window", False)
-        # The fill does more than drive and wait, or (*window*) a window
-        # ends where a branch on its qudit begins: compiled the other way.
+        except NotPlainError:
+            pass
+        # The fill does more than drive and wait: compiled the other way.
         from ._idle_fills import _handed_over
 
-        entry: _Entry = _handed_over(self, values, target, options, window)
+        entry: _Entry = _handed_over(self, values, target, options)
         return entry
 
 
@@ -558,18 +557,6 @@ def _rule_of(rule: Any, qudit: int | None) -> Any:
     return rule if per is None else per[qudit][0]
 
 
-def _as_before(rule: Any, kind: type[Any]) -> Any:
-    """*rule* (or each of several rules) as an instance of *kind*, a
-    subclass of ``IdleReplacement`` that says how the compilation reads it
-    (``_idle_fills._AsBefore``)."""
-    if rule.__class__ is _Rules:
-        return _Rules(tuple(_as_before(one, kind) for one in rule.rules))
-    same = object.__new__(kind)
-    for name in IdleReplacement.__slots__:
-        object.__setattr__(same, name, getattr(rule, name))
-    return same
-
-
 def _several(rules: tuple[IdleReplacement, ...]) -> IdleReplacement | _Rules:
     """The rule of ``replace_idle(*rules)``: the one rule, or ``_Rules``
     once each is checked to name its own qudits."""
@@ -677,10 +664,10 @@ class NotPlainError(CompilationError):
     ``_Filling`` and ``_SiteTracer`` of ``_idle_windows``: what such a
     fill has always been compiled by), where that is not the case: the
     fill reads its qudit out, syncs, branches, waits on its readout line
-    or a length given as a time, or sends a request; or (``window``) a
-    window ends where a branch on its qudit begins. ``_IdleKernel`` then
+    or a length given as a time, or sends a request. ``_IdleKernel`` then
     compiles the program the other way (``_idle_fills``), where such a
-    fill is checked and placed, or refused by name."""
+    fill is checked and placed, or refused by name. A fill that only
+    drives and waits never gets there."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -789,6 +776,92 @@ def _reaching(lines: list[Any], options: _IdleOptions, module: Any) -> frozenset
     return reaching(lines, options.machine, module)
 
 
+def _found(gaps: Any, lines: list[Any], items: list[Any], options: Any, module: Any) -> Any:
+    """The gaps of each qudit of scheduled *module* (``gaps``, given what
+    ``read`` gave of it), as both ways of compiling a rule find them: the
+    drive lines that reach moving qudits are passed (``_reaching``), and a
+    qudit two drive lines of the program reach idles on neither alone (its
+    windows are those of one line), so it has none."""
+    found = gaps(lines, items, _reaching(lines, options, module))
+    from ._system import _Line
+
+    if _Line._named:
+        from ._named_lines import crowded
+
+        for crowded_qudit in crowded(lines, module, options.machine):
+            found.pop(crowded_qudit, None)
+    return found
+
+
+# The names a fill's code may use and still be one that only drives and
+# waits on drive lines (``_only_drives``): any other name (a readout, a
+# sync, a kernel or a function it calls, a time) may make it more.
+_DRIVING = frozenset(
+    {
+        "get_drive_line",
+        "drive",
+        "wait",
+        "shift_phase",
+        "gaussian",
+        "square",
+        "drag",
+        "cosine",
+        "tanh_ramp",
+        "gaussian_square",
+        "custom",
+        "range",
+        "len",
+        "int",
+        "float",
+        "min",
+        "max",
+        "abs",
+        "round",
+    }
+)
+# By the code of a fill: whether it only drives and waits (``_only_drives``).
+_DRIVES_ONLY: dict[Any, bool] = {}
+
+
+def _only_drives(fill: Any) -> bool:
+    """Whether *fill*'s code names nothing but what drives and waits on
+    drive lines (``_DRIVING``): then it is no fill that reads out, syncs,
+    branches on what it read or sends a request. False is not knowing."""
+    code = getattr(getattr(fill, "__pulse_kernel_fn__", None), "__code__", None)
+    if code is None:
+        return False
+    known = _DRIVES_ONLY.get(code)
+    if known is None:
+        names: set[str] = set()
+        codes = [code]
+        while codes:
+            each = codes.pop()
+            names.update(each.co_names)
+            codes.extend(c for c in each.co_consts if c.__class__ is code.__class__)
+        known = _DRIVES_ONLY[code] = names <= _DRIVING
+    return known
+
+
+def _may_read_at_a_branch(rule: Any, found: dict[int, list[Any]]) -> bool:
+    """Whether a qudit has a gap next to an arm of a branch (``branched``)
+    and *rule* fills its windows with a fill that may do more than drive
+    and wait (``_only_drives``): such a fill may be written where a branch
+    on the qudit begins (``_idle_fills``)."""
+    per = getattr(rule, "per", None)
+    if per is None and _only_drives(rule.fill):
+        return False
+    chosen = _chosen(rule) if per is None else None
+    for qudit, listed in found.items():
+        if per is not None:
+            if qudit not in per or _only_drives(per[qudit][0].fill):
+                continue
+        elif chosen is not None and qudit not in chosen:
+            continue
+        if any(gap.branched() for gap in listed):
+            return True
+    return False
+
+
 def _cycles(threshold: int | Time, clock_ghz: float) -> int:
     """*threshold* in clock cycles: the fewest that last at least a time."""
     if isinstance(threshold, int):
@@ -879,16 +952,12 @@ def specialize(
         )
     module = lowered._module
     lines, items = read(module)
-    found = gaps(lines, items, _reaching(lines, options, module))
-    from ._system import _Line
-
-    if _Line._named:
-        from ._named_lines import crowded
-
-        # A qudit two drive lines of the program reach idles on neither
-        # alone: its windows are those of one line (gaps), so it has none.
-        for crowded_qudit in crowded(lines, module, options.machine):
-            found.pop(crowded_qudit, None)
+    found = _found(gaps, lines, items, options, module)
+    if rule.fill is not None and _may_read_at_a_branch(rule, found):
+        # Next to a branch only a fill that reads out, syncs or branches
+        # may be written, which this way does not compile: the other way
+        # finds out, and leaves the window alone for any other fill.
+        raise NotPlainError
     threshold, chosen = _cycles(rule.threshold, target.clock_ghz), _chosen(rule)
     if rule.stagger:
         import functools

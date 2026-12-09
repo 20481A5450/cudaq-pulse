@@ -7,8 +7,7 @@ the kernel (an anchored fill).
 
 A rule whose fill only drives and waits is compiled by ``_idle`` and
 ``_idle_windows`` and runs none of this module, which is not imported for
-it. A fill that does more says so while it is traced (``NotPlainError``),
-as does a window that ends where a branch on its qudit begins.
+it. A fill that does more says so while it is traced (``NotPlainError``).
 ``_specialize_fills`` then compiles the program: with its own record of
 the trace (``FillSites``) and its own checks of a fill, lengths read from
 the schedule, windows left alone for what their fills bring, and the proof
@@ -19,8 +18,8 @@ code, raising the internal error it marks as misplaced (``_rebound``).
 
 from __future__ import annotations
 
-import collections
 import dataclasses
+import functools
 import threading
 import types
 from bisect import bisect_left, bisect_right
@@ -36,8 +35,6 @@ from ._errors import (
 )
 from ._idle import (
     _TRIALS,
-    IdleReplacement,
-    NotPlainError,
     _chosen,
     _cycles,
     _EmptyFillError,
@@ -115,11 +112,13 @@ def _lay_near(gap: Gap, readouts: list[_Event]) -> None:
     _lay(gap, entry[2].near(gap))
 
 
-def gaps_near(lines: list[tuple[str, int]], items: list[Any]) -> dict[int, list[Gap]]:
+def gaps_near(
+    lines: list[tuple[str, int]], items: list[Any], reaches_moving: Any = ()
+) -> dict[int, list[Gap]]:
     """``gaps``, each gap given the readouts near it (``_lay_near``)."""
     _near.state = {}
     try:
-        found: dict[int, list[Gap]] = _gaps_near(lines, items)
+        found: dict[int, list[Gap]] = _gaps_near(lines, items, reaches_moving)
         return found
     finally:
         _near.state = None
@@ -150,8 +149,13 @@ class FillSites:
         self.entering: dict[int, set[tuple[int, ...]]] = {}
         self.plan = plan
         self.rule = rule
-        # The tile being written (its number), and the fill being traced.
+        # A staggered rule's colour of each qudit and the number of
+        # colours: its fill is traced as fill(qudit, window, colour).
+        self.colours = None if plan is None else plan.colours
+        # The tile being written (its number), the window of its fill being
+        # written ((start, end) as reported), and the fill being traced.
         self.inserting: int | None = None
+        self.part: tuple[int, int] | None = None
         self.filling: _ReadingFilling | None = None
         # The tiles of the plan already written, by number, with the
         # buffer's cursor then: a loop body traced again writes its tiles
@@ -665,6 +669,8 @@ class _ReadingFilling:
 
 
 _BRANCHES = ("scf.if", "scf.else", "scf.if_end")
+# What a fill fetches of the lines the kernel holds (``_FillTracer._held_line``).
+_FETCHES = ("get_drive_line", "get_readout_line")
 
 
 class _FillTracer:
@@ -677,6 +683,11 @@ class _FillTracer:
     def _emit_pulse_call(self, fname: str, call_args: list[Any]) -> tuple[Any, ...]:
         builder: Any = self.b  # type: ignore[attr-defined]
         sites: FillSites = builder._sites
+        if sites.filling is not None and fname in _FETCHES:
+            held = self._held_line(fname, call_args)
+            if held is not None:
+                self._lines.share(held)  # type: ignore[attr-defined]
+                return held.cells[0].value, held.cells[1].value
         if sites.busy:
             return super()._emit_pulse_call(fname, call_args)  # type: ignore[misc,no-any-return]
         sites.durations = self._durations  # type: ignore[attr-defined]
@@ -759,17 +770,44 @@ class _FillTracer:
                 sites.done[tile.number] = builder._cur
                 held = self._drive_channel(tile.qudit)
                 sites.inserting = tile.number
+                parts = iter(tile.parts)
                 for item in tile.items:
                     if item[0] == "wait":
                         self._emit_pulse_call("wait", [held.cells[0].value, item[1]])
                     else:
+                        sites.part = next(parts, None)
                         self._fill(held, item[1])
         finally:
             sites.busy = False
             sites.inserting = None
             sites.filling = None
+            sites.part = None
         builder._next_scope = regions
         self._refresh_lines()  # type: ignore[attr-defined]
+
+    def _held_line(self, fname: str, call_args: list[Any]) -> Any:
+        """The line the kernel holds that a fill's ``get_drive_line(q)`` or
+        ``get_readout_line(q)`` fetches: the one of that role it holds of
+        q, if it holds one, whatever value of q keys it. A system that
+        names its lines keys each line by a value of its own, not by the
+        qudit's value the fill is given."""
+        from .kernel.ir_builder import IRValue
+
+        if len(call_args) != 1:
+            return None
+        first = call_args[0]
+        if first.__class__ is not IRValue or first.vtype != "qref":
+            return None
+        qudits = self.b._qref_to_qudit  # type: ignore[attr-defined]
+        qudit = qudits.get(first.vid)
+        if qudit is None or qudit < 0:
+            return None
+        found = [
+            held
+            for key, held in self._lines.held.items()  # type: ignore[attr-defined]
+            if len(key) == 2 and key[1] == fname and qudits.get(key[0]) == qudit
+        ]
+        return found[0] if len(found) == 1 else None
 
     def _drive_channel(self, qudit: int) -> Any:
         """The drive channel the trace holds of *qudit*."""
@@ -889,7 +927,22 @@ class _FillTracer:
         try:
             if getattr(fill, "schedule", None) is not None:
                 raise filling.refuse("has a schedule= of its own")
-            self._dispatch_call(fill, [first, window], None)
+            if sites.colours is None:
+                self._dispatch_call(fill, [first, window], None)
+            else:
+                colour, count = sites.colours[0][qudit], sites.colours[1]
+                try:
+                    self._dispatch_call(fill, [first, window, colour], None)
+                except CompilationError as error:
+                    # As ``_idle_windows`` says it: the colour it was given.
+                    text, *rest = error.args
+                    error.args = (
+                        f"{text} (while tracing {name}(qudit {qudit}, window {window}, colour "
+                        f"{colour}); the qudits of this program take {count} colours, 0 to "
+                        f"{count - 1})",
+                        *rest,
+                    )
+                    raise
             self.stack.pop()  # type: ignore[attr-defined]
         finally:
             sites.filling = None
@@ -928,6 +981,19 @@ class _FillTracer:
             if sites.measured is None or key not in sites.measured:
                 return _UNMEASURED
             length = sites.measured[key]
+            if length > window:
+                # Its length is the schedule's (a controller's feedback
+                # time, what the kernel holds its lines with), which no
+                # threshold can foresee: under every policy the window is
+                # left alone and says so (``_filled_fills``).
+                longer = _too_long(name, length, window, qudit)
+                if sites.part is not None:
+                    longer.left_alone = (  # type: ignore[attr-defined]
+                        (qudit, *sites.part),
+                        f"left alone: {name}() takes {length} cycles here, {length - window} "
+                        "more than the window",
+                    )
+                raise longer
         if length > window:
             raise _too_long(name, length, window, qudit)
         return length
@@ -1923,13 +1989,17 @@ def _specialize_fills(
             "replacement does not support yet"
         )
 
-    plan: Any = _windows.plan
+    # Each tile keeps what the checks of a fill that reads out read of it.
+    plan: Any = functools.partial(_windows.plan, keeps_parts=True)
     rule: Any = _driver._at_clock(options.idle_replacement, target)
     assert rule is not None
-    for qudit in rule.qudits or ():
+    grouped = () if rule.stagger is True or not rule.stagger else rule.stagger
+    named = [("qudits=", q) for q in rule.qudits or ()]
+    named += [("stagger=", q) for group in grouped for q in group]
+    for keyword, qudit in named:
         if qudit.quantum_system.fingerprint != target.fingerprint:
             raise InvalidValueError(
-                f"idle replacement: qudits= names {qudit!r}, a qudit of another quantum "
+                f"idle replacement: {keyword} names {qudit!r}, a qudit of another quantum "
                 f"system than the one {kernel.__name__}() is compiled for ({target.name})"
             )
     sites = FillSites()
@@ -1949,8 +2019,11 @@ def _specialize_fills(
         )
     module = lowered._module
     lines, items = read(module)
-    found = gaps_near(lines, items)
+    # Found as ``specialize`` finds them (moves, crowded qudits).
+    found = _driver._found(gaps_near, lines, items, options, module)
     mark_contested(found, items)
+    # The gaps a branch on their qudit ends (``_plain_at_branches``).
+    branched = frozenset(id(gap) for listed in found.values() for gap in listed if gap.branched())
     # Asked when a fill turns out to read out: where the kernel has read a
     # qudit out and has yet to act on the outcome, and where each idle
     # part's last execution ends.
@@ -1958,10 +2031,19 @@ def _specialize_fills(
 
     def decided() -> Any:
         if not asked:
-            asked.append((_decided(lowered), _last_ends(found)))
+            # Read off the controller's program, which a program that holds
+            # a coupling line does not have yet (None: not known).
+            coupled = any(role == "coupling" for role, _ in lines)
+            asked.append((None if coupled else _decided(lowered), _last_ends(found)))
         return asked[0]
 
     threshold, chosen = _cycles(rule.threshold, target.clock_ghz), _chosen(rule)
+    if rule.stagger:
+        from ._stagger import colours
+
+        # As ``specialize`` colours them: every plan names each window's
+        # colour, and each fill is traced as fill(qudit, window, colour).
+        plan = functools.partial(plan, colours=colours(target, rule, found))
     forward = options.schedule in ("asap", "rcp")
     if rule.fill is None:
         windows = report(found, rule, sites.log, threshold, chosen, forward)
@@ -1999,6 +2081,7 @@ def _specialize_fills(
                     sites,
                     lowered,
                     decided,
+                    branched,
                 )
             except _LaneGapError as gap:
                 moves = gap.moves
@@ -2089,6 +2172,7 @@ def _specialize_fills(
                         sites,
                         lowered,
                         decided,
+                        branched,
                     )
                 except _LaneGapError as gap:
                     if moves or gap.reason is not None:
@@ -2163,6 +2247,7 @@ def _specialize_fills(
                         sites,
                         lowered,
                         decided,
+                        branched,
                     )
                 except _EmptyFillError as empty:
                     nothing |= empty.windows
@@ -2223,7 +2308,7 @@ def _specialize_fills(
     # Nothing is replaced: the program is the one compiled without the rule.
     module.strip_sites()
     lowered.options = options.without_rule()
-    lowered.metrics.idle_windows = windows  # type: ignore[attr-defined]
+    lowered.metrics.idle_windows = _own_names(windows, rule)  # type: ignore[attr-defined]
     if rule.fill is not None:
         _guard_fill(base, rule)
     return base
@@ -2488,6 +2573,48 @@ _DECIDED = (
 )
 
 
+def _plain_at_branches(planned: Plan, filling: FillSites, branched: frozenset[int]) -> None:
+    """Leave alone (``LeftAloneError``) each window of a gap in *branched*
+    whose fill reads out, syncs and branches on nothing there (it is not in
+    ``FillSites.spans``): next to an arm of a branch only such a fill is
+    written; one that only drives and waits gets what it gets from
+    ``specialize``, which leaves the window alone."""
+    alone: dict[tuple[int, int, int], str] = {}
+    for tile in _all_tiles(planned):
+        if tile.gap not in branched:
+            continue
+        lengths = [cycles for kind, cycles in tile.items if kind == "fill"]
+        for (a, b), cycles in zip(tile.parts, lengths, strict=True):
+            if (tile.number, cycles) not in filling.spans:
+                alone[tile.qudit, a, b] = "left alone: in or next to an arm of a branch"
+    if alone:
+        raise LeftAloneError(alone)
+
+
+# Why a window is left alone whose fill reads out in a program that holds
+# a coupling line.
+_COUPLED = (
+    "left alone: {}() reads out, and the program holds a coupling line: where the kernel acts "
+    "on its own readouts is read from the controller's program, which such a program does not "
+    "have yet"
+)
+
+
+def _not_while_coupled(planned: Plan, filling: FillSites, rule: Any) -> None:
+    """Leave alone (``LeftAloneError``) each window of a fill that reads
+    out, in a program that holds a coupling line: where the kernel acts on
+    its readouts (``_decided``) cannot be read there yet."""
+    reading = {number for _, number, _, _ in filling.reads}
+    alone = {
+        (tile.qudit, a, b): _COUPLED.format(_driver._fill_of(rule, tile.qudit).__name__)
+        for tile in _all_tiles(planned)
+        if tile.number in reading
+        for a, b in tile.parts
+    }
+    if alone:
+        raise LeftAloneError(alone)
+
+
 def _not_while_decided(
     planned: Plan,
     filling: FillSites,
@@ -2512,7 +2639,9 @@ def _not_while_decided(
             last = last_ends.get((tile.qudit, a, b), b)
             for qudit in members or (tile.qudit,):
                 if any(since < last and a < until for since, until in decided.get(qudit, ())):
-                    alone[tile.qudit, a, b] = _DECIDED.format(rule.fill.__name__)
+                    alone[tile.qudit, a, b] = _DECIDED.format(
+                        _driver._fill_of(rule, tile.qudit).__name__
+                    )
     if alone:
         raise LeftAloneError(alone)
 
@@ -2548,13 +2677,16 @@ def _filled_fills(
     sites: FillSites,
     plain: Any,
     decided: Any = None,
+    branched: frozenset[int] = frozenset(),
 ) -> _Entry:
     """``_filled`` for fills that may read out, sync, branch or send
     requests. *kernel* compiled again for *values* with
     *planned* written into it, checked against *plain*, the program
     without: *lines* and *items* are what was read of that one, *sites*
     its trace's record; *decided()* gives ``_decided`` and ``_last_ends``
-    of the program: where a fill that reads out is not written."""
+    of the program: where a fill that reads out is not written; *branched*
+    are the gaps (by identity) that a branch on their qudit ends, where a
+    fill that turns out to read out nothing is not written either."""
 
     rule: Any = _driver._at_clock(options.idle_replacement, target)
     assert rule is not None and rule.fill is not None
@@ -2564,10 +2696,16 @@ def _filled_fills(
     try:
         filling, entry = _read_lengths(kernel, values, target, options, planned, FillSites)
         filling.finish()
+        if branched:
+            # Before what it writes is asked about: such a window says
+            # what ``specialize`` says of it.
+            _plain_at_branches(planned, filling, branched)
         if filling.nothing:
             raise _EmptyFillError(frozenset(filling.nothing))
         if filling.reads and decided is not None:
             held, last_ends = decided()
+            if held is None:
+                _not_while_coupled(planned, filling, rule)
             if held:
                 _not_while_decided(planned, filling, rule, held, last_ends)
         if filling.spans:
@@ -2604,6 +2742,9 @@ def _filled_fills(
                     # A length read where the policy's lanes displaced the
                     # fill: the window is one the lanes cannot hold.
                     raise _LaneGapError() from None
+                alone = getattr(error, "left_alone", None)
+                if alone is not None:
+                    raise LeftAloneError(dict([alone])) from None
                 raise
             filling.finish()
     except ControllerLimitError:
@@ -2630,6 +2771,7 @@ def _filled_fills(
             kernel.__name__,
             options.schedule in ("asap", "rcp"),
             None if planned.pads else planned.runs,
+            _driver._reaching(lines, options, plain._module),
         )
     except CompilationError as error:
         if error.code == "timing" and lanes:
@@ -2639,6 +2781,10 @@ def _filled_fills(
         if error.code == "timing" and filling.spans:
             raise _LaneGapError(True) from None
         raise
+    except _windows._UncomparedError as unknown:
+        # Whether an operation moved is not known: the windows are tried
+        # one by one, and one whose fill brings it says so.
+        raise _LaneGapError(True, unknown.args[1]) from None
     except InternalError as error:
         if not filling.spans:
             raise
@@ -2668,6 +2814,12 @@ def _filled_fills(
     # The kernel's own calls, whether or not a fill sends a request: a
     # fill can move the time an answer is taken at without moving a pulse.
     was = _rows(plain) if plain.classical else []
+    if filling.calls and any(role == "coupling" for role, _ in lines):
+        raise UnsupportedError(
+            f"idle replacement: fill {rule.fill.__name__}() sends a request, and "
+            f"{kernel.__name__}() holds a coupling line: a fill's requests are checked on the "
+            "controller's program, which a program that holds a coupling line does not have yet"
+        )
     if was or filling.calls:
         links = _links_of(lowered, filling) if filling.calls else set()
         left = kernel_calls_kept(was, _rows(lowered), links, rule.fill.__name__, kernel.__name__)
@@ -2698,17 +2850,30 @@ def _filled_fills(
         )
     module.strip_sites()
     lowered.options = options.without_rule()
-    lowered.metrics.idle_windows = _first_executions(windows, planned)  # type: ignore[attr-defined]
+    lowered.metrics.idle_windows = _own_names(  # type: ignore[attr-defined]
+        _first_executions(windows, planned), rule
+    )
     _guard_fill(entry, rule)
+    if planned.colours is not None:
+        _driver._guard_colours(entry, target, rule, planned.colours)
     return entry
 
 
-class _AsBefore(IdleReplacement):
-    """A rule asked for what it has always given: a window next to an arm
-    of a branch is left alone (``_idle_windows.kept`` reads ``as_before``)."""
-
-    __slots__ = ()
-    as_before = True
+def _own_names(windows: IdleWindows, rule: Any) -> IdleWindows:
+    """*windows* with each reason naming the fill of its own qudit: with
+    several rules (``_idle._RulesAt``) the checks name the rules' fills
+    together (``_idle._FillNames``)."""
+    per = getattr(rule, "per", None)
+    if per is None:
+        return windows
+    together = f"{rule.fill.__name__}()"
+    rows = []
+    for row in windows:
+        if together in row.result:
+            own = f"{per[row.qudit][0].fill.__name__}()"
+            row = dataclasses.replace(row, result=row.result.replace(together, own))
+        rows.append(row)
+    return type(windows)(rows)
 
 
 def _handed_over(
@@ -2716,144 +2881,13 @@ def _handed_over(
     values: tuple[Any, ...],
     target: Any,
     options: CompileOptions,
-    window: bool,
 ) -> _Entry:
-    """Compile for a rule on single qudits that ``specialize`` gave up on
-    (``NotPlainError``): its fill does more than drive and wait, or
-    (*window*) one of its windows ends where a branch on its qudit begins
-    and no fill was traced yet.
-
-    A fill that only drives and waits gets what it has always got, and
-    more only where that is safe: the program is compiled as before, its
-    windows next to an arm left alone, and an error of that compilation is
-    the program's. The windows before a branch are then filled by the
-    other way of compiling, and that program is the answer if it compiles
-    and holds every operation of the one compiled as before, at its time;
-    otherwise the one compiled as before is.
-
-    A fill that does more is compiled the other way, and so is every
-    later program of the same compiled kernel."""
-    assert isinstance(options, _IdleOptions)
-    kernel = wrapper._kernel
-    rule = options.idle_replacement
-    assert rule is not None
-    if not window:
-        object.__setattr__(wrapper, "__class__", _FillsIdleKernel)
-        return _specialize_fills(kernel, values, target, options)
-    same = _driver._as_before(rule, _AsBefore)
-    try:
-        before = _driver.specialize(
-            kernel, values, target, dataclasses.replace(options, idle_replacement=same)
-        )
-    except NotPlainError:
-        object.__setattr__(wrapper, "__class__", _FillsIdleKernel)
-        return _specialize_fills(kernel, values, target, options)
-    try:
-        entry = _specialize_fills(kernel, values, target, options)
-    except (CompilationError, InternalError, UnsupportedError):
-        return before
-    was, now = before.lowered, entry.lowered
-    if now.duration != was.duration:
-        return before
-    held = collections.Counter(_placed(now))
-    held.subtract(_placed(was))
-    if any(count < 0 for count in held.values()):
-        return before
-    # And what the controller is given: every operation as it was, with
-    # its tones' frequency and phase and its conditions, and each line's
-    # tone state where the program leaves it.
-    given, states = _controller_says(was)
-    taken, left = _controller_says(now)
-    taken.subtract(given)
-    if any(count < 0 for count in taken.values()):
-        return before
-    if any(left.get(line) != state for line, state in states.items()):
-        return before
-    return entry
-
-
-def _controller_says(lowered: Any) -> tuple[collections.Counter[str], dict[int, str]]:
-    """What the controller is given of *lowered*, for two programs to be
-    compared: its operations, each as a string (kind, line, times,
-    conditions, the frequency and phase of its tones, the values it is
-    given while the program runs), and per line the frequency and phase
-    of the last operation on it that states them, which is where the
-    program leaves the line's tone state.
-
-    Waits and syncs are left out (the rows of the schedule have their
-    times), and so is where a phase or frequency change of a tone is written: the controller's
-    program writes a pending change on the next operation of the line, so
-    a pulse written into a window carries a change that otherwise stood
-    alone. What the change does is in the phase of every operation after
-    it and in the line's last tone state. A readout or an answer is named by
-    what it is, not by its number among the program's events."""
-    import json
-
-    from .controller import _AMPLITUDES, _PARAMETERS
-
-    module = lowered._concrete() if lowered.rescheduled or lowered.carriers else lowered._module
-    with lowered._lock:
-        _, events, _ = module.controller_program(
-            _PARAMETERS, _AMPLITUDES, True, True, _no_waveform, exportable=False
-        )
-    named: dict[int, str] = {}
-    flat: list[tuple[dict[str, Any], tuple[Any, ...]]] = []
-    place = 0
-
-    def walk(items: list[dict[str, Any]], loops: tuple[Any, ...]) -> None:
-        nonlocal place
-        for item in items:
-            mine = place
-            place += 1
-            kind = item["kind"]
-            if kind == "loop":
-                inner = (item["start_cycles"], item["trips"], item["period_cycles"])
-                walk(item["body"], (*loops, inner))
-                continue
-            if kind == "readout":
-                named[mine] = f"readout {item['line']} {item['start_cycles']} {loops}"
-            elif kind == "answer":
-                named[mine] = f"answer {item['function']} {item['start_cycles']} {loops}"
-            flat.append((item, loops))
-
-    def said(value: Any, key: str | None = None) -> Any:
-        if value.__class__ is dict:
-            return {
-                name: said(part, name)
-                for name, part in value.items()
-                if name not in ("branch", "waveform", "frame_updates", "id")
-            }
-        if value.__class__ is list:
-            if key in ("readouts", "answers", "measurements"):
-                return [named.get(index, f"? {index}") for index in value]
-            return [said(part) for part in value]
-        if key in ("readout", "answer") and value.__class__ is int:
-            return named.get(value, f"? {value}")
-        if value.__class__ is float:
-            return round(value, 9)
-        return value
-
-    walk(events, ())
-    operations: collections.Counter[str] = collections.Counter()
-    states: dict[int, str] = {}
-    for item, loops in flat:
-        kind = item["kind"]
-        tones = item.get("tones")
-        if tones is not None and "line" in item:
-            states[item["line"]] = json.dumps(said(tones), sort_keys=True)
-        if kind in ("wait", "sync"):
-            continue
-        if kind == "frame_update" and item.get("value").__class__ in (int, float):
-            # A change by a number: in the phases after it and in the
-            # line's last tone state.
-            continue
-        operations[json.dumps([said(item), loops], sort_keys=True)] += 1
-    return operations, states
-
-
-def _placed(lowered: Any) -> list[tuple[Any, ...]]:
-    """The operations of *lowered* with their lines and times."""
-    return [(e.kind, e.line, e.qudit, e.start, e.end) for e in lowered.schedule]
+    """Compile for a rule that ``specialize`` gave up on (``NotPlainError``):
+    its fill does more than drive and wait. The program is compiled the
+    other way, and so is every later program of the same compiled
+    kernel."""
+    object.__setattr__(wrapper, "__class__", _FillsIdleKernel)
+    return _specialize_fills(wrapper._kernel, values, target, options)
 
 
 class _FillsIdleKernel(_IdleKernel):

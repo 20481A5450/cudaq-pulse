@@ -483,11 +483,12 @@ def test_idle_before_the_first_operation_and_after_the_last_is_left_alone_unless
     assert _windows(uneven, Q[0], Q[1], 1, trailing=True)[-1].result == _OPEN
 
 
-def test_the_gap_before_a_branch_and_one_that_ends_where_a_branch_on_the_qudit_begins_are_windows():
+def test_the_gap_before_a_branch_is_a_window_and_one_that_ends_in_an_arm_is_not():
     (window,) = _windows(before_a_branch, Q[0], Q[1])
     assert (window.start, window.end, window.result) == (40, 640, _OPEN)
     (window,) = _windows(into_a_branch, Q[0], Q[1])
-    assert (window.start, window.end, window.result) == (40, 600, _OPEN)
+    assert (window.start, window.end) == (40, 600)
+    assert window.result == "left alone: in or next to an arm of a branch"
 
 
 @pulse.kernel
@@ -506,20 +507,24 @@ def out_of_a_branch(a, b):
 
 
 def test_a_gap_that_starts_in_an_arm_of_a_branch_is_left_alone():
-    # The idle before the branch is a window; the one after its arm is not.
+    # The idle that ends where the branch on a begins, and the one after
+    # its arm.
     assert [w.result for w in _windows(out_of_a_branch, Q[0], Q[1])] == [
-        _OPEN,
+        "left alone: in or next to an arm of a branch",
         "left alone: in or next to an arm of a branch",
     ]
 
 
-@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
-def test_a_window_that_ends_where_a_branch_on_the_qudit_begins_is_filled(schedule):
-    settings = {"leading": True} if schedule in ("alap", "alap_rcp") else {}
-    program = _kept(into_a_branch, Q[0], Q[1], schedule=schedule, **settings)
-    filled = [w for w in program.idle_windows if w.filled]
-    assert [w.result for w in filled] == ["filled by pi()"]
-    assert program.mlir().count("scf.if") == 1
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+def test_a_fill_that_only_drives_leaves_a_window_that_ends_where_a_branch_begins_alone(schedule):
+    # The program is the one without the rule. (Placed as late as
+    # possible, a's first pulse is too, and its idle is before it.)
+    program = _filled(into_a_branch, Q[0], Q[1], schedule=schedule)
+    plain = pulse.compile(into_a_branch, schedule=schedule).lower(Q[0], Q[1])
+    (window,) = program.idle_windows
+    assert (window.start, window.end) == (40, 600)
+    assert window.result == "left alone: in or next to an arm of a branch"
+    assert program.export_to_controller() == plain.export_to_controller()
 
 
 @pulse.kernel

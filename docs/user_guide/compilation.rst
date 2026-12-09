@@ -358,7 +358,9 @@ A fill shorter than its window is completed with
 waits: centred by default, or at the window's start or end with
 ``align="start"`` or ``align="end"``. A fill longer than its window is a
 ``CompilationError`` that gives both lengths; shorten the fill or raise the
-threshold. A fill drives and waits on drive lines, each at that line's
+threshold. (A fill that reads out takes the length the schedule gives it,
+which no threshold foresees: where that is longer than the window, the
+window is left alone and says so.) A fill drives and waits on drive lines, each at that line's
 tone, and may shift those tones' phases by constants that add up to zero on
 each. Where the kernel holds the qudit's readout line (it fetched it before
 the window), the fill may also read the qudit out, ``sync`` its lines, wait
@@ -408,13 +410,17 @@ is not free when the window begins, or a sync of it that the program
 writes after the window would meet before the window ends; the window
 shares its stretch of idle with another; the kernel has read the qudit out
 and has yet to act on the outcome (the fill would read it out again, or
-change it, in between; in a loop this is asked of the whole loop); or,
-with the fill written in, an operation of the kernel would move. Where the
+change it, in between; in a loop this is asked of the whole loop); the
+program holds a coupling line, where that cannot be read yet; or, with the
+fill written in, an operation of the kernel would move. Where the
 program with the fills of several windows does not compile, the windows
 are tried one after another, each with those kept before it, and those
 whose fills compile are kept. A window that ends where a branch on a
-measurement of the qudit itself begins is filled, the fill written before
-the branch, where that changes nothing else. A fill that reads out writes
+measurement of the qudit itself begins is filled by a fill that reads out,
+the fill written before the branch, where that changes nothing else; a
+fill that reads nothing out leaves it alone, as it always did. With
+``stagger=``, such a fill is given its qudit's colour as any fill is. A
+fill that reads out writes
 its loops out (``unroll_threshold``); a rolled loop of such a fill, a pulse
 in the ``else`` arm of its branch and a phase shift in a branch are
 ``CompilationError``\ s.

@@ -11,6 +11,7 @@ import io
 
 import cudaq_pulse as pulse
 import pytest
+from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square, sync, wait
 
 from tests._sources import source_file
 
@@ -62,3 +63,59 @@ def test_the_number_of_rounds_is_a_whole_number(gadgets, rounds):
     with pytest.raises(pulse.InvalidValueError, match="a memory experiment has two rounds"):
         gadgets.extractions_between(rounds)
     assert gadgets.extractions_between(2) == 0 and gadgets.extractions_between(7) == 5
+
+
+@pulse.kernel
+def dd(qudit, window):
+    line = get_drive_line(qudit)
+    drive(line, square(40, 0.1))
+    wait(line, 100)
+    drive(line, square(40, 0.1))
+
+
+@pulse.kernel
+def check(qudit, window):
+    line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    sync(line, readout_line)
+    readout(readout_line, square(100, 0.05))
+    sync(line, readout_line)
+
+
+def _lower(example, schedule, *rules, rounds=2):
+    compiled = pulse.compile(example.memory, quantum_system=example.qs, schedule=schedule)
+    qudits = example.qs.qudits
+    return compiled.replace_idle(*rules).lower(qudits[:17], example.calibration(example.qs), rounds)
+
+
+def test_a_drive_only_fill_of_the_auxiliaries_is_compiled_as_it_always_was(gadgets, monkeypatch):
+    # Every active reset ends an auxiliary's idle where a branch on it
+    # begins: those windows are left alone, and the program is never
+    # compiled the other way (one compilation per window tried under rcp).
+    from cudaq_pulse import _idle_fills
+
+    def never(*args):
+        raise AssertionError("a fill that only drives is not compiled by _idle_fills")
+
+    monkeypatch.setattr(_idle_fills, "_specialize_fills", never)
+    auxiliaries = [gadgets.qs.qudits[i] for i in gadgets.AUXILIARIES]
+    program = _lower(gadgets, "rcp", pulse.IdleReplacement(dd, threshold=200, qudits=auxiliaries))
+    windows = program.idle_windows
+    assert (sum(w.filled for w in windows), len(windows)) == (6, 59)
+    assert sum(w.result == "left alone: in or next to an arm of a branch" for w in windows) > 0
+
+
+def test_each_window_of_several_rules_names_its_own_qudits_fill(gadgets):
+    data = [gadgets.qs.qudits[i] for i in gadgets.DATA]
+    auxiliaries = [gadgets.qs.qudits[i] for i in gadgets.AUXILIARIES]
+    program = _lower(
+        gadgets,
+        "rcp",
+        pulse.IdleReplacement(check, threshold=200, qudits=data),
+        pulse.IdleReplacement(dd, threshold=600, qudits=auxiliaries),
+    )
+    own = {q.index: "check()" for q in data} | {q.index: "dd()" for q in auxiliaries}
+    for w in program.idle_windows:
+        other = "dd()" if own[w.qudit] == "check()" else "check()"
+        assert " and " not in w.result and other not in w.result, w
+    assert any(own[w.qudit] in w.result and not w.filled for w in program.idle_windows)

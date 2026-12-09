@@ -53,10 +53,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   every operation of the kernel keeps its time, that the fill lies in its
   window, that its requests are sent there on their links, and that the
   kernel's calls are sent, due and answered as before; a window where that
-  does not hold is left alone and says why. Above 64 pairs, the check that
-  no written pulse plays while its qudit is busy asks only the pairs that can
-  meet, for every fill. A fill that only drives and waits on its own lines
-  compiles to the same program as before.
+  does not hold is left alone and says why, as is one where the schedule
+  makes the fill longer than its window. Above 64 pairs, the check that no
+  written pulse plays while its qudit is busy asks only the pairs that can
+  meet, for every fill. A fill that only drives and waits compiles to the
+  same program as before, at the same cost: a window next to an arm of a
+  branch is left alone for it, as it was.
 - **Several idle-replacement rules at once: `compiled.replace_idle(rule_a,
   rule_b)`.** Rules that each name their own qudits (`qudits=[...]`, no
   qudit in two) fill one program: the windows are found once, each qudit's

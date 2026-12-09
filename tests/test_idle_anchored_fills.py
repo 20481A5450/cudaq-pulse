@@ -376,8 +376,7 @@ def test_extraction_rounds_fill_a_patch_that_waits_for_a_decoders_answer(schedul
 def test_a_rolled_loop_of_an_anchored_fill_is_refused():
     compiled = pulse.compile(held_by_an_answer, control_system=_MACHINE)
     rule = pulse.IdleReplacement(rounds_fill, threshold=ROUND, qudits=[Q[0]], align="start")
-    program = compiled.replace_idle(rule).lower(Q[0:17], 0)
-    # The window ends where the branch on the answer begins: compiled as a
-    # fill that only drives would be, it is left alone.
-    (window,) = program.idle_windows
-    assert not window.filled
+    # The window ends where the branch on the answer begins, where only a
+    # fill that reads out may be written: this one is, and is refused there.
+    with pytest.raises(pulse.CompilationError, match="has a loop of its own"):
+        compiled.replace_idle(rule).lower(Q[0:17], 0)
