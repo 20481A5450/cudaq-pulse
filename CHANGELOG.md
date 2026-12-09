@@ -2623,6 +2623,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop of a few hundred rounds that measures and calls a classical
+  function simulates.** `simulate` walked a program with calls with two or
+  three nested Python calls per round, and raised `RecursionError` from
+  about 330 rounds on. The walk is now iterative; a seed draws the same
+  shots as before.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
   trip, "the program has no statement to write it before or after", while
