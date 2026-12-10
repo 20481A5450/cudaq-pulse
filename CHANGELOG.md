@@ -178,6 +178,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Pauli errors and how they relate, two maps composed, a map applied to a
   state, and what a map costs and refuses. `tests/test_simulation_page.py`
   runs the section and checks what it prints (#868).
+- **A flux CZ kept in the calibration database, on a shipped system.** The
+  example `examples/transmon/transmon_surface17_flux_cz.py` and the transmon
+  tutorial "A Flux CZ in the Calibration Database" write the CZ of the
+  `transmon_surface17` pair X2-D4 as one Pulse MLIR definition: a sudden
+  net-zero flux pulse on the data qubit's coupling line, a park of the
+  auxiliary on its own, both drive lines held, and a phase correction of
+  each drive tone. Every number of it is a named value: the amplitudes, the
+  plateau, transition and buffer lengths, and the phase corrections. A shot
+  calls it by name with `pulse.load`, `rebind` gives it new values or
+  lengths, and the CPU simulation gives its conditional phase and leakage.
+  The system's calibrated `FluxCZ` is unchanged.
+
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
