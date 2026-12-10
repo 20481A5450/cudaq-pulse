@@ -401,6 +401,83 @@ def _program_tree(backend: Any, scheduled: Any) -> Any:
     return tree
 
 
+def _drive_tones(backend: Any, scheduled: Any) -> Any:
+    """``(lines, drives)`` of *scheduled* (a ``ScheduledKernel``) for
+    *backend*: the drives whose tone is not their own line's tone, which a
+    backend that tells the tones of a line apart reads instead of walking
+    the whole ``_program_tree``. An empty ``drives`` says every drive plays
+    its own line's tone.
+
+    ``lines`` are ``_program_tree``'s. ``drives`` lists each such drive, in
+    the order of the program, as ``(node, trips, arms)``: ``node`` is the
+    drive's node of ``_program_tree`` (its tone, element 3, is another
+    line's number for a drive at that line's tone, -1 for a tone that is no
+    line's own); ``trips`` the rounds of the loops around it, outermost
+    first (None for rounds known only when the program runs); ``arms`` the
+    arms of the branches around it, outermost first (True for "then"). A
+    drive in a function a kept call runs is given in the caller's numbers:
+    its line and tone are the caller's lines, its start the call's plus its
+    own, its shifts the call's then its own loops'.
+
+    The module is read where it is, with no copy. A program that holds a
+    coupling line or moves qudits is read through ``_program_tree``, which
+    also refuses a backend that does not play such lines; there a drive in
+    a called function is listed with the tone None (unknown).
+    """
+    module = (
+        scheduled._concrete() if scheduled.rescheduled or scheduled.carriers else scheduled._module
+    )
+    with scheduled._lock:
+        found: Any = module.drive_tones()
+    if found is None:
+        lines, nodes, definitions, *_ = _program_tree(backend, scheduled)
+        found = (lines, _off_line(nodes, definitions, (), (), None))
+    return found
+
+
+def _off_line(
+    nodes: Any,
+    definitions: Any,
+    trips: tuple[Any, ...],
+    arms: tuple[bool, ...],
+    call: Any,
+) -> list[Any]:
+    """The drives of tree *nodes* whose tone is not their line's own, as
+    ``_drive_tones`` lists them. In the nodes of a function a call runs
+    (*call* is that call's node), each drive is given on the call's line,
+    at the call's start plus its own, with the tone None."""
+    out: list[Any] = []
+    for node in nodes:
+        kind = node[0]
+        if kind == "drive":
+            if call is None:
+                if node[3] == node[2] and node[2] >= 0:
+                    continue
+            else:
+                _, site, place, _, start, duration, shifts, *rest = node
+                taken = call[4]
+                line = taken[place] if 0 <= place < len(taken) else -1
+                start = None if start is None or call[2] is None else call[2] + start
+                shifts = [*call[3], *shifts] if start is not None else []
+                node = ("drive", site, line, None, start, duration, shifts, *rest)
+            out.append((node, trips, arms))
+        elif kind == "for":
+            out += _off_line(node[2], definitions, (*trips, node[1]), arms, call)
+        elif kind == "if":
+            out += _off_line(node[1], definitions, trips, (*arms, True), call)
+            out += _off_line(node[2], definitions, trips, (*arms, False), call)
+        elif kind == "call" and node[1] in definitions:
+            if call is not None:
+                # A call in a called function: its lines and start in the
+                # outer caller's numbers.
+                taken = call[4]
+                lines = tuple(taken[k] if 0 <= k < len(taken) else -1 for k in node[4])
+                at = None if node[2] is None or call[2] is None else call[2] + node[2]
+                node = ("call", node[1], at, [*call[3], *node[3]], lines)
+            out += _off_line(definitions[node[1]], definitions, trips, arms, node)
+    return out
+
+
 def _with_coupling_waveforms(scheduled: Any, tree: Any) -> Any:
     """*tree*, of a program that holds a coupling line, with the waveform
     and amplitude of each pulse on such a line with no tone appended to its

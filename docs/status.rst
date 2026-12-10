@@ -57,16 +57,23 @@ not in this repository.
      - A system file's ``"calibrations"`` block, read by
        ``QuantumSystem.load``. ``pulse.load`` runs a call of a definition
        by name under every schedule policy, on several controllers and
-       grids and under limits on drives and readouts at once;
-       ``pulse.compile`` reads no definition. ``pulse.load`` and the
-       schedule passes, run on a module (``cudaq-pulse-opt`` or a C++
-       host), also place calls on lines with a delay, and under limits on
-       controllers whose starts are not known exactly. A gate is written
-       as a kernel or as text, a gate that gets coupling lines as text for
-       now, and ``QuantumSystem.replace(mlir_definitions=...)`` gives a
-       system its gates. Not available yet: a new definition in a loaded
-       program without loading it again, and a gate that gets coupling
-       lines written as a kernel.
+       grids, under limits on drives and readouts at once, and under a
+       controller's longest program and instruction memory
+       (``max_program_duration``, ``max_instructions``), counting the
+       operations of every call; ``pulse.compile`` reads no definition.
+       ``pulse.load`` and the schedule passes, run on a module
+       (``cudaq-pulse-opt`` or a C++ host), also place calls on lines with
+       a delay, and under limits on controllers whose starts are not known
+       exactly. A gate is written as a kernel or as text, a gate that gets
+       coupling lines as text for now, and
+       ``QuantumSystem.replace(mlir_definitions=...)`` gives a system its
+       gates. ``rebind`` gives a loaded program new numbers without
+       loading it again; a program loaded with ``schedule=`` takes a new
+       number that sets a length too (a wait's, a waveform's or a loop's
+       trips), from the module it was loaded from, and is scheduled again.
+       Not available yet: a new definition in a loaded program without
+       loading it again, and a gate that gets coupling lines written as a
+       kernel.
        See :doc:`tutorials/by_use_case/calibration_database`.
      - Give the system the new definition
        (``QuantumSystem.replace(mlir_definitions=...)``), and load the shot
