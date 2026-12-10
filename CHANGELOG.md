@@ -2623,6 +2623,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`ControlSystem(reference_clock_ghz=...)` checks its value as
+  `Controller(clock_ghz=...)` does.** A bool or a non-number is an
+  `InvalidTypeError`, and zero, a negative number, NaN or infinity an
+  `InvalidValueError`, each saying "must be a positive number or None" and
+  naming the value. A string or a list used to fail with Python's own
+  `TypeError`, and `True` and `inf` were accepted.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
