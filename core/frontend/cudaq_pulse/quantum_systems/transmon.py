@@ -292,6 +292,44 @@ def transmon_surface17_idle_zz_hz(
     }
 
 
+def transmon_surface17_flux_cz() -> str:
+    """The flux CZ of a ``transmon_surface17`` pair as one calibration
+    definition, the Pulse MLIR text of a function ``@cz`` that a quantum
+    system's ``mlir_definitions`` keeps and a shot calls by name.
+
+    The chip's CZ (Krinner et al., App. C1): the data qubit's coupling line
+    (its flux line) plays a sudden net-zero pulse (Negirneac et al., PRL 126,
+    220502 (2021)), a plateau at ``amplitude``, transition sections at
+    ``transition`` and its negative, and a plateau at ``-amplitude``, which
+    puts it at the pair's interaction frequency twice since its frequency is
+    even in flux; the auxiliary's coupling line parks it at ``park`` and
+    ``-park`` for the plateaus, so that its 1-2 transition is there too;
+    both drive lines are held for the gate, and each drive tone turns by its
+    correction after it. The function takes the values ``amplitude``,
+    ``transition``, ``park``, ``phase_aux`` and ``phase_data`` (f64, flux
+    quanta and radians), the lengths ``plateau``, ``edge`` and ``buffer``
+    (i64, program cycles), then the auxiliary and the data qudit. A call
+    passes each qudit's drive line and tone, then the auxiliary's coupling
+    line and the data qudit's. Every amplitude, length and phase is a value
+    the call passes, so one definition serves every pair.
+
+    Example::
+
+        from cudaq_pulse.quantum_systems.transmon import transmon_surface17_flux_cz
+
+        qs = pulse.quantum_system("transmon_surface17").replace(
+            mlir_definitions={"cz": transmon_surface17_flux_cz()}
+        )
+        sorted(qs.mlir_definitions)     # ['cz']
+
+    The transmon tutorial "A Flux CZ in the Calibration Database" loads a
+    shot that calls it on X2 and D4, and simulates it.
+    """
+    from ._transmon_surface17_flux_cz import DEFINITION
+
+    return DEFINITION
+
+
 def transmon_lattice(
     qudit_count: int,
     *,

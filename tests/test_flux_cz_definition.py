@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""The flux CZ of examples/transmon/transmon_surface17_flux_cz.py: one
-calibration definition that drives the coupling line of each of its two
-qudits, every number of it a named value.
+"""The flux CZ ``transmon.transmon_surface17_flux_cz()``, as
+examples/transmon/transmon_surface17_flux_cz.py uses it: one calibration
+definition that drives the coupling line of each of its two qudits, every
+number of it a named value. Its text is read only when the function is
+called.
 
 It is kept by a system file, a shot calls it by name, ``rebind`` of a value
 or a length gives what a fresh load with that value gives, and simulated it
@@ -13,11 +15,14 @@ is a CZ: a conditional phase of 180 degrees, with the leakage of |11> below
 from __future__ import annotations
 
 import math
+import subprocess
+import sys
 from pathlib import Path
 
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
+from cudaq_pulse.quantum_systems.transmon import transmon_surface17_flux_cz
 
 _EXAMPLE = (
     Path(__file__).resolve().parents[1] / "examples" / "transmon" / "transmon_surface17_flux_cz.py"
@@ -39,7 +44,9 @@ LEVELS = 3
 
 @pytest.fixture(scope="module")
 def system():
-    made = pulse.quantum_system("transmon_surface17").replace(mlir_definitions={"cz": EX["CZ"]})
+    made = pulse.quantum_system("transmon_surface17").replace(
+        mlir_definitions={"cz": transmon_surface17_flux_cz()}
+    )
     return pulse.QuantumSystem.from_dict(made.as_dict())
 
 
@@ -64,6 +71,19 @@ def values(system):
     }
 
 
+def test_the_text_is_read_only_when_the_function_is_called():
+    code = (
+        "import sys, cudaq_pulse as pulse\n"
+        "pulse.QuantumSystem.from_dict(pulse.quantum_system('transmon_surface17').as_dict())\n"
+        "name = 'cudaq_pulse.quantum_systems._transmon_surface17_flux_cz'\n"
+        "assert name not in sys.modules, name\n"
+        "from cudaq_pulse.quantum_systems.transmon import transmon_surface17_flux_cz\n"
+        "assert transmon_surface17_flux_cz() is transmon_surface17_flux_cz()\n"
+        "assert name in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
 def _load(system, values):
     pair = [system.qudits[EX["AUX"]], system.qudits[EX["DATA"]]]
     return pulse.load(EX["shot"](), entry="shot", qudits=pair, schedule="asap", values=values)
@@ -77,7 +97,7 @@ def test_a_system_file_keeps_the_cz_definition(system):
     block = system.as_dict()["calibrations"]
     assert block["format"] == "cudaq-pulse.calibrations/1"
     assert list(block["definitions"]) == ["cz"]
-    assert system.mlir_definitions["cz"] == EX["CZ"]
+    assert system.mlir_definitions["cz"] == transmon_surface17_flux_cz() == EX["CZ"]
     assert pulse.QuantumSystem.from_dict(system.as_dict()) == system
 
 
