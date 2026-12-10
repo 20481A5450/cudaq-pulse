@@ -2623,6 +2623,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The docs say how a T2* above 2 T1 is simulated.** A T2* (or T2 echo)
+  given as a number and longer than 2 T1 is accepted and simulated as 2 T1,
+  with no pure dephasing, while the same value given per transition is an
+  error. Only the per-transition rule was written down. `PhysicalQudit`'s
+  docstring and the Quantum Systems guide now state both; the simulation is
+  unchanged.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
