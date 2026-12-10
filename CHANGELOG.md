@@ -2623,6 +2623,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Benchmark scripts reject non-positive counts at argument parsing time.**
+  Count flags (`--repeats`, `--iterations`, `--max-calls`, `--trajectories`,
+  `--rounds`, `--lines`, and negative `--warmup`) now validate through
+  `argparse` and exit with status 2 before running setup, instead of failing
+  later with `StatisticsError` or `ZeroDivisionError`.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
