@@ -953,7 +953,7 @@ def test_a_number_chosen_for_a_call_runs_like_the_call_in_the_arms(kernel, refer
     )
 
 
-def test_the_answer_to_a_chosen_number_plays():
+def test_the_answer_to_a_chosen_number_drives():
     # The pi pulse's readout chose the amplitude the call doubles into a
     # second pi pulse, back to |0>.
     rho = _run(sent_to_a_call, shots_count=200, seed=1).density_matrix

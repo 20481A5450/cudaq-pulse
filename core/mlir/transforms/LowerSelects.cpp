@@ -24,8 +24,9 @@
 // An op that sends a request to a classical function is copied with the ops
 // after it, up to the last that takes the answer or computes from it: a
 // call's future and answers stay in the arm that makes the call, as in a
-// program that writes the call in both arms. Pure ops among them that read
-// nothing the copies make move before the if instead.
+// program that writes the call in both arms. Ops among them that read
+// nothing the copies make, such as a drive or readout on another line, move
+// before the if instead and run once, unconditionally.
 //
 // A function with a select carries `pulse.selected_values`: scheduling then
 // starts every op once all its operands are available, so an op that reads a
@@ -302,8 +303,9 @@ private:
 
   /// `anchor`, and when it makes a call's future, the ops after it in its
   /// block up to the last that reads the future, an answer taken from it,
-  /// or what pure ops compute from those. Pure ops in that run that read
-  /// nothing the copied ops make are moved before `anchor`.
+  /// or what pure ops compute from those. Ops in that run that read
+  /// nothing the copied ops make, pure or not, are moved before `anchor`:
+  /// they do not depend on the call, so they stay one unconditional op.
   Copied copiedWith(mlir::Operation *anchor) {
     Copied copied;
     copied.ops.push_back(anchor);
@@ -337,7 +339,7 @@ private:
         return reads ? mlir::WalkResult::interrupt()
                      : mlir::WalkResult::advance();
       });
-      if (!reads && computesOnly(op)) {
+      if (!reads) {
         moved.push_back(op);
         continue;
       }
