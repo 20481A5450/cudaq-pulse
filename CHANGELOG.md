@@ -2628,6 +2628,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `TypeError`, so `except pulse.PulseError` missed it. The message is the
   same, and `except TypeError` still catches it (#782).
 
+- **`OscillatorModel` and `TransmonModel` document their own energies.**
+  Their `energies_hz` showed `SimulationModel`'s docstring, which says the
+  levels are evenly spaced. Each now states its ladder,
+  `k f01 + k (k - 1) / 2 alpha`, and `TransmonModel`'s says which qudits
+  have every level at 0 Hz and which raise `InvalidValueError`; the API
+  reference lists both.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
   trip, "the program has no statement to write it before or after", while
@@ -2666,6 +2672,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `drive q0`, `readout q0`, `coupling q1-q2` (the line's name for a named
   line), ordered by line number, links last as before. A plain list of events
   still draws `line N`.
+- **A class made a dataclass when first used behaves as one in every
+  thread.** `Problem`, `Controller`, `Processor`, `UpdateBus`, `ResidualZZ`,
+  `ReadoutCrosstalk` and the controller usage classes are made dataclasses
+  when first used. While one thread made such a class, another could
+  briefly find its instances compared by identity, hashed by address,
+  printed as plain objects, or a field set on a frozen instance. The
+  dataclass is now made from a copy of the class, and each of its methods
+  takes the place of the class's placeholder at once, so another thread
+  waits for it or gets it, `Controller`'s own `__init__` (the one that takes
+  `coupling_lines=`) included. Making the class does one `dataclass` pass,
+  not two.
+
 - **`pulse.load` of a function that calls many distinct functions takes
   time linear in their number.** Loading looked up the function each call
   runs by walking the module, to keep it, to place the call and to write it
