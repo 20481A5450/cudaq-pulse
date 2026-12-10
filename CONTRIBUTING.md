@@ -13,12 +13,12 @@ Issues ready for outside contributors come in three tiers:
 |---|---|---|
 | `good first issue` | Your first few contributions: up to 2 merged pull requests here | 2 |
 | `help wanted` | Everyone, and the next step once you have outgrown good first issues | 3 |
-| `challenge` | Larger tasks for experienced contributors | 3 (counted with `help wanted`) |
+| `advanced` | Larger tasks for experienced contributors | 3 (counted with `help wanted`) |
 
 Good first issues are small on purpose, so that someone new can learn the
 project in one sitting. Once you have a few pull requests merged, you have
 outgrown them: please leave them for the next newcomer and take a
-`help wanted` or `challenge` issue. Those are just as well scoped, a little
+`help wanted` or `advanced` issue. Those are just as well scoped, a little
 bigger, and there is no limit on how many you finish over time.
 
 To take an issue, comment `/take` on it. A bot assigns it to you if the tier

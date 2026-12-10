@@ -39,7 +39,7 @@ env:
   FIRST_ISSUE_MAX_MERGED: "2"
   # How many open good first issues one newcomer holds at a time.
   FIRST_ISSUE_MAX_HELD: "2"
-  # How many open help-wanted or challenge issues one person holds at a time.
+  # How many open help-wanted or advanced issues one person holds at a time.
   HELP_WANTED_MAX_HELD: "3"
   # Days an assigned issue may go without an open pull request from its holder.
   CLAIM_DAYS: "7"
@@ -62,7 +62,7 @@ jobs:
           script: |
             const env = process.env;
             const FIRST = 'good first issue';
-            const HELP = ['help wanted', 'challenge'];
+            const HELP = ['help wanted', 'advanced'];
             const maxMerged = Number(env.FIRST_ISSUE_MAX_MERGED);
             const maxFirst = Number(env.FIRST_ISSUE_MAX_HELD);
             const maxHelp = Number(env.HELP_WANTED_MAX_HELD);
@@ -161,7 +161,7 @@ jobs:
                 return;
               }
               if (cmd !== '/take') return;
-              if (!t) { await say(`this issue is not open for taking; issues labelled \`${FIRST}\`, \`help wanted\` or \`challenge\` are.`); return; }
+              if (!t) { await say(`this issue is not open for taking; issues labelled \`${FIRST}\`, \`help wanted\` or \`advanced\` are.`); return; }
               if (issue.state !== 'open') { await say('this issue is closed.'); return; }
               const holders = issue.assignees.map((a) => a.login).filter((a) => a !== login);
               if (holders.length) { await say(`this issue is taken by @${holders.join(', @')}. If it goes ${days} days without a pull request, it is released.`); return; }
