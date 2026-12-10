@@ -2623,6 +2623,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`Link` and `Processor` raise `InvalidTypeError` for a field that is not a
+  number**, as `Controller` does: a bool, a string or `None` where `None` is
+  not allowed, with the message they had. A number out of range, or a float
+  where a whole count goes (`max_concurrent_calls=2.0`), is still an
+  `InvalidValueError`.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
