@@ -77,6 +77,8 @@ nanobind_add_module(
   # and pulse-make-callees, which registers itself, and what calls makeCallee.
   $<TARGET_OBJECTS:CudaqPulseDefinitions>
   CalibrationDefinitions.cpp
+  # Last too: what backends._drive_tones reads.
+  DriveTones.cpp
 )
 
 # It derives from an LLVM class, whose type information an LLVM built
