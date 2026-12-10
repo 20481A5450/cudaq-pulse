@@ -2623,6 +2623,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`QuantumSystem.load` and `pulse.controller` raise `InvalidTypeError` for an
+  argument that is not a `str` or a path.** It names the function, what it
+  takes and the type it got; `QuantumSystem.load` given a mapping says to call
+  `QuantumSystem.from_dict`. They raised Python's bare `TypeError` from
+  `os.fspath`. A missing file still raises the error it raised before.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
