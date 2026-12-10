@@ -103,6 +103,7 @@
 #include "ContextDialects.h"
 #include "CoupledSites.h"
 #include "DetectorLeases.h"
+#include "DriveTones.h"
 #include "HoldWaits.h"
 #include "InPlacePool.h"
 #include "LengthInference.h"
@@ -5281,6 +5282,16 @@ public:
       found.append(place ? place.getInt() : int64_t{0});
     });
     return found;
+  }
+
+  /// The drives whose tone is not their own line's, read where the module
+  /// is (DriveTones.h); None for a module that holds a coupling line or
+  /// takes a move line, which is read through Program.tree() instead.
+  nb::object drive_tones() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (saysCouplingLines() || takesMoveLine()) [[unlikely]]
+      return nb::none();
+    return cudaq_pulse::driveTones(*module_, shape_.calls);
   }
 
   nb::tuple site_tree() {
@@ -13366,6 +13377,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("line_places", &PulseModule::line_places,
            "Each line's place among the lines of its role on its qudit, by "
            "line")
+      .def("drive_tones", &PulseModule::drive_tones,
+           "(lines, drives): the drives whose tone is not their own line's, "
+           "as Program.tree() nodes with the rounds and branch arms around "
+           "them; None for a module with a coupling line or a move line")
       .def("site_tree", &PulseModule::site_tree,
            "The lines and the scheduled ops with their numbers, times and "
            "the loops and branches they lie in")
