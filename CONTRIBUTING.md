@@ -5,6 +5,33 @@ Everyone taking part in the project follows the
 ask questions and report bugs; report security vulnerabilities as described
 in [SECURITY.md](SECURITY.md), not in an issue.
 
+## Taking an issue
+
+Issues ready for outside contributors come in three tiers:
+
+| Label | For | You may hold at a time |
+|---|---|---|
+| `good first issue` | Your first few contributions: up to 2 merged pull requests here | 2 |
+| `help wanted` | Everyone, and the next step once you have outgrown good first issues | 3 |
+| `challenge` | Larger tasks for experienced contributors | 3 (counted with `help wanted`) |
+
+Good first issues are small on purpose, so that someone new can learn the
+project in one sitting. Once you have a few pull requests merged, you have
+outgrown them: please leave them for the next newcomer and take a
+`help wanted` or `challenge` issue. Those are just as well scoped, a little
+bigger, and there is no limit on how many you finish over time.
+
+To take an issue, comment `/take` on it. A bot assigns it to you if the tier
+allows it and you hold fewer than the limit above, and otherwise says why.
+Comment `/release` if you stop working on it. An issue you hold counts until
+it is closed, and an open pull request that closes an issue (`Fixes #123` in
+its description) holds that issue too.
+
+Please open a pull request, a draft is fine, within 7 days of taking an
+issue. An issue held for 7 days without one is released so someone else can
+pick it up; you can `/take` it again if you are still on it. Maintainers are
+not limited.
+
 ## Prerequisites
 
 - [uv](https://docs.astral.sh/uv/) (it provides Python, CMake, Ninja, and
