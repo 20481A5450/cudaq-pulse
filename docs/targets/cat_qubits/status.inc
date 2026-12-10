@@ -62,8 +62,12 @@
      - Built
      - ``CatModel(..., dense_up_to=512)``: a register of at most that many
        levels in all is a density matrix. With the buffer modeled, a larger
-       one is simulated by trajectories, one per shot, each mean with its
-       stated error; with ``buffer="eliminated"`` it is refused.
+       one is simulated by trajectories, state vectors with quantum jumps,
+       one per shot; every mean states its error, a bound that holds for
+       any distribution of the trajectories' values (see the simulation
+       page), programs with a coupling line included
+       (``tests/runtime/test_pumped_operator_couplings.py``). With
+       ``buffer="eliminated"`` a larger register is refused.
    * - ``expectation(q, operator)`` in a kernel, and
        ``result.code_state(qudit)``
      - Built, outside loops and ifs

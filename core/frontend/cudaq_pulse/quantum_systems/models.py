@@ -159,6 +159,9 @@ class OscillatorModel(SimulationModel):
     __slots__ = ()
 
     def energies_hz(self, qudit: PhysicalQudit, levels: int) -> list[float]:
+        """The energies of *qudit*'s first *levels* levels, in Hz from its ground
+        level: level ``k`` at ``k f01 + k (k - 1) / 2 alpha``, with ``alpha`` 0
+        for a qudit that gives no anharmonicity (a linear mode)."""
         f01, alpha = qudit._frame_hz, qudit.anharmonicity_hz
         if alpha is None:
             alpha = 0.0
@@ -192,6 +195,12 @@ class TransmonModel(OscillatorModel):
     __slots__ = ()
 
     def energies_hz(self, qudit: PhysicalQudit, levels: int) -> list[float]:
+        """The energies of *qudit*'s first *levels* levels, in Hz from its ground
+        level: level ``k`` at ``k f01 + k (k - 1) / 2 alpha``. A qudit of three
+        or more levels that gives neither a frequency nor an anharmonicity has
+        every level at 0 Hz, each transition at a carrier of its own (see the
+        class); one that gives a frequency but no anharmonicity raises
+        ``InvalidValueError``."""
         f01, alpha = qudit._frame_hz, qudit.anharmonicity_hz
         if alpha is None:
             if levels > 2:
