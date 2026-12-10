@@ -460,7 +460,7 @@ def simulate(
         Levels per qudit. By default each qudit has the levels its quantum system's
         simulation model declares for it (``QuantumSystem.model``; 3 for
         a ``TransmonModel``); an int sets every qudit's, and a dict by quantum system
-        qudit index sets those it names. A transmon with three or more
+        qudit index or handle sets those it names. A transmon with three or more
         levels includes its anharmonicity.
     initial_state:
         A state vector or density matrix over ``lowered.qudits``, the
@@ -642,10 +642,6 @@ def _simulate_lowered(
         )
     if backend not in ("cpu", "gpu"):
         raise InvalidValueError(f"unknown backend {backend!r}; choose 'cpu' or 'gpu'")
-    # Before the step is worked out from the levels, which reads them with
-    # int(), and before a kept step is found for a float equal to an int.
-    if levels is not None and levels.__class__ is not int:
-        _check_levels(levels)
     if dephasing not in ("t2_star", "t2_echo"):
         raise InvalidValueError(f"unknown dephasing {dephasing!r}; choose 't2_star' or 't2_echo'")
     if readout.__class__ is not str or readout not in ("ideal", "model", "model_with_decay"):
@@ -684,6 +680,11 @@ def _simulate_lowered(
         if quantum_system._drift:
             quantum_system = quantum_system._true_system()
             target = _check_quantum_system(lowered, quantum_system)
+    # Before the step is worked out from the levels, which reads them with
+    # int() and by qudit index, and before a kept step is found for a float
+    # equal to an int.
+    if levels is not None and levels.__class__ is not int:
+        levels = _check_levels(levels, target, (compiled_for, quantum_system))
     try:
         step = _STEPS.get(
             (
