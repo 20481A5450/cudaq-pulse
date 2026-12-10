@@ -2623,6 +2623,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`controller.sample_waveform` raises `InvalidValueError`** (a `ValueError`
+  and a `PulseError`) for a waveform whose parameters are not numbers, as for
+  its other value errors; it raised a bare `ValueError`, which
+  `except pulse.PulseError` did not catch. Its docstring has an example that
+  exports a kernel and samples its drive.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
