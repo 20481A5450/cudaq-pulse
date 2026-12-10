@@ -728,6 +728,17 @@ def test_perf_gate_image_recipe_is_pinned():
     assert {"gcc-13", "g++-13", "valgrind", "git", "gh", "python3", "ca-certificates"} <= set(names)
 
 
+def test_perf_gate_job_runs_in_the_image():
+    """The perf gate runs in the image built from .github/perf-gate, pinned
+    by digest, and installs no package."""
+    ci = (_TOOLS.parent / ".github" / "workflows" / "ci.yml").read_text()
+    job = ci.split("\n  perf-gate:\n", 1)[1].split("\n  test-free-threaded:", 1)[0]
+    assert re.search(
+        r"^      image: ghcr\.io/nvidia/cudaq-pulse/perf-gate@sha256:[0-9a-f]{64}$", job, re.M
+    )
+    assert "apt-get" not in job
+
+
 def test_perf_gate_lock_rejects_a_malformed_line(tmp_path):
     lock = tmp_path / "packages.lock"
     lock.write_text("# snapshot: 20261020T000000Z\nvalgrind 1:3.22.0 amd64 pool/v.deb 10\n")
