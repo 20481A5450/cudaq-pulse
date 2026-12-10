@@ -397,20 +397,20 @@ def _storage_shifted_hold(
 def test_a_storage_tone_moved_in_frequency_is_followed_by_the_pump(offset_hz):
     # The pump turns at twice the storage's offset, a gauge of the storage:
     # in the tones' references the pump is static and the storage sits at
-    # -offset. The buffer left out sees its drive's rate.
+    # -offset. Leaving the buffer out cannot follow a cat held there.
     full, reduced = _cat(levels=(12, 3)), _cat(buffer="eliminated", levels=(12, 3))
     args = (1.0, -0.2, offset_hz, 600 * pulse.ns)
     modeled = pulse.simulate(_storage_shifted_hold, full.qudit("C0"), full.qudit("B0"), *args)
-    eliminated = pulse.simulate(
-        _storage_shifted_hold, reduced.qudit("C0"), reduced.qudit("B0"), *args
-    )
     reference = _two_modes_in_the_tone_reference(
         full, 0.0, 600, storage=2 * math.pi * offset_hz * 1e-9
     )
     rho, photons, _ = _storage(modeled)
     assert np.abs(np.diag(rho) - np.diag(reference)).max() < 1e-6
-    _agree(modeled, eliminated, photons=0.05, parity=0.005)
     assert photons > 0.1
+    with pytest.raises(
+        pulse.UnsupportedError, match='qudit 0, is moved by 1 MHz.*buffer="modeled"'
+    ):
+        pulse.simulate(_storage_shifted_hold, reduced.qudit("C0"), reduced.qudit("B0"), *args)
 
 
 @pytest.mark.level2
@@ -455,7 +455,89 @@ def test_the_buffer_left_out_refuses_another_integrator_and_honours_a_step():
     c0, b0 = qs.qudit("C0"), qs.qudit("B0")
     with pytest.raises(pulse.UnsupportedError, match="integrator='magnus'"):
         pulse.simulate(_hold, c0, b0, 1.0, -0.2, 50 * pulse.ns, integrator="magnus")
-    args = (1.0, -0.2, 1.0e6, 50 * pulse.ns)
-    coarse = pulse.simulate(_storage_shifted_hold, c0, b0, *args)
-    fine = pulse.simulate(_storage_shifted_hold, c0, b0, *args, dt_ns=0.01)
+    coarse = pulse.simulate(_gaussian_hold, c0, b0, 50 * pulse.ns)
+    fine = pulse.simulate(_gaussian_hold, c0, b0, 50 * pulse.ns, dt_ns=0.01)
     assert np.abs(np.asarray(coarse.density_matrix) - np.asarray(fine.density_matrix)).max() < 1e-5
+
+
+@pulse.kernel
+def _gaussian_hold(storage, buffer, duration):
+    storage_line, buffer_line = get_drive_line(storage), get_drive_line(buffer)  # noqa: F821
+    pump_line = get_coupling_line(storage, buffer)  # noqa: F821
+    sync(storage_line, buffer_line, pump_line)  # noqa: F821
+    drive(pump_line, gaussian(duration, 1.0, duration / 4), tone=pump_line.tone)  # noqa: F821
+    drive(buffer_line, gaussian(duration, -0.2, duration / 4))  # noqa: F821
+
+
+@pulse.kernel
+def _grow_then_shift(storage, buffer, offset: float, buffer_drive: float):
+    storage_line, buffer_line = get_drive_line(storage), get_drive_line(buffer)  # noqa: F821
+    pump_line = get_coupling_line(storage, buffer)  # noqa: F821
+    sync(storage_line, buffer_line, pump_line)  # noqa: F821
+    drive(pump_line, square(600 * pulse.ns, 1.0), tone=pump_line.tone)  # noqa: F821
+    drive(buffer_line, square(600 * pulse.ns, -0.2))  # noqa: F821
+    sync(storage_line, buffer_line, pump_line)  # noqa: F821
+    shift_frequency(storage_line.tone, offset)  # noqa: F821
+    drive(pump_line, square(300 * pulse.ns, 1.0), tone=pump_line.tone)  # noqa: F821
+    drive(buffer_line, square(300 * pulse.ns, buffer_drive))  # noqa: F821
+
+
+@pytest.mark.level2
+def test_a_pump_at_a_moved_storage_tone_beside_a_drive_however_small_is_refused():
+    # Grow a cat, move the storage tone by 2 MHz, then pump: alone, the
+    # pump makes buffer photons 4 MHz off the buffer, as the modeled
+    # buffer does; beside a drive of 1e-6 the cat would be held at the
+    # moved tone, which leaving the buffer out cannot follow.
+    full, reduced = _cat(levels=(12, 3)), _cat(buffer="eliminated", levels=(12, 3))
+    handles = [(qs.qudit("C0"), qs.qudit("B0")) for qs in (full, reduced)]
+    modeled = pulse.simulate(_grow_then_shift, *handles[0], 2.0e6, 0.0)
+    eliminated = pulse.simulate(_grow_then_shift, *handles[1], 2.0e6, 0.0)
+    _agree(modeled, eliminated, photons=0.05, parity=0.01)
+    with_drive = pulse.simulate(_grow_then_shift, *handles[0], 2.0e6, -0.2e-6)
+    assert _storage(with_drive)[1] == pytest.approx(_storage(modeled)[1], abs=1e-4)
+    with pytest.raises(pulse.UnsupportedError, match="is moved by 2 MHz"):
+        pulse.simulate(_grow_then_shift, *handles[1], 2.0e6, -0.2e-6)
+
+
+@pytest.mark.level2
+def test_the_buffer_left_out_is_continuous_in_the_drive_amplitude():
+    reduced = _cat(buffer="eliminated", levels=(12, 3))
+    c0, b0 = reduced.qudit("C0"), reduced.qudit("B0")
+    photons = [
+        _storage(pulse.simulate(_grow_then_shift, c0, b0, 0.0, amplitude))[1]
+        for amplitude in (0.0, -0.2e-6, -0.2e-3)
+    ]
+    assert photons[1] == pytest.approx(photons[0], abs=1e-5)
+    assert photons[2] == pytest.approx(photons[0], abs=1e-2)
+
+
+def test_a_dephasing_buffer_off_its_resonance_is_refused():
+    reduced = _cat(buffer="eliminated", levels=(8, 3), buffer_t2_us=0.016)
+    with pytest.raises(pulse.UnsupportedError, match="dephasing buffer, qudit 1"):
+        pulse.simulate(
+            _shifted_hold, reduced.qudit("C0"), reduced.qudit("B0"), 1.0, -0.2, 1.0e6, 50 * pulse.ns
+        )
+
+
+@pytest.mark.level2
+def test_the_cut_between_one_jump_and_several_is_continuous():
+    # A static exchange of 3 MHz turning at w beside the resonant hold: just
+    # inside and just outside the cut the buffer left out gives the same.
+    from cudaq_pulse.quantum_systems import Coupling, _cat_eliminated
+    from cudaq_pulse.quantum_systems.tuning import Table
+
+    one = pulse.quantum_system("cat_chain:1")
+    gamma_hz = 1e6 / (2 * math.pi * 2 * one.physical_qudits[1].t1_us)
+    cut_hz = _cat_eliminated._APART * gamma_hz
+    photons = []
+    for side in (0.99, 1.01):
+        qudits = dict(one.physical_qudits)
+        qudits[1] = qudits[1].replace(frequency_hz=2 * qudits[0].frequency_hz - side * cut_hz)
+        pump = Table((-1.0, 0.0, 1.0), (3.0e6 - _G2_HZ, 3.0e6, 3.0e6 + _G2_HZ))
+        qs = one.replace(
+            qudits=qudits,
+            couplings=[Coupling((0, 1), 3.0e6, control=pump)],
+            model=CatModel(cats={0: 1}, photons=2.0, levels={0: 10, 1: 3}, buffer="eliminated"),
+        )
+        photons.append(_storage(_held(qs, 2.0, 300))[1])
+    assert photons[0] == pytest.approx(photons[1], abs=0.01)

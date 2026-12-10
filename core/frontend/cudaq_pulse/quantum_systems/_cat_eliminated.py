@@ -50,22 +50,21 @@ from ..runtime._coupled import _Mapping
 _ZERO = 1e-12
 # The largest 4 g2^2 / kappa_b^2 the elimination is trusted at.
 _MOST_PUMP = 0.25
+# The most a moved storage tone, or an off-resonant part of a dephasing
+# buffer, may turn against the buffer, in its coherence decay rates.
+_MOST_STORAGE_OFFSET = 0.05
 # A step keeps at least this many steps per period of a kept term that
 # turns, and at most this much of the generator's norm per step.
 _PER_PERIOD = 20
 _NORM_STEP = 0.5
 # Registers of at most this many levels propagate a stretch of constant
 # pulses whole, when something couples their modes.
-_WHOLE_UP_TO = 48
+_WHOLE_UP_TO = 16
 # Parts of a buffer further apart in frequency than this many of its
 # coherence decay rates are separate jumps.
-_APART = 10.0
+_APART = 100.0
 # The most memory the products of a buffer's parts may take, built once.
 _MOST_PIECES_BYTES = 64 * 2**20
-# The sign of a detuned part's shift against the rate its coefficient turns at
-# (header entry 9, the qudit's frequency less the tone's), checked against the
-# buffer modeled with its tone moved both ways.
-_SHIFT_SIGN = -1.0
 # A callback that adds callbacks (WaveformCallback.h, kSumKind).
 _SUM = 0x200
 
@@ -167,6 +166,7 @@ def simulate_eliminated(compiled: Any, target: Any, mapping: Any = None, **optio
             (t_start, t_end),
             given_dt,
             1.0 / clock_ghz,
+            qudits,
             small,
             reduced,
             {modes[b]: modes[s] for b, s in buffers.items() if b in modes},
@@ -270,6 +270,7 @@ def _evolve(
     span: tuple[float, float],
     given_dt: float,
     cycle_ns: float,
+    qudits: tuple[int, ...],
     small: tuple[int, ...],
     reduced: dict[int, int],
     storage_of: dict[int, int],
@@ -359,11 +360,15 @@ def _evolve(
         [p for parts in raised.values() for p in parts if p[0]], probe_times, probe_steps
     )
 
-    # Each buffer's parts, as the buffer sees them: a pulse at a tone turns
-    # with the tones of the storage and the buffer, and the buffer sees the
-    # rate of its own drive, which the pump follows (a moved storage tone
-    # turns the pump by twice its offset, a gauge of the storage); a part
-    # that is on throughout (a coupling's static strength) keeps its rate.
+    # Each buffer's parts, each at the rate it turns at against the
+    # buffer: a pulse at a tone turns with the tones of the storage and the
+    # buffer (a moved buffer tone detunes the buffer; a moved storage tone
+    # turns the pump by twice its offset). That is exact while nothing holds
+    # the storage turning with its tone. A pump beside a drive of its buffer
+    # whose rates differ by more than a small part of the buffer's linewidth
+    # is a cat held at a moved storage tone: the storage then turns with its
+    # tone, which the elimination cannot follow from the pulses, and it is
+    # refused.
     buffers: dict[int, list[Any]] = {}
     row = 0
     for (mode, rate), parts in raised.items():
@@ -375,24 +380,40 @@ def _evolve(
                 row += 1
             buffers.setdefault(mode, []).append((kind, params, part, up, rate))
     for mode, seen_parts in buffers.items():
+        gamma = coherence[mode]
         drives = [
             (_propagate.support(p[1]), p[4]) for p in seen_parts if p[0] and p[2].matrix is None
         ]
-        seen: list[Any] = []
-        for kind, params, part, up, rate in seen_parts:
-            if kind and part.matrix is not None:
-                start, end = _propagate.support(params)
-                if end < 1e300:
-                    rates = {r for (a, b), r in drives if a < end and start < b}
-                    if len(rates) > 1:
-                        raise _refused(
-                            f"a pump on buffer qudit mode {mode} while its drive turns at "
-                            f"{len(rates)} rates at once"
-                        )
-                    if rates:
-                        rate = rates.pop()
-            seen.append((kind, params, part, up, rate))
-        buffers[mode] = seen
+        for kind, params, part, _, rate in seen_parts:
+            if not (kind and part.matrix is not None):
+                continue
+            start, end = _propagate.support(params)
+            if end >= 1e300:
+                continue  # a coupling's static strength, on throughout
+            for (a, b), drive_rate in drives:
+                offset = abs(rate - drive_rate) / 2
+                together = min(end, b) - max(start, a)
+                if together > 1e-6 and offset > _MOST_STORAGE_OFFSET * gamma:
+                    storage = qudits[storage_of[mode]]
+                    raise _refused(
+                        f"a cat held while the tone of its storage, qudit {storage}, is moved "
+                        f"by {offset / (2 * math.pi) * 1e3:.4g} MHz, more than "
+                        f"{_MOST_STORAGE_OFFSET} of the buffer's linewidth Gamma / 2 pi = "
+                        f"{gamma / (2 * math.pi) * 1e3:.4g} MHz: the storage then turns with "
+                        "its tone, which leaving the buffer out does not follow"
+                    )
+        # A buffer that dephases holds photons the drive puts in at random
+        # phases; off resonance they make storage pairs the coherent response
+        # leaves out.
+        dephasing = coherence[mode] - lost[mode] / 2
+        if dephasing > 1e-9 * lost[mode]:
+            far = [p[4] for p in seen_parts if abs(p[4]) > _MOST_STORAGE_OFFSET * gamma]
+            if far:
+                buffer = qudits[mode]
+                raise _refused(
+                    f"a dephasing buffer, qudit {buffer} (T2* below twice its T1), driven or "
+                    f"pumped off its resonance by {abs(far[0]) / (2 * math.pi) * 1e3:.4g} MHz"
+                )
 
     # The ops of each buffer's parts: on its storage alone when every part
     # is, else on the whole register.

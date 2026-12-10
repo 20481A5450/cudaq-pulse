@@ -260,3 +260,18 @@ def test_an_exchange_the_user_gave_stays_when_the_model_changes():
     back = there.replace(model=OscillatorModel(levels={0: 12, 1: 3}))
     assert back.couplings[0].operator is two_photon_exchange
     assert back == given
+
+
+def test_couplings_given_again_stay_the_model_s_on_a_model_swap():
+    from cudaq_pulse.quantum_systems import OscillatorModel
+
+    qs = pulse.quantum_system("cat_chain:2")
+    oscillators = OscillatorModel(levels={0: 12, 1: 3, 2: 12, 3: 3, 4: 2})
+    again = qs.replace(couplings=list(qs.couplings))
+    assert again == qs
+    swapped = [s.replace(model=oscillators) for s in (qs, again)]
+    assert [c.operator for c in swapped[0].couplings] == [None, None]
+    assert swapped[0] == swapped[1]
+    extra = Coupling((0, 4), 1.0e3, operator=two_photon_exchange)
+    more = qs.replace(couplings=[*qs.couplings, extra]).replace(model=oscillators)
+    assert [c.operator for c in more.couplings] == [None, None, two_photon_exchange]

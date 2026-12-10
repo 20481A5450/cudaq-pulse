@@ -2272,11 +2272,17 @@ class _Description:
             )
         made_by_model = None
         if self.model is not None and self.model._uncouples is not None:
-            # The operators the model gave couplings are its own: a new model
-            # starts from the couplings as given; otherwise they stay its.
-            made_by_model = getattr(self, "_made_by_model", ())
+            # The couplings the model made, by identity: a new model starts
+            # from them as given; otherwise they stay the model's, wherever
+            # they are in the couplings given.
+            made_by_model = {id(self.couplings[i]) for i in getattr(self, "_made_by_model", ())}
+            couplings = changes.get("couplings", self.couplings)
             if "model" in changes:
-                values["couplings"] = self.model._uncouples(self.couplings, made_by_model)
+                values["couplings"] = self.model._uncouples(
+                    couplings,
+                    [i for i, c in enumerate(couplings) if id(c) in made_by_model],
+                )
+                changes = {k: v for k, v in changes.items() if k != "couplings"}
                 made_by_model = None
         if "readout_crosstalk" in changes:
             made = _crossed(values, changes, frames)
@@ -2287,8 +2293,11 @@ class _Description:
             # default description.
             if frames == "bare" and _exchange_pairs(made):
                 made = _BareDescription(**values)
-        if made_by_model and "couplings" not in changes:
-            object.__setattr__(made, "_made_by_model", made_by_model)
+        if made_by_model:
+            carried = {i for i, c in enumerate(made.couplings) if id(c) in made_by_model} | set(
+                getattr(made, "_made_by_model", ())
+            )
+            object.__setattr__(made, "_made_by_model", tuple(sorted(carried)))
         if not self.sites and any(q.site is not None for q in made.qudits.values()):
             # A qudit with a site on a system without sites: refused as
             # pulse.quantum_system(...) refuses it. A description with sites
