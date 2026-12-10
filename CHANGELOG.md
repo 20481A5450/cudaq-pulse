@@ -13,6 +13,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`python -m cudaq_pulse.doctor --json` prints the installation report as
+  one JSON object.** It has a key for each line of the text report (version,
+  Python, wheel tags, compiler, MLIR context limits, quantum systems,
+  controller backends, process quantum system, kernel cache, MLIR driver, CPU
+  simulation, GPU runtime, CUDA extra, GPU simulation with its error class
+  and advice, result) and the exit code, and nothing else goes to standard
+  output. The text and the JSON are made from the same values, and both exit
+  the same way, with `--allow-no-gpu` and `--expect-no-device` too. The
+  keys are listed on the Getting Started page. `--json` used to apply only to
+  `--system`.
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
