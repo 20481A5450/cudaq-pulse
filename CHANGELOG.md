@@ -28,7 +28,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parts that raise the buffer as it sees them turning (following the
   storage's and the buffer's tones) and Gamma its coherence decay rate,
   read from the same program at every step. It refuses a pump past
-  `4 g2^2 / kappa_b^2 = 0.25`, and simulates a density matrix of at most
+  `4 g2^2 / kappa_b^2 = 0.25`, a cat held at a storage tone moved by more
+  than 0.05 Gamma, and a dephasing buffer off its resonance, and simulates a density matrix of at most
   `dense_up_to` levels without the buffers, on the CPU, stretches of
   constant pulses exactly and the rest by RK4 (at most a `dt_ns` given);
   no measurements, shots, classical calls or other integrators. A system file holds
@@ -41,8 +42,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   order the public literature reports; its page,
   `docs/targets/cat_qubits/cat_chain.rst`, prints every number from the
   system, and `examples/cat/stabilized_cat.py` holds a cat on it. The
-  module loads when a cat is first used: programs, systems and files
-  without cats are unchanged.
+  module loads when a cat is first used: systems and files without cats
+  are unchanged. A program with a coupling line, simulated, is checked once
+  more for a model that keeps itself on its result, and the simulator gives
+  back its kept modules of such programs at exit.
 
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as

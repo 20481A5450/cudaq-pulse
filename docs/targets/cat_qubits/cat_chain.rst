@@ -29,6 +29,7 @@ ancillas come after the cats:
 .. code-block:: python
 
    import math
+   import textwrap
 
    import cudaq_pulse as pulse
 
@@ -179,8 +180,9 @@ The buffer loses its photons faster than the pump moves them, so it
 follows the storage: ``CatModel(..., buffer="eliminated")`` leaves it out
 and gives the storage the jump operator ``sqrt(kappa_2) (a^2 - alpha^2)``
 that the buffer makes, read from the same program. It is refused where the
-pump is too strong for that, past ``4 g2^2 / kappa_b^2 = 0.25``. The
-register is then the storage alone:
+pump is too strong for that (below), and where it cannot follow the storage
+(a cat held at a moved storage tone, a dephasing buffer off its resonance).
+The register is then the storage alone:
 
 .. code-block:: python
 
@@ -205,9 +207,30 @@ register is then the storage alone:
    eliminated: levels (20,), leakage 0.0011, coherence 0.469
 
 The two agree to the order of what the elimination leaves out, the
-buffer's own share of the photons. The register without the buffers is
-simulated as a density matrix only, up to the model's ``dense_up_to``
-levels; with the buffers modeled, a larger register is simulated by
+buffer's own share of the photons. A slower buffer, which loses its
+photons no faster than the pump moves them, cannot be left out:
+
+.. code-block:: python
+
+   slow = reduced.physical_qudits[1].replace(t1_us=0.16)
+   strong = reduced.replace(qudits={**reduced.physical_qudits, 1: slow})
+   try:
+       pulse.simulate(
+           hold, strong.qudit("C0"), strong.qudit("B0"), 1.0, buffer_amplitude, 100 * pulse.ns
+       )
+   except pulse.UnsupportedError as error:
+       print(textwrap.fill(str(error).split(";")[0], width=64))
+
+.. code-block:: text
+   :class: output
+
+   CatModel(buffer="eliminated") does not simulate a pump that
+   reaches g2 / 2 pi = 1 MHz on a buffer of kappa_b / 2 pi = 0.9947
+   MHz: 4 g2^2 / kappa_b^2 = 4.043, past 0.25, where leaving the
+   buffer out is not a good approximation
+
+The register without the buffers is simulated as a density matrix only,
+up to the model's ``dense_up_to`` levels; with the buffers modeled, a larger register is simulated by
 trajectories. For the whole of ``cat_chain:3``:
 
 .. code-block:: python
@@ -350,8 +373,6 @@ Where the numbers come from
 The system carries its source:
 
 .. code-block:: python
-
-   import textwrap
 
    print(textwrap.fill(system.attribution, width=64))
 
