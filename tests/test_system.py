@@ -1271,6 +1271,34 @@ def test_a_newer_system_file_format_is_refused():
 # ── Controller descriptions ──────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize(
+    ("load", "argument", "message"),
+    [
+        (
+            pulse.QuantumSystem.load,
+            3,
+            "QuantumSystem.load takes the path of a system file, got int",
+        ),
+        (
+            pulse.QuantumSystem.load,
+            None,
+            "QuantumSystem.load takes the path of a system file, got NoneType",
+        ),
+        (pulse.QuantumSystem.load, {}, "call QuantumSystem.from_dict"),
+        (
+            pulse.controller,
+            3,
+            "pulse.controller takes the name of an installed description or the path of a "
+            ".toml file, got int",
+        ),
+    ],
+    ids=["load-int", "load-none", "load-dict", "controller-int"],
+)
+def test_a_file_loader_given_no_path_is_an_invalid_type_error(load, argument, message):
+    with pytest.raises(InvalidTypeError, match=re.escape(message)):
+        load(argument)
+
+
 def test_a_description_is_loaded_by_name_with_the_installation_wiring():
     box = pulse.controller("reference.controller", drive_lines=[0, 1], readout_lines=[0])
     assert isinstance(box, pulse.Controller)

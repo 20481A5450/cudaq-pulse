@@ -3635,6 +3635,11 @@ def load_controller(description: str | os.PathLike[str], /, **wiring: Any) -> Co
     ``Controller``: its lines, detectors and peers, and overrides of the
     description's values.
     """
+    if not isinstance(description, (str, os.PathLike)):
+        raise InvalidTypeError(
+            "pulse.controller takes the name of an installed description or the path of a "
+            f".toml file, got {type(description).__name__}"
+        )
     if isinstance(description, str) and not description.endswith(".toml"):
         installed = _installed()
         path = installed.get(description)

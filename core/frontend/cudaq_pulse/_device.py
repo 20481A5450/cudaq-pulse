@@ -793,6 +793,16 @@ class QuantumSystem:
         with problems raises ``QuantumSystemDefinitionError`` listing all of them,
         each with its path in the file, its line and its column; ``python -m
         cudaq_pulse.doctor --system FILE`` runs the same checks."""
+        if not isinstance(path, (str, os.PathLike)):
+            hint = (
+                "; to load its data, call QuantumSystem.from_dict"
+                if isinstance(path, Mapping)
+                else ""
+            )
+            raise InvalidTypeError(
+                f"QuantumSystem.load takes the path of a system file, got {type(path).__name__}"
+                + hint
+            )
         return _from_file(path)
 
     @staticmethod

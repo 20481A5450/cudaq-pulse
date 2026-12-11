@@ -2978,6 +2978,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   it now ends with `the line comes first: drive(line, waveform)`, and the
   same for `readout` (#779).
 
+- **`QuantumSystem.load` and `pulse.controller` raise `InvalidTypeError` for an
+  argument that is not a `str` or a path.** It names the function, what it
+  takes and the type it got; `QuantumSystem.load` given a mapping says to call
+  `QuantumSystem.from_dict`. They raised Python's bare `TypeError` from
+  `os.fspath`. A missing file still raises the error it raised before.
 - **`get_calibration` derives an unpublished amplitude at the Rabi rate the
   simulator drives with.** It left out the transition's matrix element, so
   a 1-2 `X` published without an amplitude on a transmon turned by sqrt(2)
