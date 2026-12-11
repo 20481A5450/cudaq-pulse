@@ -4370,11 +4370,9 @@ class PulseIREmitter:
                             from ._emit_errors import no_broadcast_line
 
                             raise no_broadcast_line(len(call_args))
-                        raise CompilationError(
-                            f"{fname}: expected {value_count + len(attr_names)} args, "
-                            f"got {len(call_args)}",
-                            code="wrong_argument",
-                        )
+                        from ._emit_errors import arity_error
+
+                        raise arity_error(fname, value_count, attr_names, len(call_args))
                     optional = (last, call_args[-1])
                     call_args = call_args[:-1]
             # Operands must have their op's types. A line or tone read from a
@@ -4791,7 +4789,9 @@ def _bound(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal]) -> inspec
     try:
         bound = hit[1].bind(*args, **kwargs)
     except TypeError as e:
-        raise CompilationError(f"{getattr(fn, '__name__', fn)}: {e}", code="wrong_argument") from e
+        from ._emit_errors import bind_error
+
+        raise bind_error(fn, kwargs, e) from e
     bound.apply_defaults()
     return bound
 
