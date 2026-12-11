@@ -65,7 +65,18 @@ it. Read first: :doc:`../control_electronics`.
 
          Transmons
 
-A card whose last line names one target leads to a tutorial of that
+   .. grid-item-card:: An Atom Array's Control Electronics
+      :link: neutral-atoms-control-electronics
+      :link-type: ref
+      :link-alt: An Atom Array's Control Electronics
+
+      The global laser, a deflector's spots, moving tweezers and the camera as lines of one controller, the limits the compiler holds them to and what a backend reads
+
+      .. card-footer::
+
+         Neutral atoms
+
+A card whose last line names one target leads to a page of that
 target. A
 card that names several leads to a tutorial with a tab for each: pick the
 target at its top.
