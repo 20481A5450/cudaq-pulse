@@ -785,7 +785,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `trips` that `_coupling_pulses` gives; a measured `if` keeps both arms; a
   sync keeps its other lines (one left with fewer than two goes); a kept
   call loses the coupling lines it takes and gives back; the tone of a
-  coupling line goes with it. The program's limits, its coupling lines'
+  coupling line goes with it. Its export numbers its tones and their
+  updates among its own, as its lines. It is a program of its own: a
+  pickle gives it back as it is, its `generic` is itself, and it has no
+  float values to `rebind`; a program whose float values are not bound is
+  an `UnsupportedError`. The program's limits, its coupling lines'
   included, stay checked where it compiles. A program without coupling
   lines is returned as it is.
 - **`pulse.load` on a controller with a longest program or an instruction

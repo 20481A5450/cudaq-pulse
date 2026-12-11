@@ -526,8 +526,9 @@ def _without_coupling_lines(scheduled: Any) -> Any:
     operations that fetch a coupling line, drive it, wait on it, or make or
     change its tone are erased, and each sync, loop, branch and call loses
     the coupling lines and tones it carries. Nothing is scheduled again:
-    every other operation keeps its start, its phase, its frequency and its
-    amplitude, which a delay of a coupling line does not move. A loop stays
+    every other operation keeps the start, phase, frequency and amplitude
+    the program's own walk (and ``_coupling_pulses``) reads, which a delay
+    of a coupling line does not move. A loop stays
     rolled, with the trip count and the round period it has in the program,
     so that the export's loops are the loops ``_coupling_pulses`` gives
     each pulse's ``trips`` from; a measured ``if`` keeps both arms. A sync
@@ -538,7 +539,15 @@ def _without_coupling_lines(scheduled: Any) -> Any:
     Its ``lines`` are those of ``scheduled.lines`` that are not coupling
     lines, in the same order, numbered from 0: line ``k`` of the export is
     the ``k``-th line of ``scheduled.lines`` whose role is not
-    ``"coupling"``. Its ``qudits`` are the qudits those lines reach.
+    ``"coupling"``. Its ``qudits`` are the qudits those lines reach. Its
+    export numbers its tones (``tone``) and their updates
+    (``frame_updates[].id``) among its own, as it numbers its lines.
+
+    It is a program of its own, with the program's values in its module:
+    it has no float parameters, and its ``generic`` is itself, so a pickle
+    gives it back as it is, and ``rebind`` finds no value to change. A
+    program with float parameters is taken with its values bound; one
+    without them is an ``UnsupportedError``.
 
     The controller's limits, the coupling lines' own included, are checked
     on *scheduled* where it is compiled or its values bound; the export
@@ -550,6 +559,14 @@ def _without_coupling_lines(scheduled: Any) -> Any:
     whose coupling line or tone reaches an operation this does not cut
     raises ``UnsupportedError``, naming the operation.
     """
+    if scheduled.parameters and not scheduled.arguments:
+        from .._errors import UnsupportedError
+
+        raise UnsupportedError(
+            "_without_coupling_lines() takes a program with its values: this one has float "
+            f"parameters {list(scheduled.parameters)} without them; bind them first "
+            "(program.bind(values), or lower() with them)"
+        )
     module = scheduled._concrete()
     with scheduled._lock:
         found: Any = module.without_coupling_lines()
@@ -558,36 +575,29 @@ def _without_coupling_lines(scheduled: Any) -> Any:
     return _twin(scheduled, found)
 
 
-# What _twin does not take from the program: its module and what was read
-# or kept from it, and how many values its first bind took.
-_OWN_SLOTS = frozenset(("_module", "_text", "_lock", "_concrete_module", "_export_parts", "_arity"))
-
-
 def _twin(scheduled: Any, module: Any) -> Any:
-    """A copy of *scheduled* whose module is *module*, its module without
-    its coupling lines, with the values already in."""
-    cls = type(scheduled)
-    twin = object.__new__(cls)
-    for klass in cls.__mro__:
-        slots = klass.__dict__.get("__slots__", ())
-        for name in (slots,) if isinstance(slots, str) else slots:
-            if name in _OWN_SLOTS or name in ("__weakref__", "__dict__"):
-                continue
-            slot = klass.__dict__.get(name)
-            try:
-                value = slot.__get__(scheduled, cls)  # type: ignore[union-attr]
-            except AttributeError:
-                continue
-            object.__setattr__(twin, name, value)
-    own = getattr(scheduled, "__dict__", None)
-    if own:
-        twin.__dict__.update(own)
-    # The values are in the module: it is the module of the program's
-    # values too, and the program's parameters and values stay its own.
-    twin._module = module
-    twin._concrete_module = None if not scheduled.arguments else module
-    twin._text = None
-    twin._lock = threading.Lock()
+    """A program of its own whose module is *module*, *scheduled*'s module
+    without its coupling lines, with the values in: no generic module, no
+    values, parameters or record of a load to go back to, so that a pickle,
+    ``generic``, ``bind`` and ``rebind`` see this program, never the one
+    with its coupling lines. Its clocks and fine delays are the program's."""
+    from ..compiler import _lowered
+
+    source = scheduled._generic or scheduled
+    twin: Any = _lowered(
+        module,
+        source.clocks,
+        source.fine_delays,
+        quantum_system=scheduled.quantum_system,
+        metrics=scheduled.metrics,
+        parameters=(),
+        qudits=scheduled.qudits,
+        options=scheduled.options,
+        scheduled=True,
+        waits=None,
+    )
+    twin.classical = scheduled.classical
+    twin.runtime_selects = scheduled.runtime_selects
     # The qudits that a line of it still reaches.
     reached = {q for line in twin.lines for q in (*line.qudits, *(line.output_qudits or ()))}
     twin.qudits = tuple(q for q in scheduled.qudits if q in reached)

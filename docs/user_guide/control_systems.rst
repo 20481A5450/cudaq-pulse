@@ -1148,7 +1148,7 @@ values. ``lowered.lines`` shows a coupling line's ``controller``,
 Such a program is not exported: ``export_to_controller`` (formats 1 and
 2) and ``export_to_emulator`` raise ``UnsupportedError``, as their formats
 do not change; a backend is to read it through the typed walk of the
-scheduled program. Until then a backend that plays coupling lines reads
+scheduled program. Meanwhile a backend that plays coupling lines reads
 their pulses and the export of the rest of the program
 (:ref:`writing-backends-coupling-lines`). Not yet: a qudit that a call binds (a parameter
 annotated ``Qudit``) beside a coupling line, a controller with

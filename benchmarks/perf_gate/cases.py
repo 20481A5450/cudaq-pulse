@@ -682,7 +682,7 @@ def _rebind_definitions_length() -> Op:
     return lambda i: program.rebind_definitions({"cx": _cx(0.001 * (i + 1), 104 + 8 * (i % 2))})
 
 
-def _without_coupling_lines() -> Op:
+def _without_coupling_lines(unroll_threshold: int = 10**6) -> Op:
     # A shot of 32 flux CZs, as cz of tests/test_load_coupling_definitions
     # plays one: a pulse on the coupler of qudits 0 and 1 and one on qudit
     # 0's own tuning line, each qudit's phase correction, and an x on each
@@ -732,9 +732,14 @@ def _without_coupling_lines() -> Op:
             drive(db, square(16, 0.1))
 
     program = pulse.compile(
-        flux_czs, quantum_system=system, control_system=control, unroll_threshold=10**6
+        flux_czs, quantum_system=system, control_system=control, unroll_threshold=unroll_threshold
     ).lower(*system.qudits)
     return lambda i: backends._without_coupling_lines(program)
+
+
+def _without_coupling_lines_rolled() -> Op:
+    # The same 32 rounds kept as a loop: the erase rebuilds its scf.for.
+    return _without_coupling_lines(0)
 
 
 def _twin_size(program: Any) -> dict[str, int]:
@@ -932,11 +937,18 @@ CASES: tuple[Case, ...] = (
         5,
         sizes=_op_count,
     ),
-    # Last: it is the first case with a coupling line (_without_coupling_lines).
+    # Last: the first cases with a coupling line (_without_coupling_lines).
     Case(
         "without_coupling_lines",
         "backends._without_coupling_lines() of 32 flux CZs (a copy without their coupling lines)",
         _without_coupling_lines,
+        20,
+        sizes=_twin_size,
+    ),
+    Case(
+        "without_coupling_lines_rolled",
+        "backends._without_coupling_lines() of 32 flux CZs kept as a loop of 32 rounds",
+        _without_coupling_lines_rolled,
         20,
         sizes=_twin_size,
     ),

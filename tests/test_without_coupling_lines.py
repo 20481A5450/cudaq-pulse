@@ -33,6 +33,9 @@ from cudaq_pulse.ops import (
     get_drive_line,
     get_readout_line,
     readout,
+    set_frequency,
+    set_phase,
+    shift_frequency,
     shift_phase,
     square,
     sync,
@@ -77,7 +80,9 @@ def own_events(program) -> list[dict]:
             if len(kept) < 2:
                 continue
             event["lines"] = kept
-        elif event["line"] in coupling:
+        elif event["line"] is None or event["line"] in coupling:
+            # On a coupling line, or a change of a coupling line's tone made
+            # before its first pulse, which the walk lists on no line.
             continue
         else:
             event["line"] = renumbered[event["line"]]
@@ -105,13 +110,34 @@ def _unsynced(event: dict) -> dict:
     return {k: v for k, v in event.items() if k not in ("start_cycles", "end_cycles")}
 
 
+def _own_ids(events: list[dict]) -> list[dict]:
+    """*events* with their tones (``tone``) and tone updates
+    (``frame_updates[].id``) numbered in the order they first appear: the
+    twin numbers them among its own, as it numbers its lines."""
+    tones: dict[int, int] = {}
+    ids: dict[int, int] = {}
+    out = []
+    for event in events:
+        event = dict(event)
+        if event.get("tone") is not None:
+            event["tone"] = tones.setdefault(event["tone"], len(tones))
+        if "frame_updates" in event:
+            event["frame_updates"] = [
+                {**u, "id": ids.setdefault(u["id"], len(ids))} for u in event["frame_updates"]
+            ]
+        out.append(event)
+    return out
+
+
 def same_events(program, twin) -> list[dict]:
     """The twin's events, checked against the program's own: equal, but for
     a sync, which is listed where its other lines meet, no later than where
-    the program's coupling lines met them."""
-    expected, found = own_events(program), twin_events(twin)
-    assert len(found) == len(expected), (len(found), len(expected))
-    for want, got in zip(expected, found, strict=True):
+    the program's coupling lines met them, and for the numbers of tones and
+    tone updates, which are the twin's own."""
+    found = twin_events(twin)
+    expected, got_all = _own_ids(own_events(program)), _own_ids(found)
+    assert len(got_all) == len(expected), (len(got_all), len(expected))
+    for want, got in zip(expected, got_all, strict=True):
         if want["kind"] == "sync":
             assert got["start_cycles"] <= want["start_cycles"]
             assert _unsynced(got) == _unsynced(want)
@@ -189,9 +215,9 @@ def test_the_flux_cz_without_its_coupling_lines_is_its_other_events():
     assert [line.role for line in program.lines].count("coupling") == 2
     with pytest.raises(pulse.UnsupportedError, match="holds a coupling line"):
         program.export_to_controller()
-    # The program's values are the export's.
-    parameters = twin.export_to_controller(version=2)["parameters"]
-    assert {name: entry["value"] for name, entry in parameters.items()} == cz.VALUES
+    # The program's values are in its module: it has none of its own.
+    assert twin.parameters == () and twin.arguments == ()
+    assert "parameters" not in twin.export_to_controller(version=2)
 
 
 @pytest.mark.parametrize("machine", cz.MACHINES)
@@ -208,6 +234,69 @@ def test_a_rebound_flux_cz_keeps_its_new_values():
         ("drive", 0, 0, 0.0, 0.25),
         ("frame_update", 0, 16, -0.3, None),
     ]
+
+
+# ── A program of its own ────────────────────────────────────────────────────
+
+
+@pulse.kernel
+def flux_amplitude(a, b, amplitude: float, length: float):
+    da, db = get_drive_line(a), get_drive_line(b)
+    cab = get_coupling_line(a, b)
+    drive(da, square(16, amplitude))
+    sync(da, db, cab)
+    drive(cab, square(24, 0.3))
+    wait(db, length)
+    drive(db, square(16, amplitude))
+
+
+def _flux_call():
+    control = cz.control_system(coupler_ns=1.5)
+    system = cz.quantum_system(control)
+    compiled = pulse.compile(flux_amplitude, quantum_system=system, control_system=control)
+    return compiled, system
+
+
+def _without(program) -> list:
+    return [line.role for line in program.lines]
+
+
+@pytest.mark.parametrize("made", ["loaded", "compiled_call"])
+def test_it_is_a_program_of_its_own_through_pickle_generic_and_rebind(made):
+    """No generic module, values or load record of the program with its
+    coupling lines: a pickle gives the same program back, its generic is
+    itself, and a rebind finds no value of it to change."""
+    import pickle
+
+    if made == "loaded":
+        program = cz.loaded(cz.control_system(), "asap")
+        name = "amp"
+    else:
+        compiled, system = _flux_call()
+        program = compiled.lower(*system.qudits, 0.2, 40.0)
+        name = "amplitude"
+    twin = checked(program)
+    assert twin.generic is twin and twin.parameters == () and twin.arguments == ()
+    again = pickle.loads(pickle.dumps(twin))
+    assert _without(again) == _without(twin) == ["drive", "drive"]
+    assert again.mlir() == twin.mlir()
+    assert again.export_to_controller() == twin.export_to_controller()
+    assert twin_events(again) == twin_events(twin)
+    with pytest.raises(pulse.InvalidValueError):
+        twin.rebind({name: 0.25})
+    assert _without(twin.bind(())) == ["drive", "drive"]
+    # The program keeps its own values, and rebinding it gives a new twin.
+    rebound = program.rebind({name: 0.25})
+    assert _without(rebound).count("coupling") == 1 + (made == "loaded")
+    assert [plain(e) for e in twin_events(checked(rebound))][0][-1] == 0.25
+
+
+def test_a_program_without_its_values_is_refused():
+    compiled, system = _flux_call()
+    generic = compiled.lower(*system.qudits, 0.2, 40.0).generic
+    assert generic.parameters
+    with pytest.raises(pulse.UnsupportedError, match="bind them first"):
+        backends._without_coupling_lines(generic)
 
 
 # ── Line delays ─────────────────────────────────────────────────────────────
@@ -687,3 +776,161 @@ def test_random_programs_without_their_coupling_lines_are_their_other_events(par
         seen["delayed"] += any(line.delay_ns for line in lowered.lines)
     assert seen["checked"] >= 0.8 * SWEEP // PARTS, seen
     assert min(seen.values()) >= 5, seen
+
+
+# ── Random programs with the tone of a coupling line ────────────────────────
+
+PUMP_SWEEP = 300
+_TONE_CHANGES = {
+    "shift_phase": shift_phase,
+    "set_phase": set_phase,
+    "shift_frequency": shift_frequency,
+    "set_frequency": set_frequency,
+}
+
+
+def _pump_op(rng: random.Random, depth: int) -> tuple:
+    weights = [3, 3, 4, 3, 2, 2, 2 if depth < 2 else 0, 2 if depth < 2 else 0]
+    kinds = ["drive", "pump", "pump_tone", "tone", "wait", "sync", "loop", "if"]
+    kind = rng.choices(kinds, weights)[0]
+    if kind == "drive":
+        return ("drive", rng.choice(["ds", "db"]), rng.choice([6, 12]))
+    if kind == "pump":
+        return ("pump", rng.choice([8, 20]), rng.random() < 0.7)
+    if kind in ("pump_tone", "tone"):
+        line = "p" if kind == "pump_tone" else rng.choice(["ds", "db"])
+        return ("tone", rng.choice(sorted(_TONE_CHANGES)), line, rng.choice([0.2, -0.7, "phi"]))
+    if kind == "wait":
+        return ("wait", rng.choice(["ds", "db", "p", "rs"]), rng.choice([3, 10]))
+    if kind == "sync":
+        return ("sync", tuple(rng.sample(["ds", "db", "p", "rs"], rng.choice([2, 3]))))
+    body = tuple(
+        _pump_op(rng, depth + 1) for _ in range(rng.randrange(1, 4 if kind == "loop" else 3))
+    )
+    return ("loop", rng.choice([2, 3]), body) if kind == "loop" else ("if", body)
+
+
+def _pump_play(lines: dict, items: tuple, phi: float) -> None:
+    for item in items:
+        kind = item[0]
+        if kind == "drive":
+            drive(lines[item[1]], square(item[2], 0.3))
+        elif kind == "pump":
+            if item[2]:
+                drive(lines["p"], square(item[1], 0.5), tone=lines["p"].tone)
+            else:
+                drive(lines["p"], square(item[1], 0.5))
+        elif kind == "tone":
+            value = phi if item[3] == "phi" else item[3]
+            if item[1] == "shift_frequency":
+                value = value * 1e6
+            elif item[1] == "set_frequency":
+                value = 5.0e9 + value * 1e6
+            _TONE_CHANGES[item[1]](lines[item[2]].tone, value)
+        elif kind == "wait":
+            wait(lines[item[1]], item[2])
+        elif kind == "sync":
+            sync(*(lines[name] for name in item[1]))
+        elif kind == "loop":
+            for _ in range(item[1]):
+                _pump_play(lines, item[2], phi)
+        elif readout(lines["rs"], square(16, 0.05)):
+            _pump_play(lines, item[1], phi)
+
+
+def _pump_kernel(program: tuple, pump_first: bool):
+    @pulse.kernel
+    def pumped(s, b, phi: float):
+        lines = {}
+        if pump_first:
+            lines["p"] = get_coupling_line(s, b)
+        lines["ds"] = get_drive_line(s)
+        lines["db"] = get_drive_line(b)
+        lines["rs"] = get_readout_line(s)
+        if not pump_first:
+            lines["p"] = get_coupling_line(s, b)
+        _pump_play(lines, program, phi)
+
+    return pumped
+
+
+def test_random_programs_with_the_tone_of_a_coupling_line():
+    """Random kernels on a pumped pair: pulses on the coupling line at its
+    tone and at baseband, phase and frequency changes of its tone (before
+    its first pulse too) and of the drive tones it follows, waits, syncs,
+    loops and measured ifs, the coupling line fetched first or last."""
+    from tests.runtime import test_pump_tone as pump
+
+    system = pump._system()
+    seen = dict.fromkeys(("checked", "pump_tone", "followed", "loops", "ifs"), 0)
+    for seed in range(PUMP_SWEEP):
+        rng = random.Random(77_000 + seed)
+        program = tuple(_pump_op(rng, 0) for _ in range(rng.randrange(2, 7)))
+        policy = rng.choice(POLICIES)
+        threshold = rng.choice([0, 10**6])
+        kernel = _pump_kernel(program, rng.random() < 0.5)
+        try:
+            lowered = pulse.compile(
+                kernel, quantum_system=system, schedule=policy, unroll_threshold=threshold
+            ).lower(system.qudits[0], system.qudits[1], rng.choice([0.0, 0.4]))
+        except (pulse.CompilationError, pulse.UnsupportedError):
+            # What a coupling line's tone does not take yet (a set_phase or
+            # set_frequency of a drive tone it follows, ...), refused by name.
+            continue
+        checked(lowered)
+        text = lowered.mlir()
+        seen["checked"] += 1
+        seen["pump_tone"] += "pulse.coupling_tone" in text
+        seen["followed"] += "pulse.followed" in text
+        seen["loops"] += "scf.for" in text
+        seen["ifs"] += "scf.if" in text
+    assert seen["checked"] >= PUMP_SWEEP // 2, seen
+    assert min(seen.values()) >= 10, seen
+
+
+# ── The page's example ──────────────────────────────────────────────────────
+
+
+def test_the_example_of_the_backend_page_prints_what_the_page_shows(tmp_path):
+    """The flux CZ of "Coupling lines" in docs/user_guide/writing_backends.rst,
+    run as written on the page, prints the lists its comments show."""
+    import ast
+    import contextlib
+    import io
+    import runpy
+    from pathlib import Path
+
+    page = Path(__file__).resolve().parents[1] / "docs" / "user_guide" / "writing_backends.rst"
+    blocks = page.read_text().split(".. code-block:: python")
+    block = next(b for b in blocks if "def flux_cz" in b)
+    code = []
+    for line in block.split("\n")[1:]:
+        if line and not line.startswith("   "):
+            break
+        code.append(line[3:])
+    source = "\n".join(code)
+    shown: list[str] = []
+    for line in code:
+        text = line.strip()
+        if text.startswith("# ["):
+            shown.append(text[2:])
+        elif text.startswith("#  ") and shown:
+            shown[-1] += " " + text[2:].strip()
+    script = tmp_path / "flux_cz_example.py"
+    script.write_text(source + "\n")
+    control = cz.control_system(coupler_ns=1.5)
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        runpy.run_path(
+            str(script),
+            init_globals={
+                "pulse": pulse,
+                "backends": backends,
+                "qs": cz.quantum_system(control),
+                "backend": FluxBackend(),
+            },
+        )
+    assert len(shown) == 2
+    assert [ast.literal_eval(line) for line in printed.getvalue().splitlines()] == [
+        ast.literal_eval(line) for line in shown
+    ]

@@ -251,8 +251,8 @@ functions of ``cudaq_pulse.backends`` that it may rely on:
 
 For a flux CZ that drives the coupler of qudits 0 and 1 and qudit 0's own
 tuning line, after a pulse on qudit 0 and before one on qudit 1, on a
-flux-tunable pair ``qs`` whose control system has both coupling lines, the
-coupler's delayed 1.5 ns (3 cycles):
+flux-tunable pair ``qs`` whose control system has the coupling lines it
+drives, the coupler's delayed 1.5 ns (3 cycles):
 
 .. code-block:: python
 
@@ -287,7 +287,11 @@ corrections are there, and a coupling line's delay moves only its own
 pulses. Its lines are the program's other lines, in the same order,
 numbered from 0: line ``k`` of the export is the ``k``-th line of
 ``program.lines`` that is not a coupling line (here lines 0 and 1 of both),
-and its ``qudits`` are those they reach. Its loops stay rolled, with the
+and its ``qudits`` are those they reach; its export numbers its tones and
+their updates (``tone``, ``frame_updates[].id``) among its own too. It is a
+program of its own: a pickle gives it back as it is, its ``generic`` is
+itself, and it has no float values to ``rebind`` (take it again from the
+rebound program). Its loops stay rolled, with the
 trip counts and round periods of the program's, so that the export's
 loops are the loops ``_coupling_pulses`` gives each pulse's ``trips``
 from; a measured ``if`` keeps both arms; a kept call loses the coupling
