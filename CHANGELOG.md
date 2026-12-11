@@ -13,6 +13,56 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`pulse.probe` and `pulse.acquire`: acquisition windows anchored to a
+  probe, with weights and a linear discriminator.** `pulse.probe` plays a
+  probe pulse on a readout line and gives a `!pulse.probe`;
+  `pulse.acquire %probe, %offset, %weights, levels(...)` makes a
+  measurement over a window `offset` cycles from the probe's start (a
+  negative offset starts it before the probe) as long as its weights,
+  discriminated by one row `(a, b, c)` of numbers per level (the level is
+  the row with the largest `a I + b Q + c`; a threshold `t` on `I` is
+  `(0, 0, t)` and `(1, 0, 0)`). A window sits on no line, so windows may
+  overlap one another, the probe and what the line plays next. The
+  measurement completes at the window's end: scheduling holds a
+  conditioned op past it and the feedback latency, keeps a probe late
+  enough that its windows start at or after cycle 0, and `pulse-verify`
+  refuses a window before it. A window's start and length are when the
+  acquisition records, not instructions of the line: they need not fall
+  on the line's timesteps. Every pass that knew `pulse.readout` makes a
+  measurement knows both, through the `MeasurementProducer` op interface.
+  The simulator measures at the window's end, ideally. A shot lasts past
+  the last window by the new `Controller.acquisition_stop_dead_cycles`
+  (default 0). `export_to_controller` refuses a program that acquires; a
+  backend reads it with the new `ScheduledKernel.detail()`, typed records
+  of every pulse, wait and tone change, with each window's weights and
+  levels. A controller that states `detectors` refuses such a program for
+  now: the checks do not count a window's detector lease yet.
+- **Waveform values: `load(values=)` and `rebind` take a list of floats for
+  a `!pulse.waveform` value argument.** One sample per cycle, put in as
+  `pulse.custom_samples`; a definition and a call take waveforms beside
+  f64 and i64. A rebind with a list of the same length is a rebind, not a
+  load; another length sets a length.
+- **`pulse.derivative`: the exact time derivative of a waveform, and
+  complex factors in Pulse MLIR.** `pulse.derivative %w` is d/dt, per
+  cycle, of a square, Gaussian, flat-topped Gaussian, raised cosine or tanh
+  ramp, or of sums, differences, multiples and negations of those; the
+  verifier refuses samples, products, `pulse.drag` and a second
+  derivative. The `complex` dialect is registered (loaded only by a module
+  that uses it), so `complex.create %re, %im` makes `pulse.scale`'s complex
+  factor from named values, and a definition writes a DRAG pulse of any
+  shape, `w + i beta dw/dt`, as three ops. The simulator plays both
+  exactly (a complex factor is two linear terms, a derivative its shape's
+  own derivative); the controller export writes a `derivative` node over
+  its waveform, and a complex factor as the `mul` of the waveform and a
+  `square` of the factor (no new key).
+- **`sample_waveform(node, n, samples_per_cycle, at=...)`: where in its
+  period each sample is taken.** `at` is a fraction of the sample period,
+  0 (the period's start, as before and the default) to below 1; a backend
+  whose instrument samples at the middle of each period passes 0.5. A
+  `pulse.cosine` sampled at `at=0.5` is IQM's CosineRiseFall pulse (rise =
+  width / 2) to 3e-16, and its `pulse.derivative`, times n / pi, IQM's
+  CosineRiseFallDerivative.
+
 - **`CatModel` and the shipped cat-qubit system `cat_chain:N`.**
   `quantum_systems.cat.CatModel(cats={storage: buffer}, photons=...)`
   makes each coupling between a storage and its buffer the two-photon
@@ -122,6 +172,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   are filled as its own rule says (threshold, fill, alignment, leading and
   trailing), and the filled program is checked once. A rule without a fill
   and a staggered rule are given alone.
+- **A scheduled program can be weakly referenced.** `ScheduledKernel`
+  and the programs that `lower`, `bind`, `rebind` and `load` give can be
+  weakly referenced (`weakref.ref`), so what a backend keeps of a program
+  (a cache of what it emitted) goes when the program goes. The copies the package makes of a
+  program (pickling, a drifting system's view, a loaded program's values)
+  have weak references of their own. A program is 16 bytes larger.
 - **Example: a surface-code memory experiment as three pulse gadgets.**
   `examples/transmon/transmon_surface17_memory_gadgets.py` writes
   `prepare_zero`, `syndrome_extraction` and `measure_z_with_syndrome` as
@@ -1923,6 +1979,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
+  transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
+  number of qudits, in place of Python's default `object at` text.
 - **A small job's first run in a process does less work.** An idle
   replacement with no control system no longer imports the control
   systems' module. Each operation an idle replacement's trace records reads
@@ -2818,6 +2877,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `done()` is always true outside a kernel, and `result()` gives the
   declared results, or `(in_time, *results)` with a timeout. What they
   return is unchanged (#786).
+- **`@pulse.classical` and `@pulse.classical.external` name themselves when
+  an option is missing or unknown.** Leaving out `max_latency_ns`, or
+  misspelling an option, raised Python's `TypeError` about
+  `ClassicalFunction.__init__()`, a constructor nobody called. They now
+  raise an `InvalidTypeError` (still a `TypeError`) that names the decorator
+  and the fix, or the unknown option, the closest option name and the
+  options there are (#780).
 
 ### Fixed
 
@@ -2875,6 +2941,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and placed the answer at the function's `max_latency_ns`. The call now
   takes its answer in each arm, with the ops up to the last that uses it,
   as a kernel that writes the call in both arms does.
+- **The docs say how a T2* above 2 T1 is simulated.** A T2* (or T2 echo)
+  given as a number and longer than 2 T1 is accepted and simulated as 2 T1,
+  with no pure dephasing, while the same value given per transition is an
+  error. Only the per-transition rule was written down. `PhysicalQudit`'s
+  docstring and the Quantum Systems guide now state both; the simulation is
+  unchanged.
 - **A loop that states its period is no longer refused for a line it
   leaves on time.** The check that each line and tone leaves such a loop
   once its last round is done with it (in the schedule pass and in
@@ -2955,6 +3027,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line may start there earlier than before, as soon as its last pulse has
   ended as played. Programs whose lines have no delay, or whose tones play
   on one line each, are scheduled as before.
+- **A kernel's `unassigned_name` error keeps its fix in `CompilationError.fix`.**
+  The fix ("assign it on every path that reaches this line ...") was in the
+  message but `fix` was empty, as the private error it replaces had none.
 - **A time prints its exact value.** `repr` and `str` of a `pulse.Time`
   kept six significant digits, so two different times could print the
   same (`1234567 * pulse.ns` and `1234568 * pulse.ns` were both
