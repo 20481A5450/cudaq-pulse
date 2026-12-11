@@ -378,6 +378,12 @@ For people who run programs without control electronics. Run first:
 
       Source: :example:`cat/photon_number_parity.py <cat/photon_number_parity.py>`
 
+   .. grid-item-card:: ``cat/stabilized_cat.py``
+
+      A cat held by the pump and the buffer drive on the shipped ``cat_chain:1``, its code states, and the same hold with the buffer left out
+
+      Source: :example:`cat/stabilized_cat.py <cat/stabilized_cat.py>`
+
    .. grid-item-card:: ``neutral_atom/transition_carriers.py``
 
       An atom of three levels, each transition driven on a carrier of its own: ``line.tone`` for 0-1, ``line.tones[(1, 2)]`` for 1-2, each against the two-level closed form
