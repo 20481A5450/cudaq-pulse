@@ -123,6 +123,31 @@ def test_a_device_with_a_control_system_loads_no_heavy_module(tmp_path):
     assert _loaded(code, tmp_path) == []
 
 
+def test_an_idle_replacement_with_no_control_system_loads_no_control_systems(tmp_path):
+    # Only a control system makes a line with a name, which idle replacement
+    # looks for; with none, the control systems' module is not imported.
+    code = (
+        "import sys\nimport cudaq_pulse as p\n"
+        "@p.kernel\n"
+        "def held(a, b, cycles: int):\n"
+        "    da = get_drive_line(a)\n"
+        "    db = get_drive_line(b)\n"
+        "    sync(da, db)\n"
+        "    wait(da, cycles)\n"
+        "    sync(da, db)\n"
+        "@p.kernel\n"
+        "def fill(q, window: int):\n"
+        "    d = get_drive_line(q)\n"
+        "    drive(d, square(16, 0.1))\n"
+        "    wait(d, window - 16)\n"
+        "dev = p.quantum_system('transmon_surface17')\n"
+        "rule = p.IdleReplacement(fill, threshold=64)\n"
+        "low = p.compile(held).replace_idle(rule).lower(dev.qudits[0], dev.qudits[1], 400)\n"
+        "low.export_to_controller()\n"
+    )
+    assert _loaded(code, tmp_path, ("cudaq_pulse._system", "cudaq_pulse.classical._link")) == []
+
+
 def test_the_classical_call_helpers_load_neither_numpy_nor_ctypes(tmp_path):
     code = "import sys\nimport cudaq_pulse.runtime._calls\nimport cudaq_pulse.classical.wire\n"
     assert _loaded(code, tmp_path, ("numpy", "ctypes")) == []
@@ -395,6 +420,125 @@ def test_a_dataclass_made_when_used_is_the_dataclass_made_where_defined():
     assert used == eager
 
 
+def test_a_dataclass_made_when_used_shows_no_other_thread_objects_methods():
+    # While one thread makes the class, another that compares, hashes or
+    # sets an attribute of an instance gets the dataclass's methods (after
+    # waiting), never object's: equal instances compare equal and hash
+    # alike, and a field cannot be set.
+    import dataclasses
+    import threading
+
+    from cudaq_pulse._errors import _dataclass_when_used
+
+    def trial() -> list[str]:
+        class Row:
+            """A row."""
+
+            index: int
+
+            def __init__(self, index: int) -> None:
+                object.__setattr__(self, "index", index)
+
+        made = _dataclass_when_used(frozen=True)(Row)
+        a, b = made(1), made(1)
+        go = threading.Event()
+        seen: list[str] = []
+
+        def watch() -> None:
+            go.wait()
+            for _ in range(300):
+                if a != b:
+                    seen.append("unequal")
+                if hash(a) != hash(b):
+                    seen.append("hashed apart")
+                try:
+                    a.index = 2  # type: ignore[misc]
+                    seen.append("set a field")
+                except dataclasses.FrozenInstanceError:
+                    pass
+
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+        go.set()
+        repr(a)
+        watcher.join()
+        return seen
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        seen = [what for _ in range(100) for what in trial()]
+    finally:
+        sys.setswitchinterval(interval)
+    assert seen == []
+
+
+def _awkward_classes() -> dict[str, type]:
+    # A class body's __eq__ (which leaves __hash__ None), a default factory
+    # whose cells reach itself, and slots of the class's own.
+    from dataclasses import field
+
+    def factory():
+        def again(n: int = 0) -> list[int]:
+            return [] if n > 3 else again(n + 1)
+
+        return again
+
+    class Equal:
+        """e"""
+
+        x: int
+
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, Equal) and self.x == other.x
+
+    class Factory:
+        """f"""
+
+        a: list[int] = field(default_factory=factory())
+
+    class Slotted:
+        """s"""
+
+        __slots__ = ("x",)
+        x: int
+
+        def __init__(self, x: int) -> None:
+            object.__setattr__(self, "x", x)
+
+    return {"Equal": Equal, "Factory": Factory, "Slotted": Slotted}
+
+
+@pytest.mark.parametrize("name", ["Equal", "Factory", "Slotted"])
+def test_a_dataclass_made_when_used_behaves_as_one_made_where_defined(name):
+    import dataclasses
+    import pickle
+
+    from cudaq_pulse._errors import _dataclass_when_used
+
+    def behaviour(cls: type) -> list[str]:
+        made = cls() if name == "Factory" else cls(1)
+        again = cls() if name == "Factory" else cls(1)
+        out = []
+        for check in (
+            lambda: repr(made),
+            lambda: made == again,
+            lambda: hash(made) == hash(again),
+            lambda: setattr(made, "x", 2),
+            lambda: [f.name for f in dataclasses.fields(cls)],
+            lambda: pickle.loads(pickle.dumps(made)) == made,
+        ):
+            try:
+                out.append(repr(check()))
+            except Exception as error:
+                out.append(type(error).__name__)
+        return out
+
+    eager = behaviour(dataclasses.dataclass(frozen=True)(_awkward_classes()[name]))
+    lazy = behaviour(_dataclass_when_used(frozen=True)(_awkward_classes()[name]))
+    assert lazy == eager
+
+
 def test_a_dataclass_made_when_used_has_every_name_a_dataclass_sets():
     from dataclasses import dataclass, field
 
@@ -602,7 +746,10 @@ _FIRST_COMPILE = {
     # (loaded there) where a name is neither in the table nor range, and
     # their keywords handed over as one argument. None of it runs in a
     # program that takes neither a coupling line nor a move line.
-    "cudaq_pulse.kernel._emitter": 31_647,
+    # Less 159 nodes (31,647 -> 31,488): the body of a loop of no rounds is
+    # not traced, so the code that traced it as one loop's body and bound
+    # its names after it is gone.
+    "cudaq_pulse.kernel._emitter": 31_488,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

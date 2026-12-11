@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from functools import partial
 from itertools import repeat
-from operator import attrgetter, itemgetter
+from operator import attrgetter, itemgetter, methodcaller
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -94,6 +94,9 @@ _PLAYED = frozenset({"drive", "readout"})
 _LIMITED: set[type] = set()
 # The classes of drive lines that reach qudits in transit (_move_lines).
 _REACHING: set[type] = set()
+# The classes of lines that state the instructions they hold or the readout
+# lines they take feedback from (_line_programs).
+_PROGRAMMED: set[type] = set()
 # Those limits, the keywords a line and its controller state them by.
 _LINE_LIMITS = ("max_slew_per_ns", "max_frequency_offset_hz")
 
@@ -191,6 +194,18 @@ class _Line(tuple[Any, ...]):
             ...
 
         @property
+        def max_instructions(self) -> int | None:
+            """The instructions it holds of one program, as the line states
+            it; ``None``: its controller's (``Controller.max_line_instructions``)."""
+            ...
+
+        @property
+        def feedback_from(self) -> tuple[str | int, ...] | None:
+            """The readout lines its measured branches may read, each by
+            name or by a qudit it reads out; ``None``: any."""
+            ...
+
+        @property
         def name(self) -> str | None:
             """The name a kernel takes it by, ``get_drive_line(q,
             line=name)``; ``None`` on a line given none."""
@@ -231,6 +246,8 @@ class _Line(tuple[Any, ...]):
             amplitude_scale_rad_per_ns: float | None = None,
             calibrations: Mapping[Any, Any] | None = None,
             reaches_moving: bool = False,
+            max_instructions: int | None = None,
+            feedback_from: Iterable[str | int] | None = None,
         ) -> Self: ...
 
     else:
@@ -256,6 +273,18 @@ class _Line(tuple[Any, ...]):
             """Whether a drive on it may reach its qudits while a move
             carries them (``DriveLine(..., reaches_moving=True)``)."""
             return False
+
+        @property
+        def max_instructions(self):
+            """The instructions it holds of one program, as the line states
+            it; ``None``: its controller's (``Controller.max_line_instructions``)."""
+            return None
+
+        @property
+        def feedback_from(self):
+            """The readout lines its measured branches may read, each by
+            name or by a qudit it reads out; ``None``: any."""
+            return None
 
         @property
         def qudit(self):
@@ -336,6 +365,25 @@ class _Line(tuple[Any, ...]):
             **extras,
         ):
             if extras:
+                if "max_instructions" in extras or "feedback_from" in extras:
+                    # The instructions it holds and the readout lines it takes
+                    # feedback from: a class of its own (_line_programs), made
+                    # around the line the other keywords give.
+                    from ._line_programs import programmed
+
+                    most = extras.pop("max_instructions", None)
+                    sources = extras.pop("feedback_from", None)
+                    inner = cls(
+                        qudits,
+                        delay_ns,
+                        max_concurrent_tones=max_concurrent_tones,
+                        broadcast=broadcast,
+                        frequency_hz=frequency_hz,
+                        max_slew_per_ns=max_slew_per_ns,
+                        max_frequency_offset_hz=max_frequency_offset_hz,
+                        **extras,
+                    )
+                    return programmed(inner, most, sources)  # type: ignore[no-any-return]
                 if "reaches_moving" in extras:
                     # A line that reaches qudits in transit is of a class of
                     # its own (_move_lines), made around the line the other
@@ -511,7 +559,18 @@ class DriveLine(_Line):
     while a move line carries them (``MoveLine``): a drive on any other line
     whose qudits a move carries while it plays is a ``CompilationError``
     naming the qudits and the move line. Only drive lines say it. A system
-    file holds it in the line's entry as ``"reaches_moving": true``."""
+    file holds it in the line's entry as ``"reaches_moving": true``.
+
+    ``max_instructions=`` is the instructions the line holds of one program,
+    in place of its controller's ``max_line_instructions`` for its role (a
+    readout line states it too). ``feedback_from=`` lists the readout lines
+    its measured branches may read, each by its name or by a qudit it reads
+    out: ``DriveLine(8, feedback_from=["PL-3"])``; a drive in a branch on a
+    readout made on any other line is a ``ControllerLimitError`` naming both
+    (``None``, the default: any; an empty list: none). A name or qudit that no
+    readout line of the control system has is a problem of the control
+    system. A system file holds both in the line's entry; no export lists
+    them."""
 
     __slots__ = ()
     _role = "drive"
@@ -1186,6 +1245,25 @@ class Controller:
     (``None`` by default: nothing). ``ScheduledKernel.shot_duration`` adds
     them up. ``as_dict()`` and a system file hold it when it is stated, and
     no export lists it.
+    ``max_line_instructions``: the instructions one line holds of a program,
+    by the line's role (``{"drive": 32760, "readout": 8184, "coupling":
+    32760}``; a role left out has no limit); a line that states its own
+    ``max_instructions`` (``DriveLine(9, max_instructions=16380)``) holds
+    that many instead. Where the controller names a ``backend`` that is
+    installed and has ``count_instructions(program)``, that backend counts
+    each line's instructions from ``export_to_controller()``; else they are
+    counted as ``max_instructions`` counts them, on each line (a sync on each
+    line it names, a shared line's tones together). A line past its limit is
+    a ``ControllerLimitError`` naming it, and on a controller that does not
+    run loops, the instructions one round of a loop adds and the rounds that
+    fit. ``as_dict()`` and a system file hold it; no export lists it.
+    ``max_condition_readouts``: the readouts one operation's playing may
+    depend on (``None``: any): an operation inside nested measured ``if``
+    statements depends on the readout of each, and a controller that decides
+    on one bit states 1. One past it is a ``ControllerLimitError`` naming the
+    operation and the readouts. A drive line's ``feedback_from``
+    (``DriveLine``) limits which readout lines its branches read.
+    ``as_dict()`` and a system file hold it; no export lists it.
     """
 
     clock_ghz: float | None = None
@@ -1225,6 +1303,8 @@ class Controller:
     max_frequency_offset_hz: float | None = None
     move_lines: Sequence[MoveLine] = ()
     shot: Shot | None = None
+    max_line_instructions: Mapping[str, int] = field(default_factory=dict)
+    max_condition_readouts: int | None = None
 
     if TYPE_CHECKING:
         # peer_latency_cycles as an outcome counts it: 0 where none is stated.
@@ -1235,8 +1315,13 @@ class Controller:
         # Whether it or one of its drive lines states such a limit (set on
         # the instance by _line_limits.stated).
         _analog: ClassVar[bool]
+        # Whether it or one of its lines states the instructions a line
+        # holds or the feedback a branch reads (set on the instance by
+        # _line_programs.stated).
+        _programs: ClassVar[bool]
     else:
         _analog = False
+        _programs = False
         _exported = (
             "clock_ghz",
             "cycles_per_timestep",
@@ -1537,6 +1622,14 @@ class Controller:
             from ._shot_time import shot_of
 
             object.__setattr__(self, "shot", shot_of(self.shot))
+        if (
+            self.max_line_instructions
+            or self.max_condition_readouts is not None
+            or (_PROGRAMMED and not _PROGRAMMED.isdisjoint(map(type, self._all_lines)))
+        ):
+            from ._line_programs import stated as programs_stated
+
+            programs_stated(self)
 
     def __hash__(self) -> int:
         # The limits of its lines' output only tell equal controllers apart.
@@ -1585,6 +1678,10 @@ class Controller:
         # What a shot costs it, where stated: in no export.
         if self.shot is not None:
             data["shot"] = self.shot.as_dict()
+        if self._programs:
+            from ._line_programs import file_data as programs_data
+
+            programs_data(self, data)
         return data
 
     def _as_limits(self) -> dict[str, Any]:
@@ -2047,6 +2144,19 @@ class ControlSystem:
             # checked, and with any, the model that compiles for them.
             more, _MachineModel = system_problems(self, controllers, _MachineModel)  # type: ignore[misc]  # noqa: N806
             problems = [*problems, *more]
+        if _PROGRAMMED and any(c._programs for c in controllers):
+            from ._line_programs import unknown_sources
+
+            problems = [
+                *problems,
+                *(
+                    Problem(
+                        text,
+                        fix="name a readout line of the system, by name or by a qudit it reads out",
+                    )
+                    for text in unknown_sources(controllers)
+                ),
+            ]
         if problems:
             raise QuantumSystemDefinitionError(
                 f"{_count(len(problems), 'problem')} in the control system",
@@ -3626,12 +3736,40 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _component_kinds() -> dict[str, Mapping[str, type[Any]]]:
+def _atoms(load: bool) -> Any:
+    """The neutral-atom module, loaded when *load* is true; else the module
+    if a program has loaded it, or None: a value of its types exists only
+    once it is loaded, so a file without atoms never loads it."""
+    import sys
+
+    module = sys.modules.get(f"{__package__}.quantum_systems.neutral_atom")
+    if module is None and load:
+        from .quantum_systems import neutral_atom as module
+    return module
+
+
+_CATS = f"{__package__}.quantum_systems.cat"
+
+
+def _cats_module() -> Any:
+    """The cat-qubit module if a program has loaded it, or None."""
+    import sys
+
+    return sys.modules.get(_CATS)
+
+
+def _component_kinds(load: bool = False) -> dict[str, Mapping[str, Any]]:
     """The modality components of a qudit a system file holds, by the member
-    they set and the kind it writes."""
+    they set and the kind it writes; with *load*, the neutral-atom ones are
+    loaded (else ``None`` until a program loads them)."""
     from .quantum_systems.base import _DRIVE_KINDS, DispersiveReadout
 
-    return {"drive": _DRIVE_KINDS, "readout": {"dispersive": DispersiveReadout}}
+    atoms = _atoms(load)
+    fluorescence = None if atoms is None else atoms.FluorescenceReadout
+    return {
+        "drive": _DRIVE_KINDS,
+        "readout": {"dispersive": DispersiveReadout, "fluorescence": fluorescence},
+    }
 
 
 def _component_data(member: str, component: Any) -> dict[str, Any] | None:
@@ -3681,27 +3819,72 @@ def _qudit_data(q: Any) -> dict[str, Any]:
     return data
 
 
-def _model_kinds() -> dict[str, type]:
-    """The simulation models a system file holds, by the kind it writes."""
+def _model_kinds(load: bool = False) -> dict[str, Any]:
+    """The simulation models a system file holds, by the kind it writes;
+    with *load*, the neutral-atom one is loaded (else ``None`` until a
+    program loads it), and the cat one once a program loads it."""
     from .quantum_systems.models import SimulationModel, TransmonModel
 
-    return {"transmon": TransmonModel, "generic": SimulationModel}
+    atoms = _atoms(load)
+    cats = _cats_module()
+    return {
+        "transmon": TransmonModel,
+        "generic": SimulationModel,
+        "neutral_atom": None if atoms is None else atoms.NeutralAtomModel,
+        "cat": None if cats is None else cats.CatModel,
+    }
+
+
+# The keys a model of each kind holds besides its kind: the levels it gives
+# qudits, or the keywords it is made with.
+_MODEL_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "transmon": ("levels",),
+        "generic": ("levels",),
+        "neutral_atom": ("c6_hz_um6",),
+        "cat": ("cats", "photons", "levels", "dense_up_to", "buffer"),
+    }
+)
 
 
 def _model_data(model: Any) -> dict[str, Any] | None:
-    """A simulation model as data: its kind and the levels it gives qudits."""
+    """A simulation model as data: its kind and the levels it gives qudits,
+    or the keywords it is made with."""
     if model is None:
         return None
-    kind = next((k for k, cls in _model_kinds().items() if type(model) is cls), None)
+    from .quantum_systems.models import SimulationModel, TransmonModel
+
+    made = type(model)
+    if made is TransmonModel or made is SimulationModel:
+        # The models every installation has: no other kind is looked up.
+        plain: dict[str, Any] = {"kind": "transmon" if made is TransmonModel else "generic"}
+        if model._levels:
+            plain["levels"] = {str(q): n for q, n in model._levels.items()}
+        return plain
+    kinds = _model_kinds()
+    kind = next((k for k, cls in kinds.items() if type(model) is cls), None)
     if kind is None:
         raise InvalidValueError(
-            f"a system file holds the simulation models transmon and generic only; "
-            f"{type(model).__name__} is neither, so give the quantum system by registered name"
+            f"a system file holds the simulation models {', '.join(kinds)} only; "
+            f"{type(model).__name__} is none of them, so give the quantum system by "
+            "registered name"
         )
     data: dict[str, Any] = {"kind": kind}
-    if model._levels:
+    if kind == "neutral_atom":
+        data["c6_hz_um6"] = model.c6_hz_um6
+    elif kind == "cat":
+        data.update(model._file_data())
+    elif model._levels:
         data["levels"] = {str(q): n for q, n in model._levels.items()}
     return data
+
+
+def _model_operator(model: Any, coupling: Any) -> bool:
+    """Whether *coupling*'s operator is the one *model* gives it (a
+    ``CatModel`` storage-buffer pair): written as a plain coupling, which
+    the model makes that operator again when the file is read."""
+    made = getattr(model, "_made_operator", None)
+    return made is not None and made(coupling)
 
 
 def _quantum_data(target: _Description) -> dict[str, Any]:
@@ -3712,7 +3895,7 @@ def _quantum_data(target: _Description) -> dict[str, Any]:
         "couplings": [
             {"qudits": list(c.qudits), "strength_hz": c.strength_hz}
             | ({"calibrations": _calibration_data(c._calibrations)} if c._calibrations else {})
-            if c.operator is None
+            if c.operator is None or _model_operator(target.model, c)
             # A coupling that states its own operator holds a function,
             # which a system file cannot: refused, naming each.
             else c._refused_in_file(target)  # type: ignore[attr-defined]
@@ -3729,7 +3912,8 @@ def _quantum_data(target: _Description) -> dict[str, Any]:
 # of a frequency in Hz (or of none given; _device adds a float type it has
 # looked at, as numpy.float64), and whether some types are all among them.
 _READOUT = itemgetter("readout")
-_READOUT_HZ = itemgetter("frequency_hz")
+# A readout without a frequency (a FluorescenceReadout) writes none.
+_READOUT_HZ = methodcaller("get", "frequency_hz")
 _HZ_TYPES = {float, int, type(None)}
 _ONLY_HZ = _HZ_TYPES.issuperset
 
@@ -3911,11 +4095,11 @@ class _Reader:
     def component(self, data: Any, path: str, member: str) -> Any:
         """A qudit's *member* (``drive`` or ``readout``): the component of the
         kind *data* names, with its fields."""
-        kinds = _component_kinds()[member]
         if not isinstance(data, Mapping):
             self.problem(path, f"must be a mapping, got {type(data).__name__}", data)
             return None
         kind = data.get("kind")
+        kinds = _component_kinds(load=kind == "fluorescence")[member]
         made = kinds.get(kind) if isinstance(kind, str) else None
         if made is None:
             self.problem(
@@ -3926,7 +4110,7 @@ class _Reader:
             )
             return None
         known = made._fields
-        if member == "readout" and not {"error_1to0", "error_0to1"}.isdisjoint(data):
+        if kind == "dispersive" and not {"error_1to0", "error_0to1"}.isdisjoint(data):
             # Written before the readout stated its confusion matrix: its two
             # assignment errors are that matrix of two levels.
             data = _two_level_confusion(data, path, self)
@@ -4099,14 +4283,40 @@ class _Reader:
     def model(self, data: Any, path: str) -> Any:
         if data is None:
             return None
-        entry = self.mapping(data, path, ("kind", "levels"))
+        if not isinstance(data, Mapping):
+            self.problem(path, f"must be a mapping, got {type(data).__name__}", data)
+            return None
+        kind = data.get("kind")
+        cls: Any
+        if kind == "transmon" or kind == "generic":
+            # The models every installation has: no other kind is looked up.
+            from .quantum_systems.models import SimulationModel, TransmonModel
+
+            cls = TransmonModel if kind == "transmon" else SimulationModel
+        else:
+            kinds = _model_kinds(load=kind == "neutral_atom")
+            cls = kinds.get(kind) if isinstance(kind, str) else None
+            if cls is None and kind == "cat":
+                from .quantum_systems.cat import CatModel
+
+                cls = CatModel
+        if cls is None:
+            self.problem(f"{path}.kind", f"must be one of {', '.join(kinds)}", kind)
+            return None
+        entry = self.mapping(data, path, ("kind", *_MODEL_KEYS[str(kind)]))
         if entry is None:
             return None
-        kinds = _model_kinds()
-        cls = kinds.get(str(entry.get("kind")))
-        if cls is None:
-            self.problem(f"{path}.kind", f"must be one of {', '.join(kinds)}", entry.get("kind"))
-            return None
+        if kind == "neutral_atom":
+            if "c6_hz_um6" not in entry:
+                self.problem(
+                    f"{path}.c6_hz_um6",
+                    "is missing",
+                    fix="give the van der Waals coefficient C6 / h in Hz um^6",
+                )
+                return None
+            return self.build(f"{path}.c6_hz_um6", cls, c6_hz_um6=entry["c6_hz_um6"])
+        if kind == "cat":
+            return cls._from_file(self, entry, path)
         levels = entry.get("levels")
         if isinstance(levels, Mapping):
             try:
@@ -4165,6 +4375,8 @@ class _Reader:
                 "frequency_hz",
                 *_LINE_LIMITS,
                 "reaches_moving",
+                "max_instructions",
+                "feedback_from",
                 *own,
             )
             entry = self.mapping(data, path, known)
@@ -4173,7 +4385,17 @@ class _Reader:
             given = {k: v for k, v in entry.items() if k in known}
         else:
             entry = self.mapping(
-                data, path, ("qudit", "delay_ns", *_LINE_LIMITS, *own, "reaches_moving")
+                data,
+                path,
+                (
+                    "qudit",
+                    "delay_ns",
+                    *_LINE_LIMITS,
+                    *own,
+                    "reaches_moving",
+                    "max_instructions",
+                    "feedback_from",
+                ),
             )
             if entry is None or self.missing(entry, path, {"qudit": "give its qudit, as 5"}):
                 return None

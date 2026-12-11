@@ -488,6 +488,12 @@ class _Dispatcher:
         self.pin: QuantumSystem | None = None
         # The specialization a pinned all-float kernel is built with.
         self.general: ScheduledKernel | None = None
+        # Set here, not later, for the reason ``Kernel.__init__`` gives: the
+        # kernels with a ``loop_exit=`` made from this one's kernel, whose
+        # specializations clear() clears too (``_loop_exit._twin``), and the
+        # line tables of a dispatcher keyed by lines (``_ByLines._table``).
+        self._twins: dict[str, Any] | None = None
+        self._tables: dict[int, Any] | None = None
         _dispatchers.add(self)
 
     def _device(self, values: tuple[Any, ...], kernel: Kernel[...]) -> QuantumSystem:
@@ -575,6 +581,10 @@ class _Dispatcher:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+        twins = self._twins
+        if twins is not None:
+            for made in twins.values():
+                made._dispatch.clear()
 
 
 def _check_quantum_system(qs: Any) -> None:
@@ -608,7 +618,8 @@ def _no_device(name: str) -> NoQuantumSystemError:
 
 
 class Kernel[**P]:
-    """A pulse kernel. ``k(*args)`` compiles on first use and runs it.
+    """A pulse kernel. ``k(*args)`` compiles it for the arguments on first use,
+    simulates one shot on the CPU and returns what the kernel returns.
 
     ``k.lower(*args)`` returns the compiled module without running it.
     ``cudaq_pulse.compile(k)`` compiles ahead of the call. ``P`` is the
@@ -694,6 +705,20 @@ class Kernel[**P]:
                 kinds[i] = kind
         self._classify(kinds, tuple(i for i in range(len(names)) if i not in kinds))
         self._promote_lock = threading.Lock()
+        # What the kernel gets after it is made, set here so that it is only
+        # replaced then: other threads may be loading the kernel's attributes,
+        # and an attribute added to an object that free-threaded CPython 3.14
+        # keeps in inline values moves them to a new dict, where a concurrent
+        # method-form load (``kernel._dispatcher_type(...)``) may find
+        # neither: an AttributeError. Replacing an attribute moves nothing.
+        # The dispatchers keyed by lines, from the kernel's first question
+        # for a line on (``_placed_lines._by_lines``).
+        self._keyed_by_lines: weakref.WeakSet[Any] | None = None
+        # Its twins by ``loop_exit=`` (``_loop_exit._twin``), and the token
+        # and function copy it pickles with (``_pickling``).
+        self._loop_exit_twins: dict[str, Any] | None = None
+        self._pickle_token: str | None = None
+        self._pickled_fn: types.FunctionType | None = None
         # The latest scheduled specializations with line delays of the
         # programs it traced, the last _TRACED_KEPT of them, which other line
         # delays schedule again without tracing.
@@ -731,6 +756,14 @@ class Kernel[**P]:
         return tuple(n for n in self.__signature__.parameters if n in static)
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Any:
+        """Compile for these arguments, or reuse their specialization, simulate
+        the program once on the CPU, and return what the kernel returns.
+
+        A measured bit comes back as ``0`` or ``1``, or ``-1`` when the shot's
+        record holds no outcome for that readout. A kernel that returns nothing
+        returns ``None``. One call is one shot: for many, pass
+        ``k.lower(*args)`` to ``cudaq_pulse.simulate`` with ``shots_count``.
+        """
         return self._dispatch.call(args, kwargs)
 
     def lower(self, *args: P.args, **kwargs: P.kwargs) -> ScheduledKernel:
@@ -1016,6 +1049,14 @@ class CompiledKernel[**P]:
                     raise
 
     def __call__(self, *args: P.args, **kwargs: P.kwargs) -> Any:
+        """Compile for these arguments, or reuse their specialization, simulate
+        the program once on the CPU, and return what the kernel returns.
+
+        A measured bit comes back as ``0`` or ``1``, or ``-1`` when the shot's
+        record holds no outcome for that readout. A kernel that returns nothing
+        returns ``None``. One call is one shot: for many, pass what
+        ``.lower(*args)`` returns to ``cudaq_pulse.simulate`` with ``shots_count``.
+        """
         return self._dispatch.call(args, kwargs)
 
     def lower(self, *args: P.args, **kwargs: P.kwargs) -> ScheduledKernel:
@@ -1032,7 +1073,7 @@ class CompiledKernel[**P]:
                     "has no quantum system until it is called; pin one with compile(k, "
                     "quantum_system=qs)"
                 )
-            raise TypeError(
+            raise InvalidTypeError(
                 f"{self.kernel.__name__}() {why}; inspect one specialization with .lower(...)"
             )
         return general
@@ -1070,17 +1111,22 @@ class CompiledKernel[**P]:
         d = self._dispatch
         return CacheInfo(len(d._entries), d.misses, d.evictions, None)
 
-    def replace_idle(self, rule: IdleReplacement) -> CompiledKernel[P]:
+    def replace_idle(self, rule: IdleReplacement, *rules: IdleReplacement) -> CompiledKernel[P]:
         """This kernel, compiled as it is, with each idle window of its
         programs replaced as *rule* (a ``pulse.IdleReplacement``) says: each
         stretch of at least the rule's threshold in which a qudit idles gets
         the rule's fill written in, and every operation of the kernel keeps
         its start, which compiling checks. ``lower(...)`` of the result gives
         programs whose ``idle_windows`` report each window and what was done
-        there; this one is unchanged."""
+        there; this one is unchanged.
+
+        Several rules, ``replace_idle(rule_a, rule_b)``, each name their own
+        qudits (``qudits=[...]``, no qudit in two): the windows are found
+        once, each qudit's are filled as its rule says, and the filled
+        program is checked once."""
         from .._idle import IdledKernel
 
-        return IdledKernel(self, rule)
+        return IdledKernel(self, rule, *rules)
 
     def __reduce__(self) -> tuple[Any, ...]:
         from .._pickling import rebuilt_compiled
