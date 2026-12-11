@@ -90,6 +90,18 @@ def test_an_unpublished_amplitude_makes_the_rotation():
     assert scaled.get_calibration(X).amplitude == pytest.approx(math.pi / (2.0 * _AREA_NS))
 
 
+def test_an_unpublished_amplitude_of_a_ladder_s_1_2_transition_counts_its_matrix_element():
+    qudit = _qudit(calibrations={X: _X, (X, (1, 2)): _X})
+    x12 = qudit.get_calibration(X, (1, 2))
+    assert x12.amplitude == pytest.approx(math.pi / (math.sqrt(2.0) * _AREA_NS))
+
+
+def test_an_unpublished_amplitude_takes_the_drive_scale_of_a_published_x():
+    qudit = _qudit(drive=MicrowaveDrive(), calibrations={X: _X.replace(amplitude=0.2), X90: _X})
+    scale = math.pi / (0.2 * _AREA_NS)
+    assert qudit.get_calibration(X90).amplitude == pytest.approx(math.pi / 2 / (scale * _AREA_NS))
+
+
 def test_x90_y_and_y90_derive_from_x():
     x = _X.replace(amplitude=0.3, beta_ns=0.5)
     qudit = _qudit(calibrations={X: x})
